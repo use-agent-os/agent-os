@@ -73,8 +73,8 @@ from agentos.session.keys import canonicalize_session_key, normalize_agent_id, p
 from agentos.session.naming import normalize_session_name
 from agentos.session.runtime_state import evict_session_runtime_state
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
-from agentos.tools.authority import narrow_authority
-from agentos.tools.types import OperatorOrigin, ToolAuthority
+from agentos.tools.authority import BROWSER_SESSION_REQUESTER, narrow_authority
+from agentos.tools.types import OperatorOrigin, ToolAuthority, UnlockRef
 
 if TYPE_CHECKING:
     from agentos.gateway.routing import RouteEnvelope
@@ -85,7 +85,7 @@ _ELEVATED_MODES = frozenset({"on", "bypass", "full"})
 
 #: The requester kind an unsigned turn from a browser's passkey session records
 #: (``tools.authority``): not one the operator checks trust.
-BROWSER_SESSION_CALLER_KIND = "device_session"
+BROWSER_SESSION_CALLER_KIND = BROWSER_SESSION_REQUESTER
 #: The ceiling an unsigned turn from a browser's passkey session runs under
 #: (:func:`_unsigned_browser_session`). Every write, spend and reconfiguration
 #: is a signed request from that session (``rpc.device_classes``); asking the
@@ -94,13 +94,16 @@ BROWSER_SESSION_CALLER_KIND = "device_session"
 #: operator is speaking (``operator_caller``: scheduled jobs that run a script,
 #: raise a tool policy or delegate; ``operator_root``: an owner-rooted chain of
 #: subagents, schedules and coding harnesses) say no, for this turn and for
-#: every turn it starts, however many hops on. It removes no tool and lowers no
-#: elevation (``full`` is the top rank): the turn runs at ``[permissions] mode``
-#: (a hint above it is refused in :func:`_trusted_elevated_hint`, raising it is
-#: signed), and what that mode asks about is answered with a signature
-#: (``exec.approval.resolve``).
+#: every turn it starts, however many hops on. It removes no tool and caps
+#: elevation at Ask (``on``): reads and read-only commands run, every edit and
+#: every other command asks, whatever ``[permissions] mode`` or a mode left on
+#: the session says, and the answer is a signed ``exec.approval.resolve``. The
+#: work the turn starts carries the same cap. A chat the browser unlocked
+#: (``gateway.chat_unlock``, signed) lifts it to the owner's mode, looked up at
+#: each tool call through the ceiling's ``unlock`` token
+#: (:func:`rpc_turn_authority`).
 BROWSER_SESSION_TURN_AUTHORITY = ToolAuthority(
-    caller_kind=BROWSER_SESSION_CALLER_KIND, elevated="full"
+    caller_kind=BROWSER_SESSION_CALLER_KIND, elevated="on"
 )
 
 _ALLOWED_MEDIA_TYPES = _attachment_ingest.ALLOWED_MEDIA_TYPES
@@ -261,8 +264,24 @@ def _unsigned_browser_session(ctx: RpcContext) -> bool:
     return getattr(ctx.access, "operator_via", None) == "device_session" and ctx.signed is None
 
 
+def browser_session_of(ctx: RpcContext) -> tuple[str, str] | None:
+    """``(device id, device session digest)`` of a browser's passkey session, or ``None``.
+
+    What a chat unlock is keyed by, with the chat (``gateway.chat_unlock``).
+    ``None`` for every other connection, and for one whose session is unknown.
+    """
+    access = ctx.access
+    if getattr(access, "operator_via", None) != "device_session":
+        return None
+    device_id = getattr(access, "device_id", None)
+    session = getattr(access, "device_session", None)
+    if not device_id or not session:
+        return None
+    return str(device_id), str(session)
+
+
 def rpc_turn_authority(
-    ctx: RpcContext, authority: ToolAuthority | None = None
+    ctx: RpcContext, authority: ToolAuthority | None = None, *, session_key: str | None = None
 ) -> ToolAuthority | None:
     """The ceiling a turn this request starts, queues, continues or wakes runs under.
 
@@ -274,10 +293,22 @@ def rpc_turn_authority(
     carried to the work the turn starts (the ceiling's ``caller_kind``), and the
     turn is not the operator's (its origin is withheld too, :func:`_operator_origin`;
     a turn the runtime sends never has one). Any other request: *authority* as given.
+
+    With *session_key*, the chat a browser's own turn runs in, the ceiling also
+    carries the token of that browser session in that chat
+    (``ToolAuthority.unlock``): the same for every such turn, unlocked or not. A
+    goal is not given one: it is stored, and runs locked.
     """
     if not _unsigned_browser_session(ctx):
         return authority
-    return narrow_authority(BROWSER_SESSION_TURN_AUTHORITY, authority)
+    ceiling = BROWSER_SESSION_TURN_AUTHORITY
+    browser = browser_session_of(ctx)
+    if browser is not None and session_key:
+        from agentos.gateway.chat_unlock import get_chat_unlocks
+
+        token = get_chat_unlocks().token_for(*browser, session_key)
+        ceiling = replace(ceiling, unlock=token, unlock_elevated="full")
+    return narrow_authority(ceiling, authority)
 
 
 def _operator_origin(ctx: RpcContext, source_hint: dict[str, Any]) -> OperatorOrigin | None:
@@ -1470,11 +1501,22 @@ async def _sessions_send_impl(
         # An agent's own connection may still run a console turn, but the chain it
         # starts is not yours (``authority.operator_root``).
         route_envelope.runtime_state.agent_connection = _recognized_agent(ctx)
-    authority = rpc_turn_authority(ctx, authority)
+    authority = rpc_turn_authority(ctx, authority, session_key=None if api_turn else key)
     if authority is not None:
         from agentos.tools.authority import AUTHORITY_METADATA_KEY, authority_to_metadata
 
         route_envelope.metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(authority)
+        browser = browser_session_of(ctx)
+        if authority.unlock is not None and browser is not None:
+            # This browser's own turn in this chat: the chat's unlock may lift it
+            # while it lasts, and a turn from the browser keeps the unlock alive.
+            from agentos.gateway.chat_unlock import get_chat_unlocks
+
+            route_envelope.runtime_state.unlock = UnlockRef(
+                token=authority.unlock,
+                elevated=route_envelope.metadata.get("elevated"),
+            )
+            get_chat_unlocks().touch(*browser, key)
 
     capture_controls = _normalize_memory_capture_controls(params)
     input_provenance = capture_controls["input_provenance"]
@@ -2332,6 +2374,13 @@ async def _notify_provider_session_boundary(
             log.warning("sessions.reset.provider_session_switch_failed", error=str(exc))
 
 
+def _lock_chat(key: str, ctx: RpcContext) -> None:
+    """A chat that is reset or deleted locks for every browser that unlocked it."""
+    from agentos.gateway.chat_unlock import announce, get_chat_unlocks
+
+    announce(get_chat_unlocks().end_chat(key), ctx.config)
+
+
 @_d.method("sessions.reset", CONTROL_AND_CHANNEL)
 async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Synchronous session reset.
@@ -2348,6 +2397,7 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
     from agentos.session.models import SessionIntent
 
     key = _require_key(params)
+    _lock_chat(key, ctx)
 
     if ctx.session_manager is None:
         raise RpcUnavailableError("No session manager available")
@@ -2664,6 +2714,7 @@ async def _handle_sessions_delete(params: dict | None, ctx: RpcContext) -> dict:
             # form, the same one storage.delete_session normalizes to; evicting
             # the raw request key would miss every entry.
             canonical = canonicalize_session_key(k)
+            _lock_chat(canonical, ctx)
             # Cancel first: an in-flight turn handler would otherwise keep
             # writing to a session whose rows are about to disappear, and it
             # could repopulate the runtime state evicted on the next line.

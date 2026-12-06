@@ -54,6 +54,10 @@ class AccessContext:
     # Whether that device's own key signed this connection's challenge, as
     # opposed to the connection presenting one of the device's sessions.
     device_signed: bool = False
+    # The digest of the device session this connection presented
+    # (``devices.session_digest``), when a session rather than the device's key
+    # proved it. A chat unlock is keyed by it (``gateway.chat_unlock``).
+    device_session: str | None = None
     # Whether the connection came from this machine with no proxy in between
     # (``devices.is_local_request``). ``None`` where nothing decided it.
     local: bool | None = None

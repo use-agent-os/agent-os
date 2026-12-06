@@ -62,6 +62,7 @@ from agentos.tools.authority import (
     cap_elevated,
     sandbox_required,
     sandbox_requirement_unmet,
+    unlocked_elevation,
 )
 from agentos.tools.batch_slot import wait_for_batch_turn, wait_outside_tool_slot
 from agentos.tools.builtin.artifacts import new_inline_artifact_nonce, publish_inline_artifacts
@@ -244,8 +245,9 @@ def _context_elevated_mode() -> str | None:
         # Started by a sandboxed turn: no elevation routes around the sandbox.
         return None
     if ctx.elevated in ("on", "bypass", "full"):
-        # Capped again: an approval can set ctx.elevated mid-turn.
-        return cap_elevated(ctx.elevated, ctx.authority_ceiling)
+        # Capped again: an approval can set ctx.elevated mid-turn. A browser
+        # chat's unlock is looked up now, at this call, and never kept.
+        return unlocked_elevation(ctx, cap_elevated(ctx.elevated, ctx.authority_ceiling))
     if ctx.session_key and not ctx.owner_dm:
         # Your own direct message runs at exactly the elevation its route set
         # (permissions.owner_dm_mode, capped at the console's default).
@@ -258,7 +260,7 @@ def _context_elevated_mode() -> str | None:
             )
             if mode in ("on", "bypass", "full"):
                 ctx.elevated = mode
-                return mode
+                return unlocked_elevation(ctx, mode)
     return None
 
 
@@ -2072,9 +2074,7 @@ def _command_action(
     # The built-in warnlist is for turns the owner did not start. For the
     # owner, ``permission_modes._IRREVERSIBLE_PATTERNS`` replaces it; a
     # warnlist the owner wrote (``AGENTOS_SAFE_BIN_WARN``) still counts.
-    warned = bool(result.needs_approval) and (
-        mode is None or not get_policy().warnlist_is_builtin
-    )
+    warned = bool(result.needs_approval) and (mode is None or not get_policy().warnlist_is_builtin)
     action = classify_command(command, warned=warned, mode=mode, secret=secret is not None)
     if secret is not None:
         return action, f"touches a protected path: {secret}"
@@ -2215,9 +2215,7 @@ async def _check_exec_approval(
     # undone, a secret file. For the first of those, ``permissions.auto_judge``
     # may answer in the owner's place, from the owner's own words: see
     # ``_judge_allows``.)
-    sandbox_off_requires_approval = (
-        _sandbox_effectively_off() and mode is not PermissionMode.BYPASS
-    )
+    sandbox_off_requires_approval = _sandbox_effectively_off() and mode is not PermissionMode.BYPASS
 
     # A protected path as the target of a destructive command: AgentOS's own
     # vault and config are refused in every mode; any other is asked about
@@ -2325,9 +2323,7 @@ async def _check_exec_approval(
     # there "approve and remember" would otherwise never stop the asking. The
     # cache is this session's, for this command's intent only; the queue's
     # standing auto-approve above stays off without a sandbox.
-    remembered_intent_applies = (
-        not sandbox_off_requires_approval or mode is PermissionMode.AUTO
-    )
+    remembered_intent_applies = not sandbox_off_requires_approval or mode is PermissionMode.AUTO
     if approval_id is None and remembered_intent_applies and not human_only:
         from agentos.sandbox.intent_cache import get_intent_cache
 

@@ -129,9 +129,11 @@ async def test_an_unsigned_browser_session_send_is_not_an_owner_turn() -> None:
     assert not _auto_applies(tool_ctx)
     assert not operator_caller(tool_ctx)
     assert operator_root(tool_ctx) is None
-    # It still chats at the owner's mode, and is asked about what that mode asks.
+    # It still chats, at Ask until the chat is unlocked (``gateway.chat_unlock``),
+    # whatever the owner's mode is.
     assert tool_ctx.interaction_mode is InteractionMode.INTERACTIVE
-    assert tool_ctx.elevated == configured_default_elevated(ctx.config) == "full"
+    assert configured_default_elevated(ctx.config) == "full"
+    assert tool_ctx.elevated == "on"
     assert tool_ctx.allowed_tools is None
     assert not tool_ctx.denied_tools
 

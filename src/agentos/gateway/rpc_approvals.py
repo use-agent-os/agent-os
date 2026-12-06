@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from typing import Any
 
 from agentos.application.approval_events import approval_display_item, approval_terms
@@ -178,12 +179,52 @@ def require_signed_terms(params: dict | None, ctx: RpcContext) -> None:
         )
 
 
+def _prompt_chat(params: dict | None, ctx: RpcContext) -> str | None:
+    """The chat to unlock with this answer (``unlock: true``), or ``None`` for none.
+
+    "Allow and unlock this chat": a browser's signed answer, held to the same
+    ``approvalDigest`` (:func:`require_signed_terms` refuses before the queue is
+    touched, so a digest that is not the prompt's does neither). Only an approval
+    unlocks, only for the browser session that signed it, and only the chat the
+    prompt was raised in. Unsigned, or from any other connection, ``unlock`` is
+    ignored.
+    """
+    if not isinstance(params, dict) or params.get("unlock") is not True or ctx.signed is None:
+        return None
+    if params.get("approved") is not True or not isinstance(params.get("id"), str):
+        return None
+    try:
+        entry = get_approval_queue().get(params["id"])
+    except KeyError:
+        return None
+    session_key = entry.params.get("sessionKey") if isinstance(entry.params, dict) else None
+    return session_key if isinstance(session_key, str) and session_key else None
+
+
+async def _unlocking(
+    answer: Awaitable[dict[str, Any]], params: dict | None, ctx: RpcContext
+) -> dict[str, Any]:
+    """*answer*, then the unlock it asked for; the result gains ``unlock`` when it unlocked."""
+    chat = _prompt_chat(params, ctx)
+    result = await answer
+    if chat is None:
+        return result
+    from agentos.gateway.rpc_chat_unlock import unlock_chat
+
+    status = unlock_chat(ctx, chat)
+    if status is not None and status.get("unlocked"):
+        return {**result, "unlock": status}
+    return result
+
+
 @_d.method("exec.approval.resolve")
 async def _handle_exec_approval_resolve(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     require_human(ctx, "Answering an approval")
     require_signed_terms(params, ctx)
     return await run_idempotent(
-        "exec.approval.resolve", params, lambda: _exec_approval_resolve(params)
+        "exec.approval.resolve",
+        params,
+        lambda: _unlocking(_exec_approval_resolve(params), params, ctx),
     )
 
 
@@ -274,7 +315,9 @@ async def _handle_plugin_approval_resolve(params: dict | None, ctx: RpcContext) 
     require_human(ctx, "Answering an approval")
     require_signed_terms(params, ctx)
     return await run_idempotent(
-        "plugin.approval.resolve", params, lambda: _plugin_approval_resolve(params)
+        "plugin.approval.resolve",
+        params,
+        lambda: _unlocking(_plugin_approval_resolve(params), params, ctx),
     )
 
 

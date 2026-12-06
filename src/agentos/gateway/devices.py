@@ -903,6 +903,16 @@ class DeviceRegistry:
         return True
 
 
+def session_digest(presented: str) -> str:
+    """What the store keeps of a device session: its SHA-256, never the value.
+
+    A connection that came in on a session carries this digest
+    (``AccessContext.device_session``), and a chat unlock is keyed by it
+    (``gateway.chat_unlock``).
+    """
+    return hashlib.sha256(presented.encode("utf-8")).hexdigest()
+
+
 @dataclass
 class _Session:
     digest: str
@@ -959,10 +969,19 @@ class DeviceSessionStore:
                     return session.device_id
         return None
 
+    def device_of(self, digest: str) -> str | None:
+        """The device id of the live session with this digest; using it does not slide it."""
+        now = self._clock_ms()
+        with self._lock:
+            session = self._sessions.get(digest)
+            if session is None or self._expired(session, now):
+                return None
+            return session.device_id
+
     def revoke(self, presented: Any) -> bool:
         if not isinstance(presented, str) or not presented:
             return False
-        digest = hashlib.sha256(presented.encode("utf-8")).hexdigest()
+        digest = session_digest(presented)
         with self._lock:
             return self._sessions.pop(digest, None) is not None
 

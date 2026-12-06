@@ -74,6 +74,27 @@ class ToolAuthority:
     #: memory the same way. A subagent under it runs at the job's elevation
     #: (``authority.inherited_elevation``) while the run lasts.
     job_run: str | None = None
+    #: Set when the creator was a browser's chat (``gateway.chat_unlock``): the token
+    #: the gateway issued for that browser session in that chat, held in memory like
+    #: ``root_token``. Not a bound: ``elevated`` is the locked cap, and the token only
+    #: says where to look, at each tool call, whether the chat is unlocked now.
+    unlock: str | None = None
+    #: The most an unlock lifts the cap to (``authority.unlocked_elevation``); only
+    #: meaningful with ``unlock``.
+    unlock_elevated: str | None = None
+
+
+@dataclass(frozen=True)
+class UnlockRef:
+    """A browser's own chat turn: the unlock it may follow (``gateway.chat_unlock``).
+
+    Set only by the route of a turn the browser's request started, never carried to
+    a turn the runtime derives (queued, woken, goal): those run locked. ``elevated``
+    is the mode the browser asked this turn to run at (``None``: the owner's).
+    """
+
+    token: str
+    elevated: str | None = None
 
 
 @dataclass(frozen=True)
@@ -198,6 +219,8 @@ class ToolContext:
     job_run: str | None = None
     # Set only for a turn the operator started themself (see ``OperatorOrigin``).
     operator_origin: OperatorOrigin | None = None
+    # A browser's own chat turn (see ``UnlockRef``). Set only by the route.
+    unlock: UnlockRef | None = None
     # A console/CLI turn sent over a connection the gateway recognizes as an agent's
     # (agent token, gateway-spawned process, open exec window): never a root of
     # yours (``authority.operator_root``). Set only by the route.

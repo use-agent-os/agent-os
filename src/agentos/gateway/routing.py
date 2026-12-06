@@ -46,6 +46,7 @@ from agentos.tools.types import (
     ToolAuthority,
     ToolContext,
     TurnRequester,
+    UnlockRef,
 )
 
 log = structlog.get_logger(__name__)
@@ -95,12 +96,17 @@ class RouteRuntimeState:
     #: connection the gateway recognizes as an agent's: its turn is no chain of yours
     #: (``authority.operator_root``). Like ``operator_origin``, never persisted.
     agent_connection: bool = False
+    #: Set by ``rpc_sessions`` for a turn a browser's passkey session started in its
+    #: chat: that chat's unlock may lift it (``authority.unlocked_elevation``). Like
+    #: ``operator_origin``, never persisted nor carried to a derived turn.
+    unlock: UnlockRef | None = None
 
     def clear_channel_admission(self) -> None:
         self.channel_admission = None
         self.channel_admission_validator = None
         self.operator_origin = None
         self.requester = None
+        self.unlock = None
 
 
 @dataclass(frozen=True)
@@ -154,10 +160,11 @@ def without_operator_origin(envelope: RouteEnvelope) -> RouteEnvelope:
 
     A wake, a goal continuation, a ``sessions_send`` and any other turn queued on a
     session reuse that session's cached envelope; none of them is the operator's own
-    turn, whoever started the session, nor any one sender's (no ``requester``).
+    turn, whoever started the session, nor any one sender's (no ``requester``), nor
+    a browser's own chat turn (no ``unlock``: it runs locked).
     """
     state = envelope.runtime_state
-    if state.operator_origin is None and state.requester is None:
+    if state.operator_origin is None and state.requester is None and state.unlock is None:
         return envelope
     return replace(
         envelope,
@@ -513,9 +520,9 @@ def tool_context_from_envelope(
             # Created from your own direct message: never above what it may do
             # unattended now, whatever the policy stored when the job was made.
             capped = owner_dm_cron_elevation(owner_dm_mode, default_elevated)
-            if capped is not None and _ELEVATION_RANK.get(
-                cron_elevated, 0
-            ) < _ELEVATION_RANK.get(capped, 0):
+            if capped is not None and _ELEVATION_RANK.get(cron_elevated, 0) < _ELEVATION_RANK.get(
+                capped, 0
+            ):
                 # A cap only lowers: a job you set to Ask stays at Ask.
                 capped = cron_elevated
             if capped != cron_elevated:
@@ -649,6 +656,7 @@ def tool_context_from_envelope(
             else False
         ),
         owner_dm=owner_dm,
+        unlock=envelope.runtime_state.unlock if caller_kind is CallerKind.WEB else None,
         # A child of a scheduled run carries the marker on its route, and
         # passes it on to its own children, however deep.
         scheduled_run=(

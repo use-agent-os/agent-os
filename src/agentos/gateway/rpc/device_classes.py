@@ -88,9 +88,13 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "chat.entry",
         "chat.history",
         "chat.inject",
+        # No cap to lift on a device's connection: these answer ``applies: false``.
+        "chat.lock",
         "chat.send",
         "chat.suggestNext",
         "chat.thinking",
+        "chat.unlock",
+        "chat.unlock.status",
         "checkpoints.diff",
         "checkpoints.rollback",
         "checkpoints.summary",
@@ -443,9 +447,12 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "chat.abort",
         "chat.entry",
         "chat.history",
+        # Locking a chat is the safe direction (``gateway.chat_unlock``).
+        "chat.lock",
         "chat.send",
         "chat.suggestNext",
         "chat.thinking",
+        "chat.unlock.status",
         "checkpoints.diff",
         "checkpoints.summary",
         "commands.list_for_surface",
@@ -663,6 +670,9 @@ _BROWSER_SIGNED: frozenset[str] = frozenset(
         # Writes a row of any role into a session's transcript, which the
         # operator's next turn reads as its own history.
         "chat.inject",
+        # Lets the chat's turns run at the owner's mode instead of Ask, for a while
+        # (``gateway.chat_unlock``).
+        "chat.unlock",
         "checkpoints.rollback",
         "config.apply",
         "config.patch",

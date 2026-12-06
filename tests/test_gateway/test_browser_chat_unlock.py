@@ -1,0 +1,716 @@
+"""A browser chat asks before it changes anything, until the passkey unlocks that chat.
+
+With ``[auth.devices] mode = "required"`` a turn a browser's passkey session
+starts unsigned runs at Ask whatever ``[permissions] mode`` says, and so does
+the work it starts. ``chat.unlock`` (signed), or ``unlock: true`` on a signed
+approval answer, lifts that one chat, for that one browser session, to the
+owner's mode for a while (``gateway.chat_unlock``). The lift is looked up at
+each tool call, so every way an unlock ends bites on the next call of a turn
+already running.
+
+These run the real dispatcher with a real software passkey, the real
+``sessions.send`` route, and the real shell and file tools' decision.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from gateway_turn_rig import wait_for
+from pydantic import ValidationError
+
+from agentos import goals
+from agentos.gateway import chat_unlock, websocket
+from agentos.gateway.agent_tasks import get_agent_task_registry
+from agentos.gateway.approval_queue import get_approval_queue
+from agentos.gateway.chat_unlock import ChatUnlocks, get_chat_unlocks
+from agentos.gateway.config import DevicesConfig, GatewayConfig, PermissionsConfig
+from agentos.gateway.devices import session_digest
+from agentos.gateway.routing import (
+    build_subagent_route_envelope,
+    build_web_route_envelope,
+    tool_context_from_envelope,
+)
+from agentos.gateway.rpc import RpcContext, get_dispatcher
+from agentos.gateway.rpc.device_classes import device_method_class
+from agentos.permission_judge import owner_turn
+from agentos.permission_modes import PermissionMode
+from agentos.tools.authority import (
+    AUTHORITY_METADATA_KEY,
+    authority_from_context,
+    authority_from_stored_metadata,
+    authority_to_metadata,
+    context_elevated,
+    operator_caller,
+    operator_root,
+    stored_authority_metadata,
+    stored_metadata,
+)
+from agentos.tools.builtin import control, filesystem, shell
+from agentos.tools.types import ToolContext, current_tool_context
+from tests.test_gateway.test_browser_session_turn import (
+    _auto_applies,
+    _d1_stands,  # noqa: F401 - the stand-in device ``d1`` stands
+    browser,  # noqa: F401
+)
+from tests.test_gateway.test_rpc_sessions import (
+    FakeSession,
+    FakeSessionManager,
+    _RecordingTurnRunner,
+)
+from tests.test_gateway.test_signed_requests import _Clock, clock  # noqa: F401
+from tests.test_gateway.test_wake_ceiling_carryover import (
+    CONSOLE,
+    _Console,
+    _goal_service,
+    _GoalStorage,
+    _storage,
+)
+from tests.test_gateway.test_webauthn_devices import Passkey
+from tests.test_gateway.test_webauthn_signed_requests import Browser
+from tests.test_tools.test_cron_from_your_dm import (
+    _SCHEDULE,
+    _TASK,
+    _call,
+    _runtime_run_ctx,
+    approvers,  # noqa: F401
+    sched,  # noqa: F401
+)
+from tests.test_tools.test_permission_mode_gates import _asked, layout  # noqa: F401
+
+CHAT = "agent:main:chat-a"
+OTHER_CHAT = "agent:main:chat-b"
+posix_shell = pytest.mark.skipif(os.name != "posix", reason="POSIX shell semantics")
+
+
+@pytest.fixture(autouse=True)
+def unlocks(clock: _Clock, monkeypatch: pytest.MonkeyPatch) -> ChatUnlocks:  # noqa: F811
+    """A store of its own, on the test's clock."""
+    store = ChatUnlocks(clock_ms=clock)
+    monkeypatch.setattr(chat_unlock, "_store", store)
+    # The web console waits on the queue for its answer; here the tool returns at once.
+    monkeypatch.setattr(shell, "_wait_for_inline_browser_approval", lambda background: False)
+    return store
+
+
+@pytest.fixture
+def owner(browser: Browser, monkeypatch: pytest.MonkeyPatch) -> Browser:  # noqa: F811
+    """The paired browser on a gateway whose owner runs at Auto."""
+    browser.config.permissions = PermissionsConfig(mode="auto")
+    monkeypatch.setattr(control, "_gateway_config", browser.config)
+    return browser
+
+
+def _session(browser: Browser, device_id: str | None = None) -> str:  # noqa: F811
+    """A live device session of the browser's device (as signing in makes): its digest."""
+    value, _ = browser.registry.sessions.mint(device_id or browser.id)
+    return session_digest(value)
+
+
+def _conn(
+    browser: Browser,  # noqa: F811
+    runner: _RecordingTurnRunner,
+    session: str,
+    device_id: str | None = None,
+) -> RpcContext:
+    """A connection of that device session, as the WebSocket handshake makes it."""
+    access = replace(browser.context(device_id).access, device_session=session)
+    ctx = RpcContext(
+        conn_id=f"conn-{session[:8]}", access=access, config=browser.config, turn_runner=runner
+    )
+    ctx.session_manager = FakeSessionManager(
+        [FakeSession(session_key=CHAT), FakeSession(session_key=OTHER_CHAT)]
+    )
+    return ctx
+
+
+async def _turn(ctx: RpcContext, key: str = CHAT, **params: Any) -> ToolContext:
+    """The tool context of the turn an unsigned ``sessions.send`` starts in *key*."""
+    runner = ctx.turn_runner
+    before = len(runner.run_calls)
+    res = await get_dispatcher().dispatch(
+        "s", "sessions.send", {"key": key, "message": "hi", **params}, ctx
+    )
+    assert res.ok, res.error
+    task = get_agent_task_registry().get(key)
+    if task is not None:
+        await task
+    assert len(runner.run_calls) == before + 1
+    tool_ctx = runner.run_calls[-1]["tool_context"]
+    assert isinstance(tool_ctx, ToolContext)
+    return tool_ctx
+
+
+async def _unlock(browser: Browser, ctx: RpcContext, key: str = CHAT) -> Any:  # noqa: F811
+    request = browser.envelope("chat.unlock", {"sessionKey": key})
+    return await get_dispatcher().dispatch("u", "chat.unlock", request, ctx)
+
+
+async def _runs(tool_ctx: ToolContext, ws: Path, command: str) -> bool:
+    """Whether the shell tool runs *command* in this turn without asking first."""
+    tool_ctx.workspace_dir = str(ws)
+    token = current_tool_context.set(tool_ctx)
+    elevate = shell._elevate_current_call.set(False)
+    try:
+        out = await shell.exec_command(command, workdir=str(ws))
+    finally:
+        shell._elevate_current_call.reset(elevate)
+        current_tool_context.reset(token)
+    return not _asked(out)
+
+
+async def _writes(tool_ctx: ToolContext, path: Path) -> bool:
+    """Whether the file tool writes *path* in this turn without asking first."""
+    tool_ctx.workspace_dir = str(path.parent)
+    token = current_tool_context.set(tool_ctx)
+    try:
+        out = await filesystem.write_file(path=str(path), content="x")
+    finally:
+        current_tool_context.reset(token)
+    return not _asked(out)
+
+
+def _route(envelope: Any) -> ToolContext:
+    """The tool context the runtime builds for *envelope*, on a gateway set to Bypass."""
+    return tool_context_from_envelope(envelope, default_elevated="full")
+
+
+async def _goal(ctx: RpcContext) -> ToolContext:
+    """The turn a goal this connection sets runs, queued behind the owner's busy turn."""
+    console = _Console(_storage())
+    await console.hold_console()
+    goals.set_goal_service(_goal_service(_GoalStorage(), console.runtime))
+    try:
+        res = await get_dispatcher().dispatch(
+            "g", "goal.command", {"key": CONSOLE, "args": "tidy the notes"}, ctx
+        )
+        assert res.ok, res.error
+        console.gate.set()
+        await wait_for(lambda: len(console.seen) >= 2)
+    finally:
+        goals.set_goal_service(None)
+    return _route(console.seen[-1])
+
+
+def _mode(tool_ctx: ToolContext) -> PermissionMode | None:
+    token = current_tool_context.set(tool_ctx)
+    try:
+        return shell._permission_mode()
+    finally:
+        current_tool_context.reset(token)
+
+
+# ── Locked by default ────────────────────────────────────────────────────────
+
+
+@posix_shell
+@pytest.mark.parametrize("owner_mode", ["auto", "bypass"])
+async def test_a_locked_browser_turn_asks_before_an_edit_or_a_command_and_not_a_read(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+    owner_mode: str,
+) -> None:
+    owner.config.permissions = PermissionsConfig(mode=owner_mode)
+    ws = layout["workspace"]
+    turn = await _turn(_conn(owner, _RecordingTurnRunner(), _session(owner)))
+
+    assert _mode(turn) is PermissionMode.ASK
+    assert await _runs(turn, ws, "ls")
+    assert await _runs(turn, ws, "cat notes.txt")
+    assert not await _runs(turn, ws, "touch made.txt")
+    assert not await _writes(turn, ws / "written.txt")
+    assert not (ws / "made.txt").exists() and not (ws / "written.txt").exists()
+
+
+async def test_a_mode_left_on_the_chat_does_not_lift_a_locked_browser_turn(
+    owner: Browser,
+) -> None:
+    """An older config (sandbox posture, no ``mode``) falls back to the session's mode."""
+    owner.config.permissions = PermissionsConfig(default_mode="off")
+    get_approval_queue().set_elevated_mode(CHAT, "full")
+    try:
+        browser_turn = await _turn(_conn(owner, _RecordingTurnRunner(), _session(owner)))
+        assert context_elevated(browser_turn) == "on"
+
+        # The owner's own connection keeps the mode it set on the session.
+        desktop = _conn(owner, _RecordingTurnRunner(), _session(owner))
+        desktop.access = replace(desktop.access, operator_via="desktop", device_id=None)
+        assert context_elevated(await _turn(desktop)) == "full"
+    finally:
+        get_approval_queue().set_elevated_mode(CHAT, None)
+
+
+async def test_work_a_locked_browser_turn_starts_is_capped_the_same(owner: Browser) -> None:
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    turn = await _turn(ctx)
+    captured = authority_from_context(turn)
+    assert captured is not None and captured.elevated == "on"
+
+    # A subagent it spawns: Ask, not the no-mode posture that runs commands unasked.
+    child = tool_context_from_envelope(
+        build_subagent_route_envelope(
+            session_key="agent:main:subagent:x", parent_session_key=CHAT, authority=captured
+        ),
+        default_elevated="full",
+    )
+    assert _mode(child) is PermissionMode.ASK
+
+    # A turn it queues on another session, through the real task runtime.
+    console = _Console(_storage())
+    await console.hold_console()
+    hop = _route(await console.wake(authority=captured))
+    assert context_elevated(hop) == "on"
+
+    # A goal it sets.
+    assert context_elevated(await _goal(ctx)) == "on"
+
+
+# ── Unlocking ────────────────────────────────────────────────────────────────
+
+
+async def test_chat_unlock_unsigned_is_refused(owner: Browser) -> None:
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+
+    res = await get_dispatcher().dispatch("u", "chat.unlock", {"sessionKey": CHAT}, ctx)
+
+    assert res.ok is False and res.error.code == "device.signature_required"
+    assert context_elevated(await _turn(ctx)) == "on"
+
+
+@posix_shell
+async def test_a_signed_unlock_runs_the_next_turn_at_the_owners_mode_and_not_above(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ws = layout["workspace"]
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+
+    res = await _unlock(owner, ctx)
+    assert res.ok, res.error
+    assert res.payload["unlocked"] is True and res.payload["applies"] is True
+    assert res.payload["mode"] == "auto" and res.payload["sessionKey"] == CHAT
+    now = get_chat_unlocks()._clock_ms()
+    assert res.payload["idleExpiresAt"] == now + 15 * 60_000
+    assert res.payload["expiresAt"] == now + 8 * 3_600_000
+
+    turn = await _turn(ctx)
+    # Auto, the owner's mode: never Bypass.
+    assert context_elevated(turn) == "bypass"
+    assert _mode(turn) is PermissionMode.AUTO
+    assert await _runs(turn, ws, "touch made.txt")
+    assert await _writes(turn, ws / "written.txt")
+    # What Auto still asks about still asks.
+    assert not await _runs(turn, ws, "rm -rf build")
+    assert (ws / "build").is_dir()
+
+
+async def test_an_unlock_follows_the_owners_mode_down(owner: Browser) -> None:
+    """Never above the owner's configured mode, as it is at the tool call."""
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    assert (await _unlock(owner, ctx)).ok
+    turn = await _turn(ctx)
+    assert context_elevated(turn) == "bypass"
+
+    owner.config.permissions = PermissionsConfig(mode="ask")
+
+    assert context_elevated(turn) == "on"
+
+
+async def test_a_browser_turn_that_asked_for_ask_stays_at_ask_when_unlocked(
+    owner: Browser,
+) -> None:
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    assert (await _unlock(owner, ctx)).ok
+
+    turn = await _turn(ctx, _source={"permissionMode": "ask"})
+
+    assert context_elevated(turn) == "on"
+
+
+async def test_an_unlock_is_for_one_chat_one_browser_and_one_device_session(
+    owner: Browser,
+) -> None:
+    session = _session(owner)
+    ctx = _conn(owner, _RecordingTurnRunner(), session)
+    assert (await _unlock(owner, ctx)).ok
+    assert context_elevated(await _turn(ctx)) == "bypass"
+
+    # Another chat of the same browser session.
+    assert context_elevated(await _turn(ctx, OTHER_CHAT)) == "on"
+    # Another device session of the same device (another tab that signed in again).
+    again = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    assert context_elevated(await _turn(again)) == "on"
+    # Another browser.
+    other = Passkey()
+    other_id = owner.registry.add(
+        label="tablet", pubkey=other.spki, key_format="webauthn", credential_id=other.credential_id
+    ).device_id
+    elsewhere = _conn(owner, _RecordingTurnRunner(), _session(owner, other_id), other_id)
+    assert context_elevated(await _turn(elsewhere)) == "on"
+
+    status = await get_dispatcher().dispatch(
+        "st", "chat.unlock.status", {"sessionKey": CHAT}, again
+    )
+    assert status.ok and status.payload["unlocked"] is False and status.payload["applies"] is True
+
+
+async def test_an_unlocked_turn_is_still_not_the_owners_own(owner: Browser) -> None:
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    assert (await _unlock(owner, ctx)).ok
+
+    turn = await _turn(ctx)
+
+    assert context_elevated(turn) == "bypass"
+    assert turn.operator_origin is None
+    assert not owner_turn(turn)
+    assert not _auto_applies(turn)
+    assert not operator_caller(turn)
+    assert operator_root(turn) is None
+    # Every signed method still needs its own signature.
+    res = await get_dispatcher().dispatch(
+        "c", "config.set", {"path": "permissions.mode", "value": "bypass"}, ctx
+    )
+    assert res.ok is False and res.error.code == "device.signature_required"
+
+
+async def test_an_unlock_changes_no_turns_standing(owner: Browser) -> None:
+    """A locked and an unlocked turn of one browser session in one chat steer each other;
+    neither has the standing of the owner's own turn (``task_runtime.same_standing``)."""
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    locked = await _turn(ctx)
+    assert (await _unlock(owner, ctx)).ok
+    unlocked = await _turn(ctx)
+
+    assert context_elevated(locked) == context_elevated(unlocked) == "bypass"
+    assert locked.authority_ceiling == unlocked.authority_ceiling is not None
+    desktop = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    desktop.access = replace(desktop.access, operator_via="desktop", device_id=None)
+    assert (await _turn(desktop)).authority_ceiling is None
+
+
+# ── Endings: each locks the chat, and a running turn asks at its next call ─────
+
+
+async def _unlocked_turn(owner: Browser) -> tuple[RpcContext, ToolContext]:  # noqa: F811
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    assert (await _unlock(owner, ctx)).ok
+    turn = await _turn(ctx)
+    assert context_elevated(turn) == "bypass"
+    return ctx, turn
+
+
+async def test_the_unlock_lapses_after_the_idle_time_and_a_turn_slides_it(
+    owner: Browser,
+    clock: _Clock,  # noqa: F811
+) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+
+    clock.now += 14 * 60_000
+    await _turn(ctx)  # a turn from this browser in this chat starts the idle time again
+    clock.now += 14 * 60_000
+    assert context_elevated(turn) == "bypass"
+
+    clock.now += 60_000
+    assert context_elevated(turn) == "on"
+
+
+async def test_the_unlock_ends_at_the_most_hours_however_busy_the_chat(
+    owner: Browser,
+    clock: _Clock,  # noqa: F811
+) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+    for _ in range(8 * 5):
+        clock.now += 12 * 60_000
+        await _turn(ctx)
+    assert context_elevated(turn) == "on"
+
+
+async def test_chat_lock_locks_a_running_turn_at_its_next_tool_call(owner: Browser) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+
+    res = await get_dispatcher().dispatch("l", "chat.lock", {"sessionKey": CHAT}, ctx)
+
+    assert res.ok, res.error
+    assert res.payload["unlocked"] is False and res.payload["applies"] is True
+    assert context_elevated(turn) == "on"
+
+
+async def test_signing_out_locks_the_chat(owner: Browser) -> None:
+    value, _ = owner.registry.sessions.mint(owner.id)
+    ctx = _conn(owner, _RecordingTurnRunner(), session_digest(value))
+    assert (await _unlock(owner, ctx)).ok
+    turn = await _turn(ctx)
+    assert context_elevated(turn) == "bypass"
+
+    assert owner.registry.sessions.revoke(value)  # what ``/devices/session/end`` does
+
+    assert context_elevated(turn) == "on"
+
+
+async def test_the_device_session_ending_locks_the_chat(owner: Browser) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+    sessions = owner.registry.sessions
+    sessions._clock_ms = lambda: 10**15  # the device session is long past its limits
+
+    assert context_elevated(turn) == "on"
+
+
+async def test_revoking_the_device_locks_the_chat(owner: Browser) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+
+    assert await websocket.revoke_device(owner.id) is not None
+
+    assert context_elevated(turn) == "on"
+    assert get_chat_unlocks()._unlocks == {}
+
+
+async def test_a_device_that_stops_standing_locks_the_chat(
+    owner: Browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+
+    monkeypatch.setattr(owner.registry, "state", lambda: "tampered")
+
+    assert context_elevated(turn) == "on"
+
+
+@pytest.mark.parametrize(
+    ("method", "params"), [("sessions.reset", {"key": CHAT}), ("sessions.delete", {"key": CHAT})]
+)
+async def test_resetting_or_deleting_the_chat_locks_it(
+    owner: Browser, method: str, params: dict[str, Any]
+) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+    desktop = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    desktop.access = replace(desktop.access, operator_via="desktop", device_id=None)
+
+    await get_dispatcher().dispatch("r", method, params, desktop)
+
+    assert context_elevated(turn) == "on"
+
+
+async def test_a_gateway_restart_forgets_every_unlock(owner: Browser) -> None:
+    """Memory only: a new store knows no token, and storage never keeps one."""
+    ctx, turn = await _unlocked_turn(owner)
+    ceiling = turn.authority_ceiling
+    assert ceiling is not None and ceiling.unlock
+    stored = stored_metadata({AUTHORITY_METADATA_KEY: authority_to_metadata(ceiling)})
+    assert "unlock" not in stored[AUTHORITY_METADATA_KEY]
+
+    chat_unlock._store = ChatUnlocks()
+
+    assert context_elevated(turn) == "on"
+
+
+# ── Work that outlives the sitting ───────────────────────────────────────────
+
+
+async def test_work_an_unlocked_turn_stores_runs_locked_later(owner: Browser) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+    captured = authority_from_context(turn)
+    assert captured is not None and captured.unlock and captured.elevated == "on"
+
+    # What the task ledger and the goal store keep, read back.
+    kept = authority_from_stored_metadata(
+        {AUTHORITY_METADATA_KEY: stored_authority_metadata(captured)}
+    )
+    assert kept is not None and kept.unlock is None and kept.elevated == "on"
+
+    # A goal it sets runs locked, even while the chat is still unlocked.
+    goal = await _goal(ctx)
+    assert goal.authority_ceiling is not None and goal.authority_ceiling.unlock is None
+    assert context_elevated(goal) == "on"
+
+    # A turn it queues on its own chat, or another, runs locked too: only the
+    # browser's own turns follow the unlock.
+    queued = build_web_route_envelope(session_key=CHAT, conn_id="c")
+    queued.metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(captured)
+    hop = tool_context_from_envelope(queued, default_elevated="bypass")
+    assert context_elevated(hop) == "on"
+    assert authority_from_context(hop).unlock is None
+
+
+async def test_a_job_an_unlocked_turn_schedules_runs_locked_later(
+    owner: Browser,
+    sched: Any,  # noqa: F811
+) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+
+    added = await _call(
+        turn, action="add", schedule=_SCHEDULE, task=_TASK, job_kind="agent_turn", agent_id="main"
+    )
+
+    job = await sched.get_job(added["job_id"])
+    assert job.tool_policy["elevated"] == "off"
+    run = _runtime_run_ctx(job, mode=None)
+    assert context_elevated(run) is None
+    assert "exec_command" in run.denied_tools or "exec_command" not in (run.allowed_tools or ())
+
+
+async def test_a_subagent_of_an_unlocked_turn_follows_the_live_unlock(owner: Browser) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+    child = tool_context_from_envelope(
+        build_subagent_route_envelope(
+            session_key="agent:main:subagent:y",
+            parent_session_key=CHAT,
+            authority=authority_from_context(turn),
+        ),
+        default_elevated="full",
+    )
+    assert context_elevated(child) == "bypass"
+
+    await get_dispatcher().dispatch("l", "chat.lock", {"sessionKey": CHAT}, ctx)
+
+    assert context_elevated(child) == "on"
+
+
+# ── Unlocking from the approval card ─────────────────────────────────────────
+
+
+def _prompt(key: str = CHAT) -> tuple[str, str]:
+    from agentos.application.approval_events import approval_terms
+
+    queue = get_approval_queue()
+    approval_id = queue.request(
+        namespace="exec",
+        params={"toolName": "exec_command", "command": "touch x", "sessionKey": key},
+    )
+    entry = queue.get(approval_id)
+    return approval_id, approval_terms(entry.approval_id, entry.namespace, entry.params)["digest"]
+
+
+async def test_allow_and_unlock_answers_the_prompt_and_unlocks_the_chat(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    approval_id, digest = _prompt()
+    params = {"id": approval_id, "approved": True, "approvalDigest": digest, "unlock": True}
+
+    res = await get_dispatcher().dispatch(
+        "a", "exec.approval.resolve", owner.envelope("exec.approval.resolve", params), ctx
+    )
+
+    assert res.ok, res.error
+    assert get_approval_queue().get(approval_id).approved is True
+    assert res.payload["unlock"]["unlocked"] is True
+    assert res.payload["unlock"]["sessionKey"] == CHAT
+    assert context_elevated(await _turn(ctx)) == "bypass"
+
+
+async def test_an_answer_signed_for_other_terms_neither_answers_nor_unlocks(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    approval_id, _digest = _prompt()
+    params = {"id": approval_id, "approved": True, "approvalDigest": "0" * 64, "unlock": True}
+
+    res = await get_dispatcher().dispatch(
+        "a", "exec.approval.resolve", owner.envelope("exec.approval.resolve", params), ctx
+    )
+
+    assert res.ok is False and res.error.code == "approval.terms_changed"
+    assert not get_approval_queue().get(approval_id).resolved
+    assert context_elevated(await _turn(ctx)) == "on"
+
+
+async def test_allow_once_does_not_unlock(owner: Browser, layout: dict[str, Path]) -> None:  # noqa: F811
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    approval_id, digest = _prompt()
+    params = {"id": approval_id, "approved": True, "approvalDigest": digest}
+
+    res = await get_dispatcher().dispatch(
+        "a", "exec.approval.resolve", owner.envelope("exec.approval.resolve", params), ctx
+    )
+
+    assert res.ok, res.error
+    assert "unlock" not in res.payload
+    assert context_elevated(await _turn(ctx)) == "on"
+
+
+# ── Wire, config, classes ────────────────────────────────────────────────────
+
+
+async def test_unlocking_and_locking_tell_only_that_device_sessions_connections(
+    owner: Browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = _session(owner)
+    other = _session(owner)
+
+    class _Conn:
+        def __init__(self, session: str) -> None:
+            self.access = replace(owner.ctx.access, device_session=session)
+            self._cut_off = False
+            self.events: list[tuple[str, Any]] = []
+
+        def post_event(self, event: str, payload: Any) -> bool:
+            self.events.append((event, payload))
+            return True
+
+    mine, theirs = _Conn(session), _Conn(other)
+    monkeypatch.setattr(websocket._registry, "all", lambda: [mine, theirs])
+    ctx = _conn(owner, _RecordingTurnRunner(), session)
+
+    assert (await _unlock(owner, ctx)).ok
+    await get_dispatcher().dispatch("l", "chat.lock", {"sessionKey": CHAT}, ctx)
+
+    assert [(e, p["unlocked"]) for e, p in mine.events] == [
+        ("chat.unlock.changed", True),
+        ("chat.unlock.changed", False),
+    ]
+    assert theirs.events == []
+
+
+async def test_status_says_when_unlocking_is_off(owner: Browser) -> None:
+    owner.config.auth.devices = DevicesConfig(mode="required", unlock_idle_minutes=0)
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+
+    res = await _unlock(owner, ctx)
+
+    assert res.ok, res.error
+    assert res.payload["unlocked"] is False and res.payload["available"] is False
+    assert res.payload["idleMinutes"] == 0 and res.payload["maxHours"] == 8
+    assert context_elevated(await _turn(ctx)) == "on"
+
+
+@pytest.mark.parametrize("via", ["device", "desktop", "remote"])
+async def test_the_methods_do_not_apply_to_a_connection_without_a_cap(via: str) -> None:
+    ctx = RpcContext(conn_id="c", access=_plain(via), config=GatewayConfig())
+    for method in ("chat.unlock", "chat.lock", "chat.unlock.status"):
+        res = await get_dispatcher().dispatch("m", method, {"sessionKey": CHAT}, ctx)
+        assert res.ok, (method, res.error)
+        assert res.payload["applies"] is False and res.payload["unlocked"] is False
+
+
+def _plain(via: str) -> Any:
+    from agentos.gateway.access import ConnectionSurface
+    from agentos.gateway.auth import AccessContext
+
+    return AccessContext(
+        surface=ConnectionSurface.CONTROL,
+        admitted=True,
+        credential_verified=True,
+        operator_via=via,
+        device_id="d1" if via == "device" else None,
+    )
+
+
+def test_the_methods_are_classed_for_both_kinds_of_device() -> None:
+    assert device_method_class("chat.unlock", "device_session") == "signed"
+    assert device_method_class("chat.lock", "device_session") == "session"
+    assert device_method_class("chat.unlock.status", "device_session") == "session"
+    for method in ("chat.unlock", "chat.lock", "chat.unlock.status"):
+        assert device_method_class(method, "device") == "session"
+
+
+def test_the_unlock_settings_default_and_validate() -> None:
+    devices = DevicesConfig()
+    assert (devices.unlock_idle_minutes, devices.unlock_max_hours) == (15, 8)
+    for bad in ({"unlock_idle_minutes": -1}, {"unlock_max_hours": 0}):
+        with pytest.raises(ValidationError):
+            DevicesConfig(**bad)
