@@ -89,6 +89,18 @@ export const webChat = defineNamespace('webChat', {
   queuedToast: 'Queued ({count}/{max})',
   capabilities: 'Capabilities',
   permissionMode: 'Permission mode',
+  // The lock chip (a paired browser's chats only)
+  unlockOff: 'Locked',
+  unlockOn: 'Unlocked · {minutes} min',
+  unlockShort: '{minutes} min',
+  unlockAction: 'Unlock',
+  unlockLock: 'Lock now',
+  unlockStateOff: 'This chat is locked: the agent asks before it changes anything.',
+  unlockStateOn:
+    'This chat is unlocked for {minutes} more min: the agent works at this gateway’s permission mode ({mode}).',
+  unlockAnnounceOn: 'Chat unlocked.',
+  unlockAnnounceOff: 'Chat locked: the agent asks before it changes anything.',
+  unlockFailed: 'Couldn’t change the chat’s lock: {message}',
   permissionModeOtherGateway: 'Only on the gateway that served this page',
   permissionModeAboveGateway:
     'A paired browser cannot go above the gateway’s own permission mode. Pick that mode or a lower one here, or change it from the desktop app.',

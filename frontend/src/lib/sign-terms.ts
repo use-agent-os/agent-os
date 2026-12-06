@@ -83,6 +83,27 @@ export function isApproval(method: string): boolean {
   return Object.hasOwn(APPROVALS, method) || PROMPT_ANSWERS.has(method)
 }
 
+/** Lets one chat of a paired browser run at the gateway's permission mode for a while. */
+export const CHAT_UNLOCK = 'chat.unlock'
+
+/**
+ * What an unlock grants, as the gateway says it now (`chat.unlock.status`):
+ * the chat, the gateway's permission mode, how long the chat may sit idle,
+ * and how long the unlock lasts at most. Read by the caller and handed in:
+ * the signed params name only the chat.
+ */
+export interface UnlockTerms {
+  sessionKey: string
+  mode: string
+  idleMinutes: number
+  maxHours: number
+}
+
+/** Whether `method` is signed only with words of its own: never shown value by value. */
+export function needsWords(method: string): boolean {
+  return isApproval(method) || method === CHAT_UNLOCK
+}
+
 /**
  * Set when a term had to be shortened to fit. A request with a shortened
  * term is not described, and so not signed: what was left out is signed
@@ -2297,20 +2318,92 @@ function commandShown(c: Row, rest: string): CommandShown | null {
   }
 }
 
+const UNLOCK_MODES: Readonly<Record<string, string>> = {
+  ask: 'Ask',
+  auto: 'Auto',
+  bypass: 'Bypass',
+}
+
+/** The longest chat key named on the sheet; a longer one is not signed. */
+const MAX_CHAT_KEY_SHOWN = 200
+
+/** A chat key as the sheet names it, or null for one it cannot show whole. */
+function chatKey(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim() || value.length > MAX_CHAT_KEY_SHOWN) return null
+  const shown = ascii(value)
+  return shown === value ? shown : null
+}
+
+/**
+ * The lines of an unlock, from the gateway's own terms, or null for terms of
+ * a shape it does not send. The chat they name must be `sessionKey`.
+ */
+function unlockLines(unlock: UnlockTerms | null, sessionKey: string): string[] | null {
+  if (!unlock || unlock.sessionKey !== sessionKey) return null
+  const mode = Object.hasOwn(UNLOCK_MODES, unlock.mode) ? UNLOCK_MODES[unlock.mode] : undefined
+  const idle = unlock.idleMinutes
+  const hours = unlock.maxHours
+  if (!mode || !Number.isInteger(idle) || idle <= 0) return null
+  if (typeof hours !== 'number' || !Number.isFinite(hours) || hours <= 0) return null
+  const lines = [
+    `Let this chat run commands and change files at this gateway's permission mode (${mode}) until it has been idle for ${plural(idle, 'minute', 'minutes')}, and for ${plural(hours, 'hour', 'hours')} at most.`,
+    `Chat: ${sessionKey}, from this browser only.`,
+  ]
+  if (unlock.mode === 'bypass') lines.push('In Bypass, its commands run WITHOUT asking you.')
+  else
+    lines.push(
+      'What that mode still asks about (a command that cannot be undone, a protected path) still asks.',
+    )
+  lines.push(
+    'It does not unlock money, keys or settings: trading and wallet writes, config, environment, skills, agents, schedules and pairing still ask for your passkey each time.',
+    'Lock now ends it at once, as does signing out.',
+  )
+  return lines
+}
+
+/** `chat.unlock`: one chat, named and nothing else, and the gateway's terms for it. */
+function describeUnlock(params: Row, unlock: UnlockTerms | null): DescribedRequest {
+  if (Object.keys(params).some((key) => key !== 'sessionKey'))
+    return { ok: false, reason: 'unsupported' }
+  const key = chatKey(params.sessionKey)
+  if (!key) return { ok: false, reason: 'unsupported' }
+  if (!unlock) return { ok: false, reason: 'unsupported' }
+  const lines = unlockLines(unlock, key)
+  if (!lines) return { ok: false, reason: 'mismatch' }
+  return {
+    ok: true,
+    reason: `unlock this chat until it has been idle for ${plural(unlock.idleMinutes, 'minute', 'minutes')}`,
+    lines: ['UNLOCK this chat on your AgentOS gateway.', ...lines],
+  }
+}
+
 /**
  * An answer to an approval prompt, from the prompt's canonical terms and the
  * answer's own params. `mismatch` for terms that are not this prompt's or
  * not of the shape the gateway writes; `unsupported` for an answer that
- * carries what there are no words for.
+ * carries what there are no words for. An answer that also unlocks the chat
+ * (`unlock: true`) is worded with `unlock`, the gateway's terms for the chat
+ * the prompt came from.
  */
-function describePrompt(method: string, params: Row, canonical: Row | null): DescribedRequest {
+function describePrompt(
+  method: string,
+  params: Row,
+  canonical: Row | null,
+  unlock: UnlockTerms | null,
+): DescribedRequest {
   const plugin = method === 'plugin.approval.resolve'
   const known = new Set(
     plugin
-      ? ['id', 'approvalDigest', 'approved']
-      : ['id', 'approvalDigest', 'approved', 'allowAlways', 'rememberIntent', 'payload'].concat(
-          Object.keys(ELEVATIONS),
-        ),
+      ? ['id', 'approvalDigest', 'approved', 'unlock']
+      : [
+          'id',
+          'approvalDigest',
+          'approved',
+          'allowAlways',
+          'rememberIntent',
+          'payload',
+          'unlock',
+        ].concat(Object.keys(ELEVATIONS)),
   )
   if (Object.keys(params).some((key) => !known.has(key)))
     return { ok: false, reason: 'unsupported' }
@@ -2386,9 +2479,27 @@ function describePrompt(method: string, params: Row, canonical: Row | null): Des
     if (!isRow(params.payload)) return { ok: false, reason: 'unsupported' }
     lines.push('With the answers you entered in its form (shown below, value by value).')
   }
+  // Unlocking the chat comes only with a plain yes: not with a no, an
+  // "always", or a mode of its own.
+  const unlocks = params.unlock !== undefined
+  if (unlocks) {
+    const plain =
+      params.unlock === true &&
+      yes &&
+      params.allowAlways !== true &&
+      params.rememberIntent !== true &&
+      Object.keys(ELEVATIONS).every((field) => params[field] === undefined)
+    if (!plain || !unlock) return { ok: false, reason: 'unsupported' }
+    const key = chatKey(unlock.sessionKey)
+    const more = key ? unlockLines(unlock, key) : null
+    if (!more) return { ok: false, reason: 'mismatch' }
+    lines.push('Also: UNLOCK the chat this request came from.', ...more)
+  }
   return {
     ok: true,
-    reason: `${yes ? 'allow' : 'deny'} ${tool ? `"${tool}"` : 'a request'} asked by an agent, shown before this`,
+    reason: unlocks
+      ? `allow ${tool ? `"${tool}"` : 'a request'} asked by an agent and unlock its chat, shown before this`
+      : `${yes ? 'allow' : 'deny'} ${tool ? `"${tool}"` : 'a request'} asked by an agent, shown before this`,
     lines,
   }
 }
@@ -2411,17 +2522,24 @@ const YAML_PARAMS = ['config_yaml', 'baseline_yaml'] as const
  * `mismatch`: an approval with no checked text, or text that is not of the
  * shape its method approves. `unsupported`: a method, or terms, there are
  * no words for here.
+ *
+ * `unlock` is what the gateway says an unlock of the chat grants, read by
+ * the caller from `chat.unlock.status`: `chat.unlock`, and an answer to a
+ * prompt that also unlocks its chat, are worded with it and have no words
+ * without it.
  */
 export function describeRequest(
   method: string,
   params: Record<string, unknown>,
   canonical: Record<string, unknown> | null,
+  unlock: UnlockTerms | null = null,
 ): DescribedRequest {
   cut = false
   for (const name of secretParamNames(method)) {
     if (Object.hasOwn(params, name)) return { ok: false, reason: 'invalid' }
   }
-  if (PROMPT_ANSWERS.has(method)) return describePrompt(method, params, canonical)
+  if (PROMPT_ANSWERS.has(method)) return describePrompt(method, params, canonical, unlock)
+  if (method === CHAT_UNLOCK) return describeUnlock(params, unlock)
   // YAML text is one long string to whoever reads the sheet, and what it
   // turns off is not said: the gateway takes no signed YAML, so none is
   // signed. A console reads the text first (`config.parse`).

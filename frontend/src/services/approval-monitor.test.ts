@@ -218,6 +218,69 @@ describe('approval-monitor service', () => {
         unbind()
       }
     })
+
+    it('sends a yes that unlocks the chat only signed, with `unlock` inside the signed params', async () => {
+      const calls: Array<[string, Record<string, unknown> | undefined]> = []
+      const signed: Array<[string, Record<string, unknown> | undefined]> = []
+      const rpc = {
+        ...fakeRpc('connecting'),
+        currentUrl: `ws://${location.host}/ws`,
+        async call<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+          calls.push([method, params])
+          if (method === 'approval.list') {
+            return { pending: [{ id: 'u1', namespace: 'exec' }], mode: 'prompt' } as T
+          }
+          return {} as T
+        },
+        async callSigned<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+          signed.push([method, params])
+          return {} as T
+        },
+      }
+      const unbind = bindGatewaySocket(rpc)
+      useDeviceGate.setState({ required: true, enroll: false, via: 'device_session' })
+      try {
+        const mon = makeMonitor()
+        mon.start(rpc)
+        rpc.setState('connected')
+        await flush()
+        await mon.resolve({ id: 'u1', namespace: 'exec', sessionKey: 'agent:main:web:a' }, 'unlock')
+        expect(signed).toEqual([
+          [
+            'exec.approval.resolve',
+            { id: 'u1', approved: true, allowAlways: false, rememberIntent: false, unlock: true },
+          ],
+        ])
+        expect(calls.some(([method]) => method.endsWith('.resolve'))).toBe(false)
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(toast.success).toHaveBeenCalledWith(
+          'Approval granted, chat unlocked',
+          expect.anything(),
+        )
+      } finally {
+        useDeviceGate.setState({ ...NO_DEVICE_GATE })
+        unbind()
+      }
+    })
+
+    it('sends no unlocking yes on a connection that cannot sign, nor for a once-only request', async () => {
+      const calls: string[] = []
+      const rpc = {
+        ...fakeRpc('connected'),
+        async call<T>(method: string): Promise<T> {
+          calls.push(method)
+          return { pending: [], mode: 'prompt' } as T
+        },
+      }
+      const mon = makeMonitor()
+      mon.start(rpc)
+      await flush()
+      await expect(mon.resolve({ id: 'u2', namespace: 'exec' }, 'unlock')).rejects.toThrow(
+        /only be sent signed/,
+      )
+      expect(calls.filter((method) => method.endsWith('.resolve'))).toEqual([])
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('resolve'))).toBe(false)
+    })
   })
 
   describe('backfill on start + (re)connect', () => {

@@ -2,6 +2,7 @@ import { ArrowUpRight, ChevronDown, Copy, ShieldAlert, Terminal } from 'lucide-r
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import { toast } from 'sonner'
+import { useRpc } from '@/app/providers'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webShell'
 import {
@@ -10,6 +11,7 @@ import {
   approvalMonitor,
   canAlwaysAllow,
   canBypass,
+  ONCE_ONLY_NAMESPACES,
   useApprovals,
   type Approval,
   type ApprovalAction,
@@ -18,6 +20,7 @@ import { copyWithFallback } from '@/lib/clipboard'
 import { gate, requireConnection } from '@/lib/disabled-reason'
 import { cn } from '@/lib/utils'
 import { Button } from '@/web/components/ui/button'
+import { refreshUnlock, useUnlockStatus } from '@/web/features/chat/chat-unlock'
 import { useDisplayedConnection } from './use-displayed-connection'
 import { pathToSessionKey, sessionKeyToPath } from './session-url'
 import { usePhone } from './use-media-query'
@@ -59,6 +62,14 @@ export function ApprovalCard({
   const command = approvalCommand(item)
   const detail = approvalDetail(item)
   const tool = item.toolName || item.title || item.namespace || EXEC
+  const rpc = useRpc()
+  // On a paired browser's passkey session, a yes can also unlock the chat
+  // the prompt came from: offered while that chat is locked and can be
+  // unlocked (never on a gateway without an unlock, nor for an answer that
+  // is once only).
+  const chat = useUnlockStatus(item.sessionKey ?? '')
+  const offerUnlock =
+    chat !== null && !chat.unlocked && !ONCE_ONLY_NAMESPACES.has(item.namespace || EXEC)
 
   useEffect(() => {
     if (!highlighted) return
@@ -71,6 +82,7 @@ export function ApprovalCard({
     setError(null)
     try {
       await approvalMonitor.resolve(item, action)
+      if (action === 'unlock' && item.sessionKey) void refreshUnlock(rpc, item.sessionKey)
     } catch (e) {
       setError(t('webShell.trayFailed', { message: errorMessage(e) }))
     } finally {
@@ -165,6 +177,16 @@ export function ApprovalCard({
         >
           {t('webShell.trayAllowOnce')}
         </Button>
+        {offerUnlock ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy || offline.disabled}
+            onClick={() => void decide('unlock')}
+          >
+            {t('webShell.trayAllowUnlock')}
+          </Button>
+        ) : null}
         {canAlwaysAllow(item) ? (
           <Button
             size="sm"

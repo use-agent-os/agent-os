@@ -144,6 +144,8 @@ export interface ApprovalEventSource {
    * reach the connected gateway (`gatewayHttpReachable()`).
    */
   call?<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>
+  /** The client's signed call: the request leaves only in its signed form. */
+  callSigned?<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>
 }
 
 type RpcCall = NonNullable<ApprovalEventSource['call']>
@@ -363,7 +365,12 @@ export function canBypass(item: Approval): boolean {
   return item.permissionMode !== 'auto' && item.permissionMode !== 'bypass'
 }
 
-export type ApprovalAction = 'once' | 'always' | 'bypass' | 'deny'
+/**
+ * `unlock` is a yes that also unlocks the prompt's chat for a while
+ * (`lib/chat-unlock.ts`): offered only on a paired browser's connection,
+ * and sent only signed.
+ */
+export type ApprovalAction = 'once' | 'always' | 'bypass' | 'deny' | 'unlock'
 
 function eventId(value: unknown): string {
   if (typeof value === 'string') return value
@@ -618,7 +625,8 @@ export class ApprovalMonitor {
   async resolve(item: Approval, action: ApprovalAction): Promise<void> {
     if (this.resolving.has(item.id)) return
     this.resolving.add(item.id)
-    const approved = action === 'once' || action === 'always' || action === 'bypass'
+    const approved =
+      action === 'once' || action === 'always' || action === 'bypass' || action === 'unlock'
     // A once-only approval (an agent's spend) never carries "always" or an
     // elevation, whichever surface sent it.
     const onceOnly = ONCE_ONLY_NAMESPACES.has(item.namespace || 'exec')
@@ -635,7 +643,14 @@ export class ApprovalMonitor {
     if (elevatedMode) body.elevatedMode = elevatedMode
     try {
       const viaSocket = socketRoute()
-      if (viaSocket) {
+      if (action === 'unlock') {
+        // Inside the signed params or not at all: a bare `unlock` is never
+        // sent, to be refused and sent again.
+        const rpc = socketRpc
+        if (onceOnly || !rpc?.callSigned) throw new Error('This answer can only be sent signed')
+        const { namespace, ...params } = body
+        await rpc.callSigned(resolveMethod(String(namespace)), { ...params, unlock: true })
+      } else if (viaSocket) {
         const { namespace, ...params } = body
         await viaSocket(resolveMethod(String(namespace)), params)
       } else {
@@ -654,6 +669,11 @@ export class ApprovalMonitor {
       // the port maps info→toast.success. So bypass toasts success, not warning.
       if (elevatedMode) {
         toast.success('Permission mode: Auto', { id: 'approval-outcome', duration: 2500 })
+      } else if (action === 'unlock') {
+        toast.success('Approval granted, chat unlocked', {
+          id: 'approval-outcome',
+          duration: 2500,
+        })
       } else if (approved) {
         toast.success('Approval granted', { id: 'approval-outcome', duration: 2500 })
       } else {

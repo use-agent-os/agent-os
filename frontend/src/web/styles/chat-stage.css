@@ -770,6 +770,36 @@
   .chat-tool-action[aria-pressed='true'] > svg {
     color: var(--accent);
   }
+  /* The lock chip: its state, then its action in the accent. Unlocked
+   * reads as on, like a pressed toggle. In a narrow composer the state
+   * folds to the icon (and the minutes left, while unlocked). */
+  .chat-unlock {
+    flex-shrink: 0;
+  }
+  .chat-unlock-action {
+    color: var(--accent);
+  }
+  .chat-unlock[data-unlocked] {
+    border-color: color-mix(in oklab, var(--accent), transparent 55%);
+    background: color-mix(in oklab, var(--surface-2), var(--accent) 10%);
+    color: var(--text);
+  }
+  .chat-unlock[data-unlocked] > svg {
+    color: var(--accent);
+  }
+  .chat-unlock-short {
+    display: none;
+  }
+  @container composer (max-width: 640px) {
+    .chat-unlock > .chat-unlock-state {
+      display: none;
+    }
+    .chat-unlock > .chat-unlock-short {
+      display: inline;
+      font-variant-numeric: tabular-nums;
+    }
+  }
+
   /* Collapsible pills fold to a round icon in a narrow composer (a phone,
    * or the thread beside an open side panel), before their labels clip. */
   @container composer (max-width: 640px) {

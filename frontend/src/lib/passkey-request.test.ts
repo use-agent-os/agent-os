@@ -735,3 +735,123 @@ describe('a request with no words of its own', () => {
     }
   })
 })
+
+describe('signing an unlock of a chat', () => {
+  const KEY = 'agent:main:web:chat-1'
+  const STATUS = {
+    sessionKey: KEY,
+    applies: true,
+    unlocked: false,
+    mode: 'auto',
+    idleExpiresAt: null,
+    expiresAt: null,
+    idleMinutes: 15,
+    maxHours: 8,
+    available: true,
+  }
+  const CANONICAL = JSON.stringify({
+    agent: 'main',
+    argsChars: 20,
+    argsDigest: 'ab'.repeat(32),
+    command: 'npm test',
+    commandChars: 8,
+    commandDigest: 'cd'.repeat(32),
+    id: 'ap_1',
+    kind: 'prompt',
+    namespace: 'exec',
+    session: KEY,
+    tool: 'exec_command',
+    v: 1,
+  })
+
+  function desk(status: unknown, pending: unknown[] = []) {
+    const calls: [string, unknown][] = []
+    const call = async <T>(method: string, params?: Record<string, unknown>): Promise<T> => {
+      calls.push([method, params])
+      if (method === 'chat.unlock.status') {
+        if (status instanceof Error) throw status
+        return status as T
+      }
+      if (method === 'approval.list') return { pending } as T
+      if (method === 'devices.challenge') return { ...CHALLENGE, method: 'chat.unlock' } as T
+      throw new Error(`unexpected ${method}`)
+    }
+    return { call, calls }
+  }
+
+  it('words what it grants from the status the gateway gives now, and signs only the chat', async () => {
+    const { call, calls } = desk(STATUS)
+    get.mockResolvedValueOnce(assertion())
+    const signing = signWithPasskey('chat.unlock', { sessionKey: KEY }, call)
+    const prompt = await phase('ready')
+    expect(calls[0]).toEqual(['chat.unlock.status', { sessionKey: KEY }])
+    expect(prompt.lines).toContain(
+      "Let this chat run commands and change files at this gateway's permission mode (Auto) until it has been idle for 15 minutes, and for 8 hours at most.",
+    )
+    expect(prompt.lines?.some((line) => line.startsWith('It does not unlock money, keys'))).toBe(
+      true,
+    )
+    prompt.confirm()
+    const { signed } = (await signing) as { signed: Envelope }
+    expect(JSON.parse(signed.params)).toEqual({ sessionKey: KEY })
+  })
+
+  it('signs nothing when the gateway cannot say what it grants', async () => {
+    const older = Object.assign(new Error('unknown method'), { code: 'METHOD_NOT_FOUND' })
+    for (const status of [
+      older,
+      { ...STATUS, available: false },
+      { ...STATUS, applies: false },
+      { ...STATUS, sessionKey: 'agent:main:web:other' },
+      null,
+    ]) {
+      const { call, calls } = desk(status)
+      await expect(signWithPasskey('chat.unlock', { sessionKey: KEY }, call)).rejects.toThrow(
+        /did not say what unlocking/,
+      )
+      expect(calls.map(([method]) => method)).toEqual(['chat.unlock.status'])
+      expect(useSignPrompt.getState().prompt).toBeNull()
+    }
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('signs a yes that unlocks with the prompt digest and `unlock` inside the signed params', async () => {
+    const digest = await hex(CANONICAL)
+    const { call, calls } = desk(STATUS, [
+      { id: 'ap_1', sessionKey: KEY, approval: { digest, canonical: CANONICAL } },
+    ])
+    get.mockResolvedValueOnce(assertion())
+    const signing = signWithPasskey(
+      'exec.approval.resolve',
+      { id: 'ap_1', approved: true, allowAlways: false, rememberIntent: false, unlock: true },
+      call,
+    )
+    const prompt = await phase('ready')
+    expect(calls.slice(0, 2)).toEqual([
+      ['approval.list', { display: true }],
+      ['chat.unlock.status', { sessionKey: KEY }],
+    ])
+    expect(prompt.lines?.[0]).toBe('ALLOW what an agent asked to do on your AgentOS gateway.')
+    expect(prompt.lines).toContain('Command: npm test')
+    expect(prompt.lines).toContain('Also: UNLOCK the chat this request came from.')
+    prompt.confirm()
+    const { signed } = (await signing) as { signed: Envelope }
+    expect(JSON.parse(signed.params)).toEqual({
+      id: 'ap_1',
+      approved: true,
+      allowAlways: false,
+      rememberIntent: false,
+      unlock: true,
+      approvalDigest: digest,
+    })
+  })
+
+  it('signs no unlocking yes for a prompt the queue names no chat for', async () => {
+    const digest = await hex(CANONICAL)
+    const { call } = desk(STATUS, [{ id: 'ap_1', approval: { digest, canonical: CANONICAL } }])
+    await expect(
+      signWithPasskey('exec.approval.resolve', { id: 'ap_1', approved: true, unlock: true }, call),
+    ).rejects.toThrow(/did not say what unlocking/)
+    expect(get).not.toHaveBeenCalled()
+  })
+})
