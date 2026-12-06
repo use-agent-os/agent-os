@@ -1131,6 +1131,8 @@ function names(approval: Approved, canonical: Row, id: unknown): boolean {
 const MAX_COMMAND_SHOWN = 1200
 const COMMAND_START_SHOWN = 800
 const COMMAND_END_SHOWN = 400
+const plural = (count: number, one: string, many: string): string =>
+  `${exactNumber(count)} ${count === 1 ? one : many}`
 const HEX_64 = /^[0-9a-f]{64}$/
 const ELEVATIONS: Readonly<Record<string, readonly string[]>> = {
   elevatedMode: ['on', 'bypass', 'full'],
@@ -1184,8 +1186,9 @@ function describePrompt(method: string, params: Row, canonical: Row | null): Des
   if (length === command.length ? ending !== undefined : typeof ending !== 'string' || !ending)
     return { ok: false, reason: 'mismatch' }
   const end = Array.from(typeof ending === 'string' ? ending : '')
-  if (end.length > COMMAND_END_SHOWN || command.length + end.length > length)
-    return { ok: false, reason: 'mismatch' }
+  // The kept start and the kept end overlap in a command just over the
+  // gateway's cut; what is shown (the first 800 and that end) never does.
+  if (end.length > COMMAND_END_SHOWN) return { ok: false, reason: 'mismatch' }
   if (typeof params.approved !== 'boolean') return { ok: false, reason: 'unsupported' }
   for (const flag of ['allowAlways', 'rememberIntent'])
     if (params[flag] !== undefined && typeof params[flag] !== 'boolean')
@@ -1209,7 +1212,7 @@ function describePrompt(method: string, params: Row, canonical: Row | null): Des
       lines.push(
         `Command: ${exactNumber(length)} characters, too long to show whole; ${rest}.`,
         `It starts: ${ascii(start.join(''))}`,
-        `(${exactNumber(length - start.length - last.length)} characters are left out here)`,
+        `(${plural(length - start.length - last.length, 'character is', 'characters are')} left out here)`,
         `It ends: ${ascii(last.join(''))}`,
       )
     }
