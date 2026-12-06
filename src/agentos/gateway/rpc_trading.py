@@ -189,6 +189,22 @@ async def _broadcast(event: str, payload: dict[str, Any]) -> None:
         pass
 
 
+async def _settle_devices(ctx: RpcContext) -> None:
+    """The vault's key is here now: check a provisional devices registry, and act on it.
+
+    A registry found tampered here closes the connections its devices hold and
+    raises the integrity alert at once, not at the next handshake.
+    """
+    from agentos.gateway.devices import devices_required
+
+    if not devices_required(ctx.config):
+        return
+    from agentos.gateway.websocket import settle_devices
+
+    with contextlib.suppress(Exception):
+        await settle_devices()
+
+
 def _service(ctx: RpcContext) -> TradingService:
     service = get_trading_service(ctx.config, broadcast=_broadcast)
     service.ensure_started()
@@ -365,6 +381,7 @@ async def _wallet_setup(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
         service.vault.setup(password, mode)  # type: ignore[arg-type]
     except Exception as exc:
         raise _raise(exc) from exc
+    await _settle_devices(ctx)
     await service._emit("trading.changed", {"reason": "wallet"})
     return {"initialized": True, **service.vault.status()}
 
@@ -380,6 +397,7 @@ async def _wallet_unlock(params: dict | None, ctx: RpcContext) -> dict[str, Any]
         service.vault.unlock(password)
     except Exception as exc:
         raise _raise(exc) from exc
+    await _settle_devices(ctx)
     await service._emit("trading.changed", {"reason": "wallet"})
     return {"unlocked": True}
 
@@ -424,6 +442,7 @@ async def _wallet_change_password(params: dict | None, ctx: RpcContext) -> dict[
         service.vault.change_password(password, new_password)
     except Exception as exc:
         raise _raise(exc) from exc
+    await _settle_devices(ctx)
     return {"changed": True}
 
 

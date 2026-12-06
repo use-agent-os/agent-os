@@ -19,7 +19,12 @@ this registry holds.
     count like the on-disk operator file (an agent's exec window outranks
     them) until the first check after an unlock verifies the MAC;
   - a MAC that does not verify makes the registry *tampered*: no device is
-    admitted, and the handshake raises ``trading.integrity.alert`` once.
+    admitted, the sessions devices hold end, and ``trading.integrity.alert``
+    is raised once. Connections a device opened while the registry was
+    provisional are not left open: the dispatcher asks whether a device
+    connection's device still stands before every call, and
+    ``gateway.websocket.settle_devices`` closes them at the wallet unlock
+    that finds the mismatch, or else at the next handshake or device call.
 
 * **Revoking always works**, vault locked or not: the device id goes on a
   revocation list (outside the MAC), the epoch goes up, and the device's
@@ -537,6 +542,10 @@ class DeviceRegistry:
             self._alert_pending = True
             log.error("devices.integrity_violation", reason=why, path=str(self._file()))
         self._state = "tampered"
+        # No device stands any more, so none keeps a session either. Their
+        # connections are closed by whoever takes the alert
+        # (``gateway.websocket.settle_devices``).
+        self.sessions.reset()
 
     def _check(self) -> None:
         """Verify a provisional registry as soon as the vault's key is there."""

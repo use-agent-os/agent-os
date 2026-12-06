@@ -1307,9 +1307,7 @@ async def _handshake(
             by_cookie = devices.resolve_session(presented_device_cookie(ws.headers, config))
             if by_cookie is not None and by_cookie[0].key_format == "webauthn":
                 device = by_cookie
-        alert = devices.take_alert()
-        if alert is not None:
-            await _registry.broadcast_control("trading.integrity.alert", alert)
+        await settle_devices()
         remote = not is_local_request(transport_peer, ws.headers)
         # The gateway token from another machine, and no device: enough to
         # redeem a pairing code and nothing else. The agent surface is not
@@ -1443,11 +1441,39 @@ async def revoke_device(device_id: str) -> str | None:
     if outcome is None:
         return None
     get_challenge_store().forget_device(device_id)
-    for conn in _registry.all():
-        if conn.access.device_id == device_id:
-            with contextlib.suppress(Exception):
-                await conn.close(code=WS_CLOSE_POLICY_VIOLATION, reason="device revoked")
+    await settle_devices()
     return outcome
+
+
+async def settle_devices() -> None:
+    """Act on what the paired-devices registry knows now.
+
+    Asks the registry (a provisional one checks its seal when the vault is
+    open), closes every device connection whose device no longer stands and
+    drops its signing challenges, then broadcasts the integrity alert the one
+    time there is one. Called wherever the registry may have changed its
+    mind: a handshake, a device connection's call that is refused, a wallet
+    unlock, a revocation. A connection opened while the registry was
+    provisional is not left open once the registry is found tampered.
+    """
+    from agentos.gateway.devices import get_device_registry
+    from agentos.gateway.rpc.device_classes import DEVICE_VIAS
+    from agentos.gateway.signed_requests import get_challenge_store
+
+    devices = get_device_registry()
+    devices.state()
+    for conn in _registry.all():
+        access = conn.access
+        proved = access.device_id is not None or access.operator_via in DEVICE_VIAS
+        if not proved or devices.standing(access.device_id) is not None:
+            continue
+        if access.device_id:
+            get_challenge_store().forget_device(access.device_id)
+        with contextlib.suppress(Exception):
+            await conn.close(code=WS_CLOSE_POLICY_VIOLATION, reason="device revoked")
+    alert = devices.take_alert()
+    if alert is not None:
+        await _registry.broadcast_control("trading.integrity.alert", alert)
 
 
 def _grant_operator(conn: WsConnection) -> None:

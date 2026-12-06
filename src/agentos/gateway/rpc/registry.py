@@ -32,6 +32,7 @@ from agentos.gateway.protocol import (
     make_ok_res,
 )
 from agentos.gateway.rpc.device_classes import (
+    DEVICE_VIAS,
     device_method_class,
     device_refusal,
     validate_device_classes,
@@ -236,6 +237,26 @@ class RpcRegistry:
             return make_error_res(
                 req_id, ERROR_UNAUTHORIZED, refusal, details={"code": "DEVICE_METHOD_REFUSED"}
             )
+
+        # A connection a paired device proved is the device's only while the
+        # device stands: revoked, or its registry found tampered after it
+        # connected (a provisional one, at the first check after an unlock),
+        # and it is nobody. Asked here, on every call, before any signature
+        # is read, so a connection opened before is held to what the registry
+        # knows now.
+        if ctx.access.operator_via in DEVICE_VIAS or ctx.access.device_id is not None:
+            from agentos.gateway.devices import get_device_registry
+
+            if get_device_registry().standing(ctx.access.device_id) is None:
+                from agentos.gateway.websocket import settle_devices
+
+                # Whatever made it stop standing ends the device's other
+                # connections now, not at their next call.
+                try:
+                    await settle_devices()
+                except Exception:  # noqa: BLE001 - the refusal below stands either way
+                    log.warning("rpc.settle_devices_failed", exc_info=True)
+                return make_error_res(req_id, "device.revoked", "This device is no longer paired.")
 
         # A paired device signs the requests that release money or a key
         # (the ``signed`` class), and may sign any other. The signature is

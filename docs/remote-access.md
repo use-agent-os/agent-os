@@ -324,7 +324,13 @@ password cannot add a device. While the vault has been locked since the
 gateway started, that seal is unchecked, and a paired device ranks with the
 on-disk operator secret (an agent's running shell outranks it) until you
 unlock. A file that fails the check admits no device at all and raises
-`trading.integrity.alert`. The file holds public keys and a MAC, no secret;
+`trading.integrity.alert` once. It also ends what devices already hold: their
+sessions end, and a connection a device opened while the vault was locked is
+closed when the unlock that finds the mismatch returns (`wallet.unlock` from
+the console or `agentos wallet unlock`). If the vault opened some other way
+(auto unlock), the connections close at the next connection to the gateway or
+the next call a device makes, and every call such a connection makes in the
+meantime is refused. The file holds public keys and a MAC, no secret;
 on Windows its permissions are whatever the folder gives it. The list of
 revoked devices is outside the seal: someone who can write the file on the
 gateway's machine can put back an older copy, as they could do anything else
