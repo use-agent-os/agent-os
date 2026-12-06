@@ -96,6 +96,8 @@ class Connection(AbstractAsyncContextManager["Connection"], Protocol):
 
     async def cursor(self) -> Cursor: ...
 
+    def iterdump(self) -> AsyncIterator[str]: ...
+
     async def enable_load_extension(self, enabled: bool) -> None: ...
 
     async def load_extension(self, path: str) -> None: ...
@@ -245,6 +247,13 @@ class _AsyncConnection:
             cur = await asyncio.to_thread(self._conn.cursor)
         return _AsyncCursor(cur, self._locked)
 
+    async def iterdump(self) -> AsyncIterator[str]:
+        """The database as SQL text, line by line, as ``aiosqlite`` gives it."""
+        async with self._locked:
+            lines = await asyncio.to_thread(lambda: list(self._conn.iterdump()))
+        for line in lines:
+            yield line
+
     async def enable_load_extension(self, enabled: bool) -> None:
         async with self._locked:
             await asyncio.to_thread(self._conn.enable_load_extension, enabled)
@@ -361,6 +370,23 @@ async def _connect_impl(db_path: str, *args: Any, **kwargs: Any) -> Connection:
         except Exception:
             _prefer_native = False
     return await _connect_sqlite3(db_path, **kwargs)
+
+
+async def run_to_end(conn: Connection, sql: str, params: Iterable[Any] = ()) -> list[Any]:
+    """Run one statement to its end, close its cursor, and return its rows.
+
+    For a statement that answers with a row its caller has no use for, such
+    as ``PRAGMA journal_mode=WAL``. SQLite counts that one as a write, and a
+    write whose row was never read is still running: the next ``COMMIT`` on
+    the connection is refused ("cannot commit transaction - SQL statements in
+    progress"), and in autocommit mode later writes stay uncommitted behind
+    it. It ends only when its cursor is closed or freed, and when a cursor
+    nobody kept is freed is not ours to say: on the ``sqlite3`` fallback the
+    pool thread that ran the statement still holds it until that thread next
+    runs, which on a busy machine can be after the connection's first commit.
+    """
+    async with conn.execute(sql, params) as cursor:
+        return list(await cursor.fetchall())
 
 
 def connect(db_path: str, *args: Any, **kwargs: Any) -> _ConnectProxy:

@@ -225,7 +225,8 @@ class LongTermMemoryStore:
         """Open DB, ensure schema, probe vector extension."""
         self._db = await aiosqlite.connect(self._db_path)
         await self._db.execute("PRAGMA busy_timeout = 5000")
-        await self._db.execute("PRAGMA journal_mode = WAL")
+        # Answers with a row: read to its end, or it blocks the first commit.
+        await aiosqlite.run_to_end(self._db, "PRAGMA journal_mode = WAL")
         await self._ensure_schema()
         await self._probe_vec_extension()
         self._fts_available = True  # FTS5 is always available in standard SQLite
