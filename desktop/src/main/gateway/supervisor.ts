@@ -230,6 +230,10 @@ export class GatewaySupervisor {
     if (cfg.mode === 'external') {
       this.set(status({ state: 'starting', url }))
       const ok = await this.waitReady(url, 5_000, () => generation === this.startGeneration)
+      // A newer start or stop (a mode switch, Reconnect) owns the status now:
+      // writing this probe's verdict would put a stale error (or the old URL)
+      // over it, and nothing would retry.
+      if (generation !== this.startGeneration) return this.current()
       return this.set(
         ok
           ? status({ state: 'running', url })
@@ -243,7 +247,9 @@ export class GatewaySupervisor {
 
     // A gateway may already be up from a terminal: adopt it instead of
     // fighting over the port. The gateway's own pidlock would reject us anyway.
-    if (await this.probe(url)) {
+    const answering = await this.probe(url)
+    if (generation !== this.startGeneration) return this.current()
+    if (answering) {
       return this.set(status({ state: 'running', url }))
     }
 
@@ -373,7 +379,10 @@ export class GatewaySupervisor {
       this.set(status({ state: 'error', error: err.message }))
     })
     child.once('exit', (code, signal) => {
-      if (this.child === child) this.child = null
+      // A child that was already replaced (stop() gave up waiting and a new
+      // start began) must not report over the gateway that took its place.
+      const current = this.child === child
+      if (current) this.child = null
       this.logFile?.write(`===== exit code=${code ?? 'null'} signal=${signal ?? 'null'} =====\n`)
       this.closeLog()
       const clean = this.status.state === 'stopping' || code === 0
@@ -386,6 +395,7 @@ export class GatewaySupervisor {
         }
         return
       }
+      if (!current) return
       this.set(
         clean
           ? { ...STOPPED_GATEWAY, exitCode: code }
@@ -449,14 +459,31 @@ export class GatewaySupervisor {
    * place. An adopted gateway was never ours and stays up. Switching to
    * `managed` is the user asking the app to run the gateway: the status
    * still points at the external endpoint, so it is dropped and the local
-   * gateway started (or adopted, if one already answers there).
+   * gateway started (or adopted, if one already answers there). An adopted
+   * gateway that already is the external endpoint is kept as it is.
    */
   async modeChanged(
     previous: GatewaySettings['mode'],
     next: GatewaySettings['mode'],
   ): Promise<void> {
     if (previous === next) return
-    if (next === 'external' && !this.child) return
+    if (next === 'external' && !this.child && this.status.url === gatewayUrl(this.getSettings())) {
+      return
+    }
+    await this.restart()
+  }
+
+  /**
+   * Saved gateway settings changed. A new run mode goes through
+   * {@link modeChanged}. In external mode a new endpoint or token is the
+   * user pointing the app somewhere else, so it reconnects at once instead of
+   * waiting for a restart of the app. A managed gateway the app runs is not
+   * restarted behind the user's back: the pane offers that.
+   */
+  async settingsChanged(previous: GatewaySettings, next: GatewaySettings): Promise<void> {
+    if (previous.mode !== next.mode) return this.modeChanged(previous.mode, next.mode)
+    if (next.mode !== 'external') return
+    if (gatewayUrl(previous) === gatewayUrl(next) && previous.token === next.token) return
     await this.restart()
   }
 
@@ -473,6 +500,9 @@ export class GatewaySupervisor {
         child.kill('SIGTERM')
         killTimer = setTimeout(() => {
           child.kill('SIGKILL')
+          // Done waiting: whatever this child reports when it finally exits
+          // is about a gateway already replaced, and must not be shown.
+          if (this.child === child) this.child = null
           resolve()
         }, STOP_FORCE_MS)
       }, STOP_DRAIN_MS)

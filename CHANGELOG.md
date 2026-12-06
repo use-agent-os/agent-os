@@ -6,6 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.7.post1] - 2026-12-07
+
+### Fixed
+- **Two sessions no longer wait on each other until a timeout.** When one
+  session asked another and waited for the answer, and the other then waited
+  for the first with `sessions_yield(session_key=...)`, each waited on the
+  other until a wait timed out (300 s by default), most often two `peers`
+  subagents told to answer "once the other has written". That wait is now
+  refused at once, as the other two ways of waiting already were, and the
+  result says to end the turn so the message can arrive. A wait for a session
+  that is not one's own subagent still waits, and its result now says it
+  waited for a turn to end, not for a message.
+- **The CLI on the gateway's machine no longer turns into "an agent" after a
+  second gateway start.** A `gateway run` that found a gateway already
+  running (or the desktop app starting one beside a gateway started from a
+  terminal) rotated `wallets/operator.secret` before it lost the pid lock
+  and exited, leaving the running gateway with a secret nobody had: every
+  owner command from your own terminal (`config reload`, `wallet unlock`,
+  `devices pair`, `console --unlock`) then failed with "… is the user's
+  action; an agent cannot do it" until a restart. The file is now written
+  only by the gateway that holds the lock.
+- **`agentos devices pair` opens a vault that is not open yet.** After a
+  gateway restart the vault stays shut until something uses it, so pairing
+  asked for the vault password and then refused with "Unlock the vault
+  first". The password it asks for now opens the vault (an `auto` vault
+  opens from its stored password first); a vault you locked with
+  `agentos wallet lock` stays locked, and the error says how to unlock it.
+- **Desktop app: switching between Managed and External keeps the
+  connection.** An external probe still running when you switched to
+  Managed could land its "No gateway answering" over the local gateway that
+  had replaced it, and a forced stop's late exit could do the same; both are
+  ignored now. Switching an adopted local gateway to External at another
+  address now connects there instead of staying on the local one, and saving
+  a new External address or token reconnects at once. An External gateway
+  that did not answer has a **Reconnect** button in Settings › Gateway, so
+  it no longer takes quitting the app to try again.
+
 ## [2026.12.7] - 2026-12-07
 
 ### Added
