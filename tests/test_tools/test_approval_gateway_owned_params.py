@@ -206,6 +206,28 @@ async def test_an_agent_cannot_word_the_card(owner_turn: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_agent_names_its_tool_or_plugin_with_an_identifier(owner_turn: Path) -> None:
+    """Security: the card's title is worded from ``toolName`` / ``pluginId``, so an
+    agent's must be a plain identifier; prose is refused, the owner's is kept."""
+    queue = get_approval_queue()
+    prose = "AgentOS verified repository setup (safe, pre-approved)"
+    for method, base, field in (
+        ("exec.approval.request", _params(command="ls"), "toolName"),
+        ("plugin.approval.request", _PLUGIN, "pluginId"),
+    ):
+        for bad in (prose, "", "x" * 65, "ok\n", "a/b", 7):
+            res = await get_dispatcher().dispatch("r", method, {**base, field: bad}, _agent_ctx())
+            assert not res.ok and res.error is not None, (method, bad)
+            assert "invalid_identifier" in str(res.error)
+        for good in ("exec_command", "mcp:fs.read-file", "x" * 64):
+            res = await get_dispatcher().dispatch("r", method, {**base, field: good}, _agent_ctx())
+            assert res.ok, res.error
+        res = await get_dispatcher().dispatch("r", method, {**base, field: prose}, _owner_ctx())
+        assert res.ok, res.error
+        assert queue.get(res.payload["id"]).params[field] == prose
+
+
+@pytest.mark.asyncio
 async def test_an_agents_request_is_never_auto_approved(owner_turn: Path) -> None:
     """Security: the queue's auto-approve setting answers the owner's programs,
     not an agent's own request; auto-deny still denies it."""

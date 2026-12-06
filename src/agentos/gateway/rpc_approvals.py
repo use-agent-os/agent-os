@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -120,6 +121,11 @@ async def _handle_exec_approval_request(params: dict | None, ctx: RpcContext) ->
 #: ``mode``, ``warning``, ``reason``, ...) is the gateway's to say and dropped.
 _AGENT_EXEC_PARAMS = frozenset({"toolName", "args", "command", "argv", "cwd", "nodeId"})
 _AGENT_PLUGIN_PARAMS = frozenset({"pluginId", "version", "permissions"})
+#: The params the card's title is worded from (``<toolName>: <command>``,
+#: ``Plugin <pluginId> requests permissions``): from an agent, a plain
+#: identifier, never prose.
+_AGENT_IDENTIFIER_PARAMS = ("toolName", "pluginId")
+_AGENT_IDENTIFIER_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
 
 def _agent_request(
@@ -129,9 +135,10 @@ def _agent_request(
 
     An agent asks for its own chat only: the prompt is shown as that chat's,
     and a switch of another chat to Bypass never sweeps it up. It sets only
-    the *allowed* params, so it cannot word the card's title, warning, harness
-    or mode, and its request is never approved by the queue's auto-approve
-    setting (see ``approval_request_rpc_payload``).
+    the *allowed* params, and names its tool or plugin with a plain identifier,
+    so it cannot word the card's title, warning, harness or mode; its request
+    is never approved by the queue's auto-approve setting (see
+    ``approval_request_rpc_payload``).
     """
     binding = recognized_agent(ctx)
     if binding is None:
@@ -143,6 +150,14 @@ def _agent_request(
             details=binding.to_dict(),
         )
     kept = {k: v for k, v in params.items() if k in allowed}
+    for field in _AGENT_IDENTIFIER_PARAMS:
+        value = kept.get(field)
+        if field in kept and not (isinstance(value, str) and _AGENT_IDENTIFIER_RE.fullmatch(value)):
+            raise RpcHandlerError(
+                "approvals.invalid_identifier",
+                f"params.{field} must be a plain identifier: 1 to 64 letters, digits, "
+                "'_', '.', ':' or '-'.",
+            )
     return {**kept, "sessionKey": binding.session_key}, True
 
 

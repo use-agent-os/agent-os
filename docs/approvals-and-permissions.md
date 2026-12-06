@@ -654,8 +654,12 @@ operator or device connection. It sets only what is asked for, never
 how the card words it: `toolName`, `args`, `command`, `argv`, `cwd` and
 `nodeId` for `exec.approval.request`, `pluginId`, `version` and `permissions`
 for `plugin.approval.request`. Everything else it sends (`displayTitle`,
-`agent`, `mode`, `warning`, `reason`, ...) is dropped, so the card's title,
-warning, harness and mode are the gateway's own, and the queue's
+`agent`, `mode`, `warning`, `reason`, ...) is dropped, so the card's warning,
+harness and mode are the gateway's own. The title is the gateway's wording
+around the `toolName` (or `pluginId`) and the command it asks to run; from an
+agent, `toolName` and `pluginId` must be plain identifiers (1 to 64 letters,
+digits, `_`, `.`, `:` or `-`) or the request is refused
+(`approvals.invalid_identifier`), so neither can carry a sentence. The queue's
 auto-approve setting never answers its request (auto-deny still denies it):
 you answer it yourself. A request that names a signing or repository command
 waits for you too, whoever sent it. Such a row is allowed once or denied only:
