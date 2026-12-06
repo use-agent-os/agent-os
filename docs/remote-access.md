@@ -650,6 +650,25 @@ chatting, uploads and downloads, and also deleting a chat session
 (`sessions.delete`), sending a message out through a channel (`send`), and
 revoking another paired device (`devices.revoke`).
 
+Chatting from that session is not a way around the signature. A message sent
+from it without a signature starts a turn that is not counted as one you
+started yourself, and the work that turn starts (subagents, jobs, messages
+to other sessions) is not counted as yours either:
+
+- a setup change the agent proposes waits as a card, approved with a
+  signature (`setup.proposals.approve`) instead of applying at once;
+- in Auto, the judge does not read the message as your request, so a
+  command it would have allowed on your words asks, and you answer with
+  the passkey;
+- the agent cannot create, run or edit a scheduled job that runs a script,
+  raises its tool policy or delegates, and its subagents and coding harnesses
+  do not run as a chain you started.
+
+The turn runs at `[permissions] mode` as before and keeps its tools: what that
+mode lets run without asking still runs. Choose the mode with that in mind
+when you use the console from a browser elsewhere. A desktop app or CLI
+paired with its own key, and the console on this machine, are not affected.
+
 The device asks for a nonce (`devices.challenge`), signs a statement naming
 the gateway, itself, the method, the hash of the exact params and that nonce,
 and sends the two together. The nonce is good for one request to that method

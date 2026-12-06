@@ -24,7 +24,9 @@ methods that change who the paired devices are came with devices, and are
 ``device_session`` is a browser holding a passkey session. Its session alone
 reads, chats and moves in the safe direction; everything that spends,
 reveals or reconfigures is ``signed`` (see ``_BROWSER_SESSION`` and
-``_BROWSER_SIGNED``).
+``_BROWSER_SIGNED``). A chat turn it starts unsigned is not the operator's
+own either, so the agent cannot be asked to do what the session must sign
+for (``rpc_sessions.BROWSER_SESSION_TURN_AUTHORITY``).
 
 The table is by method name only, never by params: ``config.set`` is one
 entry whatever key it writes.

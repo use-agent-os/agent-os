@@ -79,6 +79,26 @@ _d = get_dispatcher()
 log = structlog.get_logger(__name__)
 _ELEVATED_MODES = frozenset({"on", "bypass", "full"})
 
+#: The requester kind an unsigned turn from a browser's passkey session records
+#: (``tools.authority``): not one the operator checks trust.
+BROWSER_SESSION_CALLER_KIND = "device_session"
+#: The ceiling an unsigned turn from a browser's passkey session runs under
+#: (:func:`_unsigned_browser_session`). Every write, spend and reconfiguration
+#: is a signed request from that session (``rpc.device_classes``); asking the
+#: agent for one in a chat message is not a way around the signature. The
+#: ceiling records a non-operator requester, so the gates that ask whether the
+#: operator is speaking (``operator_caller``: scheduled jobs that run a script,
+#: raise a tool policy or delegate; ``operator_root``: an owner-rooted chain of
+#: subagents, schedules and coding harnesses) say no, for this turn and for
+#: every turn it starts, however many hops on. It removes no tool and lowers no
+#: elevation (``full`` is the top rank): the turn runs at ``[permissions] mode``
+#: (a hint above it is refused in :func:`_trusted_elevated_hint`, raising it is
+#: signed), and what that mode asks about is answered with a signature
+#: (``exec.approval.resolve``).
+BROWSER_SESSION_TURN_AUTHORITY = ToolAuthority(
+    caller_kind=BROWSER_SESSION_CALLER_KIND, elevated="full"
+)
+
 _ALLOWED_MEDIA_TYPES = _attachment_ingest.ALLOWED_MEDIA_TYPES
 _MAX_ATTACHMENT_BYTES = _attachment_ingest.MAX_ATTACHMENT_BYTES
 _MAX_STAGED_PDF_BYTES = _attachment_ingest.MAX_STAGED_PDF_BYTES
@@ -225,13 +245,27 @@ def _recognized_agent(ctx: RpcContext) -> bool:
     return recognized_agent(ctx) is not None
 
 
+def _unsigned_browser_session(ctx: RpcContext) -> bool:
+    """Whether this call comes from a browser's passkey session, unsigned.
+
+    That session alone reads and chats; everything that spends, reveals or
+    reconfigures is signed (``rpc.device_classes``), so its unsigned turn is not
+    the operator's own (:func:`_operator_origin`) and runs under
+    :data:`BROWSER_SESSION_TURN_AUTHORITY`. A ``device`` connection (a desktop app or
+    CLI that signed the handshake with its own key) is not one.
+    """
+    return getattr(ctx.access, "operator_via", None) == "device_session" and ctx.signed is None
+
+
 def _operator_origin(ctx: RpcContext, source_hint: dict[str, Any]) -> OperatorOrigin | None:
     """The proved operator behind this ``sessions.send``, or ``None``.
 
     Only an admitted Control connection with no agent binding that the gateway saw
     prove the operator (``AccessContext.operator_via``) is the operator's own. Any
     agent binding, ``unbound`` included, and any connection that proved nothing is not,
-    whatever ``_source`` claims.
+    whatever ``_source`` claims. Nor is a browser's passkey session sending
+    unsigned (:func:`_unsigned_browser_session`): its proof at connect is enough to
+    chat, not to stand for the operator; a signed send is the operator's.
     """
     from agentos.gateway.agent_surface import agent_binding
 
@@ -242,6 +276,7 @@ def _operator_origin(ctx: RpcContext, source_hint: dict[str, Any]) -> OperatorOr
         or access.surface is not ConnectionSurface.CONTROL
         or agent_binding(ctx) is not None
         or not via
+        or _unsigned_browser_session(ctx)
     ):
         return None
     if via == "desktop":
@@ -1407,6 +1442,10 @@ async def _sessions_send_impl(
         # An agent's own connection may still run a console turn, but the chain it
         # starts is not yours (``authority.operator_root``).
         route_envelope.runtime_state.agent_connection = _recognized_agent(ctx)
+        if authority is None and _unsigned_browser_session(ctx):
+            # Who asked, carried to the work this turn starts (the ceiling's
+            # ``caller_kind``): not the operator.
+            authority = BROWSER_SESSION_TURN_AUTHORITY
     if authority is not None:
         from agentos.tools.authority import AUTHORITY_METADATA_KEY, authority_to_metadata
 

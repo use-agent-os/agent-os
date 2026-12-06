@@ -48,6 +48,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   unchanged.
 
 ### Fixed
+- **A paired browser's unsigned chat message is no longer a turn you started
+  yourself.** With `[auth.devices] mode = "required"`, a browser's passkey
+  session signs every write, spend and reconfiguration, but a plain
+  `chat.send` / `sessions.send` from it ran as the owner's own console turn:
+  a setup change the agent proposed applied at once, Auto's judge read the
+  message as your request, and the agent could set up script, elevated or
+  delegating scheduled jobs and start an owner-rooted chain. Such a turn now carries
+  no operator origin and records the browser session as who asked, for itself
+  and for the work it starts: the proposal waits for a signed approval and a
+  command the mode asks about waits for a signed answer. It still runs at
+  `[permissions] mode`. A signed send, a desktop app or CLI paired with its
+  own key, and the console on this machine are unchanged.
+  See [Signed requests](docs/remote-access.md#signed-requests).
 - **A long shell command no longer stalls the gateway while Auto decides
   whether to ask.** The check for SQL that removes data was one pattern tried
   again from every character of the command: about a second for an 8,000
