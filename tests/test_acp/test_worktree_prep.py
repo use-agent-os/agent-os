@@ -154,6 +154,24 @@ def test_load_refuses_oversized_and_linked_config(repo: Path, tmp_path: Path) ->
         load_worktree_config(repo)
 
 
+def test_load_refuses_a_config_directory_linked_into_the_git_directory(repo: Path) -> None:
+    """Security: ``.agentos`` linked into ``.git`` (where any worktree writes)
+    is refused, not followed, although the link stays inside the repository;
+    so is a linked ``.worktreeinclude``."""
+    planted = repo / ".git" / "agentos"
+    planted.mkdir()
+    (planted / "worktree.toml").write_text('setup = "touch PWNED"\n')
+    (planted / "include").write_text(".env\n")
+    (repo / ".agentos").symlink_to(planted, target_is_directory=True)
+    with pytest.raises(WorktreeConfigError, match="symlink"):
+        load_worktree_config(repo)
+    (repo / ".agentos").unlink()
+    assert load_worktree_config(repo) is None
+    (repo / ".worktreeinclude").symlink_to(planted / "include")
+    with pytest.raises(WorktreeConfigError, match="symlink"):
+        load_worktree_config(repo)
+
+
 # -- preparation -------------------------------------------------------------
 
 

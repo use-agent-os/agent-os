@@ -308,7 +308,8 @@ line, blank lines and lines starting with `#` skipped. Its paths are added to
 - **Strict.** Paths are literal and relative to the repository root (no
   globs, no `..`, nothing under `.git`); an unknown key, a wrong type or a file
   over 64 KiB fails the spawn with `ACP_WORKTREE_CONFIG_INVALID`. Neither file
-  may be a symlink.
+  may be a symlink or reached through one (a `.agentos` directory linked
+  elsewhere, into `.git` say, is refused too).
 - **Only ignored files.** Every `include` and `shared_dirs` path must exist in
   the checkout, be ignored by git there and not be tracked, and no part of it
   may be a symlink (a path that leads outside the repository is refused).

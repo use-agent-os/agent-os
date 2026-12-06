@@ -776,23 +776,32 @@ def _literal_path(raw: Any, *, where: str) -> str:
     return "/".join(parts)
 
 
-def _read_capped(path: Path, root: Path) -> str | None:
-    """The text of the repository file *path*, ``None`` when absent."""
+def _read_capped(root: Path, rel: str) -> str | None:
+    """The text of the repository file ``root/rel``, ``None`` when absent.
+
+    Opened through :func:`_open_beneath`: a symlink anywhere along the path
+    (``.agentos`` linked into ``.git``, whose files any worktree writes) is
+    refused, never followed.
+    """
+    path = root / rel
     try:
-        st = path.lstat()
+        fd = _open_beneath(root, rel, os.O_RDONLY | _O_NONBLOCK | _O_BINARY, create=False)
     except FileNotFoundError:
         return None
-    except OSError as exc:
-        raise WorktreeConfigError(f"{path}: cannot read ({exc})") from exc
-    if not stat.S_ISREG(st.st_mode):
-        raise WorktreeConfigError(f"{path}: not a regular file (a symlink is not followed)")
-    if not _is_within(Path(os.path.realpath(path)), root):
-        raise WorktreeConfigError(f"{path}: outside the repository")
-    if st.st_size > _CONFIG_MAX_BYTES:
+    except (OSError, WorktreePrepError) as exc:
+        raise WorktreeConfigError(
+            f"{path}: cannot open it ({exc}); a symlink on the way is never followed"
+        ) from exc
+    with os.fdopen(fd, "rb") as handle:
+        st = os.fstat(handle.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise WorktreeConfigError(f"{path}: not a regular file")
+        data = handle.read(_CONFIG_MAX_BYTES + 1)
+    if len(data) > _CONFIG_MAX_BYTES:
         raise WorktreeConfigError(f"{path}: larger than {_CONFIG_MAX_BYTES} bytes")
     try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
         raise WorktreeConfigError(f"{path}: cannot read ({exc})") from exc
 
 
@@ -861,8 +870,8 @@ def load_worktree_config(repo: str | os.PathLike[str]) -> WorktreePrepConfig | N
     *repo* (the main checkout); their ``include`` lists are merged.
     """
     root = Path(os.path.realpath(repo))
-    config_text = _read_capped(root / WORKTREE_CONFIG_FILE, root)
-    include_text = _read_capped(root / WORKTREE_INCLUDE_FILE, root)
+    config_text = _read_capped(root, WORKTREE_CONFIG_FILE)
+    include_text = _read_capped(root, WORKTREE_INCLUDE_FILE)
     if config_text is None and include_text is None:
         return None
     config = parse_worktree_config(config_text) if config_text is not None else WorktreePrepConfig()
