@@ -211,10 +211,17 @@ async def claim_retry(
 
 
 async def release_retry(mgr: Any, plan: RetryPlan) -> None:
-    """The retry's spawn failed: the previous attempt is current again."""
+    """The retry's spawn failed: the previous attempt is current again.
+
+    A spawn can fail after its child already started (any error late in the
+    spawn). That child is fenced (its completion is ignored, as a superseded
+    attempt's is) and stopped, so only one attempt of the chain stays live.
+    """
     attempts.forget_superseded(str(plan.previous_record.get("id") or ""))
+    attempts.note_superseded(str(plan.attempt.get("id") or ""))
     record = dict(plan.previous_record)
     record.pop("superseded_by", None)
+    left = None
     try:
         await write_attempt(mgr, plan.previous_key, record)
         # A row the failed spawn left behind names the previous attempt as
@@ -228,9 +235,34 @@ async def release_retry(mgr: Any, plan: RetryPlan) -> None:
             row = await mgr.get_session(left)
             mine = attempts.attempt_of(_field(row, "origin") if row is not None else None)
             if mine is not None and mine.get("id") == plan.attempt["id"]:
-                await write_attempt(mgr, left, {**mine, "released": True})
+                await write_attempt(
+                    mgr, left, {**mine, "released": True, "superseded_by": "released"}
+                )
+            else:
+                left = None
     except Exception:  # noqa: BLE001 - the spawn's own error is what the caller sees
         log.warning("subagent.retry.release_failed", previous=plan.previous_key, exc_info=True)
+    if left is not None:
+        await _stop_attempt(mgr, left, event="subagent.retry.stopped_released")
+
+
+async def _stop_attempt(mgr: Any, session_key: str, *, event: str) -> None:
+    """Stop what still runs in the child *session_key* (its late end is fenced either way)."""
+    from agentos.tools.builtin.sessions import _get_task_runtime
+
+    try:
+        runtime = _get_task_runtime()
+    except Exception:  # noqa: BLE001 - no runtime, nothing running to stop
+        return
+    from agentos.gateway.run_abort import stop_child_sessions
+
+    try:
+        stopped = await stop_child_sessions(runtime, mgr, [session_key])
+    except Exception:  # noqa: BLE001 - its late end is fenced either way
+        log.warning("subagent.retry.stop_failed", session=session_key, exc_info=True)
+        return
+    if stopped:
+        log.info(event, session=session_key, stopped=stopped)
 
 
 async def finish_retry(mgr: Any, plan: RetryPlan, new_session_key: str) -> None:
@@ -241,20 +273,4 @@ async def finish_retry(mgr: Any, plan: RetryPlan, new_session_key: str) -> None:
         await write_attempt(mgr, plan.previous_key, previous_record)
     except Exception:  # noqa: BLE001 - the in-process mark still fences it
         log.warning("subagent.retry.mark_failed", previous=plan.previous_key, exc_info=True)
-    from agentos.tools.builtin.sessions import _get_task_runtime
-
-    try:
-        runtime = _get_task_runtime()
-    except Exception:  # noqa: BLE001 - no runtime, nothing running to stop
-        return
-    from agentos.gateway.run_abort import stop_child_sessions
-
-    try:
-        stopped = await stop_child_sessions(runtime, mgr, [plan.previous_key])
-    except Exception:  # noqa: BLE001 - its late end is fenced either way
-        log.warning(
-            "subagent.retry.stop_previous_failed", previous=plan.previous_key, exc_info=True
-        )
-        return
-    if stopped:
-        log.info("subagent.retry.stopped_previous", previous=plan.previous_key, stopped=stopped)
+    await _stop_attempt(mgr, plan.previous_key, event="subagent.retry.stopped_previous")

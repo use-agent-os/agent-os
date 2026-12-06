@@ -292,6 +292,36 @@ async def test_a_retry_whose_spawn_fails_leaves_the_previous_attempt_current(
     assert (await rig.spawn(retry_of=key))["attempt"] == 2
 
 
+async def test_a_retry_that_fails_after_its_child_started_leaves_one_live_attempt(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "the first attempt to start")
+
+    enqueue = rig.runtime.enqueue
+
+    async def _started_then_broken(*args: Any, **kwargs: Any) -> Any:
+        await enqueue(*args, **kwargs)
+        raise ToolError("failed after the child started")
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _started_then_broken)
+    with pytest.raises(ToolError, match="failed after the child started"):
+        await rig.spawn(retry_of=first_key)
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    (left_key,) = [k for k in rig.workers.started if k != first_key] or [None]
+    assert left_key is not None
+
+    # The child the failed retry started is fenced and stopped; the first is current.
+    left = (await rig.manager.get_session(left_key)).origin
+    assert attempts.stale_attempt(left, None)
+    assert not attempts.stale_attempt((await rig.manager.get_session(first_key)).origin, None)
+    await _until(lambda: any(e.child_session_key == left_key for e in rig.reported), "its end")
+    rig.workers.gate(left_key).set()
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    assert [r["child_session_key"] for r in await rig.completions()] == [first_key]
+
+
 def test_max_retries_defaults_to_three_and_is_the_operators() -> None:
     from agentos.config_roots import AGENT_REFUSED_CONFIG_ROOTS, UNBOUND_REFUSED_CONFIG_ROOTS
 
