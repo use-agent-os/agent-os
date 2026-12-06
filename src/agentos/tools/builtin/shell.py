@@ -60,6 +60,7 @@ from agentos.skill_stdio import INLINE_ARTIFACT_NONCE_ENV
 from agentos.tools.authority import (
     approval_reaches_owner,
     cap_elevated,
+    elevation_rank,
     sandbox_required,
     sandbox_requirement_unmet,
     unlocked_elevation,
@@ -169,9 +170,11 @@ class _BgSession:
     returncode: int | None = None
     collector_task: asyncio.Task[None] | None = None
     cleanup_callbacks: list[Callable[[], None]] = field(default_factory=list)
-    # Who started it (``_starter_standing``) and what its command was to the
-    # permission table: input to it later is held to both (``_input_refusal``).
+    # Who started it (``_starter_standing``), the elevation it started at and
+    # what its command was to the permission table: input to it later is held
+    # to all three (``_input_refusal``).
     starter: tuple[ToolAuthority | None, bool] = (None, False)
+    elevated: str | None = None
     action: ActionClass = ActionClass.COMMAND
 
 
@@ -844,7 +847,7 @@ def _require_bg_session(session_id: str | None, *, standing: bool = True) -> _Bg
 
 
 async def _input_refusal(
-    session: _BgSession, shown: str, approval_id: str | None
+    session: _BgSession, shown: str, approval_id: str | None, *, data: str | None = None
 ) -> dict[str, object] | None:
     """Why input to *session* may not go in now, or ``None`` when it may.
 
@@ -852,11 +855,19 @@ async def _input_refusal(
     so it runs without asking only when a fresh ``background_process`` of the
     same command would, for this turn, now: the starter's standing
     (:func:`_stands_for`) and a mode, looked up at this call, that allows the
-    command's action (a lapsed or locked browser chat unlock included).
-    Otherwise it asks like a command, showing *shown* and the process; with
-    nobody to answer it is refused (``_check_exec_approval``).
+    command's action (a lapsed or locked browser chat unlock included), at an
+    elevation no lower than the one it started at. A line of input is also
+    classed as a command itself (*data*), so a shell does not run unasked what
+    ``exec_command`` would ask about. Otherwise it asks like a command, showing
+    *shown* and the process; with nobody to answer it is refused
+    (``_check_exec_approval``).
     """
-    if decide(session.action, _permission_mode()) is Verdict.ALLOW:
+    mode = _permission_mode()
+    action = session.action
+    if data and decide(action, mode) is Verdict.ALLOW:
+        action = classify_command(data, warned=False, mode=mode, secret=False)
+    started_higher = elevation_rank(_context_elevated_mode()) < elevation_rank(session.elevated)
+    if decide(action, mode) is Verdict.ALLOW and not started_higher:
         return None
     prior = _approval_elevation_state()
     try:
@@ -867,7 +878,8 @@ async def _input_refusal(
             warning=f"input to the background process `{_audit_command(session.command)}`",
             approval_id=approval_id,
             background=False,
-            action=session.action,
+            action=action,
+            asks=started_higher,
         )
     finally:
         # An approval lets this input in; it elevates nothing after it.
@@ -1643,6 +1655,7 @@ async def background_process(
     # As in exec_command: start the process only in this call's turn.
     await wait_for_batch_turn()
 
+    started_at = _context_elevated_mode()
     elevated_bypass = _elevated_mode() in ("on", "bypass", "full")
 
     runtime = get_runtime()
@@ -1676,6 +1689,7 @@ async def background_process(
             local_urls=_local_server_urls_from_command(command),
             cleanup_callbacks=spawned.cleanup_callbacks,
             starter=_starter_standing(ctx),
+            elevated=started_at,
             action=action,
         )
         _open_bg_window(session)
@@ -1733,6 +1747,7 @@ async def background_process(
         agent_id=ctx.agent_id if ctx is not None else None,
         local_urls=_local_server_urls_from_command(command),
         starter=_starter_standing(ctx),
+        elevated=started_at,
         action=action,
     )
     _open_bg_window(session)
@@ -1986,7 +2001,7 @@ async def process(
         stdin = session.process.stdin
         if stdin is None or stdin.is_closing():
             raise ToolError(f"Session stdin is closed: {session.session_id}")
-        refusal = await _input_refusal(session, data, approval_id)
+        refusal = await _input_refusal(session, data, approval_id, data=data)
         if refusal is not None:
             return json.dumps(refusal)
         write_data = data if action == "write" else f"{data}\n"
@@ -2258,6 +2273,7 @@ async def _check_exec_approval(
     env: dict[str, str] | None = None,
     human_only: bool = False,
     action: ActionClass = ActionClass.IRREVERSIBLE,
+    asks: bool = False,
 ) -> dict[str, object] | None:
     """Ask for (or check) the operator's approval of one command.
 
@@ -2269,6 +2285,9 @@ async def _check_exec_approval(
     moves funds: ``/elevated``, ``bypass``, ``auto-approve`` and a cached
     intent are all ways of *not* asking, so none of them answers it. Only an
     operator resolving this exact command does.
+
+    ``asks`` is for a call the mode alone does not settle (input to a process
+    started at a higher elevation): it asks even where the mode would allow.
     """
     queue = get_approval_queue()
     settings = queue.get_settings()
@@ -2358,7 +2377,7 @@ async def _check_exec_approval(
         return deny_block
 
     # The one table: the owner's mode lets this action through without asking.
-    if decide(action, mode) is Verdict.ALLOW:
+    if not asks and decide(action, mode) is Verdict.ALLOW:
         log.info(
             "shell_approval_skipped_permission_mode",
             command=_audit_command(command),

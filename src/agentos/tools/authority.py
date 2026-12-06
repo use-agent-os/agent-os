@@ -100,8 +100,12 @@ _DENY_ALL = ToolAuthority(
 )
 
 
-def _rank(mode: str | None) -> int:
+def elevation_rank(mode: str | None) -> int:
+    """How far *mode* elevates: 0 for none, then ``on`` < ``bypass`` < ``full``."""
     return _ELEVATION_RANK.get(mode or "", 0)
+
+
+_rank = elevation_rank
 
 
 def cap_elevated(mode: str | None, ceiling: ToolAuthority | None) -> str | None:
@@ -917,6 +921,7 @@ __all__ = [
     "ceiling_root",
     "context_elevated",
     "context_root_ref",
+    "elevation_rank",
     "inherited_elevation",
     "live_root_ref",
     "narrow_authority",

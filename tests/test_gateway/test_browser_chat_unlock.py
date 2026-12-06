@@ -683,6 +683,46 @@ async def test_the_owner_and_an_unlocked_chat_feed_their_own_shells_as_before(
     )
 
 
+@posix_shell
+async def test_input_asks_when_the_turn_now_runs_lower_than_the_shell_started(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ws = layout["workspace"]
+    owner.config.permissions = PermissionsConfig(mode="bypass")
+    desktop = _desktop(owner)
+    started = await _turn(desktop)
+    assert context_elevated(started) == "full"
+    sid = await _shell(started, ws)
+
+    owner.config.permissions = PermissionsConfig(mode="auto")
+    later = await _turn(desktop)
+    assert context_elevated(later) == "bypass"
+    out, ran = await _fed(later, ws, sid, "lower.txt")
+
+    assert _asked(out) and not ran
+    await _tool(later, ws, lambda: shell.process("kill", session_id=sid))
+
+
+@posix_shell
+async def test_a_line_fed_to_a_shell_is_decided_as_the_command_it_is(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ws = layout["workspace"]
+    (ws / "build").mkdir(exist_ok=True)
+    _ctx, turn = await _unlocked_turn(owner)
+    sid = await _shell(turn, ws)
+
+    out = await _tool(
+        turn, ws, lambda: shell.process("submit", session_id=sid, data="rm -rf build")
+    )
+    await asyncio.sleep(0.3)
+
+    assert _asked(out) and (ws / "build").exists()
+    await _tool(turn, ws, lambda: shell.process("kill", session_id=sid))
+
+
 # ── Work that outlives the sitting ───────────────────────────────────────────
 
 
