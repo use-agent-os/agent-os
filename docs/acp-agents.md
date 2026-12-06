@@ -150,7 +150,8 @@ The main agent delegates with `sessions_spawn`:
 | `harness_mode` | ACP session mode id the harness advertises (`read-only`, `plan`, ...). A mode that may stop the harness asking (Claude Code `acceptEdits` / `bypassPermissions`, Codex `full-access`, Gemini `autoEdit` / `yolo`, or any mode not known to keep its prompts) is refused with `ACP_HARNESS_MODE_NOT_ALLOWED` unless the session runs under `approve-all`; see [Permission modes](#permission-modes). |
 | `permission_mode` | A stricter mode than the configured one for this harness (`auto`, `approve-reads`, `ask`, `deny-all`); a looser one is refused with `ACP_PERMISSION_MODE_NOT_ALLOWED`, since only you can loosen it. |
 | `resume_session_id` | Carry a closed child's harness conversation (its `acp_session_id`) into a new child. A finished or stopped child is continued with `sessions_send` to its key instead; a session key passed here is refused with that advice. |
-| `worktree`, `worktree_name`, `worktree_base_ref` | Run in a managed git worktree under `<state>/acp/worktrees/` instead of the checkout itself. |
+| `worktree`, `worktree_name`, `worktree_base_ref` | Run in a managed git worktree under `<state>/acp/worktrees/` instead of the checkout itself. The repository may ask for files and a setup command in it; see [Preparing a worktree](#preparing-a-worktree). |
+| `setup_approval_id` | With `worktree`: the approval of the repository's setup command, after a spawn returned `approval_required` for it. Pass the same `worktree_name` too. |
 
 A harness runs on the host with its own shell and file tools, so a turn
 that AgentOS confines cannot start one or drive one (`sessions_send`,
@@ -268,6 +269,60 @@ workspace and in managed worktrees (`worktree: true`), nowhere else.
 agentos config set acp.allowed_cwds '["~/Code/my-app"]'
 agentos config reload
 ```
+
+## Preparing a worktree
+
+A fresh worktree holds only tracked files: no `.env`, no installed
+dependencies. A repository can ask for both in `.agentos/worktree.toml`, read
+from the checkout the worktree is cut from (never from the new worktree):
+
+```toml
+include = [".env", "config/local.json"]   # copied into each new worktree
+shared_dirs = ["node_modules"]             # linked to the checkout's directory
+setup = "npm ci --prefer-offline"          # run in the worktree before the harness starts
+setup_timeout_s = 600                      # 1-3600, default 600
+```
+
+A plain `.worktreeinclude` file at the repository root works too: one path per
+line, blank lines and lines starting with `#` skipped. Its paths are added to
+`include`.
+
+- **Strict.** Paths are literal and relative to the repository root (no
+  globs, no `..`, nothing under `.git`); an unknown key, a wrong type or a file
+  over 64 KiB fails the spawn with `ACP_WORKTREE_CONFIG_INVALID`. Neither file
+  may be a symlink.
+- **Only ignored files.** Every `include` and `shared_dirs` path must exist in
+  the checkout, be ignored by git there and not be tracked, and no part of it
+  may be a symlink (a path that leads outside the repository is refused).
+  Symlinks inside a copied directory are skipped. A copy or link that would
+  show up as a change in the worktree is refused too: ignore a shared
+  directory without a trailing slash (`/node_modules`, not `node_modules/`),
+  because the link is not a directory to git. Anything else fails the spawn
+  with `ACP_WORKTREE_PREP_FAILED`, and the worktree is removed.
+- **Copies.** `include` copies at most 50 MiB in all. A copy whose name looks
+  like a secret (`.env*`, `*.pem`, `*.key`, `id_*`, names with `secret`,
+  `credential` or `token`, `.npmrc`, `.netrc`, `.pypirc`) gets mode 0600. The
+  copies live in the worktree, under `<state>/acp/worktrees/`, and are deleted
+  with it.
+- **Shared directories** are symlinks to the checkout's own directory: what
+  the harness writes there (an install, a cleanup) lands in your checkout.
+- **The setup command** goes through the same checks and approval as the
+  requesting agent's own `exec_command`, under its permission mode, in the
+  `sessions_spawn` call: the denylist and protected paths apply, Ask mode asks
+  you, and a turn nobody can answer is refused (`ACP_WORKTREE_SETUP_REFUSED`).
+  When the approval is still open, the spawn returns `approval_required` and
+  keeps no worktree; once you approve, the agent spawns again with the same
+  `worktree_name` and `setup_approval_id`. A scheduled job runs a setup
+  command only when its harness grant is `approve-all`. The command then runs
+  once, in the worktree, in a shell, at the start of the child's first turn
+  and before the harness starts, with AgentOS's provider credentials removed
+  from its environment. A non-zero exit, a timeout or an interruption fails
+  that turn and every later one with `ACP_WORKTREE_SETUP_FAILED` and the last
+  40 lines of its output; the harness never starts in a half-prepared
+  worktree.
+- The worktree's metadata (`<name>.json` beside it) and the completion's
+  worktree report record what was copied and linked and how the setup ended
+  (`prepared=copied .env; shared node_modules; setup ok`).
 
 ## Permission modes
 
@@ -412,9 +467,14 @@ anything.
   new harness session starts. If resuming fails, AgentOS retries once
   fresh, then reports `ACP_SESSION_INIT_FAILED`.
 - `persistent` sessions keep the harness process alive between turns until
-  closed, cancelled or the gateway stops; `oneshot` sessions stop the
-  process after every turn and stay resumable (`idle`) until you
-  close them.
+  closed, cancelled or the gateway stops, or until it has been idle for
+  `[acp] persistent_idle_s` (default 1800 s; 0 = never). An idle process is
+  stopped only when the harness advertises `loadSession` and no turn is
+  queued or running, no permission prompt or question is open and no child it
+  started is still running; the session stays (`idle`) and its next turn
+  starts the harness again and reloads the conversation with `session/load`.
+  `oneshot` sessions stop the process after every turn and stay resumable
+  (`idle`) until you close them.
 - A turn that has to resume (a oneshot follow-up, a persistent session
   after a gateway restart) but gets a fresh harness session instead starts
   its text with a one-line notice that the previous context was lost.
@@ -599,6 +659,7 @@ non_interactive_permissions = "fail"  # fail | deny (ask mode with nobody to ans
 approval_timeout_s = 900
 turn_timeout_s = 0                  # 0 = no wall-clock limit
 max_concurrent = 8                  # live harness sessions per gateway (1-64)
+persistent_idle_s = 1800            # stop an idle persistent harness after this long; 0 = never
 # state_dir = "~/.agentos/state/acp"
 isolate_codex_home = true
 install_missing_adapters = true     # allow npx -y / uvx downloads on first use
@@ -684,6 +745,17 @@ command, missing CLIs, and whether ACP `initialize` succeeds.
 - **`ACP_WORKTREE_REPO_OUTSIDE`.** `worktree=true` on a directory that is not
   a git repository of its own but sits inside a larger one. Run `git init`
   there, or add the larger repository's top to `[acp] allowed_cwds`.
+- **`ACP_WORKTREE_CONFIG_INVALID` / `ACP_WORKTREE_PREP_FAILED`.** The
+  repository's `.agentos/worktree.toml` or `.worktreeinclude` cannot be used as
+  written, or a path in it is missing, tracked, not ignored, a symlink, or over
+  the 50 MiB budget. The error names the file, key and path; see
+  [Preparing a worktree](#preparing-a-worktree).
+- **`ACP_WORKTREE_SETUP_REFUSED`.** The setup command was blocked or denied by
+  the requester's own command checks, or needs an approval nobody can give in
+  that turn (a scheduled job also needs an `approve-all` grant).
+- **`ACP_WORKTREE_SETUP_FAILED`.** The setup command exited non-zero, timed out
+  (`setup_timeout_s`) or was interrupted; the error carries its last lines.
+  Fix it and spawn a new session.
 - **`ACP_PERMISSION_PROMPT_UNAVAILABLE`.** A harness asked for permission in a
   session nobody can answer (`ask` or `approve-reads`). Same fixes as
   `unattended_requester`; `non_interactive_permissions = "deny"` rejects such

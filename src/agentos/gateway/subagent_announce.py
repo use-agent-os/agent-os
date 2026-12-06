@@ -1840,6 +1840,18 @@ def worktree_lines(payload: dict[str, Any]) -> list[str]:
         )
     if report.get("merge_command"):
         lines.append(f"merge_with={report['merge_command']} (nothing is merged for you)")
+    prepared = report.get("prepared")
+    if isinstance(prepared, dict):
+        bits = []
+        if prepared.get("copied"):
+            bits.append("copied " + ", ".join(str(p) for p in prepared["copied"]))
+        if prepared.get("shared_dirs"):
+            bits.append("shared " + ", ".join(str(p) for p in prepared["shared_dirs"]))
+        setup = prepared.get("setup")
+        if isinstance(setup, dict) and setup.get("status"):
+            bits.append(f"setup {setup['status']}")
+        if bits:
+            lines.append("prepared=" + "; ".join(bits))
     return lines
 
 

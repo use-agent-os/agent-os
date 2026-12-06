@@ -1633,6 +1633,7 @@ non_interactive_permissions = "fail"
 approval_timeout_s = 900
 turn_timeout_s = 0
 max_concurrent = 8
+persistent_idle_s = 1800
 # state_dir = "~/.agentos/state/acp"
 isolate_codex_home = true
 install_missing_adapters = true
@@ -1657,6 +1658,7 @@ env = {}
 | `approval_timeout_s` | `900` | Seconds an `ask` prompt waits before it is rejected. |
 | `turn_timeout_s` | `0` | Wall-clock limit per harness turn; `0` = none. |
 | `max_concurrent` | `8` | Live harness sessions per gateway (1-64). |
+| `persistent_idle_s` | `1800` | Seconds a `persistent` harness process may sit idle before it is stopped; the session stays and its next turn reloads the conversation (`session/load`). Only for a harness that advertises `loadSession`, and never with a turn queued or running, a prompt open or a child running. `0` keeps idle processes. |
 | `state_dir` | unset | Overrides `<state>/acp` (session records, leases, logs, Codex home, worktrees). |
 | `isolate_codex_home` | `true` | Give Codex its own `CODEX_HOME` with your login copied in and the session directory trusted. |
 | `install_missing_adapters` | `true` | Allow the `npx -y` / `uvx` adapter download on first use. |

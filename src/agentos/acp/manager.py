@@ -1055,13 +1055,15 @@ class AcpSessionManager:
         if any(s.handle is not None for s in self._states.values()):
             self._ensure_idle_sweeper()
 
-    def _hibernation_candidate(self, state: _SessionState, now: float, idle_s: float) -> bool:
+    def _hibernation_candidate(
+        self, state: _SessionState, now: float, idle_s: float, *, holding_lock: bool = False
+    ) -> bool:
         handle, spec = state.handle, state.spec
         if handle is None or spec is None or spec.mode != "persistent":
             return False
         if state.closed or state.active_turn is not None or state.in_use > 0:
             return False
-        if state.lock.locked() or state.turn_started_at is not None:
+        if (state.lock.locked() and not holding_lock) or state.turn_started_at is not None:
             return False
         if now - state.last_used < idle_s:
             return False
@@ -1107,7 +1109,9 @@ class AcpSessionManager:
                 continue
             epoch = state.epoch
             async with state.lock:
-                if state.epoch != epoch or not self._hibernation_candidate(state, clock, idle_s):
+                if state.epoch != epoch or not self._hibernation_candidate(
+                    state, clock, idle_s, holding_lock=True
+                ):
                     continue
                 await self._close_handle(state, discard=False, reason="idle_hibernate")
                 if state.closed:

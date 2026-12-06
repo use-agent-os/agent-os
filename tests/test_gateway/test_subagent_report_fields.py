@@ -74,6 +74,20 @@ def test_a_clean_worktree_says_no_changes_and_no_uncommitted_line() -> None:
     assert not any(line.startswith("uncommitted=") for line in lines)
 
 
+def test_a_prepared_worktree_says_what_it_brought_in() -> None:
+    prepared = {
+        "copied": [".env", "config/local.json"],
+        "shared_dirs": ["node_modules"],
+        "setup": {"command": "npm ci", "status": "ok", "exit_code": 0},
+    }
+    lines = worktree_lines(_payload(worktree={**REPORT, "prepared": prepared}))
+
+    assert lines[-1] == "prepared=copied .env, config/local.json; shared node_modules; setup ok"
+    assert not any(
+        line.startswith("prepared=") for line in worktree_lines(_payload(worktree=REPORT))
+    )
+
+
 def test_a_malformed_record_is_ignored() -> None:
     odd = _payload(blocked_tools=["write_file", {"reason": "no tool"}, 3], worktree="x")
 

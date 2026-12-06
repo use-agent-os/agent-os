@@ -992,6 +992,7 @@ cron_default_mode = "bypass"            # off | bypass | full
 # approval_timeout_s = 900               # an unanswered prompt is rejected after this
 # turn_timeout_s = 0                     # wall-clock limit per harness turn; 0 = none
 # max_concurrent = 8                     # live harness sessions per gateway (1-64)
+# persistent_idle_s = 1800               # stop an idle persistent harness after this long (0 = never); its next turn reloads it
 # state_dir = "~/.agentos/state/acp"     # records, leases, logs, Codex home, worktrees
 # isolate_codex_home = true              # Codex gets its own CODEX_HOME (login copied, cwd trusted)
 # install_missing_adapters = true        # allow the npx -y / uvx adapter download on first use

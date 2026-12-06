@@ -1,0 +1,219 @@
+"""``[acp] persistent_idle_s``: an idle persistent harness process is stopped
+and the next turn reloads the conversation (``session/load``)."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import time
+
+import pytest
+import pytest_asyncio
+from acp_runtime_helpers import FAKE_AGENT, make_runtime
+from acp_s_fakes import FakeRuntime, Script
+
+from agentos.acp.manager import AcpSessionManager
+from agentos.gateway.acp_wiring import idle_blocker
+from agentos.gateway.config import AcpAgentOverride, AcpConfig
+from agentos.session.manager import SessionManager
+from agentos.session.storage import SessionStorage
+
+KEY = "agent:main:acp:idle0001"
+
+
+@pytest_asyncio.fixture
+async def sessions():
+    store = SessionStorage(":memory:")
+    await store.connect()
+    mgr = SessionManager(store, inject_time_prefix=False)
+    yield mgr
+    await store.close()
+
+
+async def _acp_row(sessions, key: str = KEY, *, mode: str = "persistent", **origin) -> None:
+    await sessions.create(
+        key,
+        agent_id="main",
+        origin={"kind": "acp", "agent_id": "claude", "cwd": "/tmp", "mode": mode, **origin},
+    )
+
+
+def _manager(runtime, sessions, **cfg) -> AcpSessionManager:
+    return AcpSessionManager(runtime, config=AcpConfig(**cfg), session_manager=sessions)
+
+
+def _loadable(runtime: FakeRuntime) -> None:
+    for handle in runtime.handles:
+        handle.agent_capabilities = {"loadSession": True}
+
+
+def _later(seconds: float) -> float:
+    return time.monotonic() + seconds
+
+
+def test_default_is_thirty_minutes_and_zero_is_allowed() -> None:
+    assert AcpConfig().persistent_idle_s == 1800
+    assert AcpConfig(persistent_idle_s=0).persistent_idle_s == 0
+    with pytest.raises(ValueError):
+        AcpConfig(persistent_idle_s=-1)
+
+
+async def test_idle_persistent_process_stops_and_resumes(sessions) -> None:
+    await _acp_row(sessions)
+    runtime = FakeRuntime()
+    manager = _manager(runtime, sessions, persistent_idle_s=60)
+    await manager.run_turn(KEY, "one")
+    _loadable(runtime)
+    assert await manager.hibernate_idle(now=_later(30)) == []  # not idle long enough
+    assert await manager.hibernate_idle(now=_later(61)) == [KEY]
+    assert runtime.closed == [("rec-1", False)] and manager.live_count == 0
+    origin = (await sessions.get_session(KEY)).origin
+    assert origin["idle"] is True and not origin.get("closed")
+    status = await manager.status(KEY)
+    assert status["idle"] is True and status["closed"] is False and status["live"] is False
+
+    await manager.run_turn(KEY, "two")
+    ensures = [c[1] for c in runtime.calls if c[0] == "ensure_session"]
+    assert [s.resume_session_id for s in ensures] == [None, "sess-1"]
+    assert ensures[1].extra["record_id"] == "rec-1"
+    assert (await sessions.get_session(KEY)).origin["idle"] is False
+    await manager.shutdown()
+
+
+async def test_what_keeps_an_idle_process(sessions) -> None:
+    await _acp_row(sessions)
+    runtime = FakeRuntime()
+
+    # 0 turns it off.
+    off = _manager(runtime, sessions, persistent_idle_s=0)
+    await off.run_turn(KEY, "one")
+    _loadable(runtime)
+    assert await off.hibernate_idle(now=_later(10_000)) == []
+    await off.shutdown()
+
+    # A harness that cannot reload its conversation keeps its process.
+    runtime = FakeRuntime()
+    manager = _manager(runtime, sessions, persistent_idle_s=60)
+    await manager.run_turn(KEY, "one")
+    assert await manager.hibernate_idle(now=_later(61)) == []
+
+    # Something still pending for the session keeps it too.
+    _loadable(runtime)
+    reasons: list[str | None] = ["approval_pending"]
+
+    async def _blocked(session_key: str) -> str | None:
+        assert session_key == KEY
+        return reasons[0]
+
+    manager.idle_blocker = _blocked
+    assert await manager.hibernate_idle(now=_later(61)) == []
+    reasons[0] = None
+    assert await manager.hibernate_idle(now=_later(61)) == [KEY]
+    await manager.shutdown()
+
+
+async def test_a_blocker_that_fails_keeps_the_process(sessions) -> None:
+    await _acp_row(sessions)
+    runtime = FakeRuntime()
+    manager = _manager(runtime, sessions, persistent_idle_s=60)
+    await manager.run_turn(KEY, "one")
+    _loadable(runtime)
+
+    async def _broken(_key: str) -> str | None:
+        raise RuntimeError("db gone")
+
+    manager.idle_blocker = _broken
+    assert await manager.hibernate_idle(now=_later(61)) == []
+    await manager.shutdown()
+
+
+async def test_running_turn_and_oneshot_are_never_hibernated(sessions) -> None:
+    await _acp_row(sessions)
+    runtime = FakeRuntime([Script(block=True)])
+    manager = _manager(runtime, sessions, persistent_idle_s=60)
+    turn = asyncio.create_task(manager.run_turn(KEY, "long"))
+    await asyncio.wait_for(runtime.turn_started.wait(), 5)
+    _loadable(runtime)
+    assert await manager.hibernate_idle(now=_later(10_000)) == []
+    runtime.release.set()
+    await turn
+
+    oneshot = "agent:main:acp:idle0002"
+    await _acp_row(sessions, oneshot, mode="oneshot")
+    await manager.run_turn(oneshot, "x")  # closes its own process after the turn
+    assert oneshot not in await manager.hibernate_idle(now=_later(10_000))
+    await manager.shutdown()
+
+
+async def test_wiring_blocker_sees_pending_approvals_and_children(sessions) -> None:
+    class _Queue:
+        def __init__(self) -> None:
+            self.pending: list[dict] = []
+
+        def list_pending(self, namespace=None):  # noqa: ANN001
+            return list(self.pending)
+
+    queue = _Queue()
+    blocker = idle_blocker(session_manager=sessions, approval_queue=queue)
+    await _acp_row(sessions)
+    assert await blocker(KEY) is None
+    queue.pending.append({"params": {"sessionKey": KEY}})
+    assert await blocker(KEY) == "approval_pending"
+    queue.pending.clear()
+    await sessions.create(
+        "agent:main:subagent:child1", agent_id="main", spawned_by=KEY, parent_session_key=KEY
+    )
+    assert await blocker(KEY) == "child_running"
+
+
+async def test_real_harness_reloads_its_conversation_after_hibernation(sessions, tmp_path) -> None:
+    """Through the real runtime and a real harness process (the fake ACP agent):
+    the process is stopped and the next turn comes back with ``session/load``."""
+    config = AcpConfig(
+        persistent_idle_s=60,
+        agents={
+            "fake": AcpAgentOverride(
+                command=sys.executable,
+                args=[FAKE_AGENT],
+                env={"FAKE_ACP_SCRIPT": "load_session_ok"},
+            )
+        },
+    )
+    runtime = make_runtime(tmp_path, config)
+    await sessions.create(
+        KEY,
+        agent_id="main",
+        origin={"kind": "acp", "agent_id": "fake", "cwd": str(tmp_path), "mode": "persistent"},
+    )
+    manager = AcpSessionManager(runtime, config=config, session_manager=sessions)
+    try:
+        first = await manager.run_turn(KEY, "one")
+        assert "one" in first.text
+        pid = manager.list_sessions()[0]["pid"]
+        assert pid and manager.live_count == 1
+
+        assert await manager.hibernate_idle(now=_later(61)) == [KEY]
+        assert manager.live_count == 0 and runtime.live_handles() == []
+        session_id = (await sessions.get_session(KEY)).origin["acp_session_id"]
+
+        second = await manager.run_turn(KEY, "two")
+        assert second.text.startswith(f"resumed:{session_id}: ")
+        assert manager.list_sessions()[0]["pid"] != pid
+    finally:
+        await manager.shutdown()
+        await runtime.aclose()
+
+
+async def test_sweep_timer_is_armed_after_a_turn_and_cancelled_at_shutdown(sessions) -> None:
+    await _acp_row(sessions)
+    manager = _manager(FakeRuntime(), sessions, persistent_idle_s=60)
+    await manager.run_turn(KEY, "one")
+    timer = manager._idle_timer
+    assert timer is not None and not timer.cancelled()
+    await manager.shutdown()
+    assert timer.cancelled() and manager._idle_timer is None
+
+    off = _manager(FakeRuntime(), sessions, persistent_idle_s=0)
+    await off.run_turn(KEY, "one")
+    assert off._idle_timer is None
+    await off.shutdown()
