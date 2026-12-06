@@ -54,6 +54,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   character command and many seconds for a longer one, on the event loop. It
   is two searches a line now, and a command over 16,000 characters is asked
   about without being read.
+- **A signed trading request names the paying wallet in the parameter the
+  gateway reads.** A send, bridge, revoke, deposit, recurring buy, trigger
+  or bracket that a paired browser signed was accepted with a `wallets` key
+  and no `wallet`, although those methods read only `wallet`: the gateway
+  then picked the primary wallet itself. Now `wallets` is refused on every
+  trading write but a swap, a swap's `wallets` must be a list of addresses
+  or `"all"` (and not sent beside `wallet`), a signed `trading.unwrap` names
+  its wallet by address, two spellings of one term (`chainId` and `chain`,
+  `toChainId` and `toChain`, `to` and `recipients`, `token` and
+  `target`/`poolId`) are refused, and a bridge carries no `to`. What the web
+  console signs is unchanged (#4248).
 
 ## [2026.12.5] - 2026-12-05
 
