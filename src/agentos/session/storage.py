@@ -412,9 +412,11 @@ CREATE TABLE IF NOT EXISTS session_goals (
 # One row per group: ``awaiting`` once the parent closed the group while
 # children still ran, ``pending`` until the task runtime accepted the wake,
 # then ``delivered``; ``dropped`` when it was given up on or must not happen.
-# Rows go with their parent session (``delete_session``) and finished rows
-# are pruned after a while (``prune_subagent_wakes``).
 # Same DDL as migrations/V015__subagent_wakes.py.
+#
+# No longer read or written: a wake is a ``turn_deliveries`` row of kind
+# ``subagent_wake`` now (migrations/V027__subagent_wakes_to_turn_deliveries.py
+# copied the rows over). The table stays so that migration can be rolled back.
 _CREATE_SUBAGENT_WAKES = """
 CREATE TABLE IF NOT EXISTS subagent_wakes (
     group_key TEXT PRIMARY KEY,
@@ -618,22 +620,6 @@ _TURN_DELIVERY_UPDATABLE = frozenset(
 _DELETE_TURN_DELIVERIES_OF_SESSION = (
     "DELETE FROM turn_deliveries WHERE dest_session_key = ? "
     "OR (source_session_key = ? AND state IN ('delivered', 'dropped', 'claimed'))"
-)
-
-_SUBAGENT_WAKE_COLUMNS = (
-    "group_key",
-    "parent_session_key",
-    "parent_task_id",
-    "state",
-    "message",
-    "provenance",
-    "payloads",
-    "attempts",
-    "next_attempt_at",
-    "reason",
-    "last_error",
-    "created_at",
-    "updated_at",
 )
 
 _CREATE_MEMORY_DURABLE_RECEIPTS = """
@@ -2161,6 +2147,13 @@ class SessionStorage:
         return paused
 
     # ── Subagent wake outbox ─────────────────────────────────────────────────
+    #
+    # A spawn group's wake is a ``turn_deliveries`` row of kind
+    # ``subagent_wake`` (the outbox in ``agentos.session_messaging.outbox``
+    # moves it). These are the names the rows had while they lived in a table
+    # of their own, ``subagent_wakes``: they read and write the same rows, in
+    # the shape that table had. The table itself is still created, and is no
+    # longer read (migrations/V027__subagent_wakes_to_turn_deliveries.py).
 
     @_serialized_write
     async def record_subagent_wake(
@@ -2185,24 +2178,34 @@ class SessionStorage:
         last child ends) and counts as created.
         """
 
+        delivery_id = subagent_wake_delivery_id(group_key)
+        parent = canonicalize_session_key(parent_session_key)
+        payload = json.dumps(
+            subagent_wake_payload(message=message, provenance=provenance, payloads=payloads),
+            ensure_ascii=False,
+        )
+        due_at = now_ms if next_attempt_at is None else next_attempt_at
+        staged_at = now_ms if state == "pending" else None
         cur = await self.conn.execute(
             """
-            INSERT OR IGNORE INTO subagent_wakes (
-                group_key, parent_session_key, parent_task_id, state, message,
-                provenance, payloads, attempts, next_attempt_at, reason,
-                last_error, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, ?)
+            INSERT OR IGNORE INTO turn_deliveries (
+                delivery_id, kind, source_session_key, source_task_id,
+                dest_session_key, dest_session_id, dest_task_id, state, payload,
+                attempts, next_attempt_at, reason, last_error, lease_owner, staged_at,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, 0, ?, ?, NULL, NULL, ?, ?, ?)
             """,
             (
-                group_key,
-                parent_session_key,
+                delivery_id,
+                SUBAGENT_WAKE_KIND,
+                parent,
                 parent_task_id,
+                parent,
                 state,
-                message,
-                json.dumps(provenance, ensure_ascii=False),
-                json.dumps(payloads, ensure_ascii=False),
-                now_ms if next_attempt_at is None else next_attempt_at,
+                payload,
+                due_at,
                 reason,
+                staged_at,
                 now_ms,
                 now_ms,
             ),
@@ -2211,20 +2214,20 @@ class SessionStorage:
         if not created and replace_state is not None:
             cur = await self.conn.execute(
                 """
-                UPDATE subagent_wakes SET
-                    state = ?, message = ?, provenance = ?, payloads = ?, attempts = 0,
-                    next_attempt_at = ?, reason = ?, last_error = NULL, updated_at = ?
-                WHERE group_key = ? AND state = ?
+                UPDATE turn_deliveries SET
+                    state = ?, payload = ?, attempts = 0, next_attempt_at = ?, reason = ?,
+                    last_error = NULL, lease_owner = NULL, staged_at = ?, updated_at = ?
+                WHERE delivery_id = ? AND kind = ? AND state = ?
                 """,
                 (
                     state,
-                    message,
-                    json.dumps(provenance, ensure_ascii=False),
-                    json.dumps(payloads, ensure_ascii=False),
-                    now_ms if next_attempt_at is None else next_attempt_at,
+                    payload,
+                    due_at,
                     reason,
+                    staged_at,
                     now_ms,
-                    group_key,
+                    delivery_id,
+                    SUBAGENT_WAKE_KIND,
                     replace_state,
                 ),
             )
@@ -2235,12 +2238,10 @@ class SessionStorage:
         return created, row
 
     async def get_subagent_wake(self, group_key: str) -> dict[str, Any] | None:
-        async with self.conn.execute(
-            f"SELECT {', '.join(_SUBAGENT_WAKE_COLUMNS)} FROM subagent_wakes WHERE group_key = ?",
-            (group_key,),
-        ) as cur:
-            row = await cur.fetchone()
-        return _subagent_wake_row(row) if row is not None else None
+        row = await self.get_turn_delivery(subagent_wake_delivery_id(group_key))
+        if row is None or row.get("kind") != SUBAGENT_WAKE_KIND:
+            return None
+        return subagent_wake_from_delivery(row)
 
     @_serialized_write
     async def update_subagent_wake(
@@ -2259,25 +2260,25 @@ class SessionStorage:
         if not fields:
             return
         assignments = ", ".join(f"{name} = ?" for name in fields)
-        where = "group_key = ?"
-        params: list[Any] = [*fields.values(), group_key]
+        where = "delivery_id = ? AND kind = ?"
+        params: list[Any] = [
+            *fields.values(),
+            subagent_wake_delivery_id(group_key),
+            SUBAGENT_WAKE_KIND,
+        ]
         if expected_state is not None:
             where += " AND state = ?"
             params.append(expected_state)
-        await self.conn.execute(f"UPDATE subagent_wakes SET {assignments} WHERE {where}", params)
+        await self.conn.execute(f"UPDATE turn_deliveries SET {assignments} WHERE {where}", params)
         await self.conn.commit()
 
     async def list_due_subagent_wakes(self, now_ms: int, limit: int = 50) -> list[dict[str, Any]]:
         """Pending wake rows whose next attempt is due, oldest first."""
 
-        async with self.conn.execute(
-            f"SELECT {', '.join(_SUBAGENT_WAKE_COLUMNS)} FROM subagent_wakes "
-            "WHERE state = 'pending' AND next_attempt_at <= ? "
-            "ORDER BY created_at ASC, rowid ASC LIMIT ?",
-            (now_ms, limit),
-        ) as cur:
-            rows = await cur.fetchall()
-        return [_subagent_wake_row(row) for row in rows]
+        rows = await self.list_due_turn_deliveries(
+            SUBAGENT_WAKE_KIND, now_ms, limit, ordered_attempts=0
+        )
+        return [subagent_wake_from_delivery(row) for row in rows]
 
     async def list_subagent_wakes(
         self,
@@ -2289,24 +2290,15 @@ class SessionStorage:
     ) -> list[dict[str, Any]]:
         """Wake rows in *state*, oldest first, optionally of one parent / reason."""
 
-        where = "state = ?"
-        params: list[Any] = [state]
-        if parent_session_key is not None:
-            where += " AND parent_session_key = ?"
-            params.append(parent_session_key)
-        if reason is not None:
-            where += " AND reason = ?"
-            params.append(reason)
-        params.append(limit)
-        async with self.conn.execute(
-            f"SELECT {', '.join(_SUBAGENT_WAKE_COLUMNS)} FROM subagent_wakes "
-            f"WHERE {where} ORDER BY created_at ASC, rowid ASC LIMIT ?",
-            params,
-        ) as cur:
-            rows = await cur.fetchall()
-        return [_subagent_wake_row(row) for row in rows]
+        rows = await self.list_turn_deliveries(
+            SUBAGENT_WAKE_KIND,
+            state,
+            limit,
+            dest_session_key=parent_session_key,
+            reason=reason,
+        )
+        return [subagent_wake_from_delivery(row) for row in rows]
 
-    @_serialized_write
     async def prune_subagent_wakes(self, before_ms: int) -> int:
         """Delete wake rows that are done with and untouched since *before_ms*.
 
@@ -2316,13 +2308,7 @@ class SessionStorage:
         rows are the worker's (it drops them after its own age limit).
         """
 
-        cur = await self.conn.execute(
-            "DELETE FROM subagent_wakes "
-            "WHERE state IN ('delivered', 'dropped', 'awaiting') AND updated_at < ?",
-            (before_ms,),
-        )
-        await self.conn.commit()
-        return int(cur.rowcount if cur.rowcount is not None else 0)
+        return await self.prune_turn_deliveries(SUBAGENT_WAKE_KIND, before_ms)
 
     # ── Turn delivery outbox ─────────────────────────────────────────────────
 
@@ -3651,11 +3637,49 @@ def _turn_delivery_row(row: Any) -> dict[str, Any]:
     return data
 
 
-def _subagent_wake_row(row: Any) -> dict[str, Any]:
-    data = dict(zip(_SUBAGENT_WAKE_COLUMNS, tuple(row), strict=True))
-    for key, default in (("provenance", {}), ("payloads", [])):
-        try:
-            data[key] = json.loads(data[key]) if data[key] else default
-        except (TypeError, ValueError):
-            data[key] = default
-    return data
+#: The ``kind`` of a spawn group's wake among the ``turn_deliveries`` rows.
+SUBAGENT_WAKE_KIND = "subagent_wake"
+
+
+def subagent_wake_delivery_id(group_key: str) -> str:
+    """The ``delivery_id`` of a spawn group's wake."""
+
+    return f"{SUBAGENT_WAKE_KIND}:{group_key}"
+
+
+def subagent_wake_payload(
+    *, message: str, provenance: dict[str, Any], payloads: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """What a wake's delivery row carries: the turn to queue on the parent."""
+
+    return {"message": message, "provenance": provenance, "payloads": payloads}
+
+
+def subagent_wake_from_delivery(row: dict[str, Any]) -> dict[str, Any]:
+    """A ``subagent_wake`` delivery row, in the shape the wakes' own table had.
+
+    ``delivery_id`` and ``staged_at`` come along for the outbox.
+    """
+
+    payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+    assert isinstance(payload, dict)
+    provenance = payload.get("provenance")
+    payloads = payload.get("payloads")
+    delivery_id = str(row["delivery_id"])
+    return {
+        "group_key": delivery_id.removeprefix(f"{SUBAGENT_WAKE_KIND}:"),
+        "parent_session_key": row["dest_session_key"],
+        "parent_task_id": row.get("source_task_id"),
+        "state": row.get("state"),
+        "message": str(payload.get("message") or ""),
+        "provenance": provenance if isinstance(provenance, dict) else {},
+        "payloads": payloads if isinstance(payloads, list) else [],
+        "attempts": row.get("attempts"),
+        "next_attempt_at": row.get("next_attempt_at"),
+        "reason": row.get("reason"),
+        "last_error": row.get("last_error"),
+        "created_at": row.get("created_at"),
+        "updated_at": row.get("updated_at"),
+        "delivery_id": delivery_id,
+        "staged_at": row.get("staged_at"),
+    }
