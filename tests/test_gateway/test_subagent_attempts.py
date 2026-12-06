@@ -245,6 +245,19 @@ async def test_only_the_latest_attempt_may_be_retried(rig: _Rig) -> None:
         await rig.spawn(retry_of=first_key)
 
 
+async def test_a_retry_keeps_the_agent_and_the_harness(rig: _Rig) -> None:
+    key = (await rig.spawn(task="t"))["session_key"]
+
+    with pytest.raises(ToolError, match="RETRY_REFUSED: .*agent_id='main'; a retry keeps it"):
+        await rig.spawn(retry_of=key, agent_id="other")
+    with pytest.raises(ToolError, match="RETRY_REFUSED: .*acp_agent=None; a retry keeps it"):
+        await rig.spawn(retry_of=key, acp_agent="claude")
+    row = await rig.manager.get_session(key)
+    assert not attempts.stale_attempt(row.origin, None)
+    # Naming the same agent is fine.
+    assert (await rig.spawn(retry_of=key, agent_id="main"))["attempt"] == 2
+
+
 async def test_retries_stop_at_the_configured_cap(rig: _Rig) -> None:
     rig.config.subagents = SubagentsGatewayConfig(max_retries=2)
     key = (await rig.spawn(task="flaky"))["session_key"]

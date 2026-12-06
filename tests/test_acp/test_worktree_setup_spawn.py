@@ -283,6 +283,11 @@ async def test_a_retry_runs_in_the_previous_attempts_worktree(tmp_path: Path) ->
             await sessions_tool.sessions_spawn(retry_of=retried["session_key"], worktree=True)
         with pytest.raises(ToolError, match="RETRY_REFUSED: .*runtime='acp'"):
             await sessions_tool.sessions_spawn(retry_of=retried["session_key"], runtime="subagent")
+        # Another harness in the same worktree is a new spawn, not attempt 3.
+        with pytest.raises(ToolError, match="RETRY_REFUSED: .*acp_agent='claude'"):
+            await sessions_tool.sessions_spawn(retry_of=retried["session_key"], acp_agent="codex")
+        row = await rig.sessions.get_session(retried["session_key"])
+        assert "superseded_by" not in row.origin["attempt"]
 
 
 def _sandbox_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

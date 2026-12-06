@@ -65,6 +65,18 @@ def _refused(message: str) -> ToolError:
     return ToolError(f"{attempts.RETRY_REFUSED}: {message}")
 
 
+def _same_or_refused(previous_key: str, name: str, previous: Any, asked: str | None) -> None:
+    asked = (asked or "").strip()
+    if not asked:
+        return
+    was = previous.strip() if isinstance(previous, str) else ""
+    if asked.lower() != was.lower():
+        raise _refused(
+            f"{previous_key} ran with {name}={was or None!r}; a retry keeps it. "
+            f"Drop {name}, or spawn a new child without retry_of"
+        )
+
+
 async def write_origin_key(mgr: Any, session_key: str, key: str, value: Any) -> None:
     """Write one ``origin`` key of *session_key* without rewriting the rest of the row."""
     from agentos.gateway.session_services import get_session_storage
@@ -108,6 +120,8 @@ async def claim_retry(
     parent_session_key: str,
     runtime: str | None,
     gateway_config: Any,
+    agent_id: str | None = None,
+    acp_agent: str | None = None,
 ) -> RetryPlan:
     """Check that the caller may retry *retry_of*, and mark it superseded.
 
@@ -135,6 +149,11 @@ async def claim_retry(
             raise _refused(f"{previous_key} is not a spawned subagent or harness session")
         if runtime and runtime != previous_runtime:
             raise _refused(f"{previous_key} ran with runtime={previous_runtime!r}, not {runtime!r}")
+        # The next attempt of the same work, by the same agent and harness: a
+        # different one is a new spawn, not attempt N+1.
+        _same_or_refused(previous_key, "agent_id", _field(row, "agent_id"), agent_id)
+        previous_harness = origin.get("agent_id") if previous_runtime == "acp" else None
+        _same_or_refused(previous_key, "acp_agent", previous_harness, acp_agent)
         from agentos.gateway.approval_custody import child_requester
 
         previous_requester = child_requester(previous_key)

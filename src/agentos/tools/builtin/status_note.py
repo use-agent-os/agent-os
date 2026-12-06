@@ -6,8 +6,9 @@ at most 280 characters -- without waking anyone. The note is stored on the
 session row (``origin["status_note"]``), shown as plain text in the session
 tree and child cards of the web console and the desktop app, and returned by
 ``sessions.list`` / ``sessions.children``. It never enters any transcript and
-never starts a turn: the parent keeps working undisturbed, and no agent's
-context receives it.
+never starts a turn: the parent keeps working undisturbed. An agent sees it
+only by asking: ``sessions_list`` returns it as data, labelled as the child's
+own words (``STATUS_NOTE_SOURCE``), never as a message.
 
 At most one note per session is written every :data:`MIN_INTERVAL_S` seconds;
 a note set sooner replaces any note still waiting and is written when the

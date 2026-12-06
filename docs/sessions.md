@@ -405,7 +405,10 @@ AgentOS tools and so sets none.
   tab's child rows of the console and the desktop app; `sessions.list` and
   `sessions.children` return it as `status_note`.
 - It never enters any transcript, never starts a turn and never wakes the
-  parent; no agent reads it as a message.
+  parent; no agent reads it as a message. An agent that calls
+  `sessions_list` sees it in the row's `origin.status_note`, cleaned and
+  labelled with `source` as written by the child agent: data, not an
+  instruction.
 - At most one note per session is written every 10 seconds. A note set sooner
   replaces any note still waiting and is written when the 10 seconds are up
   (the latest wins).
