@@ -319,6 +319,16 @@ _STARTS_NO_TURN = {
 _TURN_SINKS = frozenset(
     {"_sessions_send_impl", "enqueue", "send", "handle_command", "set_goal", "resume"}
 )
+#: Every route the walk finds, with the tests that run it through the dispatcher and
+#: check the ceiling its turn gets (the walk only shows the helper is reached).
+_ROUTE_TESTS = {
+    "chat.send": ("test_a_browser_steer_message_no_turn_may_take_runs_as_its_own_turn",),
+    "sessions.send": ("test_an_unsigned_browser_session_send_is_not_an_owner_turn",),
+    "goal.command": (
+        "test_a_goal_an_unsigned_browser_session_sets_is_not_the_operators",
+        "test_an_unsigned_browser_session_resuming_the_owners_goal_narrows_it",
+    ),
+}
 
 
 def _names_reached(fn: Any, seen: set[Any], depth: int = 0) -> set[str]:
@@ -358,7 +368,13 @@ def _names_reached(fn: Any, seen: set[Any], depth: int = 0) -> set[str]:
 
 
 def test_every_unsigned_browser_route_to_a_turn_takes_the_browser_ceiling() -> None:
-    """A new method a browser may call unsigned cannot start a turn as the operator's."""
+    """A method a browser may call unsigned that reaches a known turn sink takes the helper.
+
+    A heuristic, not a proof: sinks match by name, and it checks the helper is
+    reached, not that its result reaches the turn. That is what the behavioural
+    tests in ``_ROUTE_TESTS`` check, and a route the walk newly finds fails here
+    until one is paired with it.
+    """
     from agentos.gateway.rpc.device_classes import _BROWSER_SESSION
 
     dispatcher = get_dispatcher()
@@ -372,8 +388,11 @@ def test_every_unsigned_browser_route_to_a_turn_takes_the_browser_ceiling() -> N
             assert "rpc_turn_authority" in reached, (
                 f"{method} can start a turn but does not take its ceiling from rpc_turn_authority"
             )
-    # The walk finds the known routes (so it is not vacuous).
-    assert starts_turns == {"chat.send", "goal.command", "sessions.send"}
+    # The walk finds the known routes (so it is not vacuous), each with its tests.
+    assert starts_turns == set(_ROUTE_TESTS)
+    for method, tests in _ROUTE_TESTS.items():
+        for name in tests:
+            assert callable(globals().get(name)), f"{method}: no test {name}"
 
 
 @pytest.mark.asyncio
@@ -424,6 +443,59 @@ async def test_an_unsigned_browser_message_does_not_steer_a_turn_with_more_autho
 
     assert runner.steered == []
     assert len(runner.calls) == 2
+
+
+async def _steer_left_for_the_owners_turn(tmp_path: Path) -> SteerableRunner:
+    """A browser steers its own turn, then stops that turn before it takes the message.
+
+    The owner's message (loopback console, no origin) was queued behind the browser's
+    turn, so the owner's turn is the next one that could take the queued message.
+    """
+    runner = SteerableRunner()
+    async with turn_rig(tmp_path, runner) as rig:
+        browser = _rig_ctx(rig, "device_session")
+        own = await _steer(rig, browser, "browser turn")
+        await asyncio.wait_for(runner.started.wait(), timeout=3)
+        owner = await _steer(rig, _rig_ctx(rig, None), "owner turn")
+        assert owner["queue_mode"] == "followup"
+        steer = await _steer(rig, browser, "from the browser")
+        assert steer["queue_mode"] == "steer"
+
+        stopped = await get_dispatcher().dispatch(
+            "a", "sessions.abort", {"key": rig.key, "taskId": own["task_id"]}, browser
+        )
+        assert stopped.ok, stopped.error
+        runner.release.set()
+        await rig.runtime.wait(owner["task_id"], timeout=3)
+        await rig.runtime.wait(steer["task_id"], timeout=3)
+    return runner
+
+
+@pytest.mark.asyncio
+async def test_a_queued_browser_steer_message_is_not_taken_by_a_turn_with_more_authority(
+    tmp_path: Path,
+) -> None:
+    """Standing is checked when a turn takes the message, not only when it was sent."""
+    runner = await _steer_left_for_the_owners_turn(tmp_path)
+
+    assert runner.steered == []
+
+
+@pytest.mark.asyncio
+async def test_a_browser_steer_message_no_turn_may_take_runs_as_its_own_turn(
+    tmp_path: Path,
+) -> None:
+    runner = await _steer_left_for_the_owners_turn(tmp_path)
+
+    assert [message for message, _ in runner.calls] == [
+        "browser turn",
+        "owner turn",
+        "from the browser",
+    ]
+    own_turn = runner.calls[2][1]["tool_context"]
+    assert own_turn.operator_origin is None
+    assert not operator_caller(own_turn)
+    assert authority_from_context(own_turn).caller_kind == "device_session"
 
 
 @pytest.mark.asyncio

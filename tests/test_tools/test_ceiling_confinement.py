@@ -39,6 +39,8 @@ from agentos.tools.authority import (
     authority_from_stored_metadata,
     authority_to_metadata,
     narrow_authority,
+    narrow_stored_authority,
+    stored_authority_metadata,
 )
 from agentos.tools.builtin import acp_spawn, shell
 from agentos.tools.builtin import agents as agents_tool
@@ -245,6 +247,36 @@ def test_the_confinement_survives_route_metadata() -> None:
     )
     stored = json.loads(json.dumps(authority_to_metadata(ceiling)))
     assert authority_from_metadata({AUTHORITY_METADATA_KEY: stored}) == ceiling
+
+
+@pytest.mark.parametrize("new", [{}, None, ["read_file"]])
+@pytest.mark.parametrize("current", [None, {"caller_kind": "device_session"}])
+def test_narrowing_a_stored_ceiling_by_an_unreadable_one_fails_closed(
+    current: dict[str, Any] | None, new: Any
+) -> None:
+    narrowed = narrow_stored_authority(current, new)
+
+    assert narrowed
+    ceiling = authority_from_stored_metadata({AUTHORITY_METADATA_KEY: narrowed})
+    assert ceiling is not None and ceiling.allowed_tools == frozenset()
+
+
+def test_narrowing_a_stored_ceiling_keeps_the_intersection() -> None:
+    owner = stored_authority_metadata(ToolAuthority(allowed_tools=frozenset({"a", "b"})))
+    browser = stored_authority_metadata(
+        ToolAuthority(allowed_tools=frozenset({"b", "c"}), caller_kind="device_session")
+    )
+
+    ceiling = authority_from_stored_metadata(
+        {AUTHORITY_METADATA_KEY: narrow_stored_authority(owner, browser)}
+    )
+    unset = authority_from_stored_metadata(
+        {AUTHORITY_METADATA_KEY: narrow_stored_authority(None, browser)}
+    )
+
+    assert ceiling is not None and ceiling.allowed_tools == frozenset({"b"})
+    assert ceiling.caller_kind == "device_session"
+    assert unset is not None and unset.allowed_tools == frozenset({"b", "c"})
 
 
 def test_a_ceiling_stored_before_the_confinement_fields_carries_none() -> None:

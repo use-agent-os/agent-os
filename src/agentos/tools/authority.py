@@ -751,18 +751,21 @@ def authority_from_stored_metadata(metadata: object) -> ToolAuthority | None:
     return authority_from_metadata({**metadata, AUTHORITY_METADATA_KEY: ceiling})
 
 
-def narrow_stored_authority(
-    current: dict[str, Any] | None, new: dict[str, Any]
-) -> dict[str, Any] | None:
+def narrow_stored_authority(current: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
     """The more restricted of a stored ceiling and a new one, both in stored form
     (:func:`stored_authority_metadata`), provenance kept from *new*: the goal store's
-    ceiling when a turn refines the goal or a request resumes it."""
-    refined = authority_from_stored_metadata({AUTHORITY_METADATA_KEY: new})
-    if refined is None or current is None:
-        return new if current is None else current
-    return stored_authority_metadata(
-        narrow_authority(refined, authority_from_stored_metadata({AUTHORITY_METADATA_KEY: current}))
-    )
+    ceiling when a turn refines the goal or a request resumes it.
+
+    Fails closed: an empty or unreadable *new* counts as a ceiling that allows
+    nothing, never as no ceiling. The result is never empty (an empty stored
+    ceiling reads as none: ``goal_wiring``)."""
+    refined = None
+    if isinstance(new, Mapping) and new:
+        refined = authority_from_stored_metadata({AUTHORITY_METADATA_KEY: new})
+    existing = None
+    if current:
+        existing = authority_from_stored_metadata({AUTHORITY_METADATA_KEY: current})
+    return stored_authority_metadata(narrow_authority(refined or _DENY_ALL, existing))
 
 
 def apply_authority_ceiling(ctx: ToolContext) -> ToolContext:

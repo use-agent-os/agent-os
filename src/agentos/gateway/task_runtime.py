@@ -1666,7 +1666,15 @@ class TaskRuntime:
             running.input_watch.superseded = True
 
     def _steering_candidate(self, running: _RuntimeTask) -> _RuntimeTask | None:
-        """The oldest queued ``steer`` message *running* may take, if any."""
+        """The oldest queued ``steer`` message *running* may take, if any.
+
+        The send admitted it against the turn running then, which need not be the
+        one taking it (that turn may have ended first), so the rule is checked again
+        here: the operator's own connection steers any turn, any other sender only a
+        turn of the same standing (:func:`same_standing`). A message this turn may
+        not take is left queued and runs as its own turn under its own authority;
+        no later message is taken past it, so they keep their order.
+        """
         if (
             running.status != AgentTaskStatus.RUNNING
             or running.cancel_requested
@@ -1682,7 +1690,11 @@ class TaskRuntime:
                 and not task.cancel_requested
                 and not task.terminal_emitted
             ):
-                return task
+                if task.envelope.runtime_state.operator_origin is not None or same_standing(
+                    running.envelope, task.envelope
+                ):
+                    return task
+                return None
         return None
 
     async def _take_steering(self, running: _RuntimeTask) -> SteeringMessage | None:
