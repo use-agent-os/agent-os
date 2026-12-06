@@ -251,9 +251,10 @@ class RpcRegistry:
                 from agentos.gateway.websocket import settle_devices
 
                 # Whatever made it stop standing ends the device's other
-                # connections now, not at their next call.
+                # connections now, not at their next call (without waiting
+                # on any of them).
                 try:
-                    await settle_devices()
+                    settle_devices()
                 except Exception:  # noqa: BLE001 - the refusal below stands either way
                     log.warning("rpc.settle_devices_failed", exc_info=True)
                 return make_error_res(req_id, "device.revoked", "This device is no longer paired.")
