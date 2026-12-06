@@ -667,8 +667,12 @@ reason on an approval is refused). The agent reads it only in the denied
 call's own result, in fixed wording: `Denied by owner: "<reason>"` (a team
 coordinator's denial says `Denied by coordinator: "<reason>"`). The reason is
 cut to one line of plain text (control and bidi characters dropped) of at most
-300 characters and quoted as one value; a reason that itself says "denied by"
-is refused, so it cannot name a role of its own. It never enters a transcript
+300 characters and quoted as one JSON string with every non-ASCII character
+escaped (a typographic quote cannot end it); a reason that itself says "denied
+by", or starts "approved by" or "allowed by", is refused, so it cannot name a
+role of its own. The check reads the letters as a person would: any case,
+spacing or punctuation, fullwidth forms, accents and Latin look-alikes from
+other scripts. It never enters a transcript
 as a message. A coding
 harness (ACP) gets the rejection as before, with the same text in the
 response's `_meta` (`{"agentos": {"denial": ...}}`); ACP has no field of its

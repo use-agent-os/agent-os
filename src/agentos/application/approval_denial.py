@@ -42,23 +42,58 @@ def _one_line(text: str) -> str:
     return " ".join("".join(kept).split())
 
 
+#: Latin look-alikes from other scripts, read as the Latin letter for the
+#: wording check only (NFKC folds fullwidth forms, not these).
+_LOOKALIKES = str.maketrans(
+    {
+        "а": "a", "в": "b", "е": "e", "ё": "e", "і": "i", "ј": "j", "к": "k",
+        "м": "m", "н": "h", "о": "o", "р": "p", "с": "c", "т": "t", "у": "y",
+        "х": "x", "ѕ": "s", "ԁ": "d", "ԛ": "q", "ԝ": "w", "ɑ": "a", "ı": "i",
+        "α": "a", "β": "b", "ε": "e", "ι": "i", "κ": "k", "ν": "v", "ο": "o",
+        "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "ω": "w",
+    }
+)  # fmt: skip
+#: What a reason may not say: where it says it, and the words, as letters only.
+_ROLE_WORDING_ANYWHERE = ("deniedby",)
+_ROLE_WORDING_AT_START = ("approvedby", "allowedby")
+
+
+def _letters(text: str) -> str:
+    """*text* reduced to the letters a reader sees: compatibility forms
+    folded, accents dropped, case folded, look-alikes read as Latin, and
+    everything but letters and digits left out."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    bare = "".join(c for c in decomposed if unicodedata.category(c) not in ("Mn", "Me"))
+    folded = unicodedata.normalize("NFKC", bare).casefold().translate(_LOOKALIKES)
+    return "".join(c for c in folded if c.isalnum())
+
+
 def clean_deny_reason(raw: Any) -> str | None:
     """*raw* as one line of plain text, at most :data:`DENY_REASON_MAX_CHARS` long.
 
     ``None`` when it is empty.
 
-    Raises ``ValueError`` for a reason that is not text, or that says
-    "denied by" (in any case or spacing): the wording names who denied, never
-    the reason.
+    Raises ``ValueError`` for a reason that is not text, that says "denied
+    by", or that starts "approved by" / "allowed by": the wording names who
+    decided, never the reason. The check reads the letters as a person would
+    (any case, spacing or punctuation, fullwidth forms, accents and Latin
+    look-alikes from other scripts).
     """
     if raw is None:
         return None
     if not isinstance(raw, str):
         raise ValueError("reason must be a string")
     cleaned = _one_line(raw)[:DENY_REASON_MAX_CHARS].strip()
-    # Spaces left out too: a dropped zero-width character leaves "deniedby".
-    if "deniedby" in "".join(cleaned.split()).casefold():
-        raise ValueError('reason must not say "denied by": the result already names who denied')
+    letters = _letters(cleaned)
+    for wording in _ROLE_WORDING_ANYWHERE:
+        if wording in letters:
+            raise ValueError('reason must not say "denied by": the result already names who denied')
+    for wording in _ROLE_WORDING_AT_START:
+        if letters.startswith(wording):
+            raise ValueError(
+                'reason must not start "approved by" or "allowed by": '
+                "the result already names who decided"
+            )
     return cleaned or None
 
 
@@ -84,7 +119,9 @@ def denial_message(params: Mapping[str, Any] | None, default: str) -> str:
         reason = None
     if reason is None:
         return f"Denied by {by}."
-    return f"Denied by {by}: {json.dumps(reason, ensure_ascii=False)}"
+    # ASCII only: a typographic quote or a look-alike letter in the reason
+    # shows as an escape, never as the end of the quote or as our wording.
+    return f"Denied by {by}: {json.dumps(reason)}"
 
 
 __all__ = [
