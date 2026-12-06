@@ -964,6 +964,33 @@ async def test_an_answer_that_unlocks_on_other_terms_is_not_answered(
     assert context_elevated(await _turn(ctx)) == "on"
 
 
+async def test_a_plugins_prompt_never_unlocks(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    """Even when the plugin's own params name a chat."""
+    from agentos.application.approval_events import approval_terms
+
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    queue = get_approval_queue()
+    approval_id = queue.request(
+        namespace="plugin",
+        params={"pluginId": "p", "version": "1", "permissions": [], "sessionKey": CHAT},
+    )
+    entry = queue.get(approval_id)
+    digest = approval_terms(entry.approval_id, entry.namespace, entry.params)["digest"]
+    params = {"id": approval_id, "approved": True, "approvalDigest": digest, **_and_unlock(owner)}
+
+    res = await get_dispatcher().dispatch(
+        "a", "plugin.approval.resolve", owner.envelope("plugin.approval.resolve", params), ctx
+    )
+
+    assert res.ok, res.error
+    assert queue.get(approval_id).approved is True
+    assert "unlock" not in res.payload
+    assert context_elevated(await _turn(ctx)) == "on"
+
+
 @pytest.mark.parametrize("key", ["agent:main:subagent:x", "agent:main:acp:run1"])
 async def test_a_prompt_raised_in_a_child_session_does_not_unlock(
     owner: Browser,

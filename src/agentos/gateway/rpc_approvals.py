@@ -188,7 +188,8 @@ def _prompt_chat(params: dict | None, ctx: RpcContext) -> str | None:
     unlocks, only for the browser session that signed it, and only the chat the
     prompt was raised in, when that is a chat the browser's own turns run in: a
     prompt raised in a subagent's or a coding harness's session unlocks nothing.
-    A plugin's prompt names no chat, so it never unlocks. Unsigned, or from any
+    A plugin's prompt is not a chat's, so it never unlocks (``unlock`` is
+    ignored there, and the result has none). Unsigned, or from any
     other connection, ``unlock`` is ignored.
     """
     if not isinstance(params, dict) or params.get("unlock") is not True or ctx.signed is None:
@@ -203,6 +204,10 @@ def _prompt_chat(params: dict | None, ctx: RpcContext) -> str | None:
     try:
         entry = get_approval_queue().get(params["id"])
     except KeyError:
+        return None
+    if entry.namespace != "exec":
+        # A plugin's prompt: its params are the plugin's own, and name no chat
+        # a turn raised it in.
         return None
     session_key = entry.params.get("sessionKey") if isinstance(entry.params, dict) else None
     if not isinstance(session_key, str) or not session_key or is_child_session_key(session_key):
