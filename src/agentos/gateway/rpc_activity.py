@@ -38,8 +38,11 @@ MAX_ANCHOR_LINE_CHARS = 1000
 MAX_NOTE_ID_CHARS = 64
 #: How many sessions may hold notes at once; a session that has notes can always change them.
 MAX_NOTED_SESSIONS = 1000
-#: A note's path is one line of the message "Send notes" puts in the session.
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+#: A note's path is one line of the message "Send notes" puts in the session, shown
+#: as written: no line breaks, control characters or bidi controls that reorder it.
+_CONTROL = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]"
+)
 
 
 def _refuse_agent(ctx: RpcContext, code: str, what: str) -> None:
@@ -143,7 +146,7 @@ def _note(raw: Any, index: int) -> dict[str, Any]:
     if not isinstance(path, str) or not 0 < len(path) <= MAX_PATH_CHARS:
         raise ValueError(f"{where}.path is a file path")
     if _CONTROL.search(path):
-        raise ValueError(f"{where}.path has no line breaks or control characters")
+        raise ValueError(f"{where}.path has no line breaks, control or bidi characters")
     side = raw.get("side", "new")
     if side not in ("new", "old"):
         raise ValueError(f"{where}.side is new or old")

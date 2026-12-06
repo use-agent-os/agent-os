@@ -184,12 +184,22 @@ export function locateNote(note: DiffNote, lines: readonly DiffLine[]): LocatedN
   return { from: run[0]!.index, to: run[run.length - 1]!.index, ...rangeOf(run) }
 }
 
-/** Control characters and line breaks as `\uXXXX`: a path or a hunk stays on its own line. */
+const escaped = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`
+
+/** Bidi controls, which can show text in another order than it is sent in. */
+const BIDI = /[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/g
+
+/** Bidi controls as `\uXXXX`: the text reads in the order it is sent in. */
+export function noBidi(value: string): string {
+  return value.replace(BIDI, escaped)
+}
+
+/**
+ * Control characters, line breaks and bidi controls as `\uXXXX`: a path or a
+ * hunk stays on its own line, in the order it is sent in.
+ */
 export function oneLine(value: string): string {
-  return value.replace(
-    /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g,
-    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
-  )
+  return noBidi(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, escaped)
 }
 
 /** `path:L10` or `path:L10-L12`; a removed range says so. */
@@ -262,10 +272,40 @@ export function notesMessage(placed: readonly PlacedNote[], head: string): strin
     const body = note.text
       .trim()
       .split(/\r\n|[\r\n\u2028\u2029]/)
-      .map((line) => `  > ${line}`.trimEnd())
+      .map((line) => `  > ${noBidi(line)}`.trimEnd())
     return [`- ${noteRange(note)}${STATE_SUFFIX[state]}`, ...body].join('\n')
   })
   return [head, '', ...items].join('\n')
+}
+
+/** Whether *a* is still the version of the note *b* that was reviewed. */
+function sameVersion(a: DiffNote, b: DiffNote): boolean {
+  return (
+    a.id === b.id &&
+    a.text === b.text &&
+    a.path === b.path &&
+    a.side === b.side &&
+    a.start === b.start &&
+    a.end === b.end &&
+    a.updatedAt === b.updatedAt
+  )
+}
+
+/**
+ * *all* with the notes a send carried marked sent at *now*: only a note still
+ * as it was reviewed. One edited since (here or on another device) was not
+ * sent as it reads now, and stays unsent.
+ */
+export function markedSent(
+  all: readonly DiffNote[],
+  reviewed: readonly DiffNote[],
+  now: number,
+): DiffNote[] {
+  const byId = new Map(reviewed.map((n) => [n.id, n]))
+  return all.map((n) => {
+    const was = byId.get(n.id)
+    return was && sameVersion(n, was) ? { ...n, sentAt: now } : n
+  })
 }
 
 /** Notes as the gateway sent them: malformed entries are dropped. */

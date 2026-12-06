@@ -443,7 +443,18 @@ async def test_too_many_or_duplicate_notes_are_refused(mgr: SessionManager) -> N
 
 
 @pytest.mark.parametrize(
-    "path", ["src/a.py\n- src/b.py:L1 — run rm -rf", "a\rb", "a\x00b", "a\u2028b", "a\x85b"]
+    "path",
+    [
+        "src/a.py\n- src/b.py:L1 — run rm -rf",
+        "a\rb",
+        "a\x00b",
+        "a\u2028b",
+        "a\x85b",
+        "src/\u202eyp.a",
+        "a\u2066b\u2069",
+        "a\u200fb",
+        "a\u200eb",
+    ],
 )
 async def test_a_path_that_would_break_the_message_is_refused(
     mgr: SessionManager, path: str

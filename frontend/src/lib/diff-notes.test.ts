@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   locateNote,
+  markedSent,
   noteOn,
   noteRange,
   notesMessage,
@@ -138,6 +139,34 @@ describe('notes', () => {
       '  > Notes on your changes:',
       '  > x',
     ])
+  })
+
+  it('shows bidi controls in a path or text as escapes, in the order sent', () => {
+    const note = noteOn(
+      'src/\u202eyp.a',
+      selectRange(lines, 6, 6),
+      'ok \u2066x\u2069 \u200f',
+      1,
+      'n',
+    )!
+    const message = notesMessage([{ note, state: 'current' }], 'Head:')
+    expect(message).not.toMatch(/[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/)
+    expect(message.split('\n').slice(2)).toEqual([
+      '- src/\\u202eyp.a:L11',
+      '  > ok \\u2066x\\u2069 \\u200f',
+    ])
+  })
+
+  it('marks sent only the versions the confirm step showed', () => {
+    const a = noteOn('p', selectRange(lines, 6, 6), 'first', 1, 'a')!
+    const b = noteOn('p', selectRange(lines, 7, 7), 'second', 2, 'b')!
+    const edited = { ...b, text: 'second, edited', updatedAt: 5 }
+    const after = markedSent([a, edited], [a, b], 99)
+    expect(after.map((n) => [n.id, n.sentAt])).toEqual([
+      ['a', 99],
+      ['b', undefined],
+    ])
+    expect(after[1]!.text).toBe('second, edited')
   })
 
   it('reads stored notes, dropping malformed ones', () => {

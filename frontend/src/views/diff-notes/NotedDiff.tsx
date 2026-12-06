@@ -3,6 +3,7 @@ import { getLocale, t, tPlural } from '@/i18n'
 import '@/i18n/en/webActivity'
 import {
   locateNote,
+  markedSent,
   MAX_NOTE_TEXT,
   MAX_NOTES,
   noteOn,
@@ -375,13 +376,13 @@ export function NotedDiff({
   )
 }
 
-/** Sent notes carry when: they stay, and go again with the next batch until resolved. */
+/**
+ * Sent notes carry when: they stay, and go again with the next batch until
+ * resolved. Only the versions the confirm step showed are marked.
+ */
 async function markSent(notes: DiffNotes, batch: readonly DiffNote[]): Promise<void> {
-  const ids = new Set(batch.map((n) => n.id))
   const now = Date.now()
-  await notes
-    .update((all) => all.map((n) => (ids.has(n.id) ? { ...n, sentAt: now } : n)))
-    .catch(() => undefined)
+  await notes.update((all) => markedSent(all, batch, now)).catch(() => undefined)
 }
 
 const STATE_WORDS = {
