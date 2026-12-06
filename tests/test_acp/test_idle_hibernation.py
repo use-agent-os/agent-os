@@ -167,6 +167,44 @@ async def test_wiring_blocker_sees_pending_approvals_and_children(sessions) -> N
     assert await blocker(KEY) == "child_running"
 
 
+async def test_wiring_blocker_sees_a_delivery_the_outbox_still_owes_it(sessions) -> None:
+    """A wake of its children or a reply, written and not handed over yet, keeps the process."""
+    from agentos.gateway.subagent_wakes import SubagentWakeOutbox
+    from agentos.session_messaging.outbox import Delivery, DurableOutbox
+    from agentos.session_messaging.replies import KIND as REPLY_KIND
+
+    await _acp_row(sessions)
+    blocker = idle_blocker(session_manager=sessions, approval_queue=None)
+    wakes = SubagentWakeOutbox(sessions._storage)
+    # Closed, its children still out: that is ``child_running``'s, not a delivery.
+    await wakes.await_group(parent_session_key=KEY, parent_task_id="turn-1")
+    assert await blocker(KEY) is None
+
+    assert await wakes.claim(
+        parent_session_key=KEY,
+        parent_task_id="turn-1",
+        message="results",
+        provenance={"kind": "internal_system"},
+        payloads=[],
+    )
+    assert await blocker(KEY) == "delivery_pending"
+    await wakes.delivered(KEY, "turn-1")
+    assert await blocker(KEY) is None
+
+    replies = DurableOutbox(sessions._storage, REPLY_KIND)
+    await replies.stage(
+        Delivery(
+            delivery_id="reply-1",
+            source_session_key="agent:main:webchat:asked",
+            dest_session_key=KEY,
+            payload={"text": "the answer"},
+        )
+    )
+    assert await blocker(KEY) == "delivery_pending"
+    # Another session's delivery is not this one's.
+    assert await blocker("agent:main:acp:other") is None
+
+
 async def test_wiring_blocker_sees_a_peer_message_waiting_for_its_turn(
     sessions, monkeypatch
 ) -> None:

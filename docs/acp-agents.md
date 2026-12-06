@@ -535,8 +535,9 @@ anything.
   closed, cancelled or the gateway stops, or until it has been idle for
   `[acp] persistent_idle_s` (default 1800 s; 0 = never). An idle process is
   stopped only when the harness advertises `loadSession` and no turn is
-  queued or running, no permission prompt or question is open and no child it
-  started is still running; the session stays (`idle`) and its next turn
+  queued or running, no message is owed to it (a reply or its children's
+  wake, written and not handed over yet), no permission prompt or question
+  is open and no child it started is still running; the session stays (`idle`) and its next turn
   starts the harness again and reloads the conversation with `session/load`.
   Stopping the harness ends the background processes it started too (a dev
   server or watcher it left running in its own shell): only the conversation
