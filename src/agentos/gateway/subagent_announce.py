@@ -200,7 +200,9 @@ async def announce_subagent_completion(
                 task_runtime=task_runtime,
             )
 
-        if await _from_stale_attempt(event, session_manager=session_manager, again=_again):
+        if await _from_stale_attempt(
+            event, session_manager=session_manager, again=_again, task_runtime=task_runtime
+        ):
             # A retry replaced this child (``sessions_spawn(retry_of=...)``):
             # only the new attempt reports to the parent.
             return
@@ -1072,6 +1074,7 @@ async def _from_stale_attempt(
     *,
     session_manager: Any,
     again: Callable[[], Awaitable[None]] | None = None,
+    task_runtime: Any | None = None,
 ) -> bool:
     """Whether *event* ends a run of an attempt a retry superseded.
 
@@ -1080,6 +1083,8 @@ async def _from_stale_attempt(
     notice or wake. While that retry is still starting, the completion is
     held instead (*again* announces it once the retry's spawn failed), and
     one that sees the spawn already failed is not stale.
+
+    The spawn group it was in no longer waits for it (:func:`_wake_group_without`).
     """
     row = await _read_child_row(event.child_session_key, session_manager=session_manager)
     origin = _origin_from_session(row) if row is not None else None
@@ -1093,7 +1098,9 @@ async def _from_stale_attempt(
     ):
 
         async def _drop() -> None:
-            await _ignore_stale(event, record, session_manager=session_manager)
+            await _ignore_stale(
+                event, record, session_manager=session_manager, task_runtime=task_runtime
+            )
 
         decision = attempts.hold_completion(attempt_id, _HeldCompletion(again, _drop))
         if decision == attempts.HELD:
@@ -1119,7 +1126,9 @@ async def _from_stale_attempt(
         # The mark was lost (a whole-row write, a restart): the retry's row says it.
         if record:
             attempts.note_superseded(str(record["id"]))
-    await _ignore_stale(event, record, session_manager=session_manager, row=row)
+    await _ignore_stale(
+        event, record, session_manager=session_manager, row=row, task_runtime=task_runtime
+    )
     return True
 
 
@@ -1129,6 +1138,7 @@ async def _ignore_stale(
     *,
     session_manager: Any,
     row: Any = None,
+    task_runtime: Any | None = None,
 ) -> None:
     if row is None:
         row = await _read_child_row(event.child_session_key, session_manager=session_manager)
@@ -1144,6 +1154,56 @@ async def _ignore_stale(
     )
     if row is not None and _session_status(row) not in _TERMINAL_SESSION_STATUSES:
         await _mark_child_terminal(event, session_manager=session_manager)
+    if row is not None and task_runtime is not None:
+        await _wake_group_without(
+            event, row, session_manager=session_manager, task_runtime=task_runtime
+        )
+
+
+async def _wake_group_without(
+    event: SubagentCompletionEvent, row: Any, *, session_manager: Any, task_runtime: Any
+) -> None:
+    """Wake the parent of the closed group a replaced attempt was in, when the rest is done.
+
+    The group counts the current attempt of each child only
+    (:func:`_list_spawn_group_sessions`). A retry from a later turn of the
+    parent puts the new attempt in that turn's group, so the last of the
+    others may have ended while this attempt still ran: this end, ignored,
+    is then the only one left to find the group complete. A group still
+    waiting for a child, or one nothing is left in, wakes nobody here; the
+    claim keeps a group from waking its parent twice.
+    """
+    parent_task_id = event.parent_task_id or _origin_from_session(row).get("parent_task_id")
+    if not isinstance(parent_task_id, str) or not parent_task_id:
+        return
+    try:
+        if not await _group_closed_or_awaiting(
+            event.parent_session_key, parent_task_id, session_manager=session_manager
+        ):
+            return
+        payloads = await _build_terminal_group_payloads(
+            parent_session_key=event.parent_session_key,
+            parent_task_id=parent_task_id,
+            session_manager=session_manager,
+        )
+        if not payloads or _only_agent_stops(payloads):
+            return
+        await _send_parent_wake(
+            event.parent_session_key,
+            parent_task_id,
+            payloads,
+            task_runtime=task_runtime,
+            completion_manager=_background_completion_manager,
+            session_manager=session_manager,
+        )
+    except Exception:  # noqa: BLE001 - the boot reconcile still finds an awaiting group
+        log.warning(
+            "subagent_announce.stale_attempt_group_wake_failed",
+            child_session_key=event.child_session_key,
+            parent_session_key=event.parent_session_key,
+            parent_task_id=parent_task_id,
+            exc_info=True,
+        )
 
 
 async def _is_superseded_acp_turn(

@@ -6,8 +6,8 @@ and wake outbox; only the model's part is scripted. What must hold:
 
 * an attempt a retry replaced never wakes the parent, nor shows in a wake;
 * the group's wake counts the current attempt of each child, and is neither
-  fired by a replaced attempt nor left waiting for one (the retry started or
-  failed);
+  fired by a replaced attempt nor left waiting for one (the retry ran in the
+  same turn or in a later one, started or failed);
 * a completion held while a retry starts wakes the parent exactly once when
   the retry's spawn fails, and never when it started; a replay of the
   outbox and a second announce after a restart add nothing.
@@ -226,6 +226,35 @@ async def test_a_retry_in_the_same_turn_wakes_once_with_the_current_attempt(
 
     await _restart_and_replay(rig, monkeypatch)
     assert len(rig.workers.wakes) == 1
+
+
+async def test_a_retry_from_a_later_turn_leaves_the_first_group_complete(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The group the replaced attempt was in is not left waiting for it."""
+    first = await rig.spawn(task="a")
+    sibling = await rig.spawn(task="b")
+    await rig.yield_turn()
+    rig.workers.gate(sibling).set()
+    await _until(lambda: rig.ended(sibling), "the sibling's end")
+    await _until(lambda: first in rig.workers.started, "A to start")
+
+    # Another turn of the parent (its operator wrote meanwhile) retries A.
+    later = f"{rig.turn}-later"
+    retry = await rig.spawn(turn=later, retry_of=first)
+    await rig.yield_turn(later)
+    await _until(lambda: rig.ended(first), "A's end")
+
+    # The first group now holds only the sibling, which is in: its wake goes.
+    await _until(lambda: len(rig.workers.wakes) >= 1, "the first group's wake")
+    assert await rig.woken_with() == [sibling]
+    rig.workers.gate(retry).set()
+    await _until(lambda: len(rig.workers.wakes) == 2, "the retry's wake")
+    assert await rig.woken_with(later) == [retry]
+    assert not any(f"DONE {first}" in wake for wake in rig.workers.wakes)
+
+    await _restart_and_replay(rig, monkeypatch)
+    assert len(rig.workers.wakes) == 2
 
 
 @pytest.mark.parametrize("starts", [True, False], ids=["retry-started", "retry-failed"])
