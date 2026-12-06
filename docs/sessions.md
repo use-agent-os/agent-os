@@ -410,6 +410,10 @@ session:
   Only the newest attempt reports to the parent: a completion that still
   arrives from a replaced attempt (its stop, or a late result) is logged as
   `subagent_announce.stale_attempt_ignored` and goes nowhere.
+  A spawn group counts the current attempt of each child: the retry joins
+  the group of the turn that spawned it, and the replaced attempt leaves its
+  own group. When a later turn retried it, its first group wakes the parent
+  (once) as soon as the rest of that group is done, without waiting for it.
   A completion of the previous attempt that arrives while the retry is
   still starting is held: dropped once the retry has started, and reported
   to the parent once (like any report) when the retry's spawn fails and the
