@@ -400,5 +400,6 @@ def test_concurrent_writers_lose_no_account_and_the_file_is_private(store: sq.Qu
         t.join()
     assert sorted(s.account for s in store.get("codex")) == [f"acct-{n}" for n in range(4)]
     assert all(s.windows["5h"].used_pct == 59 for s in store.get("codex"))
-    assert stat.S_IMODE(os.stat(store.path).st_mode) == 0o600
+    if os.name == "posix":  # Windows has no owner-only mode bits
+        assert stat.S_IMODE(os.stat(store.path).st_mode) == 0o600
     assert [p.name for p in store.path.parent.iterdir()] == [sq.QUOTA_FILE]

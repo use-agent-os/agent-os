@@ -84,6 +84,7 @@ async def test_runs_returns_the_output_each_run_produced() -> None:
         {
             "started_at": "2026-01-02T03:04:05+00:00",
             "success": True,
+            "status": "ok",
             # Named "output", not "summary": for a script job this is literal
             # stdout, and the name should invite quoting rather than rewording.
             "output": "pool beta: BELOW FLOOR",

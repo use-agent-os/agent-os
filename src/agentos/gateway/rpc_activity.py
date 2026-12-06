@@ -16,7 +16,12 @@ from typing import Any
 import structlog
 
 from agentos.gateway import activity_inbox
-from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.rpc.registry import (
+    RpcContext,
+    RpcHandlerError,
+    get_dispatcher,
+    require_params_dict,
+)
 from agentos.gateway.session_services import get_session_storage
 
 log = structlog.get_logger(__name__)
@@ -241,7 +246,7 @@ async def _handle_diff_notes_set(params: dict | None, ctx: RpcContext) -> dict[s
     """
     _refuse_agent(ctx, "sessions.operator_required", "Diff notes are the gateway owner's.")
     key = _session_key(params)
-    assert isinstance(params, dict)
+    params = require_params_dict(params)
     raw = params.get("notes")
     if not isinstance(raw, list):
         raise ValueError("params.notes is a list")

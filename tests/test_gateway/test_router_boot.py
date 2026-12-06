@@ -656,9 +656,11 @@ async def test_start_gateway_server_wires_cron_failure_dispatcher(
             "system_event",
         }
         # cron.run.finished is published by the same chain, as a run
-        # listener: after the run and the job's health are on record.
-        (listener,) = cron_sched.run_listeners
+        # listener: after the run and the job's health are on record; the
+        # activity inbox listens next, for runs that failed or were held back.
+        listener, inbox_listener = cron_sched.run_listeners
         assert getattr(listener, "__name__", "") == "publish_run_finished"
+        assert getattr(inbox_listener, "__name__", "") == "cron_run_listener"
         assert listener.__self__ is captured["dispatcher"].__self__
         from agentos.scheduler.types import CronJob, JobExecution
 
