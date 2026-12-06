@@ -376,8 +376,8 @@ A parent retries a failed child with `sessions_spawn(retry_of="<child
 session key>")`. The retry is the child's next attempt, in a new child
 session:
 
-- `task` defaults to the previous attempt's task, the runtime and agent are
-  the previous attempt's, and an ACP harness child runs in the previous
+- `task` defaults to the previous attempt's task, the runtime, agent and
+  harness are the previous attempt's, and an ACP harness child runs in the previous
   attempt's managed worktree (no new worktree is cut; `worktree`, `cwd` and
   `resume_session_id` are refused with `retry_of`).
 - The previous attempt is marked superseded and stopped if it still runs.
@@ -390,7 +390,10 @@ session:
   the same person in a shared chat (or the agent's own follow-up turn), and
   only its latest attempt; anything else is refused with `RETRY_REFUSED`.
 - `[subagents] max_retries` (default `3`, owner-only) caps the retries of one
-  task. Past it the spawn is refused with `RETRY_LIMIT_REACHED`.
+  `retry_of` chain. Past it the spawn is refused with `RETRY_LIMIT_REACHED`.
+  It is not a quota: a fresh spawn of the same task starts a new chain.
+- `agent_id` and `acp_agent` default to the previous attempt's; a different
+  one is refused with `RETRY_REFUSED` (spawn a new child instead).
 
 ## Child Status Notes
 
