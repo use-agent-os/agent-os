@@ -353,15 +353,17 @@ gateway says so instead of reporting a revocation that will not last.
 
 ### Pairing a machine
 
-1. On the gateway's machine, in your own terminal (not an agent's), with the
-   vault unlocked:
+1. On the gateway's machine, in your own terminal (not an agent's):
 
    ```bash
    agentos devices pair --label "Work laptop"
    ```
 
    It asks for the vault password and prints a code: 8 characters, good for
-   one device and 120 seconds. Asking again voids the previous code, and five
+   one device and 120 seconds. A vault that is merely not open yet (after a
+   gateway restart, before anything used it) is opened with that password,
+   as `agentos wallet unlock` would; one you locked on purpose
+   (`agentos wallet lock`) stays locked, and the command says to unlock it. Asking again voids the previous code, and five
    wrong guesses, from anywhere, void the live one. The label you give here
    is the name the device has in `agentos devices list`; the machine being
    paired names itself only when you gave none.

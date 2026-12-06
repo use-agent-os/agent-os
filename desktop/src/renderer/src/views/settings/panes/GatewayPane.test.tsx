@@ -138,6 +138,22 @@ describe('GatewayPane status', () => {
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Start' })).toBeNull()
   })
+
+  it('retries an external gateway that did not answer, without restarting the app', () => {
+    useGateway.setState({
+      status: {
+        state: 'error',
+        pid: null,
+        url: null,
+        error: 'No gateway answering at https://pn.capminal.ai:443.',
+      },
+    })
+    render(<GatewayPane />)
+    const reconnect = screen.getByRole('button', { name: 'Reconnect' })
+    expect(reconnect).toBeEnabled()
+    fireEvent.click(reconnect)
+    expect(restart).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('GatewayPane connection', () => {

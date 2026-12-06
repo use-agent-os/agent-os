@@ -132,7 +132,20 @@ export function GatewayPane() {
             </div>
             <div className="gw-hero__process">{process}</div>
           </div>
-          {external ? null : (
+          {external ? (
+            // Reaching the endpoint again needs no setting to change: an
+            // external gateway that was down when the app looked, or a probe
+            // that failed, is retried here instead of by restarting the app.
+            <div className="gw-hero__actions">
+              <Button
+                disabled={busy || status.state === 'starting' || !isDesktop()}
+                onClick={() => void restart()}
+              >
+                <RotateCw className="size-3.5" strokeWidth={2} aria-hidden />
+                {t('settings.gateway.reconnectNow')}
+              </Button>
+            </div>
+          ) : (
             <div className="gw-hero__actions">
               {running ? (
                 <>

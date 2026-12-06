@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from agentos.gateway.access import ConnectionSurface
@@ -64,6 +65,58 @@ def _vault() -> Any:
         ) from exc
 
 
+_VAULT_LOCKED = (
+    "The vault is locked, and the list of devices is sealed with its key. Unlock it "
+    "first: `agentos wallet unlock` in your own terminal, or Unlock on the desktop "
+    "app's Trading page."
+)
+_VAULT_LATCHED = (
+    "You locked the vault, and the list of devices is sealed with its key. Unlock it "
+    "first: `agentos wallet unlock` in your own terminal, or Unlock on the desktop "
+    "app's Trading page."
+)
+
+
+async def _open_vault(ctx: RpcContext, vault: Any, password: str | None) -> None:
+    """Open a vault that is only not open *yet*, instead of sending the owner off to do it.
+
+    After a restart the vault stays shut until something needs it: an ``auto``
+    vault opens from its stored password on first use, and a ``manual`` one
+    waits for the password. Pairing is such a use. The stored password is
+    tried first; failing that, *password* (the vault password the owner just
+    typed for this request, already verified) opens it, exactly as
+    ``wallet.unlock`` would. A vault the owner locked on purpose stays locked:
+    pairing a device is no reason to lift that.
+    """
+    if vault.ledger_seal_key() is not None:
+        return
+    if getattr(vault, "operator_locked", False):
+        raise RpcHandlerError("devices.vault_locked", _VAULT_LATCHED)
+    opened = False
+    try_auto = getattr(vault, "try_auto_unlock", None)
+    if callable(try_auto):
+        opened = bool(try_auto())
+    if not opened and password:
+        try:
+            vault.unlock(password)
+        except Exception as exc:  # noqa: BLE001 - whatever the vault says, it stays shut
+            raise RpcHandlerError("devices.vault_locked", _VAULT_LOCKED) from exc
+        opened = True
+    if not opened:
+        return
+    from agentos.gateway.devices import devices_required
+
+    if devices_required(ctx.config):
+        from agentos.gateway.websocket import settle_devices
+
+        with contextlib.suppress(Exception):
+            settle_devices()
+    with contextlib.suppress(Exception):
+        from agentos.trading import get_trading_service
+
+        await get_trading_service()._emit("trading.changed", {"reason": "wallet"})
+
+
 @_dispatcher.method("devices.pair.mint")
 async def _devices_pair_mint(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """A pairing code for one new device, shown to the owner on the gateway's machine.
@@ -79,6 +132,7 @@ async def _devices_pair_mint(params: dict | None, ctx: RpcContext) -> dict[str, 
     body = params if isinstance(params, dict) else {}
     via = _require_host_operator(ctx, "Pairing a device", device=True)
     vault = _vault()
+    password: str | None = None
     if via == "device":
         # The request itself is signed by a paired key (the dispatcher checked
         # it): that is a stronger proof than a password typed into a session.
@@ -96,11 +150,9 @@ async def _devices_pair_mint(params: dict | None, ctx: RpcContext) -> dict[str, 
             vault.verify_password(password)
         except Exception as exc:  # noqa: BLE001 - whatever the vault says, the answer is no
             raise RpcHandlerError("devices.password_wrong", "Wrong vault password.") from exc
+    await _open_vault(ctx, vault, password if via not in ("desktop", "device") else None)
     if get_device_registry().state() != "verified" or vault.ledger_seal_key() is None:
-        raise RpcHandlerError(
-            "devices.vault_locked",
-            "Unlock the vault first: the list of devices is sealed with its key.",
-        )
+        raise RpcHandlerError("devices.vault_locked", _VAULT_LOCKED)
     code, ttl_s = get_pairing_codes().mint(body.get("label"))
     return {"code": code, "expiresInMs": int(ttl_s * 1000)}
 
