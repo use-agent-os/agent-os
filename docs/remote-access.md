@@ -867,7 +867,8 @@ gateway would grant, it refuses with `chat.unlock_terms_changed` and changes
 nothing, the prompt included, and the console shows the new terms. Only a
 prompt raised in the chat itself unlocks it: one raised in a subagent's or a
 coding harness's session, or a plugin's prompt, is answered and unlocks
-nothing.
+nothing. An unlock grants at most the mode it was signed for, even when you
+raise `[permissions] mode` while the answer is on its way.
 While a chat is unlocked, the turns this browser starts in it run at your
 configured mode, never above it: under Auto, what Auto asks about (a command
 that cannot be undone, a secret file) still asks.
@@ -899,18 +900,27 @@ at each tool call, whether or not the chat was unlocked when it started.
 A background process keeps the standing of the turn that started it. Input to
 it (`process` write, submit or end of input) is decided like a new command at
 that call: it runs unasked only for a turn of the same standing whose mode now
-allows both the process's command and the line it sends, at an elevation no
-lower than the one the process started at; otherwise it asks. A browser's turn
+allows both the process's command and the line it sends (the whole line, when
+it was written in parts), at an elevation no lower than the one the process
+started at; otherwise it asks. The prompt names the process (its id and
+command), and its approval is spent on that process only. A browser's turn
 neither reads nor feeds a process another standing (your own turn, another
 browser session) started; stopping one is always allowed. `git_commit` and
 `install_skill_deps`, which run hooks and package installs, are decided like a
-command too.
+command too; a `git_commit` prompt names the files it commits.
+
+A coding harness (`sessions_spawn` with `runtime: "acp"`) a locked chat starts
+or drives runs under the `[acp]` mode `ask`, whatever `[acp] permission_mode`
+or an `agent_permission_modes` entry says: its edits and commands come back to
+you as prompts. This is read at every turn of the harness, never stored: once
+the chat is unlocked the harness's next turn runs under the `[acp]` mode you
+set, and after it locks the next one asks again.
 
 An unlock lifts the cap and nothing else: the turn is still not your own,
 and every request listed under [Signed requests](#signed-requests) still
 needs its own signature. `unlock_idle_minutes = 0` turns unlocking off and
-ends every live unlock as soon as the change is applied: every change from a
-browser chat then asks. Both settings are
+ends every live unlock as soon as the change is applied (no restart): every
+change from a browser chat then asks. Both settings are
 `[auth.devices]` keys, so only the owner can change them (an agent's or an
 unproved connection's config write is refused).
 
