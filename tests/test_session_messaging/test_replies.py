@@ -448,11 +448,13 @@ async def test_a_delivery_that_takes_too_long_is_left_to_the_worker(world: World
     await world.ask(sender=service.Sender(session_key=B, task_id="t-b"), wait_seconds=0)
     for _ in range(200):
         await world.settle()
-        [row] = (await world.rows())[PENDING]
-        if row["attempts"]:
+        # Staged by the asked turn's end-of-turn hook, then tried once.
+        pending = (await world.rows())[PENDING]
+        if pending and pending[0]["attempts"]:
             break
         await asyncio.sleep(0.005)
 
+    [row] = pending
     assert row["attempts"] == 1 and "not delivered within" in row["last_error"]
     assert world.turns_on(B) == []
 
