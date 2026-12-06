@@ -143,13 +143,28 @@ class ChatUnlocks:
         return unlock
 
     def unlock(
-        self, device_id: str, session: str, chat: str, *, config: Any
+        self, device_id: str, session: str, chat: str, *, config: Any, mode: str | None = None
     ) -> dict[str, Any] | None:
-        """Unlock *chat* for this browser session; ``None`` when unlocking is off."""
+        """Unlock *chat* for this browser session; ``None`` when unlocking is off.
+
+        *mode* is the public mode name the person signed for: the unlock grants
+        no more than it, even when the owner's mode was raised since the terms
+        were checked (an approval answer is checked before it is awaited).
+        """
+        from agentos.permission_modes import elevation_from_public
+        from agentos.tools.authority import elevation_rank
+
         idle, most = _limits(config)
         elevated = owner_elevation(config)
         if idle == 0 or elevated is None:
             return None
+        if mode is not None:
+            try:
+                signed = elevation_from_public(mode)
+            except ValueError:
+                return None
+            if elevation_rank(signed) < elevation_rank(elevated):
+                elevated = signed
         key = _key(device_id, session, chat)
         now = self._clock_ms()
         self.token_for(*key)

@@ -243,7 +243,10 @@ async def _unlocking(
         return result
     from agentos.gateway.rpc_chat_unlock import unlock_chat
 
-    status = unlock_chat(ctx, chat)
+    # The mode the answer signed for (``_require_unlock_terms``), not the
+    # owner's mode now: it may have been raised while the answer was awaited.
+    signed = params.get("unlockMode") if isinstance(params, dict) else None
+    status = unlock_chat(ctx, chat, str(signed))
     if status is not None and status.get("unlocked"):
         return {**result, "unlock": status}
     return result

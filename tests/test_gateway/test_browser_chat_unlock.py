@@ -983,6 +983,35 @@ async def test_allow_and_unlock_answers_the_prompt_and_unlocks_the_chat(
     assert context_elevated(await _turn(ctx)) == "bypass"
 
 
+async def test_allow_and_unlock_grants_no_more_than_the_mode_it_signed_for(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner raises the mode while the answer is taken: the unlock keeps the signed one."""
+    from agentos.gateway import rpc_approvals
+
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    approval_id, digest = _prompt()
+    params = {"id": approval_id, "approved": True, "approvalDigest": digest, **_and_unlock(owner)}
+    assert params["unlockMode"] == "auto"
+    answer = rpc_approvals._exec_approval_resolve
+
+    async def _raised_meanwhile(p: dict | None) -> dict[str, Any]:
+        owner.config.permissions = PermissionsConfig(mode="bypass")
+        return await answer(p)
+
+    monkeypatch.setattr(rpc_approvals, "_exec_approval_resolve", _raised_meanwhile)
+
+    res = await get_dispatcher().dispatch(
+        "a", "exec.approval.resolve", owner.envelope("exec.approval.resolve", params), ctx
+    )
+
+    assert res.ok, res.error
+    assert res.payload["unlock"]["unlocked"] is True and res.payload["unlock"]["mode"] == "auto"
+    assert context_elevated(await _turn(ctx)) == "bypass"
+
+
 async def test_an_answer_signed_for_other_terms_neither_answers_nor_unlocks(
     owner: Browser,
     layout: dict[str, Path],  # noqa: F811
