@@ -32,8 +32,10 @@ import {
   describeRequest,
   DEVICES_OFF,
   hiddenShown,
+  CHAT_UNLOCK,
   isApproval,
   isPromptAnswer,
+  needsWords,
   secretParamNames,
   printable,
   SECRET_PARAM_NAMES,
@@ -71,20 +73,24 @@ function held(approval: unknown): { digest: string; canonical: string } | null {
  * text and its digest. The text is checked against the digest here, so what
  * the sheet shows is what the digest in the signed params covers. A digest
  * the caller already sent (the one its card showed) must be this one: terms
- * that changed since the card was drawn are not signed.
+ * that changed since the card was drawn are not signed. For a prompt, also
+ * the chat it came from (`sessionKey`, '' when the queue names none).
  */
 async function approvalTerms(
   call: Call,
   method: string,
   params: Record<string, unknown>,
-): Promise<{ digest: string; canonical: Record<string, unknown> }> {
+): Promise<{ digest: string; canonical: Record<string, unknown>; sessionKey: string }> {
   let read: { digest: string; canonical: string } | null
+  let sessionKey = ''
   if (isPromptAnswer(method)) {
     // What an agent asked, as the gateway holds it now: the queue's own row.
     const res = await call<{ pending?: unknown }>('approval.list', { display: true })
     const rows = Array.isArray(res?.pending) ? (res.pending as { id?: unknown }[]) : []
-    const row = rows.find((item) => item && str(item.id) && item.id === params.id)
-    read = held((row as { approval?: unknown } | undefined)?.approval)
+    const row = rows.find((item) => item && str(item.id) && item.id === params.id) as
+      { approval?: unknown; sessionKey?: unknown } | undefined
+    read = held(row?.approval)
+    sessionKey = str(row?.sessionKey)
   } else {
     const spec = APPROVAL_READS[method]
     if (!spec) throw new Error(t('webSign.noTerms'))
@@ -110,7 +116,7 @@ async function approvalTerms(
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
     throw new Error(t('webSign.noTerms'))
-  return { digest: read.digest, canonical: parsed as Record<string, unknown> }
+  return { digest: read.digest, canonical: parsed as Record<string, unknown>, sessionKey }
 }
 
 /** The user closed the sheet: nothing was signed and nothing was sent. */
@@ -283,22 +289,37 @@ export async function signWithPasskey(
   }
   // What the request does, in words. An approval names its terms by a
   // digest, so they are read from the gateway and held to that digest first;
-  // an approval whose terms cannot be shown is not signed. Any other request
-  // without words of its own is shown value by value.
+  // an approval whose terms cannot be shown is not signed. An unlock of a
+  // chat (alone, or with a yes to a prompt) is worded from the terms its
+  // signed params carry, which the gateway refuses when they are not what it
+  // grants now; the chat a prompt came from is the queue's own row. Any
+  // other request without words of its own is shown value by value.
   let canonical: Record<string, unknown> | null = null
+  let chat: string | null = null
   if (isApproval(method)) {
     const terms = await approvalTerms(call, method, body)
     body.approvalDigest = terms.digest
     canonical = terms.canonical
+    chat = terms.sessionKey || null
   }
   // The text that is signed is fixed here, and everything the sheet shows is
   // read back from it: not from `params`, which its caller still holds and
   // could change, and which may hold what JSON drops or rewrites.
   const signedText = JSON.stringify(body)
   const signed = JSON.parse(signedText) as Record<string, unknown>
-  const described = describeRequest(method, signed, canonical)
-  if (!described.ok && (isApproval(method) || described.reason === 'invalid')) {
-    throw new Error(t(described.reason === 'mismatch' ? 'webSign.changed' : 'webSign.noTerms'))
+  const described = describeRequest(method, signed, canonical, chat)
+  if (!described.ok && (needsWords(method) || described.reason === 'invalid')) {
+    const unlocks =
+      method === CHAT_UNLOCK || (isPromptAnswer(method) && signed.unlock !== undefined)
+    throw new Error(
+      t(
+        described.reason === 'mismatch'
+          ? 'webSign.changed'
+          : unlocks
+            ? 'webSign.noUnlock'
+            : 'webSign.noTerms',
+      ),
+    )
   }
   // A request with no words of its own is shown value by value. Turning
   // paired devices off is said in words even then.

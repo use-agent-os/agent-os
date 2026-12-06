@@ -2,6 +2,7 @@ import { ArrowUpRight, ChevronDown, Copy, ShieldAlert, Terminal } from 'lucide-r
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import { toast } from 'sonner'
+import { useRpc } from '@/app/providers'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webShell'
 import {
@@ -19,6 +20,12 @@ import { copyWithFallback } from '@/lib/clipboard'
 import { gate, requireConnection } from '@/lib/disabled-reason'
 import { cn } from '@/lib/utils'
 import { Button } from '@/web/components/ui/button'
+import {
+  putStatus,
+  refreshUnlock,
+  useSameChat,
+  useUnlockView,
+} from '@/web/features/chat/chat-unlock'
 import { useDisplayedConnection } from './use-displayed-connection'
 import { pathToSessionKey, sessionKeyToPath } from './session-url'
 import { usePhone } from './use-media-query'
@@ -65,6 +72,18 @@ export function ApprovalCard({
   const command = approvalCommand(item)
   const detail = approvalDetail(item)
   const tool = item.toolName || item.title || item.namespace || EXEC
+  const rpc = useRpc()
+  const { pathname } = useLocation()
+  // On a paired browser's passkey session, a yes can also unlock the chat
+  // the prompt came from: offered only while that chat is the one on screen
+  // (not a subagent's prompt shown in its parent's chat, nor one in the
+  // inbox), is locked and can be unlocked, and only for a command's prompt:
+  // the gateway unlocks for no other (a plugin's, an ACP agent's).
+  const openKey = (pathname.startsWith('/chat/') && pathToSessionKey(pathname)) || ''
+  const onScreen = useSameChat(openKey, item.sessionKey ?? '')
+  const chat = useUnlockView(onScreen ? openKey : '')
+  const offerUnlock =
+    chat !== null && !chat.unlocked && chat.canUnlock && (item.namespace || EXEC) === EXEC
 
   useEffect(() => {
     if (!highlighted) return
@@ -77,9 +96,11 @@ export function ApprovalCard({
     setError(null)
     try {
       const why = action === 'deny' ? reason.trim() : ''
-      await (why
+      const unlocked = await (why
         ? approvalMonitor.resolve(item, action, why)
         : approvalMonitor.resolve(item, action))
+      if (unlocked) putStatus(unlocked)
+      else if (action === 'unlock' && openKey) void refreshUnlock(rpc, openKey)
     } catch (e) {
       setError(t('webShell.trayFailed', { message: errorMessage(e) }))
     } finally {
@@ -190,6 +211,16 @@ export function ApprovalCard({
         >
           {t('webShell.trayAllowOnce')}
         </Button>
+        {offerUnlock ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy || offline.disabled}
+            onClick={() => void decide('unlock')}
+          >
+            {t('webShell.trayAllowUnlock')}
+          </Button>
+        ) : null}
         {canAlwaysAllow(item) ? (
           <Button
             size="sm"

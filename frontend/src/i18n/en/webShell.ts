@@ -140,6 +140,7 @@ export const webShell = defineNamespace('webShell', {
   trayCopyFailed: 'Couldn’t copy the command',
   trayOpenSession: 'Open session',
   trayAllowOnce: 'Allow once',
+  trayAllowUnlock: 'Allow and unlock this chat',
   trayAlwaysAllow: 'Always allow',
   trayBypass: 'Allow and switch to Auto',
   trayDeny: 'Deny',

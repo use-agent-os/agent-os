@@ -371,7 +371,11 @@ async def acp(
         # A mode change is checked against the live [acp] config and the caller's
         # agent (``AcpSessionManager.set_mode``): one that may stop the harness
         # asking needs approve-all.
-        from agentos.tools.builtin.acp_spawn import acp_config_of, harness_turn_mode
+        from agentos.tools.builtin.acp_spawn import (
+            acp_config_of,
+            harness_mode_cap,
+            harness_turn_mode,
+        )
 
         live_config = acp_config_of(_gateway_config())
         sender_agent = (
@@ -380,6 +384,7 @@ async def acp(
         # Only your own chain reads a managed worktree's row as approve-all.
         owner_rooted = operator_root(caller) is not None
         turn_mode = harness_turn_mode(caller)
+        mode_cap = harness_mode_cap(caller)
         if action == "set_mode":
             if not value:
                 raise ToolError("'value' (mode id) is required for set_mode")
@@ -390,6 +395,7 @@ async def acp(
                 sender_agent=sender_agent,
                 owner_rooted=owner_rooted,
                 turn_mode=turn_mode,
+                mode_cap=mode_cap,
             )
             return json.dumps({"action": "set_mode", **changed})
         # set_model
@@ -403,6 +409,7 @@ async def acp(
             sender_agent=sender_agent,
             owner_rooted=owner_rooted,
             turn_mode=turn_mode,
+            mode_cap=mode_cap,
         )
         return json.dumps({"action": "set_model", **result}, default=str)
     except AcpError as exc:

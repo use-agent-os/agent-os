@@ -100,9 +100,17 @@ class DevicesConfig(BaseModel):
     WebSocket or over HTTP; it also has to prove a device key the gateway
     paired (``gateway.devices``). Connections from this machine are not
     affected.
+
+    A browser's chat then runs at Ask until the passkey unlocks it
+    (``gateway.chat_unlock``): ``unlock_idle_minutes`` is how long an unlocked
+    chat stays unlocked with no turn from that browser (``0``: no unlocking,
+    every change from a browser chat asks), ``unlock_max_hours`` how long it
+    stays unlocked at most.
     """
 
     mode: Literal["off", "required"] = "off"
+    unlock_idle_minutes: int = Field(default=15, ge=0, le=24 * 60)
+    unlock_max_hours: int = Field(default=8, ge=1, le=7 * 24)
 
 
 class AuthConfig(BaseSettings):

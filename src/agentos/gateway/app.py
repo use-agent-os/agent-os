@@ -287,6 +287,7 @@ def create_gateway_app(
                 devices_required,
                 get_device_registry,
                 presented_device_session,
+                session_digest,
             )
 
             # The middleware has already refused a remote request without a
@@ -294,13 +295,12 @@ def create_gateway_app(
             # operator's (``operator_via``) and its methods are looked up in
             # the device table.
             need_device = devices_required(config)
-            device = (
-                get_device_registry().resolve_session(
-                    presented_device_session(request.headers, config)
-                )
+            presented = (
+                presented_device_session(request.headers, config)
                 if need_device and request is not None
                 else None
             )
+            device = get_device_registry().resolve_session(presented) if presented else None
             if request is not None:
                 from dataclasses import replace
 
@@ -315,6 +315,7 @@ def create_gateway_app(
                 file_secret=False,
                 device=device,
                 devices_required=need_device,
+                device_session=session_digest(presented) if device and presented else None,
             )
         return _rpc_ctx(access)
 

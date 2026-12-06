@@ -9,8 +9,8 @@ chain), for itself and the work it starts. So does a goal it sets or resumes;
 its message never steers a turn of other standing, and it cannot write into a
 transcript unsigned. Every method it may call unsigned that puts a turn on a
 session takes the ceiling from one place (``rpc_sessions.rpc_turn_authority``).
-It keeps its permission mode. A signed send, and every other proved
-connection, is the operator's as before.
+It runs at Ask until the chat is unlocked (``test_browser_chat_unlock``). A
+signed send, and every other proved connection, is the operator's as before.
 """
 
 from __future__ import annotations
@@ -129,9 +129,11 @@ async def test_an_unsigned_browser_session_send_is_not_an_owner_turn() -> None:
     assert not _auto_applies(tool_ctx)
     assert not operator_caller(tool_ctx)
     assert operator_root(tool_ctx) is None
-    # It still chats at the owner's mode, and is asked about what that mode asks.
+    # It still chats, at Ask until the chat is unlocked (``gateway.chat_unlock``),
+    # whatever the owner's mode is.
     assert tool_ctx.interaction_mode is InteractionMode.INTERACTIVE
-    assert tool_ctx.elevated == configured_default_elevated(ctx.config) == "full"
+    assert configured_default_elevated(ctx.config) == "full"
+    assert tool_ctx.elevated == "on"
     assert tool_ctx.allowed_tools is None
     assert not tool_ctx.denied_tools
 

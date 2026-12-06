@@ -1189,6 +1189,7 @@ async def _handshake(
         get_device_registry,
         is_local_request,
         presented_device_cookie,
+        session_digest,
     )
 
     # With paired devices required, the challenge names this gateway: a device
@@ -1374,6 +1375,7 @@ async def _handshake(
     # lives, on the one surface that reaches the vault.
     device = None
     device_signed = False
+    device_session = None
     enrolling = False
     if need_device:
         device = devices.verify_connect(auth_params.get("device"), nonce)
@@ -1384,9 +1386,11 @@ async def _handshake(
             # HttpOnly cookie no script can read or copy. That cookie, on an
             # upgrade request from one of this gateway's own origins, is the
             # one session a socket takes, and only for a passkey device.
-            by_cookie = devices.resolve_session(presented_device_cookie(ws.headers, config))
-            if by_cookie is not None and by_cookie[0].key_format == "webauthn":
+            cookie = presented_device_cookie(ws.headers, config)
+            by_cookie = devices.resolve_session(cookie)
+            if by_cookie is not None and by_cookie[0].key_format == "webauthn" and cookie:
                 device = by_cookie
+                device_session = session_digest(cookie)
         remote = not is_local_request(transport_peer, ws.headers)
         # The gateway token from another machine, and no device: enough to
         # redeem a pairing code and nothing else. The agent surface is not
@@ -1425,6 +1429,7 @@ async def _handshake(
             device=device,
             device_signed=device_signed,
             devices_required=need_device,
+            device_session=device_session,
         )
 
     # Step 5: Negotiate protocol version
@@ -1513,6 +1518,7 @@ async def revoke_device(device_id: str) -> str | None:
     outcome: ``"not_persisted"`` means the device is out until the gateway
     restarts and the caller must say so.
     """
+    from agentos.gateway.chat_unlock import get_chat_unlocks
     from agentos.gateway.devices import get_device_registry
     from agentos.gateway.signed_requests import get_challenge_store
 
@@ -1520,8 +1526,28 @@ async def revoke_device(device_id: str) -> str | None:
     if outcome is None:
         return None
     get_challenge_store().forget_device(device_id)
+    get_chat_unlocks().end_device(device_id)
     settle_devices()
     return outcome
+
+
+def post_to_device_session(session: str, event: str, payload: Any) -> int:
+    """Send *event* to every open connection that presented the device session *session*.
+
+    *session* is the session's digest (``AccessContext.device_session``). Never
+    waits on a peer. How many connections it went to.
+    """
+    sent = 0
+    for conn in _registry.all():
+        if conn._cut_off or conn.access.device_session != session:
+            continue
+        if not conn.post_event(event, payload):
+            try:
+                _in_background(conn.send_event(event, payload))
+            except RuntimeError:  # no running loop: nobody to send it
+                continue
+        sent += 1
+    return sent
 
 
 #: How long a background send of :func:`settle_devices` may wait on its peer
@@ -1590,12 +1616,16 @@ def settle_devices() -> None:
     connection
     (``WsConnection._sendable``), which covers a vault opened any other way.
     """
+    from agentos.gateway.chat_unlock import get_chat_unlocks
     from agentos.gateway.devices import get_device_registry
     from agentos.gateway.signed_requests import get_challenge_store
 
     devices = get_device_registry()
     tampered = devices.state() == "tampered"
     alert = devices.take_alert()
+    # A chat a device unlocked locks when the device stops standing: its turns ask
+    # again at their next tool call (``gateway.chat_unlock``).
+    get_chat_unlocks().settle()
     ending: list[tuple[WsConnection, tuple[str, Any] | None]] = []
     for conn in _registry.all():
         access = conn.access

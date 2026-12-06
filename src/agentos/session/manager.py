@@ -43,6 +43,7 @@ from agentos.session.models import (
 )
 from agentos.session.naming import normalize_session_name
 from agentos.session.runtime_state import (
+    end_chat_unlocks,
     end_session_team,
     end_waiting_session,
     evict_session_runtime_state,
@@ -588,6 +589,8 @@ class SessionManager:
 
     async def _rotate_session_id(self, node: SessionNode) -> SessionNode:
         old_session_id = node.session_id
+        # A chat that starts over is locked for every browser that unlocked it.
+        end_chat_unlocks(node.session_key)
         await self._archive_session_identity(node, require_success=True)
         await self._storage.delete_transcript(old_session_id)
         await self._storage.delete_summaries(old_session_id)
@@ -689,6 +692,8 @@ class SessionManager:
         node = await self._storage.get_session(session_key)
         if node is None:
             raise KeyError(f"Session not found: {session_key}")
+        # A chat that starts over is locked for every browser that unlocked it.
+        end_chat_unlocks(node.session_key)
         await self._archive_session_identity(node)
         await self._storage.invalidate_context_states(
             node.session_key,
@@ -1878,6 +1883,9 @@ class SessionManager:
             return {"truncated": False, "before_count": before_count, "after_count": before_count}
 
         recent = [] if max_messages == 0 else entries[-max_messages:]
+        # Cutting a chat's history locks it too: the unlock was for the chat
+        # the person saw.
+        end_chat_unlocks(node.session_key)
         await self._storage.delete_transcript(node.session_id)
         for entry in recent:
             await self._storage.append_transcript_entry(entry)

@@ -35,6 +35,14 @@ scheduled job you elevated). Each is a random id the gateway issued and
 holds in memory, so a value nobody issued, one read back from storage, or one
 whose run has ended counts for nothing.
 
+``unlock`` is the fourth such id: a browser chat's (``gateway.chat_unlock``).
+Its ceiling caps elevation at Ask; the token only says where to look, at each
+tool call, whether that chat is unlocked now (:func:`unlocked_elevation`).
+Storage never keeps it, so work read back later runs at the cap. The chain's
+browser origin is a bound instead (``browser_origin``): kept in storage, never
+cleared at any depth (:func:`browser_chain`), so a coding harness any work of
+that chain starts asks unless the work follows a live unlock.
+
 A subagent has no elevation of its own. In a chain you started yourself, or
 under a scheduled job you elevated, it runs at the elevation its ceiling
 carries (:func:`inherited_elevation`): what the turn that started the chain
@@ -66,11 +74,16 @@ ACP_RUN_GRANT_FIELD = "acp_run_grant"
 #: The ceiling field (and the cron route-metadata key) of an elevated scheduled
 #: run's token (``agentos.tools.job_grants.JOB_RUN_KEY``).
 JOB_RUN_FIELD = "job_run"
+#: The ceiling fields of a browser chat's unlock (``gateway.chat_unlock``).
+UNLOCK_FIELDS = ("unlock", "unlock_elevated")
 #: Ceiling fields the task ledger and the goal store never keep or give back.
-_MEMORY_ONLY_FIELDS = ("root_token", "root_ref", ACP_RUN_GRANT_FIELD, JOB_RUN_FIELD)
+_MEMORY_ONLY_FIELDS = ("root_token", "root_ref", ACP_RUN_GRANT_FIELD, JOB_RUN_FIELD, *UNLOCK_FIELDS)
 
 _ELEVATION_RANK: dict[str, int] = {"on": 1, "bypass": 2, "full": 3}
 _OPERATOR_CALLERS: frozenset[CallerKind] = frozenset({CallerKind.CLI, CallerKind.WEB})
+#: The requester kind an unsigned turn from a browser's passkey session records
+#: (``gateway.rpc_sessions.BROWSER_SESSION_TURN_AUTHORITY``): not the operator's.
+BROWSER_SESSION_REQUESTER = "device_session"
 #: The requester kind recorded for work your own direct message starts
 #: (:func:`owner_dm`): it counts as the operator's, like a CLI/Web one.
 OWNER_DM_REQUESTER = "owner_dm"
@@ -90,8 +103,12 @@ _DENY_ALL = ToolAuthority(
 )
 
 
-def _rank(mode: str | None) -> int:
+def elevation_rank(mode: str | None) -> int:
+    """How far *mode* elevates: 0 for none, then ``on`` < ``bypass`` < ``full``."""
     return _ELEVATION_RANK.get(mode or "", 0)
+
+
+_rank = elevation_rank
 
 
 def cap_elevated(mode: str | None, ceiling: ToolAuthority | None) -> str | None:
@@ -106,15 +123,91 @@ def cap_elevated(mode: str | None, ceiling: ToolAuthority | None) -> str | None:
     return ceiling.elevated if _rank(ceiling.elevated) > 0 else None
 
 
-def context_elevated(ctx: ToolContext) -> str | None:
-    """The elevation exec calls in *ctx* run with, after the ceiling.
+def _lower(first: str | None, second: str | None) -> str | None:
+    """The lower of two elevations; ``None`` when either is none."""
+    if _rank(first) == 0 or _rank(second) == 0:
+        return None
+    return first if _rank(first) <= _rank(second) else second
 
-    Mirrors the shell tool: ``ctx.elevated`` first, then the session's
-    ``/elevated`` mode held by the approval queue. Your own direct message
-    runs at exactly what the route set (``permissions.owner_dm_mode``, capped
-    at the console's default), so a session mode left in the queue never
-    lifts it.
+
+def _unlock_scope(ctx: ToolContext) -> tuple[str, str | None] | None:
+    """The unlock *ctx* may follow and the most it lifts to, or ``None``.
+
+    Only two kinds of turn follow a browser chat's unlock: the turn that
+    browser's own request started in that chat (``ctx.unlock``, set by the route
+    and never carried to a derived turn), and a subagent of such a turn, while it
+    runs in memory. A turn queued, woken or resumed on the chat, a turn sent to
+    another session, a goal and a scheduled job run locked. A subagent gets
+    ``bypass`` at most, as in a chain you started yourself.
     """
+    ceiling = ctx.authority_ceiling
+    if ceiling is None or not ceiling.unlock or ceiling.caller_kind != BROWSER_SESSION_REQUESTER:
+        return None
+    if ctx.caller_kind is CallerKind.SUBAGENT:
+        bound = ceiling.unlock_elevated
+        return ceiling.unlock, "bypass" if bound == "full" else bound
+    ref = ctx.unlock
+    if ctx.caller_kind is CallerKind.WEB and ref is not None and ref.token == ceiling.unlock:
+        return ceiling.unlock, _lower(ref.elevated or "full", ceiling.unlock_elevated)
+    return None
+
+
+def browser_chain(ctx: ToolContext | None) -> bool:
+    """Whether *ctx* is a browser's chat turn or any work derived from one.
+
+    Sticky like :data:`API_REQUESTER`: a subagent at any depth, a goal, a wake or a
+    turn sent to another session keeps it (``ToolAuthority.browser_origin``, kept in
+    storage), so the mark survives where the requester kind becomes ``subagent`` and
+    the unlock token is dropped. A scheduled job does not carry it: the cron rules
+    hold it (no harness without the owner's grant).
+    """
+    ceiling = ctx.authority_ceiling if ctx is not None else None
+    if ceiling is None:
+        return False
+    return (
+        ceiling.browser_origin
+        or ceiling.caller_kind == BROWSER_SESSION_REQUESTER
+        or bool(ceiling.unlock)
+    )
+
+
+def follows_live_unlock(ctx: ToolContext | None) -> bool:
+    """Whether *ctx* runs above Ask now because its browser chat is unlocked.
+
+    True only for the turns :func:`_unlock_scope` lets follow an unlock (the
+    browser's own turn and its subagents, in memory) while the unlock lifts them.
+    Work that outlives or leaves the turn (a goal, a wake, a queued or sent turn, a
+    scheduled job) never follows one, whatever the chat's state.
+    """
+    if ctx is None or _unlock_scope(ctx) is None:
+        return False
+    return _rank(context_elevated(ctx)) > _rank("on")
+
+
+def unlocked_elevation(ctx: ToolContext | None, mode: str | None) -> str | None:
+    """*mode* lifted by the unlock of the browser chat *ctx* runs in, if it is unlocked now.
+
+    Asked at every tool call (``context_elevated`` and the shell tool), never
+    stored: a lock, an idle or absolute expiry, or a revoked device or ended
+    device session takes effect at the next call (``gateway.chat_unlock``). The
+    lift is to the owner's configured mode at most, and never above what the
+    turn asked for or its ceiling allows (``ToolAuthority.unlock_elevated``). A
+    turn with no elevation at all (sandboxed, or not the owner's) gets none.
+    """
+    if ctx is None or mode is None:
+        return mode
+    scope = _unlock_scope(ctx)
+    if scope is None:
+        return mode
+    token, bound = scope
+    from agentos.gateway.chat_unlock import get_chat_unlocks
+
+    lifted = _lower(bound, get_chat_unlocks().elevation(token))
+    return lifted if _rank(lifted) > _rank(mode) else mode
+
+
+def _static_context_elevated(ctx: ToolContext) -> str | None:
+    """:func:`context_elevated` without a chat unlock's lift: what a ceiling records."""
     mode = ctx.elevated if ctx.elevated in _ELEVATION_RANK else None
     if mode is None and ctx.session_key and not ctx.owner_dm:
         with contextlib.suppress(Exception):
@@ -124,6 +217,19 @@ def context_elevated(ctx: ToolContext) -> str | None:
             if candidate in _ELEVATION_RANK:
                 mode = candidate
     return cap_elevated(mode, ctx.authority_ceiling)
+
+
+def context_elevated(ctx: ToolContext) -> str | None:
+    """The elevation exec calls in *ctx* run with, after the ceiling.
+
+    Mirrors the shell tool: ``ctx.elevated`` first, then the session's
+    ``/elevated`` mode held by the approval queue. Your own direct message
+    runs at exactly what the route set (``permissions.owner_dm_mode``, capped
+    at the console's default), so a session mode left in the queue never
+    lifts it. A browser chat's unlock lifts it while it lasts
+    (:func:`unlocked_elevation`).
+    """
+    return unlocked_elevation(ctx, _static_context_elevated(ctx))
 
 
 def owner_dm(ctx: ToolContext | None) -> bool:
@@ -331,6 +437,11 @@ def _union_globs(*groups: Iterable[object]) -> tuple[str, ...]:
     return tuple(merged)
 
 
+def _unlock_bound(ceiling: ToolAuthority) -> str | None:
+    """The most the chat unlock *ceiling* follows could ever lift it to."""
+    return None if ceiling.sandboxed else ceiling.unlock_elevated
+
+
 def narrow_authority(first: ToolAuthority, second: ToolAuthority | None) -> ToolAuthority:
     """The intersection of two ceilings (provenance kept from *first*)."""
     if second is None:
@@ -341,11 +452,20 @@ def narrow_authority(first: ToolAuthority, second: ToolAuthority | None) -> Tool
         allowed = first.allowed_tools
     else:
         allowed = first.allowed_tools & second.allowed_tools
+    # A browser chat's unlock is kept only when both sides follow the same one, its
+    # lift bounded by both; anything else leaves the work locked.
+    unlock = first.unlock if first.unlock and first.unlock == second.unlock else None
+    unlock_elevated = (
+        _lower(_unlock_bound(first), _unlock_bound(second)) if unlock is not None else None
+    )
     return replace(
         first,
         allowed_tools=allowed,
         denied_tools=first.denied_tools | second.denied_tools,
         elevated=cap_elevated(first.elevated, second),
+        unlock=unlock,
+        unlock_elevated=unlock_elevated,
+        browser_origin=first.browser_origin or second.browser_origin,
         restricted=first.restricted or second.restricted,
         sandboxed=first.sandboxed or second.sandboxed,
         workspace_lockdown=first.workspace_lockdown or second.workspace_lockdown,
@@ -477,16 +597,19 @@ def inherited_elevation(ctx: ToolContext | None) -> str | None:
     ``full`` is passed on as ``bypass``, so the sensitive-path block always
     applies to a subagent, and a ceiling from a sandboxed turn gives none
     (:func:`cap_elevated`). Workspace lockdown and write-deny globs are separate
-    and unchanged. Every other subagent (a channel's, an API turn's, an agent
-    connection's, an unelevated or ended scheduled run's, anything after a
-    restart) gets ``None``, as before.
+    and unchanged. A subagent of a browser's chat turn runs at that turn's cap
+    the same way: Ask, so it asks (and, with nobody to answer it, is refused)
+    before an edit or a command, unless the chat is unlocked
+    (:func:`unlocked_elevation`). Every other subagent (a channel's, an API
+    turn's, an agent connection's, an unelevated or ended scheduled run's,
+    anything after a restart) gets ``None``, as before.
     """
     if ctx is None or ctx.caller_kind is not CallerKind.SUBAGENT:
         return None
     ceiling = ctx.authority_ceiling
     if ceiling is None:
         return None
-    if rooted_subagent(ctx) is None:
+    if rooted_subagent(ctx) is None and ceiling.caller_kind != BROWSER_SESSION_REQUESTER:
         from agentos.tools.job_grants import context_job_run
 
         if context_job_run(ctx) is None:
@@ -608,10 +731,15 @@ def authority_from_context(ctx: ToolContext | None) -> ToolAuthority | None:
     """Capture *ctx*'s effective authority as a ceiling for work it starts."""
     if ctx is None:
         return None
+    # The elevation as the ceiling allows it, never as an unlock lifts it now: the
+    # derived work carries the unlock's token instead, when it may follow it.
+    scope = _unlock_scope(ctx)
     captured = ToolAuthority(
         allowed_tools=frozenset(ctx.allowed_tools) if ctx.allowed_tools is not None else None,
         denied_tools=frozenset(ctx.denied_tools),
-        elevated=context_elevated(ctx),
+        elevated=_static_context_elevated(ctx),
+        unlock=scope[0] if scope is not None else None,
+        unlock_elevated=scope[1] if scope is not None else None,
         restricted=authority_restricted(ctx),
         caller_kind=_requester_kind(ctx),
         agent_id=ctx.agent_id,
@@ -625,6 +753,8 @@ def authority_from_context(ctx: ToolContext | None) -> ToolAuthority | None:
     )
     # A context that skipped surface resolution has not applied its own
     # inherited ceiling yet; carry it forward regardless.
+    # A turn that runs locked itself (queued, woken, another session) carries no
+    # token in ``captured``, so it hands no unlock on.
     return narrow_authority(captured, ctx.authority_ceiling)
 
 
@@ -643,6 +773,9 @@ def authority_to_metadata(authority: ToolAuthority) -> dict[str, Any]:
         "root_token": authority.root_token,
         ACP_RUN_GRANT_FIELD: authority.acp_run_grant,
         JOB_RUN_FIELD: authority.job_run,
+        "unlock": authority.unlock,
+        "unlock_elevated": authority.unlock_elevated,
+        "browser_origin": authority.browser_origin,
         "sandboxed": authority.sandboxed,
         "workspace_lockdown": authority.workspace_lockdown,
         "write_deny_globs": list(authority.write_deny_globs),
@@ -683,12 +816,19 @@ def authority_from_metadata(metadata: object) -> ToolAuthority | None:
     lockdown = raw.get("workspace_lockdown", False)
     elevated = raw.get("elevated")
     restricted = raw.get("restricted", True)
+    # Absent: a ceiling written before the field, or not a browser chain's.
+    browser = raw.get("browser_origin", False)
 
     def _opt_str(name: str) -> str | None:
         value = raw.get(name)
         return value if isinstance(value, str) and value else None
 
     caller_kind = _opt_str("caller_kind")
+    unlock = _opt_str("unlock")
+    unlock_raw = raw.get("unlock_elevated")
+    unlock_elevated = (
+        unlock_raw if isinstance(unlock_raw, str) and unlock_raw in _ELEVATION_RANK else None
+    )
     if caller_kind == API_REQUESTER:
         denied = frozenset(denied | API_DENIED_TOOLS)
         if allowed is not None:
@@ -705,6 +845,10 @@ def authority_from_metadata(metadata: object) -> ToolAuthority | None:
         root_token=_opt_str("root_token"),
         acp_run_grant=_opt_str(ACP_RUN_GRANT_FIELD),
         job_run=_opt_str(JOB_RUN_FIELD),
+        unlock=unlock,
+        unlock_elevated=unlock_elevated if unlock is not None else None,
+        browser_origin=(browser if isinstance(browser, bool) else True)
+        or caller_kind == BROWSER_SESSION_REQUESTER,
         sandboxed=sandboxed if isinstance(sandboxed, bool) else True,
         workspace_lockdown=lockdown if isinstance(lockdown, bool) else True,
         write_deny_globs=_union_globs(globs_raw),
@@ -717,6 +861,9 @@ def stored_authority_metadata(authority: ToolAuthority) -> dict[str, Any]:
     data = authority_to_metadata(authority)
     data.pop(ACP_RUN_GRANT_FIELD, None)
     data.pop(JOB_RUN_FIELD, None)
+    # Work read back later never follows a chat's unlock: it runs at the cap.
+    for name in UNLOCK_FIELDS:
+        data.pop(name, None)
     token = data.pop("root_token", None)
     if isinstance(token, str) and token:
         data["root_ref"] = root_ref(token)
@@ -814,6 +961,8 @@ def apply_authority_ceiling(ctx: ToolContext) -> ToolContext:
 __all__ = [
     "API_DENIED_TOOLS",
     "AUTHORITY_METADATA_KEY",
+    "BROWSER_SESSION_REQUESTER",
+    "UNLOCK_FIELDS",
     "CONSOLE_ROOT",
     "OWNER_DM_ROOT",
     "OWNER_DM_REQUESTER",
@@ -824,10 +973,13 @@ __all__ = [
     "authority_from_metadata",
     "authority_restricted",
     "authority_to_metadata",
+    "browser_chain",
     "cap_elevated",
     "ceiling_root",
     "context_elevated",
     "context_root_ref",
+    "elevation_rank",
+    "follows_live_unlock",
     "inherited_elevation",
     "live_root_ref",
     "narrow_authority",
@@ -843,4 +995,5 @@ __all__ = [
     "stored_metadata",
     "sandbox_requirement_unmet",
     "turn_sandboxed",
+    "unlocked_elevation",
 ]

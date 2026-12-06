@@ -42,7 +42,7 @@ function renderPanel() {
 beforeEach(() => {
   rpc.call.mockReset().mockResolvedValue({})
   restart.mockClear()
-  vi.spyOn(approvalMonitor, 'resolve').mockResolvedValue(undefined)
+  vi.spyOn(approvalMonitor, 'resolve').mockResolvedValue(null)
   useGateway.setState({ status: { ...STOPPED_GATEWAY, state: 'running' }, busy: false, restart })
   useSettings.setState((s) => ({
     settings: { ...s.settings, gateway: { ...s.settings.gateway, mode: 'managed' } },

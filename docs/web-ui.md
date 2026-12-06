@@ -1259,6 +1259,59 @@ When the open session's turn needs an approval, the request docks above the
 composer with the decisions it allows, and the turn shows **Waiting for
 approval**. Requests from other sessions appear in the approval tray.
 
+### Locked and unlocked chats (paired browser)
+
+On a gateway with `[auth.devices] mode = "required"`, a chat opened from a
+paired browser's passkey session (see
+[remote access](remote-access.md#signed-requests)) is **locked** by default:
+the agent reads files and runs read-only commands, and asks before every edit
+and every other command, whatever the permission mode says. A chip in the
+composer's toolbar says where the chat stands:
+
+- **Locked · Unlock**: *Unlock* opens the signing sheet for `chat.unlock`. The
+  sheet says what it grants, in the gateway's own terms: this chat runs
+  commands and changes files at the gateway's permission mode (Auto, say)
+  until it has been idle for `unlock_idle_minutes`, and for `unlock_max_hours`
+  at most. Those three terms are inside the signed params, so the sheet says
+  exactly what is signed; if they changed on the gateway since they were
+  read, the gateway refuses (`chat.unlock_terms_changed`), the console reads
+  them again and the sheet shows the new terms for a new touch. It also says
+  what it does not grant: from this browser, trading and wallet writes,
+  config, environment, skills, agents, schedules and pairing still ask for
+  the passkey each time.
+- **Unlocked · 12 min · Lock now**: the minutes left before the chat locks
+  itself. They are the gateway's own (its end time minus its clock, `now`,
+  in the status), counted down on the page's monotonic clock, so a browser
+  clock that is off changes nothing. The chat is read again from the gateway
+  when the minutes run out, after each turn, on every reconnect, when the tab
+  is shown again and on a chat switch, and whenever the gateway pushes
+  `chat.unlock.changed`. A gateway that sends no `now` shows **Unlocked ·
+  Lock now** with no minutes until the next read. *Lock now* sends
+  `chat.lock`, which needs no signature. Locking takes effect at the agent's
+  next tool call.
+
+In a narrow composer (a phone) the chip folds to its lock icon, the minutes
+left while unlocked, and its action. A screen reader hears the chip's state
+and action as its name, and "Chat unlocked." or "Chat locked" when it changes.
+
+While such a chat is locked and open on screen, its own approval cards for
+commands offer one more answer beside **Allow once**: **Allow and unlock this
+chat**, the same signed answer with `unlock: true` and the unlock's terms
+(`unlockMode`, `unlockIdleMinutes`, `unlockMaxHours`) inside the signed
+params, so one passkey touch answers the request and unlocks the chat. The
+signing sheet says both. A subagent's request shown in its parent chat, a
+request seen from the inbox, and a plugin's or an ACP agent's request (the
+gateway unlocks for none of these) offer **Allow once** only. The toast says
+"chat unlocked" only when the gateway's answer says it unlocked the chat.
+**Deny** is unchanged.
+
+Nothing of this is shown in the desktop app, in a console opened on the
+gateway's own machine, or with a gateway older than the console (it has no
+`chat.unlock.status`): there the chip is absent and the card offers **Allow
+once** as before. A locked chat shows no chip when the gateway allows no
+unlock (`unlock_idle_minutes = 0`); a chat still unlocked then keeps
+**Unlocked · Lock now**, with no Unlock once it locks.
+
 ### New session
 
 `/new` (rail **New session**, `Mod+Shift+O`) greets you with one large
