@@ -24,8 +24,6 @@
  * reads the terms of an unlock through this too.
  */
 
-import { UNLOCK_MODES } from './sign-terms'
-
 export const CHAT_UNLOCK_STATUS = 'chat.unlock.status'
 export const CHAT_UNLOCK_CHANGED = 'chat.unlock.changed'
 /** The gateway's refusal of an unlock whose terms are not what it grants now. */
@@ -34,6 +32,14 @@ export const UNLOCK_TERMS_CHANGED = 'chat.unlock_terms_changed'
 /** The gateway's own limits (`[auth.devices] unlock_idle_minutes`, `unlock_max_hours`). */
 const MAX_IDLE_MINUTES = 24 * 60
 const MAX_HOURS = 7 * 24
+
+/**
+ * The modes the passkey sheet has words for (`UNLOCK_MODES` in
+ * `sign-terms.ts`, which a test holds this to). Named here, not imported:
+ * the approval monitor is in the page's first load, and the sheet's words
+ * are not.
+ */
+export const UNLOCK_MODE_NAMES: readonly string[] = ['ask', 'auto', 'bypass']
 
 /** `chat.unlock.status`, the answer of `chat.unlock` and `chat.lock`, and `chat.unlock.changed`. */
 export interface UnlockStatus {
@@ -103,7 +109,7 @@ export function canUnlock(status: UnlockStatus | null | undefined): status is Un
     status.available &&
     status.idleMinutes > 0 &&
     status.maxHours > 0 &&
-    Object.hasOwn(UNLOCK_MODES, status.mode),
+    UNLOCK_MODE_NAMES.includes(status.mode),
   )
 }
 

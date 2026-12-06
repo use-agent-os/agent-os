@@ -16,7 +16,9 @@ import {
   secretParamNames,
   TO_TOKEN_CONTRACT,
   TWO_COMMANDS,
+  UNLOCK_MODES,
 } from './sign-terms'
+import { UNLOCK_MODE_NAMES } from './chat-unlock'
 
 // The cases live with the desktop's main process, which reads the same file
 // (`desktop/src/main/request-signing.test.ts`). Here: what the web console
@@ -1521,6 +1523,10 @@ describe('an unlock of a chat', () => {
     'It does not unlock money, keys or settings: from this browser, trading and wallet writes, config, environment, skills, agents, schedules and pairing still ask for your passkey each time.',
     'Lock now ends it at once, as does signing out.',
   ]
+
+  it('has words for exactly the modes the lock chip offers an unlock at', () => {
+    expect(Object.keys(UNLOCK_MODES).sort()).toEqual([...UNLOCK_MODE_NAMES].sort())
+  })
 
   it('says what it grants from the terms in the signed params, and what it does not', () => {
     expect(describeRequest('chat.unlock', UNLOCK, null)).toEqual({
