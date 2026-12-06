@@ -28,6 +28,8 @@ from agentos.acp.policy import (
     JOB_GRANT_ORIGIN_KEY,
     MANAGED_WORKTREE_ORIGIN_KEY,
     OWNER_ROOT_ORIGIN_KEY,
+    PermissionMode,
+    stricter_mode,
 )
 from agentos.acp.registry import get_harness, normalize_agent_id
 from agentos.acp.types import AcpAgentNotAllowedError, AcpError
@@ -39,10 +41,12 @@ from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import (
+    BROWSER_SESSION_REQUESTER,
     api_restricted,
     authority_from_context,
     context_elevated,
     context_root_ref,
+    elevation_rank,
     operator_root,
 )
 from agentos.tools.chain_workspace import chain_workspace
@@ -164,6 +168,28 @@ def harness_turn_mode(ctx: Any) -> str | None:
     if not isinstance(ctx, ToolContext) or operator_root(ctx) is None:
         return None
     return public_mode_name(context_elevated(ctx))
+
+
+def harness_mode_cap(ctx: Any) -> PermissionMode | None:
+    """The loosest ``[acp]`` mode a harness turn of *ctx* may run under, or ``None``.
+
+    ``ask`` for a turn in a browser chat's chain (its ceiling is a browser
+    passkey session's, or follows that chat's unlock: ``gateway.chat_unlock``)
+    that runs at the Ask cap now, as a locked chat's turns do: the harness asks
+    before an edit or a command too, whatever ``[acp].permission_mode`` or an
+    ``agent_permission_modes`` entry says. Read at every route into a harness
+    and at the start of every harness turn, never kept on the row: an unlock
+    lifts it from the next turn on, and a lock or a lapse brings it back.
+    ``None`` for every other turn, an unlocked one included.
+    """
+    if not isinstance(ctx, ToolContext):
+        return None
+    ceiling = ctx.authority_ceiling
+    if ceiling is None or (ceiling.caller_kind != BROWSER_SESSION_REQUESTER and not ceiling.unlock):
+        return None
+    if elevation_rank(context_elevated(ctx)) > elevation_rank("on"):
+        return None
+    return "ask"
 
 
 def acp_drive_refusal(ctx: Any, *, job_grant: bool = False) -> str | None:
@@ -611,6 +637,12 @@ async def spawn_acp_session(
             owner_worktree=owner_worktree,
             owner_allowed_cwd=owner_allowed_cwd,
         )
+        # A locked browser chat's harness asks (``harness_mode_cap``); never kept
+        # on the row, so each later turn reads its own.
+        mode_cap = harness_mode_cap(ctx)
+        session_permission_mode = (
+            stricter_mode(session_permission_mode, mode_cap) or session_permission_mode
+        )
         # A harness mode that may stop the harness asking needs approve-all.
         check_harness_mode(harness, harness_mode, session_permission_mode)
         check_spawn_allowed(
@@ -762,7 +794,11 @@ async def spawn_acp_session(
     # harness's permission prompts (cron / channel automation cannot); a subagent
     # in a chain you started yourself sends them to you.
     manager.bind_permissions_from_origin(
-        session_key, origin, owner_rooted=operator_root(ctx) is not None, turn_mode=turn_mode
+        session_key,
+        origin,
+        owner_rooted=operator_root(ctx) is not None,
+        turn_mode=turn_mode,
+        mode_cap=mode_cap,
     )
     envelope = build_subagent_route_envelope(
         session_key=session_key,
@@ -996,6 +1032,7 @@ async def send_to_acp_session(
         acp_config_of(sessions_tool._gateway_config),
         owner_rooted=operator_root(ctx) is not None,
         turn_mode=harness_turn_mode(ctx),
+        mode_cap=harness_mode_cap(ctx),
     )
     if refused is not None:
         raise SafeToolError(f"{refused.code}: {refused} Close it and spawn a new session.")

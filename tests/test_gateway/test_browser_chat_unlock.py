@@ -870,6 +870,97 @@ async def test_an_approval_for_input_names_its_process_and_is_spent_on_no_other(
         await _tool(locked, ws, lambda s=sid: shell.process("kill", session_id=s))
 
 
+# ── Coding harnesses: a locked chat's harness asks too ───────────────────────
+
+
+@pytest.fixture
+async def acp(
+    owner: Browser,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Any:
+    """The real ACP spawn and dispatch path, with only the harness faked, and the
+    modes the permission bridge is bound with (at spawn and at each harness turn).
+    The owner set ``[acp] permission_mode = "approve-all"``."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "test_acp"))
+    from acp_s_harness import acp_rig
+
+    async with acp_rig(tmp_path, permission_mode="approve-all") as rig:
+        await rig.sessions.create(CHAT, agent_id="main")
+        rig.bound = []
+        bind = rig.manager.bind_permissions
+
+        def _bind(session_key: str, **kwargs: Any) -> None:
+            rig.bound.append(kwargs.get("permission_mode"))
+            bind(session_key, **kwargs)
+
+        monkeypatch.setattr(rig.manager, "bind_permissions", _bind)
+        yield rig
+
+
+async def _harness_call(rig: Any, turn: ToolContext, call: Any) -> dict[str, Any]:
+    """*call* (a ``sessions`` tool) in *turn*; waits for the harness turn it queued."""
+    from agentos.tools.builtin import sessions as sessions_tool
+
+    turn.workspace_dir = str(rig.workspace)
+    token = current_tool_context.set(turn)
+    try:
+        out = json.loads(await call(sessions_tool))
+    finally:
+        current_tool_context.reset(token)
+    await rig.task_runtime.wait(out["task_id"], timeout=5)
+    return out
+
+
+async def test_a_locked_chats_harness_asks_whatever_the_acp_mode(
+    owner: Browser,
+    acp: Any,
+) -> None:
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    locked = await _turn(ctx)
+
+    spawned = await _harness_call(
+        acp, locked, lambda s: s.sessions_spawn(runtime="acp", task="x", acp_agent="codex")
+    )
+
+    assert spawned["permission_mode"] == "ask"
+    assert acp.bound == ["ask", "ask"]  # at spawn, and its first turn
+    # A follow-up from a locked turn asks too.
+    key = spawned["session_key"]
+    await _harness_call(acp, locked, lambda s: s.sessions_send(session_key=key, message="y"))
+    assert acp.bound[-1] == "ask"
+
+
+async def test_an_unlocked_chats_harness_follows_the_acp_mode_until_it_locks(
+    owner: Browser,
+    acp: Any,
+) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+
+    spawned = await _harness_call(
+        acp, turn, lambda s: s.sessions_spawn(runtime="acp", task="x", acp_agent="codex")
+    )
+    key = spawned["session_key"]
+    assert spawned["permission_mode"] == "approve-all"
+    assert acp.bound == ["approve-all", "approve-all"]
+
+    # The same harness, driven after the chat locks: its next turn asks.
+    await get_dispatcher().dispatch("l", "chat.lock", {"sessionKey": CHAT}, ctx)
+    await _harness_call(acp, turn, lambda s: s.sessions_send(session_key=key, message="y"))
+    assert acp.bound[-1] == "ask"
+
+
+async def test_the_owners_own_harness_follows_the_acp_mode(owner: Browser, acp: Any) -> None:
+    desktop = await _turn(_desktop(owner))
+
+    spawned = await _harness_call(
+        acp, desktop, lambda s: s.sessions_spawn(runtime="acp", task="x", acp_agent="codex")
+    )
+
+    assert spawned["permission_mode"] == "approve-all"
+    assert acp.bound == ["approve-all", "approve-all"]
+
+
 # ── Work that outlives the sitting ───────────────────────────────────────────
 
 
