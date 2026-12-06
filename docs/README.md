@@ -49,6 +49,8 @@ root release README with task-oriented guides.
 - [`markets.md`](markets.md) - every pool a Robinhood Chain Stock Token
   trades in, including memecoins quoted in the stock.
 - [`features/agentos-router.md`](features/agentos-router.md) - model routing.
+- [`features/router-and-prompt-cache.md`](features/router-and-prompt-cache.md) -
+  how routing keeps the prompt cache warm across tier changes.
 - [`features/tool-compression.md`](features/tool-compression.md) - compact tool
   results and handles.
 - [`features/memory.md`](features/memory.md) - durable memory and recall.
