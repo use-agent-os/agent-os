@@ -832,22 +832,141 @@ function describeStanding(
 
 const PLAIN_KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/
 
+const plural = (count: number, one: string, many: string): string =>
+  `${exactNumber(count)} ${count === 1 ? one : many}`
+
 /** One more key on a path. A key that is not a plain name is quoted, so it cannot pass for a path. */
 export const under = (path: string, key: string): string => {
   const name = PLAIN_KEY.test(key) ? key : `[${jsonAscii(JSON.stringify(key))}]`
   return path && PLAIN_KEY.test(key) ? `${path}.${name}` : `${path}${name}`
 }
 
-/** The leaves of a config value as `path = value` lines. `path` is already printable. */
-function flatten(value: unknown, path: string, out: string[]): void {
+/**
+ * The config keys whose value is a secret, as the gateway names them
+ * (`is_sensitive_config_key` in `gateway/config.py`): it hides the same ones
+ * from every reader of the config. A test holds the two lists together.
+ */
+export const CONFIG_SECRET_KEYS: readonly string[] = [
+  'token',
+  'password',
+  'api_key',
+  'authorization',
+  'signing_secret',
+  'app_secret',
+  'verification_token',
+]
+export const CONFIG_SECRET_SUFFIXES: readonly string[] = [
+  '_token',
+  '_secret',
+  '_password',
+  '_api_key',
+]
+/** Maps of URLs that carry a provider key in their path or query (`_PUBLIC_KEYED_URL_MAPS`). */
+export const CONFIG_KEYED_URL_MAPS: readonly string[] = ['rpc_urls']
+/** What the gateway sends in place of a stored secret, and reads back as "keep it". */
+const CONFIG_REDACTED = '[redacted]'
+
+/** A config key as the gateway compares it: lower case, "-" read as "_". */
+const configKey = (key: string): string => key.toLowerCase().replace(/-/g, '_')
+
+function isConfigSecretKey(key: string): boolean {
+  const name = configKey(key)
+  return (
+    CONFIG_SECRET_KEYS.includes(name) || CONFIG_SECRET_SUFFIXES.some((end) => name.endsWith(end))
+  )
+}
+
+/** What the gateway reads as nothing there: it hides a secret key's value only when it holds something. */
+const isEmpty = (value: unknown): boolean =>
+  value === null ||
+  value === undefined ||
+  value === false ||
+  value === 0 ||
+  value === '' ||
+  (Array.isArray(value) && value.length === 0) ||
+  (isRow(value) && Object.keys(value).length === 0)
+
+const URL_PARTS = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#]*)(.*)$/
+const COVERED = 'not shown here; this signature covers it'
+
+/**
+ * The value under a secret key, said without printing it: the sheet is read
+ * on a screen, and a signature prompt is no place to show a key. It is still
+ * part of what is signed. Whatever sits there is hidden whole, a list or a
+ * group of settings too, as the gateway hides it.
+ */
+function secretShown(value: unknown): string {
+  if (typeof value !== 'string') return `(a secret, ${COVERED})`
+  if (value === CONFIG_REDACTED) return '(the secret already stored, kept as it is)'
+  return `(a secret, ${plural(Array.from(value).length, 'character', 'characters')}, ${COVERED})`
+}
+
+/**
+ * An address in a map of keyed URLs, by its host. Null for one that is shown
+ * as it is: a host alone, with nothing after it that could be a key. Read as
+ * the gateway reads it, without the spaces around it.
+ */
+function addressShown(value: string): string | null {
+  const address = value.trim()
+  if (!address) return null
+  const parts = URL_PARTS.exec(address)
+  if (!parts) {
+    return `(an address, ${plural(Array.from(address).length, 'character', 'characters')}, ${COVERED})`
+  }
+  const scheme = parts[1] ?? ''
+  const authority = parts[2] ?? ''
+  const rest = parts[3] ?? ''
+  const at = authority.lastIndexOf('@')
+  // A bare "/" after the host says nothing; a name and password before it do.
+  const hidden =
+    (rest === '/' ? 0 : Array.from(rest).length) +
+    (at < 0 ? 0 : Array.from(authority.slice(0, at + 1)).length)
+  if (!hidden) return null
+  return `${text(`${scheme}${authority.slice(at + 1)}`, 200)} (and ${plural(hidden, 'more character', 'more characters')}, not shown here: an address like this can carry a key; this signature covers it)`
+}
+
+const inKeyedMap = (keys: readonly string[]): boolean =>
+  keys.some((key) => CONFIG_KEYED_URL_MAPS.includes(configKey(key)))
+
+/** Whether anything in `value`, reached by `keys`, is said without being printed. */
+function hides(value: unknown, keys: readonly string[]): boolean {
+  if (isEmpty(value)) return false
+  if (isConfigSecretKey(keys.at(-1) ?? '')) return true
+  if (Array.isArray(value)) return value.some((item) => hides(item, keys))
+  if (isRow(value)) return Object.entries(value).some(([key, item]) => hides(item, [...keys, key]))
+  return typeof value === 'string' && inKeyedMap(keys) && addressShown(value) !== null
+}
+
+/**
+ * The leaves of a config value as `path = value` lines. `path` is already
+ * printable; `keys` are the keys that lead to the value, as they were sent
+ * (an item of a list is reached by the list's keys).
+ *
+ * Secrets are found as the gateway finds them when it hides a config from a
+ * reader (`redact_public_config`): under a secret key at any depth, inside
+ * lists too. An address is hidden anywhere under a map of keyed URLs, deeper
+ * than the gateway looks. A list that holds nothing to hide is one line, as
+ * it is written; one that does is laid out item by item.
+ */
+function flatten(value: unknown, path: string, out: string[], keys: readonly string[]): void {
   if (out.length > MAX_LINES) return
-  if (isRow(value)) {
-    const entries = Object.entries(value)
-    if (entries.length === 0) out.push(`${path || '(everything)'} = {}`)
-    for (const [key, item] of entries) flatten(item, under(path, key), out)
+  const at = path || '(everything)'
+  if (!isEmpty(value) && isConfigSecretKey(keys.at(-1) ?? '')) {
+    out.push(`${at} = ${secretShown(value)}`)
     return
   }
-  out.push(`${path || '(everything)'} = ${shown(value)}`)
+  if (isRow(value)) {
+    const entries = Object.entries(value)
+    if (entries.length === 0) out.push(`${at} = {}`)
+    for (const [key, item] of entries) flatten(item, under(path, key), out, [...keys, key])
+    return
+  }
+  if (Array.isArray(value) && hides(value, keys)) {
+    value.forEach((item, index) => flatten(item, `${path}[${index}]`, out, keys))
+    return
+  }
+  const address = typeof value === 'string' && inKeyedMap(keys) ? addressShown(value) : null
+  out.push(`${at} = ${address ?? shown(value)}`)
 }
 
 export const DEVICES_OFF =
@@ -919,7 +1038,7 @@ function describeConfig(method: string, params: Row): SignTerms | null {
     const path = typeof params.path === 'string' ? params.path : ''
     if (!path || !Object.hasOwn(params, 'value')) return null
     used.add('path').add('value')
-    flatten(params.value, text(path, 120), lines)
+    flatten(params.value, text(path, 120), lines, path.split('.'))
     off = turnsDevicesOff(path.split('.'), params.value, false)
   } else if (method === 'config.patch') {
     const { patch, patches } = params
@@ -930,18 +1049,18 @@ function describeConfig(method: string, params: Row): SignTerms | null {
     if (!merged && !byPath) return null
     used.add('patch').add('patches')
     if (merged) {
-      flatten(merged, '', lines)
+      flatten(merged, '', lines, [])
       off = turnsDevicesOff([], merged, true)
     }
     for (const [path, value] of Object.entries(byPath ?? {})) {
-      flatten(value, text(path, 120) || '(everything)', lines)
+      flatten(value, text(path, 120) || '(everything)', lines, path.split('.'))
       off = off || turnsDevicesOff(path.split('.'), value, false)
     }
   } else if (method === 'config.apply') {
     const config = params.config
     if (!isRow(config)) return null
     used.add('config')
-    flatten(config, '', lines)
+    flatten(config, '', lines, [])
     off = turnsDevicesOff([], config, false)
     head = 'REPLACE the whole gateway configuration with:'
   } else {
@@ -1951,6 +2070,7 @@ function describeOther(method: string, params: Row): SignTerms | null {
       return describeConfig(method, params)
     case 'env.set':
     case 'env.unset':
+    case 'env.reveal':
     case 'env.import': {
       // A variable is named as the gateway reads it (trimmed), and by a name
       // that can be one: what follows it on the line is not the name's.
@@ -1970,6 +2090,15 @@ function describeOther(method: string, params: Row): SignTerms | null {
         terms = {
           reason: `remove the variable ${name} from your AgentOS gateway`,
           lines: [`Remove the environment variable ${name} from your gateway's .env file.`],
+        }
+      } else if (method === 'env.reveal') {
+        terms = {
+          reason: `show the value of the variable ${name} from your AgentOS gateway`,
+          lines: [
+            `Show the value of the environment variable ${name}, as your gateway holds it.`,
+            'The gateway sends it to this browser in clear, and this page shows it on screen.',
+            'Nothing on the gateway changes.',
+          ],
         }
       } else {
         const source = typeof params.sourceId === 'string' ? params.sourceId.trim() : ''
@@ -2024,12 +2153,61 @@ function names(approval: Approved, canonical: Row, id: unknown): boolean {
 const MAX_COMMAND_SHOWN = 1200
 const COMMAND_START_SHOWN = 800
 const COMMAND_END_SHOWN = 400
-const plural = (count: number, one: string, many: string): string =>
-  `${exactNumber(count)} ${count === 1 ? one : many}`
 const HEX_64 = /^[0-9a-f]{64}$/
 const ELEVATIONS: Readonly<Record<string, readonly string[]>> = {
   elevatedMode: ['on', 'bypass', 'full'],
   permissionMode: ['ask', 'auto', 'bypass'],
+}
+
+/** Said of a prompt whose request names a command and a different argument list. */
+export const TWO_COMMANDS =
+  'THIS REQUEST NAMES A COMMAND AND, APART FROM IT, A LIST OF ARGUMENTS THAT IS NOT THAT COMMAND. WHICH OF THE TWO RUNS IS UP TO THE PROGRAM THAT ASKED: READ BOTH.'
+
+interface CommandShown {
+  /** Its whole length, in characters as the gateway counts them (code points). */
+  length: number
+  digest: string
+  lines: (label: string) => string[]
+}
+
+/**
+ * A command as the gateway's terms carry it (`command`, `commandChars`,
+ * `commandDigest`, and `commandEnd` when it was cut), or null for a shape
+ * the gateway does not write.
+ */
+function commandShown(c: Row, rest: string): CommandShown | null {
+  const length = whole(c.commandChars)
+  if (typeof c.command !== 'string' || typeof c.commandDigest !== 'string') return null
+  if (length === null || length < 0) return null
+  // Characters as the gateway counts them: code points, not UTF-16 units.
+  const command = Array.from(c.command)
+  // A command the gateway cut names its whole length and hash, and carries
+  // its end; one it did not cut is as long as it says and carries no end.
+  const ending = Object.hasOwn(c, 'commandEnd') ? c.commandEnd : undefined
+  if (length < command.length || (length > 0 && !HEX_64.test(c.commandDigest))) return null
+  if (length === command.length ? ending !== undefined : typeof ending !== 'string' || !ending)
+    return null
+  const end = Array.from(typeof ending === 'string' ? ending : '')
+  // The kept start and the kept end overlap in a command just over the
+  // gateway's cut; what is shown (the first 800 and that end) never does.
+  if (end.length > COMMAND_END_SHOWN) return null
+  return {
+    length,
+    digest: c.commandDigest,
+    lines: (label) => {
+      if (length <= MAX_COMMAND_SHOWN) return [`${label}: ${ascii(command.join(''))}`]
+      // Its two ends. Of a command the page holds whole, the end is its own
+      // last characters; of one the gateway cut, the end the gateway kept.
+      const start = command.slice(0, COMMAND_START_SHOWN)
+      const last = end.length ? end : command.slice(-COMMAND_END_SHOWN)
+      return [
+        `${label}: ${exactNumber(length)} characters, too long to show whole; ${rest}.`,
+        `It starts: ${ascii(start.join(''))}`,
+        `(${plural(length - start.length - last.length, 'character is', 'characters are')} left out here)`,
+        `It ends: ${ascii(last.join(''))}`,
+      ]
+    },
+  }
 }
 
 /**
@@ -2068,20 +2246,17 @@ function describePrompt(method: string, params: Row, canonical: Row | null): Des
     (c.namespace === 'plugin') !== plugin
   )
     return { ok: false, reason: 'mismatch' }
-  // Characters as the gateway counts them: code points, not UTF-16 units.
-  const command = Array.from(c.command as string)
-  const length = c.commandChars as number
-  // A command the gateway cut names its whole length and hash, and carries
-  // its end; one it did not cut is as long as it says and carries no end.
-  const ending = Object.hasOwn(c, 'commandEnd') ? c.commandEnd : undefined
-  if (length < command.length || (length > 0 && !HEX_64.test(c.commandDigest as string)))
-    return { ok: false, reason: 'mismatch' }
-  if (length === command.length ? ending !== undefined : typeof ending !== 'string' || !ending)
-    return { ok: false, reason: 'mismatch' }
-  const end = Array.from(typeof ending === 'string' ? ending : '')
-  // The kept start and the kept end overlap in a command just over the
-  // gateway's cut; what is shown (the first 800 and that end) never does.
-  if (end.length > COMMAND_END_SHOWN) return { ok: false, reason: 'mismatch' }
+  const rest = 'this signature covers all of it, and the approval card shows it'
+  const command = commandShown(c, rest)
+  if (!command) return { ok: false, reason: 'mismatch' }
+  // A request that names a command and, apart from it, a list of arguments
+  // that is not that command: the gateway sends the list too, and only then.
+  let argv: CommandShown | null = null
+  if (Object.hasOwn(c, 'argv')) {
+    argv = isRow(c.argv) ? commandShown(c.argv, rest) : null
+    if (!argv || !argv.length || !command.length || argv.digest === command.digest)
+      return { ok: false, reason: 'mismatch' }
+  }
   if (typeof params.approved !== 'boolean') return { ok: false, reason: 'unsupported' }
   for (const flag of ['allowAlways', 'rememberIntent'])
     if (params[flag] !== undefined && typeof params[flag] !== 'boolean')
@@ -2094,21 +2269,10 @@ function describePrompt(method: string, params: Row, canonical: Row | null): Des
     `Request: ${remark(c.id, 80)} (${remark(c.namespace, 40)})`,
   ]
   if (tool) lines.push(`${plugin ? 'Plugin' : 'Tool'}: ${tool}`)
-  const rest = 'this signature covers all of it, and the approval card shows it'
   if (command.length) {
-    if (length <= MAX_COMMAND_SHOWN) lines.push(`Command: ${ascii(command.join(''))}`)
-    else {
-      // Its two ends. Of a command the page holds whole, the end is its own
-      // last characters; of one the gateway cut, the end the gateway kept.
-      const start = command.slice(0, COMMAND_START_SHOWN)
-      const last = end.length ? end : command.slice(-COMMAND_END_SHOWN)
-      lines.push(
-        `Command: ${exactNumber(length)} characters, too long to show whole; ${rest}.`,
-        `It starts: ${ascii(start.join(''))}`,
-        `(${plural(length - start.length - last.length, 'character is', 'characters are')} left out here)`,
-        `It ends: ${ascii(last.join(''))}`,
-      )
-    }
+    if (argv) lines.push(TWO_COMMANDS)
+    lines.push(...command.lines('Command'))
+    if (argv) lines.push(...argv.lines('Argument list'))
     lines.push(`With it: the request's other details (where it runs, its options); ${rest}.`)
   } else {
     lines.push(

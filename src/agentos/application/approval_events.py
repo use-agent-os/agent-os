@@ -107,19 +107,24 @@ def approval_terms(approval_id: str, namespace: str, params: Any) -> dict[str, s
     command = _command(p)
     tool = p.get("toolName", p.get("pluginId", p.get("action_kind", "")))
     session = p.get("sessionKey") or p.get("session_key") or ""
-    cut = len(command) > APPROVAL_COMMAND_MAX_CHARS
+    # A request may name a command and, apart from it, an argument list.
+    # Nothing raised inside the gateway does (the shell tool names a command,
+    # the sandbox gate a list), but ``exec.approval.request`` takes what its
+    # caller sends, and that caller, not the gateway, then runs one of them.
+    # So when the two differ the terms carry both, and the sheet shows both.
+    argv = p.get("argv")
+    listed = " ".join(str(part) for part in argv) if isinstance(argv, list) else ""
+    both = bool(p.get("command")) and bool(listed) and listed != command
     canonical = json.dumps(
         {
-            # Present only for a command that was cut.
-            **({"commandEnd": command[-APPROVAL_COMMAND_END_CHARS:]} if cut else {}),
+            **_command_terms(command),
+            # Present only when it is not the command above.
+            **({"argv": _command_terms(listed)} if both else {}),
             "v": 1,
             "kind": "prompt",
             "id": str(approval_id),
             "namespace": str(namespace),
             "tool": str(tool or ""),
-            "command": command[:APPROVAL_COMMAND_MAX_CHARS],
-            "commandChars": len(command),
-            "commandDigest": _sha256(command) if command else "",
             "agent": str(p.get("agent") or "")[:200],
             "session": str(session)[:200],
             "argsChars": len(args_text),
@@ -130,6 +135,17 @@ def approval_terms(approval_id: str, namespace: str, params: Any) -> dict[str, s
         ensure_ascii=False,
     )
     return {"digest": _sha256(canonical), "canonical": canonical}
+
+
+def _command_terms(command: str) -> dict[str, Any]:
+    cut = len(command) > APPROVAL_COMMAND_MAX_CHARS
+    return {
+        "command": command[:APPROVAL_COMMAND_MAX_CHARS],
+        "commandChars": len(command),
+        "commandDigest": _sha256(command) if command else "",
+        # Present only for a command that was cut.
+        **({"commandEnd": command[-APPROVAL_COMMAND_END_CHARS:]} if cut else {}),
+    }
 
 
 def _sha256(text: str) -> str:
