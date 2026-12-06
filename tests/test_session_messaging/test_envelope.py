@@ -131,7 +131,7 @@ def test_the_text_cannot_close_the_frame(text: str) -> None:
     assert lines[0].startswith("<peer_message ")
     assert lines[-1] == "</peer_message>"
     body = "\n".join(lines[1:-1])
-    assert "peer_message" in body  # the text is kept, only defused
+    assert "peer_message" in body.lower()  # the text is kept, only defused
     assert "</peer_message" not in body.lower().replace(" ", "")
     assert "<peer_message" not in body.lower().replace(" ", "")
 

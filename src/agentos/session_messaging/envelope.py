@@ -9,17 +9,22 @@ all read the same record.
 The provenance dict *is* the envelope, flat, with ``kind`` and ``source_tool``
 and ``source_session_key`` where the older provenance columns expect them.
 :func:`from_provenance` returns ``None`` for anything it does not understand
-(another kind, a missing or newer version, a malformed value): a reader skips
-the frame rather than failing a turn over a record it cannot parse.
+(another kind, a missing or newer version, a malformed value), so nothing acts
+on a record it cannot parse. Whether a text is *framed* does not depend on
+that: :func:`for_framing` gives every message marked as another session's a
+frame, with whatever of its record can be read, so an older row or a damaged
+record never reaches a model as the operator's own words.
 
 The transcript keeps the text as sent. :func:`render_for_model` adds the frame
 only where a prompt is built, and the text cannot close the frame early.
+
+Only the sending service writes an envelope. A surface that takes provenance
+from a client (the ``sessions.send`` RPC) refuses this kind.
 """
 
 from __future__ import annotations
 
 import html
-import re
 import uuid
 from dataclasses import dataclass, replace
 from typing import Any
@@ -45,7 +50,10 @@ FRAME_TAG = "peer_message"
 #: The name of the prompt section that explains the frame.
 PROMPT_SECTION = "Peer Message Mode"
 
-_FRAME_TAG_RE = re.compile(rf"<(/?)\s*{FRAME_TAG}", re.IGNORECASE)
+#: How far past a ``<`` the frame tag's name is looked for: the name with
+#: anything a reader might skip (spaces, slashes, zero-width characters) in
+#: between its letters.
+_TAG_LOOKAHEAD = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +150,9 @@ def from_provenance(value: Any) -> PeerEnvelope | None:
     if value.get("kind") != INTER_SESSION_KIND:
         return None
     version = value.get("v")
-    if isinstance(version, bool) or version != ENVELOPE_VERSION:
+    # Exactly the integer: 1.0 or True would be read here and not stored by
+    # the transcript, which keeps a record only when its version is an int.
+    if type(version) is not int or version != ENVELOPE_VERSION:
         return None
     hop = value.get("hop", 1)
     if isinstance(hop, bool) or not isinstance(hop, int):
@@ -167,11 +177,75 @@ def from_provenance(value: Any) -> PeerEnvelope | None:
         return None
 
 
+def for_framing(value: Any) -> PeerEnvelope | None:
+    """The envelope to frame a message with; ``None`` only when it is not a peer's.
+
+    A provenance of this kind that :func:`from_provenance` cannot read (written
+    before the envelope existed, a newer version, a damaged field) still marks
+    another session's text: it gets a frame with what can be read of its
+    sender. Use :func:`from_provenance` to act on a record, this to frame.
+    """
+    if not isinstance(value, dict) or value.get("kind") != INTER_SESSION_KIND:
+        return None
+    parsed = from_provenance(value)
+    if parsed is not None:
+        return parsed
+    return PeerEnvelope(
+        source_session_key=_opt_str(value.get("source_session_key")),
+        source_agent_id=_opt_str(value.get("source_agent_id")),
+        source_tool=_opt_str(value.get("source_tool")),
+    )
+
+
+def row_provenance(row: Any) -> dict[str, Any] | None:
+    """The provenance of a transcript row, for :func:`for_framing`.
+
+    The row's stored envelope when it has one; otherwise what its older
+    provenance columns say, so a row from before the envelope is framed too.
+    """
+    stored = getattr(row, "provenance_envelope", None)
+    if isinstance(stored, dict) and stored.get("kind") == INTER_SESSION_KIND:
+        return stored
+    if getattr(row, "provenance_kind", None) != INTER_SESSION_KIND:
+        return None
+    return {
+        "kind": INTER_SESSION_KIND,
+        "source_session_key": getattr(row, "provenance_source_session_key", None),
+        "source_tool": getattr(row, "provenance_source_tool", None),
+    }
+
+
+def _defuse(text: str) -> str:
+    """*text* with every ``<`` that could begin the frame's tag escaped.
+
+    A ``<`` begins the tag when the letters, digits and underscores that
+    follow it spell the tag's name, whatever else sits between them: a slash,
+    spaces, a line break, zero-width characters.
+    """
+    if "<" not in text:
+        return text
+    out: list[str] = []
+    for index, char in enumerate(text):
+        if char != "<":
+            out.append(char)
+            continue
+        name: list[str] = []
+        for following in text[index + 1 : index + 1 + _TAG_LOOKAHEAD]:
+            if following == "<":
+                break
+            if following.isalnum() or following == "_":
+                name.append(following.lower())
+                if len(name) == len(FRAME_TAG):
+                    break
+        out.append("&lt;" if "".join(name) == FRAME_TAG else char)
+    return "".join(out)
+
+
 def render_for_model(envelope: PeerEnvelope, text: str) -> str:
     """*text* inside the frame that tells a model another session sent it.
 
     Whatever *text* holds, the frame ends where this function ends it: a frame
-    tag inside the text is escaped.
+    tag inside the text is escaped, however it is spelled.
     """
     attrs = [
         ("from", envelope.source_session_key),
@@ -184,8 +258,7 @@ def render_for_model(envelope: PeerEnvelope, text: str) -> str:
     rendered = "".join(
         f' {name}="{html.escape(value, quote=True)}"' for name, value in attrs if value
     )
-    body = _FRAME_TAG_RE.sub(lambda match: f"&lt;{match.group(1)}{FRAME_TAG}", text)
-    return f"<{FRAME_TAG}{rendered}>\n{body}\n</{FRAME_TAG}>"
+    return f"<{FRAME_TAG}{rendered}>\n{_defuse(text)}\n</{FRAME_TAG}>"
 
 
 def prompt_context(envelope: PeerEnvelope) -> str:

@@ -26,6 +26,7 @@ APPROVED_PACKAGE_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     # participate in a cycle.
     ("engine", "session_messaging"),
     ("gateway", "session_messaging"),
+    ("session", "session_messaging"),
     ("tools", "session_messaging"),
     # agentos.util holds dependency-free shared primitives (BoundedRegistry).
     # It imports nothing from agentos, so these edges are leaves and cannot

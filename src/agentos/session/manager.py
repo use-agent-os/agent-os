@@ -52,6 +52,7 @@ from agentos.session.runtime_state import (
 )
 from agentos.session.storage import SessionStorage
 from agentos.session.tokenizer import estimate_tokens
+from agentos.session_messaging import envelope as peer_envelope
 
 
 def _validate_iana_name(name: str) -> str | None:
@@ -157,11 +158,33 @@ def _summary_to_revise(summaries: list[SessionSummary]) -> SessionSummary | None
     return None
 
 
+def _as_a_model_reads_it(entry: TranscriptEntry) -> str:
+    """The row's text, inside its frame when another session sent it."""
+    content = entry.content or ""
+    if entry.role != "user" or not content:
+        return content
+    peer = peer_envelope.for_framing(peer_envelope.row_provenance(entry))
+    return peer_envelope.render_for_model(peer, content) if peer is not None else content
+
+
+def _copy_provenance(source: TranscriptEntry, target: TranscriptEntry) -> None:
+    target.provenance_kind = source.provenance_kind
+    target.provenance_origin_session_id = source.provenance_origin_session_id
+    target.provenance_source_session_key = source.provenance_source_session_key
+    target.provenance_source_channel = source.provenance_source_channel
+    target.provenance_source_tool = source.provenance_source_tool
+    target.provenance_envelope = (
+        dict(source.provenance_envelope) if source.provenance_envelope else None
+    )
+
+
 def _compaction_entry_payloads(entries: list[TranscriptEntry]) -> list[dict[str, Any]]:
+    # What a summariser is given must not show a peer's text as the
+    # operator's: the rows carry the text as sent, the frame is added here.
     return [
         {
             "role": e.role,
-            "content": e.content or "",
+            "content": _as_a_model_reads_it(e),
             "token_count": e.token_count,
             "tool_calls": e.tool_calls,
             "tool_call_id": e.tool_call_id,
@@ -1339,8 +1362,7 @@ class SessionManager:
             entry.provenance_source_tool = provenance.get("source_tool")
             # A versioned provenance record is kept whole, for the readers
             # that know its version (history, the UI, a reply path).
-            version = provenance.get("v")
-            if isinstance(version, int) and not isinstance(version, bool):
+            if type(provenance.get("v")) is int:
                 entry.provenance_envelope = dict(provenance)
 
         # Pass the epoch we read from the node so storage can perform an
@@ -1943,7 +1965,12 @@ class SessionManager:
         for index, raw in enumerate(kept_entries):
             if index < len(preserved_entries):
                 preserved = preserved_entries[index]
-                if preserved.role == raw.get("role") and preserved.content == raw.get("content"):
+                # The agent's history holds a peer's message inside its
+                # frame; the row keeps the text as sent, and its provenance.
+                if preserved.role == raw.get("role") and raw.get("content") in (
+                    preserved.content,
+                    _as_a_model_reads_it(preserved),
+                ):
                     if "provider_messages" in raw:
                         # A between-turns compaction re-records the kept
                         # turn as a ``reset`` record carrying the summary.
@@ -1959,6 +1986,9 @@ class SessionManager:
                 tool_call_id=raw.get("tool_call_id"),
                 turn_usage=raw.get("turn_usage"),
             )
+            if index < len(preserved_entries) and preserved_entries[index].role == entry.role:
+                # Rewritten by the compactor, still whose it was.
+                _copy_provenance(preserved_entries[index], entry)
             # The transcript is ordered by created_at; a kept row minted now
             # must not sort behind a follow-up that was appended earlier.
             if newer_entries and entry.created_at > newer_entries[0].created_at:

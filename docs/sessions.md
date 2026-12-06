@@ -423,7 +423,12 @@ The receiving agent reads such a message inside a `<peer_message>` frame that
 names the sending session, and is told the text is another session's, not
 yours: it weighs it as a peer's request, with no more tool access than the
 sender had. The transcript keeps the text as sent, marked with who sent it;
-the console shows it as "From session ...".
+the console shows it as "From session ...". The frame stays with the message:
+a later turn, a compaction summary and a coding harness all read it framed,
+and so does a message stored before the frame existed. Such a message is not
+captured into memory as something you said
+(`[memory] capture_excluded_provenance_kinds` lists `inter_session` by
+default).
 
 `lifecycle` stops agents and other sessions, not you: a message you type into a
 closed session in the console or a channel still runs a turn there.

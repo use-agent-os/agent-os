@@ -54,6 +54,7 @@ from agentos.acp.types import (
 )
 from agentos.acp.worktree import WORKTREE_REPORT_ORIGIN_KEY, worktree_report
 from agentos.engine import types as engine_types
+from agentos.session_messaging import envelope as peer_envelope
 
 log = structlog.get_logger("agentos.gateway.acp_dispatch")
 
@@ -412,8 +413,15 @@ async def _projected_turn_stream(
     # A follow-up that did not come through sessions.send (which persists the
     # user row itself) still belongs in the child transcript -- also when the
     # turn is refused below, so the error row answers a visible message.
+    # A message another session sent keeps who sent it on its row, and the
+    # harness reads it inside the frame that says so.
+    provenance = getattr(run, "input_provenance", None)
+    peer = peer_envelope.for_framing(provenance)
     if not getattr(run, "persisted_user_message_id", None):
-        await _append(session_manager, session_key, role="user", content=run.message)
+        row: dict[str, Any] = {"role": "user", "content": run.message}
+        if peer is not None and isinstance(provenance, dict):
+            row["provenance"] = dict(provenance)
+        await _append(session_manager, session_key, **row)
 
     if isinstance(admitted, ProjectedError):
         row_text = _closed_row_text(origin) if admitted.code == "ACP_SESSION_CLOSED" else None
@@ -470,7 +478,7 @@ async def _projected_turn_stream(
     task = asyncio.create_task(
         manager.run_turn(
             session_key,
-            run.message,
+            peer_envelope.render_for_model(peer, run.message) if peer is not None else run.message,
             spec=spec,
             attachments=list(getattr(run, "attachments", None) or []) or None,
             on_event=_on_event,

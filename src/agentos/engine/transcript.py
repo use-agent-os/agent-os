@@ -507,7 +507,8 @@ def build_history_from_transcript(
             # A peer's message that no turn record covers (written straight to
             # the transcript, or its turn's record is gone) is framed here, so
             # the model never reads it as the operator's.
-            peer = peer_envelope.from_provenance(getattr(entry, "provenance_envelope", None))
+            # A row from before the envelope is framed by its provenance kind.
+            peer = peer_envelope.for_framing(peer_envelope.row_provenance(entry))
             if peer is not None and isinstance(content, str):
                 content = peer_envelope.render_for_model(peer, content)
         elif raw_content and role == "assistant":

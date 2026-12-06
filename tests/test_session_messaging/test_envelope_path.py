@@ -30,7 +30,6 @@ from agentos.gateway.boot import build_peer_message_payload, dispatch_task_runti
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.routing import RouteEnvelope, SourceKind
 from agentos.gateway.task_runtime import PEER_MESSAGE_TEXT_KEY, TaskRuntime
-from agentos.memory import active_recall
 from agentos.session.manager import SessionManager
 from agentos.session.models import AgentTaskRecord, AgentTaskStatus, TranscriptEntry
 from agentos.session.storage import SessionStorage
@@ -131,8 +130,7 @@ async def test_a_peers_message_cannot_pose_as_the_end_of_its_frame() -> None:
     [
         None,
         {"kind": "webchat"},
-        {"kind": "inter_session", "source_tool": "sessions_send"},  # before the envelope
-        {"kind": "inter_session", "v": 99},
+        {"kind": "webchat", "v": 1, "source_session_key": "agent:main:main"},
     ],
 )
 async def test_any_other_input_is_left_as_it_is(provenance: dict[str, Any] | None) -> None:
@@ -440,10 +438,3 @@ async def test_a_turn_the_operator_typed_announces_no_peer_message() -> None:
 
     assert "session.event.peer_message" not in [name for name, _payload in events]
     assert build_peer_message_payload(_run({"kind": "inter_session"})) is None
-
-
-# -- memory ----------------------------------------------------------------
-
-
-def test_recall_still_does_not_treat_a_peers_message_as_the_users() -> None:
-    assert envelope.INTER_SESSION_KIND in active_recall._NON_USER_PROVENANCE

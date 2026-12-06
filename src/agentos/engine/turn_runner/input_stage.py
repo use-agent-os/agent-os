@@ -189,7 +189,8 @@ class InputStage:
         # says so. The transcript row above keeps the text as sent; a later
         # turn replays this turn's record, frame included.
         peer = (
-            peer_envelope.from_provenance(inp.input_provenance)
+            # Also when its record cannot be read: it is still not the operator's.
+            peer_envelope.for_framing(inp.input_provenance)
             if inp.input_mode != "system_event"
             else None
         )

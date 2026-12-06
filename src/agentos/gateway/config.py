@@ -979,7 +979,14 @@ class MemoryConfig(BaseSettings):
         default_factory=lambda: ["recall", "session_recall"]
     )
     capture_excluded_provenance_kinds: list[str] = Field(
-        default_factory=lambda: ["recall", "tool_result", "memory_injected", "internal_system"]
+        default_factory=lambda: [
+            "recall",
+            "tool_result",
+            "memory_injected",
+            "internal_system",
+            # Another session's message is not something the user said.
+            "inter_session",
+        ]
     )
     capture_max_chars: int = 2000
     capture_roll_max_chars: int = Field(default=50_000, ge=0)
