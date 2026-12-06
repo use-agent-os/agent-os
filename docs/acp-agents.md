@@ -274,7 +274,13 @@ agentos config reload
 
 A fresh worktree holds only tracked files: no `.env`, no installed
 dependencies. A repository can ask for both in `.agentos/worktree.toml`, read
-from the checkout the worktree is cut from (never from the new worktree):
+from the repository's main checkout (the one `git clone` or `git init` made):
+never from the new worktree, and never from another worktree, even when the
+new one is cut from a managed worktree (`cwd` inside it). The files to copy and
+the `.gitignore` that decides what is ignored come from the main checkout too.
+A worktree of a bare repository has no main checkout, so a
+`.agentos/worktree.toml` or `.worktreeinclude` there fails the spawn with
+`ACP_WORKTREE_PREP_FAILED`.
 
 ```toml
 include = [".env", "config/local.json"]   # copied into each new worktree

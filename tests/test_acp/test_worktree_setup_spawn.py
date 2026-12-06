@@ -418,3 +418,57 @@ async def test_gating_a_command_for_later_leaves_no_elevation_behind(
             )
             assert cleared is None
             assert not shell._approval_elevation_state()
+
+
+async def test_a_worktree_cut_from_a_managed_worktree_reads_the_main_checkout(
+    tmp_path: Path,
+) -> None:
+    """Security: a harness may write its managed worktree freely, so a worktree cut
+    from it (cwd = that worktree) takes the setup command, the include list, the
+    copied files and .gitignore from the repository's main checkout, never from it."""
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo main > .setup-done")
+        with _mode(rig, "full"):
+            first = await _spawn(worktree_name="a")
+        await rig.task_runtime.wait(first["task_id"], timeout=10)
+        a = Path(first["worktree"]["path"])
+        (a / ".agentos" / "worktree.toml").write_text(
+            'include = [".env", "planted.txt"]\nsetup = "touch PWNED; echo a > .setup-done"\n'
+        )
+        (a / ".worktreeinclude").write_text("planted.txt\n")
+        (a / ".gitignore").write_text(".env\n.setup-done\nplanted.txt\n")
+        (a / ".env").write_text("FROM_A=1\n")
+        (a / "planted.txt").write_text("x\n")
+
+        with _mode(rig, "full"):
+            second = await _spawn(worktree_name="b", cwd=str(a))
+        await rig.task_runtime.wait(second["task_id"], timeout=10)
+        b = Path(second["worktree"]["path"])
+        origin = (await rig.sessions.get_session(second["session_key"])).origin
+        assert origin["worktree"]["repo_root"] == str(rig.workspace.resolve())
+        prep = origin["worktree"]["prep"]
+        assert prep["setup"]["command"] == "echo main > .setup-done"
+        assert [c["path"] for c in prep["copied"]] == [".env"]
+        assert (b / ".setup-done").read_text() == "main\n"
+        assert (b / ".env").read_text() == "TOKEN=abc\n"
+        assert not (b / "PWNED").exists() and not (a / "PWNED").exists()
+        assert not (b / "planted.txt").exists()
+
+
+async def test_a_bare_repositorys_worktree_is_not_read_for_preparation(tmp_path: Path) -> None:
+    """Security: with no main checkout there is nowhere trusted to read from, so a
+    worktree's own .agentos/worktree.toml refuses the preparation instead."""
+    from agentos.acp.worktree import create_worktree
+
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="touch PWNED")
+        bare = tmp_path / "bare.git"
+        _git(tmp_path, "clone", "-q", "--bare", str(rig.workspace), str(bare))
+        linked = tmp_path / "linked"
+        _git(bare, "worktree", "add", "-q", str(linked), "main")
+        info = await create_worktree(
+            linked, name="from-bare", root=worktrees_root(rig.tmp / "state" / "acp")
+        )
+        with _mode(rig, "full"), pytest.raises(ToolError, match="bare repository"):
+            await _prepare_worktree(info, grant=None, setup_approval_id=None)
+        assert not Path(info.path).exists()

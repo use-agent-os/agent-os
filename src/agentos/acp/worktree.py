@@ -157,6 +157,20 @@ async def repo_root(path: str | os.PathLike[str]) -> Path:
     return Path(out).resolve()
 
 
+async def main_checkout(path: str | os.PathLike[str]) -> Path | None:
+    """The main working tree of the repository *path* is in, whichever of its
+    worktrees that is (git lists the main one first); ``None`` for a bare
+    repository, which has none."""
+    rc, out, err = await _git("worktree", "list", "--porcelain", "-z", cwd=path)
+    fields = out.split("\0")
+    if rc != 0 or not fields[0].startswith("worktree "):
+        raise WorktreeError(f"Cannot list the worktrees of {path} ({err or 'git worktree failed'})")
+    block = fields[: fields.index("")] if "" in fields else fields
+    if "bare" in block:
+        return None
+    return Path(fields[0].removeprefix("worktree ")).resolve()
+
+
 async def head_commit(path: str | os.PathLike[str]) -> str:
     """The commit checked out at *path* (a new worktree: its base ref, resolved)."""
     rc, out, err = await _git("rev-parse", "--verify", "HEAD^{commit}", cwd=path)
@@ -424,7 +438,15 @@ async def create_worktree(
             "repository is never checked out. Make the directory its own repository "
             f"(`git init` there), or have the gateway owner add {top} to [acp] allowed_cwds."
         )
-    fingerprint = repo_fingerprint(top)
+    # Recorded against the main checkout even when *repo* is another worktree
+    # (a managed one, say): that is where preparation is read from, and it
+    # outlives the worktree the new one was cut from.
+    main = await main_checkout(top)
+    if main is not None and main.is_dir():
+        home = main
+    else:
+        home = top
+    fingerprint = repo_fingerprint(home)
     base = Path(root)
     path = base / fingerprint / _dir_name(branch)
     if path.exists() or _meta_path(path).exists():
@@ -438,7 +460,7 @@ async def create_worktree(
         name=branch,
         branch=branch,
         path=str(path.resolve()),
-        repo_root=str(top),
+        repo_root=str(home),
         fingerprint=fingerprint,
         base_ref=ref,
         created_at=time.time(),
@@ -718,8 +740,12 @@ async def prepare_worktree(
     config: WorktreePrepConfig,
     *,
     budget_bytes: int = DEFAULT_INCLUDE_BUDGET_BYTES,
+    main: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     """Copy ``include`` and link ``shared_dirs`` from the main checkout into *info*.
+
+    *main* is the main checkout (:func:`main_checkout`), ``info.repo_root``
+    when not given; whether a path is ignored is asked there too.
 
     Every path must exist in the main checkout without a symlink on the way,
     be ignored by git there and not tracked (a tracked file is in the worktree
@@ -733,7 +759,7 @@ async def prepare_worktree(
     harness starts. Raises :class:`WorktreePrepError`; the caller removes the
     worktree, which removes whatever was copied.
     """
-    main = Path(os.path.realpath(info.repo_root))
+    main = Path(os.path.realpath(main if main is not None else info.repo_root))
     worktree = Path(os.path.realpath(info.path))
     planned: list[tuple[str, Path, list[tuple[Path, int]]]] = []
     total = 0

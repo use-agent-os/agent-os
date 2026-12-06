@@ -524,8 +524,10 @@ async def _prepare_worktree(info: Any, *, grant: Any, setup_approval_id: str | N
     """
     from agentos.acp.worktree import (
         WorktreeError,
+        WorktreePrepError,
         head_commit,
         load_worktree_config,
+        main_checkout,
         prepare_worktree,
         record_prep,
         setup_record,
@@ -534,15 +536,27 @@ async def _prepare_worktree(info: Any, *, grant: Any, setup_approval_id: str | N
     from agentos.tools.types import UnsupportedSurfaceError
 
     try:
-        config = load_worktree_config(info.repo_root)
-        if config is None or config.empty:
+        # Read from the repository's main checkout, never from the worktree the
+        # new one was cut from: a harness may write a managed worktree freely.
+        main = await main_checkout(info.repo_root)
+        if main is None:
+            if load_worktree_config(info.repo_root) is not None:
+                raise WorktreePrepError(
+                    f"{info.repo_root} is a worktree of a bare repository: there is no main "
+                    "checkout to read .agentos/worktree.toml / .worktreeinclude from, and a "
+                    "worktree's own copy is not used"
+                )
+            config = None
+        else:
+            config = load_worktree_config(main)
+        if main is None or config is None or config.empty:
             if setup_approval_id:
                 raise ToolError(
                     "setup_approval_id: this repository has no setup command "
                     "(.agentos/worktree.toml setup)"
                 )
             return None
-        prep = await prepare_worktree(info, config)
+        prep = await prepare_worktree(info, config, main=main)
         if config.setup:
             if grant is not None and grant.permission_mode != "approve-all":
                 raise ToolError(
@@ -563,13 +577,13 @@ async def _prepare_worktree(info: Any, *, grant: Any, setup_approval_id: str | N
                     granted=grant is not None,
                     source={
                         "source": WORKTREE_SETUP_SOURCE,
-                        "repo": str(info.repo_root),
+                        "repo": str(main),
                         "base_ref": str(info.base_ref),
                         "base_commit": base_commit,
                     },
                     warning=(
                         f"This command comes from the repository, not from the agent: the "
-                        f"setup command in {info.repo_root}/.agentos/worktree.toml, run in a "
+                        f"setup command in {main}/.agentos/worktree.toml, run in a "
                         f"new worktree of {info.base_ref} ({base_commit[:12]}). Approve it "
                         "only if you trust this repository at that commit."
                     ),
