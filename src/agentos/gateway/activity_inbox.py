@@ -58,7 +58,8 @@ NEEDS_INPUT_KINDS = frozenset({"approval", "question"})
 #: Item kinds ``activity.mark_read`` accepts.
 READABLE_KINDS = frozenset({"child", "cron"})
 
-_FAILED_STATUSES = frozenset({"failed", "killed", "timeout"})
+#: How a child ended, as ``child_state`` names it (failed and cancelled read as failed).
+_ENDED_STATES = frozenset({"done", "failed", "cancelled"})
 
 
 def item_kind(item_id: str) -> str:
@@ -167,19 +168,40 @@ async def _last_reply(storage: Any, session_id: str) -> str:
 
 
 async def _child_items(storage: Any, since_ms: int, limit: int) -> list[dict[str, Any]]:
+    from agentos.gateway.rpc_session_children import child_state
     from agentos.session import attempts
+    from agentos.session.keys import canonicalize_session_key
 
     lister = getattr(storage, "list_finished_spawned_sessions", None)
     if not callable(lister):
         return []
+    rows = await lister(ended_since_ms=since_ms, limit=limit)
+    # A child's state is the session tree's (``child_state``): its latest task
+    # row, else its session row, so the two never disagree on how it ended.
+    tasks_of = getattr(storage, "list_agent_tasks_for_sessions", None)
+    keys = [canonicalize_session_key(row.session_key) for row in rows]
+    grouped: dict[str, list[Any]] = {}
+    if callable(tasks_of) and keys:
+        try:
+            grouped = await tasks_of(keys)
+        except Exception:
+            log.debug("activity.child_tasks_failed", exc_info=True)
     items: list[dict[str, Any]] = []
-    for row in await lister(ended_since_ms=since_ms, limit=limit):
+    for row, key in zip(rows, keys, strict=True):
         origin = row.origin if isinstance(row.origin, dict) else None
         record = attempts.attempt_of(origin)
         if record is not None and record.get("superseded_by"):
             # A retried attempt: its retry is the one that reports.
             continue
-        failed = str(row.status) in _FAILED_STATUSES
+        tasks = sorted(
+            grouped.get(key, []),
+            key=lambda t: (int(getattr(t, "created_at", 0) or 0), str(getattr(t, "task_id", ""))),
+        )
+        state = child_state(row, tasks)["status"]
+        if state not in _ENDED_STATES:
+            # Running again (a follow-up turn): it reports when that ends.
+            continue
+        failed = state != "done"
         kind = "acp" if (origin or {}).get("kind") == "acp" else "subagent"
         items.append(
             {

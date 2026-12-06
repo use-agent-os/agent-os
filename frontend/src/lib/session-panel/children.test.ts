@@ -129,6 +129,25 @@ describe('children from the session list (older gateway)', () => {
     })
   })
 
+  it('reads a child without a task row by its session status, as the gateway and the inbox do', () => {
+    const of = (status: string) =>
+      childFromSessionRow({ key: 'agent:main:subagent:x', status }).status
+    // A child that timed out is failed in the tree as in the inbox, never done.
+    expect(of('timeout')).toBe('failed')
+    expect(of('failed')).toBe('failed')
+    expect(of('killed')).toBe('cancelled')
+    expect(of('done')).toBe('done')
+    expect(of('running')).toBe('running')
+    // A task row wins over the session row, as in sessions.children.
+    expect(
+      childFromSessionRow({
+        key: 'agent:main:subagent:x',
+        status: 'done',
+        last_task: { status: 'failed' },
+      }).status,
+    ).toBe('failed')
+  })
+
   it('clips a long first task line to 80 characters', () => {
     const label = childFromSessionRow({
       key: 'agent:main:subagent:long',

@@ -900,7 +900,10 @@ title, preview}` plus fields of its kind. `state` is `needs_you`, `done`,
   (`parentKey`, `status`, `outcome`: `succeeded` / `failed`, `agentId`,
   `childKind`: `subagent` / `acp`). `preview` is the start of its last reply.
   A retried attempt is not listed (its retry is); a child that ends again
-  after a follow-up is a new, unread item.
+  after a follow-up is a new, unread item. How it ended is read as
+  `sessions.children` reads it: its latest task row, else its session row
+  (a cancelled child is `failed` here), so the inbox and the session tree
+  agree; one whose task runs again is not listed until that ends.
 - `cron`: a scheduled run in the last 7 days that failed, or that was held
   back for a used-up subscription window (`status: "deferred"`), with
   `jobId`, `runId` and `status`. `preview` is the error or the summary.

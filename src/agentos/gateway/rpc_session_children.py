@@ -90,8 +90,11 @@ def child_label(session: Any) -> tuple[str, str]:
     return _clip(key.rsplit(":", 1)[-1] or key, LABEL_CHARS), "key"
 
 
-def _child_state(session: Any, tasks: list[Any], first_start: int | None = None) -> dict[str, Any]:
+def child_state(session: Any, tasks: list[Any], first_start: int | None = None) -> dict[str, Any]:
     """Status and run times from the child's task rows (oldest first).
+
+    The one derivation of a child's state: the session tree (``sessions.children``)
+    and the inbox (``activity_inbox``) both read it.
 
     *first_start* is the earliest task start of the child over all its task
     rows (*tasks* may be only the newest ones). A finished child's run spans
@@ -211,7 +214,7 @@ def child_row(
     attempt = attempt_fields(origin)
     if attempt:
         row.update(attempt)
-    state = _child_state(session, tasks, first_start)
+    state = child_state(session, tasks, first_start)
     row.update(state)
     row["duration_ms"] = _duration_ms(state, int(time.time() * 1000) if now_ms is None else now_ms)
     return row

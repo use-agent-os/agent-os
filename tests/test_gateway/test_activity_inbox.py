@@ -230,6 +230,42 @@ async def test_a_child_that_ends_again_is_unread_again(mgr: SessionManager) -> N
     assert len(again) == 1 and again[0]["id"] != first["id"]
 
 
+async def test_a_child_ends_in_the_inbox_as_in_the_session_tree(mgr: SessionManager) -> None:
+    """Both read ``child_state``: the latest task row, else the session row."""
+    from agentos.gateway.rpc_session_children import child_state
+    from agentos.session.models import AgentTaskRecord, AgentTaskStatus
+
+    store = mgr.storage
+    await mgr.create(PARENT, agent_id="main")
+    cases = {
+        # key: (session status, task status or None, inbox state)
+        "agent:main:subagent:t1": ("timeout", None, "failed"),
+        "agent:main:subagent:t2": ("done", AgentTaskStatus.TIMEOUT, "failed"),
+        "agent:main:subagent:t3": ("timeout", AgentTaskStatus.SUCCEEDED, "done"),
+        "agent:main:subagent:t4": ("killed", None, "failed"),
+    }
+    for key, (status, task, _) in cases.items():
+        await mgr.create(key, agent_id="main", spawned_by=PARENT)
+        if task is not None:
+            await store.create_agent_task(
+                AgentTaskRecord(
+                    session_key=key, status=task, run_kind="subagent", created_at=1, updated_at=1
+                )
+            )
+        await mgr.finish(key, status=status)
+    items = {
+        i["sessionKey"]: i
+        for i in (await _call(_operator(mgr), "activity.inbox")).payload["items"]
+        if i["kind"] == "child"
+    }
+    for key, (_, _, state) in cases.items():
+        assert items[key]["state"] == state, key
+        session = await store.get_session(key)
+        tasks = (await store.list_agent_tasks_for_sessions([key])).get(key, [])
+        tree = child_state(session, tasks)["status"]
+        assert ("done" if tree == "done" else "failed") == state, key
+
+
 async def test_mark_read_takes_only_inbox_ids(mgr: SessionManager) -> None:
     ctx = _operator(mgr)
     for params in ({}, {"ids": []}, {"ids": ["nope:1"]}, {"ids": [3]}, {"ids": ["child:x"] * 201}):

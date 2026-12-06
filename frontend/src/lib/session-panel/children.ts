@@ -213,9 +213,16 @@ interface TaskSummary {
  * name, else the task's first line, else the key), the times come from the
  * row's task summaries.
  */
+/**
+ * A listed child as the session tree shows it. Its state is derived as the
+ * gateway derives it for `sessions.children` and the inbox: its latest task
+ * row, else its session row's status (a child that timed out with no task
+ * row is failed, never done).
+ */
 export function childFromSessionRow(row: ListedSession): SubagentChild {
   const label = sessionRowLabel(row) ?? keyLabel(row.key)
-  const raw = sessionRunStatus(row)
+  const ran = !!(row.active_task || row.activeTask || row.last_task || row.lastTask)
+  const raw = ran ? sessionRunStatus(row) : String(row.status ?? '').toLowerCase()
   const status = subagentStatus(raw)
   const active = (row.active_task || row.activeTask || null) as TaskSummary | null
   const last = (row.last_task || row.lastTask || null) as TaskSummary | null
