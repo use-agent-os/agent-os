@@ -431,10 +431,13 @@ A session is `closed` by:
   messages.
 - The cascade when its parent is killed or closed. The cascade reaches every
   session under the parent, at any depth: what still runs is killed, what
-  already ended is closed. An agent with
+  already ended is closed. A child that was already closed on its own does
+  not stop the cascade: the sessions under it are still reached. An agent with
   `subagents.cascade_on_parent_kill = false` keeps its children as they are.
 - Closing a coding harness (`acp` `close`, `subagents kill` on it). A harness
-  session is not closed by a killed turn: the next message resumes it.
+  session is not closed by a killed turn: the next message resumes it. The
+  cascade does close it: a harness under a session that was killed or closed
+  is closed with it, so no other session can resume it afterwards.
 
 A stopped turn leaves a session `open`.
 

@@ -8,7 +8,7 @@ import json
 import os
 import re
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -256,6 +256,7 @@ class SessionManager:
         self._time_prefix_tz = time_prefix_tz
         self._agent_registry = agent_registry
         self._task_runtime = task_runtime
+        self._harness_closer: Callable[[str, str], Awaitable[Any]] | None = None
         self._checkpoint_workspace_dir = (
             Path(checkpoint_workspace_dir).expanduser()
             if checkpoint_workspace_dir is not None
@@ -282,6 +283,17 @@ class SessionManager:
     def attach_task_runtime(self, task_runtime: Any) -> None:
         """Attach the TaskRuntime so kill_session can cancel running children."""
         self._task_runtime = task_runtime
+
+    def attach_harness_closer(
+        self, closer: Callable[[str, str], Awaitable[Any]] | None
+    ) -> None:
+        """Attach what closes a coding-harness session: ``closer(session_key, reason)``.
+
+        A harness session's ``lifecycle`` belongs to the harness
+        (``AcpSessionManager.close``); the cascade asks it to close the ones
+        under a session that ended.
+        """
+        self._harness_closer = closer
 
     def _resolve_time_prefix_tz(self) -> str:
         return self._time_prefix_tz or _resolve_local_tz_name()
@@ -480,7 +492,9 @@ class SessionManager:
         The session is closed with it (``lifecycle``), in the same write as
         its end, except a coding-harness session: a killed harness turn is
         resumed by the next message, and only closing the harness closes it
-        (:meth:`agentos.acp.manager.AcpSessionManager.close`).
+        (:meth:`agentos.acp.manager.AcpSessionManager.close`). The cascade
+        does close the harness sessions under the session
+        (:meth:`_end_harness_child`).
 
         A subagent killed while it waits for its children has no turn whose
         end would tell its parent: it is reported as cancelled by *source*
@@ -581,22 +595,57 @@ class SessionManager:
         taking messages under a parent that is gone, and a turn such a message
         started is stopped. Its own children are reached through it, so a
         grandchild busy under an idle child is not missed. A child already
-        closed was dealt with when it was closed.
+        closed may have been closed on its own, with no cascade, so the
+        cascade still goes on to its children (under the same
+        ``cascade_on_parent_kill`` rule as for any other child). A
+        coding-harness child is closed through the harness
+        (:meth:`_end_harness_child`).
         """
         for child in await self._children_of(parent_session_key):
             child_key = canonicalize_session_key(getattr(child, "session_key", None))
             if not child_key:
                 continue
             status = str(getattr(getattr(child, "status", None), "value", None) or child.status)
+            closed = getattr(child, "lifecycle", SessionLifecycle.OPEN) == SessionLifecycle.CLOSED
             try:
-                if status == str(SessionStatus.RUNNING):
+                if _is_harness_session(child, child_key):
+                    if not closed:
+                        await self._end_harness_child(child_key, running=status == "running")
+                elif status == str(SessionStatus.RUNNING):
                     await self._cancel_task_runtime(child_key, reason="parent_session_kill")
                     await self.kill_session(child_key, source="parent_session_kill")
-                elif getattr(child, "lifecycle", SessionLifecycle.OPEN) != SessionLifecycle.CLOSED:
+                elif not closed:
                     await self.close_session(child_key, source="parent_session_kill")
+                elif await self._cascade_on_kill(child):
+                    await self._cascade_kill_children(child_key)
             except KeyError:
                 # Child already gone — fine.
                 continue
+
+    async def _end_harness_child(self, session_key: str, *, running: bool) -> None:
+        """Close a coding-harness session under a session that ended.
+
+        Left open it would be resumed by the next message from any session
+        that reaches it, under a parent that is gone. The harness closes it
+        (process, ``origin.closed``, ``lifecycle``); when there is no harness
+        runtime, or closing it failed, the row is closed directly so that no
+        message is taken either way.
+        """
+        reason = "parent_session_kill"
+        if running:
+            await self._cancel_task_runtime(session_key, reason=reason)
+            await self.kill_session(session_key, source=reason)
+        if self._harness_closer is not None:
+            try:
+                await self._harness_closer(session_key, reason)
+            except Exception:  # noqa: BLE001 - the row is closed below either way
+                import structlog as _structlog
+
+                _structlog.get_logger(__name__).warning(
+                    "session.harness_close_failed", session_key=session_key, exc_info=True
+                )
+        if not await self._storage.set_session_lifecycle(session_key, SessionLifecycle.CLOSED):
+            raise KeyError(f"Session not found: {session_key}")
 
     async def wait_for_completion(
         self,

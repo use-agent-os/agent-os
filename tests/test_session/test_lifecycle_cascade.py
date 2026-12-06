@@ -216,7 +216,45 @@ async def test_a_killed_harness_turn_leaves_the_session_open(manager: SessionMan
     assert await _state(manager, HARNESS) == ("killed", "open")
 
 
-async def test_the_cascade_kills_a_running_harness_session_without_closing_it(
+async def test_the_cascade_closes_a_harness_session_through_the_harness(
+    manager: SessionManager,
+) -> None:
+    """Under a parent that is gone a harness would otherwise be resumed by any message."""
+    await manager.create(ROOT)
+    await manager.create(HARNESS, spawned_by=ROOT, origin={"kind": "acp", "mode": "session"})
+    acp = AcpSessionManager(None, session_manager=manager)
+    manager.attach_harness_closer(lambda key, reason: acp.close(key, reason=reason))
+
+    await manager.kill_session(ROOT)
+
+    node = await manager.get_session(HARNESS)
+    assert node is not None
+    assert (str(node.status), str(node.lifecycle)) == ("killed", "closed")
+    assert node.origin["closed"] is True
+    assert node.origin["closed_reason"] == "parent_session_kill"
+
+
+async def test_the_cascade_closes_a_harness_whose_turn_already_ended(
+    manager: SessionManager,
+) -> None:
+    await manager.create(ROOT)
+    await manager.create(HARNESS, spawned_by=ROOT, origin={"kind": "acp", "mode": "session"})
+    await manager.finish(HARNESS, status=SessionStatus.DONE)
+    closed: list[tuple[str, str]] = []
+
+    async def closer(key: str, reason: str) -> None:
+        closed.append((key, reason))
+        await manager.set_lifecycle(key, "closed")
+
+    manager.attach_harness_closer(closer)
+
+    await manager.close_session(ROOT)
+
+    assert closed == [(HARNESS, "parent_session_kill")]
+    assert await _state(manager, HARNESS) == ("done", "closed")
+
+
+async def test_without_a_harness_runtime_the_cascade_still_closes_the_row(
     manager: SessionManager,
 ) -> None:
     await manager.create(ROOT)
@@ -224,7 +262,40 @@ async def test_the_cascade_kills_a_running_harness_session_without_closing_it(
 
     await manager.kill_session(ROOT)
 
-    assert await _state(manager, HARNESS) == ("killed", "open")
+    assert await _state(manager, HARNESS) == ("killed", "closed")
+
+
+async def test_a_harness_closer_that_fails_does_not_leave_the_session_open(
+    manager: SessionManager,
+) -> None:
+    await manager.create(ROOT)
+    await manager.create(HARNESS, spawned_by=ROOT, origin={"kind": "acp"})
+
+    async def closer(_key: str, _reason: str) -> None:
+        raise RuntimeError("harness runtime down")
+
+    manager.attach_harness_closer(closer)
+
+    await manager.kill_session(ROOT)
+
+    assert await _state(manager, HARNESS) == ("killed", "closed")
+
+
+async def test_a_child_closed_on_its_own_does_not_hide_its_running_children(
+    manager: SessionManager, runtime: _Runtime
+) -> None:
+    """CHILD was closed without a cascade; killing ROOT later still reaches GRANDCHILD."""
+    await _family(manager, child="done", grandchild="running")
+    await manager.set_lifecycle(CHILD, "closed")
+    runtime.busy = {GRANDCHILD}
+
+    await manager.kill_session(ROOT)
+
+    assert await _state(manager, CHILD) == ("done", "closed")
+    assert await _state(manager, GRANDCHILD) == ("killed", "closed")
+    assert (GRANDCHILD, "agent_tool_kill") in runtime.cancelled or any(
+        key == GRANDCHILD for key, _ in runtime.cancelled
+    )
 
 
 async def test_closing_the_harness_closes_the_session(manager: SessionManager) -> None:
