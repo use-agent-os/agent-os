@@ -694,7 +694,11 @@ async def test_a_sender_does_not_wait_on_a_session_that_waits_on_it(world: World
     world.hold(B)
     # B waits on A ...
     b_waits = asyncio.create_task(world.ask(target=A, wait_seconds=30))
-    await asyncio.sleep(0.01)
+    # Until B's wait is listed, however long the storage hops before it take.
+    for _ in range(1000):
+        if world.router.would_wait_in_a_circle(A, B):
+            break
+        await asyncio.sleep(0.005)
     assert world.router.would_wait_in_a_circle(A, B)
     assert not world.router.would_wait_in_a_circle(C, A)
 
