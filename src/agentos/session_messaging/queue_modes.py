@@ -72,8 +72,8 @@ _EXPLAINED = {
     "would be acted on with its authority",
     REASON_NO_STANDING: "this session neither started that session nor shares the running "
     "turn's authority",
-    REASON_TURN_CHANGED: "the turn that was running there ended before this message was "
-    "queued, and another had begun",
+    REASON_TURN_CHANGED: "the turn this message was to stop had ended, or was not the one "
+    "running there, when it was queued; nothing else was stopped in its place",
 }
 
 

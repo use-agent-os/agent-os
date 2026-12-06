@@ -667,14 +667,32 @@ by you. A turn that holds the session but has not started yet
 and runs after the preempting message.
 
 An ACP coding session keeps its own path: `sessions_send(mode="steer")` there
-cancels the harness's turn and sends the new text, `preempt` is refused, and
-the `acp` tool's `cancel` stops it. The same rule about a person's turn
-holds: a `steer` that would cancel a turn somebody typed into the harness
-session is sent as a followup, with `requested_mode` and `mode_reason` in the
-result. A `steer` from a session other than the harness session's parent (one
-further up the chain) stops only the turn that is running, and leaves what the
-parent queued behind it; the parent's own `steer` still replaces everything
-it queued.
+stops the harness's turn and sends the new text, `preempt` is refused, and
+the `acp` tool's `cancel` stops it. A `steer` stops one turn: the one that was
+running when the sender was checked. What is queued behind it stays and runs
+after the new text, whoever queued it; if that turn has ended by the time the
+message is queued, or nothing was running yet, nothing is stopped and the
+message is sent as a followup (`mode_reason: "running_turn_changed"`). The
+same rule about a person's turn holds: a `steer` that would stop a turn
+somebody typed into the harness session is sent as a followup, with
+`requested_mode` and `mode_reason` in the result.
+
+The parent's own `steer` replaces its turn, so that turn's end is not
+reported back to it: the replacement's is. When a session other than the
+harness session's parent (one further up the chain) stops the parent's turn
+this way, the parent is told: a completion with `status: "cancelled"`,
+`stopped_by: "session"` and `stopped_by_session` naming who did it.
+
+A turn that takes a message a person steered into it (typed into the session
+while it ran) is that person's from then on: no session steers or stops it
+afterwards, the session that started it included.
+
+Ending a harness is not steering it. `subagents kill`, and the `acp` tool's
+`cancel` and `close`, work on a harness the caller spawned whatever
+`[session_access] control` says, `none` included. They are refused only while
+a person's own turn is running there, until it ends. Messages a person sent
+that were still waiting on the session are dropped with it; the result counts
+them in `dropped_person_messages`, so the agent can tell the user.
 
 A turn that was steered answers in the exchange of the message it read: what
 it sends on afterwards (`sessions_send` to another session) carries that

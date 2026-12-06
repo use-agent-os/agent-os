@@ -235,6 +235,11 @@ def owner_turn(turn: RouteEnvelope) -> bool:
     return kind not in DERIVED_INPUT_KINDS
 
 
+def _a_persons_turn(task: _RuntimeTask) -> bool:
+    """Whether running *task* is a person's: started by one, or steered by one since."""
+    return task.took_a_persons_message or owner_turn(task.envelope)
+
+
 def peer_may_steer(turn: RouteEnvelope, sender: ToolAuthority | None) -> bool:
     """Whether a message another session sent under *sender* may join *turn*.
 
@@ -367,6 +372,8 @@ class SubagentCompletionEvent:
     error_message: str | None = None
     #: Who cancelled a ``cancelled`` task (``TaskRuntime.cancel`` source).
     cancel_source: str | None = None
+    #: The session that stopped it, when a session did (``TaskRuntime.preempt``).
+    stopped_by_session: str | None = None
     #: The parent takes this child's result inside its own turn (a scheduled
     #: run): record the completion, never wake the parent's session for it.
     parent_collects: bool = False
@@ -394,6 +401,8 @@ class SubagentCompletionEvent:
             payload["error_message"] = self.error_message
         if self.cancel_source:
             payload["cancel_source"] = self.cancel_source
+        if self.stopped_by_session:
+            payload["stopped_by_session"] = self.stopped_by_session
         if self.parent_collects:
             payload[PARENT_COLLECTS_METADATA_KEY] = True
         if self.status != AgentTaskStatus.SUCCEEDED:
@@ -448,6 +457,9 @@ class _RuntimeTask:
     overflow_dropped: bool = False
     cancel_source: str | None = None
     cancel_reason: str | None = None
+    #: The session that stopped this turn (:meth:`TaskRuntime.preempt`), when
+    #: one did and said who it was.
+    stopped_by_session: str | None = None
     #: Set once the task reached ``running``: only a run that started has a
     #: stream, so only it owes a terminal stream frame.
     started: bool = False
@@ -473,6 +485,10 @@ class _RuntimeTask:
     queued_at_ms: int = field(default_factory=lambda: _epoch_time_ms())
     #: Set when a running turn's agent picked up the steering source.
     steering_attached: bool = False
+    #: The turn took a steering message a person sent (typed, from a chat):
+    #: from then on it is doing what they asked, and is theirs
+    #: (:func:`owner_turn`), whatever started it.
+    took_a_persons_message: bool = False
     #: Tells the turn a gateway shutdown is what cancels it.
     stop_signal: TurnStopSignal = field(default_factory=TurnStopSignal)
     #: The ``idempotency_key`` the task was queued with.
@@ -870,6 +886,7 @@ class TaskRuntime:
         idempotency_fingerprint: str | None = None,
         deferred_input: DeferredUserInput | None = None,
         expected_running_task_id: str | None = None,
+        preempt_by: str | None = None,
     ) -> TaskHandle:
         """Queue a turn for ``envelope.session_key``.
 
@@ -885,7 +902,9 @@ class TaskRuntime:
 
         With *expected_running_task_id*, a ``preempt`` is for that turn alone:
         if it is no longer the one running, the task is queued as a follow-up
-        and the handle says so (``mode_reason``).
+        and the handle says so (``mode_reason``). *preempt_by* names the
+        session a ``preempt`` is for when the envelope does not (a parent's
+        own task on its child carries no message between sessions).
         """
         if not self._admitting:
             raise TaskRuntimeNotAdmittingError()
@@ -1049,7 +1068,7 @@ class TaskRuntime:
                 source=PREEMPT_CANCEL_SOURCE,
                 reason=f"preempted_by:{record.task_id}",
                 expected_task_id=expected_running_task_id,
-                by_session_key=_sender_session_key(envelope),
+                by_session_key=preempt_by or _sender_session_key(envelope),
             )
         return TaskHandle(
             task_id=record.task_id,
@@ -1153,6 +1172,8 @@ class TaskRuntime:
         )
         if by_parent:
             source = PREEMPT_BY_PARENT_SOURCE
+        if by_session_key:
+            holder.stopped_by_session = canonicalize_session_key(str(by_session_key))
         noter = self._turn_stop_noter
         if noter is not None:
             try:
@@ -2208,12 +2229,30 @@ class TaskRuntime:
         ):
             return None
         ceiling = authority_from_metadata(holder.envelope.metadata)
+        theirs = _a_persons_turn(holder)
         return RunningTurn(
             task_id=holder.task_id,
             steerable=self.accepts_steering(key),
-            owner_turn=owner_turn(holder.envelope),
-            covered=peer_may_steer(holder.envelope, sender),
+            owner_turn=theirs,
+            covered=not theirs and peer_may_steer(holder.envelope, sender),
             same_standing=ceiling is not None and ceiling == sender,
+        )
+
+    def waiting_from_people(self, session_key: str) -> int:
+        """How many messages people sent to *session_key* still wait their turn.
+
+        What ending the session would drop without anyone having read it: the
+        caller that ends it says so (``subagents kill``, ``acp close``).
+        """
+        return sum(
+            1
+            for task in self._pending_by_session.get(canonicalize_session_key(session_key), ())
+            if task.status == AgentTaskStatus.QUEUED
+            and not task.started
+            and not task.cancel_requested
+            and not task.terminal_emitted
+            and task.steered_into is None
+            and owner_turn(task.envelope)
         )
 
     def accepts_steering(self, session_key: str) -> bool:
@@ -2340,7 +2379,7 @@ class TaskRuntime:
                 if _peer_steer(task.envelope):
                     # Another session's: its own rule, never the operator's
                     # (the route it is queued on is the target's, not its).
-                    if peer_may_steer(
+                    if not running.took_a_persons_message and peer_may_steer(
                         running.envelope, authority_from_metadata(task.envelope.metadata)
                     ):
                         return task
@@ -2383,6 +2422,9 @@ class TaskRuntime:
             return None
         candidate.message = text
         candidate.persisted_user_message_id = message_id
+        if not _peer_steer(candidate.envelope) and owner_turn(candidate.envelope):
+            # With a person's message in it, the turn is theirs: no session stops it.
+            running.took_a_persons_message = True
         # _mark_terminal merges the ledger details: the text goes, the row
         # id and the turn it joined are kept (_terminal_details_update).
         await self._mark_terminal(
@@ -3791,6 +3833,9 @@ class TaskRuntime:
             error_class=error_class,
             error_message=error_message,
             cancel_source=task.cancel_source if status == AgentTaskStatus.CANCELLED else None,
+            stopped_by_session=(
+                task.stopped_by_session if status == AgentTaskStatus.CANCELLED else None
+            ),
             parent_collects=task.envelope.metadata.get(PARENT_COLLECTS_METADATA_KEY) is True,
             parent_session_id=await self._session_id_of(parent_session_key),
         )
@@ -3837,6 +3882,8 @@ class TaskRuntime:
                 "reason": task.cancel_reason
                 or ("overflow_drop" if task.overflow_dropped else terminal_reason),
             }
+            if task.stopped_by_session:
+                cancellation["by_session"] = task.stopped_by_session
             details["cancellation"] = cancellation
         if status == AgentTaskStatus.SUCCEEDED:
             details["turn_outcome"] = completed_outcome().to_dict()

@@ -97,6 +97,16 @@ class _Turns:
             else:
                 check.cancel()
 
+    async def checked(self) -> None:
+        """The held turn looks for a steering message once; returns when it has."""
+        before = len(self.took)
+        self.check.set()
+        for _ in range(1000):
+            if not self.check.is_set() and (not self.steerable or len(self.took) > before):
+                return
+            await asyncio.sleep(0.005)
+        raise AssertionError("the running turn never looked for a steering message")
+
 
 def _child_route(authority: ToolAuthority | None = NARROW) -> RouteEnvelope:
     return build_subagent_route_envelope(
@@ -322,8 +332,7 @@ async def test_a_steering_message_the_turn_may_not_take_runs_as_its_own_turn() -
     await asyncio.wait_for(turns.started["wider work"].wait(), timeout=2)
     now = runtime.running_turn_for(KEY, NARROW)
     assert now is not None and now.task_id == wider.task_id and not now.covered
-    turns.check.set()
-    await asyncio.sleep(0.02)
+    await turns.checked()
 
     assert turns.took == [None]
     assert storage.records[steer.task_id].status == AgentTaskStatus.QUEUED
@@ -398,8 +407,7 @@ async def test_a_peer_never_steers_a_persons_turn(name: str) -> None:
         mode="steer",
         deferred_input=lambda: _writer("do this instead"),
     )
-    turns.check.set()
-    await asyncio.sleep(0.02)
+    await turns.checked()
 
     assert turns.took == [None]
     turns.release["work"].set()

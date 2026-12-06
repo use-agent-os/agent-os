@@ -23,7 +23,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   steered or stopped by a session, on a subagent's session either; for the
   same reason `subagents kill` and a `steer` to a coding-harness session no
   longer cut such a turn short (kill is refused until it ends, the
-  steer is sent as a followup). See
+  steer is sent as a followup), and the `acp` tool's `cancel` and `close`
+  are refused the same way when an agent calls them. A `steer` to a
+  coding-harness session now stops only the turn that was running and keeps
+  what is queued behind it (it used to cancel the whole queue, a message
+  somebody had typed into the harness included); a turn that took a message a
+  person steered into it is theirs from then on. When a session other than
+  the parent stops the parent's harness turn, the parent gets a `cancelled`
+  completion that names it (`stopped_by_session`). `subagents kill` and
+  `acp` `cancel` / `close` report how many waiting messages from a person
+  they dropped (`dropped_person_messages`). See
   [Sessions](docs/sessions.md#steering-and-stopping-another-session).
 - **Web console: a lock chip for a paired browser's chats.** On a browser
   passkey session the composer shows **Locked · Unlock** or **Unlocked · N min

@@ -666,14 +666,16 @@ async def _control(ctx: ToolContext | None, mgr: Any, session_key: str) -> messa
     )
 
 
-def refuse_kill_under_a_persons_turn(runtime: Any, session_key: str) -> None:
+def refuse_kill_under_a_persons_turn(runtime: Any, session_key: str, *, verb: str = "kill") -> None:
     """``subagents kill`` ends a subagent the caller started, not a person's turn on it.
 
     Ending the session stops whatever runs there. A turn a person started on
-    the subagent (typed into it, sent from a chat, scheduled) is theirs: the
-    rule that keeps a session from stopping such a turn
+    the subagent (typed into it, sent from a chat, scheduled) or has steered
+    since is theirs: the rule that keeps a session from stopping such a turn
     (``queue_modes.decide_cancel``) keeps a kill from it too. The caller's
-    standing is its having spawned the subagent, checked before this.
+    standing is its having spawned the subagent, checked before this:
+    ``[session_access] control`` does not gate ending what one started. The
+    ``acp`` tool's ``cancel`` and ``close`` are held to the same (*verb*).
     """
     look = getattr(runtime, "running_turn_for", None)
     if not callable(look):
@@ -686,9 +688,28 @@ def refuse_kill_under_a_persons_turn(runtime: Any, session_key: str) -> None:
     )
     if refusal is not None:
         raise SafeToolError(
-            f"Cannot kill '{session_key}' now: {messaging_modes.explain(refusal)}. It ends when"
+            f"Cannot {verb} '{session_key}' now: {messaging_modes.explain(refusal)}. It ends when"
             " that turn does; try again then."
         )
+
+
+def dropped_with_the_session(runtime: Any, session_key: str) -> dict[str, Any]:
+    """What ending *session_key* now drops unread, for the result of the tool that ends it.
+
+    Read before the session's queue is cancelled. Empty when nothing a person
+    sent is waiting there.
+    """
+    count = getattr(runtime, "waiting_from_people", None)
+    waiting = int(count(session_key)) if callable(count) else 0
+    if waiting <= 0:
+        return {}
+    return {
+        "dropped_person_messages": waiting,
+        "dropped_note": (
+            f"{waiting} message(s) a person sent to this session were still waiting their turn "
+            "and were dropped with it, unread. Tell the user."
+        ),
+    }
 
 
 def _mode_fields(

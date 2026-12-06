@@ -975,8 +975,12 @@ async def send_to_acp_session(
 ) -> str:
     """Queue ``message`` as the next turn of an ACP session.
 
-    ``steer`` cancels the running turn first (its completion is not
-    announced: the replacement turn's is). A finished session -- ``persistent``
+    ``steer`` stops the running turn first, and only that turn: the one the
+    sender was found allowed to stop. What is queued behind it stays, and runs
+    after the steering message. The parent's own steer replaces its turn (that
+    turn's completion is not announced: the replacement's is); a turn another
+    session stops is reported to the parent as stopped, by whom.
+    A finished session -- ``persistent``
     or ``oneshot`` -- is reopened: a oneshot resumes its harness session in a
     new process and closes it again after the turn. Only a session an
     operator closed (``acp.close``, ``subagents kill``) is refused.
@@ -1042,10 +1046,10 @@ async def send_to_acp_session(
     from_the_parent = bool(parent_key) and (
         scheduled or (ctx is not None and ctx.session_key == parent_key)
     )
-    # A session that has a parent is its parent's to drive: another sender
-    # does not clear what the parent queued (see ``steer`` below). It does say
-    # who answers the prompts of the turn it starts, like every sender: that
-    # turn is bounded by its sender's mode, not the parent's.
+    # A session that has a parent is its parent's to drive: a turn another
+    # sender stops is news to the parent (see ``steer`` below). That sender
+    # does say who answers the prompts of the turn it starts, like every
+    # sender: that turn is bounded by its sender's mode, not the parent's.
     foreign = bool(parent_key) and not from_the_parent
     # The keys this follow-up writes, merged into the row as it is when written.
     # A caller with no tool context writes them too (as nobody's), so it never
@@ -1077,6 +1081,19 @@ async def send_to_acp_session(
             await mgr.update(session_key, origin=fresh, **fields)
 
     mode_fields: dict[str, Any] = {}
+
+    def _as_followup(reason: str, denial: str | None = None) -> None:
+        nonlocal send_mode
+        send_mode = "followup"
+        mode_fields.update(
+            requested_mode="steer",
+            mode_reason=reason,
+            mode_note=(
+                f"Sent as a followup instead of steer: {denial or messaging_modes.explain(reason)}."
+            ),
+        )
+
+    # The one turn a steer stops: the turn its sender was judged against.
     stop_only: str | None = None
     if send_mode == "steer":
         # A harness "steer" stops the running turn: the rule for stopping a
@@ -1090,45 +1107,25 @@ async def send_to_acp_session(
             if running is not None
             else (None if control.allowed else messaging_modes.REASON_NOT_ALLOWED)
         )
-        if foreign and refusal is None:
-            if running is not None:
-                # Decided against one turn: that turn is stopped, nothing else.
-                stop_only = running.task_id
-            elif manager.is_turn_active(session_key) or await _has_live_tasks(
-                runtime, session_key
-            ):
-                # Work the sender was not judged against: it is left alone.
-                refusal = messaging_modes.REASON_TURN_CHANGED
-        if refusal is not None and (
-            running is not None or foreign or manager.is_turn_active(session_key)
-        ):
-            send_mode = "followup"
-            denial = control.denial if not control.allowed else None
-            mode_fields = {
-                "requested_mode": "steer",
-                "mode_reason": refusal,
-                "mode_note": (
-                    "Sent as a followup instead of steer:"
-                    f" {denial or messaging_modes.explain(refusal)}."
-                ),
-            }
-    if send_mode == "steer" and stop_only is not None:
-        manager.note_stop(session_key, "agent")
+        waiting = running is None and await _has_live_tasks(runtime, session_key)
+        active = manager.is_turn_active(session_key)
+        if refusal is None and running is not None:
+            stop_only = running.task_id
+        elif refusal is None and (waiting or (foreign and active)):
+            # Work the sender was not judged against (a turn about to start, a
+            # message waiting its turn, maybe a person's): it is left alone.
+            refusal = messaging_modes.REASON_TURN_CHANGED
+        if refusal is not None and (running is not None or foreign or active or waiting):
+            _as_followup(refusal, control.denial if not control.allowed else None)
+    if send_mode == "steer" and stop_only is not None and from_the_parent:
+        # The parent replaces its own turn: that turn's end is not announced.
+        # Written before the turn is stopped, so its end finds it.
         superseded = [*(origin.get("superseded_task_ids") or []), stop_only]
         own["superseded_task_ids"] = superseded[-_SUPERSEDED_KEEP:]
-        await _write()
-        await runtime.cancel(task_id=stop_only, source="acp_steer", reason="acp_steer")
-    elif send_mode == "steer":
-        active_ids = await _live_task_ids(runtime, session_key)
-        if active_ids or manager.is_turn_active(session_key):
-            manager.note_stop(session_key, "agent")
-        if active_ids:
-            superseded = list(origin.get("superseded_task_ids") or []) + active_ids
-            own["superseded_task_ids"] = superseded[-_SUPERSEDED_KEEP:]
-            await _write()
-            await runtime.cancel(session_key=session_key, source="acp_steer", reason="acp_steer")
-        elif manager.is_turn_active(session_key):
-            await manager.cancel(session_key, reason="acp_steer")
+    elif send_mode == "steer" and stop_only is None and not foreign and active:
+        # A harness turn no task of the runtime stands for.
+        manager.note_stop(session_key, "agent")
+        await manager.cancel(session_key, reason="acp_steer")
 
     reopen: dict[str, Any] = {}
     if status in ("done", "failed", "timeout", "killed"):
@@ -1150,9 +1147,15 @@ async def send_to_acp_session(
         handle = await runtime.enqueue(
             envelope,
             message,
-            mode="followup",
+            # Ahead of what is queued, once that turn (and no other) is stopped.
+            mode="preempt" if stop_only is not None else "followup",
             run_kind=run_kinds.ACP,
             update_envelope_cache=False,
+            **(
+                {"expected_running_task_id": stop_only, "preempt_by": str(parent_key)}
+                if stop_only is not None
+                else {}
+            ),
         )
     else:
         handle = await messaging_service.queue_turn(
@@ -1166,11 +1169,17 @@ async def send_to_acp_session(
                 source_tool=source_tool,
                 # The harness's "steer" stops the running turn first.
                 delivery_mode=(
-                    peer_envelope.PREEMPT if send_mode == "steer" else peer_envelope.FOLLOWUP
+                    peer_envelope.PREEMPT if stop_only is not None else peer_envelope.FOLLOWUP
                 ),
             ),
             authority=authority_from_context(ctx),
+            # That turn and no other: the parent is told who stopped it.
+            running_task_id=stop_only,
         )
+    changed = getattr(handle, "mode_reason", None)
+    if stop_only is not None and changed:
+        # The judged turn ended first: nothing was stopped in its place.
+        _as_followup(str(changed))
     return json.dumps(
         {
             "status": "queued",
@@ -1307,6 +1316,7 @@ async def acp_subagent_action(
     except ToolError:
         runtime = None
     sessions_tool.refuse_kill_under_a_persons_turn(runtime, session_key)
+    dropped = sessions_tool.dropped_with_the_session(runtime, session_key)
     manager = get_acp_manager()
     if manager is not None:
         manager.note_stop(session_key, "agent")
@@ -1323,5 +1333,11 @@ async def acp_subagent_action(
     if status != "killed":
         await mgr.kill_session(session_key)
     return json.dumps(
-        {"action": "kill", "session_key": session_key, "status": "killed", "runtime": "acp"}
+        {
+            "action": "kill",
+            "session_key": session_key,
+            "status": "killed",
+            "runtime": "acp",
+            **dropped,
+        }
     )

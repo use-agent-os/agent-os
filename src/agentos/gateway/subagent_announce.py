@@ -253,7 +253,10 @@ async def announce_subagent_completion(
             payload.update(_child_runtime_fields(child_row))
             payload.update(
                 _stop_fields(
-                    child_row, status=payload.get("status"), cancel_source=event.cancel_source
+                    child_row,
+                    status=payload.get("status"),
+                    cancel_source=event.cancel_source,
+                    by_session=event.stopped_by_session,
                 )
             )
         blocked = await _record_blocked_tools(event, child_row, session_manager=session_manager)
@@ -1924,7 +1927,16 @@ def _task_cancel_source(task_row: Any) -> str | None:
     return source if isinstance(source, str) and source else None
 
 
-def _stop_fields(row: Any, *, status: Any, cancel_source: str | None) -> dict[str, Any]:
+def _task_stopped_by_session(task_row: Any) -> str | None:
+    details = _row_value(task_row, "details")
+    cancellation = details.get("cancellation") if isinstance(details, dict) else None
+    by = cancellation.get("by_session") if isinstance(cancellation, dict) else None
+    return by if isinstance(by, str) and by else None
+
+
+def _stop_fields(
+    row: Any, *, status: Any, cancel_source: str | None, by_session: str | None = None
+) -> dict[str, Any]:
     """For a stopped ACP run: who stopped it, what the parent must do, and a
     line for the person reading the chat.
 
@@ -1933,7 +1945,8 @@ def _stop_fields(row: Any, *, status: Any, cancel_source: str | None) -> dict[st
     its own child (``subagents kill``); ``"session"`` when a session stopped
     the turn through session messaging (``sessions_cancel``, a preempting
     message), which is not the user's doing and, unlike the parent's own kill,
-    is news to the parent. ``terminal_message`` is for the parent
+    is news to the parent, and names that session when the runtime knows it
+    (``stopped_by_session``). ``terminal_message`` is for the parent
     model (live testing showed a parent reading the generic "The task was
     cancelled before it finished." and rerunning the same job after the user
     stopped it); ``user_message`` is for the UI. A parent's steer replaces
@@ -1982,12 +1995,14 @@ def _stop_fields(row: Any, *, status: Any, cancel_source: str | None) -> dict[st
             "user_message": f"Stopped by the agent{when}.",
         }
     if cancel_source in _SESSION_STOP_CANCEL_SOURCES:
+        who = f"Session '{by_session}'" if by_session else "Another session"
         return {
             "stopped_by": "session",
+            **({"stopped_by_session": by_session} if by_session else {}),
             "terminal_message": (
-                f"Another session stopped this {name} run{when} (sessions_cancel, or a "
-                "message sent with mode='preempt'). It did not finish; start it again only "
-                "if the task still needs it."
+                f"{who} stopped this {name} run{when} (sessions_cancel, or a "
+                "message sent with mode='preempt' or, to a coding harness, mode='steer'). It "
+                "did not finish; start it again only if the task still needs it."
             ),
             "user_message": f"Stopped by another session{when}.",
         }
@@ -2447,7 +2462,10 @@ async def _build_terminal_group_payloads(
             payload["stats"] = stats
         payload.update(
             _stop_fields(
-                row, status=payload.get("status"), cancel_source=_task_cancel_source(task_row)
+                row,
+                status=payload.get("status"),
+                cancel_source=_task_cancel_source(task_row),
+                by_session=_task_stopped_by_session(task_row),
             )
         )
         agent_id = _row_value(row, "agent_id")

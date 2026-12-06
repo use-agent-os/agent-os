@@ -15,6 +15,7 @@ from agentos.tools.authority import authority_from_context, operator_root, unroo
 from agentos.tools.builtin.sessions import (
     _get_session_manager,
     _get_task_runtime,
+    dropped_with_the_session,
     refuse_kill_under_a_persons_turn,
 )
 from agentos.tools.registry import tool
@@ -402,6 +403,7 @@ async def subagents(
             if closed:
                 raise ToolError(f"Session '{session_key}' is already terminated")
             refuse_kill_under_a_persons_turn(runtime, str(session_key))
+            dropped = dropped_with_the_session(runtime, str(session_key))
             if runtime is not None:
                 await runtime.cancel(
                     session_key=session_key,
@@ -411,7 +413,7 @@ async def subagents(
             if not run_ended:
                 await mgr.kill_session(session_key)
                 return json.dumps(
-                    {"action": "kill", "session_key": session_key, "status": "killed"}
+                    {"action": "kill", "session_key": session_key, "status": "killed", **dropped}
                 )
             # Its run was over and reported. Close it, with what is under it,
             # and leave the row's record of the run as it is. A turn a later
@@ -419,7 +421,7 @@ async def subagents(
             await mgr.close_session(session_key)
             if busy:
                 return json.dumps(
-                    {"action": "kill", "session_key": session_key, "status": "killed"}
+                    {"action": "kill", "session_key": session_key, "status": "killed", **dropped}
                 )
             return json.dumps(
                 {

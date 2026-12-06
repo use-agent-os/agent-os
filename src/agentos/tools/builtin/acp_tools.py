@@ -328,37 +328,45 @@ async def acp(
             info = await manager.status(session_key)
             info["session_status"] = getattr(row, "status", None)
             return json.dumps({"action": "status", **info}, default=str)
+        dropped: dict[str, Any] = {}
         if action in ("cancel", "close"):
+            from agentos.tools.builtin import sessions as sessions_tool
+
+            try:
+                task_runtime = sessions_tool._get_task_runtime()
+            except ToolError:
+                task_runtime = None
+            if caller is not None and task_runtime is not None:
+                # An agent ends a harness it may control whatever ``[session_access]
+                # control`` says, like ``subagents kill``, and like it never
+                # under a turn a person is running there.
+                sessions_tool.refuse_kill_under_a_persons_turn(
+                    task_runtime, session_key, verb=action
+                )
+                dropped = sessions_tool.dropped_with_the_session(task_runtime, session_key)
             # An agent calling this tool stops its own harness; an operator
             # surface (no tool context) speaks for the user.
-            manager.note_stop(session_key, "agent" if current_tool_context.get() else "user")
+            manager.note_stop(session_key, "agent" if caller is not None else "user")
         if action == "cancel":
             cancelled_tasks = 0
-            try:
-                from agentos.tools.builtin import sessions as sessions_tool
-
-                cancelled_tasks = await sessions_tool._get_task_runtime().cancel(
+            if task_runtime is not None:
+                cancelled_tasks = await task_runtime.cancel(
                     session_key=session_key, source="acp_tool_cancel", reason="acp_tool_cancel"
                 )
-            except ToolError:
-                pass
             was_running = await manager.cancel(session_key, reason="acp_tool_cancel")
             return json.dumps(
                 {
                     "action": "cancel",
                     "session_key": session_key,
                     "cancelled": bool(was_running or cancelled_tasks),
+                    **dropped,
                 }
             )
         if action == "close":
-            try:
-                from agentos.tools.builtin import sessions as sessions_tool
-
-                await sessions_tool._get_task_runtime().cancel(
+            if task_runtime is not None:
+                await task_runtime.cancel(
                     session_key=session_key, source="acp_tool_close", reason="acp_tool_close"
                 )
-            except ToolError:
-                pass
             had_live = await manager.close(session_key, reason="acp_tool_close")
             return json.dumps(
                 {
@@ -366,6 +374,7 @@ async def acp(
                     "session_key": session_key,
                     "closed": True,
                     "was_live": had_live,
+                    **dropped,
                 }
             )
         # A mode change is checked against the live [acp] config and the caller's
