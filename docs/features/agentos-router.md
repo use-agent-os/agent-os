@@ -79,7 +79,8 @@ order, and a later one can override an earlier one:
    `complaint_upgrade_steps` (default 1);
 6. **cache continuity holds a higher tier** — when a recent turn (within
    `kv_cache_anti_downgrade_window_seconds`, default 600) ran higher, the turn
-   is not downgraded below it;
+   is not downgraded below it (see
+   [Pilot Router and the Prompt Cache](router-and-prompt-cache.md));
 7. **a translation request drops to a ceiling** — see
    [Translation requests](#translation-requests) below;
 8. **a large context raises a floor** — roughly 25,000 material tokens floors
@@ -125,6 +126,15 @@ document that merely mentions translation is not treated as a translation
 request. When a turn is capped, `routing_extra` carries `task_type`,
 `task_type_ceiling_from_tier`, and the matched language; when the verb matched
 but the cap did not apply, `task_type_blocked_by` records why.
+
+### Routing and the Prompt Cache
+
+Providers cache the prompt per model, so a turn that switches to a tier on
+another model rebuilds the cache from scratch. To avoid paying that on every
+change, a recent higher tier is held instead of downgrading (step 6), while
+upgrades go through and pay one rebuild. The hold, its window, the translation
+exception and how to tune them are covered in
+[Pilot Router and the Prompt Cache](router-and-prompt-cache.md).
 
 ## Strategies
 
