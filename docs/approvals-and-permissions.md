@@ -636,10 +636,109 @@ mints and keeps as a digest, 30 days after last use) or by presenting the gatewa
 owner secret (the `operator.secret` file) in its WebSocket handshake; see
 [`cli.md`](cli.md#setup-proposals-setupproposals).
 
+A prompt answers only the tool that asked for it. `exec.approval.request` and
+`plugin.approval.request` let a program queue a prompt of its own and wait for
+your answer; such a row is marked as asked for over RPC (`requestedVia: "rpc"`,
+set by the gateway), and no tool's gate (`exec_command`, `apply_patch`,
+`env_set`, a worktree's setup command) takes it as the answer to its own
+prompt, whatever the queue's auto-approve setting answered. The keys only those
+gates write (`signing`, `source`, `permissionMode`, `approvalMode`, `ownerTurn`,
+`requestedVia`) are dropped from such a request. An agent's connection asks for
+its own chat only, with either method: the `sessionKey` it names is replaced
+by its own, and one bound to no chat is refused
+(`approvals.agent_session_required`). For plugin authors: a process the
+gateway recognizes as an agent's peer but that is bound to no chat (an MCP
+server started outside any command's exec window, say) gets that error from
+`plugin.approval.request` too; ask from a chat-bound connection, or from an
+operator or device connection. It sets only what is asked for, never
+how the card words it: `toolName`, `args`, `command`, `argv`, `cwd` and
+`nodeId` for `exec.approval.request`, `pluginId`, `version` and `permissions`
+for `plugin.approval.request`. Everything else it sends (`displayTitle`,
+`agent`, `mode`, `warning`, `reason`, ...) is dropped, so the card's warning,
+harness and mode are the gateway's own. The title is the gateway's wording
+around the `toolName` (or `pluginId`) and the command it asks to run; from an
+agent, `toolName` and `pluginId` must be plain identifiers (1 to 64 letters,
+digits, `_`, `.`, `:` or `-`) or the request is refused
+(`approvals.invalid_identifier`), so neither can carry a sentence. The queue's
+auto-approve setting never answers its request (auto-deny still denies it):
+you answer it yourself. A request that names a signing or repository command
+waits for you too, whoever sent it. Such a row is allowed once or denied only:
+"always allow", "allow and switch mode" and "allow and unlock this chat" are
+not offered for it, and an answer that asks for them does none of them. A gate also
+checks its row carries the flag it set: a command that signs needs a row asked
+for as a signing command, a repository's setup command one asked for as the
+repository's. Switching a chat to Bypass approves neither of those, nor a row
+asked for over RPC. Before this, an agent could queue a prompt for any chat
+from its shell, have auto-approve answer it, and run a signing command with
+that id.
+
+The gateway also decides whose words a prompt's warning is. Each pending item
+(`GET /api/approvals`, `approval.list`, the inbox) carries `warningSource`:
+`gate` for the warning a tool's own gate wrote (where a repository's setup
+command comes from, a write outside the workspace, a spend over the limit),
+`caller` for a requester's text. A row asked for over RPC shows no warning at
+all (`warning: ""`), whoever sent it: its text stays in `params` only. An ACP
+harness's request keeps its own words as `warning`, marked `caller`. The Web
+UI, the desktop app and the terminal style only a `gate` warning as one; the
+desktop app shows a harness's words under a label that says they are the
+agent's. A terminal chat on a gateway shows the command from the gateway's
+row, never the one in the tool result, and asks only about a prompt raised in
+its own session or one under it; when it cannot read that row, or the row is
+another session's, it asks nothing and says to answer the prompt in the web
+console. A row that names no session is asked only when the call to its own
+tool in this turn is the one waiting on it; otherwise the terminal says it
+cannot be answered there. An `env_set` approval names the session that asked
+for it, and only that session can use it.
+
 The approval queue's database is not a way around this: a decision counts only
 if the gateway process that asked made it, through one of the surfaces above,
 on the same parameters. A row approved by writing the database directly is
 read as a denial.
+
+### Denying with a reason, and the first answer
+
+**Deny** may carry a reason: **Add a reason** on the console's approval card,
+**Add Reason…** in the desktop app's prompt, or `reason` on
+`exec.approval.resolve` / `POST /api/approvals/resolve` (a denial only; a
+reason on an approval is refused). The agent reads it only in the denied
+call's own result, in fixed wording: `Denied by owner: "<reason>"` (a team
+coordinator's denial says `Denied by coordinator: "<reason>"`). The reason is
+cut to one line of plain text (control and bidi characters dropped) of at most
+300 characters and quoted as one JSON string with every non-ASCII character
+escaped (a typographic quote cannot end it); a reason that itself says "denied
+by", or starts "approved by" or "allowed by", is refused, so it cannot name a
+role of its own. The check reads the letters as a person would: any case,
+spacing or punctuation, fullwidth forms, accents and Latin look-alikes from
+other scripts. It never enters a transcript
+as a message. A coding
+harness (ACP) gets the rejection as before, with the same text in the
+response's `_meta` (`{"agentos": {"denial": ...}}`); ACP has no field of its
+own for it, so a harness that does not read `_meta` sees only the rejection.
+Chat buttons (Telegram, Slack, Discord) deny without a reason.
+
+A prompt answered from several places (two devices, the console and a chat
+button, a coordinator and you) keeps the first answer. The same answer again
+is accepted and changes nothing (the first reason stands); the other answer is
+refused with `approval.answer_conflict` (`details.decision` says which answer
+stands; HTTP `400`), and the console closes the card with "Already approved
+elsewhere" / "Already denied elsewhere".
+
+**Team coordinators deny, never approve.** The coordinator of a team
+(`agentos agents team create`; its entry lists its specialists in
+`subagents.allow_agents`) has the `team_approvals` tool: `list` shows the
+permission prompts (commands, coding-harness tool calls) its own specialists,
+and the harnesses they started, are waiting on; `deny` refuses one with a
+required reason. Which prompts are its own is read from the session rows (the
+prompt's session must descend from the coordinator's session through one of
+its specialists), never from what the agent says. A prompt of your own
+session, of the coordinator's own session, of another team, or of a helper
+that is not one of its specialists is refused, and so is `approve`: approving
+stays yours. A prompt raised by a turn you typed yourself (a command, a patch
+or an `env_set`), even in a specialist's session, is yours too: the
+coordinator neither lists nor denies it. A coding harness's prompt does not
+record who started its turn, so one in a harness a specialist started is the
+coordinator's to deny even when you typed that turn. Questions (forms), spend
+prompts and plugin installs are not permission prompts and are yours alone.
 
 ### Skill Signing Prompts
 
@@ -762,7 +861,7 @@ Over RPC, `approval.list` lists pending approvals of every namespace with a
 readable `title` (`params.namespace` narrows it; `params.display: true`
 answers exactly as `GET /api/approvals` does), and `exec.approval.resolve`
 (or `POST /api/approvals/resolve`) accepts an optional `payload` object for
-form answers.
+form answers and, on a denial, an optional `reason`.
 
 A prompt always shows the call that will actually run. When a tool hook
 rewrote the call's arguments (see "Tool and request hooks" in

@@ -465,7 +465,9 @@ function RunHistory({ jobId }: { jobId: string }) {
         <ol className="jobs-runs__list">
           {runs.map((run, i) => {
             const runId = run.id ? String(run.id) : `#${i}`
-            const ok = run.status === 'ok' || run.success === true
+            // Held back for a subscription quota window: nothing ran, nothing failed.
+            const deferred = run.status === 'deferred'
+            const ok = deferred || run.status === 'ok' || run.success === true
             const started = run.started_at != null ? new Date(run.started_at).getTime() : NaN
             const summary = run.summary ? String(run.summary) : ''
             const error = typeof run.error === 'string' ? run.error : ''
@@ -479,14 +481,24 @@ function RunHistory({ jobId }: { jobId: string }) {
                 ? Object.values(delivery as Record<string, unknown>).some(Boolean)
                 : Boolean(delivery)
             return (
-              <li key={runId} className="jobs-run" data-open={isOpen} data-ok={ok}>
+              <li
+                key={runId}
+                className="jobs-run"
+                data-open={isOpen}
+                data-ok={ok}
+                data-deferred={deferred}
+              >
                 <div className="jobs-run__row">
                   <span className="jobs-run__light" aria-hidden />
                   <span className="jobs-run__time">
                     {Number.isNaN(started) ? '—' : clockLabel(new Date(started), now)}
                   </span>
                   <span className="jobs-run__status">
-                    {ok ? t('jobs.runs.ok') : t('jobs.runs.failed')}
+                    {deferred
+                      ? t('jobs.runs.deferred')
+                      : ok
+                        ? t('jobs.runs.ok')
+                        : t('jobs.runs.failed')}
                   </span>
                   <span className="jobs-run__duration">{formatDurationMs(run.duration_ms)}</span>
                   {delivered ? (

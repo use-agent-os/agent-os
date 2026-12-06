@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { renderHook } from '@testing-library/react'
 import { toast } from 'sonner'
 import { bindGatewaySocket } from '@/lib/api-origin'
 import { expectDeviceSession, storeDeviceSession } from '@/lib/credentials'
@@ -26,6 +27,7 @@ import {
   setBrowserPermissionChoice,
   saveApprovalMode,
   setBrowserElevated,
+  useApprovalSurface,
   useApprovals,
   type Approval,
   type ApprovalEventSource,
@@ -36,6 +38,7 @@ vi.mock('sonner', () => ({
     success: vi.fn(),
     warning: vi.fn(),
     error: vi.fn(),
+    info: vi.fn(),
   },
 }))
 
@@ -128,8 +131,11 @@ describe('approval-monitor service', () => {
 
   // Drain the microtask queue so awaited fetch / json promises settle before
   // the test asserts.
+  // Sending an answer is loaded on first use (`approval-answer.ts`): load it
+  // here, then let the microtasks run.
   async function flush() {
-    for (let i = 0; i < 6; i++) await Promise.resolve()
+    await import('./approval-answer')
+    for (let i = 0; i < 12; i++) await Promise.resolve()
   }
 
   describe('after a switch to another gateway', () => {
@@ -879,6 +885,18 @@ describe('approval-monitor service', () => {
       await flush()
       expect(toast.warning).toHaveBeenCalledTimes(1)
     })
+
+    it('raises none while a surface that shows each approval itself is on screen', () => {
+      const rpc = fakeRpc()
+      makeMonitor().start(rpc)
+      const surface = renderHook(() => useApprovalSurface())
+      rpc.emit('approval.requested', { id: 'a1', namespace: 'exec' })
+      expect(useApprovals.getState().count).toBe(1)
+      expect(toast.warning).not.toHaveBeenCalled()
+      surface.unmount()
+      rpc.emit('approval.requested', { id: 'a2', namespace: 'exec' })
+      expect(toast.warning).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe('focus + visibility backfill', () => {
@@ -1002,6 +1020,31 @@ describe('approval-monitor service', () => {
       expect(body.elevatedMode).toBeUndefined()
     })
 
+    it('offers only allow-once or deny on a repository command (worktree setup)', async () => {
+      fetchMock
+        .mockResolvedValueOnce(okResponse({ ok: true }))
+        .mockResolvedValue(okResponse({ pending: [], mode: 'prompt' }))
+      const setup: Approval = {
+        id: 's1',
+        namespace: 'exec',
+        toolName: 'worktree_setup',
+        command: 'npm ci',
+        permissionMode: 'ask',
+        onceOnly: true,
+      }
+      expect(canBypass(setup)).toBe(false)
+      expect(canAlwaysAllow(setup)).toBe(false)
+      await makeMonitor().resolve(setup, 'always')
+      const body = JSON.parse(fetchMock.mock.calls[0]![1].body as string)
+      expect(body).toMatchObject({
+        id: 's1',
+        approved: true,
+        allowAlways: false,
+        rememberIntent: false,
+      })
+      expect(body.elevatedMode).toBeUndefined()
+    })
+
     it('drops the item from the store as soon as the POST succeeds, before the backfill lands', async () => {
       useApprovals.getState().setFromPoll([item, { id: 'a2', namespace: 'exec' }], 'prompt')
       const gate = deferred<Response>()
@@ -1057,6 +1100,43 @@ describe('approval-monitor service', () => {
       const body = JSON.parse(fetchMock.mock.calls[0]![1].body as string)
       expect(body.approved).toBe(false)
       expect(toast.warning).toHaveBeenCalledWith('Approval denied', expect.anything())
+    })
+
+    it('sends a deny reason as one capped line, and none on an approval', async () => {
+      fetchMock.mockResolvedValue(okResponse({ ok: true }))
+      const mon = makeMonitor()
+      await mon.resolve(item, 'deny', '  use the\n fixture ' + 'x'.repeat(400))
+      const body = JSON.parse(fetchMock.mock.calls[0]![1].body as string)
+      expect(body.approved).toBe(false)
+      expect(body.reason).toBe(('use the fixture ' + 'x'.repeat(400)).slice(0, 300))
+      fetchMock.mockClear()
+      await mon.resolve({ id: 'a2', namespace: 'exec' }, 'once', 'ignored')
+      expect(JSON.parse(fetchMock.mock.calls[0]![1].body as string).reason).toBeUndefined()
+      fetchMock.mockClear()
+      await mon.resolve({ id: 'a3', namespace: 'exec' }, 'deny', '   ')
+      expect(JSON.parse(fetchMock.mock.calls[0]![1].body as string).reason).toBeUndefined()
+    })
+
+    it('closes a prompt another surface answered first, with a notice instead of an error', async () => {
+      useApprovals.getState().upsert(item)
+      fetchMock
+        .mockResolvedValueOnce(
+          okResponse(
+            {
+              error: 'already denied',
+              code: 'approval.answer_conflict',
+              details: { reason: 'answer_conflict', decision: 'denied' },
+            },
+            false,
+            400,
+          ),
+        )
+        .mockResolvedValue(okResponse({ pending: [], mode: 'prompt' }))
+      const mon = makeMonitor()
+      await mon.resolve(item, 'once')
+      expect(useApprovals.getState().pending).toEqual([])
+      expect(toast.info).toHaveBeenCalledWith('Already denied elsewhere', expect.anything())
+      expect(toast.error).not.toHaveBeenCalled()
     })
 
     it('defaults namespace to exec when the item omits it', async () => {

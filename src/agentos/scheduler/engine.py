@@ -13,7 +13,7 @@ from .ops import SchedulerOps
 from .parser import CronExpression
 from .persistence import JobStore
 from .reaper import SessionReaper
-from .timer import RunListener, SchedulerTimer
+from .timer import QuotaGate, RunListener, SchedulerTimer
 from .types import (
     ConcurrencyPolicy,
     CronJob,
@@ -109,6 +109,10 @@ class SchedulerEngine:
     def register_handler(self, key: str, fn: HandlerFn) -> None:
         """Register an async callable for a handler key."""
         self._timer.register_handler(key, fn)
+
+    def set_quota_gate(self, gate: QuotaGate | None) -> None:
+        """See :meth:`SchedulerTimer.set_quota_gate`."""
+        self._timer.set_quota_gate(gate)
 
     def add_run_listener(self, listener: RunListener) -> None:
         """Call ``listener(job, execution)`` once each run is recorded.
@@ -355,6 +359,10 @@ class SchedulerEngine:
     async def get_runs(self, job_id: str, limit: int = 20) -> list[JobExecution]:
         """Return recent execution records for a job."""
         return await self._ops.get_runs(job_id, limit)
+
+    async def get_problem_runs(self, since: datetime, limit: int = 50) -> list[JobExecution]:
+        """Failed or held-back (quota) runs of every job since *since*, newest first."""
+        return await self._ops.get_problem_runs(since, limit)
 
     async def get_run(self, job_id: str, run_id: str | None = None) -> JobExecution | None:
         """Return one execution record — the latest when *run_id* is omitted."""

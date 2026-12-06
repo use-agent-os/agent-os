@@ -193,6 +193,84 @@ clear one ceiling several times over against the same snapshot.
 
 See [`configuration.md`](configuration.md#spend-budgets) for the full key list.
 
+## Subscription Quota Windows
+
+A Claude Code or Codex subscription has a 5-hour window and a weekly window.
+Runs on these subscriptions (coding harnesses spawned with
+`sessions_spawn(runtime="acp")`, and agents on the `claude_cli` / `codex_cli`
+providers) report how much of each window is used, and AgentOS keeps the
+latest reading per harness and account:
+
+```sh
+agentos usage quota
+agentos usage quota --json
+```
+
+The web console shows them on the **Usage** page, and the desktop app in the
+**Jobs** panel. Each window shows the share used, when it resets, where the
+reading came from and how old it is.
+
+Where the readings come from, all offline:
+
+- **Claude Code:** the `rate_limit_event` line that `claude -p --output-format
+  stream-json` prints (`claude_cli` provider runs). For a harness run, the
+  ACP adapter forwards that event on a `usage_update`, under the
+  `_claude/rateLimit` key of its `_meta`; nothing else in `_meta` is read, so
+  tool output cannot pass for a reading.
+- **Codex:** the `token_count` event with `rate_limits` that Codex writes into
+  its session file (`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`), read
+  after each harness turn and each `codex_cli` turn. An ephemeral `codex_cli`
+  run (no stored session) writes none.
+
+AgentOS calls no usage service: until a run reports a window, the window
+shows nothing. No online usage endpoint is implemented.
+
+The account is the CLI's own config directory when it is moved off the default
+(`CLAUDE_CONFIG_DIR`, `CODEX_HOME` in the gateway's environment), otherwise
+`default`. A Codex harness running in AgentOS's isolated Codex home uses a copy
+of your login, so its readings count for your default account; one given its
+own `CODEX_HOME` (an `[acp.agents.codex] env` override) counts for that
+directory. Readings are kept in `~/.agentos/state/usage/quota.json` (mode
+0600).
+
+A reading no CLI could give is dropped: a share over 1000 %, a time more than
+5 minutes ahead of the gateway's clock, or a reset further after the reading
+than the window lasts (6 hours for the 5-hour window, 8 days for the weekly
+one). A share over 100 % shows as 100 %.
+
+A window's share used only grows until the window resets, so a reading is a
+lower bound until its reset time. After the reset time passes, the reading is
+**stale**: it says nothing about the new window. A reading without a reset
+time goes stale after 6 hours.
+
+### Scheduled runs wait for the reset
+
+```toml
+[usage]
+quota_defer_pct = 90   # 0 = never wait
+```
+
+A cron job uses a subscription when its agent's model is on `claude_cli` /
+`codex_cli`, or when its harness grant (`--acp`) names `claude` or `codex`.
+If a fresh reading of one of those windows is at or over `quota_defer_pct`
+when the job is due, the run is held back until the window resets (at most 7
+days and 1 hour). That covers a run missed while the gateway was down and run
+at start, and the new run a `replace` / `allow` job starts while its previous
+one is still going (the running one is left alone). The run history shows a
+run with status `deferred` (`cron.runs`, `cron.runOutput` and the agent's
+`cron` tool `runs` say `status: "deferred"`) and the summary
+`deferred: quota (<harness> <window> window at <n>% used)`. The
+gateway log gets a `quota_deferred` line, and `agentos cron list` shows the
+new next run time. A stale reading, or no reading, never holds a run back.
+"Run now" is never held back.
+
+Only the default account's readings are checked (the gateway's own
+`CLAUDE_CONFIG_DIR` / `CODEX_HOME`, or `default`). A job whose harness runs on
+another account, through a `CODEX_HOME` or `CLAUDE_CONFIG_DIR` override in
+`[acp.agents.<name>] env` or a spawn's `env`, is not held back, however full
+that account's windows are: its readings are recorded under that account, but
+the check does not look there.
+
 ## Notes and Limits
 
 - Cost is an estimate based on recorded runtime usage and configured pricing.

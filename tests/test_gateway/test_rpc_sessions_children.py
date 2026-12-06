@@ -431,16 +431,16 @@ async def test_started_at_is_the_first_start_over_every_task_row(store: SessionS
 
 
 def test_unknown_statuses_are_failed_not_running() -> None:
-    from agentos.gateway.rpc_session_children import _child_state
+    from agentos.gateway.rpc_session_children import child_state
 
     weird = SimpleNamespace(
         status="paused-by-future-writer", task_id="t9", started_at=10, finished_at=None
     )
-    state = _child_state(SimpleNamespace(status="running"), [weird])
+    state = child_state(SimpleNamespace(status="running"), [weird])
     assert state["status"] == "failed" and state["task_status"] == "paused-by-future-writer"
-    bare = _child_state(SimpleNamespace(status="hibernating", started_at=None), [])
+    bare = child_state(SimpleNamespace(status="hibernating", started_at=None), [])
     assert bare["status"] == "failed" and bare["task_status"] == "hibernating"
-    known = _child_state(SimpleNamespace(status="killed", started_at=1, ended_at=2), [])
+    known = child_state(SimpleNamespace(status="killed", started_at=1, ended_at=2), [])
     assert known["status"] == "cancelled" and known["task_status"] is None
 
 

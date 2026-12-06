@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { childFromSessionRow, childrenFromSessionList } from '@/lib/session-panel/children'
 import type { ListedSession } from '@/lib/session-panel/session-rows'
 import { avatarFor, avatarId } from '@/lib/subagent-avatar'
+import { useApprovals } from '@/services/approval-monitor'
 import { renderShell, resetShellState, sessionRow, shellRpc, NOW } from '@/test/web-shell'
 import { SubagentRow } from '@/web/features/chat/panels/session/SubagentRow'
 import { sessionKeyToPath } from './session-url'
@@ -506,5 +507,25 @@ describe('the first load', () => {
     expect(staticImports(source('SessionChildMark.tsx'))).toContain(
       '@/web/features/chat/panels/session/SubagentAvatar',
     )
+  })
+})
+
+describe('Session tree: the shared state glyphs', () => {
+  beforeEach(() => resetShellState())
+
+  it('marks a session with a pending approval or question as needing you', async () => {
+    useApprovals
+      .getState()
+      .setFromPoll(
+        [{ id: 'a1', namespace: 'exec', toolName: 'shell', command: 'ls', sessionKey: OTHER }],
+        'prompt',
+      )
+    renderShell('/home', shellRpc([sessionRow(OTHER), sessionRow('agent:main:webchat:quiet')]))
+    const asking = await screen.findByRole('link', { name: /other/ })
+    expect(
+      within(asking.closest('li')!).getByRole('img', { name: 'Needs you' }),
+    ).toBeInTheDocument()
+    const quiet = screen.getByRole('link', { name: /quiet/ })
+    expect(within(quiet.closest('li')!).queryByRole('img', { name: 'Needs you' })).toBeNull()
   })
 })

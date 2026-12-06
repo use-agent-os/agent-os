@@ -144,7 +144,71 @@ def build_acp_manager(config: Any, *, session_manager: Any) -> AcpSessionManager
     manager = AcpSessionManager(runtime, config=acp_cfg, session_manager=session_manager)
     manager.permission_bridge = permission_bridge
     manager.elicitation_bridge = elicitation_bridge
+    manager.idle_blocker = idle_blocker(session_manager=session_manager, approval_queue=queue)
     return manager
+
+
+def idle_blocker(*, session_manager: Any, approval_queue: Any) -> Any:
+    """Why an idle ``persistent`` harness session must keep its process, or ``None``.
+
+    ``AcpSessionManager.hibernate_idle`` asks before it stops one: a turn
+    queued or running for it in the task runtime, a delivery of the shared
+    outbox written for it and not handed over yet (a reply, its children's
+    wake), an approval or question still open for it, or a child it started
+    that is still running each keep it. A check that cannot be made counts as
+    a reason (nothing is stopped on a guess).
+    """
+
+    async def _blocker(session_key: str) -> str | None:
+        from agentos.tools.builtin import sessions as sessions_tool
+
+        runtime = sessions_tool._task_runtime
+        list_tasks = getattr(runtime, "list", None)
+        if callable(list_tasks):
+            for row in await list_tasks(session_key=session_key) or []:
+                status = getattr(row, "status", None)
+                if isinstance(row, dict):
+                    status = row.get("status")
+                if str(getattr(status, "value", status)) in ("queued", "running"):
+                    return "turn_queued"
+        if session_manager is not None and await _delivery_owed(session_manager, session_key):
+            return "delivery_pending"
+        list_pending = getattr(approval_queue, "list_pending", None)
+        if callable(list_pending):
+            for entry in list_pending() or []:
+                params = entry.get("params") if isinstance(entry, dict) else None
+                if isinstance(params, dict) and session_key in (
+                    params.get("sessionKey"),
+                    params.get("session_key"),
+                ):
+                    return "approval_pending"
+        if session_manager is not None:
+            if await sessions_tool._count_active_children(session_manager, session_key):
+                return "child_running"
+        return None
+
+    return _blocker
+
+
+async def _delivery_owed(session_manager: Any, session_key: str) -> bool:
+    """Whether the outbox holds a delivery for *session_key* that is still to be handed over.
+
+    Only one already written (``pending``): a group still ``awaiting`` its
+    children is one of them running (``child_running``).
+    """
+    from agentos.gateway.session_services import get_session_storage
+    from agentos.gateway.subagent_wakes import SUBAGENT_WAKE_KIND
+    from agentos.session_messaging.outbox import PENDING
+    from agentos.session_messaging.replies import KIND as REPLY_KIND
+
+    storage = get_session_storage(session_manager)
+    list_rows = getattr(storage, "list_turn_deliveries", None)
+    if not callable(list_rows):
+        return False
+    for kind in (SUBAGENT_WAKE_KIND, REPLY_KIND):
+        if await list_rows(kind, PENDING, 1, dest_session_key=session_key):
+            return True
+    return False
 
 
 async def reap_stale_leases(config: Any) -> int:

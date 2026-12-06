@@ -1,4 +1,4 @@
-import { Archive, Ban, Check, ChevronRight, Clock3, MoreHorizontal, Pin, X } from 'lucide-react'
+import { Archive, Ban, ChevronRight, Clock3, MoreHorizontal, Pin } from 'lucide-react'
 import {
   useCallback,
   useContext,
@@ -11,8 +11,10 @@ import {
 } from 'react'
 import { NavLink, useMatch } from 'react-router'
 import { ModalShell } from '@/components/ModalShell'
+import { useNeedsYouSessions } from '@/lib/needs-you'
 import { childFromSessionRow } from '@/lib/session-panel/children'
 import type { ListedSession } from '@/lib/session-panel/session-rows'
+import { ACTIVITY_ICONS, StatusGlyph, activityStateLabel } from '@/views/activity/StatusGlyph'
 import { PopMenu, type MenuPlace } from '~/components/menu/PopMenu'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
@@ -25,7 +27,7 @@ import { useSessionView } from '~/stores/session-view'
 import { isPinned, type SessionRow } from '~/stores/sessions'
 import { fill } from '~/views/files/text'
 import { SESSION_DRAG_TYPE } from '~/views/projects/logic'
-import { statusLabel, subagentCount } from '~/views/session/logic'
+import { noteLabel, statusLabel, subagentCount } from '~/views/session/logic'
 import { SubagentAvatar } from '~/views/session/SubagentAvatar'
 import { useSessionActions } from './session-actions'
 import { SessionBulkMenuItems } from './SessionBulk'
@@ -37,8 +39,17 @@ export function sessionPath(key: string): string {
   return `/sessions/${encodeURIComponent(key)}`
 }
 
-/** A finished or waiting subagent's state, as a shape; a running one has the row's light. */
-const STATUS_ICON = { queued: Clock3, done: Check, failed: X, cancelled: Ban } as const
+/**
+ * A finished or waiting subagent's state, as a shape; a running one has the
+ * row's light. Done and failed are the shared state glyphs'
+ * (views/activity/StatusGlyph.tsx).
+ */
+const STATUS_ICON = {
+  queued: Clock3,
+  done: ACTIVITY_ICONS.done,
+  failed: ACTIVITY_ICONS.failed,
+  cancelled: Ban,
+} as const
 
 /**
  * One session row. Draggable so it can be filed into a project folder;
@@ -212,13 +223,24 @@ function SessionRowItem({
   const status = isSubagentRow(row) ? childFromSessionRow(row.raw as ListedSession) : null
   const StatusIcon = status && status.status !== 'running' ? STATUS_ICON[status.status] : null
   const statusText = status ? statusLabel(status) : ''
+  // A subagent's own progress note (`set_status`): tooltip text, never markup.
+  const noteText = status?.statusNote ? noteLabel(status.statusNote) : ''
   const age = row.updatedAt ? shortAge(row.updatedAt) : ''
+  // A pending approval or question in this session: the shared "needs you" glyph.
+  const needsYou = useNeedsYouSessions().has(row.key)
 
   const stateGlyph = status ? (
     <span className="mac-session-face">
       <SubagentAvatar seed={row.key} size={16} />
       {unread ? <span className="mac-session-unread" aria-hidden /> : null}
     </span>
+  ) : needsYou ? (
+    <StatusGlyph
+      state="needs_you"
+      className="mac-session-glyph"
+      label={activityStateLabel('needs_you')}
+      data-needs-you
+    />
   ) : live ? (
     <span className="mac-session-dot" data-live="true" aria-hidden />
   ) : pinned ? (
@@ -295,7 +317,13 @@ function SessionRowItem({
           data-unread={unread}
           data-archived={archived}
           data-selected={selected}
-          title={status ? `${name}\n${[statusText, age].filter(Boolean).join(' · ')}` : row.title}
+          title={
+            status
+              ? [name, [statusText, age].filter(Boolean).join(' · '), noteText]
+                  .filter(Boolean)
+                  .join('\n')
+              : row.title
+          }
           data-status={status?.status}
           draggable
           onKeyDown={onKeyDown}
@@ -325,6 +353,7 @@ function SessionRowItem({
             {status ? (
               <span className="sr-only">
                 {`, ${statusText}`}
+                {noteText ? `, ${noteText}` : ''}
                 {unread ? `, ${t('session.unread')}` : ''}
               </span>
             ) : null}
@@ -336,7 +365,15 @@ function SessionRowItem({
               <span className="sr-only">{kidsText}</span>
             </span>
           ) : null}
-          {status ? (
+          {status && needsYou ? (
+            <StatusGlyph
+              state="needs_you"
+              size={11}
+              className="mac-session-status"
+              label={activityStateLabel('needs_you')}
+              data-needs-you
+            />
+          ) : status ? (
             <span className="mac-session-status" data-status={status.status} aria-hidden>
               {StatusIcon ? <StatusIcon size={11} strokeWidth={2.5} /> : <span />}
             </span>

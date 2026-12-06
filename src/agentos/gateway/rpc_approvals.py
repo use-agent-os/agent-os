@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable
+import re
+from collections.abc import Awaitable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
-from agentos.application.approval_events import approval_display_item, approval_terms
-from agentos.application.approval_queue import get_approval_queue
+from agentos.application.approval_events import (
+    approval_display_item,
+    approval_once_only,
+    approval_terms,
+)
+from agentos.application.approval_queue import ApprovalAnswerConflictError, get_approval_queue
 from agentos.application.approval_rpc import (
     approval_forget_rpc_payload,
     approval_pending_rpc_payload,
@@ -100,12 +106,59 @@ async def _handle_exec_approval_request(params: dict | None, ctx: RpcContext) ->
     for field in ("toolName", "args", "sessionKey"):
         if field not in params:
             raise ValueError(f"params.{field} is required")
+    params, from_agent = _agent_request(params, ctx, _AGENT_EXEC_PARAMS)
     return approval_request_rpc_payload(
         get_approval_queue(),
         namespace="exec",
         params=params,
         node_id=params.get("nodeId"),
+        from_agent=from_agent,
     )
+
+
+#: The params an agent's request keeps, per method: what is asked for, never
+#: how the card words it. Everything else (``displayTitle``, ``agent``,
+#: ``mode``, ``warning``, ``reason``, ...) is the gateway's to say and dropped.
+_AGENT_EXEC_PARAMS = frozenset({"toolName", "args", "command", "argv", "cwd", "nodeId"})
+_AGENT_PLUGIN_PARAMS = frozenset({"pluginId", "version", "permissions"})
+#: The params the card's title is worded from (``<toolName>: <command>``,
+#: ``Plugin <pluginId> requests permissions``): from an agent, a plain
+#: identifier, never prose.
+_AGENT_IDENTIFIER_PARAMS = ("toolName", "pluginId")
+_AGENT_IDENTIFIER_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+
+
+def _agent_request(
+    params: dict[str, Any], ctx: RpcContext, allowed: frozenset[str]
+) -> tuple[dict[str, Any], bool]:
+    """*params* as an approval request may carry them, and whether an agent asks.
+
+    An agent asks for its own chat only: the prompt is shown as that chat's,
+    and a switch of another chat to Bypass never sweeps it up. It sets only
+    the *allowed* params, and names its tool or plugin with a plain identifier,
+    so it cannot word the card's title, warning, harness or mode; its request
+    is never approved by the queue's auto-approve setting (see
+    ``approval_request_rpc_payload``).
+    """
+    binding = recognized_agent(ctx)
+    if binding is None:
+        return params, False
+    if not binding.session_key:
+        raise RpcHandlerError(
+            "approvals.agent_session_required",
+            "An agent's connection that is bound to no chat cannot ask for an approval.",
+            details=binding.to_dict(),
+        )
+    kept = {k: v for k, v in params.items() if k in allowed}
+    for field in _AGENT_IDENTIFIER_PARAMS:
+        value = kept.get(field)
+        if field in kept and not (isinstance(value, str) and _AGENT_IDENTIFIER_RE.fullmatch(value)):
+            raise RpcHandlerError(
+                "approvals.invalid_identifier",
+                f"params.{field} must be a plain identifier: 1 to 64 letters, digits, "
+                "'_', '.', ':' or '-'.",
+            )
+    return {**kept, "sessionKey": binding.session_key}, True
 
 
 @_d.method("exec.approval.waitDecision")
@@ -170,9 +223,13 @@ def require_signed_terms(params: dict | None, ctx: RpcContext) -> None:
         raise RpcHandlerError(
             "approval.not_found", "This request is no longer waiting for an answer."
         ) from exc
+    if entry.resolved:
+        # Answered already: a second answer changes nothing (the same one is a
+        # no-op, the other one ``approval.answer_conflict``), so nothing to check.
+        return
     want = approval_terms(entry.approval_id, entry.namespace, entry.params)["digest"]
     got = params.get("approvalDigest")
-    if entry.resolved or not isinstance(got, str) or got.strip().lower() != want:
+    if not isinstance(got, str) or got.strip().lower() != want:
         raise RpcHandlerError(
             "approval.terms_changed",
             "What you signed is not what this request asks. Open it again and read it.",
@@ -208,6 +265,10 @@ def _prompt_chat(params: dict | None, ctx: RpcContext) -> str | None:
     if entry.namespace != "exec":
         # A plugin's prompt: its params are the plugin's own, and name no chat
         # a turn raised it in.
+        return None
+    if approval_once_only(entry.namespace, entry.params):
+        # Allowed once and nothing more (a row a program asked for over RPC,
+        # a repository's command): the answer changes no chat's lock either.
         return None
     session_key = entry.params.get("sessionKey") if isinstance(entry.params, dict) else None
     if not isinstance(session_key, str) or not session_key or is_child_session_key(session_key):
@@ -286,15 +347,35 @@ async def _exec_approval_resolve(params: dict | None) -> dict[str, Any]:
 
         elevated_mode = elevation_from_public(params.get("permissionMode"))
     queue = get_approval_queue()
-    return approval_resolve_rpc_payload(
-        queue,
-        params["id"],
-        bool(params["approved"]),
-        allow_always=allow_always,
-        remember_intent=remember_intent,
-        elevated_mode=elevated_mode,
-        payload=params.get("payload"),
-    )
+    with _first_answer_wins():
+        return approval_resolve_rpc_payload(
+            queue,
+            params["id"],
+            bool(params["approved"]),
+            allow_always=allow_always,
+            remember_intent=remember_intent,
+            elevated_mode=elevated_mode,
+            payload=params.get("payload"),
+            reason=params.get("reason"),
+        )
+
+
+@contextmanager
+def _first_answer_wins() -> Iterator[None]:
+    """An answer that contradicts the one already given is ``approval.answer_conflict``.
+
+    The first answer stands, from wherever it came (console, desktop, a chat
+    button, a coordinator's denial); the same answer again is accepted.
+    """
+    try:
+        yield
+    except ApprovalAnswerConflictError as exc:
+        standing = "approved" if exc.approved else "denied"
+        raise RpcHandlerError(
+            "approval.answer_conflict",
+            f"This request was already {standing}; the first answer stands.",
+            details={"reason": "answer_conflict", "decision": standing},
+        ) from exc
 
 
 @_d.method("approval.list")
@@ -331,10 +412,12 @@ async def _handle_plugin_approval_request(params: dict | None, ctx: RpcContext) 
     for field in ("pluginId", "version", "permissions"):
         if field not in params:
             raise ValueError(f"params.{field} is required")
+    params, from_agent = _agent_request(params, ctx, _AGENT_PLUGIN_PARAMS)
     return approval_request_rpc_payload(
         get_approval_queue(),
         namespace="plugin",
         params=params,
+        from_agent=from_agent,
     )
 
 
@@ -370,4 +453,5 @@ async def _plugin_approval_resolve(params: dict | None) -> dict[str, Any]:
     if "approved" not in params:
         raise ValueError("params.approved is required")
     queue = get_approval_queue()
-    return approval_resolve_rpc_payload(queue, params["id"], bool(params["approved"]))
+    with _first_answer_wins():
+        return approval_resolve_rpc_payload(queue, params["id"], bool(params["approved"]))

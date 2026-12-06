@@ -545,6 +545,53 @@ async def test_a_request_whose_asker_closed_meanwhile_is_not_run(env: _Env) -> N
     assert await _not_requeued(env, sent.task_id) == "not_requeued:requester_closed"
 
 
+async def _replaced_by_a_retry(environment: _Env, session_key: str) -> None:
+    """What claiming a retry writes on the child it replaces, before its close."""
+    from agentos.tools.builtin import spawn_retry
+
+    await spawn_retry.write_attempt(
+        environment.manager,
+        session_key,
+        {"id": "attempt-1", "number": 1, "superseded_by": "attempt-2"},
+    )
+
+
+async def test_a_message_to_an_attempt_a_retry_replaced_is_not_run_there_after_a_restart(
+    env: _Env,
+) -> None:
+    """The restart came between the retry's spawn and the old attempt's close."""
+    await _two_sessions(env)
+    peers = _peers(env)
+    await _busy(env)
+    sent = await _ask(env, peers, "what is the status?")
+    await _replaced_by_a_retry(env, ASKED)
+
+    peers = await _restart(env)
+    await peers.recover()
+    await _until(lambda: _turns(env, ASKER))
+
+    assert env.manager is not None and await env.manager.is_open(ASKED)
+    assert _turns(env, ASKED) == []
+    assert await _not_requeued(env, sent.task_id) == "not_requeued:target_superseded"
+    # Its sender is told the message was abandoned.
+    assert _kind(_turns(env, ASKER)[0]) == peer_envelope.REPLY
+
+
+async def test_a_request_whose_asker_a_retry_replaced_is_not_run(env: _Env) -> None:
+    await _two_sessions(env)
+    peers = _peers(env)
+    await _busy(env)
+    sent = await _ask(env, peers, "ask, then get replaced")
+    await _replaced_by_a_retry(env, ASKER)
+
+    peers = await _restart(env)
+    await peers.recover()
+    await _pass(peers)
+
+    assert _turns(env, ASKED) == [] and _turns(env, ASKER) == []
+    assert await _not_requeued(env, sent.task_id) == "not_requeued:requester_superseded"
+
+
 class _Pairings:
     """A turn recovery that knows whether a channel pairing grant still stands."""
 

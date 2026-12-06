@@ -27,6 +27,7 @@ from agentos.gateway.subagent_wakes import (
     wake_idempotency_key,
 )
 from agentos.gateway.task_runtime import SubagentCompletionEvent
+from agentos.session import attempts
 from agentos.session.keys import is_acp_key, is_child_session_key
 from agentos.session.models import AgentTaskStatus, SessionStatus
 from agentos.session.storage import StaleEpochError
@@ -188,6 +189,23 @@ async def announce_subagent_completion(
     parent = None
     parent_task_id = event.parent_task_id
     wake: _ParentWake | None = None
+    if session_manager is not None:
+
+        async def _again() -> None:
+            await announce_subagent_completion(
+                event,
+                session_manager=session_manager,
+                event_emitter=event_emitter,
+                channel_manager=channel_manager,
+                task_runtime=task_runtime,
+            )
+
+        if await _from_stale_attempt(
+            event, session_manager=session_manager, again=_again, task_runtime=task_runtime
+        ):
+            # A retry replaced this child (``sessions_spawn(retry_of=...)``):
+            # only the new attempt reports to the parent.
+            return
     if session_manager is not None and await _is_superseded_acp_turn(
         event, session_manager=session_manager
     ):
@@ -251,6 +269,7 @@ async def announce_subagent_completion(
             payload["stats"] = stats
         if child_row is not None:
             payload.update(_child_runtime_fields(child_row))
+            payload.update(attempts.attempt_fields(_origin_from_session(child_row)))
             payload.update(
                 _stop_fields(
                     child_row,
@@ -1040,6 +1059,153 @@ async def reconcile_awaiting_wakes(
     return woken
 
 
+@dataclass(frozen=True)
+class _HeldCompletion:
+    """A completion held while a retry of its attempt starts (``attempts.hold_completion``)."""
+
+    #: Announce it again: the retry did not start, its attempt is current.
+    deliver: Callable[[], Awaitable[None]]
+    #: The retry started: it is stale after all.
+    drop: Callable[[], Awaitable[None]]
+
+
+async def _from_stale_attempt(
+    event: SubagentCompletionEvent,
+    *,
+    session_manager: Any,
+    again: Callable[[], Awaitable[None]] | None = None,
+    task_runtime: Any | None = None,
+) -> bool:
+    """Whether *event* ends a run of an attempt a retry superseded.
+
+    Logged and ignored: the child's own row is still finished (it is over),
+    but nothing reaches its parent -- no transcript entry, event, chat
+    notice or wake. While that retry is still starting, the completion is
+    held instead (*again* announces it once the retry's spawn failed), and
+    one that sees the spawn already failed is not stale.
+
+    The spawn group it was in no longer waits for it (:func:`_wake_group_without`).
+    """
+    row = await _read_child_row(event.child_session_key, session_manager=session_manager)
+    origin = _origin_from_session(row) if row is not None else None
+    record = attempts.attempt_of(origin) or {}
+    attempt_id = str(record.get("id") or "")
+    if (
+        again is not None
+        and attempt_id
+        and (not event.attempt_id or event.attempt_id == attempt_id)
+        and attempts.stale_attempt(origin, event.attempt_id)
+    ):
+
+        async def _drop() -> None:
+            await _ignore_stale(
+                event, record, session_manager=session_manager, task_runtime=task_runtime
+            )
+
+        decision = attempts.hold_completion(attempt_id, _HeldCompletion(again, _drop))
+        if decision == attempts.HELD:
+            log.info(
+                "subagent_announce.held_for_retry",
+                child_session_key=event.child_session_key,
+                task_id=event.task_id,
+                attempt_id=attempt_id,
+            )
+            return True
+        if decision == attempts.RELEASED:
+            return False  # the retry did not start: this attempt is current again
+    if not attempts.stale_attempt(origin, event.attempt_id):
+        if row is None or attempts.retry_released_here(attempt_id):
+            return False
+        later = await attempts.retried_by(
+            get_session_storage(session_manager),
+            event.child_session_key,
+            _row_value(row, "spawned_by") or _row_value(row, "parent_session_key"),
+        )
+        if later is None:
+            return False
+        # The mark was lost (a whole-row write, a restart): the retry's row says it.
+        if record:
+            attempts.note_superseded(str(record["id"]))
+    await _ignore_stale(
+        event, record, session_manager=session_manager, row=row, task_runtime=task_runtime
+    )
+    return True
+
+
+async def _ignore_stale(
+    event: SubagentCompletionEvent,
+    record: dict[str, Any],
+    *,
+    session_manager: Any,
+    row: Any = None,
+    task_runtime: Any | None = None,
+) -> None:
+    if row is None:
+        row = await _read_child_row(event.child_session_key, session_manager=session_manager)
+    log.info(
+        "subagent_announce.stale_attempt_ignored",
+        child_session_key=event.child_session_key,
+        parent_session_key=event.parent_session_key,
+        task_id=event.task_id,
+        attempt_id=event.attempt_id,
+        current_attempt_id=record.get("id"),
+        superseded_by_session=record.get("superseded_by_session"),
+        status=event.status.value,
+    )
+    if row is not None and _session_status(row) not in _TERMINAL_SESSION_STATUSES:
+        await _mark_child_terminal(event, session_manager=session_manager)
+    if row is not None and task_runtime is not None:
+        await _wake_group_without(
+            event, row, session_manager=session_manager, task_runtime=task_runtime
+        )
+
+
+async def _wake_group_without(
+    event: SubagentCompletionEvent, row: Any, *, session_manager: Any, task_runtime: Any
+) -> None:
+    """Wake the parent of the closed group a replaced attempt was in, when the rest is done.
+
+    The group counts the current attempt of each child only
+    (:func:`_list_spawn_group_sessions`). A retry from a later turn of the
+    parent puts the new attempt in that turn's group, so the last of the
+    others may have ended while this attempt still ran: this end, ignored,
+    is then the only one left to find the group complete. A group still
+    waiting for a child, or one nothing is left in, wakes nobody here; the
+    claim keeps a group from waking its parent twice.
+    """
+    parent_task_id = event.parent_task_id or _origin_from_session(row).get("parent_task_id")
+    if not isinstance(parent_task_id, str) or not parent_task_id:
+        return
+    try:
+        if not await _group_closed_or_awaiting(
+            event.parent_session_key, parent_task_id, session_manager=session_manager
+        ):
+            return
+        payloads = await _build_terminal_group_payloads(
+            parent_session_key=event.parent_session_key,
+            parent_task_id=parent_task_id,
+            session_manager=session_manager,
+        )
+        if not payloads or _only_agent_stops(payloads):
+            return
+        await _send_parent_wake(
+            event.parent_session_key,
+            parent_task_id,
+            payloads,
+            task_runtime=task_runtime,
+            completion_manager=_background_completion_manager,
+            session_manager=session_manager,
+        )
+    except Exception:  # noqa: BLE001 - the boot reconcile still finds an awaiting group
+        log.warning(
+            "subagent_announce.stale_attempt_group_wake_failed",
+            child_session_key=event.child_session_key,
+            parent_session_key=event.parent_session_key,
+            parent_task_id=parent_task_id,
+            exc_info=True,
+        )
+
+
 async def _is_superseded_acp_turn(
     event: SubagentCompletionEvent,
     *,
@@ -1740,6 +1906,20 @@ def _blocked_tools_of(value: Any) -> list[dict[str, str]]:
     ]
 
 
+async def _write_origin_key(
+    session_key: str, key: str, value: Any, *, session_manager: Any
+) -> None:
+    """Write one ``origin`` key of *session_key*, leaving the rest of the row as it is."""
+    write = getattr(get_session_storage(session_manager), "set_session_origin_key", None)
+    if callable(write):
+        await write(session_key, key, value)
+        return
+    row = await session_manager.get_session(session_key)
+    if row is not None:
+        origin = {**_origin_from_session(row), key: value}
+        await session_manager.update(session_key, origin=origin)
+
+
 async def _record_blocked_tools(
     event: SubagentCompletionEvent, child_row: Any, *, session_manager: Any
 ) -> list[dict[str, str]]:
@@ -1762,8 +1942,11 @@ async def _record_blocked_tools(
     agent = str(_row_value(child_row, "agent_id") or "")
     if child_row is not None:
         try:
-            origin = {**_origin_from_session(child_row), BLOCKED_TOOLS_KEY: blocked}
-            await session_manager.update(event.child_session_key, origin=origin)
+            # One key: a whole-origin write from this early read would put back
+            # what changed since (a retry's superseded mark).
+            await _write_origin_key(
+                event.child_session_key, BLOCKED_TOOLS_KEY, blocked, session_manager=session_manager
+            )
         except Exception:  # noqa: BLE001 - the payload still carries them
             log.warning(
                 "subagent_announce.blocked_tools_write_failed",
@@ -1843,6 +2026,20 @@ def worktree_lines(payload: dict[str, Any]) -> list[str]:
         )
     if report.get("merge_command"):
         lines.append(f"merge_with={report['merge_command']} (nothing is merged for you)")
+    if report.get("notice"):
+        lines.append(f"notice={report['notice']}")
+    prepared = report.get("prepared")
+    if isinstance(prepared, dict):
+        bits = []
+        if prepared.get("copied"):
+            bits.append("copied " + ", ".join(str(p) for p in prepared["copied"]))
+        if prepared.get("shared_dirs"):
+            bits.append("shared " + ", ".join(str(p) for p in prepared["shared_dirs"]))
+        setup = prepared.get("setup")
+        if isinstance(setup, dict) and setup.get("status"):
+            bits.append(f"setup {setup['status']}")
+        if bits:
+            lines.append("prepared=" + "; ".join(bits))
     return lines
 
 
@@ -2455,7 +2652,9 @@ async def _build_terminal_group_payloads(
         )
         if _origin_from_session(row).get(PARENT_COLLECTS_METADATA_KEY) is True:
             payload[PARENT_COLLECTS_METADATA_KEY] = True
+        payload["outcome"] = attempts.completion_outcome(payload["status"])
         payload = _enrich_payload_from_task_row(payload, task_row)
+        payload.update(attempts.attempt_fields(_origin_from_session(row)))
         payload.update(_report_fields(row))
         stats = _stats_for_row(row)
         if stats:
@@ -2572,6 +2771,7 @@ def _enrich_payload_from_task_row(payload: dict[str, Any], task_row: Any | None)
     status = _task_status_value(_row_value(task_row, "status"))
     if status:
         enriched["status"] = status
+        enriched["outcome"] = attempts.completion_outcome(status)
     terminal_reason = _terminal_reason_value(_row_value(task_row, "terminal_reason"))
     if terminal_reason:
         enriched["terminal_reason"] = terminal_reason
@@ -3512,7 +3712,9 @@ async def _list_spawn_group_sessions(
                 if _row_value(row, "spawned_by") != parent_session_key:
                     continue
                 origin = _origin_from_session(row)
-                if origin.get("parent_task_id") == parent_task_id:
+                if origin.get("parent_task_id") == parent_task_id and not (
+                    attempts.stale_attempt(origin, None)
+                ):
                     group.append(row)
             return group
         except Exception:
@@ -3521,7 +3723,12 @@ async def _list_spawn_group_sessions(
             return group
         for row in rows:
             origin = _origin_from_session(row)
-            if origin.get("parent_task_id") == parent_task_id:
+            # A retried child's replaced attempt is no longer part of the
+            # group: its retry is (or reports on its own), and the group
+            # neither waits for nor reports the old one.
+            if origin.get("parent_task_id") == parent_task_id and not (
+                attempts.stale_attempt(origin, None)
+            ):
                 group.append(row)
         if len(rows) < page_size:
             return group
@@ -3587,9 +3794,13 @@ def _format_parent_wake_message(
                 f"task_id={payload.get('task_id', '')}",
                 f"agent_id={payload.get('agent_id', '')}",
                 f"status={payload.get('status', '')}",
+                f"outcome={attempts.completion_outcome(payload)}",
                 f"terminal_reason={payload.get('terminal_reason', '')}",
             ]
         )
+        attempt = payload.get("attempt")
+        if isinstance(attempt, int) and attempt > 1:
+            lines.append(f"attempt={attempt} (retry_of={payload.get('retry_of', '')})")
         result_truncated = result.get("truncated") if isinstance(result, dict) else False
         if result_truncated or truncated_for_wake:
             lines.append("result_truncated=true")

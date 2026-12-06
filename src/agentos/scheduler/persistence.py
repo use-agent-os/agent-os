@@ -16,6 +16,7 @@ from agentos.compat import aiosqlite
 
 from .payloads import DeliveryReport, normalize_contract, normalize_origin_session_key
 from .types import (
+    DEFERRED_QUOTA,
     ConcurrencyPolicy,
     CronJob,
     CronWakeMode,
@@ -1074,6 +1075,16 @@ class JobStore:
         async with self._db().execute(
             "SELECT * FROM scheduler_runs WHERE job_id = ? ORDER BY started_at DESC LIMIT ?",
             (job_id, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+            return [_row_to_execution(r) for r in rows]
+
+    async def list_problem_executions(self, since: datetime, limit: int = 50) -> list[JobExecution]:
+        """Runs of any job since *since* that failed or were held back, newest first."""
+        async with self._db().execute(
+            "SELECT * FROM scheduler_runs WHERE started_at >= ? "
+            "AND (success = 0 OR delivery_status = ?) ORDER BY started_at DESC LIMIT ?",
+            (since.isoformat(), DEFERRED_QUOTA, limit),
         ) as cur:
             rows = await cur.fetchall()
             return [_row_to_execution(r) for r in rows]

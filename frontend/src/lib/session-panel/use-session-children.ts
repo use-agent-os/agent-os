@@ -17,9 +17,11 @@ import {
   type SubagentChild,
 } from './children'
 import type { ListedSession } from './session-rows'
+import { plain } from './text'
 import {
   fileId,
   fileSignature,
+  shownPath,
   type ChangedFileWire,
   type ChangesSummaryWire,
   type FileDiffWire,
@@ -539,18 +541,67 @@ export function useFileDiff(sessionKey: string, file: ChangedFileWire) {
   return useQuery({
     queryKey: diffQueryKey(sessionKey, fileId(file), fileSignature(file)),
     enabled: !file.binary,
-    queryFn: async () => {
-      await rpc.waitForConnection()
-      return rpc.call<FileDiffWire>('checkpoints.diff', {
-        key: sessionKey,
-        path: file.path,
-        ...(file.root ? { root: file.root } : {}),
-      })
-    },
+    queryFn: () => readFileDiff(rpc, sessionKey, file),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
     retry: false,
   })
+}
+
+async function readFileDiff(
+  rpc: WsRpcClient,
+  sessionKey: string,
+  file: ChangedFileWire,
+): Promise<FileDiffWire> {
+  await rpc.waitForConnection()
+  return rpc.call<FileDiffWire>('checkpoints.diff', {
+    key: sessionKey,
+    path: file.path,
+    ...(file.root ? { root: file.root } : {}),
+  })
+}
+
+/**
+ * Reads, fresh, the diffs a send of line notes is placed against
+ * (`placeNotes`): each listed file's diff text by the path a note names
+ * (`shownPath`), through the same cache as the open file's. A file whose diff
+ * cannot be read now is null; a path that is not among *files*, or that the
+ * gateway no longer counts among the changes, is absent.
+ */
+export function useNoteDiffs(
+  sessionKey: string,
+  files: readonly ChangedFileWire[],
+): (paths: readonly string[]) => Promise<Map<string, string | null>> {
+  const rpc = useRpc()
+  const client = useQueryClient()
+  return useCallback(
+    async (paths) => {
+      const found = new Map<string, string | null>()
+      await Promise.all(
+        [...new Set(paths)].map(async (path) => {
+          const file = files.find((f) => shownPath(f) === path)
+          if (!file) return
+          if (file.binary) {
+            found.set(path, null)
+            return
+          }
+          try {
+            const diff = await client.fetchQuery({
+              queryKey: diffQueryKey(sessionKey, fileId(file), fileSignature(file)),
+              queryFn: () => readFileDiff(rpc, sessionKey, file),
+              staleTime: 0,
+              retry: false,
+            })
+            found.set(path, diff.available === false || diff.binary ? null : plain(diff.text ?? ''))
+          } catch (error) {
+            if (!diffGone(error)) found.set(path, null)
+          }
+        }),
+      )
+      return found
+    },
+    [rpc, client, sessionKey, files],
+  )
 }
 
 /** The gateway no longer counts this file among the changes (`checkpoints.unknown_path`). */

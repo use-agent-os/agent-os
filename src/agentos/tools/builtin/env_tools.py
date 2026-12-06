@@ -25,6 +25,8 @@ from typing import Any
 import structlog
 
 from agentos import env_catalog, env_policy, env_store
+from agentos.gateway.approval_queue import approval_gate_refusal, denial_message
+from agentos.tools.authority import mark_owner_turn
 from agentos.tools.registry import tool
 from agentos.tools.types import (
     InteractionMode,
@@ -39,18 +41,21 @@ _ENV_APPROVAL_NAMESPACE = "exec"
 _ENV_APPROVAL_TOOL = "env_set"
 
 
-def _approval_params(name: str) -> dict[str, Any]:
+def _approval_params(name: str, session_key: str) -> dict[str, Any]:
     """Return the approval record for setting *name* — describing, not carrying.
 
     The value is not part of the record. An approval prompt is rendered in a
     UI and stored in a queue; putting the secret in it would spread the
     credential to two more places for no benefit, since what the operator is
-    deciding is whether this variable may be written at all.
+    deciding is whether this variable may be written at all. The requesting
+    session is: a chat shows the prompt as its own, and only that session can
+    use the answer.
     """
     return {
         "toolName": _ENV_APPROVAL_TOOL,
         "command": f"env_set {name}",
         "args": {"name": name},
+        "sessionKey": session_key,
         "warning": f"Writes {name} to ~/.agentos/.env and applies it to the running gateway.",
         "mode": "env",
     }
@@ -73,7 +78,8 @@ def _gate_env_set(name: str, approval_id: str | None) -> str | None:
     from agentos.gateway.approval_queue import get_approval_queue
 
     queue = get_approval_queue()
-    params = _approval_params(name)
+    ctx = current_tool_context.get()
+    params = _approval_params(name, ctx.session_key if ctx is not None and ctx.session_key else "")
 
     if approval_id is not None:
         try:
@@ -88,6 +94,11 @@ def _gate_env_set(name: str, approval_id: str | None) -> str | None:
         # for a harmless name cannot be replayed to write a different one.
         if entry.params.get("args") != params["args"]:
             raise ToolError("Approval does not match the requested variable")
+        if str(entry.params.get("sessionKey") or "") != params["sessionKey"]:
+            raise ToolError("Approval belongs to a different session; request a new approval")
+        refusal = approval_gate_refusal(entry.params)
+        if refusal is not None:
+            raise ToolError(refusal)
         if entry.consumed:
             raise ToolError(f"Approval already consumed: {approval_id}")
         if not entry.resolved:
@@ -95,7 +106,12 @@ def _gate_env_set(name: str, approval_id: str | None) -> str | None:
                 "approval_pending", approval_id, name, "Approval is still pending."
             )
         if not entry.approved:
-            return _approval_envelope("approval_denied", approval_id, name, "Approval was denied.")
+            return _approval_envelope(
+                "approval_denied",
+                approval_id,
+                name,
+                denial_message(entry.params, "Approval was denied."),
+            )
         try:
             queue.consume(approval_id)
         except ValueError as exc:
@@ -103,7 +119,6 @@ def _gate_env_set(name: str, approval_id: str | None) -> str | None:
         return None
 
     settings = queue.get_settings()
-    ctx = current_tool_context.get()
     if (
         settings.mode not in {"auto-approve", "auto-deny"}
         and ctx is not None
@@ -113,6 +128,7 @@ def _gate_env_set(name: str, approval_id: str | None) -> str | None:
             "Tool 'env_set' requires the gateway owner's approval, but this run is "
             "unattended. Ask the gateway owner to set it from the console."
         )
+    mark_owner_turn(params, ctx)
     new_id = queue.request(namespace=_ENV_APPROVAL_NAMESPACE, params=params)
     if settings.mode == "auto-approve":
         queue.resolve(new_id, True, resolved_by="policy")

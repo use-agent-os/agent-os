@@ -118,6 +118,9 @@ AGENT_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     "search_use_env_proxy",
     # Spend ceilings: an agent raising them lifts its own limit.
     "budgets",
+    # When scheduled runs wait for a subscription window to reset: an agent
+    # turning it off spends the owner's interactive quota on its jobs.
+    "usage.quota_defer_pct",
     # Agent definitions: each one's tools, model, workspace and prompt
     # (``agents.create`` / ``agents.update`` write here).
     "agents",
@@ -145,6 +148,10 @@ AGENT_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # router's fast tier, ``[auxiliary]``, ``[llm]`` -- stay where an agent's
     # connection may change them, like every model choice: pin this one.)
     "auxiliary.tasks.permission_judge",
+    # Retries of a delegated task (``sessions_spawn(retry_of=...)``): the
+    # owner's limit on a retry_of chain. It is task hygiene, not a quota: a
+    # fresh spawn of the same task is not counted. Still the owner's to set.
+    "subagents.max_retries",
 )
 
 #: Endpoint fields inside the entries of a keyed collection: a provider
@@ -196,6 +203,11 @@ UNBOUND_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # Whether the OpenAI-compatible endpoints answer: no console control writes it,
     # and a caller holding only the gateway token (unbound) must not open them.
     "gateway.http",
+    # How long a retry_of chain may grow: the owner's limit (task hygiene;
+    # a fresh spawn of the same task is not counted).
+    "subagents.max_retries",
+    # Whether scheduled runs wait for a subscription quota window to reset.
+    "usage.quota_defer_pct",
 )
 
 #: Roots an agent may only change through a setup proposal, refused to *every*

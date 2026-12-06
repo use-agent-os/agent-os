@@ -573,8 +573,10 @@ lies between, which the approval card shows), who
 asked, and anything more the answer does: always allowing requests like it,
 or switching the session to a mode where later commands run without asking.
 The signed answer names the digest, and the gateway refuses one whose digest
-is not that prompt's (`approval.terms_changed`), or whose prompt is no
-longer waiting (`approval.not_found`). A request that names a command and,
+is not that prompt's (`approval.terms_changed`), or whose prompt is gone
+(`approval.not_found`). A prompt already answered takes no second answer
+whatever it signed: the same answer is accepted and changes nothing, the other
+is refused with `approval.answer_conflict`. A request that names a command and,
 apart from it, a list of arguments that is not that command (only a program
 calling `exec.approval.request` can send one) is shown with both and a line
 in capitals saying so: which of the two runs is up to that program.

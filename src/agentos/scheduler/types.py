@@ -252,6 +252,18 @@ class JobExecution:
     delivery_status: str = ""
 
 
+#: ``JobExecution.delivery_status`` of a run the scheduler held back for a
+#: subscription quota window instead of running (its ``summary`` says why).
+DEFERRED_QUOTA = "deferred"
+
+
+def run_status(execution: JobExecution) -> str:
+    """``ok``, ``error`` or ``deferred`` (held back, nothing ran)."""
+    if execution.delivery_status == DEFERRED_QUOTA:
+        return "deferred"
+    return "ok" if execution.success else "error"
+
+
 @dataclass(frozen=True)
 class JobReservation:
     job: CronJob

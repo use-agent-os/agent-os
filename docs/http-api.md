@@ -153,7 +153,7 @@ event, exit code `78`) is in [`gateway.md`](gateway.md#supervisor-contract).
 | --- | --- | --- |
 | `GET` | `/api/approvals` | Pending approvals + current mode/patterns. |
 | `POST` | `/api/approvals/settings` | Set mode (`prompt` / `auto-approve` / `auto-deny`). |
-| `POST` | `/api/approvals/resolve` | Approve or deny a pending item (optional `payload` object carries ACP form answers). |
+| `POST` | `/api/approvals/resolve` | Approve or deny a pending item (optional `payload` object carries ACP form answers; optional `reason` on a denial, which the agent reads as `Denied by owner: "<reason>"`; a reason that says "denied by" or starts "approved by"/"allowed by", in any spelling, is refused). An item already answered the same way is accepted; one answered the other way is refused with `400` and `code: "approval.answer_conflict"` (`details.decision` = the answer that stands). |
 | `POST` | `/api/elevated-mode` | Set a session's [permission mode](approvals-and-permissions.md#permission-modes) (admitted Control connection only). Body: `sessionKey` and `permissionMode` (`ask`, `auto`, `bypass`; `default` or empty clears the session's mode so `permissions.mode` applies). Older clients send `mode` instead (`off`, `on`, `bypass`, `full`, where `on` is ask, `bypass` is auto and `full` is bypass); `permissionMode` wins when both are sent. Answers `{sessionKey, mode, permissionMode, resolvedPending}`: `permissionMode` is the mode's name or `default`, and `resolvedPending` counts the waiting prompts that setting `bypass` approved (`auto` leaves them waiting). A paired browser's passkey session may only clear the mode: anything else answers `403` with `code: device.signature_required`. |
 
 `GET /api/approvals` serializes every pending command and its arguments, so it
@@ -257,7 +257,7 @@ from the error's category:
 
 Only an allowlist is reachable: reads (`health`, `status`, `config.get`,
 `sessions.list`/`get`/`preview`/`resolve`, `chat.history`, `models.list`,
-`usage.*`, `agents.list`, `projects.list`/`get`, `skills.list`, `cron.list`,
+`usage.*`, `activity.inbox`, `agents.list`, `projects.list`/`get`, `skills.list`, `cron.list`,
 `channels.status`, `doctor.status`, `acp.*` status, ...) and mutations that
 create, rename or send without deleting anything (`chat.send`,
 `sessions.send`, `sessions.create`, `sessions.rename`, `sessions.pin`,
@@ -837,7 +837,7 @@ read any session.
 
 | Method | Purpose |
 | --- | --- |
-| `sessions.children` | The subagent and coding-agent runs one session spawned, oldest first (spawn order; it does not move while children run). Params: `key` (the parent), `limit` (default 100, at most 500), `offset`. Answer: `{key, children, count, total, offset, has_more, ts}`. Not limited by the `sessions.list` page. |
+| `sessions.children` | The subagent and coding-agent runs one session spawned, oldest first (spawn order; it does not move while children run). Params: `key` (the parent), `limit` (default 100, at most 500), `offset`. Answer: `{key, children, count, total, offset, has_more, ts}`. Not limited by the `sessions.list` page. A child row carries `status_note` (`{phase, note, updated_at}`, the child's own `set_status`; absent when it set none) and, for a spawn that has attempts, `attempt_id`, `attempt` and `retry_of`. `sessions.list` rows carry `status_note` too (`null` when none). |
 | `checkpoints.summary` | What the session changed in its workspaces since its first [checkpoint](tools-and-sandbox.md#file-checkpoints-and-rollback): `added`, `removed`, `files_changed`, `binary_files`, `files` (`path`, `old_path`, `status`, `added`, `removed`, `binary`, `root`, `root_label`, `display_path`, `lossy_path`), `files_truncated`, `baseline`, `roots` (each with a `label`), `computed_at`, `partial`. Params: `key`, `limit` (files listed, default 200, at most 1000; the totals count every file), `refresh`. |
 | `checkpoints.diff` | Unified diff of one file of that summary (`path`, plus `root` when the path changed in several workspaces), or of the whole summary without `path`. `maxBytes` (default 256 KiB, at most 1 MiB) caps `text`; `truncated` says it was cut and `total_bytes` is the uncut size (`null` when not known). Also `root_label`. |
 
@@ -892,6 +892,59 @@ per change. It carries no `run_status`: `status` says how the latest run
 ended, and a session can be closed without that changing (a finished
 subagent that is then closed stays `done`). A child's frame carries
 `parent_session_key` here too.
+
+### The "needs you" inbox and diff notes (`activity.*`, `sessions.diff_notes.*`)
+
+The operator's own view. A connection the gateway recognises as an agent's is
+refused (`FORBIDDEN`, `activity.operator_required` /
+`sessions.operator_required`). A paired device calls them with its connect
+proof alone. A browser's passkey session calls all but one without a
+signature: they read, or write only the operator's read marks, and answer or
+run nothing. `sessions.diff_notes.set` it must sign, as it signs
+`chat.inject`: **Send notes** puts the notes in the session as your own
+message. Times are epoch milliseconds.
+
+| Method | Purpose |
+| --- | --- |
+| `activity.inbox` | What waits on you, newest first. Params: `limit` (default 100, at most 200), `includeRead` (also list read items, `read: true`). Answer: `{items, needsYou, unread, truncated, now}`. Also over HTTP ([`POST /api/v1/rpc`](#rpc-over-http)). |
+| `activity.mark_read` | Mark items read for every client and device: `ids` (at most 200) or `all: true`. `all` marks every unread item that came in up to `before` (epoch ms, default now; send the `now` of the inbox you showed), not only the ones a page lists. Answer: `{marked}`. An approval or a question waits for an answer and leaves the inbox when answered: naming one answers `activity.needs_input` (`details.ids`); `all` skips them. |
+| `sessions.diff_notes.get` | Your line notes on a session's changes: `{sessionKey, notes, updatedAt}` (`updatedAt: 0` when there are none). |
+| `sessions.diff_notes.set` | Replace a session's notes (at most 200). With `baseUpdatedAt` (the `updatedAt` you last read, `0` for none), a write by another client since then answers `sessions.diff_notes_conflict` (`details.updatedAt`, `details.notes`) and writes nothing; the check and the write are one step, so of two writers on the same base exactly one wins. A note's `path` takes no line breaks, other control characters or bidi controls (U+200E, U+200F, U+061C, U+202A-U+202E, U+2066-U+2069). Notes for one more session answer `sessions.diff_notes_full` once 1000 sessions hold notes. Other clients get `sessions.diff_notes.changed {sessionKey, updatedAt, by}`. Signed from a browser's passkey session. |
+
+An inbox item is `{id, kind, state, needsInput, read, createdAt, sessionKey,
+title, preview}` plus fields of its kind. `state` is `needs_you`, `done`,
+`failed` or `idle` (a held-back run):
+
+- `approval`: every pending approval, all namespaces (`approvalId`,
+  `namespace`, `toolName`, `onceOnly`: allow once or deny only, `needsPerson`:
+  no policy or mode switch answers it). `preview` is the command.
+- `question`: an `ask_user` question a session ends on (`questionCount`).
+- `child`: a subagent or coding-agent session that ended in the last 7 days
+  (`parentKey`, `status`, `outcome`: `succeeded` / `failed`, `agentId`,
+  `childKind`: `subagent` / `acp`). `preview` is the start of its last reply.
+  A retried attempt is not listed (its retry is); a child that ends again
+  after a follow-up is a new, unread item. How it ended is read as
+  `sessions.children` reads it: its latest task row, else its session row
+  (a cancelled child is `failed` here), so the inbox and the session tree
+  agree; one whose task runs again is not listed until that ends.
+- `cron`: a scheduled run in the last 7 days that failed, or that was held
+  back for a used-up subscription window (`status: "deferred"`), with
+  `jobId`, `runId` and `status`. `preview` is the error or the summary.
+
+`title` and `preview` can be text an agent wrote: clients show them as data.
+Read marks are kept in the gateway database for 30 days. When the inbox
+changes (an approval queued or answered, a child ends, a run fails or is held
+back, items marked read), Control connections get `activity.changed
+{reasons}` (`approval`, `child`, `cron`, `read`) and read the inbox again; a
+question arrives on its session's own frames.
+
+A note is `{id, path, side, start, end, text, anchor, resolved, createdAt,
+updatedAt?, sentAt?}`: `side` is `new` (line numbers of the changed file) or
+`old` (a range of removed lines), `anchor` is `{lines, hunk?}`, the text of
+the noted lines and the hunk's header, so a client can find the lines again
+after the diff changes, and show the note as outdated when it cannot. `text`
+is 1 to 4000 characters; unknown keys are dropped. Deleting a session deletes
+its notes.
 
 ### Environment variables (`env.*`)
 

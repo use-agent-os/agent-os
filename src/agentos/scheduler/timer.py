@@ -40,6 +40,7 @@ from .jobs import HandlerFn, _next_run, apply_reserved_result, execute_with_time
 from .persistence import JobStore
 from .stagger import spread_jobs
 from .types import (
+    DEFERRED_QUOTA,
     ConcurrencyPolicy,
     CronJob,
     JobExecution,
@@ -53,6 +54,10 @@ logger = logging.getLogger(__name__)
 
 #: ``listener(job, execution)``: see :meth:`SchedulerTimer.add_run_listener`.
 RunListener = Callable[[CronJob | None, JobExecution], Awaitable[Any]]
+
+#: ``gate(job)``: ``None`` to run it, or a hold (``until``: epoch seconds,
+#: ``reason()``) for a subscription quota window it would run into.
+QuotaGate = Callable[[CronJob], Awaitable[Any]]
 
 MIN_REFIRE_GAP_SECONDS = 2.0
 
@@ -181,6 +186,7 @@ class SchedulerTimer:
         self._reaper = reaper
         self._clock = clock or SchedulerClock()
         self._startup_agent_delay = max(0.0, float(startup_agent_delay_seconds))
+        self._quota_gate: QuotaGate | None = None
         self._running: dict[str, asyncio.Task] = {}
         self._catchup_tasks: set[asyncio.Task[None]] = set()
         # Earlier runs (task -> job id) still executing after a newer run took
@@ -196,6 +202,8 @@ class SchedulerTimer:
         self._replaced_tokens: set[str] = set()
         # job id -> the overlap slot a ``forbid`` skip was last logged for.
         self._forbid_logged: dict[str, datetime] = {}
+        #: Overlap slots already recorded as held for quota (``_handle_overlaps``).
+        self._quota_logged: dict[str, datetime] = {}
         self._loop_task: asyncio.Task | None = None
         self._started = False
         self._nudge_event = asyncio.Event()
@@ -301,6 +309,8 @@ class SchedulerTimer:
         if immediate:
             reservations: list[JobReservation] = []
             for job in immediate:
+                if await self._defer_for_quota(job, now):
+                    continue
                 reservation = await self._store.reserve_due_job(
                     job.id,
                     now,
@@ -345,6 +355,70 @@ class SchedulerTimer:
                 logger.info("startup_fast_forward id=%s next_run=%s", job.id, job.next_run_at)
             except Exception:
                 logger.exception("startup_fast_forward_error id=%s", job.id)
+
+    def set_quota_gate(self, gate: QuotaGate | None) -> None:
+        """Hold agent jobs back while their subscription window is used up."""
+        self._quota_gate = gate
+
+    async def _quota_hold(self, job: CronJob, now: datetime) -> tuple[datetime, str] | None:
+        """When an agent job's subscription window resets, and why it waits;
+        ``None`` when it may run (no gate, not an agent job, no hold, or the
+        gate failed: it fails open)."""
+        gate = self._quota_gate
+        if gate is None or job.handler_key not in AGENT_HANDLER_KEYS:
+            return None
+        try:
+            hold = await gate(job)
+        except Exception:
+            logger.exception("quota_gate_error id=%s", job.id)
+            return None
+        if hold is None:
+            return None
+        until = datetime.fromtimestamp(float(hold.until), UTC)
+        if until <= now:
+            return None
+        return until, str(hold.reason())
+
+    async def _record_quota_hold(
+        self, job: CronJob, now: datetime, until: datetime, reason: str
+    ) -> None:
+        exe = JobExecution(
+            job_id=job.id,
+            started_at=now,
+            finished_at=now,
+            success=True,
+            summary=f"{reason}; next try at {until.isoformat()}",
+            delivery_status=DEFERRED_QUOTA,
+        )
+        try:
+            await self._store.save_execution(exe)
+        except Exception:
+            logger.exception("quota_defer_error id=%s", job.id)
+            return
+        logger.warning("quota_deferred id=%s until=%s reason=%s", job.id, until, reason)
+        await self.publish_run_recorded(job.id, exe)
+
+    async def _defer_for_quota(self, job: CronJob, now: datetime) -> bool:
+        """Move a due agent job to its quota window's reset instead of running it.
+
+        Recorded as a run with status ``deferred`` (``delivery_status``) whose
+        summary names the window, so ``cron.runs`` and the run history show
+        why nothing ran; the job's health and counters are untouched. Manual
+        runs are not held back.
+        """
+        held = await self._quota_hold(job, now)
+        if held is None:
+            return False
+        until, reason = held
+        job.next_run_at = until
+        job.updated_at = now
+        try:
+            await self._store.save(job, write_reservation=False)
+        except Exception:
+            logger.exception("quota_defer_error id=%s", job.id)
+            return True
+        await self._record_quota_hold(job, now, until, reason)
+        return True
 
     def _defers_at_startup(self, job: CronJob) -> bool:
         return self._startup_agent_delay > 0 and job.handler_key in AGENT_HANDLER_KEYS
@@ -484,6 +558,8 @@ class SchedulerTimer:
 
         launched = 0
         for job in to_run:
+            if await self._defer_for_quota(job, now):
+                continue
             reservation = await self._store.reserve_due_job(
                 job.id,
                 now,
@@ -567,6 +643,14 @@ class SchedulerTimer:
                         job.id,
                         slot.isoformat(),
                     )
+                continue
+            held = await self._quota_hold(job, now)
+            if held is not None:
+                # The running row is not saved here (its run may be finishing);
+                # the slot is recorded as held once, and asked again each tick.
+                if self._quota_logged.get(job.id) != slot:
+                    self._quota_logged[job.id] = slot
+                    await self._record_quota_hold(job, now, *held)
                 continue
             if policy == ConcurrencyPolicy.ALLOW and free_slots <= 0:
                 logger.warning(

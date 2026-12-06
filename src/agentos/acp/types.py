@@ -169,6 +169,10 @@ class PermissionRequest:
     raw_input: dict[str, Any] | None
     options: list[PermissionOptionInfo]
     cwd: str
+    #: Set by the bridge when a person denied the prompt and said why: the
+    #: fixed wording ``Denied by <role>: "<reason>"`` (``approval_denial``),
+    #: sent back with the rejection, never as a message.
+    denial: str | None = None
 
 
 class PermissionBridge(Protocol):

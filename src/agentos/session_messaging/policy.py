@@ -23,9 +23,9 @@ Three layers, checked in this order:
   send.
 
 Apart from who is asking, a session takes a message from another session only
-while it is open (:func:`lifecycle_denial`): how its last run ended
-(``status``) does not matter, so an idle chat or a subagent that already
-reported is reachable.
+while it is open (:func:`lifecycle_denial`) and no retry replaced it
+(:func:`superseded_denial`): how its last run ended (``status``) does not
+matter, so an idle chat or a subagent that already reported is reachable.
 
 :meth:`AccessRules.decide` answers for one action without raising; the
 ``check_*`` methods raise :class:`~agentos.session_messaging.errors.AccessDeniedError`.
@@ -52,6 +52,9 @@ Action = Literal["read", "send"]
 
 #: ``sessions.lifecycle`` of a session that takes messages.
 LIFECYCLE_OPEN = "open"
+
+#: ``origin`` field of a spawned child's attempt record (``agentos.session.attempts``).
+ATTEMPT_ORIGIN_KEY = "attempt"
 
 #: ``origin`` field of a subagent spawned with ``peers=true``: its spawn group.
 PEER_GROUP_ORIGIN_KEY = "peer_group"
@@ -135,6 +138,29 @@ def lifecycle_denial(session_key: str, session: Any) -> str | None:
     if lifecycle == LIFECYCLE_OPEN:
         return None
     return f"Session '{session_key}' is {lifecycle} and takes no new messages"
+
+
+def superseded_denial(session_key: str, session: Any) -> str | None:
+    """Why the spawned child *session* takes no message: a retry replaced it; else None.
+
+    ``sessions_spawn(retry_of=...)`` writes ``superseded_by`` on the attempt
+    record of the child it replaces (:data:`ATTEMPT_ORIGIN_KEY`) when it
+    claims the retry, before the new attempt is spawned, and takes it back
+    only when that spawn fails. From the claim on, a turn there would run
+    next to the new attempt (in its worktree, for a coding harness), so the
+    session is refused even while its row is still open: the close that
+    follows can fail, and a restart can come first.
+    """
+    origin = row_field(session, "origin")
+    record = origin.get(ATTEMPT_ORIGIN_KEY) if isinstance(origin, dict) else None
+    if not isinstance(record, dict) or not record.get("superseded_by"):
+        return None
+    return f"Session '{session_key}' was replaced by a retry and takes no new messages"
+
+
+def message_denial(session_key: str, session: Any) -> str | None:
+    """Why *session* takes no message from another session: not open, or replaced by a retry."""
+    return lifecycle_denial(session_key, session) or superseded_denial(session_key, session)
 
 
 def access_is_default(access: Any) -> bool:
@@ -541,7 +567,7 @@ class AccessRules:
             except (AttributeError, NotImplementedError):
                 session = None
             if session is not None:
-                closed = lifecycle_denial(session_key, session)
+                closed = message_denial(session_key, session)
                 if closed is not None:
                     return Decision(allowed=False, reason=closed)
             return ALLOWED

@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { createBrowserRouter, RouterProvider } from 'react-router'
 import { AppProviders } from '@/app/providers'
 import { controlBasePath } from '@/lib/control-base'
+import { useApprovalSurface } from '@/services/approval-monitor'
 import { initPreferences } from '@/stores/preferences'
 import { TooltipProvider } from '@/web/components/ui/tooltip'
 import { ShortcutOverviewHost } from '@/web/features/palette/overview-host'
@@ -27,6 +28,10 @@ export function createWebRouter(basename: string = controlBasePath()) {
 export function WebApp({ router }: { router: ReturnType<typeof createWebRouter> }) {
   // Apply the saved text size (and re-read the other preferences) at boot.
   useEffect(() => initPreferences(), [])
+  // Every route is in the shell, whose approval tray (and the open chat's
+  // dock) shows and announces each approval: no toast says it again, not
+  // even for the first list, which can land before the shell is drawn.
+  useApprovalSurface()
   return (
     <AppProviders shortcutHelp={ShortcutOverviewHost}>
       <TooltipProvider>

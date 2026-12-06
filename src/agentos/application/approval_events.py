@@ -16,12 +16,93 @@ from typing import Any
 
 import structlog
 
+from agentos.application.approval_denial import OWNER_TURN_PARAMS_KEY
+
 log = structlog.get_logger(__name__)
 
 APPROVAL_REQUESTED = "approval.requested"
 APPROVAL_RESOLVED = "approval.resolved"
 
 ApprovalListener = Callable[[str, dict[str, Any]], None]
+
+#: ``params["source"]`` of a command the agent did not write: a repository's
+#: worktree setup command, asked about on the agent's behalf.
+REPOSITORY_COMMAND_SOURCE = "repository"
+#: Namespaces answered once at a time: an agent's Image Flow spend.
+ONCE_ONLY_NAMESPACES = frozenset({"flow"})
+
+
+def approval_once_only(namespace: str, params: Any) -> bool:
+    """Whether a prompt is only ever allowed once or denied.
+
+    An agent's spend, a repository's command, and a row a program asked for
+    over RPC (its card's text is the caller's, not a gate's): "always allow"
+    there would let the agent run the same text later without asking, and
+    "allow and switch mode" would change the session's mode for a one-off.
+    The queue ignores both for such a prompt, and ``onceOnly`` tells the
+    clients not to offer them.
+    """
+    if namespace in ONCE_ONLY_NAMESPACES or approval_requested_via_rpc(params):
+        return True
+    return isinstance(params, dict) and params.get("source") == REPOSITORY_COMMAND_SOURCE
+
+
+#: ``params`` key the gateway sets on a row a program asked for over RPC
+#: (``exec.approval.request``, ``plugin.approval.request``), never taken
+#: from the caller. A tool's own gate refuses such a row as the answer to
+#: its prompt: only a row the gate itself queued carries the gate's flags.
+REQUESTED_VIA_PARAMS_KEY = "requestedVia"
+REQUESTED_VIA_RPC = "rpc"
+#: Request-side ``params`` keys only the gateway's own gates write: who must
+#: answer (``signing``), where the command came from (``source``), the mode
+#: it was asked under, whether the owner's turn raised it, and how it was
+#: asked. An RPC request that names them has them dropped.
+GATE_SET_PARAMS = frozenset(
+    {
+        "signing",
+        "source",
+        "permissionMode",
+        "approvalMode",
+        OWNER_TURN_PARAMS_KEY,
+        REQUESTED_VIA_PARAMS_KEY,
+    }
+)
+
+
+def approval_requested_via_rpc(params: Any) -> bool:
+    """Whether a row was asked for over RPC rather than by a tool's gate."""
+    return isinstance(params, dict) and params.get(REQUESTED_VIA_PARAMS_KEY) == REQUESTED_VIA_RPC
+
+
+def approval_needs_a_person(params: Any) -> bool:
+    """Whether only a person answering this one prompt may approve it.
+
+    A command that signs with a skill's key (``signing``) and a repository's
+    setup command (``source``): neither the queue's auto-approve setting nor
+    a switch of the session to Bypass approves them.
+    """
+    if not isinstance(params, dict):
+        return False
+    return params.get("signing") is True or params.get("source") == REPOSITORY_COMMAND_SOURCE
+
+
+def approval_gate_refusal(
+    params: Any, *, signing: bool = False, source: bool = False
+) -> str | None:
+    """Why a row cannot answer a gate's prompt, or ``None`` when it can.
+
+    A row satisfies a gate only when that gate queued it: never one asked
+    for over RPC, and, for a command that signs or a repository's command,
+    only one carrying the flag the gate set on its own prompt.
+    """
+    if not isinstance(params, dict) or approval_requested_via_rpc(params):
+        return "Approval was not asked for by this tool; request a new approval"
+    if signing and params.get("signing") is not True:
+        return "Approval was not asked for as a signing command; request a new approval"
+    if source and params.get("source") != REPOSITORY_COMMAND_SOURCE:
+        return "Approval was not asked for as the repository's command; request a new approval"
+    return None
+
 
 _listeners: list[ApprovalListener] = []
 
@@ -152,6 +233,29 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+#: Namespaces whose prompt text is an ACP harness's own words (a permission
+#: request's title, an elicitation's message), not a gate of the gateway's.
+CALLER_TEXT_NAMESPACES = frozenset({"acp", "acp_elicitation"})
+
+
+def approval_warning(namespace: str, params: dict[str, Any]) -> tuple[str, str]:
+    """A prompt's warning text and whose it is: ``"gate"``, ``"caller"`` or ``""`` (none).
+
+    Only a tool's own gate writes a warning the clients show as one (where a
+    repository's setup command comes from, a write outside the workspace).
+    An ACP harness's text is kept, marked ``"caller"``: clients show it as
+    data, never in a warning's style. A row a program asked for over RPC
+    shows none at all: its ``warning`` and ``reason`` are the caller's.
+    """
+    if approval_requested_via_rpc(params):
+        return "", "caller"
+    text = params.get("warning", params.get("reason", ""))
+    text = text if isinstance(text, str) else ""
+    if not text.strip():
+        return "", ""
+    return text, "caller" if namespace in CALLER_TEXT_NAMESPACES else "gate"
+
+
 def approval_display_item(pending: dict[str, Any], *, mode: str) -> dict[str, Any]:
     """A pending row as ``GET /api/approvals`` lists it (and the console renders it)."""
 
@@ -159,6 +263,7 @@ def approval_display_item(pending: dict[str, Any], *, mode: str) -> dict[str, An
     if not isinstance(params, dict):
         params = {}
     argv = params.get("argv")
+    warning, warning_source = approval_warning(str(pending["namespace"]), params)
     return {
         "id": pending["id"],
         "namespace": pending["namespace"],
@@ -174,13 +279,18 @@ def approval_display_item(pending: dict[str, Any], *, mode: str) -> dict[str, An
         "agent": params.get("agent", ""),
         "args": params.get("args", params.get("permissions")),
         "command": _command(params),
-        "warning": params.get("warning", params.get("reason", "")),
+        # Whose words ``warning`` is (approval_warning): clients style only
+        # the gate's as a warning.
+        "warning": warning,
+        "warningSource": warning_source,
         "actionKind": params.get("action_kind", ""),
         "argv": argv if isinstance(argv, list) else [],
         "mode": params.get("mode", mode),
         # The owner's permission mode the prompt was raised under ("ask",
         # "auto", "bypass"); "" when the owner did not start the turn.
         "permissionMode": str(params.get("permissionMode") or ""),
+        # Allow once or deny only (see approval_once_only).
+        "onceOnly": approval_once_only(str(pending["namespace"]), params),
         "params": params,
         "title": approval_display_title(str(pending["namespace"]), params),
         # What a signed answer names (see approval_terms).
@@ -258,11 +368,20 @@ def approval_resolved_payload(
 __all__ = [
     "APPROVAL_REQUESTED",
     "APPROVAL_RESOLVED",
+    "GATE_SET_PARAMS",
+    "ONCE_ONLY_NAMESPACES",
+    "REPOSITORY_COMMAND_SOURCE",
+    "REQUESTED_VIA_PARAMS_KEY",
+    "REQUESTED_VIA_RPC",
     "ApprovalListener",
     "add_approval_listener",
     "approval_display_item",
     "approval_display_title",
+    "approval_gate_refusal",
+    "approval_needs_a_person",
+    "approval_once_only",
     "approval_requested_payload",
+    "approval_requested_via_rpc",
     "approval_resolved_payload",
     "notify_approval_event",
 ]

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from agentos.provider.types import ContentBlockDocument, ContentBlockImage, ModelInfo
+from agentos.subscription_quota import observe_claude_line
 
 from ._util import as_dict
 from .backend import (
@@ -245,6 +246,9 @@ class ClaudeStreamParser:
             return self._assistant(message) if isinstance(message, dict) else []
         if kind == "result":
             return [self._result(event)]
+        if kind == "rate_limit_event":
+            # The account's subscription windows (``usage.quota``).
+            observe_claude_line(event)
         return []
 
     def _stream_event(self, inner: dict[str, Any]) -> list[CliEvent]:

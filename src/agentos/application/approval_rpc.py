@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from agentos.application.approval_events import approval_display_title
+from agentos.application.approval_denial import clean_deny_reason, denial_record
+from agentos.application.approval_events import (
+    GATE_SET_PARAMS,
+    REQUESTED_VIA_PARAMS_KEY,
+    REQUESTED_VIA_RPC,
+    approval_display_title,
+    approval_needs_a_person,
+)
 from agentos.application.approval_queue import ApprovalQueue, ApprovalSettings
 
 
@@ -53,14 +60,25 @@ def approval_request_rpc_payload(
     namespace: str,
     params: dict[str, Any],
     node_id: str | None = None,
+    from_agent: bool = False,
 ) -> dict[str, Any]:
-    """Create an approval request and return its status payload."""
+    """Create an approval request and return its status payload.
+
+    The row is marked as asked for over RPC (``requestedVia``), so no tool's
+    gate takes it as the answer to its own prompt, and the keys only those
+    gates write (:data:`GATE_SET_PARAMS`) are dropped from the caller's. A
+    request *from_agent* (an agent's own connection), or one whose caller
+    named a signing or repository command (read from the caller's params,
+    before those keys are dropped), waits for a person even under the queue's
+    ``auto-approve`` setting; ``auto-deny`` still denies it.
+    """
 
     settings = queue.get_settings(node_id=node_id)
-    request_params = dict(params)
+    request_params = {k: v for k, v in params.items() if k not in GATE_SET_PARAMS}
     request_params["approvalMode"] = settings.mode
+    request_params[REQUESTED_VIA_PARAMS_KEY] = REQUESTED_VIA_RPC
     approval_id = queue.request(namespace=namespace, params=request_params)
-    if settings.mode == "auto-approve":
+    if settings.mode == "auto-approve" and not from_agent and not approval_needs_a_person(params):
         queue.resolve(approval_id, True, resolved_by="policy")
     elif settings.mode == "auto-deny":
         queue.resolve(approval_id, False, resolved_by="policy")
@@ -121,16 +139,25 @@ def approval_resolve_rpc_payload(
     remember_intent: bool = False,
     elevated_mode: str | None = None,
     payload: Any = None,
+    reason: Any = None,
 ) -> dict[str, Any]:
     """Resolve an approval and return its status payload.
 
     ``payload`` (a dict, optional) is answer data for the waiter -- ACP
     elicitation forms send ``{"content": {...}}`` here. Anything that is not
     a dict is ignored.
+
+    ``reason`` (a denial only) is why the owner denied it: the denied call's
+    result says ``Denied by owner: "<reason>"`` (``approval_denial``). A reason
+    on an approval is refused. Raises ``ApprovalAnswerConflictError`` when the
+    approval was already answered the other way.
     """
 
     if payload is not None and not isinstance(payload, dict):
         raise ValueError("params.payload must be an object")
+    cleaned = clean_deny_reason(reason)
+    if approved and cleaned is not None:
+        raise ValueError("params.reason is only for a denial")
     queue.resolve(
         approval_id,
         approved,
@@ -138,6 +165,7 @@ def approval_resolve_rpc_payload(
         remember_intent=remember_intent,
         elevated_mode=elevated_mode,
         payload=payload,
+        denial=denial_record("owner", cleaned) if cleaned is not None else None,
     )
     return approval_status_rpc_payload(queue, approval_id, queue.get_settings().mode)
 

@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, cast
@@ -25,7 +25,12 @@ from typing import IO, Any, cast
 import structlog
 
 from agentos.gateway.agent_surface import AGENT_TOKEN_ENV, get_agent_surface
-from agentos.gateway.approval_queue import get_approval_queue
+from agentos.gateway.approval_queue import (
+    REPOSITORY_COMMAND_SOURCE,
+    approval_gate_refusal,
+    denial_message,
+    get_approval_queue,
+)
 from agentos.permission_modes import (
     ActionClass,
     PermissionMode,
@@ -61,6 +66,7 @@ from agentos.tools.authority import (
     approval_reaches_owner,
     cap_elevated,
     elevation_rank,
+    mark_owner_turn,
     sandbox_required,
     sandbox_requirement_unmet,
     unlocked_elevation,
@@ -1267,6 +1273,131 @@ async def exec_command(
         return await _run_exec_subprocess(command, cwd, env, timeout)
 
 
+async def gate_command_for_later(
+    command: str,
+    workdir: str,
+    *,
+    approval_id: str | None = None,
+    require_approval: bool = False,
+    granted: bool = False,
+    source: Mapping[str, str] | None = None,
+    warning: str = "",
+    tool_name: str = "exec_command",
+) -> dict[str, object] | None:
+    """Every check ``exec_command`` makes before it would run *command* in
+    *workdir*, for the current tool call; ``None`` when it may run.
+
+    For a command the gateway runs on the caller's behalf after this tool call
+    (a managed worktree's setup command): the same denylist, protected-path,
+    sandbox, lockdown and write-deny refusals, and the same permission table
+    and approval queue under the caller's own mode and session. Otherwise the
+    response ``exec_command`` would give: ``blocked`` or ``approval_denied``,
+    or ``approval_required`` / ``approval_pending`` with the ``approval_id`` to
+    retry with. A command that hands a skill its signing key is refused here.
+    An unattended caller nobody can answer raises
+    :class:`~agentos.tools.types.UnsupportedSurfaceError`, as ``exec_command``
+    does.
+
+    *require_approval*: the command is someone else's (a repository's), so the
+    permission table's "an ordinary command runs unasked" does not apply. Only
+    Bypass mode, the queue's own auto-approve setting or *granted* (a standing
+    grant the caller checked, a scheduled job's ``approve-all``) let it run
+    without a person approving it; Auto mode, its judge and a remembered
+    approval never do. *source* and *warning* go on the approval card and
+    *source* is bound to the approval (``_check_exec_approval``), under
+    *tool_name*. The hard blocks above apply in every case.
+
+    An approval granted here is not left for a later call of this tool call to
+    run elevated on: the command runs later, elsewhere.
+    """
+    prior_elevation = _approval_elevation_state()
+    try:
+        return await _gate_command_for_later(
+            command,
+            workdir,
+            approval_id=approval_id,
+            require_approval=require_approval,
+            granted=granted,
+            source=source,
+            warning=warning,
+            tool_name=tool_name,
+        )
+    finally:
+        _restore_approval_elevation(prior_elevation)
+
+
+async def _gate_command_for_later(
+    command: str,
+    workdir: str,
+    *,
+    approval_id: str | None,
+    require_approval: bool,
+    granted: bool,
+    source: Mapping[str, str] | None,
+    warning: str,
+    tool_name: str,
+) -> dict[str, object] | None:
+    result = check_safe_bin(command)
+    if not result.allowed:
+        await _record_shell_denial(
+            tool_name, command, workdir, DenialReason.POLICY_DENIED, audit_only=True
+        )
+        return {"status": "blocked", "command": command, "message": str(result.reason)}
+    for block in (
+        _sensitive_shell_block(tool_name, command, workdir=workdir),
+        _sandbox_requirement_block(tool_name, command),
+    ):
+        if block is not None:
+            await _record_shell_denial(
+                tool_name, command, workdir, DenialReason.POLICY_DENIED, audit_only=True
+            )
+            parsed = json.loads(block)
+            return parsed if isinstance(parsed, dict) else {"status": "blocked"}
+    for confined in (
+        _workspace_lockdown_shell_block(tool_name, command, workdir),
+        _workspace_write_deny_shell_block(tool_name, command, workdir),
+    ):
+        if confined is not None:
+            await _record_shell_denial(
+                tool_name, command, workdir, DenialReason.POLICY_DENIED, audit_only=True
+            )
+            return confined
+    try:
+        signing = classify_signing_command(command, workdir)
+    except SigningRefusedError as exc:
+        return {"status": "signing_refused", "command": command, "message": str(exc)}
+    if signing is not None:
+        return {
+            "status": "signing_refused",
+            "command": command,
+            "message": "A command that signs with a skill's key cannot run as a setup command.",
+        }
+    action, command_warning = _command_action(command, result, workdir=workdir)
+    mode = _permission_mode()
+    if require_approval:
+        if granted or mode is PermissionMode.BYPASS:
+            return None
+        # Asked as a command that cannot be undone, the one class Auto still
+        # asks about; ``source`` keeps the judge and remembered intents out.
+        if action not in (ActionClass.SECRET, ActionClass.MONEY):
+            action = ActionClass.IRREVERSIBLE
+    elif decide(action, mode) is Verdict.ALLOW:
+        return None
+    response = await _check_exec_approval(
+        tool_name=tool_name,
+        command=command,
+        workdir=workdir,
+        warning=warning or command_warning,
+        approval_id=approval_id,
+        background=False,
+        action=action,
+        source=source,
+    )
+    if response is not None and response.get("status") == "approval_denied":
+        await _record_shell_denial(tool_name, command, workdir, DenialReason.HUMAN_REJECTED)
+    return response
+
+
 async def _exec_signing_invocation(
     signing: SigningInvocation,
     command: str,
@@ -2350,6 +2481,7 @@ async def _check_exec_approval(
     env: dict[str, str] | None = None,
     human_only: bool = False,
     action: ActionClass = ActionClass.IRREVERSIBLE,
+    source: Mapping[str, str] | None = None,
     asks: bool = False,
     target: dict[str, str] | None = None,
 ) -> dict[str, object] | None:
@@ -2363,6 +2495,13 @@ async def _check_exec_approval(
     moves funds: ``/elevated``, ``bypass``, ``auto-approve`` and a cached
     intent are all ways of *not* asking, so none of them answers it. Only an
     operator resolving this exact command does.
+
+    *source* is for a command the agent did not write (a repository's
+    worktree setup command): its fields (where it comes from, which commit)
+    go on the card with *warning* and are matched on retry like the command
+    and workdir. Neither a remembered intent nor Auto's judge answers it: both
+    stand in for the owner from what the agent or the owner asked for, and
+    this command is neither's.
 
     ``asks`` is for a call the mode alone does not settle (input to a process
     started at a higher elevation): it asks even where the mode would allow.
@@ -2380,6 +2519,8 @@ async def _check_exec_approval(
         # they are part of what the operator approves, shown on the card and
         # matched on retry like the command and workdir.
         args["env"] = {str(k): str(v) for k, v in sorted(env.items())}
+    if source:
+        args.update({str(k): str(v) for k, v in source.items()})
     if target is not None:
         args["process"] = dict(target)
     params: dict[str, object] = {
@@ -2394,6 +2535,10 @@ async def _check_exec_approval(
         params["warning"] = warning
     if human_only:
         params["signing"] = True
+    if source:
+        params["warning"] = warning
+        params["source"] = REPOSITORY_COMMAND_SOURCE
+    mark_owner_turn(params, ctx)
 
     elevated_mode = "" if human_only else _context_elevated_mode()
     mode = mode_for_elevation(elevated_mode)
@@ -2518,7 +2663,7 @@ async def _check_exec_approval(
     # cache is this session's, for this command's intent only; the queue's
     # standing auto-approve above stays off without a sandbox.
     remembered_intent_applies = not sandbox_off_requires_approval or mode is PermissionMode.AUTO
-    if approval_id is None and remembered_intent_applies and not human_only:
+    if approval_id is None and remembered_intent_applies and not human_only and not source:
         from agentos.sandbox.intent_cache import get_intent_cache
 
         if get_intent_cache().check(
@@ -2546,6 +2691,7 @@ async def _check_exec_approval(
     if (
         approval_id is None
         and not human_only
+        and not source
         and not env
         and action is ActionClass.IRREVERSIBLE
         and mode is PermissionMode.AUTO
@@ -2602,7 +2748,9 @@ async def _check_exec_approval(
                 "approval_id": approval_id,
                 "command": command,
                 "warning": warning,
-                "message": "Approval was denied by the gateway owner.",
+                "message": denial_message(
+                    entry.params, "Approval was denied by the gateway owner."
+                ),
             }
         status = "approval_required"
         message = (
@@ -2632,11 +2780,30 @@ async def _check_exec_approval(
         raise ToolError(f"Approval does not belong to exec namespace: {approval_id}")
     if entry.params.get("toolName") != tool_name or entry.params.get("command") != command:
         raise ToolError("Approval does not match the requested command")
+    # Only a row this gate queued answers it: not one asked for over RPC, and
+    # for a signing or a repository's command, only one asked for as such.
+    refusal = approval_gate_refusal(entry.params, signing=human_only, source=bool(source))
+    if refusal is not None:
+        raise ToolError(refusal)
     # An approval authorizes exactly what the card showed: this command, in
     # this workdir, with these env overrides, for the session that asked.
     # Matching the command text alone let one approval run in another
     # directory or another session.
     if entry.params.get("args") != params["args"]:
+        # A repository command's *source* fields are what moved, when they did.
+        approved = entry.params.get("args")
+        approved = approved if isinstance(approved, Mapping) else {}
+        changed = sorted(
+            key
+            for key in (set(approved) | set(args)) - {"command", "workdir", "env", "process"}
+            if approved.get(key) != args.get(key)
+        )
+        if source and changed:
+            raise ToolError(
+                f"Approval does not match: the repository's {', '.join(changed)} changed "
+                "since it was approved (the worktree's base commit or ref, or the files "
+                "copied into it); request a new approval"
+            )
         raise ToolError(
             "Approval does not match the requested workdir, env or process; request a new approval"
         )
@@ -2670,7 +2837,7 @@ async def _check_exec_approval(
             "approval_id": approval_id,
             "command": command,
             "warning": warning,
-            "message": "Approval was denied.",
+            "message": denial_message(entry.params, "Approval was denied."),
         }
     try:
         _apply_approval_elevated_mode(entry)

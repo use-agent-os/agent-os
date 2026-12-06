@@ -183,6 +183,44 @@ class TestEnvSetApproval:
         assert not env_store.env_file_path().exists()
 
     @pytest.mark.asyncio
+    async def test_the_approval_names_its_session_and_answers_no_other(self) -> None:
+        def in_session(key: str):
+            return current_tool_context.set(
+                ToolContext(session_key=key, interaction_mode=InteractionMode.INTERACTIVE)
+            )
+
+        token = in_session("agent:main:a")
+        try:
+            granted = json.loads(await env_set("BASE_RPC_URL", "https://rpc.example.invalid"))
+        finally:
+            current_tool_context.reset(token)
+        queue = get_approval_queue()
+        assert queue.get(granted["approval_id"]).params["sessionKey"] == "agent:main:a"
+        approval_id = granted["approval_id"]
+        queue.resolve(approval_id, True)
+
+        token = in_session("agent:main:b")
+        try:
+            with pytest.raises(ToolError, match="different session"):
+                await env_set(
+                    "BASE_RPC_URL", "https://rpc.example.invalid", approval_id=approval_id
+                )
+        finally:
+            current_tool_context.reset(token)
+        assert not env_store.env_file_path().exists()
+
+        token = in_session("agent:main:a")
+        try:
+            written = json.loads(
+                await env_set(
+                    "BASE_RPC_URL", "https://rpc.example.invalid", approval_id=approval_id
+                )
+            )
+        finally:
+            current_tool_context.reset(token)
+        assert written["status"] == "ok"
+
+    @pytest.mark.asyncio
     async def test_an_approval_cannot_be_used_twice(self) -> None:
         first = json.loads(await env_set("BASE_RPC_URL", "https://rpc.example.invalid"))
         get_approval_queue().resolve(first["approval_id"], True)

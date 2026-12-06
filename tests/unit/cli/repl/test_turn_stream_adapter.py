@@ -83,6 +83,7 @@ class _ApprovalClient:
                 "command": "touch file",
             },
             "tool_use_id": "tool-1",
+            "tool_name": "exec_command",
         }
         yield {"event": "session.event.done", "reason": "stop"}
 
@@ -186,6 +187,10 @@ async def test_tui_gateway_stream_coerces_invalid_output_approval_surface(
     )
 
     assert captured["surface"] is Surface.CLI_GATEWAY
+    # The prompt asks only about this chat's own approvals.
+    assert captured["session_key"] == "agent:main:test"
+    # ...and asks a row that names no session only for this call's own tool.
+    assert captured["tool_name"] == "exec_command"
 
 
 @pytest.mark.asyncio

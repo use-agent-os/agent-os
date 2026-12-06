@@ -387,6 +387,34 @@ describe('Session tab: overview', () => {
   })
 })
 
+describe('Session tab: a status note', () => {
+  it("shows a child's own note as plain text under its label", async () => {
+    rpc.handle(
+      'sessions.children',
+      children([
+        child('n1', {
+          label: 'Fix the flaky test',
+          status_note: {
+            phase: 'blocked',
+            note: '<b>waiting</b>\nfor the\u202e fixture',
+            updated_at: T0,
+          },
+        }),
+      ]),
+    )
+    mount()
+    const noted = await row(/Fix the flaky test/)
+    const note = noted.querySelector('.sv-subagent__note')
+    expect(note).toHaveAttribute('data-phase', 'blocked')
+    expect(note).toHaveTextContent('Blocked: <b>waiting</b> for the fixture')
+    expect(note!.querySelector('b')).toBeNull()
+    expect(noted).toHaveAttribute(
+      'title',
+      'Fix the flaky test\nDone · main\nBlocked: <b>waiting</b> for the fixture',
+    )
+  })
+})
+
 describe('Session tab: opening a subagent', () => {
   it('opens the child conversation on click and on Enter, pushed so Back returns', async () => {
     const user = userEvent.setup()
@@ -702,19 +730,15 @@ describe('Session tab: changes', () => {
     expect(items.every((item) => item.classList.contains('sv-changes__item'))).toBe(true)
 
     const diff = await screen.findByRole('region', { name: 'Diff of src/f0.py' })
-    const blocks = [...diff.querySelectorAll<HTMLElement>('code.sv-diff__block')]
-    // 452 lines: 200, 200, 52. The text of the whole is the diff, blank lines included.
-    expect(blocks.map((b) => b.style.getPropertyValue('--diff-lines'))).toEqual([
-      '200',
-      '200',
-      '52',
-    ])
-    expect(blocks[0]!.textContent!.endsWith('+line 196\tend\n\n')).toBe(true)
-    expect(blocks[1]!.textContent!.startsWith('\n+line 199\tend\n')).toBe(true)
-    const pre = diff.querySelector('pre')!
-    expect(pre.textContent).toBe(text.replace('\r\n', '\n'))
-    // The widest line (the `diff --git` header) holds the diff's width while blocks are skipped.
-    expect(pre.dataset.widest).toBe('diff --git a/big.py b/big.py')
+    await waitFor(() => expect(diff.querySelectorAll('.nd-block')).toHaveLength(3))
+    const blocks = [...diff.querySelectorAll<HTMLElement>('.nd-block')]
+    // 452 lines: 200, 200, 52. The lines of the whole are the diff, blank lines included.
+    expect(blocks.map((b) => b.style.getPropertyValue('--nd-lines'))).toEqual(['200', '200', '52'])
+    const code = (block: Element) =>
+      [...block.querySelectorAll('.nd-code')].map((c) => c.textContent)
+    expect(code(blocks[0]!).slice(-2)).toEqual(['+line 196\tend', ''])
+    expect(code(blocks[1]!).slice(0, 2)).toEqual(['', '+line 199\tend'])
+    expect(blocks.flatMap(code).join('\n') + '\n').toBe(text.replace('\r\n', '\n'))
     expect([...blocks[2]!.querySelectorAll('.hljs-addition')].at(-1)).toHaveTextContent('+line 449')
   })
 
@@ -876,5 +900,51 @@ describe('Session tab: on screen', () => {
     expect(fireEvent.keyDown(first, { key: 'Escape' })).toBe(true)
     // The tab's own root takes focus only when the changes go away under it.
     expect(document.querySelector('.sv')).toHaveAttribute('tabindex', '-1')
+  })
+})
+
+describe('Session tab: line notes on the changes', () => {
+  it('notes a line, keeps it on the gateway and sends the notes as one message', async () => {
+    let stored = { notes: [] as unknown[], updatedAt: 0 }
+    rpc
+      .handle('sessions.diff_notes.get', () => ({ sessionKey: PARENT, ...structuredClone(stored) }))
+      .handle('sessions.diff_notes.set', (p: { notes?: unknown[] }) => {
+        stored = { notes: structuredClone(p.notes ?? []), updatedAt: stored.updatedAt + 1 }
+        return { sessionKey: PARENT, ...structuredClone(stored) }
+      })
+      .handle('chat.send', { runId: 'r1' })
+    const user = userEvent.setup()
+    mount()
+    await user.click(await screen.findByRole('button', { name: /^Changes/ }))
+    const diff = await screen.findByRole('region', { name: 'Diff of src/billing/invoice.py' })
+    await user.click(await within(diff).findByRole('button', { name: 'Note line 2' }))
+    await user.type(
+      screen.getByRole('textbox', { name: 'Note on Line 2 (Markdown)' }),
+      'Round **after** summing?',
+    )
+    await user.click(screen.getByRole('button', { name: 'Save note' }))
+    await waitFor(() => expect(rpc.callsTo('sessions.diff_notes.set')).toHaveLength(1))
+    expect(
+      (rpc.callsTo('sessions.diff_notes.set')[0]!.notes as Record<string, unknown>[])[0],
+    ).toMatchObject({
+      path: 'src/billing/invoice.py',
+      start: 2,
+      end: 2,
+      anchor: { lines: ['+    return round(sum(lines), 2)'] },
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Send 1 note' }))
+    // The exact message shows first; only its Send sends it, once.
+    const review = await screen.findByRole('region', { name: 'Message to send' })
+    const message =
+      'Notes on your changes:\n\n- src/billing/invoice.py:L2\n  > Round **after** summing?'
+    expect(
+      within(review).getByLabelText('The message, exactly as it will be sent').textContent,
+    ).toBe(message)
+    expect(rpc.callsTo('chat.send')).toEqual([])
+    await user.click(within(review).getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(1))
+    expect(rpc.callsTo('chat.send')[0]).toMatchObject({ sessionKey: PARENT, message })
+    expect(typeof rpc.callsTo('chat.send')[0]!.idempotency_key).toBe('string')
   })
 })

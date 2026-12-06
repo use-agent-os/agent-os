@@ -179,11 +179,14 @@ async def test_a_signed_answer_is_held_to_the_prompt_it_names(
     kept = [r for r in _approvals(stack) if r["digest"] == rm_digest]
     assert kept and all(r["method"] == "exec.approval.resolve" for r in kept)
 
-    # A denial is held to the terms too, and an answered prompt takes no second answer.
+    # A denial is held to the terms too, and an answered prompt takes no second answer:
+    # the first answer stands (the same one again is a no-op, the other a conflict).
     res = await answer({"id": ls_id, "approved": False, "approvalDigest": rm_digest})
     assert res.ok is False and res.error.code == "approval.terms_changed"
     res = await answer({"id": rm_id, "approved": False, "approvalDigest": rm_digest})
-    assert res.ok is False and res.error.code == "approval.terms_changed"
+    assert res.ok is False and res.error.code == "approval.answer_conflict"
+    res = await answer({"id": rm_id, "approved": True, "approvalDigest": rm_digest})
+    assert res.ok, res.error
     assert queue.get(rm_id).approved is True
 
 

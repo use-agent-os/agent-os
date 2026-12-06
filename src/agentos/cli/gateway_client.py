@@ -1004,6 +1004,9 @@ class GatewayClient:
     async def usage_cost(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return cast(dict[str, Any], await self._call("usage.cost", params or {}))
 
+    async def usage_quota(self) -> dict[str, Any]:
+        return cast(dict[str, Any], await self._call("usage.quota", {}))
+
     async def diagnostics_status(self) -> dict[str, Any]:
         return cast(dict[str, Any], await self._call("diagnostics.status", {}))
 
@@ -1039,6 +1042,15 @@ class GatewayClient:
     async def set_approval_mode(self, mode: str) -> dict[str, Any]:
         """Set the global approval queue mode (prompt / auto-approve / auto-deny)."""
         return cast(dict[str, Any], await self._call("exec.approvals.set", {"mode": mode}))
+
+    async def pending_approval(self, approval_id: str) -> dict[str, Any] | None:
+        """A pending approval as the consoles show it (``approval.list``), or None."""
+        listed = await self._call("approval.list", {"display": True})
+        pending = listed.get("pending") if isinstance(listed, dict) else None
+        for item in pending if isinstance(pending, list) else []:
+            if isinstance(item, dict) and item.get("id") == approval_id:
+                return item
+        return None
 
     async def resolve_approval(
         self,

@@ -1,5 +1,6 @@
 // Shared harness for the web shell's tests: the real route tree under a
 // FakeRpc that answers the shell's list calls.
+import { useActivityInbox } from '@/lib/activity-inbox'
 import { useApprovals } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { webRoutes } from '@/web/app/WebApp'
@@ -42,6 +43,7 @@ export function shellRpc(sessions: Record<string, unknown>[] = []): FakeRpc {
       .handle('status', { uptime_seconds: 60, provider: 'openrouter' })
       .handle('config.get', {})
       .handle('usage.status', { sessions: [] })
+      .handle('usage.quota', { harnesses: [], now: NOW / 1000, deferPct: 90 })
       .handle('cron.list', { jobs: [] })
   )
 }
@@ -51,6 +53,7 @@ export function resetShellState(): void {
   sessionStorage.clear()
   resetShellForTests()
   useApprovals.getState().clear()
+  useActivityInbox.getState().reset()
   useProvisionalSessions.setState({ rows: [] })
   useConnection.getState().setState('connected')
 }

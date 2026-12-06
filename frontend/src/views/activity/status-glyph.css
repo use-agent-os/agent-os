@@ -1,0 +1,53 @@
+/* The shared state glyphs (StatusGlyph.tsx): one colour per state, readable on
+   light and dark surfaces of both apps. */
+.status-glyph {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: var(--glyph-size, 12px);
+  height: var(--glyph-size, 12px);
+  line-height: 0;
+  color: var(--status-glyph-color, currentColor);
+}
+
+.status-glyph[data-state='working'] {
+  --status-glyph-color: #3b82f6;
+}
+.status-glyph[data-state='needs_you'] {
+  --status-glyph-color: #d97706;
+}
+.status-glyph[data-state='done'] {
+  --status-glyph-color: #16a34a;
+}
+.status-glyph[data-state='failed'] {
+  --status-glyph-color: #dc2626;
+}
+.status-glyph[data-state='idle'] {
+  --status-glyph-color: #8b8b94;
+}
+
+.status-glyph__dot {
+  display: block;
+  width: 60%;
+  height: 60%;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: status-glyph-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes status-glyph-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-glyph__dot {
+    animation: none;
+  }
+}

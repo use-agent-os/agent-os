@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STOPPED_GATEWAY } from '@shared/gateway'
+import { useActivityInbox } from '@/lib/activity-inbox'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import { useDismissedIssues } from '@/lib/runtime-issues'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
@@ -216,5 +217,48 @@ describe('AttentionPanel (desktop)', () => {
     fireEvent.click(screen.getByRole('button', { name: 's1' }))
     expect(screen.getByTestId('where')).toHaveTextContent('/sessions/s1')
     expect(useAttentionPanel.getState().open).toBe(false)
+  })
+})
+
+describe('AttentionPanel: finished work and scheduled runs', () => {
+  afterEach(() => useActivityInbox.getState().reset())
+
+  it('lists them after the questions with the shared glyph, and marks one read', async () => {
+    useActivityInbox.getState().set([
+      {
+        id: 'child:agent:main:subagent:c1:5',
+        kind: 'child',
+        state: 'failed',
+        needsInput: false,
+        read: false,
+        createdAt: Date.now(),
+        sessionKey: 'agent:main:subagent:c1',
+        title: 'Benchmark cold start',
+        preview: 'Timed out after 600 s.',
+      },
+    ])
+    rpc.call.mockImplementation(async (method: string) =>
+      method === 'activity.inbox' ? { items: [] } : { marked: 1 },
+    )
+    renderPanel()
+    expect(screen.getByTestId('attention-count')).toHaveTextContent('5')
+    fireEvent.click(screen.getByRole('button', { name: 'Needs you (5)' }))
+    const pop = screen.getByRole('dialog', { name: 'Needs you' })
+    const kinds = within(pop)
+      .getAllByRole('article')
+      .map((a) => a.getAttribute('data-kind'))
+    expect(kinds).toEqual(['approval', 'question', 'child', 'issue'])
+    const row = within(pop).getByRole('article', { name: 'Benchmark cold start' })
+    expect(within(row).getByRole('img', { name: 'Failed' })).toBeInTheDocument()
+    expect(within(row).getByText('Timed out after 600 s.')).toBeInTheDocument()
+    expect(within(pop).getAllByRole('img', { name: 'Needs you' }).length).toBeGreaterThan(0)
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Mark read' }))
+    await waitFor(() =>
+      expect(rpc.call).toHaveBeenCalledWith('activity.mark_read', {
+        ids: ['child:agent:main:subagent:c1:5'],
+      }),
+    )
+    await waitFor(() => expect(screen.getByTestId('attention-count')).toHaveTextContent('4'))
   })
 })

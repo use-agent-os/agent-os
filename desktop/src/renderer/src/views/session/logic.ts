@@ -1,5 +1,10 @@
 import type { ChangeStatus, ChangesReason } from '@/lib/session-panel/changes'
-import type { SubagentChild, SubagentStatus } from '@/lib/session-panel/children'
+import type {
+  StatusNote,
+  StatusPhase,
+  SubagentChild,
+  SubagentStatus,
+} from '@/lib/session-panel/children'
 import { t, type MessageKey } from '~/i18n'
 import { fill } from '~/views/files/text'
 
@@ -20,6 +25,19 @@ const DETAIL_KEY: Record<string, MessageKey> = {
   timeout: 'sessionTab.status.timeout',
   abandoned: 'sessionTab.status.abandoned',
   interrupted: 'sessionTab.status.interrupted',
+}
+
+const PHASE_KEY: Record<StatusPhase, MessageKey> = {
+  working: 'sessionTab.note.working',
+  blocked: 'sessionTab.note.blocked',
+  in_review: 'sessionTab.note.inReview',
+  done: 'sessionTab.note.done',
+}
+
+/** A child's own progress note in words ("Blocked: waiting for the API key"). Plain text. */
+export function noteLabel(note: StatusNote): string {
+  const phase = t(PHASE_KEY[note.phase])
+  return note.note ? fill(t('sessionTab.note'), { phase, note: note.note }) : phase
 }
 
 /** A child's state in words: the folded state, or the task's own when it says more. */

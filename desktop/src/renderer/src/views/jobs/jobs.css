@@ -170,6 +170,9 @@
   margin-top: 18px;
   padding: 0 10px 0 12px;
 }
+.jobs-quota {
+  margin: 18px 10px 12px 12px;
+}
 .jobs-blueprints__title {
   padding: 0 10px 6px;
   font-size: 10.5px;
@@ -667,6 +670,9 @@
 .jobs-runs__strip > span[data-outcome='error'] {
   background: var(--danger);
 }
+.jobs-runs__strip > span[data-outcome='deferred'] {
+  background: var(--dim);
+}
 .jobs-runs__note {
   padding: 6px 2px;
   font-size: 12px;
@@ -700,6 +706,9 @@
 }
 .jobs-run[data-ok='false'] .jobs-run__light {
   background: var(--danger);
+}
+.jobs-run[data-deferred='true'] .jobs-run__light {
+  background: var(--dim);
 }
 .jobs-run__time {
   min-width: 128px;

@@ -1,0 +1,285 @@
+/* A diff whose line numbers take notes (NotedDiff.tsx), in both consoles.
+   Colours are translucent so they sit on either app's light or dark surface. */
+.nd-root {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  font-family: system-ui, sans-serif;
+  min-height: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nd-diff {
+  width: 100%;
+  container-type: inline-size;
+  overflow: auto;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 12px;
+  line-height: 18px;
+  tab-size: 8;
+}
+
+.nd-block {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--nd-lines, 1) * 18px);
+  width: max-content;
+  min-width: 100%;
+}
+.nd-block[data-static] {
+  content-visibility: visible;
+}
+
+.nd-line {
+  display: flex;
+  min-height: 18px;
+  white-space: pre;
+}
+.nd-line[data-kind='add'] {
+  background: rgb(34 197 94 / 0.13);
+}
+.nd-line[data-kind='del'] {
+  background: rgb(239 68 68 / 0.13);
+}
+.nd-line[data-kind='hunk'] {
+  background: rgb(99 102 241 / 0.1);
+  color: rgb(129 140 248);
+}
+.nd-line[data-kind='meta'] {
+  opacity: 0.7;
+}
+.nd-line[data-noted] .nd-gutter {
+  box-shadow: inset 3px 0 0 #d97706;
+}
+.nd-line[data-selected] {
+  background: rgb(217 119 6 / 0.22);
+}
+
+.nd-gutter {
+  position: sticky;
+  left: 0;
+  flex: 0 0 4.5em;
+  padding: 0 8px 0 4px;
+  border: 0;
+  background: inherit;
+  background-color: var(--nd-gutter-bg, Canvas);
+  color: inherit;
+  font: inherit;
+  text-align: right;
+  opacity: 0.6;
+  cursor: pointer;
+  user-select: none;
+}
+.nd-gutter:hover:not(:disabled),
+.nd-gutter:focus-visible {
+  opacity: 1;
+  outline: 1px solid #d97706;
+  outline-offset: -1px;
+}
+.nd-gutter:disabled {
+  cursor: default;
+}
+.nd-gutter--blank {
+  cursor: default;
+}
+
+.nd-code,
+.nd-code.hljs {
+  padding: 0 16px 0 8px;
+  background: transparent;
+  color: inherit;
+}
+
+.nd-extras {
+  position: sticky;
+  left: 0;
+  display: flex;
+  width: min(720px, calc(100cqw - 4.5em - 16px));
+  box-sizing: content-box;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px 8px 4.5em;
+  font-family: system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: normal;
+}
+
+.nd-note,
+.nd-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid rgb(127 127 127 / 0.3);
+  border-radius: 8px;
+  background: rgb(127 127 127 / 0.07);
+}
+.nd-note[data-resolved] {
+  opacity: 0.6;
+}
+.nd-note[data-outdated] {
+  border-style: dashed;
+}
+
+.nd-note-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.nd-note-range {
+  font-weight: 600;
+}
+.nd-note-tools {
+  display: inline-flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.nd-note-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.nd-chip {
+  padding: 0 6px;
+  border-radius: 9999px;
+  background: rgb(127 127 127 / 0.16);
+  font-size: 11px;
+}
+.nd-chip--outdated {
+  background: rgb(217 119 6 / 0.2);
+}
+.nd-chip--sent {
+  background: rgb(59 130 246 / 0.18);
+}
+
+.nd-composer textarea {
+  width: 100%;
+  min-height: 60px;
+  padding: 6px 8px;
+  border: 1px solid rgb(127 127 127 / 0.4);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.nd-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.nd-button {
+  padding: 3px 10px;
+  border: 1px solid rgb(127 127 127 / 0.4);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.nd-button--primary {
+  border-color: transparent;
+  background: #d97706;
+  color: #fff;
+}
+.nd-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.nd-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  opacity: 0.75;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.nd-link:hover {
+  opacity: 1;
+}
+
+.nd-hint {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.7;
+}
+.nd-error {
+  margin: 0;
+  color: #dc2626;
+  font-size: 12px;
+}
+
+.nd-outdated {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nd-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-top: 1px solid rgb(127 127 127 / 0.25);
+  font-size: 12px;
+}
+.nd-bar-count {
+  font-weight: 600;
+}
+.nd-bar-status {
+  opacity: 0.8;
+}
+.nd-bar .nd-button {
+  margin-left: auto;
+}
+
+/* "Send notes" first shows the exact message; only its Send sends it. */
+.nd-review {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 8px 0;
+  padding: 8px 10px;
+  border: 1px solid rgb(127 127 127 / 0.3);
+  border-radius: 8px;
+  background: rgb(127 127 127 / 0.07);
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+}
+.nd-review-title {
+  margin: 0;
+  font-weight: 600;
+}
+.nd-review-off {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.nd-message {
+  max-height: 240px;
+  margin: 0;
+  padding: 6px 8px;
+  overflow: auto;
+  border: 1px solid rgb(127 127 127 / 0.3);
+  border-radius: 6px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

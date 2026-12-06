@@ -40,6 +40,7 @@ from agentos.scheduler.types import (
     ReplyTargetSnapshot,
     ScheduleKind,
     SessionTarget,
+    run_status,
 )
 from agentos.tools.registry import tool
 from agentos.tools.types import SafeToolError, ToolError
@@ -1176,6 +1177,8 @@ def _cron_run_item(run: Any) -> dict[str, Any]:
     item: dict[str, Any] = {
         "started_at": started_at.isoformat() if started_at is not None else "",
         "success": bool(getattr(run, "success", False)),
+        # ``deferred``: held back for a quota window, nothing ran.
+        "status": run_status(run),
         "output": output,
         "delivery": str(getattr(run, "delivery_status", "") or ""),
     }
