@@ -14,6 +14,7 @@ import {
   DENY_REASON_MAX,
   useApprovals,
   gateWarningOf,
+  isOnceOnly,
   type Approval,
   type ApprovalAction,
 } from '@/services/approval-monitor'
@@ -85,7 +86,11 @@ export function ApprovalCard({
   const onScreen = useSameChat(openKey, item.sessionKey ?? '')
   const chat = useUnlockView(onScreen ? openKey : '')
   const offerUnlock =
-    chat !== null && !chat.unlocked && chat.canUnlock && (item.namespace || EXEC) === EXEC
+    chat !== null &&
+    !chat.unlocked &&
+    chat.canUnlock &&
+    (item.namespace || EXEC) === EXEC &&
+    !isOnceOnly(item)
 
   useEffect(() => {
     if (!highlighted) return

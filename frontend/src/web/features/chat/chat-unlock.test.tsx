@@ -580,6 +580,25 @@ describe('the approval card', () => {
     }
   })
 
+  it('offers no unlock on a once-only prompt, which the gateway answers only once', async () => {
+    browser()
+    // A repository's setup command, or a prompt a program raised in this chat.
+    for (const item of [
+      { ...ITEM, onceOnly: true },
+      { ...ITEM, onceOnly: true, requestedVia: 'rpc' },
+    ]) {
+      clearUnlocks()
+      const rpc = cardRpc(status())
+      const view = renderWeb(<ApprovalCard item={item} />, { rpc, initialEntries: ON_SCREEN })
+      await settle()
+      expect(rpc.callsTo('chat.unlock.status')).toHaveLength(1)
+      expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Allow and unlock this chat' })).toBeNull()
+      view.unmount()
+      approvalMonitor.stop()
+    }
+  })
+
   it('offers the unlock again once the chat’s time is up on the countdown', async () => {
     browser()
     const rpc = cardRpc(unlocked(1))
