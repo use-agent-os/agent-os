@@ -817,6 +817,7 @@ async def spawn_acp_session(
         # started is read from the turn itself when it starts, not from the row.
         authority=authority_from_context(ctx),
         parent_collects=scheduled,
+        peer_exchange=ctx.peer_conversation if ctx else None,
     )
     message_id = getattr(entry, "message_id", None)
     # Never the session's cached route: a later turn must not inherit this sender.
@@ -1106,6 +1107,7 @@ async def send_to_acp_session(
             origin=source_tool,
             authority=authority_from_context(ctx),
             parent_collects=scheduled,
+            peer_exchange=ctx.peer_conversation if ctx else None,
         )
         handle = await runtime.enqueue(
             envelope,

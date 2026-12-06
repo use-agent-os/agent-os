@@ -21,6 +21,7 @@ from agentos.permissions import (
     owner_dm_cron_elevation,
 )
 from agentos.session.keys import normalize_agent_id, parse_agent_id
+from agentos.session_messaging import envelope as peer_envelope
 from agentos.tools.authority import (
     AUTHORITY_METADATA_KEY,
     apply_authority_ceiling,
@@ -43,6 +44,7 @@ from agentos.tools.types import (
     CallerKind,
     InteractionMode,
     OperatorOrigin,
+    PeerTurn,
     ToolAuthority,
     ToolContext,
     TurnRequester,
@@ -414,8 +416,14 @@ def build_subagent_route_envelope(
     origin: str = "sessions_spawn",
     authority: ToolAuthority | None = None,
     parent_collects: bool = False,
+    peer_exchange: PeerTurn | None = None,
 ) -> RouteEnvelope:
     """Build a route for a child subagent run.
+
+    *peer_exchange* is the exchange the spawning turn belongs to, when another
+    session's message started it (``ToolContext.peer_conversation``): the
+    child is in it at the same depth, so a message the child sends counts
+    against that exchange's limits rather than starting a new one.
 
     *authority* is the parent's tool authority; the child's surface is
     clipped to it (see :mod:`agentos.tools.authority`).
@@ -435,6 +443,10 @@ def build_subagent_route_envelope(
         metadata[PARENT_COLLECTS_METADATA_KEY] = True
     if authority is not None:
         metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(authority)
+    if peer_exchange is not None:
+        metadata[peer_envelope.EXCHANGE_METADATA_KEY] = peer_envelope.exchange_metadata(
+            peer_exchange.conversation_id, peer_exchange.hop
+        )
     return RouteEnvelope(
         source_kind=SourceKind.SUBAGENT,
         source_name="subagent",
@@ -466,6 +478,30 @@ def delivery_fields_from_envelope(envelope: RouteEnvelope) -> dict[str, Any]:
         "last_thread_id": target.thread_id,
         "delivery_context": dict(envelope.delivery_context),
     }
+
+
+def _peer_turn(provenance: Any, metadata: Any = None) -> PeerTurn | None:
+    """The exchange a turn belongs to; ``None`` when it is in none.
+
+    A turn another session's message started is in that message's exchange,
+    and answers its sender when the message was a request. A turn such a turn
+    caused (its subagent, a wake of it) is in the same exchange at the same
+    depth, from its route, and answers nobody.
+    """
+    sent = peer_envelope.from_provenance(provenance)
+    if sent is None:
+        derived = peer_envelope.exchange_of(None, metadata)
+        if derived is None:
+            return None
+        return PeerTurn(conversation_id=derived[0], hop=derived[1])
+    requester = (
+        sent.reply_to.session_key
+        if sent.message_kind == peer_envelope.REQUEST and sent.reply_to is not None
+        else None
+    )
+    return PeerTurn(
+        conversation_id=sent.conversation_id, hop=sent.hop, requester_session_key=requester
+    )
 
 
 def tool_context_from_envelope(
@@ -650,6 +686,7 @@ def tool_context_from_envelope(
             else None
         ),
         requester=(envelope.runtime_state.requester if caller_kind is CallerKind.CHANNEL else None),
+        peer_conversation=_peer_turn(envelope.input_provenance, envelope.metadata),
         agent_connection=(
             envelope.runtime_state.agent_connection
             if caller_kind in {CallerKind.WEB, CallerKind.CLI}

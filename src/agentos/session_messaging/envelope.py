@@ -28,6 +28,7 @@ import hashlib
 import html
 import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -142,6 +143,42 @@ class PeerEnvelope:
             "idempotency_key": self.idempotency_key,
             "delivery_mode": self.delivery_mode,
         }
+
+
+#: Route metadata of a turn an exchange caused without being a message of it
+#: (a subagent spawned from such a turn, a wake of one): the exchange and the
+#: depth it had reached. Written by the gateway only, next to the authority
+#: ceiling, and only ever read back through :func:`exchange_of`.
+EXCHANGE_METADATA_KEY = "peer_exchange"
+
+
+def exchange_metadata(conversation_id: str | None, hop: int) -> dict[str, Any]:
+    """What a derived turn's route carries of the exchange it belongs to."""
+    return {"conversation_id": conversation_id, "hop": hop}
+
+
+def exchange_of(provenance: Any, metadata: Any) -> tuple[str | None, int] | None:
+    """The exchange a turn belongs to and its depth; ``None`` when it is in none.
+
+    A turn another session's message started reads it from that message (its
+    *provenance*). Any other turn is in the exchange of the turn that caused
+    it, carried on its route *metadata*. A message's own envelope wins: a
+    peer's message arriving on a route that was derived from another exchange
+    is a message of its own.
+    """
+    sent = from_provenance(provenance)
+    if sent is not None:
+        return sent.conversation_id, sent.hop
+    raw = metadata.get(EXCHANGE_METADATA_KEY) if isinstance(metadata, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return None
+    conversation_id = raw.get("conversation_id")
+    hop = raw.get("hop")
+    if conversation_id is not None and not isinstance(conversation_id, str):
+        return None
+    if type(hop) is not int or hop < 0:
+        return None
+    return conversation_id, hop
 
 
 def new_conversation_id() -> str:

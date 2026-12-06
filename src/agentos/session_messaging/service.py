@@ -16,20 +16,52 @@ Refusals are raised as :mod:`agentos.session_messaging.errors`.
 A session takes a message while it is open, whatever its ``status``: an idle
 chat (``done`` after every reply) and a subagent that already reported get a
 new turn. Only an archived or closed session refuses.
+
+A message that expects a reply is a ``request``: the target's final answer of
+the turn it starts comes back to the sender, as the result of the same call
+when the sender waits long enough, otherwise as a later turn on the sender's
+session (:mod:`agentos.session_messaging.replies`). An exchange is bounded in
+depth and in size (:class:`Exchange`).
 """
 
 from __future__ import annotations
 
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from .envelope import FOLLOWUP, INTER_SESSION_KIND, NOTIFY, PeerEnvelope, new_conversation_id
-from .errors import QueueFullError, SessionNotFoundError, SessionNotOpenError
+import structlog
+
+from .envelope import (
+    FOLLOWUP,
+    INTER_SESSION_KIND,
+    NOTIFY,
+    REQUEST,
+    PeerEnvelope,
+    ReplyTo,
+    new_conversation_id,
+)
+from .errors import (
+    ExchangeLimitError,
+    QueueFullError,
+    ReplyToRequesterError,
+    SessionNotFoundError,
+    SessionNotOpenError,
+)
 from .policy import lifecycle_denial, row_field
+from .replies import ReplyRouter
+
+log = structlog.get_logger(__name__)
+
+#: ``[session_access]`` defaults; the gateway passes the configured values.
+MAX_EXCHANGE_HOPS = 8
+MAX_EXCHANGE_MESSAGES = 32
 
 __all__ = [
     "INTER_SESSION_KIND",
+    "Exchange",
+    "MessageCounter",
     "SendResult",
     "Sender",
     "new_envelope",
@@ -66,6 +98,24 @@ class SendSessions(Protocol):
     ) -> bool: ...
 
 
+class MessageCounter(Protocol):
+    """Counts the messages of an exchange, durably (session storage)."""
+
+    async def count_peer_message(
+        self, conversation_id: str, *, limit: int, now_ms: int
+    ) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Exchange:
+    """What bounds an exchange and gets its replies back; the gateway provides it."""
+
+    replies: ReplyRouter | None = None
+    counter: MessageCounter | None = None
+    max_hops: int = MAX_EXCHANGE_HOPS
+    max_messages: int = MAX_EXCHANGE_MESSAGES
+
+
 @dataclass(frozen=True, slots=True)
 class Sender:
     """The turn a message is sent from."""
@@ -73,6 +123,20 @@ class Sender:
     session_key: str | None = None
     agent_id: str | None = None
     task_id: str | None = None
+    session_id: str | None = None
+    #: The exchange the sending turn belongs to, when another session's
+    #: message started it; ``hop`` is that message's depth (0: nobody's).
+    conversation_id: str | None = None
+    hop: int = 0
+    #: The session whose request the sending turn is answering.
+    answers: str | None = None
+    #: The sender takes replies only while this run lasts (a subagent run:
+    #: it ends with its report, and no later turn of its own follows).
+    inline_only: bool = False
+    #: A person started the sending turn themself (a chat message of theirs,
+    #: the operator at the console). A turn the runtime started (a wake, a
+    #: scheduled run, a heartbeat) is nobody's, at whatever depth.
+    for_person: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +151,12 @@ class SendResult:
     task_id: str | None = None
     #: Whether the transcript write took, for a ``delivered`` send.
     queued: bool | None = None
+    #: The target's answer, for a ``replied`` send, and how its turn ended.
+    reply: str | None = None
+    reply_status: str | None = None
+    reply_truncated: bool = False
+    #: A ``pending`` reply that only a wait in this same run can still take.
+    inline_only: bool = False
 
 
 def new_envelope(
@@ -98,7 +168,10 @@ def new_envelope(
     message_kind: str = NOTIFY,
     delivery_mode: str = FOLLOWUP,
 ) -> PeerEnvelope:
-    """The envelope of a message that starts an exchange.
+    """The envelope of a message *sender* sends.
+
+    It continues the exchange the sending turn belongs to, one hop deeper, or
+    starts one. A ``request`` names the sending turn as where the reply goes.
 
     The idempotency key names this one send: the sending task and a value made
     here. (A tool is not told the id of the call that runs it, so the key
@@ -114,8 +187,17 @@ def new_envelope(
         source_task_id=sender.task_id,
         target_session_key=target_session_key,
         target_session_id=target_session_id,
-        conversation_id=new_conversation_id(),
-        hop=1,
+        conversation_id=sender.conversation_id or new_conversation_id(),
+        hop=sender.hop + 1,
+        reply_to=(
+            ReplyTo(
+                session_key=sender.session_key,
+                session_id=sender.session_id,
+                task_id=sender.task_id,
+            )
+            if message_kind == REQUEST and sender.session_key
+            else None
+        ),
         idempotency_key=f"peer:{sender.task_id or sender.session_key or 'none'}:{uuid.uuid4().hex}",
         delivery_mode=delivery_mode,
         source_tool=source_tool,
@@ -167,44 +249,149 @@ async def send(
     authority: Any,
     sender: Sender | None = None,
     source_tool: str = "sessions_send",
+    expect_reply: bool = False,
+    wait_seconds: float = 0.0,
+    exchange: Exchange | None = None,
 ) -> SendResult:
     """Send *message* to the session *session_key*.
 
     With a task runtime the message becomes a queued turn; without one it is
-    only written to the target's transcript. Raises
-    :class:`~agentos.session_messaging.errors.SessionNotFoundError`,
-    :class:`~agentos.session_messaging.errors.SessionNotOpenError` or
-    :class:`~agentos.session_messaging.errors.QueueFullError`.
+    only written to the target's transcript.
+
+    With *expect_reply* (and an *exchange* that routes replies) the message is
+    a request. The call waits up to *wait_seconds* for the target's turn and
+    returns ``replied`` with its answer; otherwise ``pending``, and the answer
+    arrives later as a turn on the sender's session, unless the sender takes
+    replies inline only. The wait is skipped when the target is, directly or
+    through others, waiting on the sender.
+
+    Raises :class:`~agentos.session_messaging.errors.SessionNotFoundError`,
+    :class:`~agentos.session_messaging.errors.SessionNotOpenError`,
+    :class:`~agentos.session_messaging.errors.QueueFullError`,
+    :class:`~agentos.session_messaging.errors.ExchangeLimitError` or
+    :class:`~agentos.session_messaging.errors.ReplyToRequesterError`.
     """
+    sender = sender or Sender()
+    exchange = exchange or Exchange()
     session = await sessions.get_session(session_key)
     if session is None:
         raise SessionNotFoundError(f"Session not found: {session_key}")
     closed = lifecycle_denial(session_key, session)
     if closed is not None:
         raise SessionNotOpenError(closed)
+    if sender.answers and sender.answers == session_key:
+        raise ReplyToRequesterError(
+            f"This turn is answering a request from '{session_key}'. Its final answer is"
+            " delivered there as the reply; do not send it separately."
+        )
+    if sender.hop + 1 > exchange.max_hops:
+        raise ExchangeLimitError(
+            f"This exchange between sessions is {sender.hop} messages deep, the limit"
+            f" ({exchange.max_hops}). Finish with your answer instead of sending another message."
+        )
+    replies = exchange.replies
+    wants_reply = (
+        expect_reply
+        and replies is not None
+        and runtime is not None
+        and bool(sender.session_key)
+        and sender.session_key != session_key
+    )
     session_id = row_field(session, "session_id")
     envelope = new_envelope(
         sender,
         target_session_key=session_key,
         target_session_id=session_id if isinstance(session_id, str) else None,
         source_tool=source_tool,
+        message_kind=REQUEST if wants_reply else NOTIFY,
     )
+    if exchange.counter is not None and envelope.conversation_id:
+        counted = await exchange.counter.count_peer_message(
+            envelope.conversation_id, limit=exchange.max_messages, now_ms=int(time.time() * 1000)
+        )
+        if not counted:
+            raise ExchangeLimitError(
+                f"This exchange between sessions already holds {exchange.max_messages}"
+                " messages, the limit. Finish with your answer instead of sending another."
+            )
     if runtime is None:
         queued = await sessions.inject_message(
             session_key, message, provenance=envelope.to_provenance()
         )
         return SendResult(status="delivered", session_key=session_key, queued=queued)
+    if not wants_reply or replies is None:
+        handle = await _queue(runtime, session_key, message, envelope, authority)
+        return SendResult(status="queued", session_key=session_key, task_id=handle.task_id)
+
+    origin_channel = None
+    if sender.for_person and not sender.inline_only and sender.session_key and sender.task_id:
+        # Asked from a person's own turn: when the answer comes back as a
+        # later turn, a chat that turn was asked from hears it. A turn the
+        # runtime started on the same session has nobody waiting in the chat.
+        origin_channel = await replies.capture_origin_channel(sender.session_key, sender.task_id)
+    delivery_id = await replies.register(
+        envelope, inline_only=sender.inline_only, origin_channel=origin_channel
+    )
+    wait = max(0.0, float(wait_seconds))
+    if wait and replies.would_wait_in_a_circle(str(sender.session_key), session_key):
+        wait = 0.0
+    listed = False
+    if wait:
+        replies.enter_wait(delivery_id, sender.session_key, session_key)
+        listed = True
     try:
-        handle = await queue_turn(
-            runtime,
-            session_key,
-            message,
-            envelope=envelope,
-            authority=authority,
+        handle = await _queue(runtime, session_key, message, envelope, authority)
+    except BaseException:
+        if listed:
+            replies.leave_wait(delivery_id, sender.session_key, session_key)
+        await replies.not_queued(delivery_id)
+        raise
+    try:
+        await replies.queued(delivery_id, handle.task_id)
+    except Exception:  # noqa: BLE001 - the request is queued: its reply stays owed
+        # The end of the request's turn notes the task itself; only a wait by
+        # task id before then cannot find the row.
+        log.warning("session_messaging.reply_task_not_noted", exc_info=True)
+    if listed:
+        reply = await replies.wait(
+            delivery_id,
+            request_task_id=handle.task_id,
+            target_session_key=session_key,
+            waiter_session_key=sender.session_key,
+            waiter_task_id=sender.task_id,
+            timeout=wait,
+            listed=True,
+        )
+        if reply is not None:
+            return SendResult(
+                status="replied",
+                session_key=session_key,
+                task_id=handle.task_id,
+                reply=reply.text,
+                reply_status=reply.status,
+                reply_truncated=reply.truncated,
+            )
+    return SendResult(
+        status="pending",
+        session_key=session_key,
+        task_id=handle.task_id,
+        inline_only=sender.inline_only,
+    )
+
+
+async def _queue(
+    runtime: SendRuntime,
+    session_key: str,
+    message: str,
+    envelope: PeerEnvelope,
+    authority: Any,
+) -> TaskHandleLike:
+    try:
+        return await queue_turn(
+            runtime, session_key, message, envelope=envelope, authority=authority
         )
     except QueueFullError as exc:
         # The runtime's own error for this derives from QueueFullError.
         raise QueueFullError(
             f"Session '{session_key}' task queue is full. Try again after queued work completes."
         ) from exc
-    return SendResult(status="queued", session_key=session_key, task_id=handle.task_id)

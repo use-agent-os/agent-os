@@ -2175,6 +2175,33 @@ async def read_child_answer(
     return ""
 
 
+def answer_to_input(rows: Any, is_input: Any) -> str | None:
+    """The answer of the turn one input row started, out of transcript *rows* (oldest first).
+
+    *is_input* tells that row. The answer is the last assistant text between
+    it and the session's next input row, as :func:`read_child_answer` reads a
+    final answer. ``""`` when the turn said nothing; ``None`` when the input
+    row is not among *rows* (compacted away, or further back than was read):
+    the caller must not take another turn's text for it.
+    """
+    listed = list(rows or [])
+    start = next((i for i, row in enumerate(listed) if is_input(row)), None)
+    if start is None:
+        return None
+    turn: list[Any] = []
+    for row in listed[start + 1 :]:
+        if _row_value(row, "role") == "user":
+            break
+        turn.append(row)
+    for row in reversed(turn):
+        if _row_value(row, "role") != "assistant":
+            continue
+        text = _content_to_text(_row_value(row, "content"))
+        if text:
+            return _final_answer_text(row, text) or text
+    return ""
+
+
 #: A text run shorter than this ("Done.") is never the answer on its own.
 _MIN_FINAL_ANSWER_CHARS = 40
 #: ... nor is one under this share of the turn's longest text run.

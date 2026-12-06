@@ -1412,7 +1412,13 @@ console are exempt; the defaults change nothing. Details:
 visibility = "all"        # all (default) | agent | tree | self
 agent_to_agent = true     # false: no cross-agent spawn, send or read
 allow_pairs = []          # [[from, to], ...]; "*" matches any; empty = every pair
+max_exchange_hops = 8     # depth of one exchange of sessions_send messages (1-64)
+max_exchange_messages = 32  # sessions_send calls in one exchange, in all (1-1000)
 ```
+
+The two `max_exchange_*` limits bound sessions that keep messaging each other
+and apply to every caller; see
+[Sessions](sessions.md#getting-an-answer-from-another-session).
 
 An `[[agents]]` entry's `skills` list (`None` by default = every skill, `[]` =
 none) narrows the skills offered to that agent; see

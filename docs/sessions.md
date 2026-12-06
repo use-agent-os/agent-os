@@ -465,6 +465,96 @@ turn is not its delegated run:
 - The turn cannot be woken later, so `sessions_spawn` and `acp` spawns are
   refused in it. Do the work in that turn, or spawn from the sending session.
 
+## Getting an Answer From Another Session
+
+`sessions_send` asks, and the other session's answer comes back. The message
+starts a turn there; that turn's final answer is the reply. The sending agent
+does not have to be told to answer, and the answering agent does not send
+anything itself.
+The message is written to the other session's history as a message from the
+sending session, at the point its turn starts, and the reply is the answer to
+that very row: another sender's turn on the same session is never taken for it.
+
+```text
+sessions_send(session_key, message, wait_seconds=30, expect_reply=true)
+```
+
+| Result | Meaning |
+| --- | --- |
+| `replied` | The turn ended within `wait_seconds`. `reply` is its answer, `reply_status` how it ended (`succeeded`, `failed`, `cancelled`, ...). |
+| `pending` | It has not ended yet. `task_id` names the request. |
+| `queued` | `expect_reply=false`: the message is delivered and nothing comes back. |
+
+> **Behaviour change.** Before replies existed, `sessions_send` only queued
+> the message and returned `queued` at once. It now waits up to 30 seconds by
+> default, and an answer that comes later starts a turn in the sending
+> session. An agent that used `sessions_send` to notify another session
+> therefore gets one more turn (and its tokens) per message. To keep the old
+> behaviour, pass `expect_reply=false`: the message is delivered, the call
+> returns `queued`, and nothing comes back.
+
+A `pending` reply arrives on its own when the turn ends, as a message from that
+session that starts a turn in the sender. The agent should end its turn rather
+than poll. To wait longer in the same turn, `sessions_yield(task_id=...)`
+returns the reply (`replied`), or `pending` again when `timeout_seconds` runs
+out. A reply is delivered once: taken by `sessions_send` or `sessions_yield`,
+it is not also sent as a message.
+
+- **Every request is answered.** A turn that failed, was stopped, or was
+  withdrawn from the queue answers with how it ended instead of text. A turn
+  that said nothing answers that it said nothing. A reply longer than 16,000
+  characters is cut (`truncated: true`); `sessions_history` has the rest.
+- **The reply is the answer to that request.** It is the final answer of the
+  turn the request itself started, whatever the session ran before or since:
+  two sessions asking the same session each get their own answer. When that
+  turn can no longer be found in the transcript (it was compacted away before
+  the answer was read, which takes a restart in between), the reply says how
+  the turn ended and to read `sessions_history`; another turn's text is never
+  sent in its place. A turn that yields to subagents answers with what it
+  said before yielding.
+- **The reply survives a restart.** It is kept until delivered: after a
+  gateway restart, a request whose turn was cut short is answered with that
+  status, and a reply that could not be queued is retried.
+- **A turn answering a request does not message the requester.** Its final
+  answer is the reply, so `sessions_send` back to the session that asked is
+  refused. It may message any other session.
+- **No waiting in a circle.** When the target is itself waiting on the sender
+  (directly or through other sessions), `sessions_send` returns `pending` at
+  once instead of waiting.
+- **Subagents and scheduled runs take the reply inside their run.** Nothing
+  can be pushed to them after their turn ends, so a `pending` reply is theirs
+  only through `sessions_yield(task_id=...)`; one still pending when the run
+  ends is dropped.
+- **The reply runs with the asker's authority.** The turn the reply starts has
+  the tool access the asking turn had, not the answering session's. When the
+  asking turn is no longer on record (its task row was pruned), the turn the
+  reply starts can read and answer but runs no tools.
+- **A reply to a chat.** When a person's turn in Telegram, Slack or another
+  channel asked and ended before the answer came, the turn the reply starts
+  posts its answer to that chat. Only a turn a person started counts: turns
+  that other sessions started, and turns AgentOS started on the same session
+  (a subagent's report, a scheduled run, a heartbeat), post nothing to a
+  chat. If the gateway restarts between the reply and that turn's end, the
+  answer stays in the session's transcript only.
+
+Messages between sessions form an exchange: a message sent from a turn that
+another session's message started belongs to the same exchange, one hop
+deeper. So does a message sent from anything that turn caused: a subagent it
+spawned, and the turn that wakes it when a subagent or background command
+reports. Two limits in `[session_access]` stop agents that keep answering
+each other:
+
+```toml
+[session_access]
+max_exchange_hops = 8        # how deep one exchange may go (1-64)
+max_exchange_messages = 32   # sessions_send calls in one exchange, in all (1-1000)
+```
+
+A send past either limit is refused with a message telling the agent to finish
+with its answer. Replies do not count towards `max_exchange_messages`; the
+limits apply to every caller, the console's agents included. A message you type
+starts a new exchange.
+
 ## Session Access
 
 `[session_access]` decides which sessions an agent's session tools reach, and

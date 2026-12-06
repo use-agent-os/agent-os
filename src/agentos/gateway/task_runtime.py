@@ -148,6 +148,11 @@ DEFERRED_USER_TEXT_KEY = "deferred_user_text"
 #: stays readable next to the envelope in ``input_provenance``.
 PEER_MESSAGE_TEXT_KEY = "peer_message_text"
 
+#: Told when a turn ended, however it ended: ``(task_id, session_key,
+#: input_provenance, status, reason)``. Runs after the turn's waiters were
+#: released and its end was reported to a parent.
+TurnEndListener = Callable[[str, str, dict[str, Any], str, str | None], Awaitable[None]]
+
 #: Queue mode of a message meant for the running turn (mid-turn steering).
 STEER_QUEUE_MODE = "steer"
 #: ``terminal_reason`` of a queued task whose message a running turn took.
@@ -188,6 +193,21 @@ def same_standing(turn: RouteEnvelope, sender: RouteEnvelope) -> bool:
         and turn.runtime_state.operator_origin == sender.runtime_state.operator_origin
         and turn.runtime_state.agent_connection == sender.runtime_state.agent_connection
     )
+
+
+def _in_exchange(route: RouteEnvelope, exchange: dict[str, Any] | None) -> RouteEnvelope:
+    """*route* for a turn in *exchange* (``peer_envelope.exchange_metadata``), or in none.
+
+    A turn the runtime queues is in the exchange of the turn that caused it
+    and in no other: whatever the route it is built from carried is replaced.
+    """
+    key = peer_envelope.EXCHANGE_METADATA_KEY
+    if exchange is None and key not in route.metadata:
+        return route
+    metadata = {name: value for name, value in route.metadata.items() if name != key}
+    if exchange is not None:
+        metadata[key] = exchange
+    return replace(route, metadata=metadata)
 
 
 def _api_derived_route(base: RouteEnvelope) -> RouteEnvelope:
@@ -570,6 +590,12 @@ class TaskRuntime:
         self._turn_handler = turn_handler
         self._event_emitter = event_emitter
         self._terminal_listener = terminal_listener
+        self._turn_end_listener: TurnEndListener | None = None
+        # Turns being taken off the books: from before a task leaves ``_tasks``
+        # until its end-of-turn listener has returned (``_mark_terminal``).
+        self._turn_ends_in_flight = 0
+        self._turn_ends_done = asyncio.Event()
+        self._turn_ends_done.set()
         self._lifecycle_listener = lifecycle_listener
         self._max_pending_per_session = max_pending_per_session
         self._max_concurrency = max_concurrency
@@ -1007,10 +1033,15 @@ class TaskRuntime:
         continues it as the subagent it is, on its spawn route: its end is
         reported to the coordinator's own parent like the first turn's would
         have been (:meth:`_continued_child_route`).
+
+        A turn caused by one that belongs to an exchange between sessions
+        belongs to it too, at the same depth (:meth:`_task_exchange`): a
+        message sent from the wake counts against that exchange's limits.
         """
         session_key = canonicalize_session_key(session_key)
         child_route: RouteEnvelope | None = None
         owner_route: RouteEnvelope | None = None
+        exchange = await self._task_exchange(origin_task_id) if origin_task_id else None
         if authority is None and origin_task_id:
             authority = await self._task_ceiling(origin_task_id)
             child_route = await self._continued_child_route(
@@ -1021,7 +1052,7 @@ class TaskRuntime:
         if idempotency_key is None:
             if child_route is not None:
                 return await self._send_as_child(
-                    child_route, message, provenance, stream_event_sink
+                    child_route, message, provenance, stream_event_sink, exchange=exchange
                 )
             return await self._send(
                 session_key,
@@ -1030,6 +1061,7 @@ class TaskRuntime:
                 stream_event_sink,
                 authority=authority,
                 owner_route=owner_route,
+                exchange=exchange,
             )
         async with self._idempotent_send_lock:
             existing = await self._task_with_idempotency_key(session_key, idempotency_key)
@@ -1042,6 +1074,7 @@ class TaskRuntime:
                     provenance,
                     stream_event_sink,
                     idempotency_key=idempotency_key,
+                    exchange=exchange,
                 )
             return await self._send(
                 session_key,
@@ -1051,6 +1084,7 @@ class TaskRuntime:
                 idempotency_key=idempotency_key,
                 authority=authority,
                 owner_route=owner_route,
+                exchange=exchange,
             )
 
     def _note_owner_spawn(self, child: RouteEnvelope) -> None:
@@ -1159,8 +1193,10 @@ class TaskRuntime:
         stream_event_sink: TaskStreamEventSink | None,
         *,
         idempotency_key: str | None = None,
+        exchange: dict[str, Any] | None = None,
     ) -> TaskHandle:
         envelope = replace(route, input_provenance=provenance or route.input_provenance)
+        envelope = _in_exchange(envelope, exchange)
         return await self.enqueue(
             envelope,
             message,
@@ -1170,6 +1206,58 @@ class TaskRuntime:
             update_envelope_cache=False,
             idempotency_key=idempotency_key,
         )
+
+    def set_turn_end_listener(self, listener: TurnEndListener | None) -> None:
+        """Have *listener* told of every turn's end (see :data:`TurnEndListener`)."""
+        self._turn_end_listener = listener
+
+    @property
+    def turn_ends_in_flight(self) -> int:
+        """How many turns are ending right now (see :meth:`wait_turn_ends`)."""
+        return self._turn_ends_in_flight
+
+    async def wait_turn_ends(self) -> None:
+        """Wait until no turn is in the middle of ending.
+
+        A turn that ended is off the task table before everything its end
+        owes has been done: its terminal frame, its parent's wake, and the
+        end-of-turn listener, which may still be reading and writing storage
+        (a reply to the session that asked). This returns once all of that
+        has returned for every turn that had begun to end. Turns that are
+        still queued or running are not waited for.
+        """
+        await self._turn_ends_done.wait()
+
+    async def _notify_turn_end(
+        self, task: _RuntimeTask, status: AgentTaskStatus, *, reason: str | None
+    ) -> None:
+        if self._turn_end_listener is None:
+            return
+        try:
+            await self._turn_end_listener(
+                task.task_id,
+                task.envelope.session_key,
+                task.envelope.input_provenance,
+                status.value,
+                reason,
+            )
+        except Exception:
+            # What the listener owes (a reply to a requesting session) stays
+            # recorded; the boot reconcile settles it.
+            log.warning(
+                "task_runtime.turn_end_listener_failed", task_id=task.task_id, exc_info=True
+            )
+
+    async def task_ceiling(self, task_id: str) -> ToolAuthority | None:
+        """The authority ceiling the turn *task_id* ran under; ``None`` when it had none.
+
+        Raises ``LookupError`` when no such turn is on record (never one, or
+        its ledger row is gone): the caller must not take that for "no
+        ceiling".
+        """
+        if task_id not in self._tasks and await self._storage.get_agent_task(task_id) is None:
+            raise LookupError(f"no turn {task_id!r} on record")
+        return await self._task_ceiling(task_id)
 
     async def _task_ceiling(self, task_id: str) -> ToolAuthority | None:
         """The authority ceiling task *task_id* ran under, if it had one.
@@ -1188,6 +1276,26 @@ class TaskRuntime:
             return None
         return authority_from_stored_metadata(details.get("metadata"))
 
+    async def _task_exchange(self, task_id: str) -> dict[str, Any] | None:
+        """The exchange between sessions the turn *task_id* belongs to, as route metadata.
+
+        ``None`` when it is in none, or is on no record. Read from the live
+        task, else from the ledger row (as :meth:`_task_ceiling`).
+        """
+        live = self._tasks.get(task_id)
+        if live is not None:
+            provenance: Any = live.envelope.input_provenance
+            metadata: Any = live.envelope.metadata
+        else:
+            row = await self._storage.get_agent_task(task_id)
+            details = getattr(row, "details", None)
+            if not isinstance(details, dict):
+                return None
+            provenance = details.get("input_provenance")
+            metadata = details.get("metadata")
+        found = peer_envelope.exchange_of(provenance, metadata)
+        return peer_envelope.exchange_metadata(*found) if found is not None else None
+
     async def _send(
         self,
         session_key: str,
@@ -1198,11 +1306,15 @@ class TaskRuntime:
         idempotency_key: str | None = None,
         authority: ToolAuthority | None = None,
         owner_route: RouteEnvelope | None = None,
+        exchange: dict[str, Any] | None = None,
     ) -> TaskHandle:
         cached = self._last_envelope_by_session.get(session_key)
         if cached is not None:
             # A turn the runtime sends is derived work, never the operator's own.
             cached = without_operator_origin(cached)
+            # ... and is in the exchange of the turn that caused it (*exchange*),
+            # not in whichever one the session's last route was in.
+            cached = _in_exchange(cached, exchange)
         if authority is not None:
             # Built from the target's route (reply target, channel admission)
             # but not its authority: the cached envelope's elevation is the
@@ -1230,6 +1342,7 @@ class TaskRuntime:
                 metadata=metadata,
                 input_provenance=provenance or base.input_provenance or {"kind": "runtime_send"},
             )
+            bound = _in_exchange(bound, exchange)
             return await self.enqueue(
                 bound,
                 message,
@@ -1246,11 +1359,16 @@ class TaskRuntime:
                 session_key=session_key,
                 input_provenance=provenance or {"kind": "runtime_send"},
             )
+            envelope = _in_exchange(envelope, exchange)
             return await self.enqueue(
                 envelope,
                 message,
                 mode="followup",
                 stream_event_sink=stream_event_sink,
+                # A provenance the caller gave is this one turn's (see below):
+                # cached, the session's next plain send would carry it again,
+                # a peer's envelope and its idempotency key included.
+                update_envelope_cache=provenance is None,
                 idempotency_key=idempotency_key,
             )
         if provenance is None:
@@ -1848,6 +1966,33 @@ class TaskRuntime:
             Deadline (seconds) for the graceful drain phase.  ``None`` means
             wait indefinitely (use with care in production; set a finite value).
         """
+        try:
+            await self._stop_tasks(
+                cancel=cancel,
+                timeout=timeout,
+                graceful=graceful,
+                graceful_timeout=graceful_timeout,
+            )
+        finally:
+            # A turn's end can outlive its task (the end-of-turn listener is
+            # still settling a reply): storage must not close under it.
+            try:
+                await asyncio.wait_for(self.wait_turn_ends(), timeout=timeout)
+            except TimeoutError:
+                log.warning(
+                    "task_runtime.turn_ends_unfinished_at_shutdown",
+                    in_flight=self._turn_ends_in_flight,
+                    timeout=timeout,
+                )
+
+    async def _stop_tasks(
+        self,
+        *,
+        cancel: bool,
+        timeout: float,
+        graceful: bool,
+        graceful_timeout: float | None,
+    ) -> None:
         tasks = [
             task.asyncio_task
             for task in self._tasks.values()
@@ -2743,6 +2888,32 @@ class TaskRuntime:
         error_class: str | None = None,
         error_message: str | None = None,
     ) -> None:
+        # Counted before the task leaves the table, so a turn is at every
+        # moment either on the table or counted here (``wait_turn_ends``).
+        self._turn_ends_in_flight += 1
+        self._turn_ends_done.clear()
+        try:
+            await self._end_turn(
+                task,
+                status,
+                terminal_reason=terminal_reason,
+                error_class=error_class,
+                error_message=error_message,
+            )
+        finally:
+            self._turn_ends_in_flight -= 1
+            if self._turn_ends_in_flight == 0:
+                self._turn_ends_done.set()
+
+    async def _end_turn(
+        self,
+        task: _RuntimeTask,
+        status: AgentTaskStatus,
+        *,
+        terminal_reason: str,
+        error_class: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
         async with self._state_lock:
             if task.terminal_emitted:
                 return
@@ -2907,6 +3078,7 @@ class TaskRuntime:
             )
         finally:
             task.reported.set()
+        await self._notify_turn_end(task, status, reason=error_message or terminal_reason)
 
     async def _publish_owed_terminal_frame(
         self,
