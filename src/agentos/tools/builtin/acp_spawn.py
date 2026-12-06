@@ -39,6 +39,7 @@ from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
 from agentos.permission_modes import public_mode_name
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
+from agentos.session_messaging import service as messaging_service
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import (
     api_restricted,
@@ -1097,10 +1098,11 @@ async def send_to_acp_session(
             update_envelope_cache=False,
         )
     else:
-        handle = await runtime.send(
+        handle = await messaging_service.queue_turn(
+            runtime,
             session_key,
             message,
-            provenance={"kind": "inter_session", "source_tool": source_tool},
+            source_tool=source_tool,
             authority=authority_from_context(ctx),
         )
     return json.dumps(
