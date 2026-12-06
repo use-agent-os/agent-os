@@ -109,8 +109,10 @@ class Gateway:
     async def settle(self) -> None:
         for _ in range(50):
             await asyncio.sleep(0)
+            # A turn that ended is off ``_tasks`` while its hook still works.
+            await self.runtime.wait_turn_ends()
             await self.router.drain()
-            if all(t.reported.is_set() for t in self.runtime._tasks.values()):
+            if not self.runtime._tasks and not self.runtime.turn_ends_in_flight:
                 break
             await asyncio.sleep(0.005)
         await self.router.drain()

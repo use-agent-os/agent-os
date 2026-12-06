@@ -206,9 +206,10 @@ class World:
         """Let every queued turn, its end-of-turn hook and background settle finish."""
         for _ in range(50):
             await asyncio.sleep(0)
+            # A turn that ended is off ``_tasks`` while its hook still works.
+            await self.runtime.wait_turn_ends()
             await self.router.drain()
-            busy = [t for t in self.runtime._tasks.values() if not t.reported.is_set()]
-            if not busy:
+            if not self.runtime._tasks and not self.runtime.turn_ends_in_flight:
                 break
             await asyncio.sleep(0.005)
         await self.router.drain()
@@ -232,6 +233,82 @@ async def world() -> AsyncIterator[World]:
         await manager.create(key)
     yield World(storage, manager)
     await storage.close()
+
+
+# -- the end-of-turn hook is waited for ---------------------------------------
+
+
+async def test_settling_waits_for_an_end_of_turn_hook_that_is_slow(world: World) -> None:
+    """The hook reads storage after its turn is off the books. On a loop where
+    that read takes long (Windows), nothing else says it is still at work."""
+    read = world.router.outbox.get
+
+    async def slow(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0.05)
+        return await read(*args, **kwargs)
+
+    world.router.outbox.get = slow  # type: ignore[method-assign]
+    release = world.hold(A)
+
+    await world.ask(text="ping", wait_seconds=0)
+    release.set()
+    await world.settle()
+
+    [wake] = world.turns_on(B)
+    assert wake.message == "answer to: ping"
+
+
+async def test_shutdown_waits_for_the_end_of_turn_hook(world: World) -> None:
+    """Else storage is closed under a hook that is still settling a reply."""
+    read = world.router.outbox.get
+    reading, go_on = asyncio.Event(), asyncio.Event()
+
+    async def held(*args: Any, **kwargs: Any) -> Any:
+        reading.set()
+        await go_on.wait()
+        return await read(*args, **kwargs)
+
+    release = world.hold(A)
+    await world.ask(text="ping", wait_seconds=0)
+    world.router.outbox.get = held  # type: ignore[method-assign]
+    release.set()
+    await asyncio.wait_for(reading.wait(), timeout=5)
+    try:
+        assert world.runtime.turn_ends_in_flight == 1
+        stopping = asyncio.create_task(world.runtime.shutdown(timeout=5))
+        await asyncio.sleep(0.02)
+        assert not stopping.done()
+    finally:
+        go_on.set()
+    await asyncio.wait_for(stopping, timeout=5)
+
+    assert world.runtime.turn_ends_in_flight == 0
+    world.router.outbox.get = read  # type: ignore[method-assign]
+    await world.router.drain()
+    rows = await world.rows()
+    assert not rows[AWAITING]  # the reply was staged before the shutdown returned
+
+
+async def test_shutdown_does_not_wait_forever_for_a_hook(world: World) -> None:
+    never = asyncio.Event()
+    reading = asyncio.Event()
+
+    async def stuck(*args: Any, **kwargs: Any) -> Any:
+        reading.set()
+        await never.wait()
+
+    release = world.hold(A)
+    await world.ask(text="ping", wait_seconds=0)
+    world.router.outbox.get = stuck  # type: ignore[method-assign]
+    release.set()
+    await asyncio.wait_for(reading.wait(), timeout=5)
+
+    try:
+        await asyncio.wait_for(world.runtime.shutdown(timeout=0.05), timeout=5)
+        assert world.runtime.turn_ends_in_flight == 1
+    finally:
+        never.set()
+    await world.runtime.wait_turn_ends()
 
 
 # -- the two ways a reply arrives -------------------------------------------

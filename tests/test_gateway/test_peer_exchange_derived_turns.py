@@ -214,7 +214,8 @@ class _Runtime:
 
     async def settle(self) -> None:
         for _ in range(200):
-            if all(t.reported.is_set() for t in self.runtime._tasks.values()):
+            await self.runtime.wait_turn_ends()
+            if not self.runtime._tasks and not self.runtime.turn_ends_in_flight:
                 return
             await asyncio.sleep(0.005)
 

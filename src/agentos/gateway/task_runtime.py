@@ -591,6 +591,11 @@ class TaskRuntime:
         self._event_emitter = event_emitter
         self._terminal_listener = terminal_listener
         self._turn_end_listener: TurnEndListener | None = None
+        # Turns being taken off the books: from before a task leaves ``_tasks``
+        # until its end-of-turn listener has returned (``_mark_terminal``).
+        self._turn_ends_in_flight = 0
+        self._turn_ends_done = asyncio.Event()
+        self._turn_ends_done.set()
         self._lifecycle_listener = lifecycle_listener
         self._max_pending_per_session = max_pending_per_session
         self._max_concurrency = max_concurrency
@@ -1205,6 +1210,23 @@ class TaskRuntime:
     def set_turn_end_listener(self, listener: TurnEndListener | None) -> None:
         """Have *listener* told of every turn's end (see :data:`TurnEndListener`)."""
         self._turn_end_listener = listener
+
+    @property
+    def turn_ends_in_flight(self) -> int:
+        """How many turns are ending right now (see :meth:`wait_turn_ends`)."""
+        return self._turn_ends_in_flight
+
+    async def wait_turn_ends(self) -> None:
+        """Wait until no turn is in the middle of ending.
+
+        A turn that ended is off the task table before everything its end
+        owes has been done: its terminal frame, its parent's wake, and the
+        end-of-turn listener, which may still be reading and writing storage
+        (a reply to the session that asked). This returns once all of that
+        has returned for every turn that had begun to end. Turns that are
+        still queued or running are not waited for.
+        """
+        await self._turn_ends_done.wait()
 
     async def _notify_turn_end(
         self, task: _RuntimeTask, status: AgentTaskStatus, *, reason: str | None
@@ -1944,6 +1966,33 @@ class TaskRuntime:
             Deadline (seconds) for the graceful drain phase.  ``None`` means
             wait indefinitely (use with care in production; set a finite value).
         """
+        try:
+            await self._stop_tasks(
+                cancel=cancel,
+                timeout=timeout,
+                graceful=graceful,
+                graceful_timeout=graceful_timeout,
+            )
+        finally:
+            # A turn's end can outlive its task (the end-of-turn listener is
+            # still settling a reply): storage must not close under it.
+            try:
+                await asyncio.wait_for(self.wait_turn_ends(), timeout=timeout)
+            except TimeoutError:
+                log.warning(
+                    "task_runtime.turn_ends_unfinished_at_shutdown",
+                    in_flight=self._turn_ends_in_flight,
+                    timeout=timeout,
+                )
+
+    async def _stop_tasks(
+        self,
+        *,
+        cancel: bool,
+        timeout: float,
+        graceful: bool,
+        graceful_timeout: float | None,
+    ) -> None:
         tasks = [
             task.asyncio_task
             for task in self._tasks.values()
@@ -2831,6 +2880,32 @@ class TaskRuntime:
         )
 
     async def _mark_terminal(
+        self,
+        task: _RuntimeTask,
+        status: AgentTaskStatus,
+        *,
+        terminal_reason: str,
+        error_class: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        # Counted before the task leaves the table, so a turn is at every
+        # moment either on the table or counted here (``wait_turn_ends``).
+        self._turn_ends_in_flight += 1
+        self._turn_ends_done.clear()
+        try:
+            await self._end_turn(
+                task,
+                status,
+                terminal_reason=terminal_reason,
+                error_class=error_class,
+                error_message=error_message,
+            )
+        finally:
+            self._turn_ends_in_flight -= 1
+            if self._turn_ends_in_flight == 0:
+                self._turn_ends_done.set()
+
+    async def _end_turn(
         self,
         task: _RuntimeTask,
         status: AgentTaskStatus,
