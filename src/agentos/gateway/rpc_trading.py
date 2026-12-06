@@ -901,7 +901,14 @@ async def _trading_bridge_quote(params: dict | None, ctx: RpcContext) -> dict[st
 
 @_d.method("trading.bridge.create")
 async def _trading_bridge_create(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
-    """Create a bridge order. An agent's always parks for approval; the user's runs."""
+    """Create a bridge order. An agent's always parks for approval; the user's runs.
+
+    ``minOutRaw`` / ``expectedOutRaw`` (base units of the token that arrives)
+    are the figures of the quote the caller was shown: the order is refused
+    with ``trading.price_moved`` when the bridge no longer commits to the one
+    or expects clearly less than the other, and never commits to less than
+    ``minOutRaw`` afterwards.
+    """
     p = _params(params)
     origin, destination = _bridge_chains(p)
     size = _bridge_size(p)
@@ -917,6 +924,8 @@ async def _trading_bridge_create(params: dict | None, ctx: RpcContext) -> dict[s
             session_key=session_key,
             note=_note(p),
             wait=bool(p.get("wait")),
+            expected_out_raw=_raw_amount(p, "expectedOutRaw"),
+            min_out_raw=_raw_amount(p, "minOutRaw"),
             **size,
             **_client_order_id(service, "bridge", p),
         )

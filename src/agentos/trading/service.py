@@ -3815,6 +3815,8 @@ class TradingService:
         note: str | None,
         wait: bool = False,
         client_order_id: str | None = None,
+        expected_out_raw: int | None = None,
+        min_out_raw: int | None = None,
     ) -> dict[str, Any]:
         """Create a bridge order: quote it, then park it or run it under the guardrails.
 
@@ -3822,7 +3824,20 @@ class TradingService:
         bridge contract); the destination chain, the quote the user sees and the
         fill's progress live in ``quote_json``. From an agent the order
         always waits for a human, like a send; a manual one runs at once.
+
+        ``min_out_raw`` / ``expected_out_raw`` are the figures of the quote
+        the caller was shown and confirmed (a signed request names them, so
+        its owner read them). The firm quote taken here must commit to at
+        least the one and expect no less than the other by more than the
+        re-quote tolerance, or nothing is created (``trading.price_moved``);
+        and the order's own commit floor is never under ``min_out_raw``, so
+        the re-quote at execution is held to it too. An agent's order that is
+        sent back for a fresh approval there is then held to what its
+        approver is shown, as any bridge is.
         """
+        for name, given in (("expectedOutRaw", expected_out_raw), ("minOutRaw", min_out_raw)):
+            if given is not None and int(given) < 0:
+                raise TradingError("trading.invalid", f"{name} must not be negative")
         client_id, existing = self._lp_preflight(initiator, client_order_id)
         if existing is not None:
             return existing
@@ -3838,6 +3853,27 @@ class TradingService:
         )
         expected = quote.expected_out_raw
         floor = self._bridge_min_out(quote)
+        approved = self._bridge_approved(quote)
+        symbol = meta_out.symbol or "tokens"
+        if min_out_raw is not None and quote.min_buy_raw < min_out_raw:
+            raise TradingError(
+                "trading.price_moved",
+                "the bridge now commits to "
+                f"{format_amount(quote.min_buy_raw, meta_out.decimals)} {symbol}, less than "
+                f"the least you confirmed ({format_amount(min_out_raw, meta_out.decimals)}); "
+                "quote again",
+            )
+        if expected_out_raw is not None and expected < self._bridge_floor(expected_out_raw):
+            raise TradingError(
+                "trading.price_moved",
+                "the bridge quote moved since you confirmed (expected "
+                f"{format_amount(expected_out_raw, meta_out.decimals)}, now "
+                f"{format_amount(expected, meta_out.decimals)} {symbol}); quote again",
+            )
+        if min_out_raw is not None and min_out_raw > floor:
+            # The caller's floor is the higher one: the order commits to it.
+            floor = min_out_raw
+            approved["minOutRaw"] = str(floor)
         plan = {
             "kind": "bridge",
             "via": BRIDGE_VIA,
@@ -3846,7 +3882,7 @@ class TradingService:
             "route": route.to_dict(),
             "amountRaw": str(raw),
             "quote": self._bridge_quote_plan(quote, value),
-            "approved": self._bridge_approved(quote),
+            "approved": approved,
             "execution": {},
             "fill": {"status": None},
         }

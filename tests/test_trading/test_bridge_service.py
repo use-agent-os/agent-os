@@ -1099,3 +1099,139 @@ class TestValuedByTheEngineFeed:
         assert order["status"] == "awaiting_approval"
         assert order["valueUsd"] is None
         assert order["reason"] == "value unknown (no price); a bridge always waits"
+
+
+class TestClientFloor:
+    """``minOutRaw`` / ``expectedOutRaw``: the figures of the quote the caller confirmed."""
+
+    @staticmethod
+    async def _shown(service: TradingService) -> dict[str, Any]:
+        return await service.bridge_quote(
+            origin=BASE, destination=ROBINHOOD, token="USDC", wallet=None, amount_in="25"
+        )
+
+    async def test_the_figures_of_the_quote_just_shown_are_accepted(
+        self, fast_fill: TradingService, base_chain: FakeChain, robinhood_tokens: FakeChain
+    ) -> None:
+        service = fast_fill
+        shown = await self._shown(service)
+        order = await _bridge(
+            service,
+            token="USDC",
+            amount_in="25",
+            initiator="agent",
+            min_out_raw=int(shown["minOutRaw"]),
+            expected_out_raw=int(shown["expectedOutRaw"]),
+        )
+        assert order["status"] == "awaiting_approval", order
+        row = service.ledger.get_order(order["orderId"])
+        assert row is not None
+        approved = json.loads(row["quote_json"])["approved"]
+        # The same quote: the order's own floor is the one the caller named.
+        assert approved["minOutRaw"] == shown["minOutRaw"] == row["min_out_raw"]
+
+    async def test_a_floor_above_the_orders_own_becomes_the_orders_floor(
+        self,
+        fast_fill: TradingService,
+        base_chain: FakeChain,
+        robinhood_tokens: FakeChain,
+        fake_bridge: FakeDexBridge,
+    ) -> None:
+        """Named at what the bridge commits to, the floor leaves the re-quote no slack."""
+        service = fast_fill
+        wallet = service.test_wallet  # type: ignore[attr-defined]
+        _wire_bridge_effects(base_chain, wallet)
+        commits = int(USD_OUT * BRIDGE_COMMIT)
+        calls = 0
+
+        def a_hair_less_at_execution(quote: dict[str, Any]) -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            if calls >= 2:
+                # Half a percent: inside the 1% a bridge is otherwise allowed.
+                quote["minBuyAmount"] = str(int(int(quote["minBuyAmount"]) * 0.995))
+            return quote
+
+        fake_bridge.mutate_quote = a_hair_less_at_execution
+        order = await _bridge(service, token="USDC", amount_in="25", min_out_raw=commits)
+        row = service.ledger.get_order(order["orderId"])
+        assert row is not None
+        assert json.loads(row["quote_json"])["approved"]["minOutRaw"] == str(commits)
+        assert order["status"] == "failed" and order["reason"].startswith("trading.price_moved")
+        assert base_chain.sent == []
+
+    @pytest.mark.parametrize("field", ["min_out_raw", "expected_out_raw"])
+    async def test_a_quote_that_got_worse_since_it_was_shown_creates_nothing(
+        self,
+        field: str,
+        fast_fill: TradingService,
+        base_chain: FakeChain,
+        robinhood_tokens: FakeChain,
+        fake_bridge: FakeDexBridge,
+    ) -> None:
+        service = fast_fill
+        shown = await self._shown(service)
+        before = len(service.ledger.list_orders())
+
+        def worse(quote: dict[str, Any]) -> dict[str, Any]:
+            quote["buyAmount"] = str(int(int(quote["buyAmount"]) * 0.95))
+            quote["minBuyAmount"] = str(int(int(quote["minBuyAmount"]) * 0.95))
+            return quote
+
+        fake_bridge.mutate_quote = worse
+        named = {
+            "min_out_raw": int(shown["minOutRaw"]),
+            "expected_out_raw": int(shown["expectedOutRaw"]),
+        }
+        for initiator in ("manual", "agent"):
+            with pytest.raises(TradingError) as info:
+                await _bridge(
+                    service,
+                    token="USDC",
+                    amount_in="25",
+                    initiator=initiator,
+                    **{field: named[field]},
+                )
+            assert info.value.code == "trading.price_moved"
+            assert "quote again" in str(info.value)
+        assert len(service.ledger.list_orders()) == before
+        assert base_chain.sent == []
+
+    async def test_a_move_inside_the_tolerance_is_not_a_refusal(
+        self,
+        fast_fill: TradingService,
+        base_chain: FakeChain,
+        robinhood_tokens: FakeChain,
+        fake_bridge: FakeDexBridge,
+    ) -> None:
+        service = fast_fill
+        shown = await self._shown(service)
+        fake_bridge.out_scale = 0.999
+        order = await _bridge(
+            service,
+            token="USDC",
+            amount_in="25",
+            initiator="agent",
+            min_out_raw=int(shown["minOutRaw"]),
+            expected_out_raw=int(shown["expectedOutRaw"]),
+        )
+        assert order["status"] == "awaiting_approval", order
+        row = service.ledger.get_order(order["orderId"])
+        assert row is not None
+        # The new quote's own floor is the lower one now: the caller's holds.
+        assert row["min_out_raw"] == shown["minOutRaw"]
+
+    async def test_a_negative_figure_is_invalid(self, fast_fill: TradingService) -> None:
+        for field in ("min_out_raw", "expected_out_raw"):
+            with pytest.raises(TradingError) as info:
+                await _bridge(fast_fill, **{field: -1})
+            assert info.value.code == "trading.invalid"
+
+    async def test_without_the_figures_a_bridge_is_as_it_was(
+        self, fast_fill: TradingService, base_chain: FakeChain, robinhood_tokens: FakeChain
+    ) -> None:
+        order = await _bridge(fast_fill, token="USDC", amount_in="25", initiator="agent")
+        row = fast_fill.ledger.get_order(order["orderId"])
+        own = str(int(int(USD_OUT * BRIDGE_COMMIT) * 0.99))
+        assert row is not None and row["min_out_raw"] == own
+        assert json.loads(row["quote_json"])["approved"]["minOutRaw"] == own

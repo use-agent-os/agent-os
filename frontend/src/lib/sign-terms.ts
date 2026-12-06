@@ -1316,8 +1316,23 @@ function bridgeLines(params: Row, used: Set<string>): string[] | null {
     `Send: ${size} of ${token(params.token)}`,
     from,
     'Arrives: the same asset in the same wallet on the other chain',
-    'Least that arrives: NOT NAMED (the gateway prices the bridge when it sends)',
   ]
+  const least = params.minOutRaw
+  if (least === undefined || least === null) {
+    lines.push('Least that arrives: NOT NAMED (the gateway prices the bridge when it sends)')
+  } else {
+    if (typeof least !== 'string' || !/^\d{1,80}$/.test(least)) return null
+    used.add('minOutRaw')
+    lines.push(
+      `Least that arrives: ${least} (in the arriving token's smallest unit); refused if the bridge commits to less`,
+    )
+  }
+  const quoted = params.expectedOutRaw
+  if (quoted !== undefined && quoted !== null) {
+    if (typeof quoted !== 'string' || !/^\d{1,80}$/.test(quoted)) return null
+    used.add('expectedOutRaw')
+    lines.push(`Quoted: ${quoted} (same unit); refused if the bridge expects clearly less by now`)
+  }
   if (typeof params.note === 'string') {
     used.add('note')
     if (params.note) lines.push(`Note: "${remark(params.note)}"`)

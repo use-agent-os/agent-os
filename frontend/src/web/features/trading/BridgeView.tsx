@@ -5,8 +5,10 @@ import { t } from '@/i18n'
 import '@/i18n/en/webTrading'
 import { useConnection } from '@/stores/connection'
 import {
+  PRICE_MOVED,
   QUOTE_REFRESH_MS,
   chainName,
+  errorCode,
   errorText,
   formatAmount,
   formatUsd,
@@ -140,12 +142,20 @@ export function BridgeView({
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (!ready || !asked) return
+    if (!ready || !asked || !quote.data) return
     setProblem(null)
+    // The figures on screen go with the request: the sheet names them, and
+    // the gateway refuses the bridge if it can no longer keep to them.
+    const { minOutRaw, expectedOutRaw } = quote.data
     write.mutate(
       {
         method: 'trading.bridge.create',
-        params: { ...asked, initiator: 'manual' },
+        params: {
+          ...asked,
+          ...(minOutRaw ? { minOutRaw } : {}),
+          ...(expectedOutRaw ? { expectedOutRaw } : {}),
+          initiator: 'manual',
+        },
         done: t('webTrading.bridgeSent'),
         quiet: true,
       },
@@ -155,7 +165,11 @@ export function BridgeView({
           if ((result as { order?: Order } | null)?.order) onSubmitted()
         },
         onError: (err) => {
-          if (!isSignCancelled(err)) setProblem(errorText(err))
+          if (isSignCancelled(err)) return
+          if (errorCode(err) === PRICE_MOVED) {
+            setProblem(t('webTrading.bridgePriceMoved'))
+            void quote.refetch()
+          } else setProblem(errorText(err))
         },
       },
     )
