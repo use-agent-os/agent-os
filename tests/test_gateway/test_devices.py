@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 import socket
+import tomllib
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -457,10 +458,14 @@ def paired(tmp_path: Path) -> Any:
 
 
 @contextlib.asynccontextmanager
-async def _gateway(mode: str = "required") -> AsyncIterator[tuple[str, Any]]:
+async def _gateway(
+    mode: str = "required", *, config_path: Path | None = None
+) -> AsyncIterator[tuple[str, Any]]:
     port = _free_port()
     gateway = GatewayConfig(
-        auth=AuthConfig(mode="token", token=_TOKEN, devices=DevicesConfig(mode=mode))
+        auth=AuthConfig(mode="token", token=_TOKEN, devices=DevicesConfig(mode=mode)),
+        # A test that lets a config write through names where it lands.
+        **({"config_path": str(config_path)} if config_path is not None else {}),
     )
     app = create_gateway_app(gateway)
     server = uvicorn.Server(
@@ -720,6 +725,58 @@ async def test_a_connection_that_proved_no_operator_cannot_stop_requiring_device
         async with websockets.connect(f"ws://{host}/ws", additional_headers=_REMOTE) as ws:
             _challenge, hello = await _connect(ws)
             assert hello["auth"]["devices"] == {"mode": "required", "epoch": 0, "enroll": True}
+
+
+@pytest.mark.parametrize("method", ["config.set", "config.patch", "config.apply"])
+async def test_the_desktop_app_that_spawned_the_gateway_can_stop_requiring_devices(
+    paired: Any, tmp_path: Path, method: str
+) -> None:
+    """The other half of the test above, over the same socket: the spawn secret is the owner.
+
+    Same gateway, same three config RPCs. The connection that proves the
+    desktop app's spawn secret turns the mode off, it is saved, and the
+    gateway then stops asking for a device; the one beside it that proves
+    nothing is still refused while the mode is on.
+    """
+    get_agent_surface().set_operator_secret("spawn-secret")
+    path = tmp_path / "config.toml"
+    off: dict[str, Any] = {
+        "config.set": {"path": "auth.devices.mode", "value": "off"},
+        "config.patch": {"patches": {"auth.devices.mode": "off"}},
+    }
+    async with _gateway(config_path=path) as (host, _app):
+        async with websockets.connect(f"ws://{host}/ws") as unbound:
+            _challenge, hello = await _connect(unbound)
+            assert hello["auth"]["operator"]["proved"] is False
+            if method == "config.apply":
+                # The whole config, as the console sends it back, with one value changed.
+                shown = (await _call(unbound, "config.get"))["payload"]
+                shown["auth"]["devices"]["mode"] = "off"
+                off[method] = {"config": shown}
+            refused = await _call(unbound, method, off[method])
+            # Refused as what it is: a connection nobody vouched for counts as an agent's.
+            assert refused["ok"] is False, refused
+            assert "auth.devices" in refused["error"]["message"], refused
+        async with websockets.connect(f"ws://{host}/ws", additional_headers=_REMOTE) as far:
+            _challenge, hello = await _connect(far)
+            assert hello["auth"]["devices"]["mode"] == "required"
+
+        async with websockets.connect(f"ws://{host}/ws") as app:
+            _challenge, hello = await _connect(app, {"operatorSecret": "spawn-secret"})
+            assert hello["auth"]["operator"]["proved"] is True
+            done = await _call(app, method, off[method])
+            assert done["ok"] is True, done
+            read = await _call(app, "config.get", {"path": "auth.devices.mode"})
+            assert read["payload"] == "off", read
+        with open(path, "rb") as f:
+            assert tomllib.load(f)["auth"]["devices"]["mode"] == "off"
+        # No longer required: the token alone from another machine is Control again.
+        async with websockets.connect(f"ws://{host}/ws", additional_headers=_REMOTE) as far:
+            _challenge, hello = await _connect(far)
+            payload = hello["payload"] if "payload" in hello else hello
+            # With the mode off the hello carries no devices block at all.
+            assert "devices" not in payload["auth"]
+            assert len(payload["features"]["methods"]) > 10
 
 
 async def test_a_local_connection_cannot_take_a_device_session(paired: Any) -> None:
