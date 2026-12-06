@@ -62,7 +62,7 @@ describe('SignRequestSheet', () => {
     expect(terms).toHaveTextContent(`Wallet: ${wallet}`)
     expect(terms.querySelector('b, a')).toBeNull()
     expect(terms).toHaveTextContent('<b>Note</b>: [x](javascript:1)')
-    expect(screen.getByText('The exact values being signed')).toBeInTheDocument()
+    expect(screen.getByText(/^The exact values being signed/)).toBeInTheDocument()
     expect(screen.getByTestId('sign-rows')).toHaveTextContent('ord_1')
   })
 

@@ -866,8 +866,17 @@ export const CONFIG_KEYED_URL_MAPS: readonly string[] = ['rpc_urls']
 /** What the gateway sends in place of a stored secret, and reads back as "keep it". */
 const CONFIG_REDACTED = '[redacted]'
 
-/** A config key as the gateway compares it: lower case, "-" read as "_". */
-const configKey = (key: string): string => key.toLowerCase().replace(/-/g, '_')
+/**
+ * A key as the gateway compares it: lower case, "-" read as "_". A request's
+ * own params are written in camel case (`apiKey`, `judgeApiKey`) where the
+ * config says `api_key`, so the words of a camel-case name are split first.
+ */
+const configKey = (key: string): string =>
+  key
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase()
+    .replace(/-/g, '_')
 
 function isConfigSecretKey(key: string): boolean {
   const name = configKey(key)
@@ -928,6 +937,17 @@ function addressShown(value: string): string | null {
 const inKeyedMap = (keys: readonly string[]): boolean =>
   keys.some((key) => CONFIG_KEYED_URL_MAPS.includes(configKey(key)))
 
+/**
+ * How a value reached by `keys` is said when it is not printed: whatever
+ * sits under a secret key and holds something, and an address under a map of
+ * keyed URLs. Null for a value that is shown as it is. For every surface
+ * that prints a request's values, so none of them prints what another hides.
+ */
+export function hiddenShown(value: unknown, keys: readonly string[]): string | null {
+  if (!isEmpty(value) && isConfigSecretKey(keys.at(-1) ?? '')) return secretShown(value)
+  return typeof value === 'string' && inKeyedMap(keys) ? addressShown(value) : null
+}
+
 /** Whether anything in `value`, reached by `keys`, is said without being printed. */
 function hides(value: unknown, keys: readonly string[]): boolean {
   if (isEmpty(value)) return false
@@ -951,6 +971,7 @@ function hides(value: unknown, keys: readonly string[]): boolean {
 function flatten(value: unknown, path: string, out: string[], keys: readonly string[]): void {
   if (out.length > MAX_LINES) return
   const at = path || '(everything)'
+  const hidden = Array.isArray(value) || isRow(value) ? null : hiddenShown(value, keys)
   if (!isEmpty(value) && isConfigSecretKey(keys.at(-1) ?? '')) {
     out.push(`${at} = ${secretShown(value)}`)
     return
@@ -965,8 +986,7 @@ function flatten(value: unknown, path: string, out: string[], keys: readonly str
     value.forEach((item, index) => flatten(item, `${path}[${index}]`, out, keys))
     return
   }
-  const address = typeof value === 'string' && inKeyedMap(keys) ? addressShown(value) : null
-  out.push(`${at} = ${address ?? shown(value)}`)
+  out.push(`${at} = ${hidden ?? shown(value)}`)
 }
 
 export const DEVICES_OFF =

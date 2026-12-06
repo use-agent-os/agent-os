@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { describeParams, SignCancelled, signWithPasskey } from './passkey-request'
+import { describeParams, requestRows, SignCancelled, signWithPasskey } from './passkey-request'
 import { useSignPrompt } from './sign-prompt'
 
 const get = vi.fn<(options?: CredentialRequestOptions) => Promise<Credential | null>>()
@@ -112,6 +112,190 @@ describe('describeParams', () => {
       { path: 'note', value: '"gift\\n\\nrecipient\\n0xeeee"' },
       { path: 'name', value: '"a\\u202eb"' },
     ])
+  })
+})
+
+describe('a secret among the values', () => {
+  const KEY = 'sk-live-0123456789abcdef'
+  const HIDDEN = '(a secret, 24 characters, not shown here; this signature covers it)'
+  const WHOLE = '(a secret, not shown here; this signature covers it)'
+  const clean = (rows: unknown) => {
+    expect(JSON.stringify(rows)).not.toContain('sk-live')
+    return rows
+  }
+
+  it('is not printed for a channel entry: every secret field a channel has', () => {
+    // The fields channel_specs.py marks secret, each under its own name.
+    const secret = [
+      'token',
+      'app_token',
+      'signing_secret',
+      'manifest_token',
+      'webhook_secret_token',
+      'app_password',
+      'smtp_password',
+      'imap_password',
+    ]
+    const entry: Record<string, unknown> = { type: 'slack', name: 'ops', transport_name: 'socket' }
+    for (const field of secret) entry[field] = KEY
+    expect(
+      clean(requestRows('onboarding.channel.upsert', { entry, expectedRevision: 'r1' })),
+    ).toEqual([
+      { path: 'entry.type', value: '"slack"' },
+      { path: 'entry.name', value: '"ops"' },
+      { path: 'entry.transport_name', value: '"socket"' },
+      ...secret.map((field) => ({ path: `entry.${field}`, value: HIDDEN })),
+      { path: 'expectedRevision', value: '"r1"' },
+    ])
+    // A field left blank keeps the stored secret, and is shown as blank.
+    expect(requestRows('onboarding.channel.upsert', { entry: { name: 'tg', token: '' } })).toEqual([
+      { path: 'entry.name', value: '"tg"' },
+      { path: 'entry.token', value: '""' },
+    ])
+  })
+
+  it('is not printed for the configure forms, whose params are in camel case', () => {
+    expect(
+      clean(
+        requestRows('onboarding.provider.configure', {
+          provider: 'anthropic',
+          apiKey: KEY,
+          apiKeyEnv: 'ANTHROPIC_API_KEY',
+          baseUrl: 'https://api.anthropic.com',
+        }),
+      ),
+    ).toEqual([
+      { path: 'provider', value: '"anthropic"' },
+      { path: 'apiKey', value: HIDDEN },
+      // The name of a variable is not its value.
+      { path: 'apiKeyEnv', value: '"ANTHROPIC_API_KEY"' },
+      { path: 'baseUrl', value: '"https://api.anthropic.com"' },
+    ])
+    expect(
+      clean(
+        requestRows('onboarding.router.configure', {
+          mode: 'custom',
+          judgeApiKey: KEY,
+          jevApiKey: KEY,
+          jevApiKeyEnv: 'JEV_KEY',
+          maxTokens: 4096,
+        }),
+      ),
+    ).toEqual([
+      { path: 'mode', value: '"custom"' },
+      { path: 'judgeApiKey', value: HIDDEN },
+      { path: 'jevApiKey', value: HIDDEN },
+      { path: 'jevApiKeyEnv', value: '"JEV_KEY"' },
+      { path: 'maxTokens', value: '4096' },
+    ])
+    for (const key of ['APIKey', 'botToken', 'clientSecret', 'Bot-Token', 'API_KEY'])
+      expect(requestRows('onboarding.provider.configure', { [key]: KEY }), key).toEqual([
+        { path: key, value: HIDDEN },
+      ])
+  })
+
+  it('is not printed in the rows under a config write, in any of its shapes', () => {
+    expect(clean(requestRows('config.set', { path: 'llm.api_key', value: KEY }))).toEqual([
+      { path: 'path', value: '"llm.api_key"' },
+      { path: 'value', value: HIDDEN },
+    ])
+    expect(
+      clean(requestRows('config.set', { path: 'channels.channels', value: [{ token: KEY }] })),
+    ).toEqual([
+      { path: 'path', value: '"channels.channels"' },
+      { path: 'value[0].token', value: HIDDEN },
+    ])
+    expect(
+      clean(
+        requestRows('config.patch', {
+          patch: { llm: { api_key: KEY, model: 'm' } },
+          patches: { 'auth.token': KEY, 'trading.rpc_urls.1': 'https://h.example/v2/sk-live-K' },
+        }),
+      ),
+    ).toEqual([
+      { path: 'patch.llm.api_key', value: HIDDEN },
+      { path: 'patch.llm.model', value: '"m"' },
+      { path: 'patches["auth.token"]', value: HIDDEN },
+      {
+        path: 'patches["trading.rpc_urls.1"]',
+        value:
+          'https://h.example (and 13 more characters, not shown here: an address like this can carry a key; this signature covers it)',
+      },
+    ])
+    // Whatever sits under a secret key is hidden whole; nothing there is shown.
+    for (const value of [[KEY], { v: KEY }, 7, true])
+      expect(clean(requestRows('onboarding.channel.upsert', { entry: { token: value } }))).toEqual([
+        { path: 'entry.token', value: WHOLE },
+      ])
+    expect(
+      requestRows('onboarding.channel.upsert', { entry: { token: [], password: null } }),
+    ).toEqual([
+      { path: 'entry.token', value: '[]' },
+      { path: 'entry.password', value: 'null' },
+    ])
+  })
+
+  it('is looked for only in requests that carry settings: a trade names its token whole', () => {
+    const USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'
+    const WETH = '0x4200000000000000000000000000000000000006'
+    const whole = (method: string, params: Record<string, unknown>) => {
+      const rows = requestRows(method, params)
+      // As it was before any value was hidden: every value, as the JSON it is.
+      expect(rows, method).toEqual(describeParams(params))
+      expect(JSON.stringify(rows), method).not.toContain('not shown here')
+      return rows
+    }
+    expect(
+      whole('trading.send', { chainId: 8453, token: USDC, to: WETH, amount: '5', wallet: WETH }),
+    ).toContainEqual({ path: 'token', value: `"${USDC}"` })
+    expect(
+      whole('trading.trigger.create', { chainId: 8453, token: WETH, quote: USDC, side: 'buy' }),
+    ).toContainEqual({ path: 'token', value: `"${WETH}"` })
+    expect(
+      whole('trading.bridge.create', {
+        fromChainId: 1,
+        toChainId: 8453,
+        token: USDC,
+        toToken: USDC,
+      }),
+    ).toEqual([
+      { path: 'fromChainId', value: '1' },
+      { path: 'toChainId', value: '8453' },
+      { path: 'token', value: `"${USDC}"` },
+      { path: 'toToken', value: `"${USDC}"` },
+    ])
+    whole('trading.swap.create', {
+      sellToken: USDC,
+      buyToken: WETH,
+      fromToken: USDC,
+      pool: { token: WETH, quote_token: USDC },
+    })
+    // A request the sheet has no words for: the rows are all its owner reads.
+    expect(whole('devices.revoke', { token: 'abc', password: 'x', apiKey: 'y' })).toEqual([
+      { path: 'token', value: '"abc"' },
+      { path: 'password', value: '"x"' },
+      { path: 'apiKey', value: '"y"' },
+    ])
+    // Another method's `path` and `value` are not a config setting's.
+    expect(whole('other.method', { path: 'llm.api_key', value: 'x' })).toEqual([
+      { path: 'path', value: '"llm.api_key"' },
+      { path: 'value', value: '"x"' },
+    ])
+  })
+
+  it('is not on the sheet that saves a channel', async () => {
+    const { call } = gateway()
+    const entry = { type: 'telegram', name: 'tg', token: KEY }
+    const signing = signWithPasskey('onboarding.channel.upsert', { entry }, call)
+    const prompt = await phase('ready')
+    expect(JSON.stringify([prompt.lines, prompt.rows])).not.toContain('sk-live')
+    expect(prompt.rows).toEqual([
+      { path: 'entry.type', value: '"telegram"' },
+      { path: 'entry.name', value: '"tg"' },
+      { path: 'entry.token', value: HIDDEN },
+    ])
+    prompt.cancel()
+    await expect(signing).rejects.toBeInstanceOf(SignCancelled)
   })
 })
 
