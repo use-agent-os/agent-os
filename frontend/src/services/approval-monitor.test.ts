@@ -131,8 +131,11 @@ describe('approval-monitor service', () => {
 
   // Drain the microtask queue so awaited fetch / json promises settle before
   // the test asserts.
+  // Sending an answer is loaded on first use (`approval-answer.ts`): load it
+  // here, then let the microtasks run.
   async function flush() {
-    for (let i = 0; i < 6; i++) await Promise.resolve()
+    await import('./approval-answer')
+    for (let i = 0; i < 12; i++) await Promise.resolve()
   }
 
   describe('after a switch to another gateway', () => {

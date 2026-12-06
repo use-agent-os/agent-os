@@ -25,12 +25,8 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { apiUrl, gatewayHttpReachable } from '@/lib/api-origin'
 import { deviceSessionReady } from '@/lib/credentials'
-import {
-  isTermsChanged,
-  readUnlockStatus,
-  readUnlockTerms,
-  type UnlockStatus,
-} from '@/lib/chat-unlock'
+import type { UnlockStatus } from '@/lib/chat-unlock'
+import type { Answer } from './approval-answer'
 import { useDeviceGate } from '@/lib/device-gate'
 import { authenticatedHeaders } from '@/lib/http-auth'
 import { toast } from 'sonner'
@@ -167,7 +163,7 @@ export interface ApprovalEventSource {
   callSigned?<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>
 }
 
-type RpcCall = NonNullable<ApprovalEventSource['call']>
+export type RpcCall = NonNullable<ApprovalEventSource['call']>
 
 // The client the started monitor listens on, for the socket fallback.
 let socketRpc: ApprovalEventSource | null = null
@@ -183,7 +179,7 @@ function socketRoute(): RpcCall | null {
 }
 
 /** Settings and resolve routes by namespace, as the HTTP handlers map them. */
-function resolveMethod(namespace: string): string {
+export function resolveMethod(namespace: string): string {
   return namespace === 'plugin' ? 'plugin.approval.resolve' : 'exec.approval.resolve'
 }
 
@@ -662,110 +658,16 @@ export class ApprovalMonitor {
   ): Promise<UnlockStatus | null> {
     if (this.resolving.has(item.id)) return null
     this.resolving.add(item.id)
-    const approved =
-      action === 'once' || action === 'always' || action === 'bypass' || action === 'unlock'
-    // A once-only approval (an agent's spend) never carries "always" or an
-    // elevation, whichever surface sent it.
-    const onceOnly = isOnceOnly(item)
-    const allowAlways = action === 'always' && !onceOnly
-    const rememberIntent = allowAlways
-    const elevatedMode: ElevatedMode = action === 'bypass' && !onceOnly ? 'bypass' : ''
-    const body: Record<string, unknown> = {
-      id: item.id,
-      namespace: item.namespace || 'exec',
-      approved,
-      allowAlways,
-      rememberIntent,
-    }
-    if (elevatedMode) body.elevatedMode = elevatedMode
-    const why = !approved ? denyReason(reason) : ''
-    if (why && (item.namespace || 'exec') !== 'plugin') body.reason = why
-    let unlocked: UnlockStatus | null = null
+    let answer: Answer
     try {
-      const viaSocket = socketRoute()
-      if (action === 'unlock') {
-        // Inside the signed params or not at all: a bare `unlock` is never
-        // sent, to be refused and sent again. The terms of the unlock are
-        // signed beside it, as the gateway says it grants them now; when they
-        // changed before the answer landed, the gateway answers nothing and
-        // they are read again for the sheet to show (once).
-        const rpc = socketRpc
-        if (onceOnly || !rpc?.callSigned || !rpc.call)
-          throw new Error('This answer can only be sent signed')
-        const { namespace, ...params } = body
-        const send = async () => {
-          const terms = await readUnlockTerms(
-            (method, args) => rpc.call!(method, args),
-            item.sessionKey ?? '',
-          )
-          if (!terms) throw new Error('This chat cannot be unlocked now')
-          return rpc.callSigned!(resolveMethod(String(namespace)), {
-            ...params,
-            unlock: true,
-            unlockMode: terms.mode,
-            unlockIdleMinutes: terms.idleMinutes,
-            unlockMaxHours: terms.maxHours,
-          })
-        }
-        let result: unknown
-        try {
-          result = await send()
-        } catch (err) {
-          if (!isTermsChanged(err)) throw err
-          result = await send()
-        }
-        // The gateway names `unlock` only when it unlocked the chat.
-        const status = readUnlockStatus((result as { unlock?: unknown } | null)?.unlock)
-        unlocked = status?.unlocked ? status : null
-      } else if (viaSocket) {
-        const { namespace, ...params } = body
-        try {
-          await viaSocket(resolveMethod(String(namespace)), params)
-        } catch (err) {
-          const code = (err as { code?: unknown } | null)?.code
-          if (code !== ANSWER_CONFLICT) throw err
-          this.answeredElsewhere(item.id, (err as { details?: unknown }).details)
-          return null
-        }
-      } else {
-        const url = approvalsResolveUrl()
-        const resp = await fetch(url, {
-          method: 'POST',
-          headers: authenticatedHeaders(url, { 'Content-Type': 'application/json' }),
-          body: JSON.stringify(body),
-        })
-        if (!resp.ok) {
-          const failed = (await resp.json().catch(() => null)) as {
-            code?: unknown
-            details?: unknown
-          } | null
-          if (failed?.code !== ANSWER_CONFLICT) throw new Error('HTTP ' + resp.status)
-          this.answeredElsewhere(item.id, failed.details)
-          return null
-        }
-      }
-      if (elevatedMode) setBrowserElevated(elevatedMode)
-      this.dropLocal(item.id)
-      // outcome toast. Legacy tone is
-      // `approved ? 'info' : 'warn'`; a bypass sets approved=true → 'info', and
-      // the port maps info→toast.success. So bypass toasts success, not warning.
-      if (elevatedMode) {
-        toast.success('Permission mode: Auto', { id: 'approval-outcome', duration: 2500 })
-      } else if (unlocked) {
-        toast.success('Approval granted, chat unlocked', {
-          id: 'approval-outcome',
-          duration: 2500,
-        })
-      } else if (action === 'unlock') {
-        toast.success('Approval granted; the chat was not unlocked', {
-          id: 'approval-outcome',
-          duration: 2500,
-        })
-      } else if (approved) {
-        toast.success('Approval granted', { id: 'approval-outcome', duration: 2500 })
-      } else {
-        toast.warning('Approval denied', { id: 'approval-outcome', duration: 2500 })
-      }
+      // Sending an answer is loaded on the first one: the initial bundle only
+      // listens for approvals.
+      const { sendAnswer } = await import('./approval-answer')
+      answer = await sendAnswer(item, action, reason, {
+        route: socketRoute,
+        rpc: () => socketRpc,
+        drop: (id) => this.dropLocal(id),
+      })
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       toast.error('Approval failed: ' + message, { id: 'approval-error', duration: 4000 })
@@ -773,26 +675,15 @@ export class ApprovalMonitor {
     } finally {
       this.resolving.delete(item.id)
     }
+    if (answer.elsewhere) {
+      void this.poll()
+      return null
+    }
     // legacy re-polled after 150ms; backfill now (a bypass may have released
     // other queued items server-side). The decision is already recorded, so
     // the guard is released first and a slow backfill blocks nothing.
     await this.poll()
-    return unlocked
-  }
-
-  /** Another surface answered first, the other way: that answer stands. */
-  private answeredElsewhere(id: string, details: unknown): void {
-    this.dropLocal(id)
-    const decision = (details as { decision?: unknown } | null)?.decision
-    toast.info(
-      decision === 'approved'
-        ? 'Already approved elsewhere'
-        : decision === 'denied'
-          ? 'Already denied elsewhere'
-          : 'Already answered elsewhere',
-      { id: 'approval-outcome', duration: 3000 },
-    )
-    void this.poll()
+    return answer.unlocked
   }
 }
 

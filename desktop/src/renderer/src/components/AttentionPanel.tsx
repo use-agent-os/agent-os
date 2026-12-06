@@ -16,7 +16,7 @@ import {
 } from '@/lib/runtime-issues'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { useAttentionInbox } from '@/lib/useAttentionInbox'
-import { markActivityRead } from '@/lib/activity-inbox'
+import { markActivityRead } from '@/lib/activity-sync'
 import { t as tShared } from '@/i18n'
 import '@/i18n/en/webActivity'
 import { StatusGlyph, activityStateLabel, type ActivityState } from '@/views/activity/StatusGlyph'

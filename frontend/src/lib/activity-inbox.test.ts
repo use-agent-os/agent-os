@@ -1,15 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
 import { buildAttentionItems } from './attention-inbox'
+import { readableActivity, useActivityInbox, type ActivityItem } from './activity-inbox'
 import {
   bindActivityInbox,
   loadActivityInbox,
   markActivityRead,
   parseActivityItem,
-  readableActivity,
-  useActivityInbox,
-  type ActivityItem,
-} from './activity-inbox'
+} from './activity-sync'
 
 const wire = (
   id: string,
