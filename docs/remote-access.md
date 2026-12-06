@@ -606,7 +606,14 @@ unit) and the slippage limit, or, when the request names none, that the
 gateway's own default applies (`[trading] default_slippage_pct`). A swap
 that names a token by symbol instead of by address is not signed. The form
 shows the same swap by symbol before that; the addresses in the sheet are
-the ones to check. A liquidity
+the ones to check. Every trading request that spends from a wallet names
+it by its address, in the parameter the gateway reads: `wallets` for a
+swap (a list of addresses, each once, or `"all"`), `wallet` for everything
+else, never both (a liquidity collect or remove names the position, whose
+owner pays); and a
+term spelled two ways (`chainId` and `chain`, `to` and `recipients`) is
+refused, so the gateway never picks a wallet or reads a value the sheet did
+not show. A liquidity
 request names the position by its number (or, for a new one, the token's
 address, the fee tier, the deposit and the range as written, with what the
 notation means; a fee tier is read as the gateway reads it, so `500` is
