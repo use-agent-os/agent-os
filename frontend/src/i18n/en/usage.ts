@@ -51,7 +51,7 @@ export const usage = defineNamespace('usage', {
   quotaResetsIn: 'resets in {when}',
   quotaReset: 'reset since this reading',
   quotaStale: 'Stale',
-  quotaObserved: 'seen {when}',
+  quotaObserved: 'seen {span} ago',
   quotaDefer: 'Scheduled runs wait for the reset at {pct}% used.',
   quotaDeferOff: 'Scheduled runs never wait for a window.',
   quotaAccount: 'Account: {account}',

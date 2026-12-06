@@ -215,3 +215,11 @@ async def test_a_replace_job_does_not_take_over_on_a_used_up_window() -> None:
             release.set()
             await asyncio.gather(*list(timer._running.values()), return_exceptions=True)
             await timer.stop()
+
+
+def test_the_gates_harness_aliases_match_the_acp_registry() -> None:
+    from agentos.acp.registry import ALIASES
+    from agentos.scheduler.quota_gate import _HARNESS_ALIASES
+
+    wanted = {k: v for k, v in ALIASES.items() if v in sq.QUOTA_HARNESSES and k != v}
+    assert _HARNESS_ALIASES == wanted

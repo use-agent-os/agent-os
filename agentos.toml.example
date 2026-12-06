@@ -690,6 +690,12 @@ enabled = true
 # other directories (and their subtrees) a harness may use as its cwd:
 # allowed_cwds = ["~/Code/my-app"]
 
+# [usage]
+# Hold a scheduled agent run back until its Claude Code / Codex subscription
+# window resets once a fresh reading says the window is this full (% used).
+# 0 = never wait. Only the owner can change it. See `agentos usage quota`.
+# quota_defer_pct = 90
+
 [sandbox]
 # Per-command ephemeral sandbox + security grading.
 #

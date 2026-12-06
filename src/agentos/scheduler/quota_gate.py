@@ -19,7 +19,9 @@ from agentos.subscription_quota import QuotaDeferral, quota_deferral
 from .types import CronJob
 
 _CLI_PROVIDER_HARNESS = {"claude_cli": "claude", "codex_cli": "codex"}
-#: Grant names for the same harnesses (``agentos.acp.registry`` aliases).
+#: Grant names for the same harnesses: the ``agentos.acp.registry.ALIASES``
+#: that name a quota harness, copied so the scheduler does not import
+#: ``agentos.acp`` (a test keeps the two in step).
 _HARNESS_ALIASES = {"claude-code": "claude", "claudecode": "claude"}
 
 

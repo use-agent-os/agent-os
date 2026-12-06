@@ -98,9 +98,7 @@ export function QuotaCard({ pollMs = 60_000 }: { pollMs?: number }) {
                       <div className="mt-0.5 flex justify-between text-xs text-muted-foreground">
                         <span>{resetText(w, now)}</span>
                         <span title={w.source}>
-                          {t('usage.quotaObserved', {
-                            when: `${formatSpan(now - w.observed_at)} ago`,
-                          })}
+                          {t('usage.quotaObserved', { span: formatSpan(now - w.observed_at) })}
                         </span>
                       </div>
                     </li>
