@@ -95,7 +95,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   gateway start, the wakes still owed and the ones already sent alike, so a
   wake that was under way before the upgrade is sent once after it; the old
   table is kept, unused, and rolling `V027` back writes the wakes back to
-  it. Two things an operator can notice: the log events of a wake's retries
+  it. To go back to an earlier release, roll `V027` back before you start
+  it: the old table still holds the wakes as they were at the upgrade, so
+  without the rollback a wake already sent since then can be sent again.
+  Two things an operator can notice: the log events of a wake's retries
   are the outbox's (`turn_outbox.delivery_failed`,
   `turn_outbox.dropped_after_retries`, `turn_outbox.pruned`, each with
   `kind=subagent_wake`) rather than `subagent_wakes.*`; and the thirty
