@@ -8,7 +8,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, replace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import structlog
 
@@ -73,11 +73,35 @@ from agentos.session.keys import canonicalize_session_key, normalize_agent_id, p
 from agentos.session.naming import normalize_session_name
 from agentos.session.runtime_state import evict_session_runtime_state
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
+from agentos.tools.authority import narrow_authority
 from agentos.tools.types import OperatorOrigin, ToolAuthority
+
+if TYPE_CHECKING:
+    from agentos.gateway.routing import RouteEnvelope
 
 _d = get_dispatcher()
 log = structlog.get_logger(__name__)
 _ELEVATED_MODES = frozenset({"on", "bypass", "full"})
+
+#: The requester kind an unsigned turn from a browser's passkey session records
+#: (``tools.authority``): not one the operator checks trust.
+BROWSER_SESSION_CALLER_KIND = "device_session"
+#: The ceiling an unsigned turn from a browser's passkey session runs under
+#: (:func:`_unsigned_browser_session`). Every write, spend and reconfiguration
+#: is a signed request from that session (``rpc.device_classes``); asking the
+#: agent for one in a chat message is not a way around the signature. The
+#: ceiling records a non-operator requester, so the gates that ask whether the
+#: operator is speaking (``operator_caller``: scheduled jobs that run a script,
+#: raise a tool policy or delegate; ``operator_root``: an owner-rooted chain of
+#: subagents, schedules and coding harnesses) say no, for this turn and for
+#: every turn it starts, however many hops on. It removes no tool and lowers no
+#: elevation (``full`` is the top rank): the turn runs at ``[permissions] mode``
+#: (a hint above it is refused in :func:`_trusted_elevated_hint`, raising it is
+#: signed), and what that mode asks about is answered with a signature
+#: (``exec.approval.resolve``).
+BROWSER_SESSION_TURN_AUTHORITY = ToolAuthority(
+    caller_kind=BROWSER_SESSION_CALLER_KIND, elevated="full"
+)
 
 _ALLOWED_MEDIA_TYPES = _attachment_ingest.ALLOWED_MEDIA_TYPES
 _MAX_ATTACHMENT_BYTES = _attachment_ingest.MAX_ATTACHMENT_BYTES
@@ -225,13 +249,46 @@ def _recognized_agent(ctx: RpcContext) -> bool:
     return recognized_agent(ctx) is not None
 
 
+def _unsigned_browser_session(ctx: RpcContext) -> bool:
+    """Whether this call comes from a browser's passkey session, unsigned.
+
+    That session alone reads and chats; everything that spends, reveals or
+    reconfigures is signed (``rpc.device_classes``), so its unsigned turn is not
+    the operator's own (:func:`_operator_origin`) and runs under
+    :data:`BROWSER_SESSION_TURN_AUTHORITY`. A ``device`` connection (a desktop app or
+    CLI that signed the handshake with its own key) is not one.
+    """
+    return getattr(ctx.access, "operator_via", None) == "device_session" and ctx.signed is None
+
+
+def rpc_turn_authority(
+    ctx: RpcContext, authority: ToolAuthority | None = None
+) -> ToolAuthority | None:
+    """The ceiling a turn this request starts, queues, continues or wakes runs under.
+
+    Every RPC that puts a turn on a session takes its ceiling from here
+    (``sessions.send`` and ``chat.send``, ``goal.command``; a test holds every
+    method a browser's passkey session may call unsigned to it). For such a
+    request (:func:`_unsigned_browser_session`) it is
+    :data:`BROWSER_SESSION_TURN_AUTHORITY`, narrowed by *authority*: who asked is
+    carried to the work the turn starts (the ceiling's ``caller_kind``), and the
+    turn is not the operator's (its origin is withheld too, :func:`_operator_origin`;
+    a turn the runtime sends never has one). Any other request: *authority* as given.
+    """
+    if not _unsigned_browser_session(ctx):
+        return authority
+    return narrow_authority(BROWSER_SESSION_TURN_AUTHORITY, authority)
+
+
 def _operator_origin(ctx: RpcContext, source_hint: dict[str, Any]) -> OperatorOrigin | None:
     """The proved operator behind this ``sessions.send``, or ``None``.
 
     Only an admitted Control connection with no agent binding that the gateway saw
     prove the operator (``AccessContext.operator_via``) is the operator's own. Any
     agent binding, ``unbound`` included, and any connection that proved nothing is not,
-    whatever ``_source`` claims.
+    whatever ``_source`` claims. Nor is a browser's passkey session sending
+    unsigned (:func:`_unsigned_browser_session`): its proof at connect is enough to
+    chat, not to stand for the operator; a signed send is the operator's.
     """
     from agentos.gateway.agent_surface import agent_binding
 
@@ -242,6 +299,7 @@ def _operator_origin(ctx: RpcContext, source_hint: dict[str, Any]) -> OperatorOr
         or access.surface is not ConnectionSurface.CONTROL
         or agent_binding(ctx) is not None
         or not via
+        or _unsigned_browser_session(ctx)
     ):
         return None
     if via == "desktop":
@@ -1165,8 +1223,9 @@ _PERSISTED_IDEMPOTENCY_SCAN = 50
 #: ``steer_fallback`` of an explicit ``steer`` send that interrupted instead:
 #: it carries attachments (they need a new turn's setup), or the session has
 #: no running turn that takes steering messages (nothing runs, a turn still
-#: starting, a coding-harness turn). ``operator_turn`` is the exception: the running turn
-#: is the operator's and the sender is not, so the message queues behind it (``followup``).
+#: starting, a coding-harness turn). ``operator_turn`` is the exception: the sender is not
+#: the operator and the running turn has other standing than the sender's (the operator's,
+#: or another ceiling), so the message queues behind it (``followup``).
 STEER_FALLBACK_ATTACHMENTS = "attachments"
 STEER_FALLBACK_NO_STEERABLE_TURN = "no_steerable_turn"
 STEER_FALLBACK_OPERATOR_TURN = "operator_turn"
@@ -1178,12 +1237,15 @@ def _steer_fallback_reason(
     *,
     requested_mode: object,
     has_attachments: bool,
-    sender_is_operator: bool = True,
+    sender: RouteEnvelope,
 ) -> str | None:
     """``None`` when a send joins the running turn as a steering message.
 
-    Only the operator's own connection steers a turn the operator started: a message
-    from any other connection would be read under that turn's authority.
+    A steering message is read under the running turn's authority. The operator's own
+    connection (*sender* carries an operator origin) steers any turn; any other sender
+    only a turn of the same standing as its own (``TaskRuntime.running_turn_admits``:
+    the rule for merging queued messages), never one the operator started, a goal or
+    wake turn of the operator's, or a turn under another ceiling.
 
     Otherwise, for an explicit ``steer`` send, why it falls back to
     interrupt (a ``STEER_FALLBACK_*`` value); ``""`` for any other mode.
@@ -1203,9 +1265,10 @@ def _steer_fallback_reason(
         accepted = False
     if not accepted:
         return STEER_FALLBACK_NO_STEERABLE_TURN
-    is_operators = getattr(task_runtime, "running_turn_is_operators", None)
-    if not sender_is_operator and callable(is_operators) and is_operators(session_key):
-        return STEER_FALLBACK_OPERATOR_TURN
+    if sender.runtime_state.operator_origin is None:
+        admits = getattr(task_runtime, "running_turn_admits", None)
+        if not callable(admits) or not admits(session_key, sender):
+            return STEER_FALLBACK_OPERATOR_TURN
     return None
 
 
@@ -1407,6 +1470,7 @@ async def _sessions_send_impl(
         # An agent's own connection may still run a console turn, but the chain it
         # starts is not yours (``authority.operator_root``).
         route_envelope.runtime_state.agent_connection = _recognized_agent(ctx)
+    authority = rpc_turn_authority(ctx, authority)
     if authority is not None:
         from agentos.tools.authority import AUTHORITY_METADATA_KEY, authority_to_metadata
 
@@ -1445,7 +1509,7 @@ async def _sessions_send_impl(
         key,
         requested_mode=params.get("queueMode") or params.get("queue_mode"),
         has_attachments=bool(raw_attachments),
-        sender_is_operator=route_envelope.runtime_state.operator_origin is not None,
+        sender=route_envelope,
     )
     steer_running_turn = steer_fallback is None
 
