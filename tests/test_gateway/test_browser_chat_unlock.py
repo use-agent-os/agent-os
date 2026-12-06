@@ -723,6 +723,32 @@ async def test_a_locked_browser_turn_asks_before_a_git_commit(
     assert _commits(ws) == 1, out
 
 
+@posix_shell
+async def test_an_approved_git_commit_is_spent_on_the_files_it_named_only(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    from agentos.tools.builtin import git
+
+    ws = layout["workspace"]
+    _repo(ws)
+    (ws / "other.txt").write_text("y", encoding="utf-8")
+    locked = await _turn(_conn(owner, _RecordingTurnRunner(), _session(owner)))
+
+    def commit(files: list[str], approval_id: str | None = None) -> Any:
+        return lambda: git.git_commit("m", files=files, workdir=str(ws), approval_id=approval_id)
+
+    asked = json.loads(await _tool(locked, ws, commit(["change.txt"])))
+    assert asked["command"] == "git commit -m 'm' -- change.txt"
+    get_approval_queue().resolve(asked["approval_id"], True)
+
+    with pytest.raises(shell.ToolError, match="does not match"):
+        await _tool(locked, ws, commit(["other.txt"], asked["approval_id"]))
+    assert _commits(ws) == 0
+    await _tool(locked, ws, commit(["change.txt"], asked["approval_id"]))
+    assert _commits(ws) == 1
+
+
 async def test_a_locked_browser_turn_asks_before_installing_skill_dependencies(
     owner: Browser,
     layout: dict[str, Path],  # noqa: F811

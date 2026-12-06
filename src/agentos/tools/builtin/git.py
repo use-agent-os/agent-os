@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -306,7 +307,14 @@ async def git_commit(
     # It writes the repository and runs its hooks: decided like a command.
     from agentos.tools.builtin.shell import command_permission
 
-    shown = f"git commit -m {message!r}" + (" (all changes)" if files is None else "")
+    # What it commits is part of what is approved: the files, by name.
+    if files is None:
+        staged = " (all changes)"
+    elif files:
+        staged = " -- " + " ".join(shlex.quote(str(path)) for path in files)
+    else:
+        staged = " (staged changes)"
+    shown = f"git commit -m {message!r}{staged}"
     refusal = await command_permission("git_commit", shown, workdir=cwd, approval_id=approval_id)
     if refusal is not None:
         return json.dumps(refusal)
