@@ -24,7 +24,7 @@ three modes of its own, decided by :func:`decide_mode`:
 
 ``steer`` and ``preempt`` drive a turn someone else started, so they need more
 than being allowed to send: ``[session_access] control`` (:class:`Control`),
-a running turn that is not the operator's own, and standing over it. A send
+a running turn that is not a person's own, and standing over it. A send
 that lacks any of these is not refused: it becomes a ``followup`` and says
 why. Stopping a turn without sending anything (:func:`decide_cancel`) is
 refused instead. The console's ``interrupt`` is not offered to sessions: it
@@ -58,17 +58,22 @@ REASON_OWNER_TURN = "operator_turn"
 REASON_NOT_STEERABLE = "no_steerable_turn"
 REASON_NOT_COVERED = "authority_not_covered"
 REASON_NO_STANDING = "no_standing"
+#: Set by the task runtime (``TaskHandle.mode_reason``), not decided here.
+REASON_TURN_CHANGED = "running_turn_changed"
 
 _EXPLAINED = {
     REASON_IDLE: "no turn is running there",
     REASON_NOT_ALLOWED: "[session_access] control does not let this session drive that one",
-    REASON_OWNER_TURN: "the running turn is the operator's own",
+    REASON_OWNER_TURN: "the running turn is a person's own (typed, sent in a chat, or "
+    "scheduled), not one a session or the runtime started",
     REASON_NOT_STEERABLE: "the running turn takes no steering messages (it is still starting, "
     "or it is a coding-harness turn)",
     REASON_NOT_COVERED: "the running turn may do more than this session, and a steering message "
     "would be acted on with its authority",
     REASON_NO_STANDING: "this session neither started that session nor shares the running "
     "turn's authority",
+    REASON_TURN_CHANGED: "the turn that was running there ended before this message was "
+    "queued, and another had begun",
 }
 
 
@@ -96,8 +101,10 @@ class RunningTurn:
     task_id: str
     #: It takes steering messages (an agent turn past its start).
     steerable: bool = False
-    #: The operator started it themself: typed it, or it runs on their console
-    #: with nobody else's ceiling.
+    #: A person's own turn: its input is not derived (not another session's
+    #: message, a subagent's task, a wake or other text the runtime queued).
+    #: Typed on a console, sent in a chat channel or through the API, or
+    #: scheduled. Nobody drives it.
     owner_turn: bool = False
     #: The sender's authority covers the turn's (``tools.authority.authority_covers``).
     covered: bool = False

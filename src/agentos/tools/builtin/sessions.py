@@ -37,7 +37,7 @@ from agentos.tools.authority import (
 )
 from agentos.tools.policy_runtime import private_memory_read_tools_blocked
 from agentos.tools.registry import tool
-from agentos.tools.session_access import caller_of, sender_of
+from agentos.tools.session_access import caller_of, peer_turn_of, sender_of
 from agentos.tools.session_access import rules as _access_rules
 from agentos.tools.types import (
     CallerKind,
@@ -666,6 +666,31 @@ async def _control(ctx: ToolContext | None, mgr: Any, session_key: str) -> messa
     )
 
 
+def refuse_kill_under_a_persons_turn(runtime: Any, session_key: str) -> None:
+    """``subagents kill`` ends a subagent the caller started, not a person's turn on it.
+
+    Ending the session stops whatever runs there. A turn a person started on
+    the subagent (typed into it, sent from a chat, scheduled) is theirs: the
+    rule that keeps a session from stopping such a turn
+    (``queue_modes.decide_cancel``) keeps a kill from it too. The caller's
+    standing is its having spawned the subagent, checked before this.
+    """
+    look = getattr(runtime, "running_turn_for", None)
+    if not callable(look):
+        return
+    running = look(session_key, authority_from_context(current_tool_context.get()))
+    if running is None:
+        return
+    refusal = messaging_modes.decide_cancel(
+        running, messaging_modes.Control(allowed=True, ancestor=True)
+    )
+    if refusal is not None:
+        raise SafeToolError(
+            f"Cannot kill '{session_key}' now: {messaging_modes.explain(refusal)}. It ends when"
+            " that turn does; try again then."
+        )
+
+
 def _mode_fields(
     result: messaging_service.SendResult,
     requested: str,
@@ -722,7 +747,7 @@ async def sessions_cancel(session_key: str, task_id: str | None = None) -> str:
         mgr = _get_session_manager()
         runtime = _get_task_runtime()
         key = canonicalize_session_key(session_key)
-        sender = sender_of(ctx)
+        sender = sender_of(ctx, runtime)
         if task_id:
             status = await messaging_service.withdraw(
                 runtime=runtime,
@@ -779,7 +804,7 @@ _PENDING_INLINE_ONLY = (
 
 async def _sender(ctx: ToolContext | None, mgr: Any) -> messaging_service.Sender | None:
     """The calling turn as a sender: who it is, its exchange, how it takes replies."""
-    sender = sender_of(ctx)
+    sender = sender_of(ctx, _task_runtime)
     if sender is None or ctx is None:
         return sender
     session_id = None
@@ -1268,7 +1293,7 @@ async def sessions_spawn(
             parent_collects=parent_collects,
             # A child of a turn another session's message started is still
             # in that exchange.
-            peer_exchange=ctx.peer_conversation if ctx else None,
+            peer_exchange=peer_turn_of(ctx, task_runtime),
         )
         handle = await task_runtime.enqueue(
             envelope,

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -28,12 +29,23 @@ from agentos.session.models import AgentTaskRecord, AgentTaskStatus
 from agentos.session.storage import SessionStorage
 from agentos.session_messaging import envelope, replies
 from agentos.session_messaging.outbox import AWAITING, DROPPED, PENDING, DurableOutbox
-from agentos.tools.authority import authority_from_context
+from agentos.tools.authority import (
+    AUTHORITY_METADATA_KEY,
+    authority_from_context,
+    authority_to_metadata,
+)
 from agentos.tools.builtin import agents as agents_tool
 from agentos.tools.builtin import sessions as sessions_tool
 from agentos.tools.policy_config import _TOOL_GROUPS
 from agentos.tools.registry import get_default_registry
-from agentos.tools.types import SafeToolError, ToolContext, ToolError, current_tool_context
+from agentos.tools.types import (
+    CallerKind,
+    OperatorOrigin,
+    SafeToolError,
+    ToolContext,
+    ToolError,
+    current_tool_context,
+)
 
 PARENT = "agent:main:webchat:parent"
 CHILD = "agent:main:subagent:child"
@@ -284,22 +296,261 @@ async def test_steer_into_a_turn_with_more_authority_waits_its_turn(gateway: Gat
     await gateway.runtime.wait(work.task_id, timeout=2)
 
 
-async def test_control_none_turns_every_steer_into_a_followup(
-    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+CALLERS = {
+    "agent": {},
+    "web_console": {"caller_kind": CallerKind.WEB},
+    "cli_console": {"caller_kind": CallerKind.CLI},
+    "proved_operator": {
+        "caller_kind": CallerKind.WEB,
+        "operator_origin": OperatorOrigin(surface="web"),
+    },
+    "agent_connection": {"caller_kind": CallerKind.WEB, "agent_connection": True},
+}
+
+
+@pytest.mark.parametrize("caller", sorted(CALLERS))
+@pytest.mark.parametrize("mode", ["steer", "preempt"])
+async def test_control_none_binds_every_caller_the_console_agent_included(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch, caller: str, mode: str
 ) -> None:
     monkeypatch.setattr(
         sessions_tool,
         "_gateway_config",
         GatewayConfig.model_validate({"session_access": {"control": "none"}}),
     )
-    work = await gateway.running_on(_child_route())
+    ctx = _parent(**CALLERS[caller])
+    work = await gateway.running_on(_child_route(ctx))
 
-    out = await _send(_parent(), mode="steer")
+    out = await _send(ctx, mode=mode)
 
     assert (out["mode"], out["mode_reason"]) == ("followup", "control_not_allowed")
     assert "none" in out["mode_note"]
+    with pytest.raises(SafeToolError, match="none"):
+        await _cancel(ctx)
+    assert gateway.status(work) == AgentTaskStatus.RUNNING
+    assert gateway.took == []
     gateway.hold["work"].set()
     await gateway.runtime.wait(work.task_id, timeout=2)
+
+
+@pytest.mark.parametrize("caller", ["web_console", "cli_console", "proved_operator"])
+async def test_the_console_agent_does_not_drive_a_session_it_did_not_spawn(
+    gateway: Gateway, caller: str
+) -> None:
+    """The default (``tree``) is asked of the operator's console too."""
+    ctx = _parent(**CALLERS[caller])
+    ceiling = authority_from_context(ctx)
+    work = await gateway.running_on(
+        build_subagent_route_envelope(
+            session_key=STRANGER, parent_session_key="agent:other:main", authority=ceiling
+        )
+    )
+
+    out = await _send(ctx, session_key=STRANGER, mode="steer", message="a hint")
+
+    assert (out["mode"], out["mode_reason"]) == ("followup", "control_not_allowed")
+    with pytest.raises(SafeToolError, match="did not spawn"):
+        await _cancel(ctx, session_key=STRANGER)
+    gateway.check.set()
+    await asyncio.sleep(0.02)
+    assert gateway.took == [None]
+    assert gateway.status(work) == AgentTaskStatus.RUNNING
+    gateway.hold["work"].set()
+    await gateway.runtime.wait(work.task_id, timeout=2)
+
+
+@pytest.mark.parametrize("caller", sorted(CALLERS))
+async def test_no_caller_steers_or_stops_its_own_session(gateway: Gateway, caller: str) -> None:
+    ctx = _parent(**CALLERS[caller])
+    route = replace(
+        _child_route(ctx), session_key=PARENT, input_provenance={"kind": "runtime_send"}
+    )
+    work = await gateway.running_on(route)
+
+    out = await _send(ctx, session_key=PARENT, mode="preempt")
+
+    assert (out["mode"], out["mode_reason"]) == ("followup", "control_not_allowed")
+    with pytest.raises(SafeToolError, match="its own"):
+        await _cancel(ctx, session_key=PARENT)
+    assert gateway.status(work) == AgentTaskStatus.RUNNING
+    gateway.hold["work"].set()
+    await gateway.runtime.wait(work.task_id, timeout=2)
+
+
+# -- a person's turn on a session the caller spawned ---------------------------------
+
+
+def _persons_turn(kind: str) -> RouteEnvelope:
+    """A turn a person started on the child: its parent has no say over it."""
+    source, provenance = {
+        "channel": (SourceKind.CHANNEL, "channel_message"),
+        "cron": (SourceKind.CRON, "cron_job"),
+        "device_session": (SourceKind.WEB, "web_message"),
+        "console": (SourceKind.WEB, "web_message"),
+    }[kind]
+    route = RouteEnvelope(
+        source_kind=source,
+        source_name=source.value,
+        agent_id="main",
+        session_key=CHILD,
+        input_provenance={"kind": provenance},
+    )
+    if kind == "device_session":
+        # A browser signed in with a passkey: the console under a device ceiling.
+        ceiling = authority_from_context(_parent(allowed_tools=frozenset({"read_file"})))
+        route = replace(
+            route,
+            metadata={**route.metadata, AUTHORITY_METADATA_KEY: authority_to_metadata(ceiling)},
+        )
+    return route
+
+
+@pytest.mark.parametrize("kind", ["channel", "cron", "device_session", "console"])
+async def test_a_parent_does_not_drive_a_persons_turn_on_its_child(
+    gateway: Gateway, kind: str
+) -> None:
+    work = await gateway.running_on(_persons_turn(kind))
+
+    for mode in ("steer", "preempt"):
+        out = await _send(_parent(), mode=mode, message=f"{mode} it")
+        assert (out["mode"], out["mode_reason"]) == ("followup", "operator_turn"), mode
+    with pytest.raises(SafeToolError, match="a person's own"):
+        await _cancel(_parent())
+
+    gateway.check.set()
+    await asyncio.sleep(0.02)
+    assert gateway.took == [None]
+    assert gateway.status(work) == AgentTaskStatus.RUNNING
+    gateway.hold["work"].set()
+    await gateway.runtime.wait(work.task_id, timeout=2)
+    assert gateway.status(work) == AgentTaskStatus.SUCCEEDED
+
+
+# -- the turn changes while a message is being sent ------------------------------------
+
+
+class _SwapsTheTurn:
+    """Counts the message, and meanwhile the running turn ends and a person's begins."""
+
+    def __init__(self, gateway: Gateway, inner: Any) -> None:
+        self.gateway = gateway
+        self.inner = inner
+        self.typed: Any = None
+
+    async def count_peer_message(self, *args: Any, **kwargs: Any) -> Any:
+        gw = self.gateway
+        if self.typed is None:
+            gw.holding("typed")
+            self.typed = await gw.runtime.enqueue(_persons_turn("console"), "typed")
+            gw.hold["work"].set()
+            await asyncio.wait_for(gw.started["typed"].wait(), timeout=2)
+        return await self.inner.count_peer_message(*args, **kwargs)
+
+
+async def test_a_preempt_decided_against_one_turn_does_not_stop_the_next(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = await gateway.running_on(_child_route())
+    swap = _SwapsTheTurn(gateway, gateway.storage)
+    monkeypatch.setattr(sessions_tool, "_peer_counter", swap)
+
+    out = await _send(_parent(), mode="preempt")
+
+    assert (out["mode"], out["mode_reason"]) == ("followup", "running_turn_changed")
+    assert "ended" in out["mode_note"]
+    assert gateway.status(work) == AgentTaskStatus.SUCCEEDED
+    assert gateway.status(swap.typed) == AgentTaskStatus.RUNNING
+    gateway.hold["typed"].set()
+    await gateway.settle()
+    assert gateway.status(swap.typed) == AgentTaskStatus.SUCCEEDED
+    assert gateway.messages_on(CHILD) == ["work", "typed", "new instruction"]
+
+
+async def test_a_cancel_decided_against_one_turn_does_not_stop_the_next(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = await gateway.running_on(_child_route())
+    real = gateway.runtime.preempt
+    typed: list[Any] = []
+
+    async def preempt_later(session_key: str, **kwargs: Any) -> Any:
+        gateway.holding("typed")
+        typed.append(await gateway.runtime.enqueue(_persons_turn("console"), "typed"))
+        gateway.hold["work"].set()
+        await asyncio.wait_for(gateway.started["typed"].wait(), timeout=2)
+        return await real(session_key, **kwargs)
+
+    monkeypatch.setattr(gateway.runtime, "preempt", preempt_later)
+
+    with pytest.raises(SafeToolError, match="no turn is running"):
+        await _cancel(_parent())
+
+    assert gateway.status(work) == AgentTaskStatus.SUCCEEDED
+    assert gateway.status(typed[0]) == AgentTaskStatus.RUNNING
+    gateway.hold["typed"].set()
+    await gateway.settle()
+
+
+# -- a steered turn is in the steering message's exchange ---------------------------------
+
+
+async def test_a_turn_that_was_steered_sends_on_in_that_exchange(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Parent steers, child sends back, parent steers again: one exchange, with its limits."""
+    monkeypatch.setattr(
+        sessions_tool,
+        "_gateway_config",
+        GatewayConfig.model_validate({"session_access": {"max_exchange_hops": 3}}),
+    )
+    work = await gateway.running_on(_child_route())
+    child = ToolContext(session_key=CHILD, agent_id="main", task_id=work.task_id)
+
+    steer = await _send(_parent(), mode="steer", message="a hint")
+    assert steer["mode"] == "steer"
+    gateway.check.set()
+    await gateway.runtime.wait(steer["task_id"], timeout=2)
+    [taken] = gateway.took
+    assert taken is not None
+
+    # What the child sends from the steered turn is hop 2 of the parent's conversation.
+    grandchild = "agent:main:subagent:grandchild"
+    await gateway.manager.create(grandchild)
+    await gateway.storage.conn.execute(
+        "UPDATE sessions SET spawned_by = ? WHERE session_key = ?", (CHILD, grandchild)
+    )
+    await gateway.storage.conn.commit()
+    on = await _send(child, session_key=grandchild, message="pass it on")
+    records = gateway.ledger.records
+    sent = envelope.from_provenance(records[on["task_id"]].details["input_provenance"])
+    steered = envelope.from_provenance(records[steer["task_id"]].details["input_provenance"])
+    assert sent is not None and steered is not None
+    assert (sent.conversation_id, sent.hop) == (steered.conversation_id, 2)
+
+    # A message steered in deeper moves the turn deeper: the limit holds.
+    deep = replace(steered, hop=3, idempotency_key="peer:t:deep")
+    again = await gateway.runtime.send(
+        CHILD,
+        "and this",
+        provenance=deep.to_provenance(),
+        authority=authority_from_context(_parent()),
+        mode="steer",
+        deferred_input=_written("and this"),
+    )
+    gateway.check.set()
+    await gateway.runtime.wait(again.task_id, timeout=2)
+    with pytest.raises(SafeToolError, match="3 messages deep"):
+        await _send(child, session_key=grandchild, message="once more")
+
+    gateway.hold["work"].set()
+    await gateway.settle()
+
+
+def _written(text: str) -> Any:
+    async def _write() -> tuple[str, str | None]:
+        return text, "m-steer"
+
+    return _write
 
 
 # -- preempt ---------------------------------------------------------------------
@@ -315,7 +566,8 @@ async def test_preempt_stops_the_running_turn_and_gets_the_answer(gateway: Gatew
     assert out["reply"] == "answer to: new instruction"
     await gateway.settle()
     assert gateway.status(work) == AgentTaskStatus.CANCELLED
-    assert gateway.ledger.records[work.task_id].details["cancellation"]["source"] == "preempt"
+    cancellation = gateway.ledger.records[work.task_id].details["cancellation"]
+    assert cancellation["source"] == "preempt_by_parent"
     assert gateway.status(queued) == AgentTaskStatus.SUCCEEDED
     assert gateway.messages_on(CHILD) == ["work", "new instruction", "queued by someone else"]
 
@@ -331,7 +583,11 @@ async def test_a_session_does_not_preempt_the_operators_turn_even_when_pairs_all
         ),
     )
     operator_turn = RouteEnvelope(
-        source_kind=SourceKind.WEB, source_name="web", agent_id="other", session_key=STRANGER
+        source_kind=SourceKind.WEB,
+        source_name="web",
+        agent_id="other",
+        session_key=STRANGER,
+        input_provenance={"kind": "web_message"},
     )
     work = await gateway.running_on(operator_turn)
 
@@ -339,7 +595,7 @@ async def test_a_session_does_not_preempt_the_operators_turn_even_when_pairs_all
 
     assert (out["mode"], out["mode_reason"]) == ("followup", "operator_turn")
     assert gateway.status(work) == AgentTaskStatus.RUNNING
-    with pytest.raises(SafeToolError, match="operator"):
+    with pytest.raises(SafeToolError, match="a person's own"):
         await _cancel(_parent(), session_key=STRANGER)
     assert gateway.status(work) == AgentTaskStatus.RUNNING
     gateway.hold["work"].set()
@@ -390,10 +646,25 @@ async def test_cancel_stops_the_running_turn_and_leaves_the_queue(gateway: Gatew
     await gateway.settle()
     assert gateway.status(work) == AgentTaskStatus.CANCELLED
     cancellation = gateway.ledger.records[work.task_id].details["cancellation"]
-    assert cancellation == {"source": "preempt", "reason": f"stopped_by:{PARENT}"}
+    assert cancellation == {"source": "preempt_by_parent", "reason": f"stopped_by:{PARENT}"}
     assert gateway.status(queued) == AgentTaskStatus.SUCCEEDED
     # The session is still open.
     assert (await _send(_parent(), wait_seconds=5))["status"] == "replied"
+
+
+async def test_cancel_stops_a_turn_still_running_on_a_closed_session(gateway: Gateway) -> None:
+    """Closing ends what a session is sent, not the right to stop what it runs."""
+    work = await gateway.running_on(_child_route())
+    await gateway.storage.conn.execute(
+        "UPDATE sessions SET lifecycle = 'closed' WHERE session_key = ?", (CHILD,)
+    )
+    await gateway.storage.conn.commit()
+
+    out = await _cancel(_parent())
+
+    assert out["status"] == "stopped" and out["task_id"] == work.task_id
+    await gateway.settle()
+    assert gateway.status(work) == AgentTaskStatus.CANCELLED
 
 
 async def test_cancel_with_nothing_running_says_so(gateway: Gateway) -> None:
@@ -520,3 +791,47 @@ async def test_subagents_steer_on_an_idle_subagent_starts_a_turn_and_says_so(
 
 async def test_tool_errors_are_tool_errors() -> None:
     assert issubclass(SafeToolError, ToolError)
+
+
+# -- subagents kill -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["channel", "cron", "device_session", "console"])
+async def test_kill_does_not_end_a_persons_turn_on_the_subagent(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    monkeypatch.setattr(agents_tool, "_get_session_manager", lambda: gateway.manager)
+    monkeypatch.setattr(agents_tool, "_get_task_runtime", lambda: gateway.runtime)
+    work = await gateway.running_on(_persons_turn(kind))
+
+    with pytest.raises(ToolError, match="a person's own"):
+        await _subagents(_parent(), action="kill", session_key=CHILD)
+
+    assert gateway.status(work) == AgentTaskStatus.RUNNING
+    row = await gateway.manager.get_session(CHILD)
+    assert row is not None and row.status != "killed"
+    # Once that turn is over the subagent is the caller's to end again.
+    gateway.hold["work"].set()
+    await gateway.runtime.wait(work.task_id, timeout=2)
+    out = await _subagents(_parent(), action="kill", session_key=CHILD)
+    assert out["status"] in ("killed", "closed")
+
+
+async def test_kill_still_ends_a_subagents_own_run_whatever_control_says(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ending a subagent you started is not steering it: ``control`` does not gate it."""
+    monkeypatch.setattr(agents_tool, "_get_session_manager", lambda: gateway.manager)
+    monkeypatch.setattr(agents_tool, "_get_task_runtime", lambda: gateway.runtime)
+    monkeypatch.setattr(
+        sessions_tool,
+        "_gateway_config",
+        GatewayConfig.model_validate({"session_access": {"control": "none"}}),
+    )
+    work = await gateway.running_on(_child_route())
+
+    out = await _subagents(_parent(), action="kill", session_key=CHILD)
+
+    assert out["status"] == "killed"
+    await gateway.settle()
+    assert gateway.status(work) == AgentTaskStatus.CANCELLED

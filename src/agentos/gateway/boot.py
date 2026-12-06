@@ -3739,8 +3739,17 @@ async def start_gateway_server(
 
         return await stop_turn_children(task_runtime, svc.session_manager, session_key, task_id)
 
+    def _note_turn_stop(session_key: str, by: str) -> None:
+        # A coding-harness turn records who stopped it on the turn itself.
+        from agentos.acp.manager import get_acp_manager
+        from agentos.session.keys import is_acp_key
+
+        acp = get_acp_manager()
+        if acp is not None and is_acp_key(session_key):
+            acp.note_stop(session_key, by)
+
     # A turn that is preempted takes what it started down with it.
-    task_runtime.set_turn_children_stopper(_stop_turn_children)
+    task_runtime.set_turn_children_stopper(_stop_turn_children, note_stop=_note_turn_stop)
     from agentos.tools.builtin.sessions import set_peer_exchange, set_task_runtime
 
     set_task_runtime(task_runtime)

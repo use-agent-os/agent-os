@@ -46,6 +46,7 @@ from .envelope import (
     FOLLOWUP,
     INTER_SESSION_KIND,
     NOTIFY,
+    PREEMPT,
     REQUEST,
     STEER,
     PeerEnvelope,
@@ -246,12 +247,16 @@ async def queue_turn(
     authority: Any,
     once: bool = False,
     deferred_input: Any = None,
+    running_task_id: str | None = None,
 ) -> TaskHandleLike:
     """Queue *message* as a turn on *session_key*, on the sender's authority.
 
     The envelope's ``delivery_mode`` is how it is queued: a ``steer`` needs
     *deferred_input* (what writes its user row once a turn takes it), a
-    ``preempt`` stops the running turn first.
+    ``preempt`` stops the running turn first. *running_task_id* names the
+    turn a ``preempt`` was decided against: the runtime stops that turn and
+    no other, and queues the message as a follow-up when another one runs by
+    then (the handle's ``mode_reason``).
 
     The turn carries *envelope* as its provenance. It runs on the target
     session but is clipped to *authority* (the sender's ``ToolAuthority``):
@@ -270,6 +275,8 @@ async def queue_turn(
         extra["mode"] = envelope.delivery_mode
         if envelope.delivery_mode == STEER:
             extra["deferred_input"] = deferred_input
+        elif running_task_id:
+            extra["expected_running_task_id"] = running_task_id
     return await runtime.send(  # type: ignore[call-arg]
         session_key,
         message,
@@ -339,7 +346,14 @@ async def send(
             f"This exchange between sessions is {sender.hop} messages deep, the limit"
             f" ({exchange.max_hops}). Finish with your answer instead of sending another message."
         )
-    applied, mode_reason = _applied_mode(runtime, session_key, authority, mode, control)
+    running = _running_turn(runtime, session_key, authority) if mode != FOLLOWUP else None
+    applied, mode_reason = (
+        decide_mode(mode, running, control or Control(allowed=False))
+        if mode != FOLLOWUP
+        else (FOLLOWUP, None)
+    )
+    # The turn the decision was made against: a preempt stops that one only.
+    decided_against = running.task_id if running is not None and applied == PREEMPT else None
     result_mode: dict[str, Any] = {
         "applied_mode": applied,
         "mode_reason": mode_reason,
@@ -389,9 +403,13 @@ async def send(
                 if applied == STEER
                 else None
             ),
+            running_task_id=decided_against,
         )
         return SendResult(
-            status="queued", session_key=session_key, task_id=handle.task_id, **result_mode
+            status="queued",
+            session_key=session_key,
+            task_id=handle.task_id,
+            **_as_queued(result_mode, handle),
         )
 
     origin_channel = None
@@ -411,7 +429,10 @@ async def send(
         replies.enter_wait(delivery_id, sender.session_key, session_key)
         listed = True
     try:
-        handle = await _queue(runtime, session_key, message, envelope, authority)
+        handle = await _queue(
+            runtime, session_key, message, envelope, authority, running_task_id=decided_against
+        )
+        result_mode = _as_queued(result_mode, handle)
     except BaseException:
         if listed:
             replies.leave_wait(delivery_id, sender.session_key, session_key)
@@ -457,16 +478,17 @@ def _running_turn(runtime: Any, session_key: str, authority: Any) -> RunningTurn
     return look(session_key, authority) if callable(look) else None
 
 
-def _applied_mode(
-    runtime: Any, session_key: str, authority: Any, mode: str, control: Control | None
-) -> tuple[str, str | None]:
-    if mode == FOLLOWUP:
-        return FOLLOWUP, None
-    return decide_mode(
-        mode,
-        _running_turn(runtime, session_key, authority),
-        control or Control(allowed=False),
-    )
+def _as_queued(result_mode: dict[str, Any], handle: Any) -> dict[str, Any]:
+    """*result_mode*, corrected by what the runtime did when it queued the message.
+
+    The decision was made before the message was recorded and queued; the
+    turn it was made against may have ended since, and another begun. The
+    runtime then stopped nothing and queued a follow-up.
+    """
+    reason = getattr(handle, "mode_reason", None)
+    if not isinstance(reason, str) or not reason:
+        return result_mode
+    return {"applied_mode": FOLLOWUP, "mode_reason": reason, "mode_note": explain(reason) or None}
 
 
 def _steer_writer(
@@ -503,16 +525,22 @@ async def stop_running_turn(
     Raises :class:`~agentos.session_messaging.errors.ControlRefusedError` when
     the sender may not, or nothing runs there.
     """
-    refusal = decide_cancel(
-        _running_turn(runtime, session_key, authority), control or Control(allowed=False)
-    )
-    if refusal is not None:
+    running = _running_turn(runtime, session_key, authority)
+    refusal = decide_cancel(running, control or Control(allowed=False))
+    if refusal is not None or running is None:
         denial = control.denial if control is not None and not control.allowed else None
         raise ControlRefusedError(
             f"Cannot stop the turn on '{session_key}': {denial or explain(refusal)}."
         )
     by = (sender.session_key if sender is not None else None) or "unknown"
-    stopped = await runtime.preempt(session_key, source=STOP_SOURCE, reason=f"stopped_by:{by}")
+    # That turn and no other: the one this sender was found allowed to stop.
+    stopped = await runtime.preempt(
+        session_key,
+        source=STOP_SOURCE,
+        reason=f"stopped_by:{by}",
+        expected_task_id=running.task_id,
+        by_session_key=sender.session_key if sender is not None else None,
+    )
     if not stopped:
         raise ControlRefusedError(
             f"Cannot stop the turn on '{session_key}': {explain('no_running_turn')}."
@@ -581,6 +609,7 @@ async def _queue(
     authority: Any,
     *,
     deferred_input: Any = None,
+    running_task_id: str | None = None,
 ) -> TaskHandleLike:
     try:
         return await queue_turn(
@@ -590,6 +619,7 @@ async def _queue(
             envelope=envelope,
             authority=authority,
             deferred_input=deferred_input,
+            running_task_id=running_task_id,
         )
     except QueueFullError as exc:
         # The runtime's own error for this derives from QueueFullError.

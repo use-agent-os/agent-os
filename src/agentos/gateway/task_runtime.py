@@ -177,6 +177,9 @@ class TaskHandle:
     #: :meth:`TaskRuntime.send` found a task with the same idempotency key
     #: and returned it instead of queueing another.
     deduplicated: bool = False
+    #: Why the task was not queued with the mode it was sent with, when it was
+    #: not (``TURN_CHANGED_REASON``): it waits its turn as a follow-up.
+    mode_reason: str | None = None
 
 
 def same_standing(turn: RouteEnvelope, sender: RouteEnvelope) -> bool:
@@ -197,22 +200,39 @@ def same_standing(turn: RouteEnvelope, sender: RouteEnvelope) -> bool:
     )
 
 
-def owner_turn(turn: RouteEnvelope) -> bool:
-    """Whether the operator started *turn* themself.
+#: The provenance kinds of an input nobody typed, sent or scheduled: another
+#: session's message, a parent's task for its subagent or harness, a wake, a
+#: goal continuation, any other text the runtime itself queued.
+DERIVED_INPUT_KINDS = frozenset(
+    {
+        peer_envelope.INTER_SESSION_KIND,
+        "subagent_task",
+        "subagent",
+        "runtime_send",
+        "internal_system",
+        "system",
+    }
+)
 
-    They typed it on a surface that proved them (an operator origin), or it
-    runs on a console (Web, desktop, CLI) under nobody's ceiling and not over
-    an agent's own connection: the loopback console proves nothing and is
-    still theirs. A session never steers or stops such a turn.
+#: ``TaskHandle.mode_reason`` of a ``preempt`` send that found another turn
+#: running than the one its sender was allowed to stop.
+TURN_CHANGED_REASON = "running_turn_changed"
+
+
+def owner_turn(turn: RouteEnvelope) -> bool:
+    """Whether *turn* is a person's own: no session steers or stops it.
+
+    Every turn is, unless its input is derived (``DERIVED_INPUT_KINDS``): a
+    message typed on a console, sent in a chat channel, through the API, or
+    by a schedule a person set (cron) is theirs, whatever ceiling it runs
+    under, and so is a turn whose input says nothing of where it came from.
+    A turn carrying an operator origin is theirs whatever its input says.
     """
-    state = turn.runtime_state
-    if state.operator_origin is not None:
+    if turn.runtime_state.operator_origin is not None:
         return True
-    return (
-        turn.source_kind in (SourceKind.WEB, SourceKind.CLI)
-        and not state.agent_connection
-        and authority_from_metadata(turn.metadata) is None
-    )
+    provenance = turn.input_provenance
+    kind = provenance.get("kind") if isinstance(provenance, dict) else None
+    return kind not in DERIVED_INPUT_KINDS
 
 
 def peer_may_steer(turn: RouteEnvelope, sender: ToolAuthority | None) -> bool:
@@ -226,6 +246,12 @@ def peer_may_steer(turn: RouteEnvelope, sender: ToolAuthority | None) -> bool:
     return not owner_turn(turn) and authority_covers(
         sender, authority_from_metadata(turn.metadata)
     )
+
+
+def _sender_session_key(task_envelope: RouteEnvelope) -> str | None:
+    """The session that sent the message on *task_envelope*, when another session did."""
+    sent = peer_envelope.for_framing(task_envelope.input_provenance)
+    return sent.source_session_key if sent is not None else None
 
 
 def _peer_steer(task_envelope: RouteEnvelope) -> bool:
@@ -441,6 +467,9 @@ class _RuntimeTask:
     #: while it stands aside for a preempting message, so that a task
     #: cancelled there does not give up a turn another task now holds.
     holds_turn: bool = False
+    #: The exchange between sessions a steering message moved this turn into
+    #: (conversation, depth); ``None`` while it is where its own input put it.
+    joined_exchange: tuple[str | None, int] | None = None
     queued_at_ms: int = field(default_factory=lambda: _epoch_time_ms())
     #: Set when a running turn's agent picked up the steering source.
     steering_attached: bool = False
@@ -567,6 +596,13 @@ PREEMPT_CANCEL_SOURCE = "preempt"
 #: Stops what a turn started (its subagents, its harness children) and
 #: everything under them: ``(session_key, task_id) -> stopped session keys``.
 TurnChildrenStopper = Callable[[str, str], Awaitable[Any]]
+#: ``cancel_source`` of a turn its own parent session stopped through session
+#: messaging (``sessions_cancel``, a message sent with ``mode="preempt"``):
+#: the parent did it in a turn of its own and is not woken to hear of it.
+PREEMPT_BY_PARENT_SOURCE = "preempt_by_parent"
+#: Told who is stopping a session's turn, just before it is stopped:
+#: ``(session_key, "agent" | "session")``.
+TurnStopNoter = Callable[[str, str], None]
 
 
 def _clean_cancel_detail(value: str | None, default: str) -> str:
@@ -725,6 +761,7 @@ class TaskRuntime:
         self._stepped_aside: dict[str, deque[tuple[_RuntimeTask, asyncio.Future[None]]]] = {}
         self._stepped_aside_locks: dict[str, asyncio.Lock] = {}
         self._turn_children_stopper: TurnChildrenStopper | None = None
+        self._turn_stop_noter: TurnStopNoter | None = None
         self._last_envelope_by_session: dict[str, RouteEnvelope] = {}
         #: task id of a console turn you started -> its route and the ceiling
         #: the subagents it spawned carry (:meth:`_note_owner_spawn`).
@@ -832,6 +869,7 @@ class TaskRuntime:
         idempotency_key: str | None = None,
         idempotency_fingerprint: str | None = None,
         deferred_input: DeferredUserInput | None = None,
+        expected_running_task_id: str | None = None,
     ) -> TaskHandle:
         """Queue a turn for ``envelope.session_key``.
 
@@ -844,6 +882,10 @@ class TaskRuntime:
         one next, ahead of the turns already queued, which then run in the
         order they were queued (:meth:`preempt`). Mode ``interrupt`` cancels
         the queued turns as well.
+
+        With *expected_running_task_id*, a ``preempt`` is for that turn alone:
+        if it is no longer the one running, the task is queued as a follow-up
+        and the handle says so (``mode_reason``).
         """
         if not self._admitting:
             raise TaskRuntimeNotAdmittingError()
@@ -853,6 +895,13 @@ class TaskRuntime:
             session_key=canonicalize_session_key(envelope.session_key),
         )
         queue_mode = mode or "followup"
+        mode_reason: str | None = None
+        if (
+            queue_mode == PREEMPT_QUEUE_MODE
+            and expected_running_task_id is not None
+            and not self._is_the_running_turn(envelope.session_key, expected_running_task_id)
+        ):
+            queue_mode, mode_reason = "followup", TURN_CHANGED_REASON
         if queue_mode == "collect":
             collected = await self._try_collect(
                 envelope=envelope,
@@ -945,6 +994,15 @@ class TaskRuntime:
             # its sender, so nothing may be allowed on its strength alone.
             self._supersede_session_input(envelope.session_key)
             self._tasks[record.task_id] = runtime_task
+            if (
+                queue_mode == PREEMPT_QUEUE_MODE
+                and expected_running_task_id is not None
+                and not self._is_the_running_turn(envelope.session_key, expected_running_task_id)
+            ):
+                # The turn changed while the task was being recorded: nothing
+                # is stopped for it and it does not go ahead of the queue.
+                queue_mode = runtime_task.queue_mode = "followup"
+                mode_reason = TURN_CHANGED_REASON
             if queue_mode == PREEMPT_QUEUE_MODE:
                 # Before the running turn is stopped: whoever reaches the
                 # session's turn from now on lets this task go first.
@@ -990,21 +1048,40 @@ class TaskRuntime:
                 envelope.session_key,
                 source=PREEMPT_CANCEL_SOURCE,
                 reason=f"preempted_by:{record.task_id}",
+                expected_task_id=expected_running_task_id,
+                by_session_key=_sender_session_key(envelope),
             )
         return TaskHandle(
             task_id=record.task_id,
             session_key=envelope.session_key,
             status=AgentTaskStatus.QUEUED,
+            mode_reason=mode_reason,
         )
 
-    def set_turn_children_stopper(self, stopper: TurnChildrenStopper | None) -> None:
+    def _is_the_running_turn(self, session_key: str, task_id: str) -> bool:
+        """Whether *task_id* is the turn running on *session_key* right now."""
+        holder = self._turn_holders.get(canonicalize_session_key(session_key))
+        return (
+            holder is not None
+            and holder.task_id == task_id
+            and holder.started
+            and not holder.terminal_emitted
+            and not holder.turn_settled
+            and holder.status not in TERMINAL_STATUSES
+        )
+
+    def set_turn_children_stopper(
+        self, stopper: TurnChildrenStopper | None, *, note_stop: TurnStopNoter | None = None
+    ) -> None:
         """Install what stops the children of a turn that is preempted.
 
         The gateway installs :func:`agentos.gateway.run_abort.stop_turn_children`
         bound to its session manager; without one a preempted turn's children
-        are left to finish.
+        are left to finish. *note_stop* is told who stops a turn just before
+        :meth:`preempt` stops it (a coding harness records it on the turn).
         """
         self._turn_children_stopper = stopper
+        self._turn_stop_noter = note_stop
 
     async def preempt(
         self,
@@ -1012,6 +1089,8 @@ class TaskRuntime:
         *,
         source: str = PREEMPT_CANCEL_SOURCE,
         reason: str | None = None,
+        expected_task_id: str | None = None,
+        by_session_key: str | None = None,
     ) -> str | None:
         """Stop the turn running on ``session_key``, and only that turn.
 
@@ -1023,12 +1102,29 @@ class TaskRuntime:
         -- is stopped with it: nobody is left to take their answer. Children
         an earlier turn left working are not touched.
 
-        Returns the stopped turn's task id; ``None`` when no turn runs, or the
-        one that does has already produced its answer and is only being
-        recorded (its children are then its hand-off, and stay).
+        With *expected_task_id*, only that turn is stopped: the caller was
+        found allowed to stop it, and no other. A different turn holding the
+        session by now (the expected one ended while the caller was busy) is
+        left alone.
+
+        *by_session_key* is the session that asked. When it is the stopped
+        turn's own parent, the turn ends as stopped by its parent
+        (``PREEMPT_BY_PARENT_SOURCE``): recorded there, but the parent is not
+        woken to be told what it just did.
+
+        Returns the stopped turn's task id; ``None`` when no turn runs, the
+        one that does is not the expected one, or it has already produced its
+        answer and is only being recorded (its children are then its
+        hand-off, and stay).
         """
         session_key = canonicalize_session_key(session_key)
         holder = self._turn_holders.get(session_key)
+        if (
+            holder is not None
+            and expected_task_id is not None
+            and holder.task_id != expected_task_id
+        ):
+            return None
         if (
             holder is None
             or holder.terminal_emitted
@@ -1048,6 +1144,21 @@ class TaskRuntime:
                 if waiting is not None and not waiting.done():
                     waiting.cancel()
             return None
+        parent = holder.envelope.metadata.get("parent_session_key")
+        by_parent = (
+            source == PREEMPT_CANCEL_SOURCE
+            and bool(by_session_key)
+            and isinstance(parent, str)
+            and canonicalize_session_key(parent) == canonicalize_session_key(str(by_session_key))
+        )
+        if by_parent:
+            source = PREEMPT_BY_PARENT_SOURCE
+        noter = self._turn_stop_noter
+        if noter is not None:
+            try:
+                noter(session_key, "agent" if by_parent else "session")
+            except Exception:  # noqa: BLE001 - the turn is stopped either way
+                log.debug("task_runtime.turn_stop_note_failed", exc_info=True)
         await self.cancel(task_id=holder.task_id, source=source, reason=reason or "preempted")
         stopper = self._turn_children_stopper
         if stopper is not None:
@@ -1311,6 +1422,7 @@ class TaskRuntime:
         origin_task_id: str | None = None,
         mode: str = "followup",
         deferred_input: DeferredUserInput | None = None,
+        expected_running_task_id: str | None = None,
     ) -> TaskHandle:
         """Queue a turn on *session_key*: a follow-up, unless *mode* says otherwise.
 
@@ -1321,7 +1433,11 @@ class TaskRuntime:
         decided the sender may ask for it
         (:mod:`agentos.session_messaging.queue_modes`). A ``steer`` send
         gives *deferred_input*, which writes the message's user row when it
-        is taken or when its own turn starts.
+        is taken or when its own turn starts. A ``preempt`` send gives
+        *expected_running_task_id*, the turn its sender was found allowed to
+        stop: when another turn runs by the time this one is queued, nothing
+        is stopped and the message waits its turn as a follow-up
+        (``TaskHandle.mode_reason``).
 
         With *idempotency_key*, a task of the session already carrying that
         key (queued, running or recorded in the ledger) is returned instead,
@@ -1375,6 +1491,7 @@ class TaskRuntime:
                 owner_route=owner_route,
                 exchange=exchange,
                 mode=mode,
+                expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
             )
         async with self._idempotent_send_lock:
@@ -1400,6 +1517,7 @@ class TaskRuntime:
                 owner_route=owner_route,
                 exchange=exchange,
                 mode=mode,
+                expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
             )
 
@@ -1611,6 +1729,8 @@ class TaskRuntime:
         """
         live = self._tasks.get(task_id)
         if live is not None:
+            if live.joined_exchange is not None:
+                return peer_envelope.exchange_metadata(*live.joined_exchange)
             provenance: Any = live.envelope.input_provenance
             metadata: Any = live.envelope.metadata
         else:
@@ -1636,6 +1756,7 @@ class TaskRuntime:
         exchange: dict[str, Any] | None = None,
         mode: str = "followup",
         deferred_input: DeferredUserInput | None = None,
+        expected_running_task_id: str | None = None,
     ) -> TaskHandle:
         cached = self._last_envelope_by_session.get(session_key)
         if cached is not None:
@@ -1676,6 +1797,7 @@ class TaskRuntime:
                 bound,
                 message,
                 mode=mode,
+                expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
                 stream_event_sink=stream_event_sink,
                 update_envelope_cache=False,
@@ -1694,6 +1816,7 @@ class TaskRuntime:
                 envelope,
                 message,
                 mode=mode,
+                expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
                 stream_event_sink=stream_event_sink,
                 # A provenance the caller gave is this one turn's (see below):
@@ -1707,6 +1830,7 @@ class TaskRuntime:
                 cached,
                 message,
                 mode=mode,
+                expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
                 stream_event_sink=stream_event_sink,
                 idempotency_key=idempotency_key,
@@ -1721,6 +1845,7 @@ class TaskRuntime:
             ephemeral,
             message,
             mode=mode,
+            expected_running_task_id=expected_running_task_id,
             deferred_input=deferred_input,
             stream_event_sink=stream_event_sink,
             update_envelope_cache=False,
@@ -2277,12 +2402,38 @@ class TaskRuntime:
         # Another session's message reaches the model framed, as it would at
         # the start of a turn of its own (the row keeps the text as sent).
         peer = peer_envelope.for_framing(candidate.envelope.input_provenance)
+        if peer is not None:
+            self._join_exchange(running, peer)
         return SteeringMessage(
             text=peer_envelope.render_for_model(peer, text) if peer is not None else text,
             message_id=message_id,
             task_id=candidate.task_id,
             no_memory_capture=candidate.no_memory_capture,
         )
+
+    def _join_exchange(self, running: _RuntimeTask, taken: peer_envelope.PeerEnvelope) -> None:
+        """Move *running* into the exchange of the steering message it took.
+
+        What the turn sends from now on answers that message: it continues
+        the message's conversation, no shallower than the message was and no
+        shallower than the turn already stood. Without this a session and the
+        one steering it could pass messages back and forth outside the
+        exchange limits, each steer starting the count again.
+        """
+        current = running.joined_exchange or peer_envelope.exchange_of(
+            running.envelope.input_provenance, running.envelope.metadata
+        )
+        depth = max(taken.hop, current[1] if current is not None else 0)
+        running.joined_exchange = (taken.conversation_id, depth)
+
+    def joined_exchange(self, task_id: str | None) -> tuple[str | None, int] | None:
+        """The exchange a steering message moved the live turn *task_id* into, if one did.
+
+        ``(conversation_id, depth)``; ``None`` for a turn that took no
+        steering message from another session, or that is not live.
+        """
+        live = self._tasks.get(task_id) if task_id else None
+        return live.joined_exchange if live is not None else None
 
     async def _write_deferred_input(self, task: _RuntimeTask) -> None:
         """Write a deferred message that no running turn took, before its own turn."""

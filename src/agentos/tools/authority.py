@@ -508,22 +508,20 @@ def authority_covers(sender: ToolAuthority | None, running: ToolAuthority | None
     created either ceiling does not matter.
 
     A turn with no ceiling has the authority of whoever started it directly
-    (you, a channel, a job): never covered. A sender with no ceiling is
-    bounded by nothing, so it covers any turn that has one and holds no
-    claim.
+    (you, a channel, a job): never covered. A sender with no ceiling is a
+    sender nothing is known of (every tool call has one,
+    :func:`authority_from_context`): it covers nothing.
 
     This is the rule for a message from *another session*. Messages of one
     sender merged or steered into its own turn keep the stricter equality of
     ``task_runtime.same_standing``.
     """
-    if running is None:
+    if running is None or sender is None:
         return False
     for name in CLAIM_FIELDS:
         held = getattr(running, name)
-        if held is not None and (sender is None or getattr(sender, name) != held):
+        if held is not None and getattr(sender, name) != held:
             return False
-    if sender is None:
-        return True
     narrowed = narrow_authority(running, sender)
     return all(getattr(narrowed, name) == getattr(running, name) for name in BOUND_FIELDS)
 

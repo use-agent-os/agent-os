@@ -41,6 +41,7 @@ from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
 from agentos.session_messaging import envelope as peer_envelope
 from agentos.session_messaging import policy as messaging_policy
+from agentos.session_messaging import queue_modes as messaging_modes
 from agentos.session_messaging import service as messaging_service
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import (
@@ -54,7 +55,7 @@ from agentos.tools.authority import (
 )
 from agentos.tools.chain_workspace import chain_workspace
 from agentos.tools.job_grants import context_grant, context_grant_ref
-from agentos.tools.session_access import sender_of
+from agentos.tools.session_access import peer_turn_of, sender_of
 from agentos.tools.types import (
     CallerKind,
     SafeToolError,
@@ -817,7 +818,7 @@ async def spawn_acp_session(
         # started is read from the turn itself when it starts, not from the row.
         authority=authority_from_context(ctx),
         parent_collects=scheduled,
-        peer_exchange=ctx.peer_conversation if ctx else None,
+        peer_exchange=peer_turn_of(ctx, sessions_tool._task_runtime),
     )
     message_id = getattr(entry, "message_id", None)
     # Never the session's cached route: a later turn must not inherit this sender.
@@ -1063,6 +1064,30 @@ async def send_to_acp_session(
             fresh.update(own)
             await mgr.update(session_key, origin=fresh, **fields)
 
+    mode_fields: dict[str, Any] = {}
+    if send_mode == "steer":
+        # A harness "steer" stops the running turn: the rule for stopping a
+        # turn on another session decides it, as for every other session. A
+        # turn the sender may not stop is left to finish; the message waits.
+        look = getattr(runtime, "running_turn_for", None)
+        running = look(session_key, authority_from_context(ctx)) if callable(look) else None
+        control = await sessions_tool._control(ctx, mgr, session_key)
+        refusal = (
+            messaging_modes.decide_cancel(running, control)
+            if running is not None
+            else (None if control.allowed else messaging_modes.REASON_NOT_ALLOWED)
+        )
+        if refusal is not None and (running is not None or manager.is_turn_active(session_key)):
+            send_mode = "followup"
+            denial = control.denial if not control.allowed else None
+            mode_fields = {
+                "requested_mode": "steer",
+                "mode_reason": refusal,
+                "mode_note": (
+                    "Sent as a followup instead of steer:"
+                    f" {denial or messaging_modes.explain(refusal)}."
+                ),
+            }
     if send_mode == "steer":
         active_ids: list[str] = []
         try:
@@ -1107,7 +1132,7 @@ async def send_to_acp_session(
             origin=source_tool,
             authority=authority_from_context(ctx),
             parent_collects=scheduled,
-            peer_exchange=ctx.peer_conversation if ctx else None,
+            peer_exchange=peer_turn_of(ctx, sessions_tool._task_runtime),
         )
         handle = await runtime.enqueue(
             envelope,
@@ -1122,7 +1147,7 @@ async def send_to_acp_session(
             session_key,
             message,
             envelope=messaging_service.new_envelope(
-                sender_of(ctx),
+                sender_of(ctx, runtime),
                 target_session_key=session_key,
                 target_session_id=_field(session, "session_id"),
                 source_tool=source_tool,
@@ -1140,6 +1165,7 @@ async def send_to_acp_session(
             "task_id": handle.task_id,
             "runtime": "acp",
             "mode": send_mode,
+            **mode_fields,
         }
     )
 
@@ -1248,6 +1274,7 @@ async def acp_subagent_action(
         runtime = sessions_tool._get_task_runtime()
     except ToolError:
         runtime = None
+    sessions_tool.refuse_kill_under_a_persons_turn(runtime, session_key)
     manager = get_acp_manager()
     if manager is not None:
         manager.note_stop(session_key, "agent")

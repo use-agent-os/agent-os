@@ -1081,3 +1081,49 @@ async def test_a_message_from_a_session_that_is_not_the_parent_is_not_sent_as_th
         await rig.task_runtime.wait(mine["task_id"], timeout=5)
         told = [call[1] for call in runtime.calls if call[0] == "start_turn"]
         assert told[-1] == "carry on"
+
+
+async def test_a_steer_does_not_stop_a_turn_a_person_typed_into_the_harness(tmp_path) -> None:
+    """``steer`` cancels the harness turn: not when that turn is a person's own."""
+    from agentos.gateway.rpc import get_dispatcher
+    from agentos.gateway.rpc.registry import RpcContext
+
+    runtime = FakeRuntime(
+        [
+            Script(
+                events=[AcpEvent(kind="text_delta", text="first")],
+                result=AcpTurnResult(stop_reason="end_turn"),
+            ),
+            Script(block=True),
+            Script(
+                events=[AcpEvent(kind="text_delta", text="after")],
+                result=AcpTurnResult(stop_reason="end_turn"),
+            ),
+        ]
+    )
+    async with acp_rig(tmp_path, runtime) as rig:
+        out = await _spawn(task="start", acp_agent="claude", mode="persistent")
+        child = out["session_key"]
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        await _completions(rig, 1)
+        ctx = RpcContext(
+            conn_id="desk",
+            config=rig.config,
+            session_manager=rig.sessions,
+            task_runtime=rig.task_runtime,
+        )
+        typed = await get_dispatcher().dispatch(
+            "1", "sessions.send", {"key": child, "message": "typed by a person"}, ctx
+        )
+        assert typed.ok, typed.error
+        await asyncio.wait_for(_wait_for_calls(runtime, 2), timeout=5)
+
+        steer = json.loads(await sessions_tool.sessions_send(child, "do X instead", mode="steer"))
+
+        assert steer["mode"] == "followup" and steer["requested_mode"] == "steer"
+        assert steer["mode_reason"] == "operator_turn"
+        assert "a person's own" in steer["mode_note"]
+        assert "cancel" not in [call[0] for call in runtime.calls]
+        running = rig.task_runtime.running_turn_for(child, None)
+        assert running is not None and running.task_id == typed.payload["task_id"]
+        await rig.task_runtime.cancel(session_key=child, source="test", reason="test")

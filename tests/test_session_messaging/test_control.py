@@ -184,9 +184,10 @@ def test_a_turn_with_no_ceiling_is_never_covered() -> None:
     assert not authority_covers(None, None)
 
 
-def test_a_sender_with_no_ceiling_covers_any_turn_that_has_one() -> None:
-    # No ceiling is the widest authority there is.
-    assert authority_covers(None, _ceiling(restricted=True))
+def test_a_sender_nothing_is_known_of_covers_no_turn() -> None:
+    # Every tool call has a ceiling; none means no caller could be read.
+    assert not authority_covers(None, _ceiling(restricted=True))
+    assert not authority_covers(None, _ceiling())
 
 
 @pytest.mark.parametrize("claim", sorted(authority_mod.CLAIM_FIELDS))
@@ -219,6 +220,7 @@ def test_every_field_of_a_ceiling_is_classified() -> None:
 
 PARENT = "agent:main:webchat:parent"
 CHILD = "agent:main:subagent:child"
+SIBLING = "agent:main:subagent:sibling"
 GRANDCHILD = "agent:helper:subagent:grandchild"
 OTHER = "agent:other:webchat:other"
 
@@ -235,6 +237,7 @@ class _Sessions:
         self.rows: dict[str, dict[str, Any]] = {
             PARENT: {"session_key": PARENT, "agent_id": "main"},
             CHILD: {"session_key": CHILD, "agent_id": "main", "spawned_by": PARENT},
+            SIBLING: {"session_key": SIBLING, "agent_id": "main", "spawned_by": PARENT},
             GRANDCHILD: {"session_key": GRANDCHILD, "agent_id": "helper", "spawned_by": CHILD},
             OTHER: {"session_key": OTHER, "agent_id": "other"},
         }
@@ -269,11 +272,33 @@ async def test_a_child_does_not_drive_its_parent_or_its_sibling() -> None:
     child = Caller(session_key=CHILD, agent_id="main")
 
     assert not (await _control(_Access(), child, PARENT)).allowed
+    # The same parent spawned both: neither is the other's ancestor.
+    sibling = await _control(_Access(), child, SIBLING)
+    assert not sibling.allowed and not sibling.ancestor
     assert not (await _control(_Access(), child, OTHER)).allowed
 
 
-async def test_a_session_does_not_drive_itself() -> None:
-    assert not (await _control(_Access(), Caller(session_key=PARENT), PARENT)).allowed
+#: Every kind of caller the rules tell apart; ``operator`` and ``console``
+#: are an agent's tool call on the operator's own console.
+CALLERS = {
+    "agent": {},
+    "operator": {"operator": True, "console": True},
+    "console": {"console": True},
+    "confined": {"confined": True},
+    "api": {"api": True},
+    "restricted": {"restricted": True},
+}
+
+
+@pytest.mark.parametrize("kind", sorted(CALLERS))
+@pytest.mark.parametrize("mode", ["tree", "pairs", "none"])
+async def test_a_session_does_not_drive_itself(kind: str, mode: str) -> None:
+    caller = Caller(session_key=PARENT, agent_id="main", **CALLERS[kind])
+    access = _Access(mode, [["*", "*"]])
+
+    refused = await _control(access, caller, PARENT)
+
+    assert not refused.allowed and "its own" in (refused.denial or "")
 
 
 async def test_pairs_name_which_agents_may_drive_which() -> None:
@@ -293,20 +318,28 @@ async def test_a_wildcard_pair_matches_any_agent() -> None:
     assert (await _control(access, Caller(session_key=CHILD, agent_id="main"), OTHER)).allowed
 
 
-async def test_none_stops_all_control_between_sessions() -> None:
-    parent = Caller(session_key=PARENT, agent_id="main")
+@pytest.mark.parametrize("kind", sorted(CALLERS))
+@pytest.mark.parametrize("target", [CHILD, GRANDCHILD, OTHER])
+async def test_none_stops_all_control_between_sessions(kind: str, target: str) -> None:
+    caller = Caller(session_key=PARENT, agent_id="main", **CALLERS[kind])
 
-    refused = await _control(_Access("none"), parent, CHILD)
+    refused = await _control(_Access("none", [["*", "*"]]), caller, target)
 
-    # Still its ancestor; just not allowed to drive it.
-    assert refused == Control(allowed=False, ancestor=True, denial=refused.denial)
+    # Still its ancestor where it is; just not allowed to drive it.
+    assert refused == Control(
+        allowed=False, ancestor=target in (CHILD, GRANDCHILD), denial=refused.denial
+    )
     assert "none" in (refused.denial or "")
 
 
-async def test_the_operator_is_not_asked() -> None:
-    operator = Caller(session_key=PARENT, operator=True, console=True)
+@pytest.mark.parametrize("kind", ["operator", "console"])
+async def test_an_agent_on_the_operators_console_is_asked_like_any_other(kind: str) -> None:
+    """A tool call is a model's, whatever console it runs on: the rule binds it."""
+    caller = Caller(session_key=PARENT, agent_id="main", **CALLERS[kind])
 
-    assert (await _control(_Access("none"), operator, OTHER)).allowed
+    assert not (await _control(_Access(), caller, OTHER)).allowed
+    assert await _control(_Access(), caller, CHILD) == Control(allowed=True, ancestor=True)
+    assert (await _control(_Access("pairs", [["main", "other"]]), caller, OTHER)).allowed
 
 
 async def test_a_confined_or_api_caller_only_ever_drives_its_own_tree() -> None:

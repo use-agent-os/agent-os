@@ -18,7 +18,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   than the sender. A mode that does not apply is sent as a followup and the
   result says why (`mode`, `requested_mode`, `mode_reason`). `[session_access]
   control` (`tree` by default, `pairs` with `control_pairs`, or `none`) sets
-  who may. See [Sessions](docs/sessions.md#steering-and-stopping-another-session).
+  who may, for every agent including the one on your console. A turn a
+  person started (console, chat channel, schedule, webhook, API) is never
+  steered or stopped by a session, on a subagent's session either; for the
+  same reason `subagents kill` and a `steer` to a coding-harness session no
+  longer cut such a turn short (kill is refused until it ends, the
+  steer is sent as a followup). See
+  [Sessions](docs/sessions.md#steering-and-stopping-another-session).
 - **Web console: a lock chip for a paired browser's chats.** On a browser
   passkey session the composer shows **Locked · Unlock** or **Unlocked · N min
   · Lock now** for the open chat. *Unlock* signs `chat.unlock` with the

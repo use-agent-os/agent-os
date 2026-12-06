@@ -12,7 +12,11 @@ from agentos.session_messaging import policy as messaging_policy
 from agentos.session_messaging import queue_modes as messaging_modes
 from agentos.session_messaging import service as messaging_service
 from agentos.tools.authority import authority_from_context, operator_root, unrooted_subagent
-from agentos.tools.builtin.sessions import _get_session_manager, _get_task_runtime
+from agentos.tools.builtin.sessions import (
+    _get_session_manager,
+    _get_task_runtime,
+    refuse_kill_under_a_persons_turn,
+)
 from agentos.tools.registry import tool
 from agentos.tools.types import ToolError, current_tool_context
 
@@ -397,6 +401,7 @@ async def subagents(
             busy = bool(has_work(session_key)) if callable(has_work) else False
             if closed:
                 raise ToolError(f"Session '{session_key}' is already terminated")
+            refuse_kill_under_a_persons_turn(runtime, str(session_key))
             if runtime is not None:
                 await runtime.cancel(
                     session_key=session_key,
@@ -468,7 +473,7 @@ async def _steer(mgr: Any, runtime: Any, session_key: str, message: str) -> str:
             session_key=session_key,
             message=message,
             authority=authority_from_context(ctx),
-            sender=sender_of(ctx),
+            sender=sender_of(ctx, runtime),
             source_tool="subagents.steer",
             expect_reply=False,
             exchange=sessions_tool._peer_exchange(),

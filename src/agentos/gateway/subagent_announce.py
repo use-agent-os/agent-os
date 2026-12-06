@@ -1890,15 +1890,27 @@ def _child_runtime_fields(row: Any) -> dict[str, Any]:
 #: Cancel sources that mean the parent replaced the turn (a steer), not a stop.
 _PARENT_STEER_CANCEL_SOURCES = frozenset({"acp_steer"})
 #: Cancel sources that are the parent agent stopping its own child.
-_AGENT_STOP_CANCEL_SOURCES = frozenset({"agent_tool_kill", "acp_tool_cancel", "acp_tool_close"})
+#: ``preempt_by_parent``: the parent stopped the child's turn through session
+#: messaging (``TaskRuntime.PREEMPT_BY_PARENT_SOURCE``).
+_PARENT_MESSAGING_STOP_SOURCES = frozenset({"preempt_by_parent"})
+_AGENT_STOP_CANCEL_SOURCES = (
+    frozenset({"agent_tool_kill", "acp_tool_cancel", "acp_tool_close"})
+    | _PARENT_MESSAGING_STOP_SOURCES
+)
 #: Cancel source of a turn another session stopped (``sessions_cancel``, a
-#: message sent with ``mode="preempt"``): ``TaskRuntime.preempt``.
-_SESSION_STOP_CANCEL_SOURCES = frozenset({"preempt"})
+#: message sent with ``mode="preempt"``): ``TaskRuntime.preempt``; and of a
+#: child whose parent's turn was stopped that way
+#: (``run_abort.PARENT_PREEMPTED_SOURCE``).
+_SESSION_STOP_CANCEL_SOURCES = frozenset({"preempt", "parent_preempted"})
 #: Cancel source of a child stopped because the user aborted its parent
 #: (``gateway.run_abort.PARENT_ABORT_SOURCE``), or because its parent's session
 #: was killed (``SessionManager.kill_session``): the parent was stopped too, so
 #: waking it to report would restart the very run that was ended.
-_PARENT_ABORT_CANCEL_SOURCES = frozenset({"parent_abort", "parent_session_kill"})
+#: ``parent_preempted``: its parent's turn was stopped by another session, and
+#: is not there to take a report either.
+_PARENT_ABORT_CANCEL_SOURCES = frozenset(
+    {"parent_abort", "parent_session_kill", "parent_preempted"}
+)
 
 
 def _task_cancel_source(task_row: Any) -> str | None:
@@ -1930,7 +1942,20 @@ def _stop_fields(row: Any, *, status: Any, cancel_source: str | None) -> dict[st
     if str(getattr(status, "value", status) or "") != "cancelled":
         return {}
     origin = _origin_from_session(row)
-    if origin.get("kind") != "acp" or cancel_source in _PARENT_STEER_CANCEL_SOURCES:
+    if origin.get("kind") != "acp":
+        if cancel_source in _PARENT_MESSAGING_STOP_SOURCES:
+            # The parent stopped this run in a turn of its own: marked like a
+            # harness run it stopped, so that it is not woken to be told
+            # (``_only_agent_stops``).
+            return {
+                "stopped_by": "agent",
+                "terminal_message": (
+                    "You stopped this subagent's run yourself (sessions_cancel, or a message "
+                    "sent with mode='preempt'). It does not report back for that run."
+                ),
+            }
+        return {}
+    if cancel_source in _PARENT_STEER_CANCEL_SOURCES:
         return {}
     try:
         from agentos.acp.manager import agent_display_name

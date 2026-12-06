@@ -572,6 +572,9 @@ sent (the `task_id` its `sessions_send` returned) while it is still queued; a
 request taken back gets no reply. The session stays open either way: to end a
 subagent for good use `subagents kill`. `subagents steer` is
 `sessions_send(mode="steer")` on a child, without waiting for a reply.
+`sessions_cancel` also stops a turn still running on a session that has been
+closed: closing ends what a session is sent, not the right to stop what it
+runs.
 
 On a session with no running turn every mode is a followup: the message
 simply starts the next turn.
@@ -590,10 +593,17 @@ simply starts the next turn.
    sessions of the agents `control_pairs` names (`[from, to]`, one way, `*`
    for any agent). `none`: no session drives another. A group chat, a
    scheduled run, a subagent or an API turn never drives a session outside
-   its own tree, whatever the pairs say.
-2. The running turn is not yours. A turn you typed, or one running on your
-   console with nobody else's limits, is never steered or stopped by a
-   session, whatever `control_pairs` lists.
+   its own tree, whatever the pairs say. The setting binds every agent, the
+   one on your own console included: with `none` it does not steer or stop
+   its subagents through these tools either, and it never drives a session
+   it did not spawn unless a pair says so.
+2. The running turn is not a person's. A turn somebody started (typed in the
+   console or a paired browser, sent in a chat channel, fired by a schedule
+   or a webhook, or sent over the API) is never steered or stopped by a
+   session, whatever `control_pairs` lists and whichever session it runs on,
+   a subagent's included. Only turns a session or the runtime started (a
+   peer's message, a spawned task, a subagent's result, a wake) can be
+   driven.
 3. The sender has standing over the turn. For `preempt` and `sessions_cancel`:
    it spawned the session, or it runs under the same authority as the turn.
    For `steer` the running turn must also hold no more authority than the
@@ -612,9 +622,23 @@ followup, and the result says so:
 ```
 
 `mode_reason` is one of `no_running_turn`, `control_not_allowed`,
-`operator_turn`, `no_steerable_turn`, `authority_not_covered`, `no_standing`.
+`operator_turn` (the running turn is a person's), `no_steerable_turn`,
+`authority_not_covered`, `no_standing`, `running_turn_changed`.
 `sessions_cancel` has nothing to fall back to and is refused with the same
 reason.
+
+The checks are made against one turn, and only that turn is steered or
+stopped. If it ends while the message is on its way and another turn has
+taken its place, a `steer` or `preempt` is sent as a followup with
+`running_turn_changed`, and `sessions_cancel` reports that nothing was
+stopped; the turn that replaced it is never stopped on a decision made
+about another.
+
+`subagents kill` ends a session for good and is not governed by `control`:
+an agent can always end what it spawned. It is refused, though, while the
+turn running there is a person's (`Cannot kill ... now: ...`); try again
+when that turn has ended, or let the person stop it. The `acp` tool's own
+`cancel` and `close` are unchanged.
 
 **What the target sees.** A steering message from another session is shown to
 the running turn as a message from that session, not as something you typed,
@@ -630,13 +654,26 @@ whole queue, other senders' messages included, and lets the replaced turn's
 children run on. `interrupt` is not offered to agents. When the stopped turn
 was a subagent's spawned run, that run reports to its parent once, as
 cancelled, like any other stop; a message that preempted it is answered to
-its sender as usual. A turn that holds the session but has not started yet
+its sender as usual. That report wakes the parent only when somebody else
+stopped the run: a run its own parent preempted or cancelled is recorded as
+cancelled (source `preempt_by_parent`) without starting a turn on the parent
+to tell it what it just did. The children of a stopped turn are recorded
+with source `parent_preempted` and shown as stopped by another session, not
+by you. A turn that holds the session but has not started yet
 (it is waiting for a run slot) is not cancelled by `preempt`: it steps aside
 and runs after the preempting message.
 
 An ACP coding session keeps its own path: `sessions_send(mode="steer")` there
 cancels the harness's turn and sends the new text, `preempt` is refused, and
-the `acp` tool's `cancel` stops it.
+the `acp` tool's `cancel` stops it. The same rule about a person's turn
+holds: a `steer` that would cancel a turn somebody typed into the harness
+session is sent as a followup, with `requested_mode` and `mode_reason` in the
+result.
+
+A turn that was steered answers in the exchange of the message it read: what
+it sends on afterwards (`sessions_send` to another session) carries that
+exchange's `conversation` and hop count, so the hop limit still bounds a
+chain that passes through a steer.
 
 ## Session Access
 

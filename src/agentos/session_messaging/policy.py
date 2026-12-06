@@ -402,13 +402,13 @@ class AccessRules:
           names for the caller's agent (``[from, to]``, ``*`` for any).
         * ``none``: no session drives another.
 
-        The operator's own console is not asked. A caller confined to its own
-        tree (a group chat, cron, a subagent, an API turn) drives nothing
-        outside it whatever the pairs say. Nobody drives its own session:
-        the turn asking is the one running there.
+        Every caller is an agent's tool call and is asked, the agent on the
+        operator's own console included: a person drives a session through the
+        console itself (the RPCs), not through this rule. A caller confined to
+        its own tree (a group chat, cron, a subagent, an API turn) drives
+        nothing outside it whatever the pairs say. Nobody drives its own
+        session: the turn asking is the one running there.
         """
-        if caller is not None and caller.operator:
-            return Control(allowed=True)
         if caller is None or not caller.session_key:
             return Control(allowed=False, denial="Only a session's own turn can drive another")
         own = self.keys.canonical(caller.session_key)
