@@ -18,27 +18,11 @@ from agentos.goals import (
     GoalError,
     get_goal_service,
 )
-from agentos.tools.authority import (
-    AUTHORITY_METADATA_KEY,
-    authority_from_stored_metadata,
-    narrow_authority,
-    stored_authority_metadata,
-)
+from agentos.tools.authority import narrow_stored_authority, stored_authority_metadata
 from agentos.tools.registry import tool
 from agentos.tools.types import SafeToolError, current_tool_context
 
 _ACTIONS = ("get", "set", "update", "complete")
-
-
-def _narrow_origin(current: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any] | None:
-    """The more restricted of the goal's stored ceiling and a refining turn's
-    (both in stored form: :func:`~agentos.tools.authority.stored_authority_metadata`)."""
-    refined = authority_from_stored_metadata({AUTHORITY_METADATA_KEY: new})
-    if refined is None or current is None:
-        return new if current is None else current
-    return stored_authority_metadata(
-        narrow_authority(refined, authority_from_stored_metadata({AUTHORITY_METADATA_KEY: current}))
-    )
 
 
 def _payload(goal: Goal | None, **extra: Any) -> str:
@@ -121,7 +105,7 @@ async def goal(
                 objective=objective,
                 note=note,
                 origin_authority=origin,
-                narrow=_narrow_origin,
+                narrow=narrow_stored_authority,
             )
             return _payload(updated)
         if action == "complete":

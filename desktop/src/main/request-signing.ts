@@ -24,12 +24,13 @@ export type { SignTerms }
  * sheet shows the terms the signature binds to.
  */
 
-/** Never part of what is signed; the renderer sends them beside it. */
+/** Never inside the signed params; the renderer sends them beside, under `secretsHash`. */
 export const SECRET_PARAMS: ReadonlySet<string> = new Set(SECRET_PARAM_NAMES)
 
 const METHOD = /^[a-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*){1,4}$/
 const TOKEN = /^[\x21-\x7e]{1,256}$/
 const TEXT_MAX = 256 * 1024
+const HASH = /^[0-9a-f]{64}$/
 /** A challenge lives 120 s on the gateway; anything far past that is not one. */
 const EXPIRY_MAX_MS = 10 * 60 * 1000
 
@@ -37,6 +38,7 @@ export interface SignRequestInput {
   gatewayId: string
   method: string
   paramsText: string
+  secretsHash: string
   nonce: string
   expiresAt: number
   canonical: string | null
@@ -46,13 +48,14 @@ type Refusal = Extract<DeviceSignResult, { ok: false }>['reason']
 
 export function parseSignRequest(raw: unknown, now: number): SignRequestInput | null {
   if (!raw || typeof raw !== 'object') return null
-  const { gatewayId, method, paramsText, nonce, expiresAt, canonical } = raw as Record<
+  const { gatewayId, method, paramsText, secretsHash, nonce, expiresAt, canonical } = raw as Record<
     string,
     unknown
   >
   if (typeof gatewayId !== 'string' || !TOKEN.test(gatewayId) || gatewayId.length > 128) return null
   if (typeof method !== 'string' || method.length > 80 || !METHOD.test(method)) return null
   if (typeof paramsText !== 'string' || paramsText.length > TEXT_MAX) return null
+  if (typeof secretsHash !== 'string' || !HASH.test(secretsHash)) return null
   if (typeof nonce !== 'string' || !TOKEN.test(nonce)) return null
   if (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt)) return null
   if (expiresAt <= now || expiresAt > now + EXPIRY_MAX_MS) return null
@@ -63,6 +66,7 @@ export function parseSignRequest(raw: unknown, now: number): SignRequestInput | 
     gatewayId,
     method,
     paramsText,
+    secretsHash,
     nonce,
     expiresAt,
     canonical: typeof canonical === 'string' ? canonical : null,
@@ -125,7 +129,10 @@ export interface SignRequestDeps {
   confirm(terms: SignTerms & { method: string; touchId: boolean }): Promise<boolean>
   authenticate(reason: string): Promise<AuthResult>
   sign(
-    input: Pick<SignRequestInput, 'gatewayId' | 'method' | 'nonce' | 'expiresAt'> & {
+    input: Pick<
+      SignRequestInput,
+      'gatewayId' | 'method' | 'secretsHash' | 'nonce' | 'expiresAt'
+    > & {
       paramsHash: string
     },
   ): { statement: string; signature: string } | null
@@ -182,6 +189,7 @@ export async function signDeviceRequest(
     nonce: input.nonce,
     expiresAt: input.expiresAt,
     paramsHash: sha256Hex(input.paramsText),
+    secretsHash: input.secretsHash,
   })
   return signed ? { ok: true, ...signed } : { ok: false, reason: 'failed' }
 }

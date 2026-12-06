@@ -15,7 +15,10 @@
  * SHA-256 is the digest inside the params.
  */
 
-/** Never part of what is signed: sent beside it (`signed_requests.SECRET_PARAMS`). */
+/**
+ * Never inside what is signed: sent beside it, bound to the signature by a
+ * salted commitment (`signed_requests.SECRET_PARAMS`, `secrets-commitment`).
+ */
 export const SECRET_PARAM_NAMES = [
   'password',
   'newPassword',
@@ -367,6 +370,9 @@ function lpSides(value: unknown, read: (side: unknown) => unknown): [string, str
   return base !== null && quote !== null ? [base, quote] : null
 }
 
+/** The last tick a Uniswap pool has (`v4_math.MAX_TICK`); the first is its negative. */
+const LP_MAX_TICK = 887272
+
 const lpAmountRaw = (side: unknown): unknown =>
   isRow(side) && only(side, LP_AMOUNT_FIELDS) ? side.raw : null
 
@@ -471,7 +477,22 @@ function lpPlanLines(kind: string, plan: unknown, leg: Row): string[] | null {
     if (!low || !high) return null
     prices = `, price ${low} to ${high} as the gateway worked it out`
   }
-  lines.push(`Range: ticks ${lower} to ${upper}${prices}${asked}`)
+  // The widest range the pool's tick spacing allows (`lp_write.resolve_ticks`,
+  // `v4_math.min_usable_tick`), told from the ticks themselves and not from
+  // what the plan says was asked. Its two prices are numbers of forty digits
+  // and more that say nothing a person can read, so the words stand for them.
+  const widest = Math.floor(LP_MAX_TICK / spacing) * spacing
+  if (spacing > 0 && widest > 0 && lower === -widest && upper === widest) {
+    lines.push(
+      `Range: THE FULL RANGE, every price (ticks ${lower} to ${upper}, the widest this pool allows)${asked}`,
+    )
+  } else {
+    lines.push(`Range: ticks ${lower} to ${upper}${prices}${asked}`)
+    // A price alone does not say of what in what (`lp.Side.price_at`: the
+    // plan's token, priced in the token it is paired with).
+    if (prices)
+      lines.push(`Range prices are: how much of ${coin(paired)} one whole ${coin(base)} costs`)
+  }
 
   const bounds = lpSides(plan.bounds, (side) => side)
   const expected = lpSides(plan.expected, lpAmountRaw)
@@ -1419,6 +1440,12 @@ function positionId(value: unknown): string | null {
 /** Every liquidity write only creates an order, which the engine parks for approval. */
 const LP_WAITS = 'This creates an order. Nothing moves until that order is approved.'
 
+/** What a token amount is of, in a deposit into a position that exists. */
+const LP_TOP_UP_BASE =
+  "of the position's base token (which of its pool's two that is, the gateway decides, whatever token is named here; the order names it by address before anything moves)"
+const LP_TOP_UP_QUOTE =
+  "of the position's other token (the one the gateway does not take as its base; the order names it by address before anything moves)"
+
 /** A range as it is sent, with what the gateway's notation means beside it. */
 function lpRange(value: unknown): string | null {
   const unnamed = "Range: NOT NAMED (the gateway's default: 20% either side of the price)"
@@ -1482,8 +1509,14 @@ function lpAddLines(params: Row, used: Set<string>): string[] | null {
       if (typeof params.quote !== 'string' || !ADDRESS.test(params.quote)) return null
       used.add('quote')
       lines.push(`Paired with: ${own(params.quote)}`)
-    } else
+    } else if (!given(params.toPosition))
       lines.push('Paired with: NOT NAMED (the gateway picks the pool, and with it the other token)')
+    // A position has its pool already (`lp_write.plan_add`): nothing is
+    // picked, and a token named here only has to be one of that pool's two.
+    if (given(params.toPosition))
+      lines.push(
+        "Pool: the position's own (the gateway refuses this if a token named here is not one of its two)",
+      )
   } else if (!given(params.toPosition)) return null
   if (given(params.feePct)) {
     const fee = lpFee(params.feePct)
@@ -1500,9 +1533,15 @@ function lpAddLines(params: Row, used: Set<string>): string[] | null {
     lines.push(`Deposit: about ${total} in total, across both tokens`)
     sized = true
   }
+  // A new position is laid out around the token it names (`_pick_pool`), so
+  // an amount is of that token or of the one paired with it. A position that
+  // exists is not: the gateway lays its pool out itself (`_position`, with no
+  // regard for a token named here), so which token an amount is of is the
+  // gateway's to say, and the Token line above must not be read as saying it.
+  const topUp = given(params.toPosition)
   for (const [key, word] of [
-    ['amountBase', 'of the token'],
-    ['amountQuote', 'of the paired token'],
+    ['amountBase', topUp ? LP_TOP_UP_BASE : 'of the token'],
+    ['amountQuote', topUp ? LP_TOP_UP_QUOTE : 'of the paired token'],
   ] as const) {
     if (!given(params[key])) continue
     const amount = params[key]
@@ -2007,15 +2046,16 @@ function describeOther(method: string, params: Row): SignTerms | null {
       break
     }
     case 'wallet.unlock':
-      // The password is not in what is signed (it travels beside it), so
-      // an unlock has no params at all: one that carries any is not this.
+      // The password is not in the signed params (it travels beside them,
+      // bound by its commitment), so an unlock has no params at all: one
+      // that carries any is not this.
       if (Object.keys(params).length > 0) return null
       terms = {
         reason: 'unlock the wallet vault on your AgentOS gateway',
         lines: [
           'Unlock the wallet vault on your AgentOS gateway.',
           'While it is unlocked, orders you approve can be signed with its wallets.',
-          'The vault password you typed is sent with this request. It is not part of what is signed.',
+          'The vault password you typed is sent with this request, bound to its signature, and is not shown here.',
         ],
       }
       break
@@ -2129,7 +2169,7 @@ function describeOther(method: string, params: Row): SignTerms | null {
           reason: `set the variable ${name} on your AgentOS gateway`,
           lines: [
             `Set the environment variable ${name} in your gateway's .env file.`,
-            'Its value, as you typed it, is sent with this request. It is not part of what is signed, and is not shown here.',
+            'Its value, as you typed it, is sent with this request, bound to its signature, and is not shown here.',
             'Agents and tools on the gateway can use it from then on.',
           ],
         }

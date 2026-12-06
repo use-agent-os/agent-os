@@ -24,7 +24,11 @@ methods that change who the paired devices are came with devices, and are
 ``device_session`` is a browser holding a passkey session. Its session alone
 reads, chats and moves in the safe direction; everything that spends,
 reveals or reconfigures is ``signed`` (see ``_BROWSER_SESSION`` and
-``_BROWSER_SIGNED``).
+``_BROWSER_SIGNED``). A turn it starts unsigned (a chat message, a goal) is
+not the operator's own either, so the agent cannot be asked to do what the
+session must sign for: every method here that puts a turn on a session takes
+its ceiling from ``rpc_sessions.rpc_turn_authority``, and a test walks the
+handlers of ``_BROWSER_SESSION`` to hold a new one to it.
 
 The table is by method name only, never by params: ``config.set`` is one
 entry whatever key it writes.
@@ -439,7 +443,6 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "chat.abort",
         "chat.entry",
         "chat.history",
-        "chat.inject",
         "chat.send",
         "chat.suggestNext",
         "chat.thinking",
@@ -657,6 +660,9 @@ _BROWSER_SIGNED: frozenset[str] = frozenset(
         "channels.pairing.approve",
         "channels.restart",
         "channels.start",
+        # Writes a row of any role into a session's transcript, which the
+        # operator's next turn reads as its own history.
+        "chat.inject",
         "checkpoints.rollback",
         "config.apply",
         "config.patch",

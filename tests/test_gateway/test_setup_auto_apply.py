@@ -740,43 +740,56 @@ def test_the_mention_gate_marks_only_an_admitted_message(monkeypatch) -> None:
 
 
 class _Running:
-    def __init__(self, operators: bool) -> None:
-        self._operators = operators
+    def __init__(self, admits: bool) -> None:
+        self._admits = admits
 
     def accepts_steering(self, key: str) -> bool:
         return True
 
-    def running_turn_is_operators(self, key: str) -> bool:
-        return self._operators
+    def running_turn_admits(self, key: str, sender: Any) -> bool:
+        return self._admits
 
 
-def test_only_the_operator_steers_a_turn_the_operator_started() -> None:
+def test_only_the_operator_steers_a_turn_of_other_standing() -> None:
     from agentos.gateway.rpc_sessions import STEER_FALLBACK_OPERATOR_TURN, _steer_fallback_reason
 
-    def reason(runtime: Any, *, operator: bool) -> str | None:
+    operator = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+    operator.runtime_state.operator_origin = CONSOLE
+    other = build_web_route_envelope(session_key="agent:main:main", conn_id="c2")
+
+    def reason(runtime: Any, sender: Any) -> str | None:
         return _steer_fallback_reason(
             runtime,
             "agent:main:main",
             requested_mode="steer",
             has_attachments=False,
-            sender_is_operator=operator,
+            sender=sender,
         )
 
-    assert reason(_Running(True), operator=True) is None
-    assert reason(_Running(True), operator=False) == STEER_FALLBACK_OPERATOR_TURN
-    # Any other turn takes steering from anyone, as before.
-    assert reason(_Running(False), operator=False) is None
+    assert reason(_Running(False), operator) is None
+    assert reason(_Running(False), other) == STEER_FALLBACK_OPERATOR_TURN
+    # A turn of the sender's own standing takes its steering, as before.
+    assert reason(_Running(True), other) is None
 
 
-def test_the_runtime_knows_whether_its_running_turn_is_the_operators() -> None:
+def test_the_runtime_admits_steering_only_from_a_sender_of_the_same_standing() -> None:
+    from agentos.tools.authority import AUTHORITY_METADATA_KEY, authority_to_metadata
+    from agentos.tools.types import ToolAuthority
+
     runtime = TaskRuntime.__new__(TaskRuntime)
-    envelope = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
-    runtime._running_by_session = {"agent:main:main": SimpleNamespace(envelope=envelope)}
+    running = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+    runtime._running_by_session = {"agent:main:main": SimpleNamespace(envelope=running)}
+    sender = build_web_route_envelope(session_key="agent:main:main", conn_id="c2")
 
-    assert runtime.running_turn_is_operators("agent:main:main") is False
-    envelope.runtime_state.operator_origin = CONSOLE
-    assert runtime.running_turn_is_operators("agent:main:main") is True
-    assert runtime.running_turn_is_operators("agent:main:other") is False
+    assert runtime.running_turn_admits("agent:main:main", sender) is True
+    assert runtime.running_turn_admits("agent:main:other", sender) is False
+    running.runtime_state.operator_origin = CONSOLE
+    assert runtime.running_turn_admits("agent:main:main", sender) is False
+    running.runtime_state.operator_origin = None
+    sender.metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(
+        ToolAuthority(caller_kind="device_session", elevated="full")
+    )
+    assert runtime.running_turn_admits("agent:main:main", sender) is False
 
 
 # ── A queued turn must not inherit the sender's tool context ─────────────────

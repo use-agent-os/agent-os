@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import json
 import os
 import socket
 from collections.abc import AsyncIterator
@@ -17,7 +18,7 @@ from typer.testing import CliRunner
 
 from agentos.cli import device_key
 from agentos.cli.devices_cmd import app
-from agentos.cli.gateway_client import AGENT_TOKEN_ENV, GatewayClient
+from agentos.cli.gateway_client import AGENT_TOKEN_ENV, GatewayClient, GatewayRPCError
 from agentos.gateway.agent_surface import get_agent_surface
 from agentos.gateway.app import create_gateway_app
 from agentos.gateway.config import AuthConfig, DevicesConfig, GatewayConfig
@@ -365,11 +366,44 @@ async def test_the_client_signs_a_request_the_gateway_asks_a_signature_for(
             assert signed.device_id == device.device_id and signed.method == "devices.pair.mint"
             assert signed.signed_params == {"label": "phone"}
             assert "pw" not in signed.statement
+            # The statement commits to the password under a fresh salt sent beside it.
+            salt = base64.urlsafe_b64decode(sent[1][1]["signed"]["secretsSalt"] + "=")
+            assert len(salt) == signed_requests.SECRETS_SALT_BYTES
+            assert json.loads(signed.statement)["secretsHash"] == signed_requests.secrets_hash(
+                salt, {"password": "pw"}
+            )
             # A method that needs no signature goes out as it always did.
             assert (await client.call("devices.list"))["devices"][0]["current"] is True
             assert len(recorded) == 1
         finally:
             await client.close()
+
+
+@pytest.mark.parametrize(("version", "update"), [(None, "the gateway"), (3, "the agentos CLI")])
+async def test_the_client_signs_nothing_for_a_gateway_of_another_statement_form(
+    monkeypatch: pytest.MonkeyPatch, version: int | None, update: str
+) -> None:
+    """A gateway older (or newer) than the CLI is named before anything is signed or sent."""
+    challenge: dict[str, Any] = {"gatewayId": "gw", "deviceId": "d", "nonce": "n", "expiresAt": 1}
+    if version is not None:
+        challenge["statementVersion"] = version
+    sent: list[str] = []
+
+    async def once(method: str, params: dict | None = None) -> Any:
+        sent.append(method)
+        return challenge
+
+    def never(*_: Any) -> str:
+        raise AssertionError("signed")
+
+    monkeypatch.setattr(device_key, "request_proof", never)
+    client = GatewayClient(auto_reconnect=False)
+    monkeypatch.setattr(client, "_call_once", once)
+    with pytest.raises(GatewayRPCError) as caught:
+        await client._call_signed("wallet.unlock", {"password": "pw"})
+    assert caught.value.code == "device.statement_version"
+    assert f"Update {update}" in str(caught.value) and "pw" not in str(caught.value)
+    assert sent == ["devices.challenge"]
 
 
 _REMOTE = {"x-forwarded-for": "100.101.102.103"}

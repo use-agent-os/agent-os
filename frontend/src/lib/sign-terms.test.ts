@@ -305,7 +305,7 @@ describe('sign-terms', () => {
       lines: [
         'Unlock the wallet vault on your AgentOS gateway.',
         'While it is unlocked, orders you approve can be signed with its wallets.',
-        'The vault password you typed is sent with this request. It is not part of what is signed.',
+        'The vault password you typed is sent with this request, bound to its signature, and is not shown here.',
       ],
     })
     for (const params of [{ address: '0x1' }, { touchId: true }, { wait: 1 }])
@@ -1062,6 +1062,59 @@ describe('sign-terms', () => {
       expect(lines('trading.lp.add', { ...top, wallet: 'main' })).toBeNull()
     })
 
+    it("a top-up that names a token says the pool is the position's, not one the gateway picks", () => {
+      const top = { chainId: 8453, toPosition: '77', usd: 250, wallet: A }
+      const pool =
+        "Pool: the position's own (the gateway refuses this if a token named here is not one of its two)"
+      const one = lines('trading.lp.add', { ...top, token: T })
+      expect(one).toEqual([
+        'Add to the liquidity position #77 on chain 8453',
+        `Token: ${T}`,
+        pool,
+        'Deposit: about $250 in total, across both tokens',
+        `From wallet: ${A}`,
+        'This creates an order. Nothing moves until that order is approved.',
+      ])
+      expect(one?.join('\n')).not.toContain('NOT NAMED')
+      // With both named, both are said, and the pool is still the position's.
+      const both = lines('trading.lp.add', { ...top, token: T, quote: A })
+      expect(both?.slice(1, 4)).toEqual([`Token: ${T}`, `Paired with: ${A}`, pool])
+      // A new position that names no pair still says so.
+      const { toPosition: _id, ...fresh } = top
+      void _id
+      const open = lines('trading.lp.add', { ...fresh, token: T })
+      expect(open).toContain(
+        'Paired with: NOT NAMED (the gateway picks the pool, and with it the other token)',
+      )
+      expect(open?.join('\n')).not.toContain("the position's own")
+    })
+
+    it('a top-up sized in token units words the amounts by the position, not by the token named', () => {
+      const top = { chainId: 8453, toPosition: '77', wallet: A }
+      const base =
+        "Deposit: 5 of the position's base token (which of its pool's two that is, the gateway decides, whatever token is named here; the order names it by address before anything moves)"
+      const other =
+        "Deposit: 7.5 of the position's other token (the one the gateway does not take as its base; the order names it by address before anything moves)"
+      const deposits = (params: Record<string, unknown>) =>
+        lines('trading.lp.add', params)?.filter((l) => l.startsWith('Deposit: ')) ?? null
+      // Whichever of the pool's two is named, and with none named: the same
+      // words, since the gateway does not lay a position out by that token.
+      for (const named of [{ token: T }, { token: A }, { token: T, quote: A }, {}]) {
+        expect(deposits({ ...top, ...named, amountBase: '5' }), JSON.stringify(named)).toEqual([
+          base,
+        ])
+        expect(deposits({ ...top, ...named, amountQuote: '7.5' })).toEqual([other])
+        expect(deposits({ ...top, ...named, amountBase: '5', amountQuote: '7.5' })).toEqual([
+          base,
+          other,
+        ])
+      }
+      // A new position is laid out around its token: the words point at it.
+      expect(
+        deposits({ chainId: 8453, wallet: A, token: T, amountBase: '5', amountQuote: '7.5' }),
+      ).toEqual(['Deposit: 5 of the token', 'Deposit: 7.5 of the paired token'])
+    })
+
     it('reads a fee tier as the gateway does: a percent, or the pool units from 100 up', () => {
       const add = { chainId: 8453, token: T, usd: 100, wallet: A }
       const fee = (feePct: unknown) =>
@@ -1396,7 +1449,7 @@ describe('a write to the gateway environment', () => {
       reason: 'set the variable ACME_API_KEY on your AgentOS gateway',
       lines: [
         "Set the environment variable ACME_API_KEY in your gateway's .env file.",
-        'Its value, as you typed it, is sent with this request. It is not part of what is signed, and is not shown here.',
+        'Its value, as you typed it, is sent with this request, bound to its signature, and is not shown here.',
         'Agents and tools on the gateway can use it from then on.',
       ],
     })

@@ -26,7 +26,7 @@ export interface SignPrompt {
   lines: string[] | null
   /** Every value the signature covers, as sent. Text, never markup. */
   rows: SignRow[]
-  /** Names of the passwords or keys sent beside the signature: not signed, not shown. */
+  /** Names of the passwords or keys sent beside the signed params: bound to the signature, not shown. */
   secrets: string[]
   /**
    * `preparing`: no challenge is held yet, a tap could not go straight to
