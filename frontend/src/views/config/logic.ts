@@ -601,38 +601,121 @@ export function summariseDiffValue(v: unknown): string {
   return s.length > 120 ? s.slice(0, 117) + '…' : s
 }
 
-/** — a minimal, dependency-free object→YAML serialiser (the
- * YAML-mode baseline text). Scalars inline; structural strings get JSON-quoted;
- * objects and lists render as indented blocks; empty collections inline. */
-export function objToYaml(obj: unknown, indent = 0): string {
-  const pad = '  '.repeat(indent)
-  if (obj === null || obj === undefined) return 'null'
-  if (typeof obj === 'boolean') return String(obj)
-  if (typeof obj === 'number') return String(obj)
-  if (typeof obj === 'string') {
-    if (/[\n:#[\]{}&*!|>'"%@`]/.test(obj) || obj.trim() !== obj) {
-      return JSON.stringify(obj)
-    }
-    return obj
-  }
-  if (Array.isArray(obj)) {
-    if (obj.length === 0) return '[]'
-    return '\n' + obj.map((item) => pad + '- ' + objToYaml(item, indent + 1)).join('\n')
-  }
-  if (typeof obj === 'object') {
-    const keys = Object.keys(obj as Record<string, unknown>)
-    if (keys.length === 0) return '{}'
-    return (
-      '\n' +
-      keys
-        .map((k) => {
-          const val = (obj as Record<string, unknown>)[k]
-          const rendered = objToYaml(val, indent + 1)
-          const inline = typeof val !== 'object' || val === null
-          return pad + k + ': ' + (inline ? rendered : rendered.trimStart())
-        })
-        .join('\n')
+/**
+ * A string YAML reads back as that same string when written bare: a plain
+ * word of letters, digits and `_ . / -` that starts with a letter or `_`.
+ * Everything else is written in double quotes, which is always right; the
+ * list of what must be quoted (a number, a date, `1_000`, `0x1f`, `~`, a
+ * leading `-`, a `: ` inside) is long and this does not try to know it.
+ */
+const YAML_PLAIN = /^[A-Za-z_][A-Za-z0-9_./-]*$/
+
+/**
+ * The words YAML 1.1 (the gateway's reader, PyYAML) reads as a boolean or as
+ * nothing, in any case. `y` and `n` are in the YAML 1.1 list though PyYAML
+ * leaves them alone; quoting them costs nothing.
+ */
+const YAML_WORDS = new Set(['true', 'false', 'yes', 'no', 'on', 'off', 'null', 'y', 'n'])
+
+/**
+ * A string as a YAML double-quoted scalar the gateway's reader gives back
+ * unchanged. Not `JSON.stringify`: JSON leaves U+0085, U+2028 and U+2029 as
+ * they are, which YAML folds as line breaks, and DEL and the C1 controls,
+ * which the reader refuses; and it writes a character outside the BMP as two
+ * `\u` escapes, which the reader does not join. Printable text in any script
+ * stays as written.
+ */
+function yamlQuoted(text: string): string {
+  let out = '"'
+  for (const char of text) {
+    const code = char.codePointAt(0)!
+    if (char === '"') out += '\\"'
+    else if (char === '\\') out += '\\\\'
+    else if (char === '\n') out += '\\n'
+    else if (char === '\t') out += '\\t'
+    else if (char === '\r') out += '\\r'
+    else if (code >= 0x20 && code <= 0x7e) out += char
+    else if (
+      (code >= 0xa1 && code <= 0xd7ff && code !== 0x2028 && code !== 0x2029) ||
+      (code >= 0xe000 && code <= 0xfffd && code !== 0xfeff) ||
+      code >= 0x10000
     )
+      out += char
+    else if (code <= 0xff) out += `\\x${code.toString(16).padStart(2, '0')}`
+    else out += `\\u${code.toString(16).padStart(4, '0')}`
   }
-  return String(obj)
+  return out + '"'
+}
+
+/** A string, bare when that is safe and quoted when it is not. Also a key. */
+function yamlString(text: string): string {
+  return YAML_PLAIN.test(text) && !YAML_WORDS.has(text.toLowerCase()) ? text : yamlQuoted(text)
+}
+
+/**
+ * A number as YAML reads a number. The reader takes an exponent only after
+ * a decimal point (`1e+21` is a string to it, `1.0e+21` a number), and
+ * refuses a bare whole number past 2^53, which JavaScript no longer holds
+ * exactly anyway: that one is written as the float it already is.
+ */
+function yamlNumber(value: number): string {
+  if (Number.isNaN(value)) return '.nan'
+  if (!Number.isFinite(value)) return value > 0 ? '.inf' : '-.inf'
+  const text =
+    Number.isInteger(value) && !Number.isSafeInteger(value) ? value.toExponential() : String(value)
+  return /e/.test(text) && !/\./.test(text) ? text.replace('e', '.0e') : text
+}
+
+function yamlScalar(value: unknown): string | null {
+  if (value === null || value === undefined) return 'null'
+  if (typeof value === 'boolean') return String(value)
+  if (typeof value === 'number') return yamlNumber(value)
+  if (typeof value === 'string') return yamlString(value)
+  if (Array.isArray(value)) return value.length === 0 ? '[]' : null
+  if (typeof value === 'object') return Object.keys(value).length === 0 ? '{}' : null
+  return yamlQuoted(String(value))
+}
+
+/** The lines of a list or an object that holds something, at one depth. */
+function yamlBlock(value: unknown[] | Record<string, unknown>, depth: number): string[] {
+  const pad = '  '.repeat(depth)
+  const lines: string[] = []
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const scalar = yamlScalar(item)
+      if (scalar !== null) {
+        lines.push(`${pad}- ${scalar}`)
+        continue
+      }
+      // What an item holds starts on the dash's own line: its block sits two
+      // columns in, which is the width of "- ".
+      const inner = yamlBlock(item as unknown[] | Record<string, unknown>, depth + 1)
+      lines.push(`${pad}- ${inner[0]!.slice(pad.length + 2)}`, ...inner.slice(1))
+    }
+    return lines
+  }
+  for (const [key, item] of Object.entries(value)) {
+    const scalar = yamlScalar(item)
+    if (scalar !== null) lines.push(`${pad}${yamlString(key)}: ${scalar}`)
+    else
+      lines.push(
+        `${pad}${yamlString(key)}:`,
+        ...yamlBlock(item as unknown[] | Record<string, unknown>, depth + 1),
+      )
+  }
+  return lines
+}
+
+/**
+ * A config as YAML text: the YAML mode's starting text, and the baseline it
+ * sends with what was edited. Dependency-free. Whatever the gateway's reader
+ * (`_parse_config_text` in `gateway/rpc_config.py`, YAML 1.1) makes of this
+ * text is the value it was written from; `tests/fixtures/config_yaml` holds
+ * both sides to that. A scalar is its own text; an object or a list is a
+ * block with no line break before or after it.
+ */
+export function objToYaml(obj: unknown, indent = 0): string {
+  const scalar = yamlScalar(obj)
+  if (scalar !== null) return scalar
+  return yamlBlock(obj as unknown[] | Record<string, unknown>, indent).join('\n')
 }

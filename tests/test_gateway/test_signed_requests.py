@@ -498,23 +498,223 @@ async def test_a_signed_trade_names_contracts_and_its_wallet(
     assert _approvals(stack) == []
 
 
+async def test_a_signed_send_names_the_wallet_it_reads(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+    device: Device,
+) -> None:
+    wallet = await _funded(ctx, stack)
+    send = {"chainId": 8453, "token": USDC, "to": "0x" + "cd" * 20, "amount": "1"}
+    # trading.send reads params.wallet only: "all" would leave it to the engine.
+    for params in ({**send, "wallets": "all"}, {**send, "wallets": [wallet]}):
+        res = await call("trading.send", device.envelope("trading.send", params), device.ctx)
+        assert res.ok is False, params
+        assert res.error.code == "trading.signed_params_ambiguous", params
+    assert _approvals(stack) == []
+
+
+WALLET = "0x" + "ab" * 20
+OTHER = "0x" + "cd" * 20
+
+#: What the web console signs for each trading write (features/trading).
+_WEB_SHAPES: tuple[tuple[str, dict[str, Any]], ...] = (
+    (
+        "trading.swap",
+        {"chainId": 8453, "wallets": [WALLET], "tokenIn": USDC, "tokenOut": WETH,
+         "amountIn": "5", "quoteId": "q", "initiator": "manual"},
+    ),
+    (
+        "trading.send",
+        {"chainId": 8453, "wallet": WALLET, "token": USDC,
+         "recipients": [{"to": OTHER, "amount": "1"}], "initiator": "manual"},
+    ),
+    (
+        "trading.bridge.create",
+        {"chainId": 8453, "toChainId": 46630, "token": USDC, "amount": "1", "wallet": WALLET,
+         "minOutRaw": "990000", "initiator": "manual"},
+    ),
+    (
+        "trading.dca.create",
+        {"chainId": 8453, "token": WETH, "usdPerRun": 10, "everySeconds": 86400,
+         "capUsd": 300, "wallet": WALLET},
+    ),
+    (
+        "trading.trigger.create",
+        {"chainId": 8453, "kind": "sell", "token": WETH, "direction": "below", "price": 1,
+         "amountPct": 50, "wallet": WALLET},
+    ),
+    (
+        "trading.bracket.create",
+        {"chainId": 8453, "token": WETH, "takeProfit": 2, "stopLoss": 1, "amountPct": 100,
+         "wallet": WALLET},
+    ),
+    (
+        "trading.lp.add",
+        {"chainId": 8453, "token": WETH, "quote": USDC, "feePct": "0.3", "usd": 50,
+         "range": "pct:20", "wallet": WALLET, "initiator": "manual"},
+    ),
+    ("trading.lp.add", {"chainId": 8453, "toPosition": "7", "usd": 50, "wallet": WALLET}),
+    (
+        "trading.allowances.revoke",
+        {"chainId": 8453, "wallet": WALLET, "token": USDC, "spender": OTHER,
+         "initiator": "manual"},
+    ),
+    ("trading.lp.collect", {"chainId": 8453, "tokenId": "7", "initiator": "manual"}),
+    ("trading.lp.remove", {"chainId": 8453, "tokenId": "7", "pct": 50, "initiator": "manual"}),
+)  # fmt: skip
+
+
+@pytest.mark.parametrize(("method", "params"), _WEB_SHAPES)
+def test_what_the_web_console_signs_is_unambiguous(method: str, params: dict[str, Any]) -> None:
+    check_unambiguous(method, params)
+
+
 def test_check_unambiguous() -> None:
-    wallet = "0x" + "ab" * 20
     # Shares of a balance and every-wallet are terms, and they are in what was signed.
     check_unambiguous(
-        "trading.swap", {"tokenIn": USDC, "tokenOut": WETH, "amountPct": 50, "wallet": wallet}
+        "trading.swap", {"tokenIn": USDC, "tokenOut": WETH, "amountPct": 50, "wallet": WALLET}
     )
-    check_unambiguous("trading.send", {"token": USDC, "wallets": "all", "to": wallet})
+    check_unambiguous(
+        "trading.swap", {"tokenIn": USDC, "tokenOut": WETH, "amountPct": 50, "wallets": "all"}
+    )
+    check_unambiguous("trading.unwrap", {"chainId": 8453, "wallet": WALLET})
     # A method with nothing to resolve is left alone.
     check_unambiguous("trading.dca.approve", {"mandateId": "dca_1"})
     with pytest.raises(SignedRequestError) as err:
         check_unambiguous(
             "trading.send",
-            {"token": USDC, "wallet": wallet, "recipients": [{"to": "alice.eth", "amount": "1"}]},
+            {"token": USDC, "wallet": WALLET, "recipients": [{"to": "alice.eth", "amount": "1"}]},
         )
     assert err.value.code == "trading.signed_params_ambiguous"
     with pytest.raises(SignedRequestError):
-        check_unambiguous("trading.send", {"token": USDC, "wallet": wallet, "to": "alice.eth"})
+        check_unambiguous("trading.send", {"token": USDC, "wallet": WALLET, "to": "alice.eth"})
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "trading.send",
+        "trading.bridge.create",
+        "trading.dca.create",
+        "trading.trigger.create",
+        "trading.bracket.create",
+        "trading.lp.add",
+        "trading.allowances.revoke",
+        "trading.unwrap",
+    ],
+)
+def test_wallets_does_not_name_the_wallet_where_it_is_not_read(method: str) -> None:
+    for wallets in ("all", [WALLET]):
+        with pytest.raises(SignedRequestError) as err:
+            check_unambiguous(method, {"token": USDC, "wallets": wallets})
+        assert err.value.code == "trading.signed_params_ambiguous"
+        # Not even beside the address it does read.
+        with pytest.raises(SignedRequestError):
+            check_unambiguous(method, {"token": USDC, "wallet": WALLET, "wallets": wallets})
+
+
+def test_a_signed_unwrap_names_its_wallet() -> None:
+    with pytest.raises(SignedRequestError) as err:
+        check_unambiguous("trading.unwrap", {"chainId": 8453, "amount": "0.1"})
+    assert err.value.code == "trading.signed_params_ambiguous"
+    with pytest.raises(SignedRequestError):
+        check_unambiguous("trading.unwrap", {"chainId": 8453, "wallet": "Main"})
+
+
+@pytest.mark.parametrize(
+    "wallets", ["primary", "All", WALLET, [], ["Main"], [WALLET, "Main"], [WALLET, None], None, 1]
+)
+def test_a_signed_swap_names_its_wallets_by_address(wallets: Any) -> None:
+    with pytest.raises(SignedRequestError) as err:
+        check_unambiguous("trading.swap", {"tokenIn": USDC, "tokenOut": WETH, "wallets": wallets})
+    assert err.value.code == "trading.signed_params_ambiguous"
+
+
+def test_a_signed_swap_sends_wallet_or_wallets_not_both() -> None:
+    # The handler reads wallets and ignores wallet: what was signed must not show two.
+    swap = {"tokenIn": USDC, "tokenOut": WETH, "amountIn": "1"}
+    with pytest.raises(SignedRequestError) as err:
+        check_unambiguous("trading.swap", {**swap, "wallet": WALLET, "wallets": [OTHER]})
+    assert err.value.code == "trading.signed_params_ambiguous"
+    check_unambiguous("trading.swap", {**swap, "wallets": [WALLET, OTHER]})
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        # Every handler reads chainId and ignores chain.
+        ("trading.send", {"chainId": 8453, "chain": "robinhood", "token": USDC, "to": OTHER}),
+        ("trading.swap", {"chainId": 8453, "chain": 1, "tokenIn": USDC, "tokenOut": WETH}),
+        # A bridge reads toChainId and ignores toChain.
+        ("trading.bridge.create", {"chainId": 8453, "toChainId": 46630, "toChain": "base",
+                                   "token": USDC}),
+        # A send reads recipients and ignores to.
+        ("trading.send", {"chainId": 8453, "token": USDC, "to": OTHER,
+                          "recipients": [{"to": WALLET, "amount": "1"}]}),
+        # A deposit reads token, then target, then poolId.
+        ("trading.lp.add", {"chainId": 8453, "token": WETH, "target": USDC}),
+    ],
+)  # fmt: skip
+def test_two_spellings_of_one_term_are_refused(method: str, params: dict[str, Any]) -> None:
+    signed = {"wallets": [WALLET]} if method == "trading.swap" else {"wallet": WALLET}
+    with pytest.raises(SignedRequestError) as err:
+        check_unambiguous(method, {**params, **signed})
+    assert err.value.code == "trading.signed_params_ambiguous"
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        # The handler reads chainId whenever the key is there, even empty.
+        ("trading.send", {"chainId": None, "chain": 8453, "token": USDC, "to": OTHER}),
+        ("trading.send", {"chainId": "", "chain": 8453, "token": USDC, "to": OTHER}),
+        ("trading.bridge.create", {"chainId": 8453, "toChainId": None, "toChain": 46630,
+                                   "token": USDC}),
+    ],
+)  # fmt: skip
+def test_an_empty_spelling_beside_the_other_is_refused(method: str, params: dict[str, Any]) -> None:
+    with pytest.raises(SignedRequestError) as err:
+        check_unambiguous(method, {**params, "wallet": WALLET})
+    assert err.value.code == "trading.signed_params_ambiguous"
+
+
+@pytest.mark.parametrize("wallets", [[WALLET, WALLET], [WALLET, WALLET.upper().replace("X", "x")]])
+def test_a_signed_swap_names_each_wallet_once(wallets: list[str]) -> None:
+    # The engine sells once per wallet; the sheet would count the repeat.
+    with pytest.raises(SignedRequestError) as err:
+        check_unambiguous("trading.swap", {"tokenIn": USDC, "tokenOut": WETH, "wallets": wallets})
+    assert err.value.code == "trading.signed_params_ambiguous"
+
+
+def test_an_address_is_the_whole_value() -> None:
+    for name, value in (
+        ("wallet", WALLET + "\n"),
+        ("token", USDC + "\n"),
+        ("wallet", WALLET + " "),
+    ):
+        with pytest.raises(SignedRequestError) as err:
+            check_unambiguous("trading.send", {"wallet": WALLET, "token": USDC, "to": OTHER,
+                                               name: value})  # fmt: skip
+        assert err.value.code == "trading.signed_params_ambiguous"
+
+
+def test_a_signed_deposit_names_its_pool_by_address_under_any_spelling() -> None:
+    for name in ("target", "poolId"):
+        with pytest.raises(SignedRequestError) as err:
+            check_unambiguous(
+                "trading.lp.add", {"chainId": 8453, name: "WETH/USDC", "wallet": WALLET}
+            )
+        assert err.value.code == "trading.signed_params_ambiguous"
+
+
+def test_a_signed_bridge_carries_no_recipient() -> None:
+    # A bridge lands in the same wallet: a "to" would be a term nobody keeps.
+    with pytest.raises(SignedRequestError) as err:
+        check_unambiguous(
+            "trading.bridge.create",
+            {"chainId": 8453, "toChainId": 46630, "token": USDC, "wallet": WALLET, "to": OTHER},
+        )
+    assert err.value.code == "trading.signed_params_ambiguous"
 
 
 # ── Secrets stay outside what is signed ──────────────────────────────────────

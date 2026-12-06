@@ -581,19 +581,59 @@ def verify_signed_request(
 
 # ── What a signature must spell out ──────────────────────────────────────────
 
-#: Per trading write: the params that name a token or a counterparty, and
-#: whether the wallet must be named. In a signed request each must be an
-#: address: the engine resolves a symbol or a missing wallet itself, and the
-#: person would then have signed "USDC" while the engine picked the contract.
-_ADDRESS_PARAMS: dict[str, tuple[tuple[str, ...], bool]] = {
-    "trading.swap": (("tokenIn", "tokenOut"), True),
-    "trading.send": (("token", "to"), True),
-    "trading.bridge.create": (("token", "to"), True),
-    "trading.dca.create": (("token", "quote"), True),
-    "trading.trigger.create": (("token", "quote"), True),
-    "trading.bracket.create": (("token", "quote"), True),
-    "trading.lp.add": (("token", "quote"), True),
-    "trading.allowances.revoke": (("token", "spender"), True),
+
+@dataclass(frozen=True, slots=True)
+class _Spelled:
+    """What one signed trading write must spell out, in the params its handler reads.
+
+    ``names``: params that name a token or a counterparty; each must be an
+    address. ``wallet``: how the spending wallet is named -- ``"wallet"`` (an
+    address in ``params.wallet``; ``params.wallets`` is not read and is
+    refused), ``"wallets"`` (``params.wallets`` as a list of addresses or
+    ``"all"``, or ``params.wallet`` as one address, never both: the handler
+    reads ``wallets`` first). ``one_of``: spellings of which the handler reads
+    only the first one present, so at most one may be sent (for a chain, a
+    key counts as sent when it is there at all). ``unread``:
+    params the handler ignores that a person would read as a term.
+    """
+
+    names: tuple[str, ...]
+    wallet: str = "wallet"
+    one_of: tuple[tuple[str, ...], ...] = ()
+    unread: tuple[str, ...] = ()
+
+
+#: Every handler reads ``chainId`` before ``chain``.
+_CHAIN = ("chainId", "chain")
+_TO_CHAIN = ("toChainId", "toChain")
+#: Spellings the handler reads whenever the first key is there, even as null
+#: or "": both keys present is refused, not only both filled in.
+_READ_WHEN_PRESENT = (_CHAIN, _TO_CHAIN)
+
+#: Per trading write a browser signs. In a signed request each token,
+#: counterparty and spending wallet must be an address, named in the param the
+#: handler reads: the engine resolves a symbol or a missing wallet itself, and
+#: the person would then have signed "USDC" while the engine picked the
+#: contract. (``trading.lp.collect`` / ``lp.remove`` name a position, whose
+#: owner pays; the other signed trading writes name a mandate, a trigger or an
+#: order by id, or are held to an ``approvalDigest``.)
+_ADDRESS_PARAMS: dict[str, _Spelled] = {
+    "trading.swap": _Spelled(("tokenIn", "tokenOut"), "wallets", (_CHAIN,)),
+    # ``recipients`` replaces ``to`` when both are sent.
+    "trading.send": _Spelled(("token", "to"), one_of=(_CHAIN, ("recipients", "to"))),
+    # A bridge lands in the same wallet on the other chain: there is no ``to``.
+    "trading.bridge.create": _Spelled(
+        ("token",), one_of=(_CHAIN, _TO_CHAIN), unread=("to", "recipients")
+    ),
+    "trading.dca.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
+    "trading.trigger.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
+    "trading.bracket.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
+    # ``target`` and ``poolId`` are other names for ``token``.
+    "trading.lp.add": _Spelled(
+        ("token", "target", "poolId", "quote"), one_of=(_CHAIN, ("token", "target", "poolId"))
+    ),
+    "trading.allowances.revoke": _Spelled(("token", "spender"), one_of=(_CHAIN,)),
+    "trading.unwrap": _Spelled((), one_of=(_CHAIN,)),
 }
 
 
@@ -601,33 +641,73 @@ def _ambiguous(message: str) -> SignedRequestError:
     return SignedRequestError("trading.signed_params_ambiguous", message)
 
 
+def _is_address(value: Any) -> bool:
+    return isinstance(value, str) and _ADDRESS.fullmatch(value) is not None
+
+
 def check_unambiguous(method: str, params: dict[str, Any]) -> None:
     """Refuse a signed trading write that leaves the engine something to pick.
 
-    Amounts as a share of the balance (``amountPct``), ``wallets: "all"`` and
-    a quote refreshed inside the signed slippage are fine: those are terms,
-    and they are in what was signed.
+    Amounts as a share of the balance (``amountPct``), ``wallets: "all"`` on a
+    swap (the one write that reads ``wallets``) and a quote refreshed inside
+    the signed slippage are fine: those are terms, and they are in what was
+    signed.
     """
     rule = _ADDRESS_PARAMS.get(method)
     if rule is None:
         return
-    names, wallet_required = rule
-    for name in names:
+    for names in rule.one_of:
+        if names in _READ_WHEN_PRESENT:
+            sent = [name for name in names if name in params]
+        else:
+            sent = [name for name in names if params.get(name) not in (None, "")]
+        if len(sent) > 1:
+            raise _ambiguous(
+                f"Send one of params.{' or params.'.join(sent)} in a signed request:"
+                f" {method} reads only params.{sent[0]}."
+            )
+    for name in rule.unread:
+        if name in params:
+            raise _ambiguous(
+                f"{method} does not read params.{name}: leave it out of what is signed."
+            )
+    for name in rule.names:
         value = params.get(name)
-        if value is not None and not (isinstance(value, str) and _ADDRESS.match(value)):
+        if value is not None and not _is_address(value):
             raise _ambiguous(
                 f"params.{name} must be a contract address in a signed request, not a symbol."
             )
     wallet = params.get("wallet")
     wallets = params.get("wallets")
-    if wallet_required and wallets is None:
-        if not (isinstance(wallet, str) and _ADDRESS.match(wallet)):
+    if rule.wallet == "wallets" and "wallets" in params:
+        # Read whenever the key is there, even as null: null is the primary.
+        if wallet is not None:
+            raise _ambiguous(
+                f"Send one of params.wallet or params.wallets in a signed request:"
+                f" {method} reads only params.wallets."
+            )
+        if wallets != "all" and not (
+            isinstance(wallets, list) and wallets and all(_is_address(w) for w in wallets)
+        ):
+            raise _ambiguous(
+                'params.wallets must be a list of wallet addresses or "all" in a signed request.'
+            )
+        # The engine sells once per wallet; a repeat would be counted twice on the sheet.
+        if isinstance(wallets, list) and len({w.lower() for w in wallets}) != len(wallets):
+            raise _ambiguous("params.wallets must name each wallet once in a signed request.")
+    else:
+        if "wallets" in params:
+            raise _ambiguous(
+                f"{method} does not read params.wallets: name the wallet's address in"
+                " params.wallet."
+            )
+        if not _is_address(wallet):
             raise _ambiguous("params.wallet must name the wallet's address in a signed request.")
     recipients = params.get("recipients")
     if isinstance(recipients, list):
         for item in recipients:
             to = item.get("to") if isinstance(item, dict) else None
-            if not (isinstance(to, str) and _ADDRESS.match(to)):
+            if not _is_address(to):
                 raise _ambiguous(
                     "Every recipient must be an address in a signed request, not a name."
                 )

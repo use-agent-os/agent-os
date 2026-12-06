@@ -1,3 +1,6 @@
+import { readFileSync, writeFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   buildApplyPayload,
@@ -511,22 +514,69 @@ describe('objToYaml', () => {
     expect(objToYaml(null)).toBe('null')
     expect(objToYaml('plain')).toBe('plain')
   })
-  it('quotes strings with structural characters', () => {
+  it('quotes every string YAML would read as something else', () => {
     expect(objToYaml('a: b')).toBe('"a: b"')
     expect(objToYaml(' leading')).toBe('" leading"')
+    for (const text of ['yes', 'No', 'null', '~', '2024-01-01', '123456789012345678', '1.5', ''])
+      expect(objToYaml(text), text).toBe(`"${text}"`)
+    expect(objToYaml('[redacted]')).toBe('"[redacted]"')
+    expect(objToYaml('a\nb')).toBe('"a\\nb"')
+    // What JSON would leave bare and YAML would fold or refuse.
+    expect(objToYaml('a b\u0085c\u007fd')).toBe('"a\\u2028b\\x85c\\x7fd"')
+    // Text in any script stays as written.
+    expect(objToYaml('Tiếng Việt 🙂')).toBe('"Tiếng Việt 🙂"')
+  })
+  it('writes a number the way YAML reads one', () => {
+    expect(objToYaml(1e21)).toBe('1.0e+21')
+    expect(objToYaml(1e-7)).toBe('1.0e-7')
+    expect(objToYaml(1.5e-7)).toBe('1.5e-7')
+    expect(objToYaml(-0)).toBe('0')
+    // Past 2^53 a whole number is already a float here, and is written as one.
+    expect(objToYaml(2 ** 60)).toBe('1.152921504606847e+18')
+    expect(objToYaml(Number.MAX_SAFE_INTEGER)).toBe('9007199254740991')
   })
   it('renders empty collections inline', () => {
     expect(objToYaml([])).toBe('[]')
     expect(objToYaml({})).toBe('{}')
+    expect(objToYaml({ a: {}, b: [] })).toBe('a: {}\nb: []')
   })
-  it('renders a nested object block (legacy trimStart posture)', () => {
-    // uses rendered.trimStart for non-inline values, which
-    // collapses the leading newline of the block onto the key line. This is a
-    // 1:1 port of the legacy serialiser's exact (quirky) output.
-    expect(objToYaml({ a: 1, b: { c: 2 } })).toBe('\na: 1\nb: c: 2')
+  it('puts what an object holds on the lines under its key', () => {
+    expect(objToYaml({ a: 1, b: { c: 2 } })).toBe('a: 1\nb:\n  c: 2')
+    expect(objToYaml({ llm: { model: 'gpt' } })).toBe('llm:\n  model: gpt')
+    expect(objToYaml({ xs: [1, 2] })).toBe('xs:\n  - 1\n  - 2')
   })
-  it('renders a list block (legacy trimStart posture)', () => {
-    expect(objToYaml({ xs: [1, 2] })).toBe('\nxs: - 1\n  - 2')
+  it('starts what a list item holds on the dash line', () => {
+    expect(objToYaml({ xs: [{ a: 1, b: { c: 2 } }, [3, [4]]] })).toBe(
+      ['xs:', '  - a: 1', '    b:', '      c: 2', '  - - 3', '    - - 4'].join('\n'),
+    )
+  })
+  it('quotes a key as it would a string', () => {
+    expect(objToYaml({ 'a b': 1, yes: 2, '': 3, 12: 4 })).toBe('"12": 4\n"a b": 1\n"yes": 2\n"": 3')
+  })
+
+  // The other half is tests/test_gateway/test_config_yaml_roundtrip.py: the
+  // gateway's own reader must make each `value` of each `yaml` here. To write
+  // the file again after a deliberate change: UPDATE_CONFIG_YAML=1 npx vitest
+  // run src/views/config/logic.test.ts, then run that pytest file.
+  describe('the text the gateway reads back (tests/fixtures/config_yaml)', () => {
+    const file = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '../../../../tests/fixtures/config_yaml/cases.json',
+    )
+    type Case = { name: string; value: unknown; yaml: string }
+    const { cases } = JSON.parse(readFileSync(file, 'utf8')) as { cases: Case[] }
+    if (process.env.UPDATE_CONFIG_YAML) {
+      const next = cases.map((c) => ({ ...c, yaml: objToYaml(c.value) }))
+      const ascii = JSON.stringify({ cases: next }, null, 1).replace(
+        /[\u007f-￿]/g,
+        (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+      )
+      writeFileSync(file, `${ascii}\n`)
+    }
+    it('has cases', () => expect(cases.length).toBeGreaterThan(5))
+    it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
+      expect(objToYaml(c.value)).toBe(c.yaml)
+    })
   })
 })
 

@@ -1,0 +1,410 @@
+{
+ "cases": [
+  {
+   "name": "nested objects",
+   "value": {
+    "llm": {
+     "model": "gpt"
+    },
+    "a": {
+     "b": {
+      "c": {
+       "d": {
+        "e": {
+         "f": 1
+        }
+       }
+      }
+     }
+    },
+    "two": {
+     "x": 1,
+     "y": {
+      "z": true
+     },
+     "w": "s"
+    }
+   },
+   "yaml": "llm:\n  model: gpt\na:\n  b:\n    c:\n      d:\n        e:\n          f: 1\ntwo:\n  x: 1\n  \"y\":\n    z: true\n  w: s"
+  },
+  {
+   "name": "lists",
+   "value": {
+    "xs": [
+     1,
+     2
+    ],
+    "objects": [
+     {
+      "a": 1,
+      "b": {
+       "c": [
+        1,
+        {
+         "d": 2
+        }
+       ]
+      }
+     },
+     {
+      "e": []
+     },
+     {},
+     {
+      "f": {}
+     }
+    ],
+    "nested": [
+     [
+      1,
+      2
+     ],
+     [
+      [
+       3
+      ]
+     ],
+     [],
+     [
+      {
+       "g": [
+        4
+       ]
+      }
+     ],
+     [
+      [
+       []
+      ]
+     ]
+    ],
+    "mixed": [
+     null,
+     true,
+     "yes",
+     1.5,
+     "",
+     [],
+     {}
+    ],
+    "deep": {
+     "under": [
+      {
+       "k": [
+        {
+         "l": [
+          {
+           "m": "n"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "yaml": "xs:\n  - 1\n  - 2\nobjects:\n  - a: 1\n    b:\n      c:\n        - 1\n        - d: 2\n  - e: []\n  - {}\n  - f: {}\nnested:\n  - - 1\n    - 2\n  - - - 3\n  - []\n  - - g:\n        - 4\n  - - - []\nmixed:\n  - null\n  - true\n  - \"yes\"\n  - 1.5\n  - \"\"\n  - []\n  - {}\ndeep:\n  under:\n    - k:\n        - l:\n            - m: \"n\""
+  },
+  {
+   "name": "empties",
+   "value": {
+    "o": {},
+    "l": [],
+    "s": "",
+    "n": null,
+    "in": {
+     "o": {},
+     "l": []
+    }
+   },
+   "yaml": "o: {}\nl: []\ns: \"\"\n\"n\": null\nin:\n  o: {}\n  l: []"
+  },
+  {
+   "name": "empty config",
+   "value": {},
+   "yaml": "{}"
+  },
+  {
+   "name": "strings",
+   "value": {
+    "s000": "",
+    "s001": " ",
+    "s002": "plain",
+    "s003": "yes",
+    "s004": "No",
+    "s005": "ON",
+    "s006": "off",
+    "s007": "true",
+    "s008": "False",
+    "s009": "null",
+    "s010": "Null",
+    "s011": "~",
+    "s012": "y",
+    "s013": "N",
+    "s014": "2024-01-01",
+    "s015": "2024-01-01T10:00:00Z",
+    "s016": "123",
+    "s017": "123456789012345678",
+    "s018": "-1",
+    "s019": "+1",
+    "s020": "1.5",
+    "s021": "1.",
+    "s022": ".5",
+    "s023": "1e3",
+    "s024": "1.0e+5",
+    "s025": "0x1f",
+    "s026": "0o17",
+    "s027": "017",
+    "s028": "0b11",
+    "s029": "1_000",
+    "s030": "1:30",
+    "s031": "12:30:45",
+    "s032": ".inf",
+    "s033": "-.inf",
+    "s034": ".nan",
+    "s035": "-",
+    "s036": "- a",
+    "s037": "--flag",
+    "s038": "a: b",
+    "s039": "a:b",
+    "s040": "a #b",
+    "s041": "#c",
+    "s042": " leading",
+    "s043": "trailing ",
+    "s044": "multi\nline\n",
+    "s045": "\n",
+    "s046": "tab\there",
+    "s047": "\ttab",
+    "s048": "cr\r",
+    "s049": "\"quoted\"",
+    "s050": "'single'",
+    "s051": "it's",
+    "s052": "back\\slash",
+    "s053": "C:\\path\\to",
+    "s054": "[redacted]",
+    "s055": "[a]",
+    "s056": "{a}",
+    "s057": "a,b",
+    "s058": "<<",
+    "s059": "=",
+    "s060": "!!str x",
+    "s061": "!x",
+    "s062": "&a",
+    "s063": "*a",
+    "s064": "%x",
+    "s065": "@x",
+    "s066": "`x",
+    "s067": "?",
+    "s068": "? x",
+    "s069": "|",
+    "s070": ">",
+    "s071": "|-",
+    "s072": "a|b",
+    "s073": "---",
+    "s074": "...",
+    "s075": "a/b.c-d_e",
+    "s076": "anthropic/claude-haiku-5.5",
+    "s077": "https://openrouter.ai/api/v1",
+    "s078": "user@example.com",
+    "s079": "Ti\u1ebfng Vi\u1ec7t",
+    "s080": "\u65e5\u672c\u8a9e",
+    "s081": "\ud83d\ude42 smile",
+    "s082": "nbsp\u00a0here",
+    "s083": "nel\u0085here",
+    "s084": "ls\u2028here",
+    "s085": "ps\u2029here",
+    "s086": "del\u007fhere",
+    "s087": "c1\u009bhere",
+    "s088": "bom\ufeffhere",
+    "s089": "nul\u0000here",
+    "s090": "bell\u0007",
+    "s091": "esc\u001b[0m",
+    "s092": "\ufffe",
+    "s093": "e\u0301",
+    "s094": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "yaml": "s000: \"\"\ns001: \" \"\ns002: plain\ns003: \"yes\"\ns004: \"No\"\ns005: \"ON\"\ns006: \"off\"\ns007: \"true\"\ns008: \"False\"\ns009: \"null\"\ns010: \"Null\"\ns011: \"~\"\ns012: \"y\"\ns013: \"N\"\ns014: \"2024-01-01\"\ns015: \"2024-01-01T10:00:00Z\"\ns016: \"123\"\ns017: \"123456789012345678\"\ns018: \"-1\"\ns019: \"+1\"\ns020: \"1.5\"\ns021: \"1.\"\ns022: \".5\"\ns023: \"1e3\"\ns024: \"1.0e+5\"\ns025: \"0x1f\"\ns026: \"0o17\"\ns027: \"017\"\ns028: \"0b11\"\ns029: \"1_000\"\ns030: \"1:30\"\ns031: \"12:30:45\"\ns032: \".inf\"\ns033: \"-.inf\"\ns034: \".nan\"\ns035: \"-\"\ns036: \"- a\"\ns037: \"--flag\"\ns038: \"a: b\"\ns039: \"a:b\"\ns040: \"a #b\"\ns041: \"#c\"\ns042: \" leading\"\ns043: \"trailing \"\ns044: \"multi\\nline\\n\"\ns045: \"\\n\"\ns046: \"tab\\there\"\ns047: \"\\ttab\"\ns048: \"cr\\r\"\ns049: \"\\\"quoted\\\"\"\ns050: \"'single'\"\ns051: \"it's\"\ns052: \"back\\\\slash\"\ns053: \"C:\\\\path\\\\to\"\ns054: \"[redacted]\"\ns055: \"[a]\"\ns056: \"{a}\"\ns057: \"a,b\"\ns058: \"<<\"\ns059: \"=\"\ns060: \"!!str x\"\ns061: \"!x\"\ns062: \"&a\"\ns063: \"*a\"\ns064: \"%x\"\ns065: \"@x\"\ns066: \"`x\"\ns067: \"?\"\ns068: \"? x\"\ns069: \"|\"\ns070: \">\"\ns071: \"|-\"\ns072: \"a|b\"\ns073: \"---\"\ns074: \"...\"\ns075: a/b.c-d_e\ns076: anthropic/claude-haiku-5.5\ns077: \"https://openrouter.ai/api/v1\"\ns078: \"user@example.com\"\ns079: \"Ti\u1ebfng Vi\u1ec7t\"\ns080: \"\u65e5\u672c\u8a9e\"\ns081: \"\ud83d\ude42 smile\"\ns082: \"nbsp\\xa0here\"\ns083: \"nel\\x85here\"\ns084: \"ls\\u2028here\"\ns085: \"ps\\u2029here\"\ns086: \"del\\x7fhere\"\ns087: \"c1\\x9bhere\"\ns088: \"bom\\ufeffhere\"\ns089: \"nul\\x00here\"\ns090: \"bell\\x07\"\ns091: \"esc\\x1b[0m\"\ns092: \"\\ufffe\"\ns093: \"e\u0301\"\ns094: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "name": "strings in a list",
+   "value": {
+    "list": [
+     "",
+     " ",
+     "plain",
+     "yes",
+     "No",
+     "ON",
+     "off",
+     "true",
+     "False",
+     "null",
+     "Null",
+     "~",
+     "y",
+     "N",
+     "2024-01-01",
+     "2024-01-01T10:00:00Z",
+     "123",
+     "123456789012345678",
+     "-1",
+     "+1",
+     "1.5",
+     "1.",
+     ".5",
+     "1e3",
+     "1.0e+5",
+     "0x1f",
+     "0o17",
+     "017",
+     "0b11",
+     "1_000",
+     "1:30",
+     "12:30:45",
+     ".inf",
+     "-.inf",
+     ".nan",
+     "-",
+     "- a",
+     "--flag",
+     "a: b",
+     "a:b",
+     "a #b",
+     "#c",
+     " leading",
+     "trailing ",
+     "multi\nline\n",
+     "\n",
+     "tab\there",
+     "\ttab",
+     "cr\r",
+     "\"quoted\"",
+     "'single'",
+     "it's",
+     "back\\slash",
+     "C:\\path\\to",
+     "[redacted]",
+     "[a]",
+     "{a}",
+     "a,b",
+     "<<",
+     "=",
+     "!!str x",
+     "!x",
+     "&a",
+     "*a",
+     "%x",
+     "@x",
+     "`x",
+     "?",
+     "? x",
+     "|",
+     ">",
+     "|-",
+     "a|b",
+     "---",
+     "...",
+     "a/b.c-d_e",
+     "anthropic/claude-haiku-5.5",
+     "https://openrouter.ai/api/v1",
+     "user@example.com",
+     "Ti\u1ebfng Vi\u1ec7t",
+     "\u65e5\u672c\u8a9e",
+     "\ud83d\ude42 smile",
+     "nbsp\u00a0here",
+     "nel\u0085here",
+     "ls\u2028here",
+     "ps\u2029here",
+     "del\u007fhere",
+     "c1\u009bhere",
+     "bom\ufeffhere",
+     "nul\u0000here",
+     "bell\u0007",
+     "esc\u001b[0m",
+     "\ufffe",
+     "e\u0301",
+     "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    ]
+   },
+   "yaml": "list:\n  - \"\"\n  - \" \"\n  - plain\n  - \"yes\"\n  - \"No\"\n  - \"ON\"\n  - \"off\"\n  - \"true\"\n  - \"False\"\n  - \"null\"\n  - \"Null\"\n  - \"~\"\n  - \"y\"\n  - \"N\"\n  - \"2024-01-01\"\n  - \"2024-01-01T10:00:00Z\"\n  - \"123\"\n  - \"123456789012345678\"\n  - \"-1\"\n  - \"+1\"\n  - \"1.5\"\n  - \"1.\"\n  - \".5\"\n  - \"1e3\"\n  - \"1.0e+5\"\n  - \"0x1f\"\n  - \"0o17\"\n  - \"017\"\n  - \"0b11\"\n  - \"1_000\"\n  - \"1:30\"\n  - \"12:30:45\"\n  - \".inf\"\n  - \"-.inf\"\n  - \".nan\"\n  - \"-\"\n  - \"- a\"\n  - \"--flag\"\n  - \"a: b\"\n  - \"a:b\"\n  - \"a #b\"\n  - \"#c\"\n  - \" leading\"\n  - \"trailing \"\n  - \"multi\\nline\\n\"\n  - \"\\n\"\n  - \"tab\\there\"\n  - \"\\ttab\"\n  - \"cr\\r\"\n  - \"\\\"quoted\\\"\"\n  - \"'single'\"\n  - \"it's\"\n  - \"back\\\\slash\"\n  - \"C:\\\\path\\\\to\"\n  - \"[redacted]\"\n  - \"[a]\"\n  - \"{a}\"\n  - \"a,b\"\n  - \"<<\"\n  - \"=\"\n  - \"!!str x\"\n  - \"!x\"\n  - \"&a\"\n  - \"*a\"\n  - \"%x\"\n  - \"@x\"\n  - \"`x\"\n  - \"?\"\n  - \"? x\"\n  - \"|\"\n  - \">\"\n  - \"|-\"\n  - \"a|b\"\n  - \"---\"\n  - \"...\"\n  - a/b.c-d_e\n  - anthropic/claude-haiku-5.5\n  - \"https://openrouter.ai/api/v1\"\n  - \"user@example.com\"\n  - \"Ti\u1ebfng Vi\u1ec7t\"\n  - \"\u65e5\u672c\u8a9e\"\n  - \"\ud83d\ude42 smile\"\n  - \"nbsp\\xa0here\"\n  - \"nel\\x85here\"\n  - \"ls\\u2028here\"\n  - \"ps\\u2029here\"\n  - \"del\\x7fhere\"\n  - \"c1\\x9bhere\"\n  - \"bom\\ufeffhere\"\n  - \"nul\\x00here\"\n  - \"bell\\x07\"\n  - \"esc\\x1b[0m\"\n  - \"\\ufffe\"\n  - \"e\u0301\"\n  - xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "name": "keys",
+   "value": {
+    "123": 4,
+    "a.b": 1,
+    "with space": 2,
+    "yes": 3,
+    "": 5,
+    "k:v": 6,
+    "#h": 7,
+    "-dash": 8,
+    "null": 9,
+    "Vi\u1ec7t": 10,
+    "a-b_c/d": 11,
+    "~": 12,
+    "1.5": 13,
+    "[x]": 14,
+    "multi\nline": 15,
+    "nested key": {
+     "on": {
+      "off": [
+       "yes"
+      ]
+     }
+    }
+   },
+   "yaml": "\"123\": 4\na.b: 1\n\"with space\": 2\n\"yes\": 3\n\"\": 5\n\"k:v\": 6\n\"#h\": 7\n\"-dash\": 8\n\"null\": 9\n\"Vi\u1ec7t\": 10\na-b_c/d: 11\n\"~\": 12\n\"1.5\": 13\n\"[x]\": 14\n\"multi\\nline\": 15\n\"nested key\":\n  \"on\":\n    \"off\":\n      - \"yes\""
+  },
+  {
+   "name": "numbers",
+   "value": {
+    "zero": 0,
+    "neg": -5,
+    "frac": 0.1,
+    "small": 1e-7,
+    "smaller": -2.5e-10,
+    "big": 1e+21,
+    "bigger": 1.5e+300,
+    "safe": 9007199254740991,
+    "minsafe": -9007199254740991,
+    "t": true,
+    "f": false,
+    "n": null,
+    "list": [
+     0,
+     -1,
+     3.14,
+     1e-9,
+     1e+22
+    ]
+   },
+   "yaml": "zero: 0\nneg: -5\nfrac: 0.1\nsmall: 1.0e-7\nsmaller: -2.5e-10\nbig: 1.0e+21\nbigger: 1.5e+300\nsafe: 9007199254740991\nminsafe: -9007199254740991\nt: true\nf: false\n\"n\": null\nlist:\n  - 0\n  - -1\n  - 3.14\n  - 1.0e-9\n  - 1.0e+22"
+  },
+  {
+   "name": "config",
+   "value": {
+    "debug": false,
+    "auth": {
+     "mode": "token",
+     "token": "[redacted]",
+     "password": null,
+     "rate_limit": {
+      "enabled": true,
+      "max_failures": 10,
+      "window_seconds": 60
+     }
+    },
+    "llm": {
+     "provider": "openrouter",
+     "model": "anthropic/claude-haiku-5.5",
+     "api_key": "[redacted]",
+     "base_url": "https://openrouter.ai/api/v1",
+     "thinking": null,
+     "provider_routing": {}
+    }
+   },
+   "yaml": "debug: false\nauth:\n  mode: token\n  token: \"[redacted]\"\n  password: null\n  rate_limit:\n    enabled: true\n    max_failures: 10\n    window_seconds: 60\nllm:\n  provider: openrouter\n  model: anthropic/claude-haiku-5.5\n  api_key: \"[redacted]\"\n  base_url: \"https://openrouter.ai/api/v1\"\n  thinking: null\n  provider_routing: {}"
+  }
+ ]
+}
