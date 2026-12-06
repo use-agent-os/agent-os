@@ -230,6 +230,60 @@ async def test_a_child_that_ends_again_is_unread_again(mgr: SessionManager) -> N
     assert len(again) == 1 and again[0]["id"] != first["id"]
 
 
+async def test_a_peers_message_to_a_finished_child_leaves_one_item(mgr: SessionManager) -> None:
+    """Another session's message runs a turn on a child that already reported:
+    while it runs the child is not listed, and after it the child is one item."""
+    from agentos.gateway.boot import _make_task_session_lifecycle_listener
+    from agentos.gateway.task_runtime import TaskRuntime
+    from agentos.session_messaging import service
+
+    async def _no_events(*_args: Any) -> None:
+        return None
+
+    gate = asyncio.Event()
+
+    async def _turn(run: Any) -> None:
+        await gate.wait()
+        await mgr.append_message(run.session_key, role="assistant", content="answered")
+
+    runtime = TaskRuntime(
+        storage=mgr.storage,
+        turn_handler=_turn,
+        lifecycle_listener=_make_task_session_lifecycle_listener(
+            session_manager=mgr, event_emitter=_no_events
+        ),
+        running_heartbeat_interval_s=None,
+    )
+    await _seed(mgr)
+    ctx = _operator(mgr)
+
+    async def _child_items() -> list[dict[str, Any]]:
+        items = (await _call(ctx, "activity.inbox", {"includeRead": True})).payload["items"]
+        return [i for i in items if i["sessionKey"] == CHILD]
+
+    try:
+        assert len(await _child_items()) == 1
+        sent = await service.send(
+            sessions=mgr,
+            runtime=runtime,
+            session_key=CHILD,
+            message="one more question",
+            authority=None,
+            sender=service.Sender(session_key=FAILED_CHILD, agent_id="main"),
+        )
+        assert sent.task_id is not None
+        for _ in range(500):
+            if runtime.active_task_ids(CHILD) and not await _child_items():
+                break
+            await asyncio.sleep(0.01)
+        assert await _child_items() == []
+        gate.set()
+        await runtime.wait(sent.task_id, timeout=5)
+        assert len(await _child_items()) == 1
+    finally:
+        await runtime.shutdown()
+
+
 async def test_a_child_ends_in_the_inbox_as_in_the_session_tree(mgr: SessionManager) -> None:
     """Both read ``child_state``: the latest task row, else the session row."""
     from agentos.gateway.rpc_session_children import child_state

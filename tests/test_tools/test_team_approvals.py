@@ -25,6 +25,7 @@ import agentos.tools.builtin  # noqa: F401 - registers the tools before the gate
 from agentos.application import approval_queue as approval_queue_mod
 from agentos.application.approval_denial import (
     DENY_REASON_MAX_CHARS,
+    OWNER_TURN_PARAMS_KEY,
     clean_deny_reason,
     denial_message,
     denial_record,
@@ -428,6 +429,63 @@ async def test_a_prompt_from_a_turn_the_owner_typed_is_not_the_coordinators(
         await _lead(action="deny", approval_id=typed, reason="no")
     assert not queue.get(typed).resolved
     assert (await _lead(action="deny", approval_id=own, reason="no"))["status"] == "denied"
+
+
+async def test_a_turn_another_sessions_message_started_is_never_the_owners(
+    manager: SessionManager,
+) -> None:
+    """A peer's message to the owner's console session runs on the owner's last
+    route, yet its prompts are not marked the owner's: the coordinator still
+    sees them, and nothing in that turn counts as typed by the owner."""
+    from agentos.gateway.task_runtime import TaskRuntime
+    from agentos.permission_judge import owner_turn
+    from agentos.session_messaging import service
+    from agentos.tools.authority import mark_owner_turn
+    from agentos.tools.types import OperatorOrigin, ToolAuthority
+
+    contexts: dict[str, Any] = {}
+
+    async def _turn(run: Any) -> None:
+        contexts[run.message] = tool_context_from_envelope(run.envelope)
+
+    runtime = TaskRuntime(
+        storage=manager._storage, turn_handler=_turn, running_heartbeat_interval_s=None
+    )
+    try:
+        await manager.get_or_create(OWNER)
+        await manager.get_or_create(ALPHA_LEAD)
+        route = RouteEnvelope(
+            source_kind=SourceKind.WEB,
+            source_name="web",
+            agent_id="main",
+            session_key=OWNER,
+            input_provenance={"kind": "web_message"},
+        )
+        route.runtime_state.operator_origin = OperatorOrigin(surface="web", via="operator_secret")
+        typed = await runtime.enqueue(route, "typed by the owner")
+        await runtime.wait(typed.task_id, timeout=5)
+        lead = ToolAuthority(session_key=ALPHA_LEAD, agent_id="alpha-coordinator")
+        for text, authority in (("peer, no ceiling", None), ("peer, its ceiling", lead)):
+            sent = await service.send(
+                sessions=manager,
+                runtime=runtime,
+                session_key=OWNER,
+                message=text,
+                authority=authority,
+                sender=service.Sender(session_key=ALPHA_LEAD, agent_id="alpha-coordinator"),
+            )
+            assert sent.task_id is not None
+            await runtime.wait(sent.task_id, timeout=5)
+    finally:
+        await runtime.shutdown()
+
+    assert owner_turn(contexts["typed by the owner"])
+    for text in ("peer, no ceiling", "peer, its ceiling"):
+        ctx = contexts[text]
+        assert ctx.operator_origin is None and not owner_turn(ctx), text
+        params: dict[str, Any] = {}
+        mark_owner_turn(params, ctx)
+        assert OWNER_TURN_PARAMS_KEY not in params, text
 
 
 async def test_a_caller_cannot_mark_its_prompt_as_the_owners(

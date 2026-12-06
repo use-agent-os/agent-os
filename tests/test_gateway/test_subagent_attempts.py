@@ -325,7 +325,7 @@ async def test_a_retry_that_fails_after_its_child_started_leaves_one_live_attemp
 
 
 async def test_a_started_retry_closes_the_replaced_attempt_to_messages(rig: _Rig) -> None:
-    from agentos.session_messaging import service
+    from agentos.session_messaging import queue_modes, service
     from agentos.session_messaging.errors import SessionNotOpenError
 
     first_key = (await rig.spawn(task="t"))["session_key"]
@@ -345,7 +345,43 @@ async def test_a_started_retry_closes_the_replaced_attempt_to_messages(rig: _Rig
             message="one more thing",
             authority=None,
         )
+    # Driving its turn is refused too, by a sender that could control it.
+    for mode in (queue_modes.STEER, queue_modes.PREEMPT):
+        with pytest.raises(SessionNotOpenError, match="is closed and takes no new messages"):
+            await service.send(
+                sessions=rig.manager,
+                runtime=rig.runtime,
+                session_key=first_key,
+                message="change course",
+                authority=None,
+                mode=mode,
+                control=queue_modes.Control(allowed=True, ancestor=True),
+            )
     assert rig.workers.started.count(first_key) == 1
+
+
+async def test_a_message_queued_on_the_replaced_attempt_never_runs_there(rig: _Rig) -> None:
+    from agentos.session_messaging import service
+
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "A to start")
+    # Queued behind A's running turn, before the retry replaces A.
+    sent = await service.send(
+        sessions=rig.manager,
+        runtime=rig.runtime,
+        session_key=first_key,
+        message="and one more thing",
+        authority=None,
+    )
+    assert sent.task_id is not None
+
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+    await _until(lambda: second_key in rig.workers.started, "B to start")
+    await _until(lambda: not rig.runtime.active_task_ids(first_key), "A's work to end")
+    assert rig.workers.started.count(first_key) == 1
+    rig.workers.gate(second_key).set()
+    await _until(lambda: any(e.child_session_key == second_key for e in rig.reported), "B's end")
+    assert [r["child_session_key"] for r in await rig.completions()] == [second_key]
 
 
 def test_max_retries_defaults_to_three_and_is_the_operators() -> None:

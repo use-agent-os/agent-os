@@ -166,6 +166,74 @@ async def test_wiring_blocker_sees_pending_approvals_and_children(sessions) -> N
     assert await blocker(KEY) == "child_running"
 
 
+async def test_wiring_blocker_sees_a_peer_message_waiting_for_its_turn(
+    sessions, monkeypatch
+) -> None:
+    """A message another session sent, queued and not started yet, keeps the process."""
+    from agentos.gateway.task_runtime import TaskRuntime
+    from agentos.session_messaging import service
+    from agentos.tools.builtin import sessions as sessions_tool
+
+    other = "agent:main:webchat:busy"
+    gate, busy = asyncio.Event(), asyncio.Event()
+
+    async def _turn(run) -> None:  # noqa: ANN001
+        if run.session_key == other:
+            busy.set()
+            await gate.wait()
+
+    # One slot, held by another session: the peer's message waits in the queue.
+    runtime = TaskRuntime(
+        storage=sessions._storage,
+        turn_handler=_turn,
+        max_concurrency=1,
+        running_heartbeat_interval_s=None,
+    )
+    monkeypatch.setattr(sessions_tool, "_task_runtime", runtime)
+    try:
+        await _acp_row(sessions)
+        await sessions.create(other, agent_id="main")
+        blocker = idle_blocker(session_manager=sessions, approval_queue=None)
+        assert await blocker(KEY) is None
+        await service.send(
+            sessions=sessions, runtime=runtime, session_key=other, message="x", authority=None
+        )
+        await asyncio.wait_for(busy.wait(), 5)
+        sent = await service.send(
+            sessions=sessions,
+            runtime=runtime,
+            session_key=KEY,
+            message="a question from a peer",
+            authority=None,
+            sender=service.Sender(session_key=other, agent_id="main"),
+        )
+        assert sent.task_id is not None
+        assert [str(t.status) for t in await runtime.list(session_key=KEY)] == ["queued"]
+        assert await blocker(KEY) == "turn_queued"
+
+        gate.set()
+        await runtime.wait(sent.task_id, timeout=5)
+        assert await blocker(KEY) is None
+    finally:
+        await runtime.shutdown()
+
+
+async def test_peer_messages_to_a_hibernated_session_reload_it_once(sessions) -> None:
+    """Two messages arriving together for a stopped process: one reload, one process."""
+    await _acp_row(sessions)
+    runtime = FakeRuntime()
+    manager = _manager(runtime, sessions, persistent_idle_s=60)
+    await manager.run_turn(KEY, "one")
+    _loadable(runtime)
+    assert await manager.hibernate_idle(now=_later(61)) == [KEY]
+
+    await asyncio.gather(manager.run_turn(KEY, "from peer a"), manager.run_turn(KEY, "from peer b"))
+    ensures = [c[1] for c in runtime.calls if c[0] == "ensure_session"]
+    assert [s.resume_session_id for s in ensures] == [None, "sess-1"]
+    assert manager.live_count == 1
+    await manager.shutdown()
+
+
 async def test_real_harness_reloads_its_conversation_after_hibernation(sessions, tmp_path) -> None:
     """Through the real runtime and a real harness process (the fake ACP agent):
     the process is stopped and the next turn comes back with ``session/load``."""
