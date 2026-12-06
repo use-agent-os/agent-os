@@ -197,7 +197,7 @@ async def _delivery_owed(session_manager: Any, session_key: str) -> bool:
     children is one of them running (``child_running``).
     """
     from agentos.gateway.session_services import get_session_storage
-    from agentos.session.storage import SUBAGENT_WAKE_KIND
+    from agentos.gateway.subagent_wakes import SUBAGENT_WAKE_KIND
     from agentos.session_messaging.outbox import PENDING
     from agentos.session_messaging.replies import KIND as REPLY_KIND
 
