@@ -377,3 +377,28 @@ async def test_a_reported_subagent_left_running_is_ended(
     for key in (ROOT, working, mid_turn, HARNESS):
         assert (await _state(manager, key))[0] == "running", key
     assert await storage.finish_reported_running_children() == 0
+
+async def test_a_harness_whose_closer_failed_is_not_reopened_by_a_message(
+    manager: SessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row is closed but ``origin.closed`` was never written (the harness
+    runtime was down): ``sessions_send`` must not resume it, now or after a restart."""
+    from agentos.tools.builtin import acp_spawn
+    from agentos.tools.builtin import sessions as sessions_tool
+    from agentos.tools.types import SafeToolError
+
+    await manager.create(ROOT)
+    await manager.create(HARNESS, spawned_by=ROOT, origin={"kind": "acp"})
+
+    async def closer(_key: str, _reason: str) -> None:
+        raise RuntimeError("harness runtime down")
+
+    manager.attach_harness_closer(closer)
+    await manager.kill_session(ROOT)
+    node = await manager.get_session(HARNESS)
+    assert node is not None and not node.origin.get("closed")
+    monkeypatch.setattr(sessions_tool, "_session_manager", manager)
+
+    with pytest.raises(SafeToolError, match="is closed"):
+        await acp_spawn.send_to_acp_session(HARNESS, "carry on")
+
