@@ -162,6 +162,30 @@ describe('approval tray', () => {
     )
   })
 
+  it('denies with a reason the agent reads, typed as plain text', async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    renderShell('/usage')
+    act(() => useApprovals.getState().upsert(approval()))
+    const tray = await screen.findByRole('complementary', { name: 'Pending approvals' })
+    expect(within(tray).queryByRole('textbox')).not.toBeInTheDocument()
+    await user.click(within(tray).getByRole('button', { name: 'Add a reason' }))
+    const box = within(tray).getByRole('textbox', {
+      name: 'Why you deny it (the agent reads this)',
+    })
+    expect(box).toHaveAttribute('maxlength', '300')
+    await user.type(box, 'keep the build dir')
+    await user.click(within(tray).getByRole('button', { name: 'Deny' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      id: 'ap1',
+      approved: false,
+      reason: 'keep the build dir',
+    })
+  })
+
   it('names the requesting agent and copies the command', async () => {
     const user = userEvent.setup()
     const writeText = vi.fn().mockResolvedValue(undefined)

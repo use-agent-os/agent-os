@@ -29,6 +29,7 @@ from typing import Any
 
 import structlog
 
+from agentos.gateway.approval_queue import denial_message
 from agentos.tools.registry import tool
 from agentos.tools.types import (
     CallerKind,
@@ -718,7 +719,9 @@ def _check_approval(
         # A "no" sticks: every later run of this flow in this session, at any
         # price, asks again for DENIAL_WINDOW_S (an expired prompt counts too).
         _record_denial(ctx, doc["id"])
-        return _envelope("approval_denied", approval_id, entry.params, _DECLINED_MESSAGE), None
+        said = denial_message(entry.params, "")
+        message = f"{_DECLINED_MESSAGE} {said}" if said else _DECLINED_MESSAGE
+        return _envelope("approval_denied", approval_id, entry.params, message), None
     try:
         queue.consume(approval_id)
     except ValueError as exc:

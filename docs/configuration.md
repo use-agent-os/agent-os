@@ -1394,7 +1394,16 @@ max_concurrency = 4
 [subagents]
 max_concurrent_children = 2
 # subagent_reserved_slots = 2  # shared slots children never take
+# max_retries = 3              # sessions_spawn(retry_of=...) retries per task
 ```
+
+`[subagents] max_retries` (default `3`, `0`-`20`) caps how often a parent may
+start the next attempt of a failed child with `sessions_spawn(retry_of=...)`;
+past it the spawn is refused with `RETRY_LIMIT_REACHED`. It bounds one
+`retry_of` chain, not how often a task is delegated: a fresh `sessions_spawn`
+of the same task starts a new chain. Only the owner may change it: an
+agent's own config writes are refused. See
+[Sessions](sessions.md#retrying-a-child).
 
 `max_nested_concurrency`, `turn_cancel_grace_seconds`,
 `max_concurrent_children` and `subagent_reserved_slots` are read when the
@@ -1649,6 +1658,7 @@ non_interactive_permissions = "fail"
 approval_timeout_s = 900
 turn_timeout_s = 0
 max_concurrent = 8
+persistent_idle_s = 1800
 # state_dir = "~/.agentos/state/acp"
 isolate_codex_home = true
 install_missing_adapters = true
@@ -1673,6 +1683,7 @@ env = {}
 | `approval_timeout_s` | `900` | Seconds an `ask` prompt waits before it is rejected. |
 | `turn_timeout_s` | `0` | Wall-clock limit per harness turn; `0` = none. |
 | `max_concurrent` | `8` | Live harness sessions per gateway (1-64). |
+| `persistent_idle_s` | `1800` | Seconds a `persistent` harness process may sit idle before it is stopped; the session stays and its next turn reloads the conversation (`session/load`). Only for a harness that advertises `loadSession`, and never with a turn queued or running, a prompt open or a child running. Background processes the harness started (a dev server, a watcher) end with it. `0` keeps idle processes. |
 | `state_dir` | unset | Overrides `<state>/acp` (session records, leases, logs, Codex home, worktrees). |
 | `isolate_codex_home` | `true` | Give Codex its own `CODEX_HOME` with your login copied in and the session directory trusted. |
 | `install_missing_adapters` | `true` | Allow the `npx -y` / `uvx` adapter download on first use. |
@@ -2008,6 +2019,22 @@ wait is stored as the job's next run time, so `agentos cron list` shows it.
 Restart the gateway after changing it. Environment override:
 `AGENTOS_GATEWAY_SCHEDULER__STARTUP_AGENT_DELAY_SECONDS=300`. See
 [Scheduling](scheduling.md#sleep-restarts-and-clock-changes).
+
+## Subscription Quota Deferral
+
+```toml
+[usage]
+quota_defer_pct = 90   # 0-100; 0 = scheduled runs never wait
+```
+
+A scheduled agent run that would use a Claude Code or Codex subscription waits
+for the window to reset when the latest fresh reading of its 5-hour or weekly
+window is at or over this share. A job uses a subscription when its agent runs
+on `claude_cli` / `codex_cli`, or when its harness grant names `claude` /
+`codex`. The value is read at each run, so `agentos config reload` applies it.
+Only you can change it: agents are refused, and so is an unbound connection.
+See
+[Usage and Cost](usage-and-cost.md#subscription-quota-windows).
 
 ## Update Notifications
 

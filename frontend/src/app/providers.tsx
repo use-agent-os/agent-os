@@ -9,6 +9,7 @@ import { initLocale, t } from '@/i18n'
 import { approvalMonitor } from '@/services/approval-monitor'
 import { bindPendingQuestions, loadPendingQuestions } from '@/lib/pending-questions'
 import { bindRuntimeSignals } from '@/lib/runtime-signals'
+import { loadOnHello } from '@/lib/load-on-hello'
 import type { RpcState } from '@/lib/ws-rpc'
 import { KeyboardShortcutProvider, type ShortcutHelpRenderer } from '@/components/KeyboardShortcuts'
 import { readStoredToken, readStoredWsUrl } from '@/lib/credentials'
@@ -72,16 +73,31 @@ export function AppProviders({
     const unbindQuestions = bindPendingQuestions(rpc)
     // Questions asked before this connection (a reload, a reconnect).
     const offQuestionsLoad = rpc.on('_hello', () => void loadPendingQuestions(rpc))
+    // The gateway's inbox (ended children, failed runs), read on every hello
+    // and again on `activity.changed`. Loaded on the first hello, which it
+    // then reads for: the initial bundle only holds the store the badge reads.
+    // A failed load is tried again on the next hello.
+    let unbindActivity: (() => void) | null = null
+    const offActivity = loadOnHello(
+      rpc,
+      () => import('@/lib/activity-sync'),
+      (m) => {
+        if (cancelled) return
+        unbindActivity = m.bindActivityInbox(rpc)
+        void m.loadActivityInbox(rpc)
+      },
+    )
     // Setup proposals an agent filed, and whether this console is the operator
     // (the gateway says so in its hello). Loaded on the first hello: the
     // initial bundle only holds the small store the attention badge reads.
     let stopSetup: (() => void) | null = null
-    const offSetup = rpc.on('_hello', (hello) => {
-      offSetup()
-      void import('@/lib/setup-sync').then((m) => {
+    const offSetup = loadOnHello(
+      rpc,
+      () => import('@/lib/setup-sync'),
+      (m, hello) => {
         if (!cancelled) stopSetup = m.startSetupSync(rpc, hello)
-      })
-    })
+      },
+    )
     fetchBootstrap()
       // Legacy served bootstrap inline (it could not fail): the shell always
       // rendered and _autoConnect used the location-derived default WS URL with
@@ -114,6 +130,8 @@ export function AppProviders({
       unbindSignals()
       unbindQuestions()
       offQuestionsLoad()
+      offActivity()
+      unbindActivity?.()
       offSetup()
       stopSetup?.()
       rpc.disconnect()

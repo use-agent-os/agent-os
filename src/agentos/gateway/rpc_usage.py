@@ -1079,3 +1079,29 @@ async def _handle_usage_daily(params: dict | None, ctx: RpcContext) -> dict[str,
             "recordedSince": None,
         }
     return {**head, "recording": True, **result}
+
+
+@_d.method("usage.quota")
+async def _handle_usage_quota(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """The Claude Code and Codex subscription windows (5-hour and weekly).
+
+    Each account's ``windows`` hold ``used_pct``, ``resets_at`` (epoch
+    seconds), ``observed_at``, ``source`` and ``stale`` (the window has reset
+    since the reading, or a reading without a reset time is old). Read from
+    what the CLIs reported in runs the gateway performed; nothing is fetched.
+    ``deferPct`` is ``[usage] quota_defer_pct`` (0: scheduled runs never wait).
+    """
+    from agentos.gateway.agent_surface import recognized_agent
+    from agentos.subscription_quota import quota_report
+
+    binding = recognized_agent(ctx)
+    if binding is not None:
+        raise RpcHandlerError(
+            "usage.operator_required",
+            "Subscription quota windows are the user's accounts' figures.",
+            details=binding.to_dict(),
+        )
+    report = await asyncio.to_thread(quota_report)
+    usage_cfg = getattr(getattr(ctx, "config", None), "usage", None)
+    report["deferPct"] = int(getattr(usage_cfg, "quota_defer_pct", 90))
+    return report

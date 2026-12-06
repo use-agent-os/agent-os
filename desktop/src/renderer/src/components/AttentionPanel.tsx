@@ -1,5 +1,5 @@
 import './attention-panel.css'
-import { AlertTriangle, Inbox, MessageCircleQuestion, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, Inbox } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
@@ -16,6 +16,10 @@ import {
 } from '@/lib/runtime-issues'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { useAttentionInbox } from '@/lib/useAttentionInbox'
+import { markActivityRead } from '@/lib/activity-sync'
+import { t as tShared } from '@/i18n'
+import '@/i18n/en/webActivity'
+import { StatusGlyph, activityStateLabel, type ActivityState } from '@/views/activity/StatusGlyph'
 import { SetupProposalCard } from '~/components/setup/SetupProposalCard'
 import {
   approvalMonitor,
@@ -140,6 +144,8 @@ function AttentionPopover({ id, onClose }: { id: string; onClose: () => void }) 
                 <SetupProposalCard proposal={item.setup} />
               ) : item.kind === 'question' ? (
                 <QuestionRow item={item} answer={answer} onNavigate={onClose} />
+              ) : item.activity ? (
+                <ActivityRow item={item} onNavigate={onClose} />
               ) : item.issue ? (
                 <IssueRow
                   issue={item.issue}
@@ -249,7 +255,7 @@ function ApprovalRow({
   return (
     <article className="attn__item" data-tone="warn" data-kind="approval" aria-label={item.title}>
       <div className="attn__item-head">
-        <ShieldAlert className="size-3.5" strokeWidth={1.75} aria-hidden />
+        <StatusGlyph state="needs_you" label={activityStateLabel('needs_you')} />
         <span className="attn__kind">{t('attention.kind.approval')}</span>
         <span className="attn__item-title">{item.title}</span>
         <SeenIn item={item} />
@@ -276,6 +282,70 @@ function ApprovalRow({
         </div>
       ))}
       <Reason gate={answer} />
+    </article>
+  )
+}
+
+/**
+ * An ended subagent / coding-agent run, or a scheduled run that failed or was
+ * held back (`activity.inbox`): read, not answered. The preview is the
+ * agent's own text, shown as plain text. "Mark read" clears it on every client.
+ */
+function ActivityRow({ item, onNavigate }: { item: AttentionItem; onNavigate: () => void }) {
+  const rpc = useRpc()
+  const [busy, setBusy] = useState(false)
+  const activity = item.activity
+  if (!activity) return null
+  const child = activity.kind === 'child'
+  const state: ActivityState =
+    activity.state === 'failed' ? 'failed' : activity.state === 'done' ? 'done' : 'idle'
+  const kind = child
+    ? tShared(state === 'failed' ? 'webActivity.childFailed' : 'webActivity.childDone')
+    : tShared(
+        activity.status === 'deferred' ? 'webActivity.cronDeferred' : 'webActivity.cronFailed',
+      )
+  async function markRead() {
+    if (busy || !activity) return
+    setBusy(true)
+    try {
+      await markActivityRead(rpc, [activity.id])
+    } catch (e) {
+      toast.error(
+        tShared('webActivity.markReadFailed', {
+          message: e instanceof Error ? e.message : String(e),
+        }),
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <article
+      className="attn__item"
+      data-tone={state === 'failed' ? 'danger' : 'info'}
+      data-kind={activity.kind}
+      aria-label={item.title}
+    >
+      <div className="attn__item-head">
+        <StatusGlyph
+          state={state}
+          label={activityStateLabel(state)}
+          title={activityStateLabel(state)}
+        />
+        <span className="attn__kind">{kind}</span>
+        <span className="attn__item-title">{item.title}</span>
+      </div>
+      {activity.preview ? <p className="attn__preview">{activity.preview}</p> : null}
+      <div className="attn__member">
+        {item.members[0] ? (
+          <SessionButton member={item.members[0]} onNavigate={onNavigate} />
+        ) : null}
+        <div className="attn__buttons">
+          <Button disabled={busy} onClick={() => void markRead()}>
+            {tShared('webActivity.markRead')}
+          </Button>
+        </div>
+      </div>
     </article>
   )
 }
@@ -335,7 +405,7 @@ function QuestionRow({
   return (
     <article className="attn__item" data-tone="info" data-kind="question" aria-label={item.title}>
       <div className="attn__item-head">
-        <MessageCircleQuestion className="size-3.5" strokeWidth={1.75} aria-hidden />
+        <StatusGlyph state="needs_you" label={activityStateLabel('needs_you')} />
         <span className="attn__kind">{t('attention.kind.question')}</span>
         <SeenIn item={item} />
       </div>

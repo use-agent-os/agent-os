@@ -422,7 +422,8 @@ export function runRow(run: RawRun, relTime: (ts: string | number) => string): R
   return {
     timeLabel: run.started_at != null ? relTime(run.started_at) : '—',
     status,
-    statusOk: status === 'ok',
+    // Held back for a subscription quota window: nothing ran, nothing failed.
+    statusOk: status === 'ok' || status === 'deferred',
     duration: run.duration_ms != null ? run.duration_ms + 'ms' : '—',
     delivery,
     reply: preview ? preview.substring(0, 120) : '—',

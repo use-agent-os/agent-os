@@ -42,6 +42,52 @@ export interface ChildRowWire {
   duration_ms?: number | null
   /** Tool calls the child was refused; absent when none. */
   blocked_tools?: { tool?: string | null; reason?: string | null }[] | null
+  /** The child's own progress note (`set_status`); absent when it set none. */
+  status_note?: StatusNoteWire | null
+  /** Which attempt of its task this child is (1 for a first spawn). */
+  attempt?: number | null
+}
+
+/** A child's `set_status` note as the gateway sends it (agent-written text). */
+export interface StatusNoteWire {
+  phase?: string | null
+  note?: string | null
+  updated_at?: number | null
+}
+
+export type StatusPhase = 'working' | 'blocked' | 'in_review' | 'done'
+
+export const STATUS_PHASES: readonly StatusPhase[] = ['working', 'blocked', 'in_review', 'done']
+
+/** A child's progress note, ready to show as plain text. */
+export interface StatusNote {
+  phase: StatusPhase
+  note: string
+  updatedAt: number | null
+}
+
+const NOTE_MAX = 280
+
+/**
+ * The note as one line of plain text: bidi controls and other control
+ * characters dropped, whitespace collapsed, at most 280 characters. Always
+ * rendered as a text node, never as markup.
+ */
+export function statusNoteOf(raw: unknown): StatusNote | null {
+  if (!raw || typeof raw !== 'object') return null
+  const wire = raw as StatusNoteWire
+  const phase = STATUS_PHASES.find((p) => p === wire.phase)
+  if (!phase || typeof wire.note !== 'string') return null
+  const note = plain(wire.note.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, NOTE_MAX)
+  const updated = wire.updated_at
+  return {
+    phase,
+    note,
+    updatedAt: typeof updated === 'number' && Number.isFinite(updated) ? updated : null,
+  }
 }
 
 export interface ChildrenPageWire {
@@ -68,6 +114,10 @@ export interface SubagentChild {
   durationMs: number | null
   /** Tool calls the child was refused (its status alone reads "done"); absent when none. */
   refused?: readonly RefusedTool[]
+  /** Its own progress note (`set_status`); absent when it set none. */
+  statusNote?: StatusNote
+  /** Its attempt number when it is a retry (2 and up); absent for a first spawn. */
+  attempt?: number
 }
 
 export interface RefusedTool {
@@ -131,8 +181,12 @@ export function childFromWire(row: ChildRowWire): SubagentChild {
   const status = subagentStatus(row.status ?? row.task_status)
   const task = String(row.task_status ?? '').toLowerCase()
   const refused = refusedTools(row.blocked_tools)
+  const statusNote = statusNoteOf(row.status_note)
+  const attempt = typeof row.attempt === 'number' && row.attempt > 1 ? row.attempt : null
   return {
     ...(refused.length ? { refused } : {}),
+    ...(statusNote ? { statusNote } : {}),
+    ...(attempt ? { attempt } : {}),
     key: row.key,
     agentId: String(row.agent_id ?? ''),
     agentName: plain(String(row.agent_name ?? '')).trim() || null,
@@ -159,14 +213,23 @@ interface TaskSummary {
  * name, else the task's first line, else the key), the times come from the
  * row's task summaries.
  */
+/**
+ * A listed child as the session tree shows it. Its state is derived as the
+ * gateway derives it for `sessions.children` and the inbox: its latest task
+ * row, else its session row's status (a child that timed out with no task
+ * row is failed, never done).
+ */
 export function childFromSessionRow(row: ListedSession): SubagentChild {
   const label = sessionRowLabel(row) ?? keyLabel(row.key)
-  const raw = sessionRunStatus(row)
+  const ran = !!(row.active_task || row.activeTask || row.last_task || row.lastTask)
+  const raw = ran ? sessionRunStatus(row) : String(row.status ?? '').toLowerCase()
   const status = subagentStatus(raw)
   const active = (row.active_task || row.activeTask || null) as TaskSummary | null
   const last = (row.last_task || row.lastTask || null) as TaskSummary | null
   const task = active ?? last
+  const statusNote = statusNoteOf(row.status_note)
   return {
+    ...(statusNote ? { statusNote } : {}),
     key: row.key,
     agentId: sessionAgent(row),
     agentName: null,

@@ -11,7 +11,10 @@ import {
   approvalMonitor,
   canAlwaysAllow,
   canBypass,
+  DENY_REASON_MAX,
   useApprovals,
+  gateWarningOf,
+  isOnceOnly,
   type Approval,
   type ApprovalAction,
 } from '@/services/approval-monitor'
@@ -62,8 +65,14 @@ export function ApprovalCard({
   const offline = gate(requireConnection(connection))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Why it is denied, sent with Deny only: the agent reads it in the denied
+  // call's result. Plugin installs take no reason.
+  const [reasonOpen, setReasonOpen] = useState(false)
+  const [reason, setReason] = useState('')
+  const canGiveReason = (item.namespace || EXEC) !== 'plugin'
   const ref = useRef<HTMLLIElement>(null)
   const command = approvalCommand(item)
+  const gateWarning = gateWarningOf(item)
   const detail = approvalDetail(item)
   const tool = item.toolName || item.title || item.namespace || EXEC
   const rpc = useRpc()
@@ -77,7 +86,11 @@ export function ApprovalCard({
   const onScreen = useSameChat(openKey, item.sessionKey ?? '')
   const chat = useUnlockView(onScreen ? openKey : '')
   const offerUnlock =
-    chat !== null && !chat.unlocked && chat.canUnlock && (item.namespace || EXEC) === EXEC
+    chat !== null &&
+    !chat.unlocked &&
+    chat.canUnlock &&
+    (item.namespace || EXEC) === EXEC &&
+    !isOnceOnly(item)
 
   useEffect(() => {
     if (!highlighted) return
@@ -89,7 +102,10 @@ export function ApprovalCard({
     setBusy(true)
     setError(null)
     try {
-      const unlocked = await approvalMonitor.resolve(item, action)
+      const why = action === 'deny' ? reason.trim() : ''
+      const unlocked = await (why
+        ? approvalMonitor.resolve(item, action, why)
+        : approvalMonitor.resolve(item, action))
       if (unlocked) putStatus(unlocked)
       else if (action === 'unlock' && openKey) void refreshUnlock(rpc, openKey)
     } catch (e) {
@@ -171,12 +187,33 @@ export function ApprovalCard({
           ) : null}
         </div>
       ) : null}
+      {gateWarning ? (
+        <p role="note" className="text-small text-warn [overflow-wrap:anywhere]">
+          {gateWarning}
+        </p>
+      ) : null}
       {error ? (
         <p role="alert" className="anim-fade-in text-small text-danger">
           {error}
         </p>
       ) : null}
       {offline.reason ? <p className="text-small text-text-muted">{offline.reason}</p> : null}
+      {reasonOpen ? (
+        <input
+          type="text"
+          value={reason}
+          maxLength={DENY_REASON_MAX}
+          autoFocus
+          disabled={busy}
+          aria-label={t('webShell.trayDenyReasonLabel')}
+          placeholder={t('webShell.trayDenyReasonPlaceholder')}
+          onChange={(e) => setReason(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !busy && !offline.disabled) void decide('deny')
+          }}
+          className="h-8 rounded-md border border-border bg-surface-inset px-2 text-small"
+        />
+      ) : null}
       <div className="flex flex-wrap items-center gap-1.5">
         <Button
           size="sm"
@@ -216,12 +253,26 @@ export function ApprovalCard({
             {t('webShell.trayBypass')}
           </Button>
         ) : null}
+        {canGiveReason && !reasonOpen ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy || offline.disabled}
+            onClick={() => setReasonOpen(true)}
+            className="ml-auto text-text-muted hover:text-text"
+          >
+            {t('webShell.trayDenyAddReason')}
+          </Button>
+        ) : null}
         <Button
           size="sm"
           variant="outline"
           disabled={busy || offline.disabled}
           onClick={() => void decide('deny')}
-          className="ml-auto border-danger/50 text-danger hover:border-danger hover:bg-danger/10"
+          className={cn(
+            'border-danger/50 text-danger hover:border-danger hover:bg-danger/10',
+            (!canGiveReason || reasonOpen) && 'ml-auto',
+          )}
         >
           {t('webShell.trayDeny')}
         </Button>

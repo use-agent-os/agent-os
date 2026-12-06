@@ -580,6 +580,21 @@ def ceiling_root(ceiling: ToolAuthority | None) -> str | None:
     return _root_of(ceiling.root_token) if ceiling is not None else None
 
 
+def mark_owner_turn(params: dict[str, Any], ctx: ToolContext | None) -> None:
+    """Mark an approval prompt that a turn the owner started raised.
+
+    Only the owner answers such a prompt: a team coordinator's
+    ``team_approvals`` neither lists nor denies it, even in its specialist's
+    session (``permission_judge.owner_turn``: the operator proved behind this
+    very turn, no inherited ceiling).
+    """
+    from agentos.gateway.approval_queue import OWNER_TURN_PARAMS_KEY
+    from agentos.permission_judge import owner_turn
+
+    if owner_turn(ctx):
+        params[OWNER_TURN_PARAMS_KEY] = True
+
+
 def operator_root(ctx: ToolContext | None) -> str | None:
     """How *ctx*'s chain started, when you started it yourself; ``None`` otherwise.
 

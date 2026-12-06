@@ -1,0 +1,718 @@
+"""Attempt fencing and ``sessions_spawn(retry_of=...)`` for child runs.
+
+The rig drives the real ``TaskRuntime``, session store and completion
+announce; only the model's part is scripted. What must hold:
+
+* a retry starts the next attempt in a new child session, and the replaced
+  attempt's completion -- its stop, or a late success -- never reaches the
+  parent; the retry's completion does, with ``attempt`` and ``outcome``;
+* only the session that spawned a child may retry it, only from the same
+  requester, only its latest attempt, and at most ``[subagents] max_retries``
+  times;
+* completions carry ``outcome`` (succeeded / failed), and one written before
+  the field existed derives it from its status.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agentos.gateway import run_abort, subagent_announce
+from agentos.gateway.boot import _make_task_session_lifecycle_listener
+from agentos.gateway.config import GatewayConfig, SubagentsGatewayConfig
+from agentos.gateway.routing import RouteEnvelope, SourceKind, tool_context_from_envelope
+from agentos.gateway.subagent_announce import _format_parent_wake_message
+from agentos.gateway.task_runtime import SubagentCompletionEvent, TaskRuntime
+from agentos.session import attempts
+from agentos.session.manager import SessionManager
+from agentos.session.models import AgentTaskStatus
+from agentos.session.storage import SessionStorage
+from agentos.tools.builtin import sessions as sessions_tool
+from agentos.tools.types import ToolError, TurnRequester, current_tool_context
+
+MAIN = "agent:main:webchat:attempts"
+OTHER = "agent:main:webchat:someone-else"
+
+
+@pytest.fixture
+async def storage(tmp_path: Path) -> AsyncIterator[SessionStorage]:
+    store = SessionStorage(str(tmp_path / "sessions.db"))
+    await store.connect()
+    yield store
+    await store.close()
+
+
+async def _until(predicate: Callable[[], bool], what: str, timeout: float = 30.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError(f"timed out waiting for {what}")
+        await asyncio.sleep(0.01)
+
+
+async def _no_events(*_args: Any) -> None:
+    return None
+
+
+class _Workers:
+    """The model's part: each child answers when its gate opens."""
+
+    def __init__(self, manager: SessionManager) -> None:
+        self.manager = manager
+        self.gates: dict[str, asyncio.Event] = {}
+        self.started: list[str] = []
+
+    def gate(self, key: str) -> asyncio.Event:
+        return self.gates.setdefault(key, asyncio.Event())
+
+    async def __call__(self, run: Any) -> None:
+        if run.session_key == MAIN or run.session_key == OTHER:
+            await self.manager.append_message(run.session_key, role="assistant", content="ok")
+            return
+        self.started.append(run.session_key)
+        await self.gate(run.session_key).wait()
+        await self.manager.append_message(
+            run.session_key, role="assistant", content=f"DONE {run.session_key}"
+        )
+
+
+class _Rig:
+    def __init__(self, storage: SessionStorage, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.manager = SessionManager(storage)
+        self.workers = _Workers(self.manager)
+        self.reported: list[SubagentCompletionEvent] = []
+        self.runtime = TaskRuntime(
+            storage=storage,
+            turn_handler=self.workers,
+            terminal_listener=self._announce,
+            lifecycle_listener=_make_task_session_lifecycle_listener(
+                session_manager=self.manager, event_emitter=_no_events
+            ),
+            max_concurrency=8,
+            max_concurrent_children=8,
+            running_heartbeat_interval_s=None,
+        )
+        self.config = GatewayConfig()
+        monkeypatch.setattr(sessions_tool, "_session_manager", self.manager)
+        monkeypatch.setattr(sessions_tool, "_task_runtime", self.runtime)
+        monkeypatch.setattr(sessions_tool, "_gateway_config", self.config)
+        subagent_announce.set_background_completion_manager(None)
+
+    async def _announce(self, event: SubagentCompletionEvent) -> None:
+        try:
+            # No runtime: the parent's wake turn is not what these tests are about.
+            await subagent_announce.announce_subagent_completion(
+                event, session_manager=self.manager, task_runtime=None
+            )
+        finally:
+            # Once the announce is over: what it wrote is there to read.
+            self.reported.append(event)
+
+    async def call(
+        self, tool: Any, *, session_key: str = MAIN, requester: str | None = None, **kwargs: Any
+    ) -> Any:
+        await self.manager.get_or_create(session_key)
+        ctx = tool_context_from_envelope(
+            RouteEnvelope(
+                source_kind=SourceKind.SYSTEM,
+                source_name="test",
+                agent_id="main",
+                session_key=session_key,
+            )
+        )
+        ctx.task_id = f"turn-{session_key}"
+        if requester is not None:
+            ctx.requester = TurnRequester(sender_id=requester)
+        token = current_tool_context.set(ctx)
+        try:
+            return json.loads(await tool(**kwargs))
+        finally:
+            current_tool_context.reset(token)
+
+    async def spawn(self, **kwargs: Any) -> dict[str, Any]:
+        return await self.call(sessions_tool.sessions_spawn, **kwargs)
+
+    async def completions(self, parent: str = MAIN) -> list[dict[str, Any]]:
+        entries = await self.manager.read_transcript(parent, limit=100)
+        out: list[dict[str, Any]] = []
+        for entry in entries:
+            content = entry.get("content") or ""
+            if entry.get("role") == "system" and "subagent_completion" in content:
+                out.append(json.loads(content))
+        return out
+
+    async def close(self) -> None:
+        await self.runtime.shutdown()
+
+
+@pytest.fixture
+async def rig(storage: SessionStorage, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Rig]:
+    the_rig = _Rig(storage, monkeypatch)
+    yield the_rig
+    await the_rig.close()
+
+
+async def test_a_retry_replaces_the_running_attempt_and_only_the_retry_reports(rig: _Rig) -> None:
+    first = await rig.spawn(task="write the report")
+    first_key = first["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "the first attempt to start")
+
+    retried = await rig.spawn(retry_of=first_key)
+    second_key = retried["session_key"]
+
+    assert second_key != first_key
+    assert retried["attempt"] == 2 and retried["retry_of"] == first_key
+    # The replaced attempt is stopped; its end is fenced, not reported.
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    assert await rig.completions() == []
+    first_row = await rig.manager.get_session(first_key)
+    record = attempts.attempt_of(first_row.origin)
+    assert record is not None and record["superseded_by_session"] == second_key
+    assert str(first_row.status) != "running"
+
+    rig.workers.gate(second_key).set()
+    await _until(lambda: any(e.child_session_key == second_key for e in rig.reported), "B's end")
+    reports = await rig.completions()
+    assert [r["child_session_key"] for r in reports] == [second_key]
+    assert reports[0]["outcome"] == "succeeded"
+    assert reports[0]["attempt"] == 2 and reports[0]["retry_of"] == first_key
+    second_row = await rig.manager.get_session(second_key)
+    assert second_row.origin["task"] == "write the report"  # task defaults to the previous one
+
+
+async def test_a_late_success_of_the_replaced_attempt_is_ignored(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A run the retry could not stop (it ends on its own, later).
+    async def _cannot_stop(*_args: Any, **_kwargs: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(run_abort, "stop_child_sessions", _cannot_stop)
+    first_key = (await rig.spawn(task="audit"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "the first attempt to start")
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+
+    rig.workers.gate(second_key).set()
+    await _until(lambda: any(e.child_session_key == second_key for e in rig.reported), "B's end")
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    late = next(e for e in rig.reported if e.child_session_key == first_key)
+
+    assert late.status == AgentTaskStatus.SUCCEEDED and late.attempt_id
+    assert [r["child_session_key"] for r in await rig.completions()] == [second_key]
+
+
+async def test_a_child_without_retry_reports_as_before_with_an_outcome(rig: _Rig) -> None:
+    key = (await rig.spawn(task="one shot"))["session_key"]
+    rig.workers.gate(key).set()
+    await _until(lambda: bool(rig.reported), "the child's end")
+
+    (report,) = await rig.completions()
+    assert report["status"] == "succeeded" and report["outcome"] == "succeeded"
+    assert report["attempt"] == 1 and "retry_of" not in report
+
+
+async def test_only_the_spawning_session_may_retry_a_child(rig: _Rig) -> None:
+    key = (await rig.spawn(task="private work"))["session_key"]
+
+    with pytest.raises(ToolError, match="RETRY_REFUSED: .*not spawned by this session"):
+        await rig.call(sessions_tool.sessions_spawn, session_key=OTHER, retry_of=key)
+    row = await rig.manager.get_session(key)
+    assert not attempts.stale_attempt(row.origin, None)
+
+
+async def test_a_retried_peer_stays_in_its_group_and_a_sibling_may_not_retry_it(
+    rig: _Rig,
+) -> None:
+    from agentos.session_messaging.policy import peer_group_of
+
+    first_key = (await rig.spawn(task="t", peers=True))["session_key"]
+    sibling_key = (await rig.spawn(task="u", peers=True))["session_key"]
+    group = peer_group_of(await rig.manager.get_session(first_key))
+    assert group == MAIN
+
+    # A peer is not the session that spawned its sibling.
+    with pytest.raises(ToolError, match="RETRY_REFUSED: .*not spawned by this session"):
+        await rig.call(sessions_tool.sessions_spawn, session_key=sibling_key, retry_of=first_key)
+    assert not attempts.stale_attempt((await rig.manager.get_session(first_key)).origin, None)
+
+    # The parent's retry, without peers=true, keeps the group.
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+    assert peer_group_of(await rig.manager.get_session(second_key)) == group
+
+
+async def test_another_requester_in_the_same_chat_may_not_retry(rig: _Rig) -> None:
+    key = (await rig.call(sessions_tool.sessions_spawn, requester="alice", task="t"))["session_key"]
+
+    with pytest.raises(ToolError, match="RETRY_REFUSED: .*another person"):
+        await rig.call(sessions_tool.sessions_spawn, requester="mallory", retry_of=key)
+    # The same person, or the agent's own follow-up turn, may.
+    again = await rig.call(sessions_tool.sessions_spawn, requester="alice", retry_of=key)
+    assert again["attempt"] == 2
+
+
+async def test_only_the_latest_attempt_may_be_retried(rig: _Rig) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+
+    with pytest.raises(ToolError, match=f"already retried; retry the latest attempt, {second_key}"):
+        await rig.spawn(retry_of=first_key)
+
+
+async def test_a_retry_keeps_the_agent_and_the_harness(rig: _Rig) -> None:
+    key = (await rig.spawn(task="t"))["session_key"]
+
+    with pytest.raises(ToolError, match="RETRY_REFUSED: .*agent_id='main'; a retry keeps it"):
+        await rig.spawn(retry_of=key, agent_id="other")
+    with pytest.raises(ToolError, match="RETRY_REFUSED: .*acp_agent=None; a retry keeps it"):
+        await rig.spawn(retry_of=key, acp_agent="claude")
+    row = await rig.manager.get_session(key)
+    assert not attempts.stale_attempt(row.origin, None)
+    # Naming the same agent is fine.
+    assert (await rig.spawn(retry_of=key, agent_id="main"))["attempt"] == 2
+
+
+async def test_retries_stop_at_the_configured_cap(rig: _Rig) -> None:
+    rig.config.subagents = SubagentsGatewayConfig(max_retries=2)
+    key = (await rig.spawn(task="flaky"))["session_key"]
+    for expected in (2, 3):
+        result = await rig.spawn(retry_of=key)
+        assert result["attempt"] == expected
+        key = result["session_key"]
+
+    with pytest.raises(ToolError, match="RETRY_LIMIT_REACHED: .*attempt 3.*max_retries \\(2\\)"):
+        await rig.spawn(retry_of=key)
+    # The refused retry left the latest attempt current.
+    row = await rig.manager.get_session(key)
+    assert not attempts.stale_attempt(row.origin, None)
+
+
+async def test_a_retry_whose_spawn_fails_leaves_the_previous_attempt_current(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = (await rig.spawn(task="t"))["session_key"]
+
+    async def _broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise ToolError("enqueue refused")
+
+    enqueue = rig.runtime.enqueue
+    monkeypatch.setattr(rig.runtime, "enqueue", _broken)
+    with pytest.raises(ToolError, match="enqueue refused"):
+        await rig.spawn(retry_of=key)
+    row = await rig.manager.get_session(key)
+    assert not attempts.stale_attempt(row.origin, None)
+    assert await rig.manager.is_open(key)
+    # The row the failed spawn left does not count as its retry.
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    assert (await rig.spawn(retry_of=key))["attempt"] == 2
+
+
+async def test_a_retry_that_fails_after_its_child_started_leaves_one_live_attempt(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "the first attempt to start")
+
+    enqueue = rig.runtime.enqueue
+
+    async def _started_then_broken(*args: Any, **kwargs: Any) -> Any:
+        await enqueue(*args, **kwargs)
+        raise ToolError("failed after the child started")
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _started_then_broken)
+    with pytest.raises(ToolError, match="failed after the child started"):
+        await rig.spawn(retry_of=first_key)
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    (left_key,) = [k for k in rig.workers.started if k != first_key] or [None]
+    assert left_key is not None
+
+    # The child the failed retry started is fenced and stopped; the first is current.
+    left = (await rig.manager.get_session(left_key)).origin
+    assert attempts.stale_attempt(left, None)
+    assert not attempts.stale_attempt((await rig.manager.get_session(first_key)).origin, None)
+    assert await rig.manager.is_open(first_key)
+    await _until(lambda: any(e.child_session_key == left_key for e in rig.reported), "its end")
+    rig.workers.gate(left_key).set()
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    assert [r["child_session_key"] for r in await rig.completions()] == [first_key]
+
+
+async def _settled() -> None:
+    from agentos.tools.builtin import spawn_retry
+
+    while getattr(spawn_retry, "_deliveries", None):
+        await asyncio.gather(*spawn_retry._deliveries)
+
+
+async def test_an_attempt_that_ends_while_its_failing_retry_starts_still_reports(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "A to start")
+
+    async def _a_ends_then_broken(*_args: Any, **_kwargs: Any) -> Any:
+        # A finishes while the retry's harness is still starting; then the spawn fails.
+        rig.workers.gate(first_key).set()
+        await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A")
+        assert await rig.completions() == []  # held, not dropped
+        raise ToolError("harness unavailable")
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _a_ends_then_broken)
+    with pytest.raises(ToolError, match="harness unavailable"):
+        await rig.spawn(retry_of=first_key)
+
+    await _settled()
+    reports = await rig.completions()
+    assert [r["child_session_key"] for r in reports] == [first_key]
+    assert reports[0]["status"] == "succeeded" and reports[0]["attempt"] == 1
+    assert not attempts.stale_attempt((await rig.manager.get_session(first_key)).origin, None)
+    # Delivered once: announcing the same end again is refused by the report claim.
+    (event,) = [e for e in rig.reported if e.child_session_key == first_key]
+    await rig._announce(event)
+    assert len(await rig.completions()) == 1
+
+
+async def test_an_end_read_before_a_failed_retry_released_still_reports(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "A to start")
+    read_stale, resume = asyncio.Event(), asyncio.Event()
+    read_row = subagent_announce._read_child_row
+
+    async def _paused_read(key: str, **kwargs: Any) -> Any:
+        row = await read_row(key, **kwargs)
+        if key == first_key and not read_stale.is_set():
+            # A's end has read its row as superseded; the release lands now.
+            read_stale.set()
+            await resume.wait()
+        return row
+
+    monkeypatch.setattr(subagent_announce, "_read_child_row", _paused_read)
+
+    async def _a_ends_then_broken(*_args: Any, **_kwargs: Any) -> Any:
+        rig.workers.gate(first_key).set()
+        await read_stale.wait()
+        raise ToolError("harness unavailable")
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _a_ends_then_broken)
+    with pytest.raises(ToolError, match="harness unavailable"):
+        await rig.spawn(retry_of=first_key)
+    resume.set()
+
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    await _settled()
+    assert [r["child_session_key"] for r in await rig.completions()] == [first_key]
+
+
+async def test_an_end_held_while_the_retry_starts_is_dropped_once_it_started(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "A to start")
+    enqueue = rig.runtime.enqueue
+
+    async def _a_ends_then_started(*args: Any, **kwargs: Any) -> Any:
+        rig.workers.gate(first_key).set()
+        await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A")
+        return await enqueue(*args, **kwargs)
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _a_ends_then_started)
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+
+    await _settled()
+    assert await rig.completions() == []
+    assert str((await rig.manager.get_session(first_key)).status) != "running"
+    rig.workers.gate(second_key).set()
+    await _until(lambda: any(e.child_session_key == second_key for e in rig.reported), "B's end")
+    assert [r["child_session_key"] for r in await rig.completions()] == [second_key]
+
+
+async def test_a_started_retry_closes_the_replaced_attempt_to_messages(rig: _Rig) -> None:
+    from agentos.session_messaging import queue_modes, service
+    from agentos.session_messaging.errors import SessionNotOpenError
+
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    assert await rig.manager.is_open(first_key)
+
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+
+    assert not await rig.manager.is_open(first_key)
+    assert await rig.manager.is_open(second_key)
+    with pytest.raises(SessionNotOpenError, match="is closed and takes no new messages"):
+        await service.send(
+            sessions=rig.manager,
+            runtime=rig.runtime,
+            session_key=first_key,
+            message="one more thing",
+            authority=None,
+        )
+    # Driving its turn is refused too, by a sender that could control it.
+    for mode in (queue_modes.STEER, queue_modes.PREEMPT):
+        with pytest.raises(SessionNotOpenError, match="is closed and takes no new messages"):
+            await service.send(
+                sessions=rig.manager,
+                runtime=rig.runtime,
+                session_key=first_key,
+                message="change course",
+                authority=None,
+                mode=mode,
+                control=queue_modes.Control(allowed=True, ancestor=True),
+            )
+    assert rig.workers.started.count(first_key) == 1
+
+
+async def test_a_message_queued_on_the_replaced_attempt_never_runs_there(rig: _Rig) -> None:
+    from agentos.session_messaging import service
+
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "A to start")
+    # Queued behind A's running turn, before the retry replaces A.
+    sent = await service.send(
+        sessions=rig.manager,
+        runtime=rig.runtime,
+        session_key=first_key,
+        message="and one more thing",
+        authority=None,
+    )
+    assert sent.task_id is not None
+
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+    await _until(lambda: second_key in rig.workers.started, "B to start")
+    await _until(lambda: not rig.runtime.active_task_ids(first_key), "A's work to end")
+    assert rig.workers.started.count(first_key) == 1
+    rig.workers.gate(second_key).set()
+    await _until(lambda: any(e.child_session_key == second_key for e in rig.reported), "B's end")
+    assert [r["child_session_key"] for r in await rig.completions()] == [second_key]
+
+
+_REPLACED = "was replaced by a retry and takes no new messages"
+
+
+async def _message(rig: _Rig, key: str, **kwargs: Any) -> Any:
+    from agentos.session_messaging import service
+
+    return await service.send(
+        sessions=rig.manager,
+        runtime=rig.runtime,
+        session_key=key,
+        message=kwargs.pop("message", "one more thing"),
+        authority=None,
+        **kwargs,
+    )
+
+
+async def _refused_in_every_mode(rig: _Rig, key: str) -> None:
+    from agentos.session_messaging import queue_modes
+    from agentos.session_messaging.errors import SessionNotOpenError
+
+    with pytest.raises(SessionNotOpenError, match=_REPLACED):
+        await _message(rig, key)
+    for mode in (queue_modes.STEER, queue_modes.PREEMPT):
+        with pytest.raises(SessionNotOpenError, match=_REPLACED):
+            await _message(
+                rig, key, mode=mode, control=queue_modes.Control(allowed=True, ancestor=True)
+            )
+
+
+async def test_a_message_sent_while_the_retry_spawns_never_starts_a_turn_on_the_old_attempt(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    enqueue = rig.runtime.enqueue
+
+    async def _message_then_spawn(*args: Any, **kwargs: Any) -> Any:
+        # A peer writes to the idle A while B is being spawned.
+        await _refused_in_every_mode(rig, first_key)
+        return await enqueue(*args, **kwargs)
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _message_then_spawn)
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+
+    await _until(lambda: second_key in rig.workers.started, "B to start")
+    assert rig.workers.started.count(first_key) == 1
+
+
+async def test_a_replaced_attempt_whose_close_fails_still_takes_no_message(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+
+    async def _broken_close(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("close failed")
+
+    monkeypatch.setattr(rig.manager, "close_session", _broken_close)
+    await rig.spawn(retry_of=first_key)
+
+    assert await rig.manager.is_open(first_key)  # the close failed: its row stays open
+    await _refused_in_every_mode(rig, first_key)
+    # As after a restart: only the persisted mark is left.
+    attempts._SUPERSEDED.clear()
+    await _refused_in_every_mode(rig, first_key)
+    assert rig.workers.started.count(first_key) == 1
+
+
+async def test_a_released_retry_leaves_the_old_attempt_taking_messages_again(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+
+    async def _refused_then_broken(*_args: Any, **_kwargs: Any) -> Any:
+        # Refused while the retry may still start: the sender is told.
+        await _refused_in_every_mode(rig, first_key)
+        raise ToolError("harness unavailable")
+
+    enqueue = rig.runtime.enqueue
+    monkeypatch.setattr(rig.runtime, "enqueue", _refused_then_broken)
+    with pytest.raises(ToolError, match="harness unavailable"):
+        await rig.spawn(retry_of=first_key)
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    await _settled()
+
+    sent = await _message(rig, first_key, message="carry on")
+    assert sent.status == "queued" and sent.task_id
+    await _until(lambda: rig.workers.started.count(first_key) == 2, "A's second turn")
+
+
+def test_max_retries_defaults_to_three_and_is_the_operators() -> None:
+    from agentos.config_roots import AGENT_REFUSED_CONFIG_ROOTS, UNBOUND_REFUSED_CONFIG_ROOTS
+
+    assert SubagentsGatewayConfig().max_retries == 3
+    assert "subagents.max_retries" in AGENT_REFUSED_CONFIG_ROOTS
+    assert "subagents.max_retries" in UNBOUND_REFUSED_CONFIG_ROOTS
+
+
+@pytest.mark.parametrize(
+    ("payload", "outcome"),
+    [
+        ({"status": "succeeded"}, "succeeded"),
+        ({"status": "failed"}, "failed"),
+        ({"status": "timeout"}, "failed"),
+        ({"status": "cancelled"}, "failed"),
+        ({"status": "abandoned"}, "failed"),
+        # Written before ``outcome`` existed: derived from the status.
+        ({}, "failed"),
+        # A payload's own outcome wins.
+        ({"status": "succeeded", "outcome": "failed"}, "failed"),
+        ({"status": "failed", "outcome": "bogus"}, "failed"),
+    ],
+)
+def test_completion_outcome_is_normalized(payload: dict[str, Any], outcome: str) -> None:
+    assert attempts.completion_outcome(payload) == outcome
+
+
+def test_an_event_payload_carries_outcome_and_attempt() -> None:
+    event = SubagentCompletionEvent(
+        parent_session_key=MAIN,
+        child_session_key="agent:main:subagent:c1",
+        task_id="t1",
+        status=AgentTaskStatus.FAILED,
+        terminal_reason="error",
+        attempt_id="a1",
+    )
+    payload = event.to_payload()
+
+    assert payload["outcome"] == "failed" and payload["attempt_id"] == "a1"
+    wake = _format_parent_wake_message(
+        "p1", [{**payload, "attempt": 2, "retry_of": "agent:main:subagent:c0"}]
+    )
+    assert "outcome=failed" in wake
+    assert "attempt=2 (retry_of=agent:main:subagent:c0)" in wake
+
+
+def test_stale_attempt_rules() -> None:
+    current = {"attempt": {"id": "a2", "number": 2}}
+    replaced = {"attempt": {"id": "a1", "number": 1, "superseded_by": "a2"}}
+
+    assert not attempts.stale_attempt(current, "a2")
+    assert not attempts.stale_attempt(current, None)
+    assert attempts.stale_attempt(current, "a1")
+    assert attempts.stale_attempt(replaced, None)
+    # Rows and runs from before attempts existed are never fenced.
+    assert not attempts.stale_attempt({"kind": "subagent"}, "a1")
+    assert not attempts.stale_attempt(None, None)
+
+
+async def test_storage_writes_one_origin_key_without_touching_the_rest(
+    storage: SessionStorage,
+) -> None:
+    manager = SessionManager(storage)
+    await manager.create(session_key="agent:main:subagent:x", origin={"kind": "subagent"})
+
+    assert await storage.set_session_origin_key("agent:main:subagent:x", "attempt", {"id": "a"})
+    row = await manager.get_session("agent:main:subagent:x")
+    assert row.origin == {"kind": "subagent", "attempt": {"id": "a"}}
+    assert await storage.set_session_origin_key("agent:main:subagent:x", "attempt", None)
+    row = await manager.get_session("agent:main:subagent:x")
+    assert row.origin == {"kind": "subagent"}
+    assert not await storage.set_session_origin_key("agent:main:subagent:gone", "attempt", {})
+    with pytest.raises(ValueError):
+        await storage.set_session_origin_key("agent:main:subagent:x", "a.b", 1)
+
+
+async def test_a_lost_superseded_mark_still_fences_the_old_attempt(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _cannot_stop(*_args: Any, **_kwargs: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(run_abort, "stop_child_sessions", _cannot_stop)
+    first_key = (await rig.spawn(task="audit"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "the first attempt to start")
+    before = dict((await rig.manager.get_session(first_key)).origin)
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+
+    # A whole-row write from a read taken before the retry, then a restart.
+    await rig.manager.update(first_key, origin=before)
+    monkeypatch.setattr(attempts, "_SUPERSEDED", set())
+    assert not attempts.stale_attempt((await rig.manager.get_session(first_key)).origin, None)
+
+    with pytest.raises(ToolError, match=f"already retried; retry the latest attempt, {second_key}"):
+        await rig.spawn(retry_of=first_key)
+    rig.workers.gate(first_key).set()
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    assert await rig.completions() == []
+
+
+async def test_recording_blocked_tools_keeps_a_retrys_mark(rig: _Rig) -> None:
+    from agentos.tools.refusals import note_refusal, take_refusals
+
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    stale_row = await rig.manager.get_session(first_key)
+    second_key = (await rig.spawn(retry_of=first_key))["session_key"]
+    note_refusal(first_key, "exec_command", "denied")
+    event = SubagentCompletionEvent(
+        parent_session_key=MAIN,
+        child_session_key=first_key,
+        task_id="t1",
+        status=AgentTaskStatus.FAILED,
+        terminal_reason="failed",
+    )
+    try:
+        blocked = await subagent_announce._record_blocked_tools(
+            event, stale_row, session_manager=rig.manager
+        )
+    finally:
+        take_refusals(first_key)
+    assert [entry["tool"] for entry in blocked] == ["exec_command"]
+    origin = (await rig.manager.get_session(first_key)).origin
+    record = attempts.attempt_of(origin)
+    assert record is not None and record["superseded_by_session"] == second_key
+    assert origin[subagent_announce.BLOCKED_TOOLS_KEY] == blocked

@@ -27,7 +27,9 @@ from agentos.gateway.rpc_sessions import (
 )
 from agentos.gateway.session_read_access import authorize_session_read
 from agentos.gateway.session_services import get_session_storage
+from agentos.session.attempts import attempt_fields
 from agentos.session.keys import canonicalize_session_key
+from agentos.session.status_notes import status_note_of
 
 _d = get_dispatcher()
 
@@ -88,8 +90,11 @@ def child_label(session: Any) -> tuple[str, str]:
     return _clip(key.rsplit(":", 1)[-1] or key, LABEL_CHARS), "key"
 
 
-def _child_state(session: Any, tasks: list[Any], first_start: int | None = None) -> dict[str, Any]:
+def child_state(session: Any, tasks: list[Any], first_start: int | None = None) -> dict[str, Any]:
     """Status and run times from the child's task rows (oldest first).
+
+    The one derivation of a child's state: the session tree (``sessions.children``)
+    and the inbox (``activity_inbox``) both read it.
 
     *first_start* is the earliest task start of the child over all its task
     rows (*tasks* may be only the newest ones). A finished child's run spans
@@ -204,7 +209,14 @@ def child_row(
             for item in blocked
             if isinstance(item, dict) and item.get("tool")
         ]
-    state = _child_state(session, tasks, first_start)
+    note = status_note_of(origin)
+    if note is not None:
+        # The child's own progress note (``set_status``): display data only.
+        row["status_note"] = note
+    attempt = attempt_fields(origin)
+    if attempt:
+        row.update(attempt)
+    state = child_state(session, tasks, first_start)
     row.update(state)
     row["duration_ms"] = _duration_ms(state, int(time.time() * 1000) if now_ms is None else now_ms)
     return row

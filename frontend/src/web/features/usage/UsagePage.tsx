@@ -52,6 +52,7 @@ import { useDocumentVisible } from '@/web/shell/session-data'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import '@/web/styles/page-usage.css'
+import { QuotaCard } from '@/views/usage/QuotaCard'
 import { Bar, Donut, seriesAt, Swatch } from './charts'
 import {
   dailyCoverage,
@@ -1137,6 +1138,8 @@ export function UsagePage() {
           ) : null
         }
       />
+
+      <QuotaCard pollMs={visibleTab ? USAGE_POLL_MS : 0} />
 
       {query.isError ? (
         <ErrorState

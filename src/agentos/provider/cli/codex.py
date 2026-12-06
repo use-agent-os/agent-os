@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from agentos.provider.types import ContentBlockImage, ModelInfo
+from agentos.subscription_quota import observe_codex_event, observe_codex_session_soon
 
 from ._util import as_dict
 from .backend import (
@@ -221,6 +222,12 @@ class CodexJsonParser:
 
     def feed(self, event: dict[str, Any]) -> list[CliEvent]:
         kind = event.get("type")
+        if kind in {"turn.completed", "turn.failed"}:
+            # The subscription windows Codex wrote into the session file
+            # (``usage.quota``); an ephemeral run keeps none.
+            observe_codex_session_soon(self._thread_id)
+        if "rate_limits" in event:
+            observe_codex_event(event)
         if kind == "thread.started" and isinstance(event.get("thread_id"), str):
             self._thread_id = event["thread_id"]
             return [SessionStarted(native_id=self._thread_id)]

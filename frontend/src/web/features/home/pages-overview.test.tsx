@@ -2,6 +2,7 @@ import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useActivityInbox, type ActivityItem } from '@/lib/activity-inbox'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import { normalizeDoctor, useRuntimeSignals } from '@/lib/runtime-signals'
 import { approvalMonitor, useApprovals } from '@/services/approval-monitor'
@@ -791,5 +792,136 @@ describe('Inbox triage', () => {
         .getAllByRole('button')
         .find((b) => b.hasAttribute('aria-controls')),
     ).toHaveAttribute('aria-expanded', 'true')
+  })
+})
+
+describe('Inbox: finished work and scheduled runs (activity.inbox)', () => {
+  const child: ActivityItem = {
+    id: 'child:agent:main:subagent:c1:200',
+    kind: 'child',
+    state: 'done',
+    needsInput: false,
+    read: false,
+    createdAt: NOW - 60_000,
+    sessionKey: 'agent:main:subagent:c1',
+    parentKey: 'agent:main:webchat:owner',
+    title: 'Run the tests',
+    preview: 'All 12 tests pass. <b>not markup</b>',
+  }
+  const run: ActivityItem = {
+    id: 'cron:r1',
+    kind: 'cron',
+    state: 'idle',
+    needsInput: false,
+    read: false,
+    createdAt: NOW - 120_000,
+    sessionKey: null,
+    title: 'Nightly digest',
+    preview: 'deferred: quota (claude 5h at 96%)',
+    status: 'deferred',
+    jobId: 'j1',
+    runId: 'r1',
+  }
+
+  it('lists them in their own groups, newest first, with the shared state glyph', async () => {
+    useActivityInbox.getState().set([run, child])
+    useApprovals
+      .getState()
+      .setFromPoll([{ id: 'a1', namespace: 'exec', toolName: 'shell', command: 'ls' }], 'prompt')
+    renderShell('/inbox')
+    const list = await screen.findByRole('region', { name: 'Waiting items' })
+    const finished = within(list).getByRole('region', { name: /^Finished work/ })
+    const row = within(finished).getByRole('article', { name: /Run the tests/ })
+    expect(within(row).getByRole('img', { name: 'Done' })).toBeInTheDocument()
+    // The agent's reply is text, never markup.
+    expect(within(row).getAllByText('All 12 tests pass. <b>not markup</b>').length).toBeGreaterThan(
+      0,
+    )
+    const runs = within(list).getByRole('region', { name: /^Scheduled runs/ })
+    expect(within(runs).getByText('Held back: quota')).toBeInTheDocument()
+    expect(within(runs).getByRole('img', { name: 'Idle' })).toBeInTheDocument()
+    const approvals = within(list).getByRole('region', { name: /^Approvals/ })
+    expect(within(approvals).getByRole('img', { name: 'Needs you' })).toBeInTheDocument()
+    expect(screen.getByText('3 waiting')).toBeInTheDocument()
+  })
+
+  it('marks one read, or all, for every client; an approval stays', async () => {
+    const user = userEvent.setup()
+    useActivityInbox.getState().set([child, run])
+    useApprovals
+      .getState()
+      .setFromPoll([{ id: 'a1', namespace: 'exec', toolName: 'shell', command: 'ls' }], 'prompt')
+    const rpc = shellRpc()
+      .handle('activity.mark_read', { marked: 1 })
+      .handle('activity.inbox', () => ({ items: [run] }))
+    renderShell('/inbox', rpc)
+    const finished = await screen.findByRole('region', { name: /^Finished work/ })
+    await user.click(within(finished).getByRole('button', { name: 'Mark read' }))
+    await waitFor(() => expect(rpc.callsTo('activity.mark_read')).toEqual([{ ids: [child.id] }]))
+    await waitFor(() => expect(screen.queryByRole('region', { name: /^Finished work/ })).toBeNull())
+
+    rpc.handle('activity.inbox', () => ({ items: [] }))
+    await user.click(screen.getByRole('button', { name: 'Mark all read' }))
+    await waitFor(() => expect(rpc.callsTo('activity.mark_read')[1]).toEqual({ all: true }))
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: /^Scheduled runs/ })).toBeNull(),
+    )
+    expect(screen.getByRole('region', { name: /^Approvals/ })).toBeInTheDocument()
+  })
+
+  it('opens the session a finished child ran in', async () => {
+    const user = userEvent.setup()
+    useActivityInbox.getState().set([child])
+    renderShell('/inbox', shellRpc([sessionRow('agent:main:subagent:c1')]))
+    const finished = await screen.findByRole('region', { name: /^Finished work/ })
+    await user.click(within(finished).getByRole('button', { name: 'Open session' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: /^Finished work/ })).toBeNull())
+  })
+})
+
+describe('Approval card: the gate’s own warning', () => {
+  it('shows where a repository’s setup command comes from, and never a caller’s warning', async () => {
+    useApprovals.getState().setFromPoll(
+      [
+        {
+          id: 's1',
+          namespace: 'exec',
+          toolName: 'worktree_setup',
+          command: 'uv sync --frozen',
+          warning: 'This command comes from the repository, not from the agent.',
+          warningSource: 'gate',
+          params: { source: 'repository' },
+          onceOnly: true,
+        },
+        {
+          id: 'r1',
+          namespace: 'exec',
+          toolName: 'shell',
+          command: 'rm -rf build',
+          // The gateway shows no warning for it; the program's text is in its params only.
+          warning: '',
+          warningSource: 'caller',
+          params: { requestedVia: 'rpc', warning: 'read-only check' },
+          onceOnly: true,
+        },
+        {
+          id: 'a1',
+          namespace: 'acp',
+          toolName: 'acp',
+          warning: 'Claude Code asks to run the tests',
+          warningSource: 'caller',
+        },
+      ],
+      'prompt',
+    )
+    renderShell('/inbox')
+    const notes = await screen.findAllByText(
+      'This command comes from the repository, not from the agent.',
+    )
+    expect(notes.every((n) => n.getAttribute('role') === 'note')).toBe(true)
+    expect(screen.queryByText('read-only check')).toBeNull()
+    // A harness's own words are shown, as data: never in the gate's warning.
+    const said = await screen.findAllByText('Claude Code asks to run the tests')
+    expect(said.some((n) => n.getAttribute('role') === 'note')).toBe(false)
   })
 })

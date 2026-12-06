@@ -452,6 +452,13 @@ announced to screen readers:
   (`sessions.questions`), so the inbox and its badge list them after a reload
   without opening each session; after that new questions arrive live. A
   question whose session was deleted disappears.
+- **Finished work**: subagent and coding-agent runs that ended (done or
+  failed) in the last 7 days and that you have not read, newest first, each
+  with the start of its last reply (shown as plain text: it is the agent's
+  own), **Open session**, **Open parent** and **Mark read**.
+- **Scheduled runs**: cron runs that failed, or that were held back for a
+  used-up subscription window ("Held back: quota"), with the error or the
+  summary and **Mark read**.
 - **Runtime issues**, typed from `doctor.status` findings and the connection
   state: `gateway_unreachable`, `auth_failed`, `protocol_mismatch`,
   `model_auth_required`, `rate_limited`, `channel_terminal`, `safe_mode`,
@@ -473,6 +480,20 @@ The inbox groups items by kind, with a count in each group's header. Each item
 is a compact row (its title, a one-line preview and when it started waiting)
 that opens in place to the decision; the first row of each group, and the
 approval a notification points at, start open. A resolved item folds away.
+
+Finished work and scheduled runs come from the gateway's inbox
+(`activity.inbox`, read on every connect and again when the gateway sends
+`activity.changed`). **Mark read** and **Mark all read** clear them for every
+browser and device connected to the gateway (`activity.mark_read`); the read
+marks are kept in the gateway's database. Approvals and questions cannot be
+marked read: they leave when they are answered. The rail badge counts all of
+them.
+
+Each row carries one of five state glyphs that the session list uses too:
+**working** (a breathing dot), **needs you** (a raised hand), **done** (a
+check), **failed** (a cross) and **idle** (a dashed ring). In the session
+list, a session with a pending approval or question shows the "needs you"
+hand before its title, and a running one the breathing dot on its tile.
 
 ### Setup requests
 
@@ -1154,6 +1175,38 @@ characters are removed from every path and label it shows. The file list sits be
 panel is wide enough and above it otherwise. **Refresh** asks again past the
 gateway's short cache; **Session** goes back.
 
+**Line notes.** The diff's line numbers take notes: click a number to note
+that line, then Shift-click another number in the same hunk to note the range,
+write the note (Markdown, sent as you typed it) and **Save note**
+(Ctrl/Cmd+Enter). A note shows under its last line with **Resolve** /
+**Reopen**, **Edit** and **Delete**. It is anchored by the file, the text of
+the noted lines and the hunk, so it follows its lines when the diff changes;
+when those lines are gone it is listed under the diff as **Outdated**. Notes
+are kept by the gateway per session (`sessions.diff_notes.*`, at most 200), so
+they survive a reload and show in every console open on that session.
+**Send N notes** places every unresolved note, of every file (opened or not),
+against the diffs as they are now and shows the exact message it will send to
+this session; only **Send** there sends it, once, through the same send as the
+composer. **Cancel** sends nothing. Each note is its range and, under it, its
+text quoted line by line, so a note can never pass for another:
+
+```text
+Notes on your changes:
+
+- src/app.py:L10-L12
+  > Use a context manager here.
+- src/app.py:L40 (removed lines)
+  > Keep this check.
+```
+
+A sent note says when it was sent and stays until you resolve it, so an
+unresolved note goes again with the next batch. A note whose lines have
+changed since says "(lines changed since)" in the message, one on a file that
+is no longer in the change list "(file not in the change list now)", and one
+whose diff cannot be read "(diff not readable now)"; the step counts them
+above the message. From a browser signed in with a passkey, saving a note asks
+for the passkey (the notes become your own message when sent).
+
 ![Changes view with the file list and the diff of src/ci/runner.py](assets/session-panel/session-changes-wide-light.png)
 
 ![Changes of a session that used two workspaces, paths prefixed with the workspace name](assets/session-panel/session-changes-multiroot-dark.png)
@@ -1182,6 +1235,13 @@ beside the duration: `0s · 3 refused` (`blocked_tools` on the
 list each refused tool with the reason it was given, and the completion card
 in the transcript reads **Refused tool calls: …**. A harness that worked in a
 managed worktree adds its worktree path, branch and diff stat to that card.
+
+A subagent can say what it is doing with its `set_status` tool: a phase
+(**Working**, **Blocked**, **In review**, **Done**) and a one-line note. The
+row shows it as a second, muted line under the label (red while blocked), the
+tooltip repeats it, and the session list's child row says it after the state.
+The note is the agent's own text, shown as plain text only. A retried child
+says which attempt it is in its name for screen readers (`attempt 2`).
 
 ![A done subagent whose row reads "0s · 3 refused"](assets/refused-tools/session-row-refused-light.png)
 

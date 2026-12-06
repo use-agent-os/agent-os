@@ -2805,6 +2805,11 @@ class SubagentsGatewayConfig(BaseModel):
     prompt_compact: bool = False
     """When enabled, subagent bootstrap prompts keep only AGENTS.md and TOOLS.md."""
 
+    max_retries: int = Field(default=3, ge=0, le=20)
+    """Retries of one delegated task: ``sessions_spawn(retry_of=...)`` starts
+    the next attempt of a child until the chain has had this many retries,
+    then is refused with ``RETRY_LIMIT_REACHED``. ``0`` = no retries."""
+
 
 class AcpAgentOverride(BaseModel):
     """Per-harness launch override (``[acp.agents.<id>]``)."""
@@ -2856,6 +2861,12 @@ class AcpConfig(BaseModel):
     turn_timeout_s: int = Field(default=0, ge=0)
     """0 = no wall-clock limit on a harness turn."""
     max_concurrent: int = Field(default=8, ge=1, le=64)
+    persistent_idle_s: int = Field(default=1800, ge=0)
+    """Seconds a ``persistent`` harness process may sit idle before it is
+    stopped; the session stays and its next turn reloads the harness
+    conversation (``session/load``). Only for a harness that advertises
+    ``loadSession``, and never with a turn queued or running, a permission
+    prompt open or a child still running. 0 keeps idle processes forever."""
     state_dir: str | None = None
     """Override for ``<state>/acp`` (session records, leases, isolated homes)."""
     isolate_codex_home: bool = True
@@ -2954,6 +2965,21 @@ class SchedulerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     startup_agent_delay_seconds: float = Field(default=120.0, ge=0)
+
+
+class UsageConfig(BaseModel):
+    """Subscription quota windows (``[usage]``).
+
+    ``quota_defer_pct``: a scheduled run that would use a Claude Code or Codex
+    subscription (an agent on ``claude_cli`` / ``codex_cli``, or a job whose
+    harness grant names ``claude`` / ``codex``) waits for the window to reset
+    while that harness's latest fresh reading of its 5-hour or weekly window
+    is at or over this share used. ``0`` turns deferral off.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    quota_defer_pct: int = Field(default=90, ge=0, le=100)
 
 
 GatewayBindMode = Literal["loopback", "lan", "tailnet", "custom"]
@@ -3446,6 +3472,7 @@ class GatewayConfig(BaseSettings):
     updates: UpdatesConfig = Field(default_factory=UpdatesConfig)
     gateway_control: GatewayControlConfig = Field(default_factory=GatewayControlConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
+    usage: UsageConfig = Field(default_factory=UsageConfig)
     trading: TradingConfig = Field(default_factory=TradingConfig)
     gateway: GatewayServeConfig = Field(default_factory=GatewayServeConfig)
     artifacts: ArtifactsConfig = Field(default_factory=ArtifactsConfig)

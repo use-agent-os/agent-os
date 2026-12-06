@@ -1276,6 +1276,38 @@ async def test_allow_and_unlock_answers_the_prompt_and_unlocks_the_chat(
     assert context_elevated(await _turn(ctx)) == "bypass"
 
 
+async def test_allow_and_unlock_on_a_row_asked_for_over_rpc_unlocks_nothing(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    """A program's row is allowed once and nothing more: its card's text is the caller's."""
+    from agentos.application.approval_events import approval_terms
+
+    queue = get_approval_queue()
+    approval_id = queue.request(
+        namespace="exec",
+        params={
+            "toolName": "exec_command",
+            "command": "touch x",
+            "sessionKey": CHAT,
+            "requestedVia": "rpc",
+        },
+    )
+    entry = queue.get(approval_id)
+    digest = approval_terms(entry.approval_id, entry.namespace, entry.params)["digest"]
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    params = {"id": approval_id, "approved": True, "approvalDigest": digest, **_and_unlock(owner)}
+
+    res = await get_dispatcher().dispatch(
+        "a", "exec.approval.resolve", owner.envelope("exec.approval.resolve", params), ctx
+    )
+
+    assert res.ok, res.error
+    assert queue.get(approval_id).approved is True
+    assert "unlock" not in res.payload
+    assert context_elevated(await _turn(ctx)) != "bypass"
+
+
 async def test_allow_and_unlock_grants_no_more_than_the_mode_it_signed_for(
     owner: Browser,
     layout: dict[str, Path],  # noqa: F811

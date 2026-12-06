@@ -357,6 +357,7 @@ class ServiceContainer:
     otlp_trace_sink: Any = None
     _compaction_listener_remove: Callable[[], None] | None = None
     _approval_broadcaster: Any = None
+    _activity_broadcaster: Any = None
     turn_hooks: Sequence[Any] | None = None
     compaction_hooks: Sequence[Any] | None = None
     tool_hooks: Sequence[Any] | None = None
@@ -401,6 +402,14 @@ class ServiceContainer:
             except Exception:
                 pass
             self._compaction_listener_remove = None
+
+        activity_broadcaster = getattr(self, "_activity_broadcaster", None)
+        if activity_broadcaster is not None:
+            try:
+                activity_broadcaster.uninstall()
+            except Exception:
+                log.warning("activity_broadcast.uninstall_failed", exc_info=True)
+            self._activity_broadcaster = None
 
         approval_broadcaster = getattr(self, "_approval_broadcaster", None)
         if approval_broadcaster is not None:
@@ -907,6 +916,10 @@ async def dispatch_task_runtime_turn(
     ):
         raise PermissionError("channel pairing was revoked before the turn started")
     tool_context.task_id = run.task_id
+    from agentos.tools.builtin.team_approvals import surface_for_coordinator
+
+    # A team coordinator may deny its specialists' permission prompts.
+    surface_for_coordinator(tool_context, config, run.agent_id)
     # Your own words for this turn, for Auto mode's judge (``permission_judge``).
     from agentos.permission_judge import owner_request_for_turn
 
@@ -3146,6 +3159,14 @@ async def build_services(
             ledger_db_path=ledger_db_path,
         )
 
+    # ── Subscription quota windows (``usage.quota``) ──────────────────
+    # Readings of the Claude Code / Codex subscription windows the CLIs report
+    # in runs the gateway performs; kept beside the other usage state files.
+    if session_db_path != ":memory:":
+        from agentos.subscription_quota import configure_quota_store
+
+        configure_quota_store(_state_path(config, "usage"))
+
     # ── Auxiliary LLM client (needs the tracker above to bill side tasks) ──
     try:
         from agentos.provider.auxiliary import configure_auxiliary
@@ -3672,6 +3693,12 @@ async def start_gateway_server(
 
     svc._approval_broadcaster = install_approval_broadcaster()
 
+    # The "needs you" inbox changed (a prompt, a child's end, a failed cron
+    # run, a read mark): ``activity.changed`` tells clients to read it again.
+    from agentos.gateway.activity_inbox import install_activity_broadcaster
+
+    svc._activity_broadcaster = install_activity_broadcaster()
+
     from agentos.gateway.subagent_announce import deliver_pending_wake
     from agentos.gateway.subagent_wakes import (
         SubagentWakeOutbox,
@@ -3790,8 +3817,10 @@ async def start_gateway_server(
     # A turn that is preempted takes what it started down with it.
     task_runtime.set_turn_children_stopper(_stop_turn_children, note_stop=_note_turn_stop)
     from agentos.tools.builtin.sessions import set_peer_exchange, set_task_runtime
+    from agentos.tools.builtin.status_note import set_status_note_emitter
 
     set_task_runtime(task_runtime)
+    set_status_note_emitter(runtime_event_bridge.emit)
 
     # Replies between sessions: a request's answer goes back to the session
     # that asked, through the durable outbox (agentos.session_messaging.replies).
@@ -4015,6 +4044,9 @@ async def start_gateway_server(
         add_run_listener = getattr(svc.cron_scheduler, "add_run_listener", None)
         if callable(add_run_listener):
             add_run_listener(delivery_chain.publish_run_finished)
+            from agentos.gateway.activity_inbox import cron_run_listener
+
+            add_run_listener(cron_run_listener)
 
         # Plug DeliveryChain.dispatch_failure_alert into execute_with_timeout
         # so every failed cron run (agent_run raise, system_event raise,
@@ -4064,6 +4096,13 @@ async def start_gateway_server(
         log.info("gateway.cron_handler_registered", handler_key="static_message")
         log.info("gateway.cron_handler_registered", handler_key="system_event")
         log.info("gateway.cron_handler_registered", handler_key="script_run")
+        # Agent jobs on a used-up subscription window wait for its reset
+        # ([usage] quota_defer_pct, read live so a config reload applies).
+        set_quota_gate = getattr(svc.cron_scheduler, "set_quota_gate", None)
+        if set_quota_gate is not None:
+            from agentos.scheduler.quota_gate import make_quota_gate
+
+            set_quota_gate(make_quota_gate(lambda: getattr(svc, "config", None) or config))
         # Dream was removed; pause any cron rows an older install left behind
         # so they cannot keep firing against a handler that no longer exists.
         await _pause_orphaned_dream_crons(

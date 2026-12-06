@@ -1,5 +1,8 @@
 import {
   AlertTriangle,
+  Bot,
+  CalendarClock,
+  CheckCheck,
   ChevronDown,
   ClipboardCheck,
   Clock,
@@ -15,8 +18,10 @@ import { Link, useNavigate, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { formatNumber, getLocale, t, tPlural } from '@/i18n'
+import '@/i18n/en/webActivity'
 import '@/i18n/en/webPagesOverview'
 import '@/i18n/en/webSetup'
+import { markActivityRead } from '@/lib/activity-sync'
 import { composeAskAnswer, type AskQuestion } from '@/lib/ask-questions'
 import type { AttentionItem, AttentionKind } from '@/lib/attention-inbox'
 import { copyWithFallback } from '@/lib/clipboard'
@@ -50,6 +55,7 @@ import {
 import { ApprovalCard } from '@/web/shell/ApprovalTray'
 import { SetupProposalCard } from '@/web/features/setup/SetupProposalCard'
 import { sessionKeyToPath } from '@/web/shell/session-url'
+import { StatusGlyph, activityStateLabel, type ActivityState } from '@/views/activity/StatusGlyph'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import '@/web/styles/page-inbox.css'
 
@@ -123,6 +129,20 @@ const GROUPS: readonly {
     tone: 'info',
   },
   {
+    kind: 'child',
+    title: () => t('webActivity.childGroup'),
+    hint: () => t('webActivity.childGroupHint'),
+    icon: <Bot />,
+    tone: 'ok',
+  },
+  {
+    kind: 'cron',
+    title: () => t('webActivity.cronGroup'),
+    hint: () => t('webActivity.cronGroupHint'),
+    icon: <CalendarClock />,
+    tone: 'danger',
+  },
+  {
     kind: 'issue',
     title: () => t('webPagesOverview.inboxIssues'),
     hint: () => t('webPagesOverview.inboxGroupIssuesHint'),
@@ -145,6 +165,7 @@ function ItemRow({
   preview,
   previewMono = false,
   titleMono = false,
+  state,
   open,
   onToggle,
   children,
@@ -156,6 +177,8 @@ function ItemRow({
   preview?: string
   previewMono?: boolean
   titleMono?: boolean
+  /** The shared state glyph beside the title (views/activity/StatusGlyph.tsx). */
+  state?: ActivityState
   open: boolean
   onToggle: () => void
   children: ReactNode
@@ -179,6 +202,13 @@ function ItemRow({
         <IconTile tone={tone}>{icon}</IconTile>
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-2">
+            {state ? (
+              <StatusGlyph
+                state={state}
+                label={activityStateLabel(state)}
+                title={activityStateLabel(state)}
+              />
+            ) : null}
             <span
               className={cn(
                 'truncate font-medium',
@@ -261,6 +291,7 @@ function ApprovalItem({
       icon={<ShieldAlert />}
       kind={t('webPagesOverview.inboxKindApproval', { namespace })}
       tone="warn"
+      state="needs_you"
       titleMono
       preview={command || item.detail}
       previewMono={Boolean(command)}
@@ -302,6 +333,7 @@ function SetupItem({ item, open, onToggle }: RowProps) {
       icon={<ClipboardCheck />}
       kind={t('webSetup.inboxKind')}
       tone="warn"
+      state="needs_you"
       open={open}
       onToggle={onToggle}
     >
@@ -357,6 +389,7 @@ function QuestionItem({ item, answer, open, onToggle }: RowProps & { answer: Gat
       icon={<MessageCircleQuestion />}
       kind={t('webPagesOverview.inboxKindQuestion')}
       tone="info"
+      state="needs_you"
       preview={sessions.length === 1 ? sessions[0] : undefined}
       previewMono
       open={open}
@@ -551,6 +584,85 @@ function IssueItem({ item, issue, open, onToggle }: RowProps & { issue: RuntimeI
 }
 
 /** A count that rises on arrival and on change. */
+/**
+ * An ended subagent / coding-agent run, or a scheduled run that failed or was
+ * held back: read rather than answered. The preview is the agent's own text
+ * (its last reply, the run's error), shown as plain text under a label that
+ * says so. "Mark read" clears it for every client.
+ */
+function ActivityRowItem({ item, open, onToggle }: RowProps) {
+  const rpc = useRpc()
+  const navigate = useNavigate()
+  const [busy, setBusy] = useState(false)
+  const activity = item.activity
+  if (!activity) return null
+  const child = activity.kind === 'child'
+  const state: ActivityState =
+    activity.state === 'failed' ? 'failed' : activity.state === 'done' ? 'done' : 'idle'
+  const kind = child
+    ? state === 'failed'
+      ? t('webActivity.childFailed')
+      : t('webActivity.childDone')
+    : activity.status === 'deferred'
+      ? t('webActivity.cronDeferred')
+      : t('webActivity.cronFailed')
+  const markRead = async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      await markActivityRead(rpc, [activity.id])
+    } catch (e) {
+      toast.error(t('webActivity.markReadFailed', { message: errorText(e) }))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const open_ = (key: string | null | undefined) => {
+    if (key) navigate(sessionKeyToPath(key))
+  }
+  return (
+    <ItemRow
+      item={item}
+      icon={child ? <Bot /> : <CalendarClock />}
+      kind={kind}
+      tone={state === 'failed' ? 'danger' : state === 'done' ? 'ok' : 'warn'}
+      state={state}
+      preview={activity.preview}
+      open={open}
+      onToggle={onToggle}
+    >
+      <figure className="flex min-w-0 flex-col gap-1">
+        <figcaption className="text-small text-text-muted">
+          {child ? t('webActivity.lastReply') : t('webActivity.agentText')}
+        </figcaption>
+        <p className="max-h-40 overflow-auto rounded-control border border-border bg-surface-1/60 px-3 py-2 text-small break-words whitespace-pre-wrap">
+          {activity.preview || t('webActivity.noReply')}
+        </p>
+      </figure>
+      <div className="flex flex-wrap items-center gap-2">
+        {activity.sessionKey ? (
+          <Button size="sm" onClick={() => open_(activity.sessionKey)}>
+            {t('webActivity.openSession')}
+          </Button>
+        ) : !child ? (
+          <Button size="sm" variant="outline" onClick={() => navigate('/automations')}>
+            {t('webActivity.openJobs')}
+          </Button>
+        ) : null}
+        {child && activity.parentKey ? (
+          <Button size="sm" variant="outline" onClick={() => open_(activity.parentKey)}>
+            {t('webActivity.openParent')}
+          </Button>
+        ) : null}
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void markRead()}>
+          <CheckCheck aria-hidden />
+          {t('webActivity.markRead')}
+        </Button>
+      </div>
+    </ItemRow>
+  )
+}
+
 function Counted({ value }: { value: number }) {
   return <>{formatNumber(useCountUp(value))}</>
 }
@@ -631,6 +743,7 @@ function ZeroState({
 
 export function InboxPage() {
   const { items, issues } = useAttentionInbox()
+  const rpc = useRpc()
   // A push notification opens /inbox?approval=<id>: that request is brought into view.
   const [params] = useSearchParams()
   const highlight = params.get('approval')
@@ -658,6 +771,14 @@ export function InboxPage() {
   }
 
   const waiting = items.reduce((n, i) => n + i.members.length, 0)
+  const readable = items.filter((i) => i.activity).length
+  const markAllRead = async () => {
+    try {
+      await markActivityRead(rpc, 'all')
+    } catch (e) {
+      toast.error(t('webActivity.markReadFailed', { message: errorText(e) }))
+    }
+  }
   const hiddenIssues = issues.filter((i) => dismissed.includes(i.id)).length
   const { entries, done } = usePresence(items, (item) => item.id)
   const groups = GROUPS.map((group) => ({
@@ -679,6 +800,7 @@ export function InboxPage() {
     if (item.kind === 'setup') return <SetupItem item={item} open={open} onToggle={onToggle} />
     if (item.kind === 'question')
       return <QuestionItem item={item} answer={answer} open={open} onToggle={onToggle} />
+    if (item.activity) return <ActivityRowItem item={item} open={open} onToggle={onToggle} />
     if (item.issue)
       return <IssueItem item={item} issue={item.issue} open={open} onToggle={onToggle} />
     return null
@@ -700,10 +822,18 @@ export function InboxPage() {
         description={t('webPagesOverview.inboxSubtitle')}
         actions={
           entries.length > 0 ? (
-            <Button variant="outline" disabled={rechecking} onClick={() => void recheck()}>
-              <RefreshCw className={rechecking ? 'animate-spin' : undefined} aria-hidden />
-              {t('webPagesOverview.inboxRecheck')}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              {readable > 0 ? (
+                <Button variant="outline" onClick={() => void markAllRead()}>
+                  <CheckCheck aria-hidden />
+                  {t('webActivity.markAllRead')}
+                </Button>
+              ) : null}
+              <Button variant="outline" disabled={rechecking} onClick={() => void recheck()}>
+                <RefreshCw className={rechecking ? 'animate-spin' : undefined} aria-hidden />
+                {t('webPagesOverview.inboxRecheck')}
+              </Button>
+            </div>
           ) : null
         }
       />

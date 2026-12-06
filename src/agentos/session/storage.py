@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from functools import wraps
 from itertools import product
-from typing import Any, Concatenate
+from typing import Any, Concatenate, Literal
 
 from agentos.compat import aiosqlite
 from agentos.session.keys import canonicalize_session_key, normalize_agent_id
@@ -517,6 +517,23 @@ CREATE TABLE IF NOT EXISTS operator_proofs (
 
 _OPERATOR_PROOF_COLUMNS = ("id", "digest", "label", "created_at", "last_used_at", "expires_at")
 
+# "Needs you" inbox items the operator marked read (gateway/activity_inbox.py), and the
+# operator's line notes on a session's changes. Same DDL as
+# migrations/V027__activity_inbox_and_diff_notes.py.
+_CREATE_ACTIVITY_READS = """
+CREATE TABLE IF NOT EXISTS activity_reads (
+    item_id TEXT PRIMARY KEY,
+    read_at INTEGER NOT NULL
+)
+"""
+_CREATE_SESSION_DIFF_NOTES = """
+CREATE TABLE IF NOT EXISTS session_diff_notes (
+    session_key TEXT PRIMARY KEY,
+    notes TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL
+)
+"""
+
 _SETUP_PROPOSAL_JSON_COLUMNS = frozenset(
     {"operations", "changes", "risks", "affected", "requester", "decided_by", "result"}
 )
@@ -861,6 +878,8 @@ class SessionStorage:
         await self._conn.execute(_CREATE_SETUP_PROPOSALS)
         await self._conn.execute(_CREATE_IDX_SETUP_PROPOSALS_STATUS)
         await self._conn.execute(_CREATE_OPERATOR_PROOFS)
+        await self._conn.execute(_CREATE_ACTIVITY_READS)
+        await self._conn.execute(_CREATE_SESSION_DIFF_NOTES)
         await self._conn.execute(_CREATE_TURN_DELIVERIES)
         await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_DUE)
         await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_SOURCE)
@@ -1265,6 +1284,33 @@ class SessionStorage:
         return bool(cur.rowcount)
 
     @_serialized_write
+    async def set_session_origin_key(self, session_key: str, key: str, value: Any) -> bool:
+        """Write one top-level key of a session's ``origin``; ``False`` when it is gone.
+
+        A targeted UPDATE like :meth:`set_session_pinned_at`: the rest of the
+        row (and of ``origin``) is left as the other writers made it, and
+        ``updated_at`` is not bumped. *value* ``None`` removes the key.
+        """
+        if not key or not key.replace("_", "").isalnum():
+            raise ValueError(f"invalid origin key {key!r}")
+        session_key = canonicalize_session_key(session_key)
+        path = f"$.{key}"
+        if value is None:
+            cur = await self.conn.execute(
+                "UPDATE sessions SET origin = json_remove(origin, ?) "
+                "WHERE session_key = ? AND origin IS NOT NULL",
+                (path, session_key),
+            )
+        else:
+            cur = await self.conn.execute(
+                "UPDATE sessions SET origin = json_set(COALESCE(origin, '{}'), ?, json(?)) "
+                "WHERE session_key = ?",
+                (path, json.dumps(value), session_key),
+            )
+        await self.conn.commit()
+        return bool(cur.rowcount)
+
+    @_serialized_write
     async def set_session_lifecycle(self, session_key: str, lifecycle: str) -> bool:
         """Write only ``lifecycle``; ``False`` when no such session exists.
 
@@ -1444,6 +1490,27 @@ class SessionStorage:
             rows = await cur.fetchall()
         return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
+    async def find_retry_of(self, session_key: str, spawned_by: str) -> str | None:
+        """The session *spawned_by* started as a retry of *session_key*, if any.
+
+        Read from the retry's own ``origin.attempt.retry_of``, written when its
+        row was created: it outlasts the ``superseded_by`` mark on the previous
+        attempt's row, which a whole-row write can lose. A retry whose spawn
+        failed (``attempt.released``) does not count.
+        """
+        sql = (
+            "SELECT session_key FROM sessions WHERE spawned_by = ? AND "
+            "(CASE WHEN json_valid(origin) "
+            "THEN json_extract(origin, '$.attempt.retry_of') END) = ? AND "
+            "NOT COALESCE(CASE WHEN json_valid(origin) "
+            "THEN json_extract(origin, '$.attempt.released') END, 0) "
+            "ORDER BY created_at ASC LIMIT 1"
+        )
+        params = (canonicalize_session_key(spawned_by), canonicalize_session_key(session_key))
+        async with self.conn.execute(sql, params) as cur:
+            row = await cur.fetchone()
+        return str(row[0]) if row else None
+
     async def count_child_sessions(self, parent_key: str) -> int:
         """How many sessions ``parent_key`` spawned."""
         sql = "SELECT COUNT(*) FROM sessions WHERE spawned_by = ?"
@@ -1479,6 +1546,9 @@ class SessionStorage:
             await self.conn.execute(_DELETE_TURN_DELIVERIES_OF_SESSION, (session_key, session_key))
             await self.conn.execute(
                 "DELETE FROM session_goals WHERE session_key = ?", (session_key,)
+            )
+            await self.conn.execute(
+                "DELETE FROM session_diff_notes WHERE session_key = ?", (session_key,)
             )
             await self.conn.commit()
             return
@@ -1519,6 +1589,9 @@ class SessionStorage:
             await self.conn.execute(_DELETE_TURN_DELIVERIES_OF_SESSION, (session_key, session_key))
             await self.conn.execute(
                 "DELETE FROM session_goals WHERE session_key = ?", (session_key,)
+            )
+            await self.conn.execute(
+                "DELETE FROM session_diff_notes WHERE session_key = ?", (session_key,)
             )
             await self.conn.execute("DELETE FROM sessions WHERE session_key = ?", (session_key,))
             await self.conn.commit()
@@ -2813,6 +2886,116 @@ class SessionStorage:
             )
         await self.conn.commit()
         return int(cur.rowcount or 0)
+
+    # ── "Needs you" inbox read state and diff notes ──────────────────────────
+
+    async def list_activity_reads(self, item_ids: list[str]) -> set[str]:
+        """Which of *item_ids* the operator marked read."""
+        found: set[str] = set()
+        for at in range(0, len(item_ids), 500):
+            chunk = item_ids[at : at + 500]
+            if not chunk:
+                continue
+            async with self.conn.execute(
+                "SELECT item_id FROM activity_reads "
+                f"WHERE item_id IN ({', '.join('?' for _ in chunk)})",
+                chunk,
+            ) as cur:
+                found.update(str(row[0]) for row in await cur.fetchall())
+        return found
+
+    @_serialized_write
+    async def mark_activity_read(
+        self, item_ids: list[str], *, read_at: int, forget_before: int | None = None
+    ) -> int:
+        """Mark *item_ids* read; drop marks older than *forget_before* (ms) first."""
+        if forget_before is not None:
+            await self.conn.execute(
+                "DELETE FROM activity_reads WHERE read_at < ?", (forget_before,)
+            )
+        marked = 0
+        for item_id in item_ids:
+            cur = await self.conn.execute(
+                "INSERT OR IGNORE INTO activity_reads (item_id, read_at) VALUES (?, ?)",
+                (item_id, read_at),
+            )
+            marked += int(cur.rowcount or 0)
+        await self.conn.commit()
+        return marked
+
+    async def get_diff_notes(self, session_key: str) -> tuple[str, int] | None:
+        """A session's diff notes as stored (JSON text) and when they were written."""
+        async with self.conn.execute(
+            "SELECT notes, updated_at FROM session_diff_notes WHERE session_key = ?",
+            (canonicalize_session_key(session_key),),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else (str(row[0]), int(row[1]))
+
+    @_serialized_write
+    async def set_diff_notes(
+        self,
+        session_key: str,
+        notes_json: str,
+        updated_at: int,
+        *,
+        base_updated_at: int | None = None,
+        max_sessions: int | None = None,
+    ) -> Literal["ok", "conflict", "full"]:
+        """Write a session's diff notes.
+
+        With *base_updated_at*, only over that write (``0``: none yet), checked
+        and written in one statement: a writer whose base is stale gets
+        ``"conflict"`` and writes nothing. With *max_sessions*, notes for a
+        session that has none are refused (``"full"``) once that many sessions
+        hold notes.
+        """
+        key = canonicalize_session_key(session_key)
+        if max_sessions is not None and notes_json != "[]":
+            async with self.conn.execute(
+                "SELECT COUNT(*) FROM session_diff_notes WHERE notes != '[]' AND session_key != ?",
+                (key,),
+            ) as cur:
+                row = await cur.fetchone()
+            if row is not None and int(row[0]) >= max_sessions:
+                return "full"
+        if base_updated_at is None:
+            cur = await self.conn.execute(
+                "INSERT INTO session_diff_notes (session_key, notes, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(session_key) DO UPDATE SET notes = excluded.notes, "
+                "updated_at = excluded.updated_at",
+                (key, notes_json, updated_at),
+            )
+        elif base_updated_at == 0:
+            # No notes yet: a row another writer just made is a conflict.
+            cur = await self.conn.execute(
+                "INSERT INTO session_diff_notes (session_key, notes, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(session_key) DO NOTHING",
+                (key, notes_json, updated_at),
+            )
+        else:
+            cur = await self.conn.execute(
+                "UPDATE session_diff_notes SET notes = ?, updated_at = ? "
+                "WHERE session_key = ? AND updated_at = ?",
+                (notes_json, updated_at, key, base_updated_at),
+            )
+        written = bool(cur.rowcount)
+        await self.conn.commit()
+        return "ok" if written else "conflict"
+
+    async def list_finished_spawned_sessions(
+        self, *, ended_since_ms: int, limit: int = 100
+    ) -> list[SessionNode]:
+        """Spawned sessions that ended since *ended_since_ms*, the latest end first."""
+        sql = (
+            "SELECT * FROM sessions WHERE status != ? AND spawned_by IS NOT NULL "
+            "AND spawned_by != '' AND ended_at IS NOT NULL AND ended_at >= ? "
+            "ORDER BY ended_at DESC, session_key ASC LIMIT ?"
+        )
+        params = (str(SessionStatus.RUNNING), ended_since_ms, limit)
+        async with self.conn.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+        return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
     # ── Transcript CRUD ──────────────────────────────────────────────────────
 

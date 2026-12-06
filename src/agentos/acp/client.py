@@ -48,6 +48,7 @@ from agentos.acp.types import (
     PermissionRequest,
     ToolCallStatus,
 )
+from agentos.subscription_quota import observe_claude_update
 
 _log = structlog.get_logger("agentos.acp.client")
 
@@ -291,6 +292,9 @@ class AgentOSAcpClient:
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
         tag = str(getattr(update, "session_update", "") or "")
+        if self.agent_id == "claude" and tag == "usage_update":
+            # Subscription windows, when the adapter forwards them (``usage.quota``).
+            observe_claude_update(tag, getattr(update, "field_meta", None))
         if tag == "current_mode_update":
             self.current_mode_id = str(update.current_mode_id)
         elif tag == "config_option_update":
@@ -359,6 +363,10 @@ class AgentOSAcpClient:
                 _log.warning("acp.permission.bridge_failed", error=str(exc))
                 decision = "reject_once"
         response = pick_permission_option(decision, options)
+        if request.denial and not decision.startswith("allow"):
+            # Why it was denied, in fixed wording, beside the rejection: ACP has no
+            # field for it, so it rides in ``_meta`` for a harness that reads it.
+            response.field_meta = {"agentos": {"denial": request.denial}}
         outcome = response.outcome
         selected = getattr(outcome, "option_id", None)
         self._emit(
@@ -368,7 +376,11 @@ class AgentOSAcpClient:
                 tool_call_id=request.tool_call_id,
                 title=request.title,
                 tool_kind=request.tool_kind,
-                raw={"decision": decision, "option_id": selected},
+                raw={
+                    "decision": decision,
+                    "option_id": selected,
+                    **({"denial": request.denial} if request.denial else {}),
+                },
             )
         )
         _log.info(

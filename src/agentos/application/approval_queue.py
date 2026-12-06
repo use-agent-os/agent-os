@@ -15,10 +15,14 @@ from pathlib import Path
 from typing import cast
 
 from agentos.application import approval_delivery
+from agentos.application.approval_denial import DENIAL_PARAMS_KEY
 from agentos.application.approval_events import (
     APPROVAL_REQUESTED,
     APPROVAL_RESOLVED,
+    approval_needs_a_person,
+    approval_once_only,
     approval_requested_payload,
+    approval_requested_via_rpc,
     approval_resolved_payload,
     notify_approval_event,
 )
@@ -107,6 +111,19 @@ def _remember_decision(key: tuple[str, str], params_json: str) -> None:
         _LOCAL_DECISIONS.popitem(last=False)
 
 
+class ApprovalAnswerConflictError(ValueError):
+    """The approval was already answered the other way: the first answer stands.
+
+    A later answer that agrees with it is accepted as a no-op; one that does not
+    raises this (``approved`` is the answer that stands).
+    """
+
+    def __init__(self, approval_id: str, *, approved: bool) -> None:
+        self.approval_id = approval_id
+        self.approved = approved
+        super().__init__(f"Approval already resolved: {approval_id}")
+
+
 class ApprovalQueueOwnedByGatewayError(RuntimeError):
     """A live gateway owns this queue's state directory and we have no surface."""
 
@@ -147,6 +164,11 @@ SESSION_REMEMBER_NAMESPACES = frozenset({"acp"})
 #: denied, never turned into a session elevation (and, not being ``exec``, never
 #: remembered as an "always allow" intent).
 NO_ELEVATION_NAMESPACES = frozenset({"acp", "acp_elicitation", "flow"})
+#: ``params`` keys only :meth:`ApprovalQueue.resolve` writes: what the answer
+#: was (the elevation it carried, "remember for this session", who denied it
+#: and why). A request arrives without them; one that names them had them
+#: dropped, so a caller cannot answer its own prompt in advance.
+GATEWAY_OWNED_PARAMS = frozenset({"elevatedMode", "rememberDecision", DENIAL_PARAMS_KEY})
 
 
 class ApprovalQueue:
@@ -405,8 +427,9 @@ class ApprovalQueue:
                 db_path=self._db_path, gateway_pid=gateway_pid, namespace=namespace
             )
         self._sweep()
-        payload = self._serialize_params(params or {})
-        audience = approval_delivery.audience_for((params or {}).get("sessionKey"))
+        params = {k: v for k, v in (params or {}).items() if k not in GATEWAY_OWNED_PARAMS}
+        payload = self._serialize_params(params)
+        audience = approval_delivery.audience_for(params.get("sessionKey"))
         audience_json = json.dumps(list(audience)) if audience else None
         while True:
             approval_id = uuid.uuid4().hex[:12]
@@ -430,7 +453,7 @@ class ApprovalQueue:
         entry = PendingApproval(
             approval_id=approval_id,
             namespace=namespace,
-            params=params or {},
+            params=params,
             created_at=now,
             expires_at=expires_at,
             audience_session_keys=audience,
@@ -556,14 +579,22 @@ class ApprovalQueue:
         payload: dict | None = None,
         resolved_by: str | None = None,
         decision: str | None = None,
+        denial: dict | None = None,
     ) -> None:
-        """Resolve a pending approval.
+        """Resolve a pending approval; the first answer wins.
+
+        An approval already answered the same way is left as it is (the first
+        answer's details stand); one answered the other way raises
+        :class:`ApprovalAnswerConflictError`.
 
         ``payload`` (optional) is answer data stored beside the row (ACP
         elicitation answers); read it back with :meth:`take_payload`.
         ``resolved_by`` names who decided, for the ``approval.resolved`` event
         (default ``operator``); ``decision`` overrides its ``approved`` /
-        ``denied`` (a denial nobody chose, such as ``cancelled``).
+        ``denied`` (a denial nobody chose, such as ``cancelled``). ``denial``
+        (a denial only) is who denied it and why
+        (:func:`~agentos.application.approval_denial.denial_record`), stored in
+        the row's params for the denied call's result to quote.
         """
         self._conn.execute("BEGIN IMMEDIATE")
         row = self._get_row(approval_id)
@@ -577,12 +608,17 @@ class ApprovalQueue:
             entry._event.set()
             if entry.approved == approved:
                 return
-            raise ValueError(f"Approval already resolved: {approval_id}")
+            raise ApprovalAnswerConflictError(approval_id, approved=entry.approved)
 
         # Fold the elevation into the persisted params: get()/status() re-read
         # the row, so anything written only onto the in-memory entry is lost on
         # the very next lookup (and on restart).
         params = dict(entry.params)
+        if approval_once_only(entry.namespace, params):
+            # Allowed once, whatever the answer asked for: never remembered
+            # for the session, never a change of its mode.
+            allow_always = remember_intent = False
+            elevated_mode = None
         if entry.namespace in NO_ELEVATION_NAMESPACES:
             # An ACP prompt is not an exec prompt: "bypass" on it means "stop
             # asking for this harness session", never "elevate the session".
@@ -595,6 +631,11 @@ class ApprovalQueue:
             elevated_mode = None
         if approved and elevated_mode in VALID_ELEVATED_MODES:
             params["elevatedMode"] = elevated_mode
+        if not approved:
+            # This denial's record, or none: never one the row came with.
+            params.pop(DENIAL_PARAMS_KEY, None)
+            if isinstance(denial, dict):
+                params[DENIAL_PARAMS_KEY] = denial
         payload_json = self._serialize_params(payload) if isinstance(payload, dict) else None
         params_json = self._serialize_params(params)
         cursor = self._conn.execute(
@@ -612,7 +653,7 @@ class ApprovalQueue:
                 entry._event.set()
                 if entry.approved == approved:
                     return
-                raise ValueError(f"Approval already resolved: {approval_id}")
+                raise ApprovalAnswerConflictError(approval_id, approved=entry.approved)
             raise ValueError(f"Approval could not be resolved: {approval_id}")
         self._conn.commit()
 
@@ -889,10 +930,14 @@ class ApprovalQueue:
             entry = self._row_to_entry(row)
             if str(entry.params.get("sessionKey") or "").strip() != key:
                 continue
-            if approved and entry.params.get("signing"):
+            if approved and (
+                approval_needs_a_person(entry.params) or approval_requested_via_rpc(entry.params)
+            ):
                 # A skill command that signs with a hot-wallet key and moves
-                # funds is approved one by one (tools/skill_signing.py), never
-                # by elevating the session it was asked from.
+                # funds, and a repository's setup command, are approved one by
+                # one (tools/skill_signing.py), never by elevating the session
+                # they were asked from; nor is a prompt a program asked for
+                # over RPC, whose flags are its own.
                 continue
             self.resolve(
                 entry.approval_id,

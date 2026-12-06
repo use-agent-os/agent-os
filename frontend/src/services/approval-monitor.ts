@@ -21,15 +21,12 @@
  * dock; the desktop's approval dialog) renders off React state. elevatedMode
  * persistence, the toast-on-new-pending hook, and pollNow are preserved.
  */
+import { useEffect } from 'react'
 import { create } from 'zustand'
 import { apiUrl, gatewayHttpReachable } from '@/lib/api-origin'
 import { deviceSessionReady } from '@/lib/credentials'
-import {
-  isTermsChanged,
-  readUnlockStatus,
-  readUnlockTerms,
-  type UnlockStatus,
-} from '@/lib/chat-unlock'
+import type { UnlockStatus } from '@/lib/chat-unlock'
+import type { Answer } from './approval-answer'
 import { useDeviceGate } from '@/lib/device-gate'
 import { authenticatedHeaders } from '@/lib/http-auth'
 import { toast } from 'sonner'
@@ -57,6 +54,12 @@ export interface Approval {
   agent?: string
   command?: string
   warning?: string
+  /**
+   * Whose words `warning` is (gateway `warningSource`): `gate` for a tool's
+   * own gate, the only one shown as a warning; `caller` for a requester's
+   * (an ACP harness), shown as data. Missing on an older gateway.
+   */
+  warningSource?: 'gate' | 'caller' | ''
   argv?: unknown[]
   args?: unknown
   params?: unknown
@@ -67,6 +70,12 @@ export interface Approval {
    * the gateway predates it.
    */
   permissionMode?: string
+  /**
+   * Allow once or deny only (gateway `onceOnly`): an agent's spend, or a
+   * repository's command such as a worktree's setup. The gateway ignores
+   * "always" and a mode switch on it anyway.
+   */
+  onceOnly?: boolean
   created_at?: number
   title?: string
 }
@@ -154,7 +163,7 @@ export interface ApprovalEventSource {
   callSigned?<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>
 }
 
-type RpcCall = NonNullable<ApprovalEventSource['call']>
+export type RpcCall = NonNullable<ApprovalEventSource['call']>
 
 // The client the started monitor listens on, for the socket fallback.
 let socketRpc: ApprovalEventSource | null = null
@@ -170,7 +179,7 @@ function socketRoute(): RpcCall | null {
 }
 
 /** Settings and resolve routes by namespace, as the HTTP handlers map them. */
-function resolveMethod(namespace: string): string {
+export function resolveMethod(namespace: string): string {
   return namespace === 'plugin' ? 'plugin.approval.resolve' : 'exec.approval.resolve'
 }
 
@@ -347,9 +356,9 @@ export function approvalMeta(item: Approval, mode: string): string {
 }
 
 // "Always Allow This Type" only offered for exec
-// commands.
+// commands, and not for one the agent did not write (`onceOnly`).
 export function canAlwaysAllow(item: Approval): boolean {
-  return item.namespace === 'exec' && !!item.command
+  return item.namespace === 'exec' && !!item.command && !isOnceOnly(item)
 }
 
 /**
@@ -360,6 +369,11 @@ export function canAlwaysAllow(item: Approval): boolean {
  */
 export const ONCE_ONLY_NAMESPACES: ReadonlySet<string> = new Set(['flow'])
 
+/** A once-only namespace, or a prompt the gateway marks `onceOnly`. */
+export function isOnceOnly(item: Approval): boolean {
+  return item.onceOnly === true || ONCE_ONLY_NAMESPACES.has(item.namespace || 'exec')
+}
+
 /**
  * Whether "Allow and switch to Auto" / "Stop asking" may be offered for
  * `item`. Not for a once-only namespace, and not for a prompt raised under
@@ -367,7 +381,7 @@ export const ONCE_ONLY_NAMESPACES: ReadonlySet<string> = new Set(['flow'])
  * still asks about what cannot be undone) or lowers the mode.
  */
 export function canBypass(item: Approval): boolean {
-  if (ONCE_ONLY_NAMESPACES.has(item.namespace || 'exec')) return false
+  if (isOnceOnly(item)) return false
   return item.permissionMode !== 'auto' && item.permissionMode !== 'bypass'
 }
 
@@ -614,8 +628,10 @@ export class ApprovalMonitor {
   }
 
   // one toast per approval that newly enters the
-  // queue (a repeated frame or a backfill that only confirms it stays quiet).
+  // queue (a repeated frame or a backfill that only confirms it stays quiet),
+  // unless a surface that shows and announces each one is on screen.
   private toastRequired(): void {
+    if (approvalSurfaces > 0) return
     toast.warning('Approval required', { id: 'approval-required', duration: 2500 })
   }
 
@@ -629,97 +645,29 @@ export class ApprovalMonitor {
    * error so the modal can re-enable its buttons; resolves on success, with
    * the chat's new status when the answer unlocked its chat (`unlock`), and
    * null otherwise.
+   *
+   * `reason` (a deny only) is why: the worker reads it in the denied call's
+   * result (`Denied by owner: "<reason>"`), never as a message. An approval
+   * already answered elsewhere the other way (`approval.answer_conflict`: the
+   * first answer stands) closes the prompt with a notice instead of an error.
    */
-  async resolve(item: Approval, action: ApprovalAction): Promise<UnlockStatus | null> {
+  async resolve(
+    item: Approval,
+    action: ApprovalAction,
+    reason?: string,
+  ): Promise<UnlockStatus | null> {
     if (this.resolving.has(item.id)) return null
     this.resolving.add(item.id)
-    const approved =
-      action === 'once' || action === 'always' || action === 'bypass' || action === 'unlock'
-    // A once-only approval (an agent's spend) never carries "always" or an
-    // elevation, whichever surface sent it.
-    const onceOnly = ONCE_ONLY_NAMESPACES.has(item.namespace || 'exec')
-    const allowAlways = action === 'always' && !onceOnly
-    const rememberIntent = allowAlways
-    const elevatedMode: ElevatedMode = action === 'bypass' && !onceOnly ? 'bypass' : ''
-    const body: Record<string, unknown> = {
-      id: item.id,
-      namespace: item.namespace || 'exec',
-      approved,
-      allowAlways,
-      rememberIntent,
-    }
-    if (elevatedMode) body.elevatedMode = elevatedMode
-    let unlocked: UnlockStatus | null = null
+    let answer: Answer
     try {
-      const viaSocket = socketRoute()
-      if (action === 'unlock') {
-        // Inside the signed params or not at all: a bare `unlock` is never
-        // sent, to be refused and sent again. The terms of the unlock are
-        // signed beside it, as the gateway says it grants them now; when they
-        // changed before the answer landed, the gateway answers nothing and
-        // they are read again for the sheet to show (once).
-        const rpc = socketRpc
-        if (onceOnly || !rpc?.callSigned || !rpc.call)
-          throw new Error('This answer can only be sent signed')
-        const { namespace, ...params } = body
-        const send = async () => {
-          const terms = await readUnlockTerms(
-            (method, args) => rpc.call!(method, args),
-            item.sessionKey ?? '',
-          )
-          if (!terms) throw new Error('This chat cannot be unlocked now')
-          return rpc.callSigned!(resolveMethod(String(namespace)), {
-            ...params,
-            unlock: true,
-            unlockMode: terms.mode,
-            unlockIdleMinutes: terms.idleMinutes,
-            unlockMaxHours: terms.maxHours,
-          })
-        }
-        let result: unknown
-        try {
-          result = await send()
-        } catch (err) {
-          if (!isTermsChanged(err)) throw err
-          result = await send()
-        }
-        // The gateway names `unlock` only when it unlocked the chat.
-        const status = readUnlockStatus((result as { unlock?: unknown } | null)?.unlock)
-        unlocked = status?.unlocked ? status : null
-      } else if (viaSocket) {
-        const { namespace, ...params } = body
-        await viaSocket(resolveMethod(String(namespace)), params)
-      } else {
-        const url = approvalsResolveUrl()
-        const resp = await fetch(url, {
-          method: 'POST',
-          headers: authenticatedHeaders(url, { 'Content-Type': 'application/json' }),
-          body: JSON.stringify(body),
-        })
-        if (!resp.ok) throw new Error('HTTP ' + resp.status)
-      }
-      if (elevatedMode) setBrowserElevated(elevatedMode)
-      this.dropLocal(item.id)
-      // outcome toast. Legacy tone is
-      // `approved ? 'info' : 'warn'`; a bypass sets approved=true → 'info', and
-      // the port maps info→toast.success. So bypass toasts success, not warning.
-      if (elevatedMode) {
-        toast.success('Permission mode: Auto', { id: 'approval-outcome', duration: 2500 })
-      } else if (unlocked) {
-        toast.success('Approval granted, chat unlocked', {
-          id: 'approval-outcome',
-          duration: 2500,
-        })
-      } else if (action === 'unlock') {
-        toast.success('Approval granted; the chat was not unlocked', {
-          id: 'approval-outcome',
-          duration: 2500,
-        })
-      } else if (approved) {
-        toast.success('Approval granted', { id: 'approval-outcome', duration: 2500 })
-      } else {
-        toast.warning('Approval denied', { id: 'approval-outcome', duration: 2500 })
-      }
+      // Sending an answer is loaded on the first one: the initial bundle only
+      // listens for approvals.
+      const { sendAnswer } = await import('./approval-answer')
+      answer = await sendAnswer(item, action, reason, {
+        route: socketRoute,
+        rpc: () => socketRpc,
+        drop: (id) => this.dropLocal(id),
+      })
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       toast.error('Approval failed: ' + message, { id: 'approval-error', duration: 4000 })
@@ -727,12 +675,26 @@ export class ApprovalMonitor {
     } finally {
       this.resolving.delete(item.id)
     }
+    if (answer.elsewhere) {
+      void this.poll()
+      return null
+    }
     // legacy re-polled after 150ms; backfill now (a bypass may have released
     // other queued items server-side). The decision is already recorded, so
     // the guard is released first and a slow backfill blocks nothing.
     await this.poll()
-    return unlocked
+    return answer.unlocked
   }
+}
+
+/** The error code of an answer that contradicts the one already given. */
+export const ANSWER_CONFLICT = 'approval.answer_conflict'
+/** The longest deny reason the gateway keeps (`approval_denial.DENY_REASON_MAX_CHARS`). */
+export const DENY_REASON_MAX = 300
+
+/** A deny reason as sent: one line, trimmed, capped. */
+export function denyReason(raw: string | null | undefined): string {
+  return (raw ?? '').replace(/\s+/g, ' ').trim().slice(0, DENY_REASON_MAX)
 }
 
 // A backfill snapshot with the events that raced it applied on top: ids
@@ -806,6 +768,35 @@ export async function saveApprovalMode(mode: string): Promise<void> {
   if (!resp.ok) throw new Error('HTTP ' + resp.status)
 }
 
+let approvalSurfaces = 0
+
+/**
+ * Marks an app that shows every pending approval and announces each new one
+ * itself (the web console: its tray, with the open chat's dock): while one is
+ * mounted, no "Approval required" toast is raised. The toast said the same,
+ * and floated over the page and the tray.
+ */
+export function useApprovalSurface(): void {
+  useEffect(() => {
+    approvalSurfaces += 1
+    return () => {
+      approvalSurfaces -= 1
+    }
+  }, [])
+}
+
 // The app-wide singleton wired by AppProviders / the desktop GatewayProviders
 // (start with the WS client on mount, stop on unmount).
 export const approvalMonitor = new ApprovalMonitor()
+
+/**
+ * The warning a tool's own gate put on its prompt (where a repository's setup
+ * command comes from, a write outside the workspace, a spend over the limit).
+ * The gateway decides whose words a warning is (`warningSource`): a program's
+ * text on a row it asked for over RPC, or an ACP harness's, is never shown as
+ * the gateway's warning. A row from a gateway that does not say shows none.
+ */
+export function gateWarningOf(item: Approval): string {
+  if (item.warningSource !== 'gate' || typeof item.warning !== 'string') return ''
+  return item.warning.trim()
+}

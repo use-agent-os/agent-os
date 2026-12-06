@@ -14,9 +14,10 @@ what it already did. Its sender is told how it ended
 (``ReplyRouter.reconcile``).
 
 Some unstarted messages are not queued again either, and their sender is told
-the same: the target is gone or closed; a request whose asker can no longer
-take the answer (it could only take it inside a run that is over, or it is
-gone or closed), so the target would work for nobody; a message queued on a
+the same: the target is gone, closed or replaced by a retry; a request whose
+asker can no longer take the answer (it could only take it inside a run that
+is over, or it is gone, closed or replaced by a retry), so the target would
+work for nobody; a message queued on a
 chat session whose channel pairing was revoked while the gateway was down.
 
 Run once per message: the old row is marked with the task that replaced it
@@ -43,7 +44,7 @@ from agentos.gateway.turn_recovery_route import envelope_from_task
 from agentos.session.models import AgentTaskStatus
 from agentos.session_messaging import envelope as peer_envelope
 from agentos.session_messaging.outbox import AWAITING
-from agentos.session_messaging.policy import lifecycle_denial
+from agentos.session_messaging.policy import lifecycle_denial, superseded_denial
 from agentos.session_messaging.replies import delivery_id_of
 
 log = structlog.get_logger(__name__)
@@ -273,6 +274,11 @@ async def _requeue_one(
             # Gone or closed meanwhile: its sender is told it was abandoned.
             await give_up("target_closed")
             return None
+        if superseded_denial(session_key, session) is not None:
+            # A retry replaced it (the restart came before its close): a turn
+            # there would run next to the new attempt.
+            await give_up("target_superseded")
+            return None
         if delivery_id is not None and owed is not None:
             nobody = await _nobody_takes_the_answer(await owed(delivery_id), sessions)
             if nobody is not None:
@@ -332,6 +338,8 @@ async def _nobody_takes_the_answer(row: dict[str, Any] | None, sessions: Any) ->
     session = await sessions.get_session(asker) if asker else None
     if session is None or lifecycle_denial(asker, session) is not None:
         return "requester_closed"
+    if superseded_denial(asker, session) is not None:
+        return "requester_superseded"
     return None
 
 

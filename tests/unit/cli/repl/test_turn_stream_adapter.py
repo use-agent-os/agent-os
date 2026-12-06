@@ -186,6 +186,8 @@ async def test_tui_gateway_stream_coerces_invalid_output_approval_surface(
     )
 
     assert captured["surface"] is Surface.CLI_GATEWAY
+    # The prompt asks only about this chat's own approvals.
+    assert captured["session_key"] == "agent:main:test"
 
 
 @pytest.mark.asyncio

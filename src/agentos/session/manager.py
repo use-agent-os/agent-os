@@ -1193,6 +1193,11 @@ class SessionManager:
         # Finished, not gone: a later turn (a follow-up to a child, a resume)
         # continues the same stream, so its position and replay buffer stay.
         self._evict_session_runtime_state(session_key, deleted=False)
+        if node.spawned_by:
+            # A child that ended is an inbox item (``activity.inbox``).
+            from agentos.session.activity_events import notify_activity_changed
+
+            notify_activity_changed("child")
         return node
 
     def _evict_session_runtime_state(self, session_key: str, *, deleted: bool = True) -> None:

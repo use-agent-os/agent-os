@@ -51,6 +51,8 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "acp.doctor",
         "acp.sessions",
         "acp.status",
+        "activity.inbox",
+        "activity.mark_read",
         "agent",
         "agent.identity.get",
         "agent.wait",
@@ -246,6 +248,8 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "sessions.contextCompact",
         "sessions.create",
         "sessions.delete",
+        "sessions.diff_notes.get",
+        "sessions.diff_notes.set",
         "sessions.get",
         "sessions.list",
         "sessions.messages.subscribe",
@@ -348,6 +352,7 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "updates.verifyData",
         "usage.cost",
         "usage.daily",
+        "usage.quota",
         "usage.status",
         "wake",
         "wallet.balances",
@@ -417,6 +422,8 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "acp.doctor",
         "acp.sessions",
         "acp.status",
+        "activity.inbox",
+        "activity.mark_read",
         "agent",
         "agent.identity.get",
         "agent.wait",
@@ -563,6 +570,7 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "sessions.contextCompact",
         "sessions.create",
         "sessions.delete",
+        "sessions.diff_notes.get",
         "sessions.get",
         "sessions.list",
         "sessions.messages.subscribe",
@@ -638,6 +646,7 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "updates.verifyData",
         "usage.cost",
         "usage.daily",
+        "usage.quota",
         "usage.status",
         "wake",
         "wallet.balances",
@@ -672,6 +681,9 @@ _BROWSER_SIGNED: frozenset[str] = frozenset(
         # Writes a row of any role into a session's transcript, which the
         # operator's next turn reads as its own history.
         "chat.inject",
+        # Line notes on a session's changes: "Send notes" puts them in the
+        # session as the operator's own message, as chat.inject would.
+        "sessions.diff_notes.set",
         # Lets the chat's turns run at the owner's mode instead of Ask, for a while
         # (``gateway.chat_unlock``).
         "chat.unlock",

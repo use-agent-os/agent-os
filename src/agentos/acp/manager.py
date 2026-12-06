@@ -72,6 +72,9 @@ _MAX_IDLE_STATES = 256
 #: How long ``status`` waits for a fresh row read before it answers from the
 #: last row it saw (end-of-turn writes can queue reads for seconds).
 _STATUS_READ_BUDGET_S = 0.25
+#: Bounds of the idle sweep interval (a quarter of ``[acp] persistent_idle_s``).
+_IDLE_SWEEP_MIN_S = 5.0
+_IDLE_SWEEP_MAX_S = 60.0
 
 #: Longest ``activity`` label (one line, ``$HOME`` shortened to ``~``).
 ACTIVITY_MAX_CHARS = MAX_LABEL_CHARS
@@ -108,6 +111,8 @@ class _SessionState:
     last_stop_reason: str | None = None
     last_error: str | None = None
     closed: bool = False
+    #: Refusing turns, harness stopped, but not closed (:meth:`suspend`).
+    suspended: bool = False
     #: A ``oneshot`` session between turns: no process, resumable.
     idle: bool = False
     holds_slot: bool = False
@@ -262,6 +267,11 @@ class AcpSessionManager:
         #: Set by the gateway wiring; ``None`` when the bridges are not built.
         self.permission_bridge: Any = None
         self.elicitation_bridge: Any = None
+        #: Set by the gateway wiring: why an idle ``persistent`` session must keep
+        #: its process (a queued turn, an open prompt, a running child), or ``None``.
+        self.idle_blocker: Callable[[str], Awaitable[str | None]] | None = None
+        self._idle_timer: asyncio.TimerHandle | None = None
+        self._idle_sweeper: asyncio.Task[None] | None = None
 
     # ------------------------------------------------------- bridge binding
 
@@ -702,12 +712,15 @@ class AcpSessionManager:
         # oneshot session is no longer idle once its harness is back; a legacy
         # ``closed`` flag from an earlier oneshot finish is cleared too (an
         # operator-closed row never gets this far).
+        # A persistent session stopped while idle (``persistent_idle_s``) is not
+        # idle any more either.
         changes: dict[str, Any] = {
             "record_id": handle.record_id,
             "acp_session_id": handle.acp_session_id,
+            "idle": False,
         }
         if spec.mode == "oneshot":
-            changes.update(idle=False, closed=False)
+            changes.update(closed=False)
         await self.update_origin(state.session_key, **changes)
         return handle, resume_lost
 
@@ -739,6 +752,8 @@ class AcpSessionManager:
             # The session just went idle (or away): a turn waiting for a
             # harness slot may now evict it.
             await self._notify_slot_waiters()
+            if state.handle is not None:
+                self._ensure_idle_sweeper()
 
     def _prune_idle_states(self) -> None:
         """Bound the process-less states kept for ``status`` (oldest go first)."""
@@ -750,6 +765,7 @@ class AcpSessionManager:
             and s.in_use == 0
             and not s.lock.locked()
             and not s.holds_slot
+            and not s.suspended
         ]
         overflow = len(idle) - _MAX_IDLE_STATES
         if overflow <= 0:
@@ -775,6 +791,15 @@ class AcpSessionManager:
             state.activity = starting_label(
                 agent_id or (state.spec.agent_id if state.spec is not None else None)
             )
+
+    def set_activity(self, session_key: str, label: str, kind: str = "other") -> None:
+        """Show *label* as what this session is doing before its harness turn
+        starts (the dispatcher's worktree setup command)."""
+        state = self._state_for(session_key)
+        if state.active_turn is not None:
+            return
+        state.activity = label[:ACTIVITY_MAX_CHARS]
+        state.activity_kind = kind
 
     def note_stop(self, session_key: str, by: str) -> None:
         """Record who is stopping this session's turn ("user", "agent", or
@@ -866,7 +891,7 @@ class AcpSessionManager:
         state = self._state_for(session_key)
         epoch = state.epoch
         async with state.lock:
-            if state.closed or state.epoch != epoch:
+            if state.closed or state.suspended or state.epoch != epoch:
                 raise AcpSessionClosedError(f"ACP session {session_key} was closed")
             if spec is None:
                 spec = await self._spec_from_row(session_key)
@@ -1010,6 +1035,121 @@ class AcpSessionManager:
         state.idle = True
         await self.update_origin(state.session_key, idle=True)
 
+    # ------------------------------------------------------ idle hibernation
+
+    @property
+    def persistent_idle_s(self) -> float:
+        """``[acp] persistent_idle_s``; 0 keeps idle persistent processes."""
+        try:
+            return max(0.0, float(_cfg(self._config, "persistent_idle_s", 0) or 0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _ensure_idle_sweeper(self) -> None:
+        """Arm the timer that stops idle ``persistent`` harness processes.
+
+        A loop timer, not a sleeping task: it re-arms itself while a process is
+        left to watch and lapses when none is (the next turn arms it again).
+        """
+        idle_s = self.persistent_idle_s
+        if idle_s <= 0 or self._shutting_down or self._runtime is None:
+            return
+        if self._idle_timer is not None or (
+            self._idle_sweeper is not None and not self._idle_sweeper.done()
+        ):
+            return
+        interval = min(_IDLE_SWEEP_MAX_S, max(_IDLE_SWEEP_MIN_S, idle_s / 4))
+        self._idle_timer = asyncio.get_running_loop().call_later(interval, self._idle_timer_fired)
+
+    def _idle_timer_fired(self) -> None:
+        self._idle_timer = None
+        if self._shutting_down:
+            return
+        self._idle_sweeper = asyncio.ensure_future(self._idle_sweep())
+
+    async def _idle_sweep(self) -> None:
+        try:
+            await self.hibernate_idle()
+        except Exception:  # noqa: BLE001 - bookkeeping must never fail anything
+            log.warning("acp.manager.idle_sweep_failed", exc_info=True)
+        finally:
+            self._idle_sweeper = None
+        if any(s.handle is not None for s in self._states.values()):
+            self._ensure_idle_sweeper()
+
+    def _hibernation_candidate(
+        self, state: _SessionState, now: float, idle_s: float, *, holding_lock: bool = False
+    ) -> bool:
+        handle, spec = state.handle, state.spec
+        if handle is None or spec is None or spec.mode != "persistent":
+            return False
+        if state.closed or state.active_turn is not None or state.in_use > 0:
+            return False
+        if (state.lock.locked() and not holding_lock) or state.turn_started_at is not None:
+            return False
+        if now - state.last_used < idle_s:
+            return False
+        # Only a harness that can reload the conversation: otherwise the next
+        # turn would start from nothing.
+        return bool((handle.agent_capabilities or {}).get("loadSession"))
+
+    async def hibernate_idle(self, *, now: float | None = None) -> list[str]:
+        """Stop the process of every ``persistent`` session idle past
+        ``[acp] persistent_idle_s``; return their session keys.
+
+        The session and its harness record stay: the next turn starts the
+        harness again and reloads the conversation (``session/load``), as after
+        an idle session was evicted for capacity. A session with a turn queued
+        or running, an open permission prompt or a running child keeps its
+        process (:attr:`idle_blocker`), and so does a harness that does not
+        advertise ``loadSession``.
+        """
+        idle_s = self.persistent_idle_s
+        if idle_s <= 0 or self._runtime is None or self._shutting_down:
+            return []
+        clock = time.monotonic() if now is None else now
+        stopped: list[str] = []
+        for state in list(self._states.values()):
+            if not self._hibernation_candidate(state, clock, idle_s):
+                continue
+            blocker = self.idle_blocker
+            if blocker is not None:
+                try:
+                    reason = await blocker(state.session_key)
+                except Exception:  # noqa: BLE001 - unknown means keep it
+                    log.debug("acp.manager.idle_blocker_failed", exc_info=True)
+                    reason = "unknown"
+                if reason:
+                    log.debug(
+                        "acp.manager.hibernate_skipped",
+                        session_key=state.session_key,
+                        reason=reason,
+                    )
+                    continue
+            # Re-checked after the await: a turn may have come in meanwhile.
+            if not self._hibernation_candidate(state, clock, idle_s):
+                continue
+            epoch = state.epoch
+            async with state.lock:
+                if state.epoch != epoch or not self._hibernation_candidate(
+                    state, clock, idle_s, holding_lock=True
+                ):
+                    continue
+                await self._close_handle(state, discard=False, reason="idle_hibernate")
+                if state.closed:
+                    continue
+                state.idle = True
+                await self.update_origin(state.session_key, idle=True)
+            log.info(
+                "acp.manager.hibernated",
+                session_key=state.session_key,
+                idle_s=round(clock - state.last_used, 1),
+            )
+            stopped.append(state.session_key)
+        if stopped:
+            await self._notify_slot_waiters()
+        return stopped
+
     def _forget(self, state: _SessionState) -> None:
         """Drop a closed session's in-memory state; the row origin remembers
         ``closed`` so a later turn is still refused."""
@@ -1100,6 +1240,39 @@ class AcpSessionManager:
         self._forget_permissions(session_key)
         return had_handle
 
+    async def suspend(self, session_key: str, *, reason: str) -> bool:
+        """Stop the session's turn and harness, and refuse turns until :meth:`resume`.
+
+        Unlike :meth:`close`, nothing is written as closed: the row stays
+        open and resumable, so :meth:`resume` (or a restart) restores it. A
+        retry suspends the attempt it replaces before its own harness starts
+        in the same worktree. Returns whether a harness process was running.
+        """
+        state = self._state_for(session_key)
+        state.suspended = True
+        state.epoch += 1
+        had_handle = state.handle is not None
+        turn = state.active_turn
+        if turn is not None:
+            await self._cancel_turn(state, turn, reason=reason)
+        try:
+            async with asyncio.timeout(_CLOSE_GRACE_S + self._cancel_grace_s):
+                async with state.lock:
+                    await self._close_handle(state, discard=False, reason=reason)
+        except TimeoutError:
+            log.warning("acp.manager.suspend_lock_timeout", session_key=session_key)
+            await self._close_handle(state, discard=False, reason=reason)
+        if had_handle and not state.closed:
+            state.idle = True
+            await self.update_origin(session_key, idle=True)
+        return had_handle
+
+    def resume(self, session_key: str) -> None:
+        """Take turns again after :meth:`suspend` (its harness starts on the next one)."""
+        state = self._states.get(session_key)
+        if state is not None:
+            state.suspended = False
+
     async def _close_lifecycle(self, session_key: str) -> None:
         """Record on the session row that it takes no further message (best effort)."""
         set_lifecycle = getattr(self._session_manager, "set_lifecycle", None)
@@ -1118,7 +1291,7 @@ class AcpSessionManager:
         state = self._state_for(session_key)
         if state.handle is not None and state.handle.status not in ("closed", "unhealthy"):
             return state.handle
-        if state.closed:
+        if state.closed or state.suspended:
             raise AcpSessionClosedError(f"ACP session {session_key} was closed")
         async with state.lock:
             spec = await self._spec_from_row(session_key)
@@ -1400,6 +1573,14 @@ class AcpSessionManager:
     async def shutdown(self) -> None:
         """Cancel running turns and close every live harness (resumable)."""
         self._shutting_down = True
+        timer, self._idle_timer = self._idle_timer, None
+        if timer is not None:
+            timer.cancel()
+        sweeper, self._idle_sweeper = self._idle_sweeper, None
+        if sweeper is not None and not sweeper.done():
+            sweeper.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await sweeper
         states = list(self._states.values())
         for state in states:
             turn = state.active_turn

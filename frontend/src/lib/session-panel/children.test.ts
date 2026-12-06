@@ -5,6 +5,7 @@ import {
   childFromSessionRow,
   childFromWire,
   childrenFromSessionList,
+  statusNoteOf,
   SUBAGENT_STATUSES,
   subagentStatus,
 } from './children'
@@ -128,6 +129,25 @@ describe('children from the session list (older gateway)', () => {
     })
   })
 
+  it('reads a child without a task row by its session status, as the gateway and the inbox do', () => {
+    const of = (status: string) =>
+      childFromSessionRow({ key: 'agent:main:subagent:x', status }).status
+    // A child that timed out is failed in the tree as in the inbox, never done.
+    expect(of('timeout')).toBe('failed')
+    expect(of('failed')).toBe('failed')
+    expect(of('killed')).toBe('cancelled')
+    expect(of('done')).toBe('done')
+    expect(of('running')).toBe('running')
+    // A task row wins over the session row, as in sessions.children.
+    expect(
+      childFromSessionRow({
+        key: 'agent:main:subagent:x',
+        status: 'done',
+        last_task: { status: 'failed' },
+      }).status,
+    ).toBe('failed')
+  })
+
   it('clips a long first task line to 80 characters', () => {
     const label = childFromSessionRow({
       key: 'agent:main:subagent:long',
@@ -178,5 +198,34 @@ describe('childDurationMs', () => {
 
   it('counts from the creation time when the start is unknown', () => {
     expect(childDurationMs({ ...base, status: 'done', startedAt: null }, 0)).toBe(49_000)
+  })
+})
+
+describe('statusNoteOf', () => {
+  it('keeps a known phase and one line of plain text', () => {
+    expect(
+      statusNoteOf({ phase: 'in_review', note: '  two\nlines\u2028here\u202e ', updated_at: 5 }),
+    ).toEqual({ phase: 'in_review', note: 'two lines here', updatedAt: 5 })
+  })
+
+  it('drops an unknown phase or a note that is not text', () => {
+    expect(statusNoteOf({ phase: 'sleeping', note: 'x' })).toBeNull()
+    expect(statusNoteOf({ phase: 'working', note: 42 })).toBeNull()
+    expect(statusNoteOf(null)).toBeNull()
+    expect(statusNoteOf('working')).toBeNull()
+  })
+
+  it('caps the note at 280 characters', () => {
+    expect(statusNoteOf({ phase: 'working', note: 'x'.repeat(400) })?.note).toHaveLength(280)
+  })
+
+  it('rides on a child from either source', () => {
+    const wire = { phase: 'done', note: 'finished', updated_at: null }
+    expect(childFromWire({ key: 'agent:main:subagent:a', status_note: wire }).statusNote).toEqual({
+      phase: 'done',
+      note: 'finished',
+      updatedAt: null,
+    })
+    expect(childFromWire({ key: 'agent:main:subagent:a' }).statusNote).toBeUndefined()
   })
 })

@@ -22,6 +22,7 @@ from agentos.scheduler.types import (
     SessionTarget,
     job_health,
     preview_summary,
+    run_status,
 )
 from agentos.session.keys import parse_agent_id
 from agentos.tools.ssrf import assert_not_metadata_endpoint
@@ -662,7 +663,7 @@ class DeliveryChain:
             "sessionKey": execution.session_key,
             "finishedAt": finished.isoformat(),
             "runId": execution.id,
-            "status": "ok" if execution.success else "error",
+            "status": run_status(execution),
             "error": execution.error,
             "startedAt": started.isoformat() if started else None,
             "durationMs": (

@@ -83,6 +83,9 @@ ROOT_COMMANDS: dict[str, LazyCommand | None] = {
         "agentos.cli.context_cmd", "app", "Inspect the fixed per-request context cost."
     ),
     "cost": LazyCommand("agentos.cli.cost_cmd", "app", "Inspect usage and estimated cost."),
+    "usage": LazyCommand(
+        "agentos.cli.usage_cmd", "app", "Show subscription quota windows (Claude Code, Codex)."
+    ),
     "diagnostics": LazyCommand(
         "agentos.cli.diagnostics_cmd",
         "diagnostics_app",

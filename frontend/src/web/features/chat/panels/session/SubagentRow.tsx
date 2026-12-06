@@ -5,6 +5,8 @@ import '@/i18n/en/webSession'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import {
   childDurationMs,
+  type StatusNote,
+  type StatusPhase,
   type SubagentChild,
   type SubagentStatus,
 } from '@/lib/session-panel/children'
@@ -24,6 +26,19 @@ const DETAIL_LABEL: Record<string, () => string> = {
   timeout: () => t('webSession.sessionStatusTimeout'),
   abandoned: () => t('webSession.sessionStatusAbandoned'),
   interrupted: () => t('webSession.sessionStatusInterrupted'),
+}
+
+const PHASE_LABEL: Record<StatusPhase, () => string> = {
+  working: () => t('webSession.sessionNotePhaseWorking'),
+  blocked: () => t('webSession.sessionNotePhaseBlocked'),
+  in_review: () => t('webSession.sessionNotePhaseInReview'),
+  done: () => t('webSession.sessionNotePhaseDone'),
+}
+
+/** A child's own progress note in words ("Blocked: waiting for the API key"). Plain text. */
+export function noteLabel(note: StatusNote): string {
+  const phase = PHASE_LABEL[note.phase]()
+  return note.note ? t('webSession.sessionSubagentNote', { phase, note: note.note }) : phase
 }
 
 /** A child's state in words: the folded state, or the task's own when it says more. */
@@ -57,7 +72,12 @@ export function SubagentRow({ child, now }: { child: SubagentChild; now: number 
   const refusedNote = refused.length
     ? t('webSession.sessionSubagentRefused', { count: refused.length })
     : null
-  const said = refusedNote ? `${status}, ${refusedNote}` : status
+  const attempt = child.attempt
+    ? t('webSession.sessionSubagentAttempt', { attempt: child.attempt })
+    : null
+  const said = [status, attempt, refusedNote].filter(Boolean).join(', ')
+  // The child's own words (`set_status`): shown as text, never as markup.
+  const note = child.statusNote ? noteLabel(child.statusNote) : null
   const name =
     duration === null
       ? t('webSession.sessionSubagentRowQueued', { label: named, status: said })
@@ -67,7 +87,12 @@ export function SubagentRow({ child, now }: { child: SubagentChild; now: number 
     <Link
       to={sessionKeyToPath(child.key)}
       aria-label={name}
-      title={[`${child.label}`, `${said}${agent ? ` · ${agent}` : ''}`, ...refusedLines].join('\n')}
+      title={[
+        `${child.label}`,
+        `${said}${agent ? ` · ${agent}` : ''}`,
+        ...(note ? [note] : []),
+        ...refusedLines,
+      ].join('\n')}
       data-status={child.status}
       data-refused={refused.length ? 'true' : undefined}
       className="ws-subagent target"
@@ -82,7 +107,14 @@ export function SubagentRow({ child, now }: { child: SubagentChild; now: number 
           )}
         </span>
       </span>
-      <span className="ws-subagent-label">{child.label}</span>
+      <span className="ws-subagent-text">
+        <span className="ws-subagent-label">{child.label}</span>
+        {note ? (
+          <span className="ws-subagent-note" data-phase={child.statusNote?.phase}>
+            {note}
+          </span>
+        ) : null}
+      </span>
       <span className="ws-subagent-time" data-status={child.status} aria-hidden>
         {refusedNote ? `${duration ?? status} · ${refusedNote}` : (duration ?? status)}
       </span>

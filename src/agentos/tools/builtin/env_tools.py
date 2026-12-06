@@ -25,6 +25,8 @@ from typing import Any
 import structlog
 
 from agentos import env_catalog, env_policy, env_store
+from agentos.gateway.approval_queue import approval_gate_refusal, denial_message
+from agentos.tools.authority import mark_owner_turn
 from agentos.tools.registry import tool
 from agentos.tools.types import (
     InteractionMode,
@@ -88,6 +90,9 @@ def _gate_env_set(name: str, approval_id: str | None) -> str | None:
         # for a harmless name cannot be replayed to write a different one.
         if entry.params.get("args") != params["args"]:
             raise ToolError("Approval does not match the requested variable")
+        refusal = approval_gate_refusal(entry.params)
+        if refusal is not None:
+            raise ToolError(refusal)
         if entry.consumed:
             raise ToolError(f"Approval already consumed: {approval_id}")
         if not entry.resolved:
@@ -95,7 +100,12 @@ def _gate_env_set(name: str, approval_id: str | None) -> str | None:
                 "approval_pending", approval_id, name, "Approval is still pending."
             )
         if not entry.approved:
-            return _approval_envelope("approval_denied", approval_id, name, "Approval was denied.")
+            return _approval_envelope(
+                "approval_denied",
+                approval_id,
+                name,
+                denial_message(entry.params, "Approval was denied."),
+            )
         try:
             queue.consume(approval_id)
         except ValueError as exc:
@@ -113,6 +123,7 @@ def _gate_env_set(name: str, approval_id: str | None) -> str | None:
             "Tool 'env_set' requires the gateway owner's approval, but this run is "
             "unattended. Ask the gateway owner to set it from the console."
         )
+    mark_owner_turn(params, ctx)
     new_id = queue.request(namespace=_ENV_APPROVAL_NAMESPACE, params=params)
     if settings.mode == "auto-approve":
         queue.resolve(new_id, True, resolved_by="policy")

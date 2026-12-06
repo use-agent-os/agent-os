@@ -233,3 +233,23 @@ async def test_cron_run_output_rejects_an_unknown_run() -> None:
 async def test_cron_run_output_requires_a_job_id() -> None:
     with pytest.raises(ValueError):
         await _handle_cron_run_output({}, _ctx(_FakeScheduler([])))
+
+
+async def test_cron_run_output_says_a_quota_deferral_is_not_a_run() -> None:
+    from agentos.scheduler.types import DEFERRED_QUOTA
+    from agentos.tools.builtin.control import _cron_run_item
+
+    held = JobExecution(
+        id="r1",
+        job_id="job-1",
+        success=True,
+        summary="deferred: quota",
+        delivery_status=DEFERRED_QUOTA,
+    )
+    payload = await _handle_cron_run_output({"id": "job-1"}, _ctx(_FakeScheduler([held])))
+    assert payload["status"] == "deferred"
+    assert _cron_run_item(held)["status"] == "deferred"
+    ran = JobExecution(id="r2", job_id="job-1", success=True, summary="done")
+    assert (await _handle_cron_run_output({"id": "job-1"}, _ctx(_FakeScheduler([ran]))))[
+        "status"
+    ] == "ok"

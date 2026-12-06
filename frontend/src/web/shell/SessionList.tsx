@@ -38,7 +38,9 @@ import {
   nestSessions,
   sessionAncestors,
 } from '@/lib/session-tree'
+import { useNeedsYouSessions } from '@/lib/needs-you'
 import { cn } from '@/lib/utils'
+import { StatusGlyph, activityStateLabel } from '@/views/activity/StatusGlyph'
 import { relTimeLabel } from '@/views/sessions/logic'
 import {
   AlertDialog,
@@ -632,6 +634,8 @@ function SessionItem(props: ItemProps) {
   const label = subagent ? sessionRowLabel(row) : null
   const title = label ?? sessionTitle(row)
   const running = sessionIsRunning(row)
+  // A pending approval or question in this session: the shared "needs you" glyph.
+  const needsYou = useNeedsYouSessions().has(row.key)
   const pinned = sessionPinned(row)
   // Collapsed until asked. Opened for the session on screen, once for each
   // session opened under this row: closing it by hand sticks until another
@@ -877,9 +881,9 @@ function SessionItem(props: ItemProps) {
         <span
           role="img"
           aria-label={t('webShell.sessionRunning')}
-          className="absolute -top-0.5 -right-0.5 flex rounded-full bg-surface-1 p-[3px] text-accent"
+          className="absolute -top-0.5 -right-0.5 flex rounded-full bg-surface-1 p-[2px]"
         >
-          <span data-live data-status-icon className="status-dot motion-status size-1.5" />
+          <StatusGlyph state="working" size={8} data-live data-status-icon />
         </span>
       ) : null}
     </span>
@@ -974,6 +978,15 @@ function SessionItem(props: ItemProps) {
                 )}
                 <span className="flex min-w-0 flex-1 flex-col gap-px">
                   <span className="flex min-w-0 items-baseline gap-2">
+                    {needsYou ? (
+                      <StatusGlyph
+                        state="needs_you"
+                        className="self-center"
+                        label={activityStateLabel('needs_you')}
+                        title={activityStateLabel('needs_you')}
+                        data-needs-you
+                      />
+                    ) : null}
                     <span
                       className={cn(
                         'session-title min-w-0 flex-1 truncate',

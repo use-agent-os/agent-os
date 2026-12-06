@@ -111,6 +111,7 @@ export const jobs = {
   'jobs.runs.error': 'Could not load run history',
   'jobs.runs.ok': 'Succeeded',
   'jobs.runs.failed': 'Failed',
+  'jobs.runs.deferred': 'Deferred',
   'jobs.runs.openChat': 'Open chat',
   'jobs.runs.showOutput': 'Show output',
   'jobs.runs.hideOutput': 'Hide output',

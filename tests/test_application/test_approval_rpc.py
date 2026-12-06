@@ -137,8 +137,9 @@ def test_resolving_an_approval_files_its_intent_under_the_prompted_session() -> 
     cache = get_intent_cache()
     try:
         queue.set_settings("prompt")
-        payload = approval_request_rpc_payload(
-            queue,
+        # Queued as a tool's gate queues it: a row asked for over RPC is
+        # allowed once only and files no intent at all.
+        approval_id = queue.request(
             namespace="exec",
             params={
                 "toolName": "exec_command",
@@ -147,7 +148,7 @@ def test_resolving_an_approval_files_its_intent_under_the_prompted_session() -> 
                 "sessionKey": "agent:main:granting",
             },
         )
-        approval_resolve_rpc_payload(queue, payload["id"], True, allow_always=True)
+        approval_resolve_rpc_payload(queue, approval_id, True, allow_always=True)
 
         assert cache.check("rm -rf /tmp/approval-scope", session_key="agent:main:granting") is True
         assert cache.check("rm -rf /tmp/approval-scope", session_key="agent:main:other") is False

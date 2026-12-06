@@ -64,6 +64,7 @@ __all__ = [
 _HANDLER_MODULES: tuple[str, ...] = (
     "agentos.gateway.download_grants",
     "agentos.gateway.rpc_acp",
+    "agentos.gateway.rpc_activity",
     "agentos.gateway.rpc_agents",
     "agentos.gateway.rpc_approvals",
     "agentos.gateway.rpc_browser",

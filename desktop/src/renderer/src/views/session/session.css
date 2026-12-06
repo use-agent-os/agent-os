@@ -235,6 +235,23 @@
 .sv-subagent:is([data-status='running'], [data-status='queued']) .sv-row__label {
   color: var(--foreground);
 }
+.sv-subagent__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+/* The child's own progress note: one muted line under its label. */
+.sv-subagent__note {
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sv-subagent__note[data-phase='blocked'] {
+  color: var(--destructive);
+}
 .sv-subagent__time {
   flex-shrink: 0;
   font-size: 11.5px;
@@ -444,15 +461,6 @@
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
-.sv-diff__src {
-  width: max-content;
-  min-width: 100%;
-  margin: 0;
-  padding: 8px 0 20px;
-  font: inherit;
-  white-space: pre;
-  tab-size: 4;
-}
 .sv-diff .hljs {
   display: block;
   padding: 0 12px;
@@ -463,21 +471,6 @@
 /* A long list or diff lays out only what is near the viewport; the rest
    keeps its last size (or the estimate set on it) and stays in the document
    for find, select and copy. */
-/* --diff-lines is set per block (diff-blocks.ts). */
-.sv-diff__block {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto calc(var(--diff-lines) * 1lh);
-}
-/* The widest line, laid out unseen (with a block's gutters): the diff has
-   its full width before the skipped blocks are drawn. */
-.sv-diff__src::before {
-  content: attr(data-widest);
-  display: block;
-  height: 0;
-  padding: 0 12px;
-  overflow: hidden;
-  visibility: hidden;
-}
 /* No shrinking: a skipped row is size-contained, so the list's flex column
    would squeeze it to nothing. */
 .sv-changes__item {
@@ -507,6 +500,46 @@
 .sv-diff .hljs :is(.hljs-meta, .hljs-comment) {
   font-style: normal;
   color: var(--info);
+}
+
+/* The diff with line notes (views/diff-notes): its own rows scroll inside
+   this box; the line colours are the rows', so the highlighter's bands step
+   back. */
+.sv-diff--noted {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  --nd-gutter-bg: var(--background);
+}
+.sv-diff--noted .nd-root {
+  min-height: 0;
+  flex: 1;
+  padding: 0 0 8px;
+}
+.sv-diff--noted .nd-diff {
+  min-height: 0;
+  flex: 1;
+  padding: 8px 0 20px;
+  font: inherit;
+  line-height: 19px;
+  tab-size: 4;
+}
+.sv-diff--noted .nd-code.hljs {
+  display: inline;
+  padding: 0 12px 0 8px;
+}
+.sv-diff--noted .hljs :is(.hljs-addition, .hljs-deletion) {
+  display: inline;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  background: none;
+}
+.sv-diff--noted .nd-line[data-kind='add'] {
+  background: color-mix(in srgb, var(--ok) 13%, transparent);
+}
+.sv-diff--noted .nd-line[data-kind='del'] {
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
 }
 
 /* ── Motion off ───────────────────────────────────────────────────────────── */

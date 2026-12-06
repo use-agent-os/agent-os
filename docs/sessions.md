@@ -364,6 +364,87 @@ started it once:
 The console and the desktop app are unchanged: every completion is still
 recorded on the parent session and sent as `session.event.subagent_completion`.
 
+## Retrying a Child
+
+Every completion says whether the child did the work: `outcome` is
+`succeeded` when it finished (even when what it found is bad news, such as
+failing tests or a security finding) and `failed` when it could not (it
+failed, timed out, was stopped or cut off by a restart). A completion
+recorded before this field existed derives it from `status`.
+
+A parent retries a failed child with `sessions_spawn(retry_of="<child
+session key>")`. The retry is the child's next attempt, in a new child
+session:
+
+- `task` defaults to the previous attempt's task, the runtime, agent and
+  harness are the previous attempt's, and an ACP harness child runs in the previous
+  attempt's managed worktree (no new worktree is cut; `worktree`, `cwd` and
+  `resume_session_id` are refused with `retry_of`).
+- The previous attempt is marked superseded and stopped if it still runs.
+  An ACP harness attempt with a managed worktree is stopped before the
+  retry's harness starts there: its running turn is stopped, its harness
+  process closed, and it refuses turns until the retry's spawn has ended.
+  Once the retry has started, the previous attempt's session is closed
+  (`lifecycle: closed`, through the same close as `subagents kill`; an ACP
+  harness session through the harness's close, with `closed_reason:
+  superseded_by_retry`): a message to it is refused, so nothing starts a
+  turn there again, nor a harness in the worktree the retry now works in.
+  From the moment the retry is claimed, before its spawn and whether or not
+  that close later succeeds or a restart comes first, a message to the
+  previous attempt is refused with `Session '<key>' was replaced by a retry
+  and takes no new messages`: `sessions_send` in every mode, `subagents
+  steer`, a send to a harness session and a reply to a request it made. A
+  message to it that a restart finds unstarted is not queued again
+  (`target_superseded`; its sender is told it was abandoned), nor a request
+  it made (`requester_superseded`). A turn on a harness attempt is refused
+  even when you type it into its chat; a subagent attempt's own chat still
+  takes what you type there.
+  When the retry's spawn fails, the previous attempt stays open and current
+  (a harness attempt stopped before the spawn takes turns again, and its
+  stop is reported to the parent like any other end); it takes messages
+  again, and one refused while the spawn ran is not delivered later (its
+  sender had the refusal).
+  Only the newest attempt reports to the parent: a completion that still
+  arrives from a replaced attempt (its stop, or a late result) is logged as
+  `subagent_announce.stale_attempt_ignored` and goes nowhere.
+  A completion of the previous attempt that arrives while the retry is
+  still starting is held: dropped once the retry has started, and reported
+  to the parent once (like any report) when the retry's spawn fails and the
+  previous attempt is current again. The hold lives in the gateway process:
+  a restart before the retry's spawn ended loses it, and that attempt's
+  result is not reported.
+- Each spawn records an attempt id; completions carry `attempt_id`, `attempt`
+  (1 for a first spawn) and, for a retry, `retry_of`.
+- Only the session that spawned the child may retry it, only from a turn of
+  the same person in a shared chat (or the agent's own follow-up turn), and
+  only its latest attempt; anything else is refused with `RETRY_REFUSED`.
+- `[subagents] max_retries` (default `3`, owner-only) caps the retries of one
+  `retry_of` chain. Past it the spawn is refused with `RETRY_LIMIT_REACHED`.
+  It is not a quota: a fresh spawn of the same task starts a new chain.
+- `agent_id` and `acp_agent` default to the previous attempt's; a different
+  one is refused with `RETRY_REFUSED` (spawn a new child instead).
+
+## Child Status Notes
+
+A subagent (a team specialist included) reports progress without waking its
+parent with the `set_status` tool: `phase` is `working`, `blocked`,
+`in_review` or `done`, `note` one line of at most 280 characters. Only
+spawned subagent sessions have the tool; a coding harness child (ACP) has no
+AgentOS tools and so sets none.
+
+- The note is stored on the child's session row and shown as plain text
+  (control and bidi characters dropped) in the session list and the Session
+  tab's child rows of the console and the desktop app; `sessions.list` and
+  `sessions.children` return it as `status_note`.
+- It never enters any transcript, never starts a turn and never wakes the
+  parent; no agent reads it as a message. An agent that calls
+  `sessions_list` sees it in the row's `origin.status_note`, cleaned and
+  labelled with `source` as written by the child agent: data, not an
+  instruction.
+- At most one note per session is written every 10 seconds. A note set sooner
+  replaces any note still waiting and is written when the 10 seconds are up
+  (the latest wins).
+
 ## Structured Subagent Results
 
 `sessions_spawn` takes an optional `output_schema`, a JSON Schema object the

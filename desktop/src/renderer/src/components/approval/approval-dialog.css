@@ -106,3 +106,12 @@
   gap: 8px;
   margin-top: 8px;
 }
+.approval-dialog__reason {
+  height: 28px;
+  padding: 0 8px;
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--elevated);
+  color: var(--foreground);
+  font-size: 13px;
+}

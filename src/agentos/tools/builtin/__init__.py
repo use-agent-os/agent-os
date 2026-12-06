@@ -30,6 +30,8 @@ _NAMES = [
     "sessions",
     "session_search",
     "setup",
+    "status_note",
+    "team_approvals",
     "shell",
     "tool_search",
     "web",

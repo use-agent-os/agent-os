@@ -690,6 +690,12 @@ enabled = true
 # other directories (and their subtrees) a harness may use as its cwd:
 # allowed_cwds = ["~/Code/my-app"]
 
+# [usage]
+# Hold a scheduled agent run back until its Claude Code / Codex subscription
+# window resets once a fresh reading says the window is this full (% used).
+# 0 = never wait. Only the owner can change it. See `agentos usage quota`.
+# quota_defer_pct = 90
+
 [sandbox]
 # Per-command ephemeral sandbox + security grading.
 #
@@ -992,6 +998,7 @@ cron_default_mode = "bypass"            # off | bypass | full
 # approval_timeout_s = 900               # an unanswered prompt is rejected after this
 # turn_timeout_s = 0                     # wall-clock limit per harness turn; 0 = none
 # max_concurrent = 8                     # live harness sessions per gateway (1-64)
+# persistent_idle_s = 1800               # stop an idle persistent harness after this long (0 = never); its next turn reloads it
 # state_dir = "~/.agentos/state/acp"     # records, leases, logs, Codex home, worktrees
 # isolate_codex_home = true              # Codex gets its own CODEX_HOME (login copied, cwd trusted)
 # install_missing_adapters = true        # allow the npx -y / uvx adapter download on first use

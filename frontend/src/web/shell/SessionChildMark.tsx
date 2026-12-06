@@ -2,17 +2,22 @@
 // child's own avatar with its status badge, and the status in words. Loaded
 // on demand, the first time a parent is opened: the avatar generator stays
 // out of the console's first load.
-import { Ban, Check, Clock3, X } from 'lucide-react'
+import { Ban, Clock3 } from 'lucide-react'
 import { childFromSessionRow, type SubagentStatus } from '@/lib/session-panel/children'
-import { statusLabel } from '@/web/features/chat/panels/session/SubagentRow'
+import { ACTIVITY_ICONS } from '@/views/activity/StatusGlyph'
+import { noteLabel, statusLabel } from '@/web/features/chat/panels/session/SubagentRow'
 import { SubagentAvatar } from '@/web/features/chat/panels/session/SubagentAvatar'
 import '@/web/styles/session-panel.css'
 import type { SessionRow } from './session-list'
 
+// Done and failed are the shared state glyphs' (views/activity/StatusGlyph.tsx).
+const Done = ACTIVITY_ICONS.done
+const Failed = ACTIVITY_ICONS.failed
+
 function BadgeIcon({ status }: { status: SubagentStatus }) {
   if (status === 'queued') return <Clock3 />
-  if (status === 'done') return <Check />
-  if (status === 'failed') return <X />
+  if (status === 'done') return <Done />
+  if (status === 'failed') return <Failed />
   if (status === 'cancelled') return <Ban />
   return null
 }
@@ -34,11 +39,21 @@ export function ChildAvatar({ row }: { row: SessionRow }) {
   )
 }
 
-/** The child's state in words, as the Session tab says it. */
+/** The child's state in words, as the Session tab says it, and its own progress note. */
 export function ChildStatus({ row }: { row: SessionRow }) {
+  const child = childFromSessionRow(row)
+  const note = child.statusNote ? noteLabel(child.statusNote) : null
   return (
-    <span data-child-status>
-      {statusLabel(childFromSessionRow(row))}
+    <span data-child-status title={note ?? undefined}>
+      {statusLabel(child)}
+      {note ? (
+        <>
+          <span aria-hidden>{' · '}</span>
+          <span data-child-note data-phase={child.statusNote?.phase}>
+            {note}
+          </span>
+        </>
+      ) : null}
       <span aria-hidden>{' · '}</span>
     </span>
   )

@@ -6,6 +6,7 @@ import { KeyboardShortcutProvider } from '@/components/KeyboardShortcuts'
 import { initLocale } from '@/i18n'
 import { fallbackBootstrap, fetchBootstrap, resolveWsUrl, type Bootstrap } from '@/lib/bootstrap'
 import { WsRpcClient, type RpcState } from '@/lib/ws-rpc'
+import { bindActivityInbox } from '@/lib/activity-sync'
 import { bindPendingQuestions } from '@/lib/pending-questions'
 import { bindRuntimeSignals } from '@/lib/runtime-signals'
 import { startSetupSync } from '@/lib/setup-sync'
@@ -86,6 +87,8 @@ export function GatewayProviders({ children }: { children: ReactNode }) {
     const offState = rpc.on('_state', (s) => useConnection.getState().setState(s as RpcState))
     const offSignals = bindRuntimeSignals(rpc)
     const offQuestions = bindPendingQuestions(rpc)
+    // The gateway's inbox (ended children, failed runs), read again on `activity.changed`.
+    const offActivity = bindActivityInbox(rpc)
     // A gateway on another machine may ask for a paired device: this Mac's
     // key answers its challenge (main signs; see app/device-link.ts).
     const offDevice = bindDeviceLink(rpc)
@@ -93,6 +96,7 @@ export function GatewayProviders({ children }: { children: ReactNode }) {
       offState()
       offSignals()
       offQuestions()
+      offActivity()
       offDevice()
     }
   }, [rpc])

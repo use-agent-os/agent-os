@@ -138,6 +138,15 @@ finished, failed, or needs an answer).
   still cannot read the rest, tell the user and point them to the child
   session; never copy files out of a harness's own directories
   (`~/.claude`, `~/.codex`) or into another agent's workspace.
+- A completion's `outcome` says whether the child did the work:
+  `succeeded` (finished, even if it found problems) or `failed` (it could
+  not: error, timeout, stop). To try a failed child again in its own
+  worktree, `sessions_spawn(retry_of="agent:<you>:acp:<id>")` (task defaults
+  to the previous one; add a better `task` when you know why it failed).
+  Only the newest attempt reports back, and the replaced one is closed:
+  messages to it are refused. `RETRY_LIMIT_REACHED` means the
+  retries for this task are used up: report the failure to the user instead
+  of spawning the job again from scratch.
 - The user may type into a child session directly. Those turns are theirs:
   they are not announced back to you.
 - List children: `subagents(action="list")` (ACP children carry
@@ -190,10 +199,16 @@ finished, failed, or needs an answer).
 | `ACP_HARNESS_MODE_NOT_ALLOWED` | The `harness_mode` may stop the harness asking. Drop it, or use one the error lists; on a follow-up, close the session and spawn a new one. |
 | `ACP_WORKTREE_REQUIRED` | Your agent's harnesses run without prompts: spawn again with `worktree: true` or a `cwd` under `[acp] allowed_cwds`. |
 | `ACP_WORKTREE_REPO_OUTSIDE` | `worktree: true` on a directory that is only a folder inside a larger git repository. The parent repository is never checked out: tell the user to run `git init` there or add the repository's top to `[acp] allowed_cwds`. |
+| `ACP_WORKTREE_CONFIG_INVALID` / `ACP_WORKTREE_PREP_FAILED` | The repository's `.agentos/worktree.toml` or `.worktreeinclude` asks for something that cannot be used (the error names the file, key and path). Report it to the user; do not edit those files to get past it. |
+| `ACP_WORKTREE_GIT_CONFIG_REFUSED` | The repository's git config cannot be read or names a filter the gateway cannot switch off, so no worktree was cut. Report the error text to the user; do not edit the git config to get past it. |
+| `ACP_WORKTREE_SETUP_REFUSED` | The repository's worktree setup command was blocked, denied or needs an approval nobody can give here. Report the error text to the user. |
+| `ACP_WORKTREE_SETUP_FAILED` | The worktree setup command failed before the harness started; the error carries its last lines. Report them; spawn again only after the cause is fixed. |
+| `ACP_WORKTREE_SETUP_UNREAD` | The session's setup state could not be read, so neither the setup command nor the harness ran. Send the turn again; report it if it repeats. |
 | `ACP_PERMISSION_MODE_NOT_ALLOWED` | The `permission_mode` you passed is looser than the configured one. Drop it; only the user can loosen it. |
 | `ACP_CWD_NOT_ALLOWED` | The `cwd` is outside the workspace, the worktrees and `[acp] allowed_cwds`. Check your guess first: a folder the task names usually sits in your agent workspace, so retry with the workspace-relative path. If the task really needs that directory, give the user the exact `agentos config set acp.allowed_cwds '[...]'` command from the error, followed by `agentos config reload`, and ask. |
 | `ACP_SESSION_CLOSED` | The child was closed (`acp close` / `subagents kill`). Spawn a new one; pass the `resume_session_id` from the error to keep the harness conversation. |
 | `ACP_SESSION_INIT_FAILED` | The harness started but would not open a session (often not logged in). Ask the user to run the harness CLI once and sign in. |
+| `RETRY_REFUSED` | `retry_of` names a child this session did not spawn, an attempt that was already retried (retry the newest one the error names), or a child another person in this chat started. |
 | `ACP_PERMISSION_PROMPT_UNAVAILABLE` | It needed approval and nobody can answer here. Report the error text (it names the fix); suggest a read-only task. |
 | `ACP_TURN_TIMEOUT` | The turn hit `[acp] turn_timeout_s`. Report partial results; respawn with a smaller task if the user wants. |
 | unknown parameter `runtime` / `ACP_UNAVAILABLE` | This build or host has no ACP runtime. Use the fallback below. |

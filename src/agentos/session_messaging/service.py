@@ -62,7 +62,7 @@ from .errors import (
     SessionNotFoundError,
     SessionNotOpenError,
 )
-from .policy import lifecycle_denial, row_field
+from .policy import message_denial, row_field
 from .queue_modes import Control, RunningTurn, decide_cancel, decide_mode, explain
 from .replies import ReplyRouter, delivery_id_of
 
@@ -333,7 +333,8 @@ async def send(
     session = await sessions.get_session(session_key)
     if session is None:
         raise SessionNotFoundError(f"Session not found: {session_key}")
-    closed = lifecycle_denial(session_key, session)
+    # Closed, or a retry replaced it (its row may still be open).
+    closed = message_denial(session_key, session)
     if closed is not None:
         raise SessionNotOpenError(closed)
     if sender.answers and sender.answers == session_key:

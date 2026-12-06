@@ -13,12 +13,13 @@ from pathlib import Path
 
 import structlog
 
+from agentos.gateway.approval_queue import approval_gate_refusal, denial_message
 from agentos.identity.workspace import BOOTSTRAP_FILENAMES
 from agentos.lines import split_lines, split_lines_keepends
 from agentos.permission_modes import ActionClass, Verdict, decide
 from agentos.redact import redact_file_output
 from agentos.sandbox.integration import sandboxed
-from agentos.tools.authority import approval_reaches_owner
+from agentos.tools.authority import approval_reaches_owner, mark_owner_turn
 from agentos.tools.path_aliases import resolve_workspace_alias
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
@@ -688,6 +689,7 @@ def _patch_approval_plan(
     if mode is not None:
         # The mode the prompt was raised under (see shell's approval params).
         params["permissionMode"] = mode.value
+    mark_owner_turn(params, ctx)
     return None, _PatchApprovalPlan(command=command, args=args, params=params, warning=warning)
 
 
@@ -727,6 +729,9 @@ def _validate_patch_approval(
         raise ToolError(f"Approval does not belong to apply_patch: {approval_id}")
     if entry.params.get("command") != plan.command or entry.params.get("args") != plan.args:
         raise ToolError("Approval does not match the requested patch")
+    refusal = approval_gate_refusal(entry.params)
+    if refusal is not None:
+        raise ToolError(refusal)
     if entry.consumed:
         raise ToolError(f"Approval already consumed: {approval_id}")
     if not entry.resolved:
@@ -741,7 +746,7 @@ def _validate_patch_approval(
             "approval_denied",
             approval_id,
             plan,
-            "Approval was denied.",
+            denial_message(entry.params, "Approval was denied."),
         )
     try:
         queue.consume(approval_id)

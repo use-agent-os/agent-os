@@ -20,7 +20,9 @@ from agentos.permissions import (
     owner_dm_acp_modes,
     owner_dm_cron_elevation,
 )
+from agentos.session.attempts import ATTEMPT_METADATA_KEY
 from agentos.session.keys import normalize_agent_id, parse_agent_id
+from agentos.session.status_notes import SET_STATUS_TOOL
 from agentos.session_messaging import envelope as peer_envelope
 from agentos.tools.authority import (
     AUTHORITY_METADATA_KEY,
@@ -416,6 +418,7 @@ def build_subagent_route_envelope(
     origin: str = "sessions_spawn",
     authority: ToolAuthority | None = None,
     parent_collects: bool = False,
+    attempt_id: str | None = None,
     peer_exchange: PeerTurn | None = None,
 ) -> RouteEnvelope:
     """Build a route for a child subagent run.
@@ -431,6 +434,9 @@ def build_subagent_route_envelope(
     *parent_collects* marks a child whose parent takes its result inside its
     own turn (a scheduled run): the completion is recorded, but the parent's
     session is never woken for it, not even after a restart.
+
+    *attempt_id* is the child's attempt (``session.attempts``): its completion
+    is taken only while that attempt is the child's current one.
     """
     metadata: dict[str, Any] = {
         "parent_session_key": parent_session_key,
@@ -439,6 +445,8 @@ def build_subagent_route_envelope(
         "spawn_depth": spawn_depth,
         "origin": origin,
     }
+    if attempt_id:
+        metadata[ATTEMPT_METADATA_KEY] = attempt_id
     if parent_collects:
         metadata[PARENT_COLLECTS_METADATA_KEY] = True
     if authority is not None:
@@ -707,6 +715,8 @@ def tool_context_from_envelope(
         # A subagent has no elevation of its own: it runs at its chain's, when you
         # started the chain or elevated the scheduled job it runs under.
         ctx.elevated = inherited_elevation(ctx)
+        # Its progress note for the session tree (never a message to anyone).
+        ctx.surfaced_tools = {*(ctx.surfaced_tools or ()), SET_STATUS_TOOL}
     if rooted_subagent(ctx) is not None:
         # A chain you started yourself: its subagents keep scheduled jobs, their
         # own helpers and their own harness sessions. The ceiling below takes

@@ -258,6 +258,11 @@ describe('run history helpers', () => {
     expect(
       runOutcomes([{ status: 'error' }, { status: 'ok' }, { success: true }, { status: 'ok' }], 3),
     ).toEqual(['ok', 'ok', 'error'])
+    // Held back for a quota window, with success recorded: deferred, not ok.
+    expect(runOutcomes([{ status: 'deferred', success: true }, { status: 'ok' }], 2)).toEqual([
+      'ok',
+      'deferred',
+    ])
     expect(formatDurationMs(null)).toBe('—')
     expect(formatDurationMs(840)).toBe('840ms')
     expect(formatDurationMs(1234)).toBe('1.2s')
