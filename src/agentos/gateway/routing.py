@@ -21,6 +21,7 @@ from agentos.permissions import (
     owner_dm_cron_elevation,
 )
 from agentos.session.keys import normalize_agent_id, parse_agent_id
+from agentos.session_messaging import envelope as peer_envelope
 from agentos.tools.authority import (
     AUTHORITY_METADATA_KEY,
     apply_authority_ceiling,
@@ -43,6 +44,7 @@ from agentos.tools.types import (
     CallerKind,
     InteractionMode,
     OperatorOrigin,
+    PeerTurn,
     ToolAuthority,
     ToolContext,
     TurnRequester,
@@ -468,6 +470,21 @@ def delivery_fields_from_envelope(envelope: RouteEnvelope) -> dict[str, Any]:
     }
 
 
+def _peer_turn(provenance: Any) -> PeerTurn | None:
+    """The exchange of a turn another session's message started; ``None`` otherwise."""
+    sent = peer_envelope.from_provenance(provenance)
+    if sent is None:
+        return None
+    requester = (
+        sent.reply_to.session_key
+        if sent.message_kind == peer_envelope.REQUEST and sent.reply_to is not None
+        else None
+    )
+    return PeerTurn(
+        conversation_id=sent.conversation_id, hop=sent.hop, requester_session_key=requester
+    )
+
+
 def tool_context_from_envelope(
     envelope: RouteEnvelope,
     *,
@@ -650,6 +667,7 @@ def tool_context_from_envelope(
             else None
         ),
         requester=(envelope.runtime_state.requester if caller_kind is CallerKind.CHANNEL else None),
+        peer_conversation=_peer_turn(envelope.input_provenance),
         agent_connection=(
             envelope.runtime_state.agent_connection
             if caller_kind in {CallerKind.WEB, CallerKind.CLI}

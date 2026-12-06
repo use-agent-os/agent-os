@@ -25,3 +25,11 @@ class SessionNotOpenError(SessionMessagingError):
 
 class QueueFullError(SessionMessagingError):
     """The session has too much work queued to take more."""
+
+
+class ExchangeLimitError(SessionMessagingError):
+    """The exchange is as deep, or holds as many messages, as it may."""
+
+
+class ReplyToRequesterError(SessionMessagingError):
+    """The turn was asked to message the session whose request it is answering."""

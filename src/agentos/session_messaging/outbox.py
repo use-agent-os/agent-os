@@ -37,8 +37,9 @@ Rows belong to a ``kind`` (one per client), and an outbox instance only ever
 touches its own kind. The outbox knows nothing about what a payload means or
 how it is sent: the client passes a ``deliver`` callable to the worker.
 
-This module has no client yet besides its tests; ``gateway/subagent_wakes.py``
-(the outbox of subagent wakes this one generalises) is unchanged.
+Its first client is :mod:`agentos.session_messaging.replies` (kind
+``peer_reply``); ``gateway/subagent_wakes.py`` (the outbox of subagent wakes
+this one generalises) is unchanged.
 """
 
 from __future__ import annotations
@@ -440,6 +441,22 @@ class DurableOutbox:
             if self._keeps_its_place(row, now):
                 return True
         return False
+
+    async def annotate(self, delivery_id: str, payload: dict[str, Any]) -> bool:
+        """Replace the payload of a delivery still ``awaiting`` its result.
+
+        For what a client learns between recording a delivery and its result
+        (the task it waits on, a result only a waiter may take). ``False``
+        once the row left ``awaiting``.
+        """
+
+        return await self._storage.update_turn_delivery(
+            delivery_id,
+            kind=self._kind,
+            expected_state=AWAITING,
+            payload=payload,
+            updated_at=self._clock(),
+        )
 
     async def claim(self, delivery_id: str, *, payload: dict[str, Any] | None = None) -> bool:
         """Take an ``awaiting`` delivery for the waiter itself (``claimed``).

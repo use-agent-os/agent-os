@@ -2653,6 +2653,16 @@ class SessionAccessConfig(BaseModel):
     any agent. Empty = every pair (when ``agent_to_agent`` is on). Checked
     together with ``subagents.allow_agents``: both must allow."""
 
+    max_exchange_hops: int = Field(default=8, ge=1, le=64)
+    """How deep an exchange between sessions may go. A message a session sends
+    from a turn another session's message started is one hop deeper than that
+    message; a send past this depth is refused. Applies to every caller of
+    ``sessions_send``, the console included."""
+
+    max_exchange_messages: int = Field(default=32, ge=1, le=1000)
+    """How many messages one exchange may hold in all (every ``sessions_send``
+    made in it, to any session). Stops a fan-out the depth limit does not."""
+
     @field_validator("allow_pairs")
     @classmethod
     def _normalize_pairs(cls, value: list[list[str]]) -> list[list[str]]:

@@ -1115,6 +1115,10 @@ agentos devices reset                    # gateway stopped + vault password: for
 # which agents may spawn/message each other. Defaults are fully open:
 agentos config set session_access.visibility tree   # all|agent|tree|self
 agentos config set session_access.agent_to_agent false
+# Sessions that message each other (sessions_send returns the other session's
+# answer, or 'pending' and the answer arrives later as a message) are bounded:
+agentos config set session_access.max_exchange_hops 4       # depth of one exchange (default 8)
+agentos config set session_access.max_exchange_messages 16  # sends in one exchange (default 32)
 # Wallet vault + Uniswap trading (Base, Robinhood Chain). The vault password is
 # prompted or read from AGENTOS_WALLET_PASSWORD — never put it on the command
 # line. Swaps you run inside an agent turn are agent-initiated: above

@@ -570,6 +570,18 @@ CREATE INDEX IF NOT EXISTS idx_turn_deliveries_dest
 ON turn_deliveries(kind, dest_session_key, state)
 """
 
+# How many messages each exchange between sessions has seen, so a fan-out
+# stops at ``[session_access] max_exchange_messages`` across restarts. Same DDL
+# as migrations/V026__peer_conversations.py.
+_CREATE_PEER_CONVERSATIONS = """
+CREATE TABLE IF NOT EXISTS peer_conversations (
+    conversation_id TEXT PRIMARY KEY,
+    messages INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+)
+"""
+
 _TURN_DELIVERY_COLUMNS = (
     "delivery_id",
     "kind",
@@ -853,6 +865,7 @@ class SessionStorage:
         await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_DUE)
         await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_SOURCE)
         await self._conn.execute(_CREATE_IDX_TURN_DELIVERIES_DEST)
+        await self._conn.execute(_CREATE_PEER_CONVERSATIONS)
         await self._conn.execute(_CREATE_MEMORY_DURABLE_RECEIPTS)
         await self._conn.execute(_CREATE_IDX_MEMORY_DURABLE_RECEIPTS_SESSION)
         # FTS5 full-text search index + auto-sync triggers
@@ -2509,6 +2522,46 @@ class SessionStorage:
         ) as cur:
             rows = await cur.fetchall()
         return [_turn_delivery_row(row) for row in rows]
+
+    @_serialized_write
+    async def count_peer_message(self, conversation_id: str, *, limit: int, now_ms: int) -> bool:
+        """Count one more message of the exchange *conversation_id*, up to *limit*.
+
+        ``False`` when the exchange already holds *limit* messages: nothing is
+        counted. One statement, so two sends racing for the last place cannot
+        both take it.
+        """
+
+        if limit < 1:
+            return False
+        cur = await self.conn.execute(
+            "INSERT INTO peer_conversations (conversation_id, messages, created_at, updated_at) "
+            "VALUES (?, 1, ?, ?) "
+            "ON CONFLICT(conversation_id) DO UPDATE SET "
+            "messages = messages + 1, updated_at = excluded.updated_at "
+            "WHERE peer_conversations.messages < ?",
+            (conversation_id, now_ms, now_ms, limit),
+        )
+        await self.conn.commit()
+        return bool(cur.rowcount)
+
+    async def peer_message_count(self, conversation_id: str) -> int:
+        async with self.conn.execute(
+            "SELECT messages FROM peer_conversations WHERE conversation_id = ?",
+            (conversation_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        return int(row[0]) if row else 0
+
+    @_serialized_write
+    async def prune_peer_conversations(self, before_ms: int) -> int:
+        """Delete the counts of exchanges untouched since *before_ms*."""
+
+        cur = await self.conn.execute(
+            "DELETE FROM peer_conversations WHERE updated_at < ?", (before_ms,)
+        )
+        await self.conn.commit()
+        return int(cur.rowcount if cur.rowcount is not None else 0)
 
     @_serialized_write
     async def prune_turn_deliveries(self, kind: str, before_ms: int) -> int:

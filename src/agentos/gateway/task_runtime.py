@@ -148,6 +148,11 @@ DEFERRED_USER_TEXT_KEY = "deferred_user_text"
 #: stays readable next to the envelope in ``input_provenance``.
 PEER_MESSAGE_TEXT_KEY = "peer_message_text"
 
+#: Told when a turn ended, however it ended: ``(task_id, session_key,
+#: input_provenance, status, reason)``. Runs after the turn's waiters were
+#: released and its end was reported to a parent.
+TurnEndListener = Callable[[str, str, dict[str, Any], str, str | None], Awaitable[None]]
+
 #: Queue mode of a message meant for the running turn (mid-turn steering).
 STEER_QUEUE_MODE = "steer"
 #: ``terminal_reason`` of a queued task whose message a running turn took.
@@ -570,6 +575,7 @@ class TaskRuntime:
         self._turn_handler = turn_handler
         self._event_emitter = event_emitter
         self._terminal_listener = terminal_listener
+        self._turn_end_listener: TurnEndListener | None = None
         self._lifecycle_listener = lifecycle_listener
         self._max_pending_per_session = max_pending_per_session
         self._max_concurrency = max_concurrency
@@ -1170,6 +1176,34 @@ class TaskRuntime:
             update_envelope_cache=False,
             idempotency_key=idempotency_key,
         )
+
+    def set_turn_end_listener(self, listener: TurnEndListener | None) -> None:
+        """Have *listener* told of every turn's end (see :data:`TurnEndListener`)."""
+        self._turn_end_listener = listener
+
+    async def _notify_turn_end(
+        self, task: _RuntimeTask, status: AgentTaskStatus, *, reason: str | None
+    ) -> None:
+        if self._turn_end_listener is None:
+            return
+        try:
+            await self._turn_end_listener(
+                task.task_id,
+                task.envelope.session_key,
+                task.envelope.input_provenance,
+                status.value,
+                reason,
+            )
+        except Exception:
+            # What the listener owes (a reply to a requesting session) stays
+            # recorded; the boot reconcile settles it.
+            log.warning(
+                "task_runtime.turn_end_listener_failed", task_id=task.task_id, exc_info=True
+            )
+
+    async def task_ceiling(self, task_id: str) -> ToolAuthority | None:
+        """The authority ceiling the turn *task_id* ran under, if it had one."""
+        return await self._task_ceiling(task_id)
 
     async def _task_ceiling(self, task_id: str) -> ToolAuthority | None:
         """The authority ceiling task *task_id* ran under, if it had one.
@@ -2907,6 +2941,7 @@ class TaskRuntime:
             )
         finally:
             task.reported.set()
+        await self._notify_turn_end(task, status, reason=error_message or terminal_reason)
 
     async def _publish_owed_terminal_frame(
         self,

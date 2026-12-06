@@ -437,9 +437,10 @@ class ServiceContainer:
             except Exception:
                 pass
             try:
-                from agentos.tools.builtin.sessions import set_task_runtime
+                from agentos.tools.builtin.sessions import set_peer_exchange, set_task_runtime
 
                 set_task_runtime(None)
+                set_peer_exchange(None, None)
             except Exception:
                 pass
         if self.usage_tracker is not None and hasattr(self.usage_tracker, "close"):
@@ -1677,6 +1678,7 @@ class GatewayServer:
     _services: ServiceContainer | None = field(default=None, repr=False)
     _background_completion_manager: Any = field(default=None, repr=False)
     _subagent_wake_worker: Any = field(default=None, repr=False)
+    _peer_reply_worker: Any = field(default=None, repr=False)
     _wake_outbox_installed: bool = field(default=False, repr=False)
     # The process-wide pid lock, released explicitly before an in-place
     # restart (``atexit`` does not run across ``execve``).
@@ -1905,6 +1907,14 @@ class GatewayServer:
             except Exception:
                 log.debug("gateway.subagent_wake_worker_stop_failed", exc_info=True)
             self._subagent_wake_worker = None
+        # Same for replies between sessions: what is pending stays in the
+        # outbox for the next boot.
+        if self._peer_reply_worker is not None:
+            try:
+                await self._peer_reply_worker.stop()
+            except Exception:
+                log.debug("gateway.peer_reply_worker_stop_failed", exc_info=True)
+            self._peer_reply_worker = None
         # Drain in-flight turns FIRST so replies are not lost.
         # task_runtime.shutdown() waits for all running turns to complete before
         # returning; only then do we stop channel delivery.
@@ -3718,9 +3728,28 @@ async def start_gateway_server(
     attach_runtime = getattr(svc.session_manager, "attach_task_runtime", None)
     if callable(attach_runtime):
         attach_runtime(task_runtime)
-    from agentos.tools.builtin.sessions import set_task_runtime
+    from agentos.tools.builtin.sessions import set_peer_exchange, set_task_runtime
 
     set_task_runtime(task_runtime)
+
+    # Replies between sessions: a request's answer goes back to the session
+    # that asked, through the durable outbox (agentos.session_messaging.replies).
+    peer_replies: Any = None
+    _reply_storage = get_session_storage(svc.session_manager)
+    if _reply_storage is not None and hasattr(_reply_storage, "put_turn_delivery"):
+        from agentos.gateway.peer_replies import build_peer_replies
+
+        peer_replies = build_peer_replies(
+            storage=_reply_storage,
+            session_manager=svc.session_manager,
+            task_runtime=task_runtime,
+            completion_manager=background_completion_manager,
+        )
+        task_runtime.set_turn_end_listener(peer_replies.on_turn_end)
+    set_peer_exchange(
+        peer_replies.router if peer_replies is not None else None,
+        _reply_storage if peer_replies is not None else None,
+    )
 
     if config.goals.enabled:
         from agentos.gateway.goal_wiring import build_goal_service
@@ -4069,6 +4098,7 @@ async def start_gateway_server(
     server_handle._services = svc
     server_handle._background_completion_manager = background_completion_manager
     server_handle._subagent_wake_worker = subagent_wake_worker
+    server_handle._peer_reply_worker = peer_replies.worker if peer_replies is not None else None
     server_handle._wake_outbox_installed = _wake_outbox is not None
     server_handle._pid_lock = _pid_lock
     server_handle.readiness = readiness
@@ -4222,6 +4252,11 @@ async def start_gateway_server(
         # retried from the durable outbox.
         if subagent_wake_worker is not None:
             subagent_wake_worker.start()
+        # Replies between sessions a previous process still owed: answer the
+        # requests whose turn ended with it, then retry what is pending.
+        if peer_replies is not None:
+            create_background_task(peer_replies.recover())
+            peer_replies.worker.start()
 
         # Thaw detection, the channel health sweep and safe-mode
         # re-evaluation share one 30 s tick (gateway/maintenance.py).
