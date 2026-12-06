@@ -1140,6 +1140,7 @@ async def test_turning_unlocking_off_ends_every_live_unlock(owner: Browser, tmp_
     )
 
     assert res.ok, res.error
+    assert res.payload["restartRequired"] is False
     assert context_elevated(turn) == "on"
     status = await get_dispatcher().dispatch("s", "chat.unlock.status", {"sessionKey": CHAT}, ctx)
     assert status.payload["unlocked"] is False and status.payload["available"] is False
@@ -1158,6 +1159,7 @@ async def test_lowering_the_limits_shortens_live_unlocks(
             "c", "config.set", {"path": path, "value": value}, desktop
         )
         assert res.ok, res.error
+        assert res.payload["restartRequired"] is False
 
     status = await get_dispatcher().dispatch("s", "chat.unlock.status", {"sessionKey": CHAT}, ctx)
     assert status.payload["idleExpiresAt"] - status.payload["now"] == 5 * 60_000
