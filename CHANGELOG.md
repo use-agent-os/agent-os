@@ -30,9 +30,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   somebody had typed into the harness included); a turn that took a message a
   person steered into it is theirs from then on. When a session other than
   the parent stops the parent's harness turn, the parent gets a `cancelled`
-  completion that names it (`stopped_by_session`). `subagents kill` and
-  `acp` `cancel` / `close` report how many waiting messages from a person
-  they dropped (`dropped_person_messages`). See
+  completion that names it (`stopped_by_session`). The `acp` tool's `cancel`,
+  called by an agent, now stops only the running turn and keeps what is
+  queued behind it (it used to cancel the whole queue); `agentos acp cancel`
+  and `acp.cancel` are unchanged. `subagents kill` and `acp` `close` end the
+  session and report how many waiting messages from a person they dropped
+  (`dropped_person_messages`). See
   [Sessions](docs/sessions.md#steering-and-stopping-another-session).
 - **Web console: a lock chip for a paired browser's chats.** On a browser
   passkey session the composer shows **Locked · Unlock** or **Unlocked · N min

@@ -244,7 +244,8 @@ async def _sessions_payload() -> dict[str, Any]:
     description=(
         "Inspect and control ACP coding-harness sessions (Claude Code, Codex, Gemini CLI, ...). "
         "Actions: agents (registry + readiness), sessions (live + your children), status, "
-        "cancel (running turn), close (end the harness), set_mode (harness mode id), "
+        "cancel (stops the running turn; what is queued stays), close (end the harness), "
+        "set_mode (harness mode id), "
         "set_model (model, or option=thinking|permissions|<id>), doctor (probe a harness). "
         "Spawn with sessions_spawn(runtime='acp')."
     ),
@@ -343,12 +344,46 @@ async def acp(
                 sessions_tool.refuse_kill_under_a_persons_turn(
                     task_runtime, session_key, verb=action
                 )
-                dropped = sessions_tool.dropped_with_the_session(task_runtime, session_key)
+                if action == "close":
+                    dropped = sessions_tool.dropped_with_the_session(task_runtime, session_key)
             # An agent calling this tool stops its own harness; an operator
             # surface (no tool context) speaks for the user.
             manager.note_stop(session_key, "agent" if caller is not None else "user")
         if action == "cancel":
             cancelled_tasks = 0
+            if caller is not None and task_runtime is not None:
+                # An agent stops the turn running there, the one it was just
+                # found allowed to stop, and no other. What waits behind it
+                # (a person's message included) keeps its place and runs next.
+                from agentos.tools.builtin.acp_spawn import _has_live_tasks
+
+                look = getattr(task_runtime, "running_turn_for", None)
+                running = (
+                    look(session_key, sessions_tool.authority_from_context(caller))
+                    if callable(look)
+                    else None
+                )
+                if running is not None:
+                    stopped = await task_runtime.preempt(
+                        session_key,
+                        source="acp_tool_cancel",
+                        reason="acp_tool_cancel",
+                        expected_task_id=running.task_id,
+                        by_session_key=caller.session_key,
+                    )
+                    cancelled_tasks = 1 if stopped else 0
+                elif not await _has_live_tasks(task_runtime, session_key):
+                    # A harness turn no task holds (started outside the queue).
+                    cancelled_tasks = int(
+                        await manager.cancel(session_key, reason="acp_tool_cancel")
+                    )
+                return json.dumps(
+                    {
+                        "action": "cancel",
+                        "session_key": session_key,
+                        "cancelled": bool(cancelled_tasks),
+                    }
+                )
             if task_runtime is not None:
                 cancelled_tasks = await task_runtime.cancel(
                     session_key=session_key, source="acp_tool_cancel", reason="acp_tool_cancel"
@@ -359,7 +394,6 @@ async def acp(
                     "action": "cancel",
                     "session_key": session_key,
                     "cancelled": bool(was_running or cancelled_tasks),
-                    **dropped,
                 }
             )
         if action == "close":

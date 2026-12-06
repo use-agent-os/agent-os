@@ -690,9 +690,16 @@ afterwards, the session that started it included.
 Ending a harness is not steering it. `subagents kill`, and the `acp` tool's
 `cancel` and `close`, work on a harness the caller spawned whatever
 `[session_access] control` says, `none` included. They are refused only while
-a person's own turn is running there, until it ends. Messages a person sent
-that were still waiting on the session are dropped with it; the result counts
-them in `dropped_person_messages`, so the agent can tell the user.
+a person's own turn is running there, until it ends.
+
+The `acp` tool's `cancel` stops the turn that is running and nothing else:
+what is queued behind it, a message a person sent included, keeps its place
+and runs next. With no turn running it stops nothing (`cancelled: false`).
+`subagents kill` and `close` end the session, so what was waiting there is
+dropped with it; the result counts the messages a person sent among them in
+`dropped_person_messages`, so the agent can tell the user. (`agentos acp
+cancel` and the `acp.cancel` RPC speak for the operator and still clear the
+session's queue.)
 
 A turn that was steered answers in the exchange of the message it read: what
 it sends on afterwards (`sessions_send` to another session) carries that

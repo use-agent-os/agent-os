@@ -1390,7 +1390,47 @@ async def test_a_harness_is_not_ended_under_a_turn_a_person_runs_on_it(tmp_path,
         await rig.task_runtime.cancel(session_key=child, source="test", reason="test")
 
 
-@pytest.mark.parametrize("how", ["kill", "cancel", "close"])
+async def test_an_agents_acp_cancel_stops_the_running_turn_and_keeps_the_queue(tmp_path) -> None:
+    """``acp cancel`` from an agent stops the turn running on the harness it
+    spawned, whatever ``[session_access] control`` says. What waits behind it,
+    a person's message included, still runs: nothing is dropped."""
+    from agentos.gateway.config import GatewayConfig
+
+    runtime = FakeRuntime([_said("first"), Script(block=True), _said("a"), _said("b")])
+    async with acp_rig(tmp_path, runtime) as rig:
+        rig.config.session_access = GatewayConfig.model_validate(
+            {"session_access": {"control": "none"}}
+        ).session_access
+        child, running = await _busy_child(rig, runtime)
+        typed = await _typed_into(rig, child, "typed by a person")
+
+        out = await _end_the_harness("cancel", child)
+
+        assert out["cancelled"] is True, out
+        assert "dropped_person_messages" not in out, out
+        await rig.task_runtime.wait(running["task_id"], timeout=5)
+        await rig.task_runtime.wait(typed["task_id"], timeout=5)
+        stopped = await rig.sessions.storage.get_agent_task(running["task_id"])
+        assert str(stopped.status) == "cancelled"
+        theirs = await rig.sessions.storage.get_agent_task(typed["task_id"])
+        assert str(theirs.status) == "succeeded", theirs.details.get("cancellation")
+        assert "typed by a person" in _told(runtime)[2]
+
+
+async def test_an_agents_acp_cancel_of_an_idle_harness_stops_nothing(tmp_path) -> None:
+    runtime = FakeRuntime([_said("first")])
+    async with acp_rig(tmp_path, runtime) as rig:
+        out = await _spawn(task="start", acp_agent="claude", mode="persistent")
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        await _completions(rig, 1)
+
+        cancelled = await _end_the_harness("cancel", out["session_key"])
+
+        assert cancelled["cancelled"] is False, cancelled
+        assert "dropped_person_messages" not in cancelled
+
+
+@pytest.mark.parametrize("how", ["kill", "close"])
 async def test_ending_a_harness_is_not_gated_by_control_and_counts_what_it_drops(
     tmp_path, how
 ) -> None:
