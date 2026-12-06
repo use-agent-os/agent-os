@@ -333,3 +333,37 @@ async def test_a_failed_retry_keeps_the_group_waiting_for_the_attempt_still_curr
 
     await _restart_and_replay(rig, monkeypatch)
     assert len(rig.workers.wakes) == 1
+
+
+async def test_the_inbox_lists_each_current_attempt_once_beside_the_outbox_wake(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The finished work of a group whose wake went through the outbox, a retry in it."""
+    from agentos.gateway import activity_inbox
+
+    first = await rig.spawn(task="a")
+    sibling = await rig.spawn(task="b")
+    await _until(lambda: first in rig.workers.started, "A to start")
+    retry = await rig.spawn(retry_of=first)
+    await rig.yield_turn()
+    rig.workers.gate(sibling).set()
+    rig.workers.gate(retry).set()
+    await _until(lambda: len(rig.workers.wakes) == 1, "the wake")
+    await _until(lambda: rig.ended(first), "A's end")
+
+    async def children() -> list[dict[str, Any]]:
+        inbox = await activity_inbox.build_inbox(storage=rig.storage, scheduler=None)
+        return [item for item in inbox["items"] if item["kind"] == "child"]
+
+    listed = await children()
+    assert sorted(item["sessionKey"] for item in listed) == sorted([retry, sibling])
+    marked = await activity_inbox.mark_read(
+        storage=rig.storage, scheduler=None, ids=[item["id"] for item in listed], all_items=False
+    )
+    assert marked == {"marked": 2}
+    assert await children() == []
+
+    # A restart replays the outbox and the announces: nothing comes back unread.
+    await _restart_and_replay(rig, monkeypatch)
+    assert len(rig.workers.wakes) == 1
+    assert await children() == []
