@@ -228,40 +228,63 @@ async def release_retry(mgr: Any, plan: RetryPlan) -> None:
     A spawn can fail after its child already started (any error late in the
     spawn). That child is fenced (its completion is ignored, as a superseded
     attempt's is) and stopped, so only one attempt of the chain stays live.
+
+    What is in this process goes first, with no ``await`` in between: the
+    fence moves to the failed attempt, and the completions held meanwhile are
+    taken back. The row writes and the stop run on their own (shielded): a
+    second cancel of the caller (stop pressed twice) does not leave them half
+    done, and the held completions are delivered whatever ends the call.
     """
     attempts.forget_superseded(str(plan.previous_record.get("id") or ""))
     attempts.note_superseded(str(plan.attempt.get("id") or ""))
+    held = attempts.retry_released(str(plan.previous_record.get("id") or ""))
+    release = asyncio.get_running_loop().create_task(_release_rows(mgr, plan))
+    _releases.add(release)
+    release.add_done_callback(_releases.discard)
+    try:
+        await asyncio.shield(release)
+    finally:
+        # The previous attempt is current again: what it reported meanwhile is
+        # delivered (a delivery that reads the row before its write lands sees
+        # the released retry: ``attempts.RELEASED``).
+        _deliver_held(held, plan.previous_key)
+
+
+#: Row writes of released retries still running (a strong reference each).
+_releases: set[asyncio.Task[None]] = set()
+
+
+async def _release_rows(mgr: Any, plan: RetryPlan) -> None:
+    """The previous attempt's row is current again; the failed spawn's child is stopped."""
     record = dict(plan.previous_record)
     record.pop("superseded_by", None)
     left = None
     try:
-        await write_attempt(mgr, plan.previous_key, record)
-        # A row the failed spawn left behind names the previous attempt as
-        # retried (``attempts.retried_by``): it no longer does.
-        from agentos.gateway.session_services import get_session_storage
+        try:
+            await write_attempt(mgr, plan.previous_key, record)
+            # A row the failed spawn left behind names the previous attempt as
+            # retried (``attempts.retried_by``): it no longer does.
+            from agentos.gateway.session_services import get_session_storage
 
-        left = await attempts.retried_by(
-            get_session_storage(mgr), plan.previous_key, plan.parent_key
-        )
+            left = await attempts.retried_by(
+                get_session_storage(mgr), plan.previous_key, plan.parent_key
+            )
+            if left is not None:
+                row = await mgr.get_session(left)
+                mine = attempts.attempt_of(_field(row, "origin") if row is not None else None)
+                if mine is not None and mine.get("id") == plan.attempt["id"]:
+                    await write_attempt(
+                        mgr, left, {**mine, "released": True, "superseded_by": "released"}
+                    )
+                else:
+                    left = None
+        except Exception:  # noqa: BLE001 - the spawn's own error is what the caller sees
+            log.warning("subagent.retry.release_failed", previous=plan.previous_key, exc_info=True)
         if left is not None:
-            row = await mgr.get_session(left)
-            mine = attempts.attempt_of(_field(row, "origin") if row is not None else None)
-            if mine is not None and mine.get("id") == plan.attempt["id"]:
-                await write_attempt(
-                    mgr, left, {**mine, "released": True, "superseded_by": "released"}
-                )
-            else:
-                left = None
-    except Exception:  # noqa: BLE001 - the spawn's own error is what the caller sees
-        log.warning("subagent.retry.release_failed", previous=plan.previous_key, exc_info=True)
-    # The previous attempt is current again: what it reported meanwhile is delivered.
-    _deliver_held(
-        attempts.retry_released(str(plan.previous_record.get("id") or "")), plan.previous_key
-    )
-    if left is not None:
-        await _stop_attempt(mgr, left, event="subagent.retry.stopped_released")
-    # Its harness may run in the worktree again (a retry suspended it).
-    _resume_attempt(plan)
+            await _stop_attempt(mgr, left, event="subagent.retry.stopped_released")
+    finally:
+        # Its harness may run in the worktree again (a retry suspended it).
+        _resume_attempt(plan)
 
 
 #: Deliveries of held completions still running (a strong reference each).

@@ -1107,7 +1107,7 @@ async def _from_stale_attempt(
         if decision == attempts.RELEASED:
             return False  # the retry did not start: this attempt is current again
     if not attempts.stale_attempt(origin, event.attempt_id):
-        if row is None:
+        if row is None or attempts.retry_released_here(attempt_id):
             return False
         later = await attempts.retried_by(
             get_session_storage(session_manager),

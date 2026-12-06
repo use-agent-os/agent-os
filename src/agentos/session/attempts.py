@@ -171,6 +171,15 @@ def hold_completion(attempt_id: str, held: Any) -> str | None:
     return _RETRY_OUTCOMES.get(attempt_id)
 
 
+def retry_released_here(attempt_id: str) -> bool:
+    """Whether the latest retry of *attempt_id* claimed in this process did not start.
+
+    A row its failed spawn left can still name *attempt_id* as retried until
+    the release marks it (:func:`retried_by`): this process knows better.
+    """
+    return bool(attempt_id) and _RETRY_OUTCOMES.get(attempt_id) == RELEASED
+
+
 async def retried_by(storage: Any, session_key: str, spawned_by: Any) -> str | None:
     """The session that retries the child *session_key*, read from the retry's row.
 

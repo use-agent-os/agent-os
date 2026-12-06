@@ -467,6 +467,48 @@ async def test_a_failed_harness_retry_leaves_the_stopped_attempt_open_and_report
         assert result.stop_reason == "end_turn"
 
 
+async def test_a_second_cancel_while_a_failed_harness_retry_is_released_resumes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stop pressed again during the release: the previous harness is not left suspended."""
+    from agentos.tools.builtin import spawn_retry
+
+    async with acp_rig(tmp_path, _first_turn_blocks()) as rig:
+        _make_repo(rig.workspace, setup=None)
+        first = await _spawn()
+        first_key = first["session_key"]
+        await rig.runtime.turn_started.wait()
+        reached, proceed = asyncio.Event(), asyncio.Event()
+        write_attempt = spawn_retry.write_attempt
+        broken = asyncio.Event()
+
+        async def _paused_write(mgr, key, record):
+            if broken.is_set() and not reached.is_set():
+                reached.set()
+                await proceed.wait()
+            await write_attempt(mgr, key, record)
+
+        async def _broken(*_args, **_kwargs):
+            broken.set()
+            raise ToolError("harness unavailable")
+
+        monkeypatch.setattr(spawn_retry, "write_attempt", _paused_write)
+        monkeypatch.setattr(rig.task_runtime, "enqueue", _broken)
+        spawning = asyncio.create_task(sessions_tool.sessions_spawn(retry_of=first_key))
+        await asyncio.wait_for(reached.wait(), 10)
+        spawning.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await spawning
+        proceed.set()
+        monkeypatch.undo()
+        while spawn_retry._releases or spawn_retry._deliveries:
+            await asyncio.gather(*spawn_retry._releases, *spawn_retry._deliveries)
+
+        assert await rig.sessions.is_open(first_key)
+        result = await rig.manager.run_turn(first_key, "carry on")
+        assert result.stop_reason == "end_turn"
+
+
 def _sandbox_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from agentos.tools.builtin import shell
 

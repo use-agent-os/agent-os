@@ -436,6 +436,83 @@ async def test_an_end_held_while_the_retry_starts_is_dropped_once_it_started(
     assert [r["child_session_key"] for r in await rig.completions()] == [second_key]
 
 
+@pytest.mark.parametrize(
+    "point", ["write_previous", "retried_by", "read_left", "write_left", "stop_left"]
+)
+async def test_a_second_cancel_during_the_release_loses_nothing(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, point: str
+) -> None:
+    """Stop pressed again while a failed retry is being released, at each of its awaits."""
+    from agentos.tools.builtin import spawn_retry
+
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "A to start")
+    first_id = attempts.attempt_of((await rig.manager.get_session(first_key)).origin)["id"]
+    releasing, reached, proceed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def _pause(here: str) -> None:
+        if releasing.is_set() and here == point and not reached.is_set():
+            reached.set()
+            await proceed.wait()
+
+    write_attempt, retried_by = spawn_retry.write_attempt, attempts.retried_by
+    get_session, stop_attempt = rig.manager.get_session, spawn_retry._stop_attempt
+
+    async def _write(mgr: Any, key: str, record: dict[str, Any]) -> None:
+        await _pause("write_previous" if key == first_key else "write_left")
+        await write_attempt(mgr, key, record)
+
+    async def _retried_by(*args: Any) -> Any:
+        await _pause("retried_by")
+        return await retried_by(*args)
+
+    async def _get_session(key: str, *args: Any, **kwargs: Any) -> Any:
+        if key not in (first_key, MAIN):
+            await _pause("read_left")
+        return await get_session(key, *args, **kwargs)
+
+    async def _stop(*args: Any, **kwargs: Any) -> None:
+        await _pause("stop_left")
+        await stop_attempt(*args, **kwargs)
+
+    monkeypatch.setattr(spawn_retry, "write_attempt", _write)
+    monkeypatch.setattr(attempts, "retried_by", _retried_by)
+    monkeypatch.setattr(rig.manager, "get_session", _get_session)
+    monkeypatch.setattr(spawn_retry, "_stop_attempt", _stop)
+    enqueue = rig.runtime.enqueue
+
+    async def _a_ends_then_started_then_broken(*args: Any, **kwargs: Any) -> Any:
+        # A ends while its retry starts (held); the retry's child starts; the spawn fails.
+        rig.workers.gate(first_key).set()
+        await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A")
+        await enqueue(*args, **kwargs)
+        releasing.set()
+        raise ToolError("failed after the child started")
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _a_ends_then_started_then_broken)
+    spawning = asyncio.create_task(rig.spawn(retry_of=first_key))
+    await asyncio.wait_for(reached.wait(), 30)
+    spawning.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await spawning
+    proceed.set()
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    while spawn_retry._releases:
+        await asyncio.gather(*spawn_retry._releases)
+    await _settled()
+
+    # A's result reached the parent once; nothing is held for it any more.
+    assert [r["child_session_key"] for r in await rig.completions()] == [first_key]
+    assert first_id not in attempts._PENDING_RETRIES
+    # A is current and open again, and may be retried; the failed retry's child is fenced.
+    assert not attempts.stale_attempt((await rig.manager.get_session(first_key)).origin, None)
+    assert await rig.manager.is_open(first_key)
+    (left_key,) = [k for k in rig.workers.started if k != first_key]
+    assert attempts.stale_attempt((await rig.manager.get_session(left_key)).origin, None)
+    rig.workers.gate(left_key).set()
+    assert (await rig.spawn(retry_of=first_key))["attempt"] == 2
+
+
 async def test_a_started_retry_closes_the_replaced_attempt_to_messages(rig: _Rig) -> None:
     from agentos.session_messaging import queue_modes, service
     from agentos.session_messaging.errors import SessionNotOpenError
