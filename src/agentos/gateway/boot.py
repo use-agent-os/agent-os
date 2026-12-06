@@ -3682,7 +3682,7 @@ async def start_gateway_server(
     subagent_wake_worker: SubagentWakeWorker | None = None
     _wake_outbox: SubagentWakeOutbox | None = None
     _wake_storage = get_session_storage(svc.session_manager)
-    if _wake_storage is not None and hasattr(_wake_storage, "record_subagent_wake"):
+    if _wake_storage is not None and hasattr(_wake_storage, "put_turn_delivery"):
         _wake_outbox = SubagentWakeOutbox(_wake_storage)
         set_wake_outbox(_wake_outbox)
 

@@ -50,12 +50,6 @@ from typing import Any
 
 import structlog
 
-from agentos.session.storage import (
-    SUBAGENT_WAKE_KIND,
-    subagent_wake_delivery_id,
-    subagent_wake_from_delivery,
-    subagent_wake_payload,
-)
 from agentos.session_messaging.outbox import Delivery, DurableOutbox
 
 log = structlog.get_logger(__name__)
@@ -88,6 +82,54 @@ DROPPED = "dropped"
 #: Told when a pending wake is given up on: ``(parent_session_key,
 #: parent_task_id, reason)``.
 DropListener = Callable[[str, str | None, str], Awaitable[None]]
+
+
+#: The ``kind`` of a spawn group's wake among the ``turn_deliveries`` rows.
+SUBAGENT_WAKE_KIND = "subagent_wake"
+
+
+def subagent_wake_delivery_id(group_key: str) -> str:
+    """The ``delivery_id`` of a spawn group's wake."""
+
+    return f"{SUBAGENT_WAKE_KIND}:{group_key}"
+
+
+def subagent_wake_payload(
+    *, message: str, provenance: dict[str, Any], payloads: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """What a wake's delivery row carries: the turn to queue on the parent."""
+
+    return {"message": message, "provenance": provenance, "payloads": payloads}
+
+
+def subagent_wake_from_delivery(row: dict[str, Any]) -> dict[str, Any]:
+    """A ``subagent_wake`` delivery row, in the shape the wakes' own table had.
+
+    ``delivery_id`` and ``staged_at`` come along for the outbox.
+    """
+
+    payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+    assert isinstance(payload, dict)
+    provenance = payload.get("provenance")
+    payloads = payload.get("payloads")
+    delivery_id = str(row["delivery_id"])
+    return {
+        "group_key": delivery_id.removeprefix(f"{SUBAGENT_WAKE_KIND}:"),
+        "parent_session_key": row["dest_session_key"],
+        "parent_task_id": row.get("source_task_id"),
+        "state": row.get("state"),
+        "message": str(payload.get("message") or ""),
+        "provenance": provenance if isinstance(provenance, dict) else {},
+        "payloads": payloads if isinstance(payloads, list) else [],
+        "attempts": row.get("attempts"),
+        "next_attempt_at": row.get("next_attempt_at"),
+        "reason": row.get("reason"),
+        "last_error": row.get("last_error"),
+        "created_at": row.get("created_at"),
+        "updated_at": row.get("updated_at"),
+        "delivery_id": delivery_id,
+        "staged_at": row.get("staged_at"),
+    }
 
 
 def group_key(parent_session_key: str, parent_task_id: str | None) -> str:

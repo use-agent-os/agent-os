@@ -50,6 +50,7 @@ from tests.test_gateway.test_subagent_announce_group_wake import (
     _SessionManager,
     _SessionRow,
 )
+from tests.test_gateway.wake_rows import wake_row
 
 CHILD = "agent:worker:subagent:only"
 
@@ -131,7 +132,7 @@ def _event() -> SubagentCompletionEvent:
 
 
 async def _row(storage: SessionStorage) -> dict[str, Any] | None:
-    return await storage.get_subagent_wake(group_key(PARENT, PARENT_TASK))
+    return await wake_row(storage, group_key(PARENT, PARENT_TASK))
 
 
 # ------------------------------------------------- claim before side effects
@@ -536,46 +537,30 @@ async def test_without_an_outbox_an_enqueue_failure_is_still_a_failed_group() ->
 async def test_prune_deletes_old_finished_rows_only(storage: SessionStorage) -> None:
     clock = _Clock()
     outbox = _install(storage, clock)
-    for name, state in (
-        ("old-done", "delivered"),
-        ("old-drop", "dropped"),
-        ("old-wait", "awaiting"),
-    ):
-        await storage.record_subagent_wake(
-            group_key=name,
-            parent_session_key=PARENT,
-            parent_task_id=name,
-            message="",
-            provenance={},
-            payloads=[],
-            now_ms=clock.now,
-            state=state,
+
+    async def delivered(task: str) -> None:
+        await outbox.claim(
+            parent_session_key=PARENT, parent_task_id=task, message="m", provenance={}, payloads=[]
         )
-    await storage.record_subagent_wake(
-        group_key="old-pending",
+        await outbox.delivered(PARENT, task)
+
+    await delivered("old-done")
+    await outbox.drop(parent_session_key=PARENT, parent_task_id="old-drop", reason="parent_aborted")
+    await outbox.await_group(parent_session_key=PARENT, parent_task_id="old-wait")
+    await outbox.claim(
         parent_session_key=PARENT,
-        parent_task_id="p",
+        parent_task_id="old-pending",
         message="m",
         provenance={},
         payloads=[],
-        now_ms=clock.now,
     )
     clock.advance(RETENTION_S + 1)
-    await storage.record_subagent_wake(
-        group_key="new-done",
-        parent_session_key=PARENT,
-        parent_task_id="n",
-        message="",
-        provenance={},
-        payloads=[],
-        now_ms=clock.now,
-        state="delivered",
-    )
+    await delivered("new-done")
 
     assert await outbox.prune() == 3
     remaining = {
-        key
-        for key in ("old-done", "old-drop", "old-wait", "old-pending", "new-done")
-        if await storage.get_subagent_wake(key) is not None
+        task
+        for task in ("old-done", "old-drop", "old-wait", "old-pending", "new-done")
+        if await wake_row(storage, group_key(PARENT, task)) is not None
     }
     assert remaining == {"old-pending", "new-done"}

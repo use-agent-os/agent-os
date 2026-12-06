@@ -250,6 +250,56 @@ async def _walk_descendants(
     return found, waiting
 
 
+async def _close_to_wakes(
+    task_runtime: Any,
+    waiting: list[str],
+    known: dict[str, list[str]],
+    *,
+    root: str,
+    source: str,
+    reason: str,
+    below_source: str = PARENT_ABORT_SOURCE,
+) -> dict[str, list[str]]:
+    """Close the waiting sessions a stop will end to their wakes, before it stops the rest.
+
+    Ending them comes last (:func:`_end_waiting_sessions`), once every run
+    below is stopped; a wake let in on one meanwhile would run while the stop
+    is still busy (:func:`agentos.gateway.subagent_announce.close_to_wakes`).
+    *known* are the runs the stop saw on each session. Returns, per session,
+    the runs that arrived since and were stopped here.
+    """
+    from agentos.gateway.subagent_announce import close_to_wakes
+
+    arrived: dict[str, list[str]] = {}
+    for key in waiting:
+        try:
+            runs = await close_to_wakes(
+                key,
+                task_runtime=task_runtime,
+                source=source if key == root else below_source,
+                reason=reason if key == root else below_source,
+                known_runs=known.get(key, []),
+            )
+        except Exception:
+            log.warning("sessions.abort.close_to_wakes_failed", child=key, exc_info=True)
+            continue
+        if runs:
+            arrived[key] = runs
+    return arrived
+
+
+def _with_arrived(
+    ended: list[tuple[str, list[str]]], arrived: dict[str, list[str]]
+) -> list[tuple[str, list[str]]]:
+    """*ended*, and each session whose arrived wake was stopped and that it lacks.
+
+    Such a wake's end reports its session, so ending it found nothing left
+    to do: its runs are the ones stopped.
+    """
+    seen = {key for key, _runs in ended}
+    return [*ended, *((key, runs) for key, runs in arrived.items() if key not in seen)]
+
+
 async def _end_waiting_sessions(
     task_runtime: Any,
     session_manager: Any,
@@ -347,6 +397,14 @@ async def stop_descendants(task_runtime: Any, session_manager: Any, session_key:
     children, waiting = await _walk_descendants(task_runtime, session_manager, session_key)
     acp = _acp_manager()
     child_runs = {child: list(task_runtime.active_task_ids(child)) for child in children}
+    arrived = await _close_to_wakes(
+        task_runtime,
+        waiting,
+        child_runs,
+        root=session_key,
+        source=PARENT_ABORT_SOURCE,
+        reason=PARENT_ABORT_SOURCE,
+    )
     stopped: list[str] = []
     for child in reversed(children):
         try:
@@ -364,6 +422,7 @@ async def stop_descendants(task_runtime: Any, session_manager: Any, session_key:
         source=PARENT_ABORT_SOURCE,
         reason=PARENT_ABORT_SOURCE,
     )
+    ended = _with_arrived(ended, arrived)
     return stopped + [key for key, _runs in ended if key not in stopped]
 
 
@@ -430,6 +489,15 @@ async def stop_turn_children(
     if not children and not waiting:
         return []
     child_runs = {child: list(task_runtime.active_task_ids(child)) for child in children}
+    arrived = await _close_to_wakes(
+        task_runtime,
+        waiting,
+        child_runs,
+        root=session_key,
+        source=PARENT_PREEMPTED_SOURCE,
+        reason=PARENT_PREEMPTED_SOURCE,
+        below_source=PARENT_PREEMPTED_SOURCE,
+    )
     stopped: list[str] = []
     for child in reversed(children):
         try:
@@ -455,6 +523,7 @@ async def stop_turn_children(
         reason=PARENT_PREEMPTED_SOURCE,
         below_source=PARENT_PREEMPTED_SOURCE,
     )
+    ended = _with_arrived(ended, arrived)
     return stopped + [key for key, _runs in ended if key not in stopped]
 
 
@@ -574,6 +643,16 @@ async def abort_session_runs(
     child_runs: dict[str, list[str]] = {
         child: list(task_runtime.active_task_ids(child)) for child in children
     }
+    # Before anything is stopped: the sessions this abort ends last take no
+    # wake in the meantime.
+    arrived = await _close_to_wakes(
+        task_runtime,
+        waiting,
+        {**child_runs, session_key: runs},
+        root=session_key,
+        source=source,
+        reason=reason,
+    )
 
     for run_id in own_runs:
         publications.hold(run_id, by="abort")
@@ -635,9 +714,10 @@ async def abort_session_runs(
         else:
             outcome.still_running.append(child)
     # After their children's ends: nothing is left to wake them.
-    for key, run_ids in await _end_waiting_sessions(
+    ended = await _end_waiting_sessions(
         task_runtime, session_manager, waiting, root=session_key, source=source, reason=reason
-    ):
+    )
+    for key, run_ids in _with_arrived(ended, arrived):
         settled = True
         for run_id in run_ids:
             # A wake turn that slipped in and was stopped just now.

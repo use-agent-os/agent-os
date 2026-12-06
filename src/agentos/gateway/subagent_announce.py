@@ -6,7 +6,7 @@ import asyncio
 import json
 import time
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -3384,6 +3384,43 @@ async def wake_dispatch(
                 parent_task_id=parent_task_id,
             )
         yield owed
+
+
+async def close_to_wakes(
+    session_key: str,
+    *,
+    task_runtime: Any,
+    source: str,
+    reason: str,
+    known_runs: Iterable[str] = (),
+) -> list[str]:
+    """Close a session that is about to be ended to its wakes, at once.
+
+    For a stop that found *session_key* waiting for its children
+    (:func:`awaits_its_end`) and ends it (:func:`end_waiting_session`) only
+    once every run below it is stopped, which takes time. In between, no wake
+    may reach it. The wakes it is still owed are dropped, so no sender's last
+    look (:func:`wake_dispatch`) finds one owed. A sender already past that
+    look holds the session's lock until its wake is queued: it is waited for,
+    and the turn it queued is stopped before it gets to run. *known_runs* are
+    the runs the stop saw on the session, which it stops itself.
+
+    Returns the runs stopped here, by *source* for *reason*.
+    """
+    async with _end_lock(session_key):
+        await _drop_owed_wakes(session_key, reason=PARENT_ABORTED_REASON)
+        known = set(known_runs)
+        arrived = [run for run in task_runtime.active_task_ids(session_key) if run not in known]
+        for run_id in arrived:
+            await task_runtime.cancel(task_id=run_id, source=source, reason=reason)
+    if arrived:
+        log.info(
+            "subagent_announce.wake_stopped_by_a_stop",
+            session_key=session_key,
+            runs=arrived,
+            source=source,
+        )
+    return arrived
 
 
 async def end_waiting_session(

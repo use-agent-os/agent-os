@@ -26,6 +26,7 @@ from agentos.gateway.subagent_wakes import (
     set_wake_outbox,
 )
 from agentos.session.storage import SessionStorage
+from tests.test_gateway.wake_rows import wake_row
 
 PARENT = "agent:main:webchat:outbox-parent"
 TASK = "task-outbox-parent"
@@ -91,44 +92,44 @@ def _install(storage: SessionStorage, clock: _Clock) -> SubagentWakeOutbox:
 
 
 async def _row(storage: SessionStorage) -> dict[str, Any]:
-    row = await storage.get_subagent_wake(group_key(PARENT, TASK))
+    row = await wake_row(storage, group_key(PARENT, TASK))
     assert row is not None
     return row
 
 
-# ----------------------------------------------------------------- storage
+# ----------------------------------------------------------------- the rows
 
 
-async def test_storage_records_once_and_lists_due_rows(storage: SessionStorage) -> None:
-    created, row = await storage.record_subagent_wake(
-        group_key="g1",
-        parent_session_key=PARENT,
-        parent_task_id=TASK,
-        message="m",
-        provenance={"k": 1},
-        payloads=PAYLOADS,
-        now_ms=100,
-        next_attempt_at=200,
-    )
-    again, _ = await storage.record_subagent_wake(
-        group_key="g1",
-        parent_session_key=PARENT,
-        parent_task_id=TASK,
-        message="other",
-        provenance={},
-        payloads=[],
-        now_ms=150,
-    )
+async def test_a_wake_is_recorded_once_and_comes_due_after_its_lease(
+    storage: SessionStorage,
+) -> None:
+    clock = _Clock()
+    outbox = SubagentWakeOutbox(storage, clock=clock)
+
+    async def claim(message: str, provenance: dict[str, Any], payloads: list[Any]) -> bool:
+        return await outbox.claim(
+            parent_session_key=PARENT,
+            parent_task_id=TASK,
+            message=message,
+            provenance=provenance,
+            payloads=payloads,
+        )
+
+    created = await claim("m", {"k": 1}, PAYLOADS)
+    again = await claim("other", {}, [])
 
     assert created is True and again is False
-    assert row["state"] == "pending" and row["provenance"] == {"k": 1}
-    assert row["payloads"] == PAYLOADS
-    assert await storage.list_due_subagent_wakes(199) == []
-    assert [r["group_key"] for r in await storage.list_due_subagent_wakes(200)] == ["g1"]
-    await storage.update_subagent_wake("g1", state="delivered", updated_at=300)
-    assert await storage.list_due_subagent_wakes(10_000) == []
-    with pytest.raises(ValueError):
-        await storage.update_subagent_wake("g1", message="nope")
+    row = await _row(storage)
+    assert row["state"] == "pending" and row["message"] == "m"
+    assert row["provenance"] == {"k": 1} and row["payloads"] == PAYLOADS
+    # Its first sender holds it for the lease; the worker takes it after.
+    outbox.release(PARENT, TASK)
+    assert await outbox.due() == []
+    clock.advance(CLAIM_LEASE_S)
+    assert [r["group_key"] for r in await outbox.due()] == [group_key(PARENT, TASK)]
+    await outbox.delivered(PARENT, TASK)
+    clock.advance(3600)
+    assert await outbox.due() == []
 
 
 # ----------------------------------------------------------------- delivery
@@ -412,7 +413,7 @@ async def test_a_parent_closing_its_own_group_is_not_deadlocked(
     while len(runs) < 2:
         assert loop.time() < deadline, "the wake was never enqueued"
         await asyncio.sleep(0.01)
-    row = await storage.get_subagent_wake(group_key(PARENT, handle.task_id))
+    row = await wake_row(storage, group_key(PARENT, handle.task_id))
     assert row is not None and row["state"] == "delivered"
     await manager.close(timeout=1)
 
@@ -427,7 +428,7 @@ async def test_wakes_without_a_parent_task_are_not_collapsed(storage: SessionSto
         await _send_parent_wake(PARENT, None, PAYLOADS, task_runtime=runtime)
 
     assert len(runtime.sent) == 3
-    assert await storage.get_subagent_wake(group_key(PARENT, None)) is None
+    assert await wake_row(storage, group_key(PARENT, None)) is None
 
 
 async def test_a_row_dropped_during_delivery_stays_dropped(storage: SessionStorage) -> None:
@@ -479,7 +480,7 @@ async def test_only_a_wake_held_for_recovery_is_reopened(storage: SessionStorage
     held = await outbox.dropped(parent_session_key=PARENT, reason="parent_recovering")
     assert [row["parent_task_id"] for row in held] == [other]
     await outbox.reopen(parent_session_key=PARENT, parent_task_id=other, reason="parent_recovering")
-    row = await storage.get_subagent_wake(group_key(PARENT, other))
+    row = await wake_row(storage, group_key(PARENT, other))
     assert row is not None and (row["state"], row["reason"]) == ("awaiting", None)
     # Back to awaiting, the group wakes its parent once.
     payloads = [{**PAYLOADS[0], "parent_task_id": other}]

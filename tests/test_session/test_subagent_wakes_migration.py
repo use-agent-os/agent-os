@@ -25,6 +25,7 @@ from agentos.gateway.subagent_wakes import (
 )
 from agentos.persistence.migrator import apply_pending
 from agentos.session.storage import SessionStorage
+from tests.test_gateway.wake_rows import wake_row
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 PARENT = "agent:main:webchat:direct:wake-parent"
@@ -151,7 +152,7 @@ async def test_every_row_comes_over_as_it_stands(legacy: Path) -> None:
     storage = await _open(legacy)
     try:
         for index, (task, parent, state, reason, attempts, due_at, error) in enumerate(LEGACY):
-            row = await storage.get_subagent_wake(group_key(parent, task))
+            row = await wake_row(storage, group_key(parent, task))
             assert row is not None, task
             written = state in ("pending", "delivered")
             assert row == {
@@ -305,7 +306,7 @@ async def test_a_row_with_unreadable_json_still_comes_over(legacy: Path) -> None
 
     storage = await _open(legacy)
     try:
-        row = await storage.get_subagent_wake(group_key(PARENT, "written"))
+        row = await wake_row(storage, group_key(PARENT, "written"))
         assert row is not None
         assert (row["state"], row["message"]) == ("pending", "results of written")
         assert (row["provenance"], row["payloads"]) == ({}, [])
