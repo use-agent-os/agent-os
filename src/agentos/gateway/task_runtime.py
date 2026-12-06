@@ -511,6 +511,17 @@ class _TurnHardDeadlineExceeded(TimeoutError):  # noqa: N818
         self.deadline_s = deadline_s
 
 
+#: ``queue_mode`` of a turn that replaces the one running on its session and
+#: runs next, ahead of the turns already queued (:meth:`TaskRuntime.preempt`).
+PREEMPT_QUEUE_MODE = "preempt"
+#: ``cancel_source`` of a turn a preempting turn stopped.
+PREEMPT_CANCEL_SOURCE = "preempt"
+
+#: Stops what a turn started (its subagents, its harness children) and
+#: everything under them: ``(session_key, task_id) -> stopped session keys``.
+TurnChildrenStopper = Callable[[str, str], Awaitable[Any]]
+
+
 def _clean_cancel_detail(value: str | None, default: str) -> str:
     text = str(value or "").strip()
     if not text:
@@ -656,6 +667,17 @@ class TaskRuntime:
         )
         self._pending_by_session: dict[str, list[_RuntimeTask]] = {}
         self._running_by_session: dict[str, _RuntimeTask] = {}
+        # The session's turn: the task that holds its execution lock, from the
+        # moment it takes it (before it is ``running``) until it gives it up.
+        self._turn_holders: dict[str, _RuntimeTask] = {}
+        # Preempting turns that have not taken their session's turn yet. While
+        # a session has one, every other task that reaches the turn steps aside.
+        self._preempt_pending: dict[str, set[str]] = {}
+        # The tasks that stepped aside, in the order they reached the turn,
+        # each with the future that hands the turn back to it.
+        self._stepped_aside: dict[str, deque[tuple[_RuntimeTask, asyncio.Future[None]]]] = {}
+        self._stepped_aside_locks: dict[str, asyncio.Lock] = {}
+        self._turn_children_stopper: TurnChildrenStopper | None = None
         self._last_envelope_by_session: dict[str, RouteEnvelope] = {}
         #: task id of a console turn you started -> its route and the ceiling
         #: the subagents it spawned carry (:meth:`_note_owner_spawn`).
@@ -770,6 +792,11 @@ class TaskRuntime:
         instead of before the call: when a running turn takes it (mode
         ``steer``, see ``agentos.engine.steering``) or, failing that, when the
         task starts its own turn. ``message`` is then the text to send.
+
+        Mode ``preempt`` stops the turn running on the session and runs this
+        one next, ahead of the turns already queued, which then run in the
+        order they were queued (:meth:`preempt`). Mode ``interrupt`` cancels
+        the queued turns as well.
         """
         if not self._admitting:
             raise TaskRuntimeNotAdmittingError()
@@ -871,6 +898,10 @@ class TaskRuntime:
             # its sender, so nothing may be allowed on its strength alone.
             self._supersede_session_input(envelope.session_key)
             self._tasks[record.task_id] = runtime_task
+            if queue_mode == PREEMPT_QUEUE_MODE:
+                # Before the running turn is stopped: whoever reaches the
+                # session's turn from now on lets this task go first.
+                self._preempt_pending.setdefault(envelope.session_key, set()).add(record.task_id)
             self._pending_by_session.setdefault(envelope.session_key, []).append(runtime_task)
             # Register session in per-agent RR deque (if not already).
             agent_id = envelope.agent_id
@@ -907,11 +938,202 @@ class TaskRuntime:
                 "queue_position": _queue_position,
             },
         )
+        if queue_mode == PREEMPT_QUEUE_MODE:
+            await self.preempt(
+                envelope.session_key,
+                source=PREEMPT_CANCEL_SOURCE,
+                reason=f"preempted_by:{record.task_id}",
+            )
         return TaskHandle(
             task_id=record.task_id,
             session_key=envelope.session_key,
             status=AgentTaskStatus.QUEUED,
         )
+
+    def set_turn_children_stopper(self, stopper: TurnChildrenStopper | None) -> None:
+        """Install what stops the children of a turn that is preempted.
+
+        The gateway installs :func:`agentos.gateway.run_abort.stop_turn_children`
+        bound to its session manager; without one a preempted turn's children
+        are left to finish.
+        """
+        self._turn_children_stopper = stopper
+
+    async def preempt(
+        self,
+        session_key: str,
+        *,
+        source: str = PREEMPT_CANCEL_SOURCE,
+        reason: str | None = None,
+    ) -> str | None:
+        """Stop the turn running on ``session_key``, and only that turn.
+
+        The turns queued behind it are left alone and keep their order, unlike
+        ``cancel(session_key=...)`` and the ``interrupt`` queue mode, which
+        cancel them all. The turn is stopped the way :meth:`cancel` stops one
+        (at its next checkpoint when it can, at once otherwise), and what it
+        started -- its subagents, its harness children, everything under them
+        -- is stopped with it: nobody is left to take their answer. Children
+        an earlier turn left working are not touched.
+
+        Returns the stopped turn's task id; ``None`` when no turn runs, or the
+        one that does has already produced its answer and is only being
+        recorded (its children are then its hand-off, and stay).
+        """
+        session_key = canonicalize_session_key(session_key)
+        holder = self._turn_holders.get(session_key)
+        if (
+            holder is None
+            or holder.terminal_emitted
+            or holder.turn_settled
+            or holder.status in TERMINAL_STATUSES
+        ):
+            return None
+        await self.cancel(task_id=holder.task_id, source=source, reason=reason or "preempted")
+        stopper = self._turn_children_stopper
+        if stopper is not None:
+            try:
+                await stopper(session_key, holder.task_id)
+            except Exception:  # noqa: BLE001 - the turn is stopped either way
+                log.warning(
+                    "task_runtime.preempt_children_failed",
+                    session_key=session_key,
+                    task_id=holder.task_id,
+                    exc_info=True,
+                )
+        return holder.task_id
+
+    def child_session_keys_of_task(self, parent_task_id: str) -> builtins.list[str]:
+        """Sessions with a live child run (subagent / ACP) turn *parent_task_id* spawned."""
+        keys: builtins.list[str] = []
+        for task in self._tasks.values():
+            if task.status in TERMINAL_STATUSES or task.run_kind not in _CHILD_RUN_KINDS:
+                continue
+            if task.envelope.metadata.get("parent_task_id") != parent_task_id:
+                continue
+            if task.envelope.session_key not in keys:
+                keys.append(task.envelope.session_key)
+        return keys
+
+    # -- the session's turn ---------------------------------------------------
+    #
+    # A session runs one task at a time: the one holding its execution lock.
+    # Tasks take the lock in the order they were queued (the lock is fair),
+    # with one exception. A preempting task runs next, ahead of the tasks
+    # already waiting, and those then run in the order they were queued:
+    #
+    # * a task that reaches the turn while a preempting task is still to run
+    #   steps aside (``_stepped_aside``, in arrival order) and gives the turn up;
+    # * a task that gives the turn up hands it to the first task that stepped
+    #   aside, unless a preempting task is still to run; the lock is released
+    #   only when nobody stepped aside;
+    # * a task that arrives through the lock while others stand aside joins
+    #   them at the back, so it does not overtake them.
+    #
+    # With no preempting task none of this happens: take the lock, release it.
+
+    def _preempt_is_pending(self, session_key: str) -> bool:
+        return bool(self._preempt_pending.get(session_key))
+
+    async def _enter_execution(self, task: _RuntimeTask, lock: asyncio.Lock) -> None:
+        """Wait for the session's turn. Returns holding ``lock``."""
+        session_key = task.envelope.session_key
+        await lock.acquire()
+        handed = False
+        while True:
+            if task.task_id in self._preempt_pending.get(session_key, ()):
+                break
+            if task.cancel_requested or task.terminal_emitted:
+                # Only here to record its end: nothing to keep in order.
+                break
+            waiting = self._stepped_aside.get(session_key)
+            if not self._preempt_is_pending(session_key) and (handed or not waiting):
+                break
+            entry = (task, asyncio.get_running_loop().create_future())
+            if waiting is None:
+                waiting = self._stepped_aside[session_key] = deque()
+            self._stepped_aside_locks[session_key] = lock
+            if handed:
+                # It was first in line and still is.
+                waiting.appendleft(entry)
+            else:
+                waiting.append(entry)
+            self._pass_execution(session_key, lock)
+            try:
+                await entry[1]
+            except asyncio.CancelledError:
+                if entry[1].done() and not entry[1].cancelled():
+                    # Handed the turn in the instant it was cancelled.
+                    self._pass_execution(session_key, lock)
+                else:
+                    self._forget_stepped_aside(session_key, entry)
+                raise
+            handed = True
+        self._clear_preempt_pending(task)
+        self._turn_holders[session_key] = task
+
+    def _leave_execution(self, task: _RuntimeTask, lock: asyncio.Lock) -> None:
+        """Give the session's turn up: to whoever stepped aside, else to the lock."""
+        session_key = task.envelope.session_key
+        if self._turn_holders.get(session_key) is task:
+            self._turn_holders.pop(session_key, None)
+        self._pass_execution(session_key, lock)
+
+    def _pass_execution(self, session_key: str, lock: asyncio.Lock) -> None:
+        """The caller holds ``lock`` and is done with it."""
+        if not self._preempt_is_pending(session_key):
+            waiting = self._stepped_aside.get(session_key)
+            while waiting:
+                _task, handover = waiting.popleft()
+                if not waiting:
+                    self._stepped_aside.pop(session_key, None)
+                    self._stepped_aside_locks.pop(session_key, None)
+                if not handover.done():
+                    # The lock stays taken: it is theirs now.
+                    handover.set_result(None)
+                    return
+        lock.release()
+
+    def _forget_stepped_aside(
+        self, session_key: str, entry: tuple[_RuntimeTask, asyncio.Future[None]]
+    ) -> None:
+        waiting = self._stepped_aside.get(session_key)
+        if not waiting:
+            return
+        try:
+            waiting.remove(entry)
+        except ValueError:
+            return
+        if not waiting:
+            self._stepped_aside.pop(session_key, None)
+            self._stepped_aside_locks.pop(session_key, None)
+
+    def _clear_preempt_pending(self, task: _RuntimeTask) -> None:
+        """*task* took its turn or ended without one: nobody waits for it any more."""
+        session_key = task.envelope.session_key
+        pending = self._preempt_pending.get(session_key)
+        if not pending or task.task_id not in pending:
+            return
+        pending.discard(task.task_id)
+        if pending:
+            return
+        self._preempt_pending.pop(session_key, None)
+        lock = self._stepped_aside_locks.get(session_key)
+        if lock is None or lock.locked() or not self._stepped_aside.get(session_key):
+            # Nobody stands aside, or the turn's holder will hand it on.
+            return
+        # The preempting task ended before it ran and the turn is free: take
+        # it for the tasks that stepped aside, or they would wait forever.
+        try:
+            resume = asyncio.ensure_future(self._resume_stepped_aside(session_key, lock))
+        except RuntimeError:
+            return
+        self._finalizers.add(resume)
+        resume.add_done_callback(self._finalizers.discard)
+
+    async def _resume_stepped_aside(self, session_key: str, lock: asyncio.Lock) -> None:
+        await lock.acquire()
+        self._pass_execution(session_key, lock)
 
     async def status(self, task_id: str) -> AgentTaskRecord:
         record = await self._storage.get_agent_task(task_id)
@@ -2253,7 +2475,8 @@ class TaskRuntime:
         execution_lock: asyncio.Lock,
     ) -> None:
         try:
-            async with execution_lock:
+            await self._enter_execution(task, execution_lock)
+            try:
                 if task.cancel_requested:
                     reason = "overflow_drop" if task.overflow_dropped else "user_cancel"
                     terminal_reason = (
@@ -2336,6 +2559,8 @@ class TaskRuntime:
                         await self._stop_running_heartbeat(heartbeat_task)
                     if task.acquired_slot:
                         await self._release_slot(task)
+            finally:
+                self._leave_execution(task, execution_lock)
         except asyncio.CancelledError:
             if task.steered_into is not None and task.terminal_emitted:
                 # A running turn took this message; its task already ended.
@@ -2920,6 +3145,7 @@ class TaskRuntime:
             task.terminal_emitted = True
             task.status = status
             self._remove_pending(task)
+            self._clear_preempt_pending(task)
             if self._running_by_session.get(task.envelope.session_key) is task:
                 self._running_by_session.pop(task.envelope.session_key, None)
             self._tasks.pop(task.task_id, None)

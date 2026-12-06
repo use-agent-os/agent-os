@@ -357,6 +357,87 @@ async def stop_descendants(task_runtime: Any, session_manager: Any, session_key:
     return stopped + [key for key, _runs in ended if key not in stopped]
 
 
+async def _turn_children(
+    task_runtime: Any, session_manager: Any, session_key: str, task_id: str
+) -> list[str]:
+    """The child sessions turn ``task_id`` of ``session_key`` spawned that are not over.
+
+    From the runtime (their live runs name the turn) and from the session rows
+    (a child that waits for children of its own has no run, but its row records
+    the turn that spawned it).
+    """
+    keys: list[str] = []
+    of_task = getattr(task_runtime, "child_session_keys_of_task", None)
+    if callable(of_task):
+        keys.extend(canonicalize_session_key(key) for key in of_task(task_id))
+    get_session = getattr(session_manager, "get_session", None)
+    if not callable(get_session):
+        return keys
+    for key in await _spawned_children(session_manager, session_key):
+        if key in keys:
+            continue
+        try:
+            row = await get_session(key)
+        except Exception:
+            log.debug("sessions.preempt.child_row_failed", child=key, exc_info=True)
+            continue
+        origin = getattr(row, "origin", None) if row is not None else None
+        if isinstance(origin, dict) and origin.get("parent_task_id") == task_id:
+            keys.append(key)
+    return keys
+
+
+async def stop_turn_children(
+    task_runtime: Any, session_manager: Any, session_key: str, task_id: str
+) -> list[str]:
+    """Stop what turn ``task_id`` of ``session_key`` started, and everything under it.
+
+    For a turn that is replaced while it runs (``TaskRuntime.preempt``): the
+    subagents and harness children it spawned have nobody left to answer. The
+    session's other children -- an earlier turn's, still owed a wake -- are
+    left alone. Stopped as under an abort: live runs are cancelled deepest
+    first, sessions waiting for children of their own are ended, and none of
+    them wakes its parent. Returns the session keys stopped. Does not wait.
+    """
+    session_key = canonicalize_session_key(session_key)
+    acp = _acp_manager()
+    children: list[str] = []
+    waiting: list[str] = []
+    for child in await _turn_children(task_runtime, session_manager, session_key, task_id):
+        live = bool(task_runtime.active_task_ids(child)) or _acp_turn_active(acp, child)
+        waits = await _awaits_its_end(session_manager, child)
+        if not (live or waits):
+            continue
+        if live and child not in children:
+            children.append(child)
+        if waits and child not in waiting:
+            waiting.append(child)
+        below, below_waiting = await _walk_descendants(task_runtime, session_manager, child)
+        children.extend(key for key in below if key not in children)
+        waiting.extend(key for key in below_waiting if key not in waiting)
+    if not children and not waiting:
+        return []
+    child_runs = {child: list(task_runtime.active_task_ids(child)) for child in children}
+    stopped: list[str] = []
+    for child in reversed(children):
+        try:
+            await _cancel_child_runs(task_runtime, [child], child_runs, acp)
+        except Exception:
+            log.warning("run_abort.stop_child_failed", child=child, exc_info=True)
+            continue
+        stopped.append(child)
+    _cancel_pending_approvals(children)
+    ended = await _end_waiting_sessions(
+        task_runtime,
+        session_manager,
+        waiting,
+        root=session_key,
+        source=PARENT_ABORT_SOURCE,
+        reason=PARENT_ABORT_SOURCE,
+    )
+    return stopped + [key for key, _runs in ended if key not in stopped]
+
+
 async def stop_child_sessions(
     task_runtime: Any,
     session_manager: Any,
