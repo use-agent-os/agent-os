@@ -14,6 +14,28 @@ from agentos.engine.commands import Surface
 GATEWAY_ROW_UNREADABLE = (
     "Could not read this approval from the gateway; answer it in the web console's Approvals."
 )
+#: Shown instead of a prompt for an approval another session raised.
+OTHER_SESSIONS_APPROVAL = (
+    "This approval belongs to another session; answer it in the web console's Approvals."
+)
+
+
+def _belongs_to(row: dict[str, Any], session_key: str) -> bool:
+    """Whether *row* was raised in *session_key* or a session under it (its audience)."""
+    from agentos.session.keys import canonicalize_session_key
+
+    mine = canonicalize_session_key(session_key)
+    keys = [row.get("sessionKey"), *(row.get("audienceSessionKeys") or [])]
+    return any(isinstance(k, str) and k and canonicalize_session_key(k) == mine for k in keys)
+
+
+def _notice(text: str, live: Any) -> None:
+    live.stop()
+    try:
+        console.print()
+        console.print(f"[yellow]{text}[/yellow]")
+    finally:
+        live.start()
 
 
 async def _gateway_row(
@@ -40,8 +62,13 @@ async def maybe_handle_approval(
     elevated_state: dict[str, str | None] | None = None,
     *,
     surface: Surface = Surface.CLI_GATEWAY,
+    session_key: str | None = None,
 ) -> None:
-    """Prompt for approval or render a blocking notice for a tool result."""
+    """Prompt for approval or render a blocking notice for a tool result.
+
+    With a gateway client, the prompt is the gateway's row for the id, and
+    only one raised in *session_key* (or a session under it) is asked.
+    """
     payload: dict[str, Any]
     if isinstance(result, str):
         try:
@@ -82,12 +109,11 @@ async def maybe_handle_approval(
     via_gateway, shown = await _gateway_row(resolver, approval_id)
     if via_gateway and shown is None:
         # No row to check the tool result's words against: ask nothing on them.
-        live.stop()
-        try:
-            console.print()
-            console.print(f"[yellow]{GATEWAY_ROW_UNREADABLE}[/yellow]")
-        finally:
-            live.start()
+        _notice(GATEWAY_ROW_UNREADABLE, live)
+        return
+    if shown is not None and session_key and not _belongs_to(shown, session_key):
+        # A tool result in this chat named another session's prompt.
+        _notice(OTHER_SESSIONS_APPROVAL, live)
         return
     if shown is not None:
         # The gateway's row decides: only a tool's own gate words a warning

@@ -235,3 +235,55 @@ async def test_with_a_gateway_the_tool_results_command_is_never_shown_nor_answer
     await approval_mod.maybe_handle_approval(payload, _FakeLive(), client.resolve_approval)
     out = buffer.getvalue()
     assert "ls -la /srv" not in out and "(not shown)" in out
+
+
+async def test_an_approval_of_another_session_is_not_asked_in_this_chat(monkeypatch) -> None:
+    buffer = StringIO()
+    monkeypatch.setattr(
+        approval_mod,
+        "console",
+        Console(file=buffer, force_terminal=False, width=200, highlight=False),
+    )
+    asked: list[str] = []
+
+    async def _prompt(question: str, **_kwargs) -> str:
+        asked.append(question)
+        return "o"
+
+    monkeypatch.setattr(approval_mod, "prompt_approval", _prompt)
+
+    class _Client:
+        def __init__(self, row: dict) -> None:
+            self.row = row
+            self.resolved: list[tuple] = []
+
+        async def pending_approval(self, approval_id: str) -> dict | None:
+            return self.row
+
+        async def resolve_approval(self, *args, **kwargs) -> None:
+            self.resolved.append(args)
+
+    payload = {"status": "approval_required", "approval_id": "p1", "command": "ls"}
+    theirs = {"id": "p1", "command": "rm -rf ~", "sessionKey": "agent:main:webchat:t"}
+    client = _Client(theirs)
+    await approval_mod.maybe_handle_approval(
+        payload, _FakeLive(), client.resolve_approval, session_key="agent:main:webchat:s"
+    )
+    out = buffer.getvalue()
+    assert approval_mod.OTHER_SESSIONS_APPROVAL in out and "rm -rf ~" not in out
+    assert asked == [] and client.resolved == []
+
+    # Its own, or one raised under it (its audience), is asked.
+    child = {
+        "id": "p1",
+        "command": "make test",
+        "sessionKey": "agent:main:subagent:c1",
+        "audienceSessionKeys": ["agent:main:subagent:c1", "agent:main:webchat:s"],
+    }
+    for row in ({**theirs, "sessionKey": "agent:main:webchat:s"}, child):
+        client = _Client(row)
+        await approval_mod.maybe_handle_approval(
+            payload, _FakeLive(), client.resolve_approval, session_key="agent:main:webchat:s"
+        )
+        assert client.resolved == [("p1", True)]
+    assert len(asked) == 2
