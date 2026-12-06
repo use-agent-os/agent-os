@@ -589,7 +589,11 @@ class ProactiveCompactionScheduler:
         )
         kept_entries: list[dict[str, Any]] = []
         for entry in transcript[tail_index:]:
-            kept: dict[str, Any] = {"role": entry.role, "content": entry.content}
+            kept: dict[str, Any] = {
+                "message_id": entry.message_id,
+                "role": entry.role,
+                "content": entry.content,
+            }
             if entry is transcript[-1]:
                 kept["provider_messages"] = reset_record
             kept_entries.append(kept)

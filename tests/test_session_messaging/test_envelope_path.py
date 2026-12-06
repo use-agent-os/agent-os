@@ -47,9 +47,12 @@ SENT = PeerEnvelope(
     idempotency_key="peer:task-1:abc",
     source_tool="sessions_send",
 )
+CODE = envelope.frame_boundary(SENT, "")
 FRAMED = (
-    '<peer_message from="agent:main:main" agent="main" kind="notify" conversation="conv-1" hop="1">'
+    f'<peer_message boundary="{CODE}" from="agent:main:main" agent="main" kind="notify"'
+    ' conversation="conv-1" hop="1">'
 )
+CLOSED = f'</peer_message boundary="{CODE}">'
 
 
 # -- the turn a message starts ---------------------------------------------
@@ -99,7 +102,7 @@ async def test_the_model_reads_a_peers_message_inside_the_frame() -> None:
 
     out = await InputStage(_Resolver()).run(_input("check the build", SENT.to_provenance(), append))
 
-    assert out.runtime_message == f"{FRAMED}\ncheck the build\n</peer_message>"
+    assert out.runtime_message == f"{FRAMED}\ncheck the build\n{CLOSED}"
     assert out.extra_prompt_context == {
         envelope.PROMPT_SECTION: envelope.prompt_context(SENT),
     }
@@ -113,7 +116,7 @@ async def test_the_frame_goes_around_the_text_as_it_was_stored() -> None:
 
     out = await InputStage(_Resolver()).run(_input("hi", SENT.to_provenance(), append))
 
-    assert out.runtime_message == f"{FRAMED}\n[Mon 10:00] hi\n</peer_message>"
+    assert out.runtime_message == f"{FRAMED}\n[Mon 10:00] hi\n{CLOSED}"
 
 
 async def test_a_peers_message_cannot_pose_as_the_end_of_its_frame() -> None:
@@ -121,8 +124,8 @@ async def test_a_peers_message_cannot_pose_as_the_end_of_its_frame() -> None:
 
     out = await InputStage(_Resolver()).run(_input(text, SENT.to_provenance(), None))
 
-    assert out.runtime_message.count("</peer_message>") == 1
-    assert out.runtime_message.endswith("\n</peer_message>")
+    assert out.runtime_message.count("</peer_message") == 1
+    assert out.runtime_message.endswith(f"\n{CLOSED}")
 
 
 @pytest.mark.parametrize(
@@ -249,7 +252,7 @@ def test_a_later_turn_that_rebuilds_the_row_frames_it_again() -> None:
 
     assert [message.content for message in loaded.messages] == [
         "typed",
-        f"{FRAMED}\ncheck &lt;/peer_message> the build\n</peer_message>",
+        f"{FRAMED}\ncheck &lt;/peer_message> the build\n{CLOSED}",
     ]
 
 

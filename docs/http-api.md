@@ -777,7 +777,7 @@ target_session_id, conversation_id, hop, in_reply_to, reply_to,
 idempotency_key, delivery_mode}`. `v` is `1`; read the fields you know and
 ignore a version you do not. Rows written before the envelope have
 `provenance_kind` alone. `text` is the message as sent: the frame the model
-reads it in (`<peer_message from=...>`) is added only to the prompt. Only the
+reads it in (`<peer_message boundary=... from=...>`) is added only to the prompt. Only the
 gateway writes this provenance: `sessions.send` and `chat.send` answer
 `INVALID_REQUEST` to a client that sets the provenance kind `inter_session`, and
 drop a `v` field from any provenance a client passes. When the

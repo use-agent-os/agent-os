@@ -1089,7 +1089,14 @@ async def send_to_acp_session(
         reopen = {"status": "running", "ended_at": None}
     await _write(**reopen)
 
-    if parent_key:
+    # Only the parent's own follow-up is the child's next task. Anyone else's
+    # message goes as a message between sessions: under its sender's name and
+    # inside a frame, never under the parent's.
+    # (A scheduled run reaches here only for a session its own run started.)
+    from_the_parent = bool(parent_key) and (
+        scheduled or (ctx is not None and ctx.session_key == parent_key)
+    )
+    if from_the_parent:
         envelope = build_subagent_route_envelope(
             session_key=session_key,
             parent_session_key=str(parent_key),

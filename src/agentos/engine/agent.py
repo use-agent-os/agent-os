@@ -4131,7 +4131,12 @@ class Agent:
         content = self._transcript_input_entry_content
         if self._transcript_input_entry_id is None or content is None:
             return None
-        return {"role": "user", "content": content}
+        # The row's id says which row this is when the compaction is persisted.
+        return {
+            "message_id": self._transcript_input_entry_id,
+            "role": "user",
+            "content": content,
+        }
 
     async def _preflight_context_overflow(
         self,

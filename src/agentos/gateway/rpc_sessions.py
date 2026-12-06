@@ -1324,6 +1324,9 @@ async def _sessions_send_impl(
     key = _require_key(params)
     if not isinstance(params, dict) or "message" not in params:
         raise ValueError("params.message is required")
+    # Refused here, before the send resets a session, stores an attachment or
+    # writes a row: a send that poses as another session changes nothing.
+    capture_controls = _normalize_memory_capture_controls(params)
 
     message_text: str = params["message"]
     source_hint = _normalize_session_send_source_hint(params)
@@ -1488,7 +1491,6 @@ async def _sessions_send_impl(
             )
             get_chat_unlocks().touch(*browser, key)
 
-    capture_controls = _normalize_memory_capture_controls(params)
     input_provenance = capture_controls["input_provenance"]
     if input_provenance is not None:
         input_provenance = dict(input_provenance)

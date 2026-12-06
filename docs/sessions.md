@@ -421,8 +421,9 @@ reported to its parent. Only an `archived` or `closed` session refuses.
 
 The receiving agent reads such a message inside a `<peer_message>` frame that
 names the sending session, and is told the text is another session's, not
-yours: it weighs it as a peer's request, with no more tool access than the
-sender had. The transcript keeps the text as sent, marked with who sent it;
+yours. Both tags of the frame carry a `boundary` code the sender never sees,
+so nothing in the text can end the frame early. The agent weighs the message
+as a peer's request, with no more tool access than the sender had. The transcript keeps the text as sent, marked with who sent it;
 the console shows it as "From session ...". The frame stays with the message:
 a later turn, a compaction summary and a coding harness all read it framed,
 and so does a message stored before the frame existed. Such a message is not
