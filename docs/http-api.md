@@ -874,16 +874,19 @@ child list without a lookup.
 
 The operator's own view. A connection the gateway recognises as an agent's is
 refused (`FORBIDDEN`, `activity.operator_required` /
-`sessions.operator_required`). A paired device or a browser session calls them
-without a signature: they read, or write only the operator's read marks and
-notes, and answer or run nothing. Times are epoch milliseconds.
+`sessions.operator_required`). A paired device calls them with its connect
+proof alone. A browser's passkey session calls all but one without a
+signature: they read, or write only the operator's read marks, and answer or
+run nothing. `sessions.diff_notes.set` it must sign, as it signs
+`chat.inject`: **Send notes** puts the notes in the session as your own
+message. Times are epoch milliseconds.
 
 | Method | Purpose |
 | --- | --- |
 | `activity.inbox` | What waits on you, newest first. Params: `limit` (default 100, at most 200), `includeRead` (also list read items, `read: true`). Answer: `{items, needsYou, unread, truncated, now}`. Also over HTTP ([`POST /api/v1/rpc`](#rpc-over-http)). |
 | `activity.mark_read` | Mark items read for every client and device: `ids` (at most 200) or `all: true`. Answer: `{marked}`. An approval or a question waits for an answer and leaves the inbox when answered: naming one answers `activity.needs_input` (`details.ids`); `all` skips them. |
 | `sessions.diff_notes.get` | Your line notes on a session's changes: `{sessionKey, notes, updatedAt}` (`updatedAt: 0` when there are none). |
-| `sessions.diff_notes.set` | Replace a session's notes (at most 200). With `baseUpdatedAt` (the `updatedAt` you last read), a write by another client since then answers `sessions.diff_notes_conflict` (`details.updatedAt`) and writes nothing. Other clients get `sessions.diff_notes.changed {sessionKey, updatedAt, by}`. |
+| `sessions.diff_notes.set` | Replace a session's notes (at most 200). With `baseUpdatedAt` (the `updatedAt` you last read, `0` for none), a write by another client since then answers `sessions.diff_notes_conflict` (`details.updatedAt`, `details.notes`) and writes nothing; the check and the write are one step, so of two writers on the same base exactly one wins. A note's `path` takes no line breaks or other control characters. Notes for one more session answer `sessions.diff_notes_full` once 1000 sessions hold notes. Other clients get `sessions.diff_notes.changed {sessionKey, updatedAt, by}`. Signed from a browser's passkey session. |
 
 An inbox item is `{id, kind, state, needsInput, read, createdAt, sessionKey,
 title, preview}` plus fields of its kind. `state` is `needs_you`, `done`,

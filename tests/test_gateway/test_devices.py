@@ -842,7 +842,7 @@ _OPERATOR_MARKERS = ("_require_operator", "_operator_only", "operator_required",
 _SAFE = "the safe direction: it only takes permission or access away"
 _READS = "reads, and returns no secret"
 _WORKSPACE = "the operator's own flows: no key, no wallet money, no configuration"
-_OWN_VIEW = "the operator's own inbox marks and diff notes: they answer and run nothing"
+_OWN_VIEW = "the operator's own inbox marks: they answer and run nothing"
 _UNSIGNED_OPERATOR_METHODS: dict[str, str] = {
     "devices.list": _READS,
     "operator.session.list": _READS,
@@ -852,7 +852,6 @@ _UNSIGNED_OPERATOR_METHODS: dict[str, str] = {
     "activity.inbox": _READS,
     "sessions.diff_notes.get": _READS,
     "activity.mark_read": _OWN_VIEW,
-    "sessions.diff_notes.set": _OWN_VIEW,
     "mcp.disconnect": _SAFE,
     "operator.session.forget": _SAFE,
     "operator.session.revoke": _SAFE,

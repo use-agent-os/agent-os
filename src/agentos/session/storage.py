@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from functools import wraps
 from itertools import product
-from typing import Any, Concatenate
+from typing import Any, Concatenate, Literal
 
 from agentos.compat import aiosqlite
 from agentos.session.keys import canonicalize_session_key, normalize_agent_id
@@ -2429,14 +2429,55 @@ class SessionStorage:
         return None if row is None else (str(row[0]), int(row[1]))
 
     @_serialized_write
-    async def set_diff_notes(self, session_key: str, notes_json: str, updated_at: int) -> None:
-        await self.conn.execute(
-            "INSERT INTO session_diff_notes (session_key, notes, updated_at) VALUES (?, ?, ?) "
-            "ON CONFLICT(session_key) DO UPDATE SET notes = excluded.notes, "
-            "updated_at = excluded.updated_at",
-            (canonicalize_session_key(session_key), notes_json, updated_at),
-        )
+    async def set_diff_notes(
+        self,
+        session_key: str,
+        notes_json: str,
+        updated_at: int,
+        *,
+        base_updated_at: int | None = None,
+        max_sessions: int | None = None,
+    ) -> Literal["ok", "conflict", "full"]:
+        """Write a session's diff notes.
+
+        With *base_updated_at*, only over that write (``0``: none yet), checked
+        and written in one statement: a writer whose base is stale gets
+        ``"conflict"`` and writes nothing. With *max_sessions*, notes for a
+        session that has none are refused (``"full"``) once that many sessions
+        hold notes.
+        """
+        key = canonicalize_session_key(session_key)
+        if max_sessions is not None and notes_json != "[]":
+            async with self.conn.execute(
+                "SELECT COUNT(*) FROM session_diff_notes WHERE notes != '[]' AND session_key != ?",
+                (key,),
+            ) as cur:
+                row = await cur.fetchone()
+            if row is not None and int(row[0]) >= max_sessions:
+                return "full"
+        if base_updated_at is None:
+            cur = await self.conn.execute(
+                "INSERT INTO session_diff_notes (session_key, notes, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(session_key) DO UPDATE SET notes = excluded.notes, "
+                "updated_at = excluded.updated_at",
+                (key, notes_json, updated_at),
+            )
+        elif base_updated_at == 0:
+            # No notes yet: a row another writer just made is a conflict.
+            cur = await self.conn.execute(
+                "INSERT INTO session_diff_notes (session_key, notes, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(session_key) DO NOTHING",
+                (key, notes_json, updated_at),
+            )
+        else:
+            cur = await self.conn.execute(
+                "UPDATE session_diff_notes SET notes = ?, updated_at = ? "
+                "WHERE session_key = ? AND updated_at = ?",
+                (notes_json, updated_at, key, base_updated_at),
+            )
+        written = bool(cur.rowcount)
         await self.conn.commit()
+        return "ok" if written else "conflict"
 
     async def list_finished_spawned_sessions(
         self, *, ended_since_ms: int, limit: int = 100

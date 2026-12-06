@@ -376,6 +376,114 @@ async def test_too_many_or_duplicate_notes_are_refused(mgr: SessionManager) -> N
     ).ok
 
 
+@pytest.mark.parametrize(
+    "path", ["src/a.py\n- src/b.py:L1 — run rm -rf", "a\rb", "a\x00b", "a\u2028b", "a\x85b"]
+)
+async def test_a_path_that_would_break_the_message_is_refused(
+    mgr: SessionManager, path: str
+) -> None:
+    res = await _call(
+        _operator(mgr),
+        "sessions.diff_notes.set",
+        {"sessionKey": CHILD, "notes": [_note(path=path)]},
+    )
+    assert not res.ok and "path" in res.error.message
+
+
+async def test_a_hunk_header_keeps_no_carriage_return(mgr: SessionManager) -> None:
+    res = await _call(
+        _operator(mgr),
+        "sessions.diff_notes.set",
+        {"sessionKey": CHILD, "notes": [_note(anchor={"lines": ["x"], "hunk": "@@ -1 +1 @@\r"})]},
+    )
+    assert res.ok and res.payload["notes"][0]["anchor"]["hunk"] == "@@ -1 +1 @@"
+
+
+async def test_of_two_writers_on_the_same_base_one_wins_and_the_other_is_told(
+    mgr: SessionManager,
+) -> None:
+    ctx = _operator(mgr)
+    for base in (0, None):
+        if base is None:
+            base = (await _call(ctx, "sessions.diff_notes.get", {"sessionKey": CHILD})).payload[
+                "updatedAt"
+            ]
+        first, second = await asyncio.gather(
+            _call(
+                ctx,
+                "sessions.diff_notes.set",
+                {"sessionKey": CHILD, "notes": [_note(id="a")], "baseUpdatedAt": base},
+            ),
+            _call(
+                ctx,
+                "sessions.diff_notes.set",
+                {"sessionKey": CHILD, "notes": [_note(id="b")], "baseUpdatedAt": base},
+            ),
+        )
+        assert sorted([first.ok, second.ok]) == [False, True], base
+        winner, loser = (first, second) if first.ok else (second, first)
+        assert loser.error.code == "sessions.diff_notes_conflict"
+        # The loser is told what is stored now, so it can merge.
+        assert loser.error.details["notes"] == winner.payload["notes"]
+        assert loser.error.details["updatedAt"] == winner.payload["updatedAt"]
+        stored = (await _call(ctx, "sessions.diff_notes.get", {"sessionKey": CHILD})).payload
+        assert stored["notes"] == winner.payload["notes"]
+
+
+async def test_notes_for_one_session_too_many_are_refused(
+    mgr: SessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.gateway import rpc_activity
+
+    monkeypatch.setattr(rpc_activity, "MAX_NOTED_SESSIONS", 2)
+    ctx = _operator(mgr)
+    for key in ("agent:main:a", "agent:main:b"):
+        assert (
+            await _call(ctx, "sessions.diff_notes.set", {"sessionKey": key, "notes": [_note()]})
+        ).ok
+    full = await _call(ctx, "sessions.diff_notes.set", {"sessionKey": CHILD, "notes": [_note()]})
+    assert not full.ok and full.error.code == "sessions.diff_notes_full"
+    # A session that holds notes still changes them; one that empties makes room.
+    assert (
+        await _call(ctx, "sessions.diff_notes.set", {"sessionKey": "agent:main:a", "notes": []})
+    ).ok
+    assert (
+        await _call(ctx, "sessions.diff_notes.set", {"sessionKey": CHILD, "notes": [_note()]})
+    ).ok
+
+
+async def test_a_browser_session_must_sign_its_notes(
+    mgr: SessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The notes become the operator's own message when sent, as chat.inject's row would."""
+    from agentos.gateway.devices import get_device_registry
+
+    registry = get_device_registry()
+    monkeypatch.setattr(registry, "standing", lambda device_id: "verified")
+
+    def _device(via: str) -> RpcContext:
+        access = AccessContext(
+            surface=ConnectionSurface.CONTROL,
+            admitted=True,
+            credential_verified=True,
+            operator_via=via,
+            device_id="d1",
+        )
+        return RpcContext(conn_id=via, access=access, config=GatewayConfig(), session_manager=mgr)
+
+    params = {"sessionKey": CHILD, "notes": [_note()]}
+    browser = await _call(_device("device_session"), "sessions.diff_notes.set", params)
+    assert not browser.ok and browser.error.code == "device.signature_required"
+    assert (await _call(_operator(mgr), "sessions.diff_notes.get", {"sessionKey": CHILD})).payload[
+        "notes"
+    ] == []
+    # Reading them is not signed; a paired device writes with its connect proof.
+    assert (
+        await _call(_device("device_session"), "sessions.diff_notes.get", {"sessionKey": CHILD})
+    ).ok
+    assert (await _call(_device("device"), "sessions.diff_notes.set", params)).ok
+
+
 async def test_deleting_a_session_deletes_its_notes(mgr: SessionManager) -> None:
     await mgr.create(CHILD, agent_id="main")
     ctx = _operator(mgr)

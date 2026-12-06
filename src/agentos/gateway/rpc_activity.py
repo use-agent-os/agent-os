@@ -9,6 +9,7 @@ view: an agent's connection is refused (``activity.operator_required``,
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
@@ -30,6 +31,10 @@ MAX_PATH_CHARS = 1024
 MAX_ANCHOR_LINES = 50
 MAX_ANCHOR_LINE_CHARS = 1000
 MAX_NOTE_ID_CHARS = 64
+#: How many sessions may hold notes at once; a session that has notes can always change them.
+MAX_NOTED_SESSIONS = 1000
+#: A note's path is one line of the message "Send notes" puts in the session.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 def _refuse_agent(ctx: RpcContext, code: str, what: str) -> None:
@@ -124,6 +129,8 @@ def _note(raw: Any, index: int) -> dict[str, Any]:
     path = raw.get("path")
     if not isinstance(path, str) or not 0 < len(path) <= MAX_PATH_CHARS:
         raise ValueError(f"{where}.path is a file path")
+    if _CONTROL.search(path):
+        raise ValueError(f"{where}.path has no line breaks or control characters")
     side = raw.get("side", "new")
     if side not in ("new", "old"):
         raise ValueError(f"{where}.side is new or old")
@@ -146,8 +153,10 @@ def _note(raw: Any, index: int) -> dict[str, Any]:
         raise ValueError(f"{where}.anchor.lines is a list of up to {MAX_ANCHOR_LINES} lines")
     stored_anchor: dict[str, Any] = {"lines": lines}
     hunk = anchor.get("hunk")
-    if isinstance(hunk, str) and len(hunk) <= MAX_ANCHOR_LINE_CHARS:
-        stored_anchor["hunk"] = hunk
+    if isinstance(hunk, str):
+        hunk = hunk.replace("\r", "")
+        if len(hunk) <= MAX_ANCHOR_LINE_CHARS and not _CONTROL.search(hunk):
+            stored_anchor["hunk"] = hunk
     note: dict[str, Any] = {
         "id": note_id,
         "path": path,
@@ -210,11 +219,17 @@ async def _handle_diff_notes_get(params: dict | None, ctx: RpcContext) -> dict[s
 async def _handle_diff_notes_set(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Replace a session's line notes (at most 200).
 
-    ``baseUpdatedAt`` is the ``updatedAt`` the client last read: when another
-    client wrote since, nothing is written and the call is refused
-    (``sessions.diff_notes_conflict``, with the stored notes in ``details``)
-    so the client merges and writes again. Other clients get
-    ``sessions.diff_notes.changed``.
+    ``baseUpdatedAt`` is the ``updatedAt`` the client last read (``0``: none
+    yet): when another client wrote since, nothing is written and the call is
+    refused (``sessions.diff_notes_conflict``, with the stored ``notes`` and
+    ``updatedAt`` in ``details``) so the client merges and writes again. The
+    check and the write are one statement, so of two writers on the same base
+    one wins and the other is told. Other clients get
+    ``sessions.diff_notes.changed``. Notes for a new session are refused
+    (``sessions.diff_notes_full``) once 1000 sessions hold notes.
+
+    A browser's passkey session must sign this request: the notes become the
+    operator's own message when sent (``device_classes``).
     """
     _refuse_agent(ctx, "sessions.operator_required", "Diff notes are the gateway owner's.")
     key = _session_key(params)
@@ -230,20 +245,31 @@ async def _handle_diff_notes_set(params: dict | None, ctx: RpcContext) -> dict[s
     storage = _storage(ctx)
     if storage is None or not callable(getattr(storage, "set_diff_notes", None)):
         raise RpcHandlerError("sessions.storage_unsupported", "No gateway database")
-    base = params.get("baseUpdatedAt")
-    if base is not None:
-        stored = await storage.get_diff_notes(key)
-        current = int(stored[1]) if stored is not None else 0
-        if _int(base) != current:
-            raise RpcHandlerError(
-                "sessions.diff_notes_conflict",
-                "Another client changed these notes; read them again",
-                details={"updatedAt": current},
-            )
-        updated_at = max(int(time.time() * 1000), current + 1)
-    else:
-        updated_at = int(time.time() * 1000)
-    await storage.set_diff_notes(key, json.dumps(notes, ensure_ascii=False), updated_at)
+    raw_base = params.get("baseUpdatedAt")
+    base = None if raw_base is None else _int(raw_base)
+    if raw_base is not None and base is None:
+        raise ValueError("params.baseUpdatedAt is the updatedAt last read")
+    now = int(time.time() * 1000)
+    updated_at = now if base is None else max(now, base + 1)
+    outcome = await storage.set_diff_notes(
+        key,
+        json.dumps(notes, ensure_ascii=False),
+        updated_at,
+        base_updated_at=base,
+        max_sessions=MAX_NOTED_SESSIONS,
+    )
+    if outcome == "full":
+        raise RpcHandlerError(
+            "sessions.diff_notes_full",
+            f"{MAX_NOTED_SESSIONS} sessions already hold notes; resolve or delete some first",
+        )
+    if outcome == "conflict":
+        current = await _handle_diff_notes_get({"sessionKey": key}, ctx)
+        raise RpcHandlerError(
+            "sessions.diff_notes_conflict",
+            "Another client changed these notes; read them again",
+            details={"updatedAt": current["updatedAt"], "notes": current["notes"]},
+        )
     await _broadcast_notes_changed(key, updated_at, getattr(ctx, "conn_id", None))
     return {"sessionKey": key, "notes": notes, "updatedAt": updated_at}
 
