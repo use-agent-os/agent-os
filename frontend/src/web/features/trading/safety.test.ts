@@ -137,6 +137,9 @@ describe('trading write guard', () => {
         'trading.dca.run',
         'trading.dca.stop',
         'trading.dca.update',
+        'trading.lp.add',
+        'trading.lp.collect',
+        'trading.lp.remove',
         'trading.orders.approve',
         'trading.orders.reject',
         'trading.send',
@@ -178,9 +181,9 @@ describe('trading write guard', () => {
 
   it('refuses a method off the list even on a paired browser', async () => {
     useDeviceGate.setState({ required: true, via: 'device_session' })
-    const rpc = new FakeRpc().handle('trading.lp.remove', {})
+    const rpc = new FakeRpc().handle('trading.unwrap', {})
     for (const method of [
-      'trading.lp.remove',
+      'trading.unwrap',
       'wallet.export',
       'trading.orders.list',
       'trading.quote',

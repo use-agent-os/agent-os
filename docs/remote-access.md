@@ -555,9 +555,16 @@ unit) and the slippage limit, or, when the request names none, that the
 gateway's own default applies (`[trading] default_slippage_pct`). A swap
 that names a token by symbol instead of by address is not signed. The form
 shows the same swap by symbol before that; the addresses in the sheet are
-the ones to check. The trading and
-wallet actions it does not have yet (liquidity, wallet changes) are not
-there to sign either; use the desktop app for those.
+the ones to check. A liquidity
+request names the position by its number (or, for a new one, the token's
+address, the fee tier, the deposit and the range as written, with what the
+notation means; a fee tier is read as the gateway reads it, so `500` is
+shown as 0.05% and `100` as 0.01%, and a range left empty or a bare `above`
+or `below` is shown as the 20% it defaults to) and says that it only creates an order: nothing moves
+until that order is approved, which is signed separately. The wallet
+actions it does not have yet (creating, importing, exporting, renaming or
+removing a wallet) are not there to sign either; use the desktop app for
+those.
 
 A passkey's signature says that you, on your device, confirmed the request
 the page showed. It does not make the page itself trustworthy: a script
@@ -629,10 +636,12 @@ your yes.
    token the money arrives as, the least that arrives, and through which
    bridge; a liquidity order says what is done to which position (open, add,
    remove a share or all, collect), the pool by its two token addresses, fee
-   and hook (a hook contract is called out), the range in ticks, the most
+   and hook (a hook contract is called out; the zero address is called the
+   chain's own coin), the range in ticks with the prices the gateway worked
+   out, the most
    that can be spent or the least that comes back per token, and every
-   allowance the order grants. A plan with a field the dialog does not know
-   is not signed. Prices, dollar amounts and percentages are shown to their
+   allowance the order grants. A plan with a field the dialog does not know,
+   or whose chain or slippage is not its order's, is not signed. Prices, dollar amounts and percentages are shown to their
    last digit, never rounded: `$0.0149` and `$0.0051` do not both read
    `$0.01`.
    A config write lists every setting it changes, in either shape the

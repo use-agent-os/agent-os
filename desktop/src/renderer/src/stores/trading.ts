@@ -214,6 +214,7 @@ const WRITE_GATES: Readonly<Record<TradingWrite, WriteGate>> = {
   'trading.sync': null,
   'trading.tokens.hide': null,
   'trading.probe': null,
+  'trading.lp.add': unknownWriteGate('trading.lp.add'),
   'trading.lp.collect': null,
   'trading.lp.remove': null,
   'trading.dca.create': createMandateGate,

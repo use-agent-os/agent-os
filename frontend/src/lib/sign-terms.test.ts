@@ -586,6 +586,121 @@ describe('sign-terms', () => {
       expect(lines('trading.bracket.fire', { bracketId: 'brk_1', leg: 'both' })).toBeNull()
     })
 
+    it('a liquidity write names the position and says that it only creates an order', () => {
+      const waits = 'This creates an order. Nothing moves until that order is approved.'
+      expect(
+        lines('trading.lp.collect', { chainId: 8453, tokenId: '77', initiator: 'manual' }),
+      ).toEqual(['Collect the fees of the liquidity position #77 on chain 8453', waits])
+      expect(lines('trading.lp.remove', { chainId: 8453, tokenId: '#77' })).toEqual([
+        'Remove all of the liquidity position #77 on chain 8453',
+        waits,
+      ])
+      expect(
+        lines('trading.lp.remove', { chainId: 8453, tokenId: 77, pct: 25, slippagePct: 1 }),
+      ).toEqual([
+        'Remove 25% of the liquidity position #77 on chain 8453',
+        'Slippage: up to 1%',
+        waits,
+      ])
+      for (const bad of [{ tokenId: 'abc' }, { tokenId: '0' }, { tokenId: '77', pct: 150 }])
+        expect(lines('trading.lp.remove', { chainId: 8453, ...bad })).toBeNull()
+      expect(lines('trading.lp.collect', { tokenId: '77' })).toBeNull()
+    })
+
+    it('a deposit names the token, the size, the range and the wallet', () => {
+      const waits = 'This creates an order. Nothing moves until that order is approved.'
+      const add = { chainId: 8453, token: T, usd: 100, range: 'pct:15', wallet: A }
+      expect(lines('trading.lp.add', { ...add, feePct: '0.3%', initiator: 'manual' })).toEqual([
+        'Open a liquidity position on chain 8453',
+        `Token: ${T}`,
+        'Paired with: NOT NAMED (the gateway picks the pool, and with it the other token)',
+        'Fee tier: 0.3% (3000 in the pool\'s units; written as "0.3%")',
+        'Deposit: about $100 in total, across both tokens',
+        'Range: 15% either side of the price when it is sent',
+        `From wallet: ${A}`,
+        waits,
+      ])
+      const open = lines('trading.lp.add', { ...add, range: undefined, quote: A })
+      expect(open).toContain(`Paired with: ${A}`)
+      expect(open).toContain('Fee tier: NOT NAMED (the gateway picks the pool)')
+      expect(open).toContain(
+        "Range: NOT NAMED (the gateway's default: 20% either side of the price)",
+      )
+      expect(lines('trading.lp.add', { ...add, range: 'above:30' })).toContain(
+        'Range: from just above the price, up 30% (the deposit is all the token)',
+      )
+      expect(lines('trading.lp.add', { ...add, range: 'mcap:2M-10M' })).toContain(
+        'Range: mcap:2M-10M (as written)',
+      )
+      // A symbol, no size, or no target: shown value by value instead.
+      expect(lines('trading.lp.add', { ...add, token: 'DEGEN' })).toBeNull()
+      expect(lines('trading.lp.add', { ...add, quote: 'USDC' })).toBeNull()
+      expect(lines('trading.lp.add', { ...add, usd: undefined })).toBeNull()
+      expect(lines('trading.lp.add', { chainId: 8453, usd: 100, wallet: A })).toBeNull()
+      expect(lines('trading.lp.add', { ...add, amountBase: '1e5' })).toBeNull()
+      expect(lines('trading.lp.add', { ...add, wallet: undefined })).toContain(
+        'From: no wallet is named (the gateway uses its primary wallet)',
+      )
+    })
+
+    it('adding to a position names it, and says whose wallet pays when none is named', () => {
+      const waits = 'This creates an order. Nothing moves until that order is approved.'
+      const top = { chainId: 8453, toPosition: '77', usd: 250 }
+      expect(lines('trading.lp.add', { ...top, wallet: A })).toEqual([
+        'Add to the liquidity position #77 on chain 8453',
+        'Deposit: about $250 in total, across both tokens',
+        `From wallet: ${A}`,
+        waits,
+      ])
+      for (const wallet of [undefined, null])
+        expect(lines('trading.lp.add', { ...top, wallet })).toEqual([
+          'Add to the liquidity position #77 on chain 8453',
+          'Deposit: about $250 in total, across both tokens',
+          'From: the wallet that owns the position (none is named)',
+          waits,
+        ])
+      expect(lines('trading.lp.add', { ...top, wallet: 'main' })).toBeNull()
+    })
+
+    it('reads a fee tier as the gateway does: a percent, or the pool units from 100 up', () => {
+      const add = { chainId: 8453, token: T, usd: 100, wallet: A }
+      const fee = (feePct: unknown) =>
+        lines('trading.lp.add', { ...add, feePct })?.find((l) => l.startsWith('Fee tier: ')) ?? null
+      expect(fee(0.05)).toBe('Fee tier: 0.05% (500 in the pool\'s units; written as "0.05")')
+      expect(fee('0.3')).toBe('Fee tier: 0.3% (3000 in the pool\'s units; written as "0.3")')
+      expect(fee(1)).toBe('Fee tier: 1% (10000 in the pool\'s units; written as "1")')
+      expect(fee(99)).toBe('Fee tier: 99% (990000 in the pool\'s units; written as "99")')
+      // From 100 up a whole number is the pool's own unit: 100 is 0.01%, not 100%.
+      expect(fee(100)).toBe('Fee tier: 0.01% (100 in the pool\'s units; written as "100")')
+      expect(fee('500')).toBe('Fee tier: 0.05% (500 in the pool\'s units; written as "500")')
+      expect(fee(3000)).toBe('Fee tier: 0.3% (3000 in the pool\'s units; written as "3000")')
+      // With a % it is a percent whatever its size.
+      expect(fee('100%')).toBe('Fee tier: 100% (1000000 in the pool\'s units; written as "100%")')
+      expect(fee(' Dynamic ')).toBe("Fee tier: dynamic (set by the pool's hook on each swap)")
+      for (const bad of ['cheap', '-1', '0.00001', '1e2', true, ['0.3'], '0'])
+        expect(lines('trading.lp.add', { ...add, feePct: bad }), String(bad)).toBeNull()
+    })
+
+    it('reads a range as the gateway does: nothing written and a bare side are 20%', () => {
+      const add = { chainId: 8453, token: T, usd: 100, wallet: A }
+      const range = (value: unknown) =>
+        lines('trading.lp.add', { ...add, range: value })?.find((l) => l.startsWith('Range: ')) ??
+        null
+      const unnamed = "Range: NOT NAMED (the gateway's default: 20% either side of the price)"
+      for (const nothing of [undefined, null, '', '   ']) expect(range(nothing)).toBe(unnamed)
+      expect(range('above')).toBe(
+        "Range: from just above the price, up 20% (the gateway's default width) (the deposit is all the token)",
+      )
+      expect(range(' Below ')).toBe(
+        "Range: from just below the price, down 20% (the gateway's default width) (the deposit is all the paired token)",
+      )
+      expect(range('below:12.5%')).toBe(
+        'Range: from just below the price, down 12.5% (the deposit is all the paired token)',
+      )
+      expect(range('full')).toBe('Range: the full range')
+      expect(range(20)).toBeNull()
+    })
+
     it('has no words for acting on something the request does not name', () => {
       const acts: [string, string, Record<string, unknown>][] = [
         ['trading.dca.run', 'mandateId', {}],

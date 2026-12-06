@@ -445,7 +445,7 @@ describe('describeSignRequest', () => {
         'Pool fee: 500 (0.05%), tick spacing 10',
         'Pool hook: none',
         'Pool id: 0x90333bb05c258fe0dddb2840ef66f1a05165aa7dac6815d24e807cc6ebd943a0',
-        'Range: ticks -201370 to -199350 (asked as pct:10)',
+        'Range: ticks -201370 to -199350, price 1,799.0749566441466 to 2,201.7720656042325 as the gateway worked it out (asked as pct:10)',
         `Spend at most: 24055344800029127 base units of ${T0} (expected 23817173069335769)`,
         `Spend at most: 52889309 base units of ${T1} (expected 52365652)`,
         `Allowance granted: 24055344800029127 base units of ${T0} to Permit2`,
@@ -466,7 +466,9 @@ describe('describeSignRequest', () => {
         return said.ok ? said.lines : []
       }
       expect(first('top_up')).toContain('Liquidity: ADD to the position #7001')
-      expect(first('top_up')).toContain('Range: ticks -201320 to -199320 (asked as position:7001)')
+      expect(first('top_up')).toContain(
+        'Range: ticks -201320 to -199320, price 1,808.092405398926 to 2,208.3869684547626 as the gateway worked it out (asked as position:7001)',
+      )
       const remove = first('remove')
       expect(remove).toContain('Liquidity: REMOVE 50% of the position #7001')
       expect(remove).toContain(
@@ -504,6 +506,40 @@ describe('describeSignRequest', () => {
       expect(hooked.lines).toContain('Warning: thin pool')
     })
 
+    it("calls the zero address in a pool the chain's own coin, wherever it is named", () => {
+      const ZERO = `0x${'0'.repeat(40)}`
+      const add = leg('add')
+      const pool = add.plan.pool as Record<string, unknown>
+      const key = pool.poolKey as Record<string, unknown>
+      const native = one({
+        ...add,
+        plan: {
+          ...add.plan,
+          token: { ...(add.plan.token as object), address: ZERO },
+          pool: { ...pool, poolKey: { ...key, currency0: ZERO } },
+          approvals: [],
+          oneSided: 'base',
+        },
+      })
+      expect(native.ok).toBe(true)
+      if (!native.ok) return
+      const own = `the chain's own coin (${ZERO})`
+      expect(native.lines).toContain(`Pool token 0: ${own}`)
+      expect(native.lines.some((l) => l.startsWith('Spend at most: ') && l.includes(own))).toBe(
+        true,
+      )
+      expect(native.lines).toContain(`One-sided: all in ${own}`)
+      // A range with no prices worked out is still its ticks.
+      const bare = one({
+        ...add,
+        plan: {
+          ...add.plan,
+          range: { ...(add.plan.range as object), priceLower: null, priceUpper: null },
+        },
+      })
+      expect(bare.ok && bare.lines).toContain('Range: ticks -201370 to -199350 (asked as pct:10)')
+    })
+
     it('refuses a plan it cannot word whole', () => {
       const add = leg('add')
       const remove = leg('remove')
@@ -515,6 +551,16 @@ describe('describeSignRequest', () => {
         ['a field nobody reads', plan({ recipient: OTHER })],
         ['a pool field nobody reads', plan({ pool: { ...(add.plan.pool as object), extra: 1 } })],
         ['another wallet in the plan', plan({ wallet: OTHER })],
+        ['a plan for another chain', plan({ chain: { ...(add.plan.chain as object), id: 1 } })],
+        ['a plan with no chain', plan({ chain: null })],
+        ['a plan with another slippage', plan({ slippagePct: 49 })],
+        ['a plan with no slippage under a leg that has one', plan({ slippagePct: null })],
+        ['a leg with another slippage than its plan', { ...add, slippagePct: 0.1 }],
+        ['a leg on another chain than its plan', { ...add, chainId: 10 }],
+        [
+          'a range price that is not a number',
+          plan({ range: { ...(add.plan.range as object), priceLower: '1' } }),
+        ],
         ['a plan of another op', plan({ op: 'remove' })],
         [
           "a token that is not the pool's",

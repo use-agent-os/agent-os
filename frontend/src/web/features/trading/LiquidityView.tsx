@@ -1,19 +1,24 @@
 import { Droplets } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webTrading'
 import { errorText, formatAmountCompact } from '@/views/trading/logic'
 import { formatRate, formatShare, mcapRange, positionTag } from '@/views/trading/liquidity-logic'
-import type { LpPosition } from '@/views/trading/types'
+import type { LpPosition, Wallet } from '@/views/trading/types'
 import { Badge } from '@/web/components/ui/badge'
 import { Card, CardHeader } from '@/web/components/ui/card'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { useLpBook } from './data'
+import { LpNewForm, LpRowActions, LpTopUpForm } from './LiquidityActions'
 import { Amount, ChainChip, Money, StatusBadge } from './parts'
 import { clampSym, clampText } from './safety'
+import { useCanWrite } from './writes'
 
 // Liquidity: the engine's book of Uniswap and Aerodrome positions for the
 // shown wallets, as a list. The book is a cached read; this page never asks
-// for a fresh chain scan, and collecting or removing stays in the desktop app.
+// for a fresh chain scan. Off a paired browser it only lists; on one, a
+// Uniswap v4 row can be collected, removed or added to, and a position opened
+// (`LiquidityActions.tsx`).
 
 function rangeText(p: LpPosition): string | null {
   const mcap = mcapRange(p)
@@ -24,7 +29,7 @@ function rangeText(p: LpPosition): string | null {
   return `${formatRate(lower)} – ${formatRate(upper)} ${clampSym(p.quote.symbol)}`
 }
 
-function Row({ p }: { p: LpPosition }) {
+function Row({ p, actions }: { p: LpPosition; actions?: ReactNode }) {
   const base = clampSym(p.token.symbol)
   const quote = clampSym(p.quote.symbol)
   const tag = positionTag(p)
@@ -80,12 +85,27 @@ function Row({ p }: { p: LpPosition }) {
           ) : null}
         </span>
       </td>
+      {actions === undefined ? null : <td data-col="actions">{actions}</td>}
     </tr>
   )
 }
 
-export function LiquidityView({ wallet }: { wallet?: string }) {
+export function LiquidityView({
+  wallets = [],
+  wallet,
+  onSubmitted = () => undefined,
+}: {
+  wallets?: readonly Wallet[]
+  wallet?: string
+  /** The engine made an order from a row or a form: the page moves to Orders. */
+  onSubmitted?: () => void
+}) {
   const book = useLpBook(wallet, true)
+  const canWrite = useCanWrite()
+  const [addingTo, setAddingTo] = useState<string | null>(null)
+  const opening = canWrite ? (
+    <LpNewForm wallets={wallets} wallet={wallet} onSubmitted={onSubmitted} />
+  ) : null
 
   if (book.isError && !book.data)
     return (
@@ -106,12 +126,16 @@ export function LiquidityView({ wallet }: { wallet?: string }) {
   const { positions, totals } = book.data
   if (positions.length === 0)
     return (
-      <EmptyState
-        icon={<Droplets />}
-        title={t('webTrading.liquidityEmpty')}
-        description={t('webTrading.liquidityEmptyBody')}
-      />
+      <div className="flex flex-col gap-4">
+        <EmptyState
+          icon={<Droplets />}
+          title={t('webTrading.liquidityEmpty')}
+          description={t('webTrading.liquidityEmptyBody')}
+        />
+        {opening}
+      </div>
     )
+  const target = canWrite ? (positions.find((p) => p.id === addingTo) ?? null) : null
 
   return (
     <div className="flex flex-col gap-4" data-testid="trd-liquidity">
@@ -152,7 +176,9 @@ export function LiquidityView({ wallet }: { wallet?: string }) {
       <Card asChild padding="none" className="trd-table-wrap">
         <section aria-label={t('webTrading.viewLiquidity')}>
           <CardHeader title={t('webTrading.viewLiquidity')} className="px-4 pt-4" />
-          <p className="trd-note px-4 pb-2">{t('webTrading.liquidityActionsNote')}</p>
+          <p className="trd-note px-4 pb-2">
+            {t(canWrite ? 'webTrading.liquidityActionsPaired' : 'webTrading.liquidityActionsNote')}
+          </p>
           <table className="trd-table" aria-label={t('webTrading.viewLiquidity')}>
             <thead>
               <tr>
@@ -171,16 +197,42 @@ export function LiquidityView({ wallet }: { wallet?: string }) {
                 <th scope="col" data-col="fees" className="trd-cell-num">
                   {t('webTrading.colFees')}
                 </th>
+                {canWrite ? (
+                  <th scope="col" data-col="actions" className="trd-cell-num">
+                    {t('webTrading.colActions')}
+                  </th>
+                ) : null}
               </tr>
             </thead>
             <tbody>
               {positions.map((p) => (
-                <Row key={p.id} p={p} />
+                <Row
+                  key={p.id}
+                  p={p}
+                  actions={
+                    canWrite ? (
+                      <LpRowActions
+                        position={p}
+                        onAdd={() => setAddingTo(p.id)}
+                        onSubmitted={onSubmitted}
+                      />
+                    ) : undefined
+                  }
+                />
               ))}
             </tbody>
           </table>
         </section>
       </Card>
+      {target ? (
+        <LpTopUpForm
+          key={target.id}
+          position={target}
+          onClose={() => setAddingTo(null)}
+          onSubmitted={onSubmitted}
+        />
+      ) : null}
+      {opening}
     </div>
   )
 }

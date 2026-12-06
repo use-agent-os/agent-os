@@ -235,7 +235,11 @@ export function TradingPage() {
             portfolio={portfolio.data}
           />
         ) : view === 'liquidity' ? (
-          <LiquidityView wallet={wallet || undefined} />
+          <LiquidityView
+            wallets={wallets.wallets}
+            wallet={wallet || undefined}
+            onSubmitted={() => setView('orders')}
+          />
         ) : view === 'markets' ? (
           <MarketsView chains={(status.data?.chains ?? []).map((c) => c.chainId)} />
         ) : portfolio.isError && !portfolio.data ? (
