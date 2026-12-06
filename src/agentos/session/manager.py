@@ -8,7 +8,7 @@ import json
 import os
 import re
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,6 +36,7 @@ from agentos.session.models import (
     ProjectNode,
     SessionContextState,
     SessionIntent,
+    SessionLifecycle,
     SessionNode,
     SessionStatus,
     SessionSummary,
@@ -223,6 +224,14 @@ def _transcript_preimage(entries: list[TranscriptEntry]) -> tuple[tuple[Any, ...
     )
 
 
+def _is_harness_session(node: Any, session_key: str) -> bool:
+    """A coding-harness (ACP) session: its ``lifecycle`` is the harness's to write."""
+    if is_acp_key(session_key):
+        return True
+    origin = getattr(node, "origin", None)
+    return isinstance(origin, dict) and origin.get("kind") == "acp"
+
+
 class SessionManager:
     """
     Orchestrates session lifecycle: create, resume, append, branch, archive, prune.
@@ -247,6 +256,7 @@ class SessionManager:
         self._time_prefix_tz = time_prefix_tz
         self._agent_registry = agent_registry
         self._task_runtime = task_runtime
+        self._harness_closer: Callable[[str, str], Awaitable[Any]] | None = None
         self._checkpoint_workspace_dir = (
             Path(checkpoint_workspace_dir).expanduser()
             if checkpoint_workspace_dir is not None
@@ -273,6 +283,17 @@ class SessionManager:
     def attach_task_runtime(self, task_runtime: Any) -> None:
         """Attach the TaskRuntime so kill_session can cancel running children."""
         self._task_runtime = task_runtime
+
+    def attach_harness_closer(
+        self, closer: Callable[[str, str], Awaitable[Any]] | None
+    ) -> None:
+        """Attach what closes a coding-harness session: ``closer(session_key, reason)``.
+
+        A harness session's ``lifecycle`` belongs to the harness
+        (``AcpSessionManager.close``); the cascade asks it to close the ones
+        under a session that ended.
+        """
+        self._harness_closer = closer
 
     def _resolve_time_prefix_tz(self) -> str:
         return self._time_prefix_tz or _resolve_local_tz_name()
@@ -464,6 +485,16 @@ class SessionManager:
         ``subagents.cascade_on_parent_kill`` policy (default True) so workflows
         that intentionally rely on orphan children completing can opt out.
         Children are killed first so the parent's KILLED status persists.
+        The cascade reaches everything under the session, at any depth: what
+        still runs is killed, and what already ended is closed
+        (:meth:`_cascade_kill_children`).
+
+        The session is closed with it (``lifecycle``), in the same write as
+        its end, except a coding-harness session: a killed harness turn is
+        resumed by the next message, and only closing the harness closes it
+        (:meth:`agentos.acp.manager.AcpSessionManager.close`). The cascade
+        does close the harness sessions under the session
+        (:meth:`_end_harness_child`).
 
         A subagent killed while it waits for its children has no turn whose
         end would tell its parent: it is reported as cancelled by *source*
@@ -484,7 +515,13 @@ class SessionManager:
         if node is not None and await self._cascade_on_kill(node):
             await self._cascade_kill_children(session_key)
 
-        finished = await self.finish(session_key, status=SessionStatus.KILLED)
+        # Killed for good, unlike a stopped turn (also ``killed``): it takes
+        # no further message.
+        finished = await self.finish(
+            session_key,
+            status=SessionStatus.KILLED,
+            lifecycle=None if _is_harness_session(node, session_key) else SessionLifecycle.CLOSED,
+        )
         if waiting:
             await end_waiting_session(
                 session_key, source=source, session_manager=self, task_runtime=self._task_runtime
@@ -504,14 +541,37 @@ class SessionManager:
         # Default: cascade. Matches AgentSubagentDefaults.cascade_on_parent_kill.
         return True
 
-    async def _cascade_kill_children(self, parent_session_key: str) -> None:
+    async def close_session(
+        self, session_key: str, *, source: str = "agent_tool_kill"
+    ) -> SessionNode:
+        """Close a session whose run is already over, with everything under it.
+
+        What :meth:`kill_session` is to a running subagent: the session takes
+        no further message, a turn a later message started on it is stopped,
+        and the cascade reaches its children. The row's record of how its run
+        ended (status, times) is left as it is. Raises ``KeyError`` when the
+        session is gone.
+        """
+        session_key = canonicalize_session_key(session_key)
+        node = await self._storage.get_session(session_key)
+        if node is None:
+            raise KeyError(f"Session not found: {session_key}")
+        await self._cancel_task_runtime(session_key, reason=source)
+        if await self._cascade_on_kill(node):
+            await self._cascade_kill_children(session_key)
+        if not _is_harness_session(node, session_key):
+            await self._storage.set_session_lifecycle(session_key, SessionLifecycle.CLOSED)
+            node.lifecycle = SessionLifecycle.CLOSED
+        return node
+
+    async def _children_of(self, parent_session_key: str) -> list[SessionNode]:
+        """Every session *parent_session_key* spawned, whatever its status."""
         children: list[SessionNode] = []
         page = 0
         page_size = 100
         while True:
             try:
                 batch = await self._storage.list_sessions(
-                    status=str(SessionStatus.RUNNING),
                     spawned_by=parent_session_key,
                     limit=page_size,
                     offset=page * page_size,
@@ -524,16 +584,68 @@ class SessionManager:
             if len(batch) < page_size:
                 break
             page += 1
-        for child in children:
-            child_key = getattr(child, "session_key", None)
+        return children
+
+    async def _cascade_kill_children(self, parent_session_key: str) -> None:
+        """End everything *parent_session_key* spawned, at any depth.
+
+        A child still running is killed (:meth:`kill_session`, which goes on
+        to its own children). A child whose run ended keeps the record of that
+        run and is closed (:meth:`close_session`): it would otherwise go on
+        taking messages under a parent that is gone, and a turn such a message
+        started is stopped. Its own children are reached through it, so a
+        grandchild busy under an idle child is not missed. A child already
+        closed may have been closed on its own, with no cascade, so the
+        cascade still goes on to its children (under the same
+        ``cascade_on_parent_kill`` rule as for any other child). A
+        coding-harness child is closed through the harness
+        (:meth:`_end_harness_child`).
+        """
+        for child in await self._children_of(parent_session_key):
+            child_key = canonicalize_session_key(getattr(child, "session_key", None))
             if not child_key:
                 continue
-            await self._cancel_task_runtime(child_key, reason="parent_session_kill")
+            status = str(getattr(getattr(child, "status", None), "value", None) or child.status)
+            closed = getattr(child, "lifecycle", SessionLifecycle.OPEN) == SessionLifecycle.CLOSED
             try:
-                await self.kill_session(child_key, source="parent_session_kill")
+                if _is_harness_session(child, child_key):
+                    if not closed:
+                        await self._end_harness_child(child_key, running=status == "running")
+                elif status == str(SessionStatus.RUNNING):
+                    await self._cancel_task_runtime(child_key, reason="parent_session_kill")
+                    await self.kill_session(child_key, source="parent_session_kill")
+                elif not closed:
+                    await self.close_session(child_key, source="parent_session_kill")
+                elif await self._cascade_on_kill(child):
+                    await self._cascade_kill_children(child_key)
             except KeyError:
                 # Child already gone — fine.
                 continue
+
+    async def _end_harness_child(self, session_key: str, *, running: bool) -> None:
+        """Close a coding-harness session under a session that ended.
+
+        Left open it would be resumed by the next message from any session
+        that reaches it, under a parent that is gone. The harness closes it
+        (process, ``origin.closed``, ``lifecycle``); when there is no harness
+        runtime, or closing it failed, the row is closed directly so that no
+        message is taken either way.
+        """
+        reason = "parent_session_kill"
+        if running:
+            await self._cancel_task_runtime(session_key, reason=reason)
+            await self.kill_session(session_key, source=reason)
+        if self._harness_closer is not None:
+            try:
+                await self._harness_closer(session_key, reason)
+            except Exception:  # noqa: BLE001 - the row is closed below either way
+                import structlog as _structlog
+
+                _structlog.get_logger(__name__).warning(
+                    "session.harness_close_failed", session_key=session_key, exc_info=True
+                )
+        if not await self._storage.set_session_lifecycle(session_key, SessionLifecycle.CLOSED):
+            raise KeyError(f"Session not found: {session_key}")
 
     async def wait_for_completion(
         self,
@@ -937,8 +1049,14 @@ class SessionManager:
         self,
         session_key: str,
         status: str = SessionStatus.DONE,
+        *,
+        lifecycle: SessionLifecycle | None = None,
     ) -> SessionNode:
-        """Mark a session as finished; set ended_at and runtime_ms."""
+        """Mark a session as finished; set ended_at and runtime_ms.
+
+        With *lifecycle* the session is also closed (or archived) in the same
+        write, so its end and its closing cannot be told apart by a crash.
+        """
         session_key = canonicalize_session_key(session_key)
         node = await self._storage.get_session(session_key)
         if node is None:
@@ -950,11 +1068,16 @@ class SessionManager:
         if node.started_at:
             node.runtime_ms = now - node.started_at
         # Only the end itself: the row as read above may be stale by now.
+        end: dict[str, Any] = {}
+        if lifecycle is not None:
+            end["lifecycle"] = SessionLifecycle(lifecycle)
+            node.lifecycle = end["lifecycle"]
         await self._storage.finish_session(
             session_key,
             status=status,
             ended_at=now,
             runtime_ms=node.runtime_ms if node.started_at else None,
+            **end,
         )
         # Finished, not gone: a later turn (a follow-up to a child, a resume)
         # continues the same stream, so its position and replay buffer stay.
@@ -1924,6 +2047,20 @@ class SessionManager:
         return len(to_delete)
 
     async def archive(self, session_key: str) -> None:
-        """Archive (soft-finish) a session by marking status=done."""
+        """Put a session away: it stays readable and takes no new message.
+
+        Its ``status`` is left alone: that is how its last run ended.
+        """
+        await self.set_lifecycle(session_key, SessionLifecycle.ARCHIVED)
+
+    async def set_lifecycle(self, session_key: str, lifecycle: str) -> None:
+        """Open, archive or close a session. Raises ``KeyError`` when it is gone."""
         session_key = canonicalize_session_key(session_key)
-        await self.finish(session_key, status=SessionStatus.DONE)
+        lifecycle = SessionLifecycle(lifecycle)
+        if not await self._storage.set_session_lifecycle(session_key, lifecycle):
+            raise KeyError(f"Session not found: {session_key}")
+
+    async def is_open(self, session_key: str) -> bool:
+        """Whether the session exists and still takes messages."""
+        node = await self._storage.get_session(canonicalize_session_key(session_key))
+        return node is not None and node.lifecycle == SessionLifecycle.OPEN

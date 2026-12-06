@@ -1498,6 +1498,30 @@ class TaskRuntime:
             if task.envelope.session_key == session_key and task.status not in TERMINAL_STATUSES
         ]
 
+    def has_unfinished_work(self, session_key: str) -> bool:
+        """Whether a turn is queued or running on ``session_key`` in this process.
+
+        Whatever started it: the session's own run, or a turn someone queued
+        on it later. The session row cannot answer this -- a subagent that
+        reported keeps its ``done`` row while a follow-up turn runs on it -- so
+        whoever stops or counts work asks here.
+        """
+        session_key = canonicalize_session_key(session_key)
+        return any(
+            task.envelope.session_key == session_key and task.status not in TERMINAL_STATUSES
+            for task in self._tasks.values()
+        )
+
+    def sessions_with_unfinished_work(self) -> builtins.list[str]:
+        """Keys of the sessions a turn is queued or running on, oldest turn first."""
+        keys: builtins.list[str] = []
+        for task in self._tasks.values():
+            if task.status in TERMINAL_STATUSES:
+                continue
+            if task.envelope.session_key not in keys:
+                keys.append(task.envelope.session_key)
+        return keys
+
     def active_child_session_keys(self, parent_session_key: str) -> builtins.list[str]:
         """Sessions with a live child run (subagent / ACP) spawned by the parent."""
         parent_session_key = canonicalize_session_key(parent_session_key)

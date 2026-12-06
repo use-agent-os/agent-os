@@ -1059,6 +1059,9 @@ async def _handle_sessions_list(params: dict | None, ctx: RpcContext) -> dict:
             "subject": getattr(s, "subject", None),
             "project_id": getattr(s, "project_id", None),
             "projectId": getattr(s, "project_id", None),
+            # open / archived / closed: whether it still takes messages,
+            # apart from how its last run ended (``status``).
+            "lifecycle": str(getattr(s, "lifecycle", None) or "open"),
             "pinned": getattr(s, "pinned_at", None) is not None,
             "pinned_at": getattr(s, "pinned_at", None),
             "pinnedAt": getattr(s, "pinned_at", None),
@@ -3356,6 +3359,7 @@ async def _handle_sessions_resolve(params: dict | None, ctx: RpcContext) -> dict
         "displayName": getattr(session, "display_name", None),
         "project_id": getattr(session, "project_id", None),
         "projectId": getattr(session, "project_id", None),
+        "lifecycle": str(getattr(session, "lifecycle", None) or "open"),
         "pinned": getattr(session, "pinned_at", None) is not None,
         "router_hold_tier": _router_hold_tier_for_session(ctx, session.session_key),
         "created_at": session.created_at,

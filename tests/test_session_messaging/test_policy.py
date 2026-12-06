@@ -209,6 +209,31 @@ async def test_a_send_decision_needs_the_subagent_policy() -> None:
         await _decide("send", _sessions(), _ctx(), WRITER, access=_access())
 
 
+@pytest.mark.parametrize("lifecycle", ["archived", "closed"])
+async def test_a_session_that_is_not_open_takes_no_message_but_can_be_read(
+    lifecycle: str,
+) -> None:
+    sessions = _sessions()
+    sessions.rows[OTHER_MAIN] = {"agent_id": "main", "status": "done", "lifecycle": lifecycle}
+
+    send = await _decide(
+        "send", sessions, _ctx(), OTHER_MAIN, access=_access(), resolve_subagent_policy=_policy()
+    )
+    read = await _decide("read", sessions, _ctx(), OTHER_MAIN, access=_access())
+
+    assert send == policy.Decision(
+        False, f"Session '{OTHER_MAIN}' is {lifecycle} and takes no new messages"
+    )
+    assert read.allowed
+
+
+@pytest.mark.parametrize("status", ["running", "done", "failed", "killed", "timeout"])
+def test_how_the_last_run_ended_does_not_close_a_session(status: str) -> None:
+    assert policy.lifecycle_denial(MAIN, {"status": status, "lifecycle": "open"}) is None
+    # A row from before the column is open.
+    assert policy.lifecycle_denial(MAIN, {"status": status}) is None
+
+
 async def test_an_unknown_action_is_an_error() -> None:
     with pytest.raises(ValueError, match="unknown session action"):
         await _decide(

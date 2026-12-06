@@ -2072,11 +2072,16 @@ async def test_a_child_reported_before_reports_were_marked_is_not_reported_again
     )
     await storage.conn.commit()
     assert await storage.get_child_report(writer) is None
-    # After the upgrade a message typed into its session is cut off by a
-    # crash, which leaves the session "running".
+    # A message typed into its session was cut off by a crash. That gateway
+    # still wrote such a turn onto the row (this one leaves a finished
+    # subagent's row alone), so the crash left the session "running".
     await rig.runtime.send(writer, f"{ASIDE} one more thing")
     await _until(lambda: len(team.asides) == 1, "the typed turn")
-    assert (await rig.manager.get_session(writer)).status == "running"
+    assert (await rig.manager.get_session(writer)).status == "done"
+    await storage.conn.execute(
+        "UPDATE sessions SET status = 'running' WHERE session_key = ?", (writer,)
+    )
+    await storage.conn.commit()
 
     rebooted = await _reboot(rig, rigs, storage)
     await _settled(rebooted)

@@ -1,7 +1,8 @@
 """Sending a message to another session: one entry point for every sender.
 
 The queued turn carries who sent it (provenance) and never more authority
-than the sender's; a session that does not exist, has ended, or is full is
+than the sender's. A session takes a message while it is open, however its
+last run ended; one that does not exist, is archived or closed, or is full is
 refused with an error the model may read.
 """
 
@@ -28,12 +29,15 @@ class TaskQueueFullError(Exception):
 
 
 class _Sessions:
-    def __init__(self, status: str | None = "running") -> None:
+    def __init__(self, status: str | None = "running", lifecycle: str = "open") -> None:
         self.status = status
+        self.lifecycle = lifecycle
         self.injected: list[tuple[str, str, Any]] = []
 
     async def get_session(self, session_key: str) -> Any:
-        return None if self.status is None else SimpleNamespace(status=self.status)
+        if self.status is None:
+            return None
+        return SimpleNamespace(status=self.status, lifecycle=self.lifecycle)
 
     async def inject_message(self, session_key: str, message: str, provenance: Any = None) -> bool:
         self.injected.append((session_key, message, provenance))
@@ -117,19 +121,46 @@ async def test_an_unknown_session_is_refused() -> None:
     assert runtime.calls == []
 
 
-@pytest.mark.parametrize("status", service.TERMINAL_SESSION_STATUSES)
-async def test_an_ended_session_is_refused(status: str) -> None:
+@pytest.mark.parametrize("status", ["done", "failed", "killed", "timeout"])
+async def test_an_open_session_takes_a_message_however_its_last_run_ended(status: str) -> None:
     runtime = _Runtime()
 
-    with pytest.raises(SessionNotOpenError, match=rf"is terminated \(status={status}\)"):
+    result = await service.send(
+        sessions=_Sessions(status=status),
+        runtime=runtime,
+        session_key=KEY,
+        message="hi",
+        authority=None,
+    )
+
+    assert result.status == "queued"
+    assert len(runtime.calls) == 1
+
+
+@pytest.mark.parametrize("lifecycle", ["archived", "closed"])
+async def test_a_session_that_is_not_open_is_refused(lifecycle: str) -> None:
+    runtime = _Runtime()
+
+    with pytest.raises(SessionNotOpenError, match=f"is {lifecycle} and takes no new messages"):
         await service.send(
-            sessions=_Sessions(status=status),
+            sessions=_Sessions(lifecycle=lifecycle),
             runtime=runtime,
             session_key=KEY,
             message="hi",
             authority=None,
         )
     assert runtime.calls == []
+
+
+async def test_a_row_from_before_lifecycle_is_open() -> None:
+    class _Old(_Sessions):
+        async def get_session(self, session_key: str) -> Any:
+            return SimpleNamespace(status="done")
+
+    result = await service.send(
+        sessions=_Old(), runtime=_Runtime(), session_key=KEY, message="hi", authority=None
+    )
+    assert result.status == "queued"
 
 
 async def test_a_full_queue_is_refused_in_words_the_model_can_act_on() -> None:

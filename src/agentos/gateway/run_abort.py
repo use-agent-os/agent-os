@@ -127,6 +127,42 @@ async def _spawned_children(session_manager: Any, parent_key: str) -> list[str]:
     return keys
 
 
+async def _busy_descendants(task_runtime: Any, session_manager: Any, root: str) -> list[str]:
+    """Sessions under *root*, at any depth, with a turn queued or running.
+
+    Found from the runtime's side, by following each busy session's
+    ``spawned_by`` up to *root*. The walk down from *root* cannot find them
+    all: a subagent that reported keeps its finished row while a message sent
+    to it later runs a turn, so neither the status filter of
+    :func:`_spawned_children` nor the runtime's child runs (that turn is not
+    one) sees it, and a session in between that is idle (a child that
+    reported, whose own child was sent a message) ends the walk above it.
+    """
+    busy = getattr(task_runtime, "sessions_with_unfinished_work", None)
+    get_session = getattr(session_manager, "get_session", None)
+    if not callable(busy) or not callable(get_session):
+        return []
+    keys: list[str] = []
+    for key in busy():
+        current = canonicalize_session_key(key)
+        if not current or current == root:
+            continue
+        for _depth in range(_MAX_DESCENDANT_DEPTH):
+            try:
+                row = await get_session(current)
+            except Exception:
+                log.debug("sessions.abort.busy_descendant_row_failed", child=key, exc_info=True)
+                break
+            spawned_by = getattr(row, "spawned_by", None) if row is not None else None
+            if not isinstance(spawned_by, str) or not spawned_by:
+                break
+            current = canonicalize_session_key(spawned_by)
+            if current == root:
+                keys.append(canonicalize_session_key(key))
+                break
+    return keys
+
+
 async def find_live_descendants(
     task_runtime: Any,
     session_manager: Any,
@@ -173,6 +209,8 @@ async def _walk_descendants(
     waiting: list[str] = []
     frontier = [canonicalize_session_key(session_key)]
     seen = set(frontier)
+    # Busy sessions the walk below may not come to, taken with the root's own.
+    busy_below = await _busy_descendants(task_runtime, session_manager, frontier[0])
     for _depth in range(_MAX_DESCENDANT_DEPTH):
         next_frontier: list[str] = []
         for parent in frontier:
@@ -183,6 +221,9 @@ async def _walk_descendants(
             for key in await _spawned_children(session_manager, parent):
                 if key not in candidates:
                     candidates.append(key)
+            if busy_below:
+                candidates.extend(key for key in busy_below if key not in candidates)
+                busy_below = []
             for child in candidates:
                 child = canonicalize_session_key(child)
                 if child in seen:

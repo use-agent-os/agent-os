@@ -22,6 +22,11 @@ Three layers, checked in this order:
 * ``subagents.allow_agents`` of the calling agent, for a cross-agent spawn or
   send.
 
+Apart from who is asking, a session takes a message from another session only
+while it is open (:func:`lifecycle_denial`): how its last run ended
+(``status``) does not matter, so an idle chat or a subagent that already
+reported is reachable.
+
 :meth:`AccessRules.decide` answers for one action without raising; the
 ``check_*`` methods raise :class:`~agentos.session_messaging.errors.AccessDeniedError`.
 """
@@ -43,6 +48,9 @@ _log = structlog.get_logger("agentos.tools.sessions")
 SubagentPolicyResolver = Callable[[Any, str], Awaitable[dict[str, Any]]]
 
 Action = Literal["read", "send"]
+
+#: ``sessions.lifecycle`` of a session that takes messages.
+LIFECYCLE_OPEN = "open"
 
 SEND_SCOPE_REFUSAL = (
     "From this context sessions_send can only reach this session and the sessions it spawned"
@@ -97,6 +105,28 @@ class KeyRules:
     normalize_agent: Callable[[str], str]
     #: How many ``spawned_by`` links a session can sit below another.
     max_spawn_depth: int
+
+
+def session_lifecycle(session: Any) -> str:
+    """The ``lifecycle`` of a session row; ``open`` for a row without one."""
+    value = row_field(session, "lifecycle")
+    value = getattr(value, "value", value)
+    return value if isinstance(value, str) and value else LIFECYCLE_OPEN
+
+
+def lifecycle_denial(session_key: str, session: Any) -> str | None:
+    """Why the session *session* takes no message from another session, or None.
+
+    ``status`` is not asked: it records how the latest run ended and flips
+    with every turn. An archived session was put away; a closed one was ended
+    for good (``subagents kill``, a cascade from its parent, a closed coding
+    harness). This stops agents and other sessions; what the operator types
+    into a session is not asked here.
+    """
+    lifecycle = session_lifecycle(session)
+    if lifecycle == LIFECYCLE_OPEN:
+        return None
+    return f"Session '{session_key}' is {lifecycle} and takes no new messages"
 
 
 def access_is_default(access: Any) -> bool:
@@ -365,7 +395,8 @@ class AccessRules:
 
         ``read`` is the visibility check alone; ``send`` adds the caller's own
         confinement and ``subagents.allow_agents``, and needs
-        ``resolve_subagent_policy``.
+        ``resolve_subagent_policy``. A send to a session that exists and is not
+        open is refused whoever asks.
         """
         if action == "read":
             denial = await self.visibility_denial(mgr, caller, session_key)
@@ -377,5 +408,13 @@ class AccessRules:
                 await self.check_send_authority(mgr, caller, session_key)
             except AccessDeniedError as exc:
                 return Decision(allowed=False, reason=str(exc))
+            try:
+                session = await mgr.get_session(session_key)
+            except (AttributeError, NotImplementedError):
+                session = None
+            if session is not None:
+                closed = lifecycle_denial(session_key, session)
+                if closed is not None:
+                    return Decision(allowed=False, reason=closed)
             return ALLOWED
         raise ValueError(f"unknown session action: {action!r}")

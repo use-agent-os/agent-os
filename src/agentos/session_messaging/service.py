@@ -12,6 +12,10 @@ The task runtime and the session manager are passed in by the caller (the
 tools hold the ones the gateway installed). The caller has already checked
 that it may reach the target (:mod:`agentos.session_messaging.policy`).
 Refusals are raised as :mod:`agentos.session_messaging.errors`.
+
+A session takes a message while it is open, whatever its ``status``: an idle
+chat (``done`` after every reply) and a subagent that already reported get a
+new turn. Only an archived or closed session refuses.
 """
 
 from __future__ import annotations
@@ -20,12 +24,10 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from .errors import QueueFullError, SessionNotFoundError, SessionNotOpenError
+from .policy import lifecycle_denial
 
 #: The provenance kind of a message another session sent.
 INTER_SESSION_KIND = "inter_session"
-
-#: Session statuses a send is refused for.
-TERMINAL_SESSION_STATUSES = ("done", "failed", "killed", "timeout")
 
 
 class TaskHandleLike(Protocol):
@@ -116,9 +118,9 @@ async def send(
     session = await sessions.get_session(session_key)
     if session is None:
         raise SessionNotFoundError(f"Session not found: {session_key}")
-    status = getattr(session, "status", "unknown")
-    if status in TERMINAL_SESSION_STATUSES:
-        raise SessionNotOpenError(f"Session '{session_key}' is terminated (status={status})")
+    closed = lifecycle_denial(session_key, session)
+    if closed is not None:
+        raise SessionNotOpenError(closed)
     if runtime is None:
         queued = await sessions.inject_message(session_key, message, provenance=INTER_SESSION_KIND)
         return SendResult(status="delivered", session_key=session_key, queued=queued)

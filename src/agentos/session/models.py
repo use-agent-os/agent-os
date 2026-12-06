@@ -19,6 +19,20 @@ class SessionStatus(StrEnum):
     TIMEOUT = "timeout"
 
 
+class SessionLifecycle(StrEnum):
+    """Whether a session still takes messages, apart from what its last turn did.
+
+    ``status`` records how the latest run ended and flips with every turn;
+    this does not. An ``open`` session takes a new message whatever its
+    status; an ``archived`` one was put away and a ``closed`` one was ended
+    for good (``subagents kill``, a cascade from its parent), and neither does.
+    """
+
+    OPEN = "open"
+    ARCHIVED = "archived"
+    CLOSED = "closed"
+
+
 class ChatType(StrEnum):
     DIRECT = "direct"
     GROUP = "group"
@@ -129,6 +143,9 @@ class SessionNode(SQLModel, table=True):
     forked_from_parent: bool = False
     spawn_depth: int = 0
     status: str = Field(default=SessionStatus.RUNNING)
+    # Whether the session still takes messages (``SessionLifecycle``). Written
+    # only by ``SessionStorage.set_session_lifecycle``.
+    lifecycle: str = Field(default=SessionLifecycle.OPEN)
 
     # Chat settings
     chat_type: str = Field(default=ChatType.UNKNOWN)

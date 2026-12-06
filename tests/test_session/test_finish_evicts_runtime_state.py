@@ -21,7 +21,13 @@ class _MemoryStorage:
         self._sessions[node.session_key] = node
 
     async def finish_session(
-        self, session_key: str, *, status: str, ended_at: int, runtime_ms: int | None
+        self,
+        session_key: str,
+        *,
+        status: str,
+        ended_at: int,
+        runtime_ms: int | None,
+        lifecycle: str | None = None,
     ) -> bool:
         node = self._sessions.get(session_key)
         if node is None:
@@ -29,6 +35,8 @@ class _MemoryStorage:
         node.status, node.ended_at, node.updated_at = status, ended_at, ended_at
         if runtime_ms is not None:
             node.runtime_ms = runtime_ms
+        if lifecycle is not None:
+            node.lifecycle = lifecycle
         return True
 
 

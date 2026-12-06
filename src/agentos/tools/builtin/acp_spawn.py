@@ -39,6 +39,7 @@ from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
 from agentos.permission_modes import public_mode_name
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
+from agentos.session_messaging import policy as messaging_policy
 from agentos.session_messaging import service as messaging_service
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import (
@@ -548,6 +549,7 @@ async def spawn_acp_session(
     acp_cfg = acp_config_of(gateway_config)
 
     ctx = current_tool_context.get()
+    await sessions_tool.refuse_spawn_after_report(mgr, ctx.session_key if ctx else None)
     scheduled = sessions_tool.waits_for_children_inline(ctx)
     grant = context_grant(ctx)
     if scheduled and grant is None:
@@ -1006,7 +1008,13 @@ async def send_to_acp_session(
     status = str(_field(session, "status") or "running")
     # A stopped turn leaves the row "killed" (the task-status mapping) but the
     # session open; only an operator close (origin.closed) ends it.
-    if origin_is_closed(origin, session_status=status):
+    # ... or a session whose row was closed while the harness could not be told
+    # (its closer failed, the gateway restarted): the row decides, as for any
+    # other session, or a message would reopen it.
+    if (
+        origin_is_closed(origin, session_status=status)
+        or messaging_policy.lifecycle_denial(session_key, session) is not None
+    ):
         raise SafeToolError(
             f"ACP session '{session_key}' is closed; spawn a new one (resume_session_id"
             " can continue the harness conversation)"
@@ -1232,6 +1240,7 @@ async def acp_subagent_action(
     else:
         origin.update(closed=True, closed_reason="agent_tool_kill", idle=False)
         await mgr.update(session_key, origin=origin)
+        await mgr.set_lifecycle(session_key, "closed")
     if status != "killed":
         await mgr.kill_session(session_key)
     return json.dumps(
