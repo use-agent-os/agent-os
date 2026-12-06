@@ -518,7 +518,7 @@ async def test_a_send_that_resets_the_chat_locks_it(owner: Browser) -> None:
     assert context_elevated(turn) == "on"
 
 
-@pytest.mark.parametrize("how", ["reset", "delete", "prune", "reaper"])
+@pytest.mark.parametrize("how", ["reset", "archive_reset", "truncate", "delete", "prune", "reaper"])
 async def test_every_way_the_session_layer_ends_a_chat_locks_it(
     owner: Browser, tmp_path: Path, how: str
 ) -> None:
@@ -539,6 +539,11 @@ async def test_every_way_the_session_layer_ends_a_chat_locks_it(
 
         if how == "reset":
             await manager.apply_intent(CHAT, SessionIntent.RESET_SAME_KEY)
+        elif how == "archive_reset":  # sessions.reset without the memory flush
+            await manager.rotate_session_id_archive_only(CHAT)
+        elif how == "truncate":
+            await manager.append_message(CHAT, "user", "hi")
+            assert (await manager.truncate(CHAT, max_messages=0))["truncated"]
         elif how == "delete":
             await manager.delete(CHAT)
         elif how == "prune":

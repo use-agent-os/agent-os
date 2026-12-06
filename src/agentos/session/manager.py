@@ -692,6 +692,8 @@ class SessionManager:
         node = await self._storage.get_session(session_key)
         if node is None:
             raise KeyError(f"Session not found: {session_key}")
+        # A chat that starts over is locked for every browser that unlocked it.
+        end_chat_unlocks(node.session_key)
         await self._archive_session_identity(node)
         await self._storage.invalidate_context_states(
             node.session_key,
@@ -1881,6 +1883,9 @@ class SessionManager:
             return {"truncated": False, "before_count": before_count, "after_count": before_count}
 
         recent = [] if max_messages == 0 else entries[-max_messages:]
+        # Cutting a chat's history locks it too: the unlock was for the chat
+        # the person saw.
+        end_chat_unlocks(node.session_key)
         await self._storage.delete_transcript(node.session_id)
         for entry in recent:
             await self._storage.append_transcript_entry(entry)
