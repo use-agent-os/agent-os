@@ -161,6 +161,11 @@ SESSION_REMEMBER_NAMESPACES = frozenset({"acp"})
 #: denied, never turned into a session elevation (and, not being ``exec``, never
 #: remembered as an "always allow" intent).
 NO_ELEVATION_NAMESPACES = frozenset({"acp", "acp_elicitation", "flow"})
+#: ``params`` keys only :meth:`ApprovalQueue.resolve` writes: what the answer
+#: was (the elevation it carried, "remember for this session", who denied it
+#: and why). A request arrives without them; one that names them had them
+#: dropped, so a caller cannot answer its own prompt in advance.
+GATEWAY_OWNED_PARAMS = frozenset({"elevatedMode", "rememberDecision", DENIAL_PARAMS_KEY})
 
 
 class ApprovalQueue:
@@ -419,8 +424,9 @@ class ApprovalQueue:
                 db_path=self._db_path, gateway_pid=gateway_pid, namespace=namespace
             )
         self._sweep()
-        payload = self._serialize_params(params or {})
-        audience = approval_delivery.audience_for((params or {}).get("sessionKey"))
+        params = {k: v for k, v in (params or {}).items() if k not in GATEWAY_OWNED_PARAMS}
+        payload = self._serialize_params(params)
+        audience = approval_delivery.audience_for(params.get("sessionKey"))
         audience_json = json.dumps(list(audience)) if audience else None
         while True:
             approval_id = uuid.uuid4().hex[:12]
@@ -444,7 +450,7 @@ class ApprovalQueue:
         entry = PendingApproval(
             approval_id=approval_id,
             namespace=namespace,
-            params=params or {},
+            params=params,
             created_at=now,
             expires_at=expires_at,
             audience_session_keys=audience,
@@ -617,8 +623,11 @@ class ApprovalQueue:
             elevated_mode = None
         if approved and elevated_mode in VALID_ELEVATED_MODES:
             params["elevatedMode"] = elevated_mode
-        if not approved and isinstance(denial, dict):
-            params[DENIAL_PARAMS_KEY] = denial
+        if not approved:
+            # This denial's record, or none: never one the row came with.
+            params.pop(DENIAL_PARAMS_KEY, None)
+            if isinstance(denial, dict):
+                params[DENIAL_PARAMS_KEY] = denial
         payload_json = self._serialize_params(payload) if isinstance(payload, dict) else None
         params_json = self._serialize_params(params)
         cursor = self._conn.execute(

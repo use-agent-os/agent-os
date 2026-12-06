@@ -2,7 +2,8 @@
 
 Whoever denies a prompt (the owner from the console, the desktop app or the
 RPC; a team coordinator with ``team_approvals``) may say why. The reason is
-stored on the approval row (``params["denial"]``) and reaches the worker only
+stored on the approval row (``params["denial"]``; only the answer writes it, a
+request that names it has it dropped) and reaches the worker only
 inside the denied call's own result, as ``Denied by <role>: <reason>``: never
 as a message in any transcript. It is cleaned to one line of plain text and
 capped first, and the role is one of :data:`DENIERS`, never caller text.
