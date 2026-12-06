@@ -217,3 +217,41 @@ async def test_sweep_timer_is_armed_after_a_turn_and_cancelled_at_shutdown(sessi
     await off.run_turn(KEY, "one")
     assert off._idle_timer is None
     await off.shutdown()
+
+
+async def test_a_turn_arriving_while_the_process_closes_waits_and_reloads(sessions) -> None:
+    """A turn that arrives while hibernation is stopping the process waits for the
+    close (the session lock), then starts the harness again and reloads the
+    conversation; it never runs on the handle being closed."""
+    await _acp_row(sessions)
+    runtime = FakeRuntime()
+    manager = _manager(runtime, sessions, persistent_idle_s=60)
+    await manager.run_turn(KEY, "one")
+    _loadable(runtime)
+
+    closing, finish_close = asyncio.Event(), asyncio.Event()
+    real_close = runtime.close
+
+    async def _slow_close(handle, *, discard: bool = False) -> None:
+        closing.set()
+        await finish_close.wait()
+        await real_close(handle, discard=discard)
+
+    runtime.close = _slow_close  # type: ignore[method-assign]
+    sweep = asyncio.create_task(manager.hibernate_idle(now=_later(61)))
+    await asyncio.wait_for(closing.wait(), 5)
+    turn = asyncio.create_task(manager.run_turn(KEY, "two"))
+    await asyncio.sleep(0.05)
+    # The turn is held until the old process is gone.
+    assert not turn.done()
+    assert [c[0] for c in runtime.calls].count("ensure_session") == 1
+
+    finish_close.set()
+    assert await asyncio.wait_for(sweep, 5) == [KEY]
+    await asyncio.wait_for(turn, 5)
+    assert runtime.closed == [("rec-1", False)]
+    ensures = [c[1] for c in runtime.calls if c[0] == "ensure_session"]
+    assert [s.resume_session_id for s in ensures] == [None, "sess-1"]
+    assert manager.live_count == 1
+    assert (await sessions.get_session(KEY)).origin["idle"] is False
+    await manager.shutdown()

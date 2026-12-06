@@ -495,6 +495,11 @@ anything.
   queued or running, no permission prompt or question is open and no child it
   started is still running; the session stays (`idle`) and its next turn
   starts the harness again and reloads the conversation with `session/load`.
+  Stopping the harness ends the background processes it started too (a dev
+  server or watcher it left running in its own shell): only the conversation
+  is reloaded, so the next turn starts them again if it needs them. Set
+  `persistent_idle_s = 0` for a harness whose background processes must keep
+  running between turns.
   `oneshot` sessions stop the process after every turn and stay resumable
   (`idle`) until you close them.
 - A turn that has to resume (a oneshot follow-up, a persistent session
