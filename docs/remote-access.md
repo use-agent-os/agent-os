@@ -539,7 +539,10 @@ asked, and anything more the answer does: always allowing requests like it,
 or switching the session to a mode where later commands run without asking.
 The signed answer names the digest, and the gateway refuses one whose digest
 is not that prompt's (`approval.terms_changed`), or whose prompt is no
-longer waiting (`approval.not_found`).
+longer waiting (`approval.not_found`). A request that names a command and,
+apart from it, a list of arguments that is not that command (only a program
+calling `exec.approval.request` can send one) is shown with both and a line
+in capitals saying so: which of the two runs is up to that program.
 
 The value of an environment variable is treated like a vault password. When
 a paired browser sets one (Settings, Environment, or a skill's missing key),
@@ -547,10 +550,14 @@ the request is signed before it is sent, the sheet names the variable and
 not its value, and the value travels beside the signature: it is not in the
 signed text, not hashed, and not in the audit row. The gateway refuses a
 signed `env.set` that carries its value inside what is signed
-(`device.secret_in_signed_params`). Other settings writes that hold a key
-(a provider key typed into a settings page, for one) are still signed whole:
-the sheet shows the key among the values, so read such a sheet where nobody
-is looking over your shoulder.
+(`device.secret_in_signed_params`). Showing a variable's value
+(`env.reveal`) is signed too, and the sheet names the variable. Other
+settings writes that hold a key (a provider key typed into a settings page,
+for one) are still signed whole, key included, but the sheet does not print
+it: a value under a key the gateway treats as secret (`api_key`, `token`,
+`password`, names ending in `_token`, `_secret`, `_password`, `_api_key`,
+and the like) is named by its length, and an address under `rpc_urls` by
+its host and the count of what follows.
 
 The web console's Trading page offers a paired browser the first of these:
 approving or rejecting what waits for you (orders, recurring buys, triggers,
