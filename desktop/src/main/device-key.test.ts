@@ -186,6 +186,7 @@ describe('DeviceKeyStore.signRequest', () => {
     gatewayId: 'gw-1',
     method: 'trading.dca.approve',
     paramsHash: 'ab'.repeat(32),
+    secretsHash: 'cd'.repeat(32),
     nonce: 'nonce-1',
     expiresAt: 1_800_000_060_000,
   }
@@ -217,6 +218,7 @@ describe('DeviceKeyStore.signRequest', () => {
     expect(store.signRequest({ ...parts, url: 'wss://elsewhere.example/ws' })).toBeNull()
     expect(store.signRequest({ ...parts, url: '' })).toBeNull()
     expect(store.signRequest({ ...parts, paramsHash: 'xyz' })).toBeNull()
+    expect(store.signRequest({ ...parts, secretsHash: '' })).toBeNull()
     expect(store.signRequest({ ...parts, nonce: 'a b' })).toBeNull()
     expect(store.signRequest({ ...parts, expiresAt: 1.5 })).toBeNull()
   })

@@ -3,6 +3,7 @@ import type { DeviceSignRequest, DeviceSignResult } from '@shared/device'
 import { isTouchIdDeclined } from '~/lib/biometric-gate'
 import { desktopApi } from '~/lib/desktop-api'
 import { NO_DEVICE_ACCESS, useDeviceAccess } from '~/stores/device-access'
+import { secretsHash } from '@/lib/secrets-commitment'
 import { deviceRequestSigner, signRequestParams, signsRequest } from './signed-request'
 
 vi.mock('sonner', () => ({
@@ -16,6 +17,9 @@ const CHALLENGE = {
   expiresAt: 1_800_000_060_000,
 }
 const SIGNED: DeviceSignResult = { ok: true, statement: 'STATEMENT', signature: 'SIG' }
+const SALT = /^[A-Za-z0-9_-]{43}$/
+const salt = (text: string) =>
+  Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
 
 let signRequest: ReturnType<typeof vi.fn<(request: DeviceSignRequest) => Promise<DeviceSignResult>>>
 let call: ReturnType<
@@ -48,17 +52,27 @@ describe('signRequestParams', () => {
   it('takes a challenge, has main sign the exact params, and wraps them', async () => {
     const out = await signRequestParams(call, 'trading.dca.resume', { mandateId: 'dca_1' })
     expect(call.mock.calls).toEqual([['devices.challenge', { method: 'trading.dca.resume' }]])
-    expect(signRequest).toHaveBeenCalledWith({
+    const sent = signRequest.mock.calls[0]![0]
+    expect(sent).toEqual({
       gatewayId: 'gw-1',
       method: 'trading.dca.resume',
       paramsText: '{"mandateId":"dca_1"}',
+      secretsHash: expect.stringMatching(/^[0-9a-f]{64}$/),
       nonce: 'n-1',
       expiresAt: CHALLENGE.expiresAt,
       canonical: null,
     })
     expect(out).toEqual({
-      signed: { params: '{"mandateId":"dca_1"}', statement: 'STATEMENT', signature: 'SIG' },
+      signed: {
+        params: '{"mandateId":"dca_1"}',
+        statement: 'STATEMENT',
+        signature: 'SIG',
+        secretsSalt: expect.stringMatching(SALT),
+      },
     })
+    // No secrets: main still signs a commitment to that.
+    const { secretsSalt } = (out as { signed: { secretsSalt: string } }).signed
+    expect(sent.secretsHash).toBe(await secretsHash(salt(secretsSalt), {}))
   })
 
   it('sends a password beside the signed params, never inside them', async () => {
@@ -76,8 +90,13 @@ describe('signRequestParams', () => {
         statement: 'STATEMENT',
         signature: 'SIG',
         secrets: { password: 'hunter2' },
+        secretsSalt: expect.stringMatching(SALT),
       },
     })
+    // Main gets the commitment to the password, under the salt sent beside it.
+    const { secretsSalt } = (out as { signed: { secretsSalt: string } }).signed
+    expect(sent.secretsHash).toBe(await secretsHash(salt(secretsSalt), { password: 'hunter2' }))
+    expect(JSON.stringify(sent)).not.toContain(secretsSalt)
   })
 
   it('signs an approval with the text the card showed, when the card held it', async () => {
@@ -178,7 +197,12 @@ describe('deviceRequestSigner', () => {
     await expect(
       deviceRequestSigner('devices.pair.mint', { label: 'phone' }, direct),
     ).resolves.toEqual({
-      signed: { params: '{"label":"phone"}', statement: 'STATEMENT', signature: 'SIG' },
+      signed: {
+        params: '{"label":"phone"}',
+        statement: 'STATEMENT',
+        signature: 'SIG',
+        secretsSalt: expect.stringMatching(SALT),
+      },
     })
     useDeviceAccess.setState({ proved: false })
     await expect(deviceRequestSigner('devices.pair.mint', {}, direct)).resolves.toBeNull()

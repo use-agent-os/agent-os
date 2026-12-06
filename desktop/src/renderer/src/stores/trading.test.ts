@@ -594,6 +594,7 @@ describe('a paired connection to a gateway elsewhere signs instead of prompting 
           params: '{"orderId":"o9","approvalDigest":"aa11"}',
           statement: 'S',
           signature: 'SIG',
+          secretsSalt: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
         },
       },
     ])

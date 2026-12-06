@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { describeParams, requestRows, SignCancelled, signWithPasskey } from './passkey-request'
+import { secretsHash } from './secrets-commitment'
 import { useSignPrompt } from './sign-prompt'
 
 const get = vi.fn<(options?: CredentialRequestOptions) => Promise<Credential | null>>()
@@ -11,7 +12,11 @@ interface Envelope {
   signature: string
   authenticatorData: string
   clientDataJSON: string
+  secretsSalt: string
 }
+
+const salt = (text: string) =>
+  Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
 
 const CHALLENGE = {
   nonce: 'nonce-1',
@@ -331,6 +336,8 @@ describe('signWithPasskey', () => {
       deviceId: 'dev-1',
       method: 'config.patch',
       paramsHash: await hex(signed.params),
+      // No secrets: the statement says so, so none can be added on the way.
+      secretsHash: await secretsHash(salt(signed.secretsSalt), {}),
       nonce: 'nonce-1',
       expiresAt: 9e15,
     })
@@ -366,6 +373,12 @@ describe('signWithPasskey', () => {
     expect(signed.params).toBe('{"address":"0xabc"}')
     expect(signed.secrets).toEqual({ password: 'hunter2' })
     expect(String(signed.statement)).not.toContain('hunter2')
+    // Bound to the signature under a salt sent beside the statement, not in it.
+    const statement = JSON.parse(String(signed.statement)) as Record<string, unknown>
+    const drawn = String(signed.secretsSalt)
+    expect(statement.secretsHash).toBe(await secretsHash(salt(drawn), { password: 'hunter2' }))
+    expect(String(signed.statement)).not.toContain(drawn)
+    expect(statement.secretsHash).not.toBe(await secretsHash(salt(drawn), { password: 'other' }))
   })
 
   it('signs nothing and sends nothing when the sheet is cancelled', async () => {

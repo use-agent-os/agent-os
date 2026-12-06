@@ -1,3 +1,4 @@
+import { commitSecrets } from '@/lib/secrets-commitment'
 import { type RequestSigner } from '@/lib/ws-rpc'
 import { t } from '~/i18n'
 import { TouchIdDeclined, toastTouchIdFailure, useTouchIdPrompt } from '~/lib/biometric-gate'
@@ -118,7 +119,7 @@ function promptKey(method: string, params: Record<string, unknown>): string | nu
 
 /**
  * The signed form of one request: `{ signed: { params, statement, signature,
- * secrets? } }`, to send in place of `params`. Throws `TouchIdDeclined`
+ * secrets?, secretsSalt } }`, to send in place of `params`. Throws `TouchIdDeclined`
  * (already toasted) when the sheet did not confirm, and an Error that says
  * why when the request could not be signed; nothing was sent either way.
  */
@@ -149,6 +150,9 @@ export async function signRequestParams(
   const expiresAt = typeof challenge?.expiresAt === 'number' ? challenge.expiresAt : 0
   if (!gatewayId || !nonce || !expiresAt) throw new Error(t('trading.sign.failed'))
   const paramsText = JSON.stringify(body)
+  // The statement main builds commits to the secrets under a salt drawn
+  // here; main gets the commitment, never the secrets.
+  const { secretsHash, secretsSalt } = await commitSecrets(secrets)
   useTouchIdPrompt.setState({ key: promptKey(method, params) })
   let result: Awaited<ReturnType<typeof bridge.signRequest>>
   try {
@@ -156,6 +160,7 @@ export async function signRequestParams(
       gatewayId,
       method,
       paramsText,
+      secretsHash,
       nonce,
       expiresAt,
       canonical,
@@ -195,6 +200,7 @@ export async function signRequestParams(
       statement: result.statement,
       signature: result.signature,
       ...(Object.keys(secrets).length ? { secrets } : {}),
+      secretsSalt,
     },
   }
 }

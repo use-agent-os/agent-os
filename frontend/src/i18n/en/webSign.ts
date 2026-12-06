@@ -6,7 +6,7 @@ export const webSign = defineNamespace('webSign', {
   body: 'This gateway takes this change from a browser only when your passkey signs it. Check what is below: it is exactly what gets signed.',
   request: 'Request',
   nothing: 'This request carries no values.',
-  secrets: 'Sent with it, not signed and not shown: {names}',
+  secrets: 'Sent with it, bound to the signature, not shown: {names}',
   confirm: 'Confirm with passkey',
   preparing: 'Getting ready…',
   asking: 'Waiting for the passkey…',

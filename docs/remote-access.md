@@ -523,7 +523,8 @@ schedule, which key is exported) and, under it, every value being signed as
 plain text. **Confirm with passkey** then asks Face ID, Touch ID or the
 screen lock. That is one prompt per request, saving a settings page included.
 What is signed is exactly what the sheet lists; a vault password travels
-beside the signature and is never part of it. Dismissing the prompt signs
+beside the signed text, and the signature commits to it under a random salt
+that is never stored, so it cannot be swapped on the way. Dismissing the prompt signs
 nothing and sends nothing, and the sheet can be tapped again. The Trading
 page does not wait to be asked: it signs each of its writes before sending
 it, so a request that carries the vault password leaves the browser once,
@@ -554,8 +555,9 @@ in capitals saying so: which of the two runs is up to that program.
 The value of an environment variable is treated like a vault password. When
 a paired browser sets one (Settings, Environment, or a skill's missing key),
 the request is signed before it is sent, the sheet names the variable and
-not its value, and the value travels beside the signature: it is not in the
-signed text, not hashed, and not in the audit row. The gateway refuses a
+not its value, and the value travels beside the signed text: it is not in
+the signed text and not in the audit row, and the signature binds it only
+through a salted commitment whose salt is kept nowhere. The gateway refuses a
 signed `env.set` that carries its value inside what is signed
 (`device.secret_in_signed_params`). Showing a variable's value
 (`env.reveal`) is signed too, and the sheet names the variable. Other
@@ -624,7 +626,7 @@ automatic unless the gateway's `[trading] unlock_mode` is manual. A request
 for more new wallets than the gateway makes at once (30) has no wording and
 is shown value by value. A vault password, a private key and
 a keystore are never in the signed text: the sheet lists by name what is
-sent beside the signature.
+sent beside it, bound to the signature.
 
 A passkey's signature says that you, on your device, confirmed the request
 the page showed. It does not make the page itself trustworthy: a script
@@ -651,10 +653,18 @@ chatting, uploads and downloads, and also deleting a chat session
 revoking another paired device (`devices.revoke`).
 
 The device asks for a nonce (`devices.challenge`), signs a statement naming
-the gateway, itself, the method, the hash of the exact params and that nonce,
-and sends the two together. The nonce is good for one request to that method
-for two minutes. Passwords and private keys travel beside the signed params
-and are never part of what is signed. An approval is bound to what the card
+the gateway, itself, the method, the hash of the exact params, a commitment
+to the passwords and keys sent beside them (`secretsHash`) and that nonce,
+and sends them together. The nonce is good for one request to that method
+for two minutes. Passwords and private keys travel beside the signed params,
+never inside them. The commitment is a SHA-256 over them and 32 random bytes
+the device draws for that request and sends beside the statement
+(`secretsSalt`); the gateway checks it and keeps the salt nowhere, so a
+secret cannot be swapped, added or dropped on the way, and the stored
+statement is no way to test password guesses. A request with no secret
+commits to that too. A client older than this commitment is refused
+(`device.signature_invalid`, saying the client must be updated): update the
+CLI, the desktop app and reload the console together with the gateway. An approval is bound to what the card
 showed: the request carries the card's digest, and a change on the gateway
 after the card was drawn makes the approval fail rather than apply to
 something else. A password or key is refused anywhere inside the signed
