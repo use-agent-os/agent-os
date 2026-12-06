@@ -36,6 +36,7 @@ from agentos.gateway.subagent_wakes import SubagentWakeOutbox, group_key, set_wa
 from agentos.gateway.turn_recovery import RECOVERY_KEY, TurnRecovery
 from agentos.session.models import AgentTaskRecord, AgentTaskStatus
 from tests.test_gateway.test_turn_recovery import KEY, _Env, _interrupted_session
+from tests.test_gateway.wake_rows import wake_row
 
 CHILD = "agent:main:subagent:abandoned-child"
 
@@ -207,7 +208,7 @@ async def test_a_parent_whose_recovery_is_tombstoned_is_woken_for_its_children(
     assert recovery.is_recovering(KEY)
     assert await _boot_announce(env, recovery) == 1
     # Held back while the parent's own turn is being resumed.
-    row = await env.storage.get_subagent_wake(group_key(KEY, parent.task_id))
+    row = await wake_row(env.storage, group_key(KEY, parent.task_id))
     assert row is not None and row["state"] == "dropped"
 
     env.runner.release.set()
@@ -224,7 +225,7 @@ async def test_a_parent_whose_recovery_is_tombstoned_is_woken_for_its_children(
     assert len(wakes) == 1, [turn["message"][:60] for turn in turns]
     assert CHILD in wakes[0]["message"]
     assert wakes[0]["provenance"].get("parent_task_id") == parent.task_id
-    row = await env.storage.get_subagent_wake(group_key(KEY, parent.task_id))
+    row = await wake_row(env.storage, group_key(KEY, parent.task_id))
     assert row is not None and row["state"] == "delivered"
 
     # The next boot neither resumes the run again nor wakes the parent twice.
@@ -261,7 +262,7 @@ async def test_a_hold_whose_recovery_failed_to_settle_it_is_left_to_the_boot_swe
     monkeypatch.undo()
 
     assert await _recovery_state(env, parent.task_id) == "tombstoned"
-    row = await env.storage.get_subagent_wake(group_key(KEY, parent.task_id))
+    row = await wake_row(env.storage, group_key(KEY, parent.task_id))
     assert row is not None and (row["state"], row["reason"]) == (
         "dropped",
         PARENT_RECOVERING_REASON,
@@ -284,7 +285,7 @@ async def test_a_hold_whose_recovery_failed_to_settle_it_is_left_to_the_boot_swe
         and turn["provenance"].get("source_tool") == "subagent_completion"
     ]
     assert len(wakes) == 1
-    row = await env.storage.get_subagent_wake(group_key(KEY, parent.task_id))
+    row = await wake_row(env.storage, group_key(KEY, parent.task_id))
     assert row is not None and row["state"] == "delivered"
 
 
@@ -323,7 +324,7 @@ async def test_a_wake_held_by_one_boot_is_sent_when_a_later_boot_settles_it(
     ]
     assert len(wakes) == 1
     assert CHILD in wakes[0]["message"]
-    row = await env.storage.get_subagent_wake(group_key(KEY, parent.task_id))
+    row = await wake_row(env.storage, group_key(KEY, parent.task_id))
     assert row is not None and row["state"] == "delivered"
 
 
@@ -349,7 +350,7 @@ async def test_a_resumed_parent_still_gets_no_second_turn_with_the_outbox(
         async def update_and_look(task_id: str, **fields: Any) -> Any:
             details = fields.get("details") or {}
             if (details.get(RECOVERY_KEY) or {}).get("state") == "resumed":
-                row = await storage.get_subagent_wake(group_key(KEY, parent.task_id))
+                row = await wake_row(storage, group_key(KEY, parent.task_id))
                 reasons_when_resumed.append(row and row["reason"])
             return await update_agent_task(task_id, **fields)
 
@@ -366,7 +367,7 @@ async def test_a_resumed_parent_still_gets_no_second_turn_with_the_outbox(
         turns = [turn for turn in env.runner.turns if turn["session_key"] == KEY]
         assert len(turns) == 1
         assert turns[0]["provenance"].get("source_tool") == "restart_recovery"
-        row = await env.storage.get_subagent_wake(group_key(KEY, parent.task_id))
+        row = await wake_row(env.storage, group_key(KEY, parent.task_id))
         assert row is not None and (row["state"], row["reason"]) == ("dropped", "parent_resumed")
         assert reasons_when_resumed == ["parent_resumed"]
     finally:
@@ -480,7 +481,7 @@ async def test_a_later_recovery_does_not_reopen_a_hold_a_resumed_turn_settled(
             turn["message"][:60] for turn in turns
         ]
         if with_outbox:
-            row = await env.storage.get_subagent_wake(group_key(KEY, parent.task_id))
+            row = await wake_row(env.storage, group_key(KEY, parent.task_id))
             assert row is not None and row["state"] == "dropped"
     finally:
         set_wake_outbox(None)
