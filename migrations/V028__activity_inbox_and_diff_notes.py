@@ -1,4 +1,4 @@
-"""V027 - ``activity_reads`` and ``session_diff_notes``.
+"""V028 - ``activity_reads`` and ``session_diff_notes``.
 
 ``activity_reads``: which "needs you" inbox items the operator marked read
 (``agentos.gateway.activity_inbox``), one row per item id, shared by every
@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from yoyo import step
 
-__depends__: set[str] = {"V026__peer_conversations"}
+__depends__: set[str] = {"V027__subagent_wakes_to_turn_deliveries"}
 
 CREATE_ACTIVITY_READS = """
 CREATE TABLE IF NOT EXISTS activity_reads (

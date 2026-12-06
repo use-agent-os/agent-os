@@ -521,7 +521,7 @@ _OPERATOR_PROOF_COLUMNS = ("id", "digest", "label", "created_at", "last_used_at"
 
 # "Needs you" inbox items the operator marked read (gateway/activity_inbox.py), and the
 # operator's line notes on a session's changes. Same DDL as
-# migrations/V027__activity_inbox_and_diff_notes.py.
+# migrations/V028__activity_inbox_and_diff_notes.py.
 _CREATE_ACTIVITY_READS = """
 CREATE TABLE IF NOT EXISTS activity_reads (
     item_id TEXT PRIMARY KEY,

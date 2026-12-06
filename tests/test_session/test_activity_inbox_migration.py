@@ -1,11 +1,11 @@
-"""V027 (``activity_reads``, ``session_diff_notes``) on a database from before it.
+"""V028 (``activity_reads``, ``session_diff_notes``) on a database from before it.
 
-Migrations already merged are never edited: V027 adds two tables, and the
+Migrations already merged are never edited: V028 adds two tables, and the
 storage creates them on connect too, so a gateway database in the schema
-before V027 (rows and all, V026's ``peer_conversations`` included) upgrades
-either way without losing a row. That database is built as a gateway built
-it: main's migrations V001..V026 through the migrator, then the storage's
-connect less the two tables.
+before V028 (rows and all, V026's ``peer_conversations`` and V027's wakes in
+``turn_deliveries`` included) upgrades either way without losing a row. That
+database is built as a gateway built it: main's migrations V001..V027 through
+the migrator, then the storage's connect less the two tables.
 """
 
 from __future__ import annotations
@@ -21,13 +21,28 @@ from agentos.session.storage import SessionStorage
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 NEW_TABLES = {"activity_reads", "session_diff_notes"}
-V027 = "V027__activity_inbox_and_diff_notes"
+WAKE_VALUES = (
+    "subagent_wake:group-1",
+    "subagent_wake",
+    "agent:main:subagent:child",
+    "agent:main:webchat:owner",
+    "pending",
+    "{}",
+    1,
+    2,
+)
+WAKE_ROW = "(" + ", ".join(repr(v) for v in WAKE_VALUES) + ")"
+WAKE_SELECT = (
+    "SELECT delivery_id, kind, source_session_key, dest_session_key, state, payload, "
+    "created_at, updated_at FROM turn_deliveries"
+)
+V028 = "V028__activity_inbox_and_diff_notes"
 
 
-def _load_v027():
+def _load_v028():
     spec = importlib.util.spec_from_file_location(
-        "v027_activity_inbox_and_diff_notes",
-        MIGRATIONS / "V027__activity_inbox_and_diff_notes.py",
+        "v028_activity_inbox_and_diff_notes",
+        MIGRATIONS / "V028__activity_inbox_and_diff_notes.py",
     )
     assert spec is not None and spec.loader is not None
     migration = importlib.util.module_from_spec(spec)
@@ -44,16 +59,17 @@ def _tables(path: Path) -> set[str]:
         conn.close()
 
 
-async def _database_before_v027(path: Path) -> None:
-    """Main's schema (V001..V026, then the storage's tables less the two new ones),
-    with a session, a remembered console and an exchange between sessions (V026)."""
-    before = path.parent / "migrations_before_v027"
+async def _database_before_v028(path: Path) -> None:
+    """Main's schema (V001..V027, then the storage's tables less the two new ones),
+    with a session, a remembered console, an exchange between sessions (V026)
+    and a spawn group's wake in the outbox (V027)."""
+    before = path.parent / "migrations_before_v028"
     before.mkdir()
     for migration in sorted(MIGRATIONS.glob("V0*.py")):
-        if migration.name < "V027":
+        if migration.name < "V028":
             shutil.copy(migration, before / migration.name)
     applied = apply_pending(str(path), before)
-    assert applied[-1] == "V026__peer_conversations" and len(applied) == 26
+    assert applied[-1] == "V027__subagent_wakes_to_turn_deliveries" and len(applied) == 27
     store = SessionStorage(str(path))
     await store.connect()
     await store.close()
@@ -67,15 +83,20 @@ async def _database_before_v027(path: Path) -> None:
         )
         conn.execute("INSERT INTO operator_proofs VALUES ('p1', 'digest', 'laptop', 1, 2, 3)")
         conn.execute("INSERT INTO peer_conversations VALUES ('c1', 3, 1, 2)")
+        conn.execute(
+            "INSERT INTO turn_deliveries (delivery_id, kind, source_session_key, "
+            "dest_session_key, state, payload, created_at, updated_at) "
+            f"VALUES {WAKE_ROW}"
+        )
         conn.commit()
     finally:
         conn.close()
     assert not NEW_TABLES & _tables(path)
 
 
-def test_v027_follows_v026_and_adds_its_tables_once() -> None:
-    migration = _load_v027()
-    assert migration.__depends__ == {"V026__peer_conversations"}
+def test_v028_follows_v027_and_adds_its_tables_once() -> None:
+    migration = _load_v028()
+    assert migration.__depends__ == {"V027__subagent_wakes_to_turn_deliveries"}
     conn = sqlite3.connect(":memory:")
     try:
         migration.apply_step(conn)
@@ -89,14 +110,15 @@ def test_v027_follows_v026_and_adds_its_tables_once() -> None:
         conn.close()
 
 
-async def test_v027_upgrades_a_database_with_rows(tmp_path: Path) -> None:
+async def test_v028_upgrades_a_database_with_rows(tmp_path: Path) -> None:
     path = tmp_path / "sessions.db"
-    await _database_before_v027(path)
-    assert apply_pending(str(path), MIGRATIONS) == [V027]
+    await _database_before_v028(path)
+    assert apply_pending(str(path), MIGRATIONS) == [V028]
     assert NEW_TABLES <= _tables(path)
     conn = sqlite3.connect(path)
     try:
         assert conn.execute("SELECT * FROM peer_conversations").fetchall() == [("c1", 3, 1, 2)]
+        assert conn.execute(WAKE_SELECT).fetchall() == [WAKE_VALUES]
     finally:
         conn.close()
 
@@ -113,9 +135,9 @@ async def test_v027_upgrades_a_database_with_rows(tmp_path: Path) -> None:
         await store.close()
 
 
-async def test_connect_creates_the_tables_on_a_database_before_v027(tmp_path: Path) -> None:
+async def test_connect_creates_the_tables_on_a_database_before_v028(tmp_path: Path) -> None:
     path = tmp_path / "sessions.db"
-    await _database_before_v027(path)
+    await _database_before_v028(path)
     store = SessionStorage(str(path))
     await store.connect()
     try:
@@ -131,5 +153,6 @@ async def test_connect_creates_the_tables_on_a_database_before_v027(tmp_path: Pa
     conn = sqlite3.connect(path)
     try:
         assert conn.execute("SELECT * FROM peer_conversations").fetchall() == [("c1", 3, 1, 2)]
+        assert conn.execute(WAKE_SELECT).fetchall() == [WAKE_VALUES]
     finally:
         conn.close()
