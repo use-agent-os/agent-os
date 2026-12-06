@@ -264,6 +264,13 @@ gateway log gets a `quota_deferred` line, and `agentos cron list` shows the
 new next run time. A stale reading, or no reading, never holds a run back.
 "Run now" is never held back.
 
+Only the default account's readings are checked (the gateway's own
+`CLAUDE_CONFIG_DIR` / `CODEX_HOME`, or `default`). A job whose harness runs on
+another account, through a `CODEX_HOME` or `CLAUDE_CONFIG_DIR` override in
+`[acp.agents.<name>] env` or a spawn's `env`, is not held back, however full
+that account's windows are: its readings are recorded under that account, but
+the check does not look there.
+
 ## Notes and Limits
 
 - Cost is an estimate based on recorded runtime usage and configured pricing.

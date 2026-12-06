@@ -646,7 +646,11 @@ gates write (`signing`, `source`, `permissionMode`, `approvalMode`, `ownerTurn`,
 `requestedVia`) are dropped from such a request. An agent's connection asks for
 its own chat only, with either method: the `sessionKey` it names is replaced
 by its own, and one bound to no chat is refused
-(`approvals.agent_session_required`). It sets only what is asked for, never
+(`approvals.agent_session_required`). For plugin authors: a process the
+gateway recognizes as an agent's peer but that is bound to no chat (an MCP
+server started outside any command's exec window, say) gets that error from
+`plugin.approval.request` too; ask from a chat-bound connection, or from an
+operator or device connection. It sets only what is asked for, never
 how the card words it: `toolName`, `args`, `command`, `argv`, `cwd` and
 `nodeId` for `exec.approval.request`, `pluginId`, `version` and `permissions`
 for `plugin.approval.request`. Everything else it sends (`displayTitle`,
