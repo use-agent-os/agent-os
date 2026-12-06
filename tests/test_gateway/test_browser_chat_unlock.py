@@ -148,8 +148,20 @@ async def _turn(ctx: RpcContext, key: str = CHAT, **params: Any) -> ToolContext:
     return tool_ctx
 
 
-async def _unlock(browser: Browser, ctx: RpcContext, key: str = CHAT) -> Any:  # noqa: F811
-    request = browser.envelope("chat.unlock", {"sessionKey": key})
+def _terms(browser: Browser, key: str = CHAT) -> dict[str, Any]:  # noqa: F811
+    """The terms the unlock sheet shows: what the gateway would grant now."""
+    status = chat_unlock.status_payload(key, browser.config, applies=True)
+    return {name: status[name] for name in ("mode", "idleMinutes", "maxHours")}
+
+
+async def _unlock(
+    browser: Browser,  # noqa: F811
+    ctx: RpcContext,
+    key: str = CHAT,
+    **terms: Any,
+) -> Any:
+    params = {"sessionKey": key, **_terms(browser, key), **terms}
+    request = browser.envelope("chat.unlock", {k: v for k, v in params.items() if v is not None})
     return await get_dispatcher().dispatch("u", "chat.unlock", request, ctx)
 
 
@@ -496,6 +508,49 @@ async def test_resetting_or_deleting_the_chat_locks_it(
     assert context_elevated(turn) == "on"
 
 
+async def test_a_send_that_resets_the_chat_locks_it(owner: Browser) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+
+    await get_dispatcher().dispatch(
+        "s", "sessions.send", {"key": CHAT, "message": "hi", "intent": "reset_same_key"}, ctx
+    )
+
+    assert context_elevated(turn) == "on"
+
+
+@pytest.mark.parametrize("how", ["reset", "delete", "prune", "reaper"])
+async def test_every_way_the_session_layer_ends_a_chat_locks_it(
+    owner: Browser, tmp_path: Path, how: str
+) -> None:
+    """Whoever resets or removes the chat: the session manager or storage-level cleanup."""
+    from agentos.session.manager import SessionManager
+    from agentos.session.models import SessionIntent
+    from agentos.session.runtime_state import evict_session_runtime_state
+    from agentos.session.storage import SessionStorage
+
+    storage = SessionStorage(":memory:")
+    await storage.connect()
+    try:
+        manager = SessionManager(
+            storage, inject_time_prefix=False, checkpoint_workspace_dir=tmp_path
+        )
+        await manager.apply_intent(CHAT, SessionIntent.CONTINUE)
+        ctx, turn = await _unlocked_turn(owner)
+
+        if how == "reset":
+            await manager.apply_intent(CHAT, SessionIntent.RESET_SAME_KEY)
+        elif how == "delete":
+            await manager.delete(CHAT)
+        elif how == "prune":
+            assert await manager.prune_stale(-60_000) == 1
+        else:  # the cron reaper drops runtime state, then the row
+            evict_session_runtime_state(CHAT)
+
+        assert context_elevated(turn) == "on"
+    finally:
+        await storage.close()
+
+
 async def test_a_gateway_restart_forgets_every_unlock(owner: Browser) -> None:
     """Memory only: a new store knows no token, and storage never keeps one."""
     ctx, turn = await _unlocked_turn(owner)
@@ -698,6 +753,18 @@ async def test_a_subagent_of_an_unlocked_turn_follows_the_live_unlock(owner: Bro
 # ── Unlocking from the approval card ─────────────────────────────────────────
 
 
+def _and_unlock(browser: Browser, **terms: Any) -> dict[str, Any]:  # noqa: F811
+    """``unlock: true`` and the terms the card showed, as an answer carries them."""
+    shown = _terms(browser)
+    return {
+        "unlock": True,
+        "unlockMode": shown["mode"],
+        "unlockIdleMinutes": shown["idleMinutes"],
+        "unlockMaxHours": shown["maxHours"],
+        **terms,
+    }
+
+
 def _prompt(key: str = CHAT) -> tuple[str, str]:
     from agentos.application.approval_events import approval_terms
 
@@ -716,7 +783,7 @@ async def test_allow_and_unlock_answers_the_prompt_and_unlocks_the_chat(
 ) -> None:
     ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
     approval_id, digest = _prompt()
-    params = {"id": approval_id, "approved": True, "approvalDigest": digest, "unlock": True}
+    params = {"id": approval_id, "approved": True, "approvalDigest": digest, **_and_unlock(owner)}
 
     res = await get_dispatcher().dispatch(
         "a", "exec.approval.resolve", owner.envelope("exec.approval.resolve", params), ctx
@@ -735,7 +802,7 @@ async def test_an_answer_signed_for_other_terms_neither_answers_nor_unlocks(
 ) -> None:
     ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
     approval_id, _digest = _prompt()
-    params = {"id": approval_id, "approved": True, "approvalDigest": "0" * 64, "unlock": True}
+    params = {"id": approval_id, "approved": True, "approvalDigest": "0" * 64, **_and_unlock(owner)}
 
     res = await get_dispatcher().dispatch(
         "a", "exec.approval.resolve", owner.envelope("exec.approval.resolve", params), ctx
@@ -760,7 +827,147 @@ async def test_allow_once_does_not_unlock(owner: Browser, layout: dict[str, Path
     assert context_elevated(await _turn(ctx)) == "on"
 
 
+async def test_an_answer_that_unlocks_on_other_terms_is_not_answered(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    approval_id, digest = _prompt()
+    for terms in ({"unlockMode": "bypass"}, {"unlockMaxHours": 9}, {"unlockIdleMinutes": None}):
+        params = {"id": approval_id, "approved": True, "approvalDigest": digest}
+        params.update({k: v for k, v in _and_unlock(owner, **terms).items() if v is not None})
+
+        res = await get_dispatcher().dispatch(
+            "a", "exec.approval.resolve", owner.envelope("exec.approval.resolve", params), ctx
+        )
+
+        assert res.ok is False, terms
+        assert not get_approval_queue().get(approval_id).resolved
+    assert context_elevated(await _turn(ctx)) == "on"
+
+
+@pytest.mark.parametrize("key", ["agent:main:subagent:x", "agent:main:acp:run1"])
+async def test_a_prompt_raised_in_a_child_session_does_not_unlock(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+    key: str,
+) -> None:
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+    approval_id, digest = _prompt(key)
+    params = {"id": approval_id, "approved": True, "approvalDigest": digest, **_and_unlock(owner)}
+
+    res = await get_dispatcher().dispatch(
+        "a", "exec.approval.resolve", owner.envelope("exec.approval.resolve", params), ctx
+    )
+
+    assert res.ok, res.error
+    assert get_approval_queue().get(approval_id).approved is True
+    assert "unlock" not in res.payload
+    assert get_chat_unlocks()._unlocks == {}
+
+
 # ── Wire, config, classes ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "terms",
+    [{"mode": "bypass"}, {"idleMinutes": 30}, {"maxHours": 1}, {"maxHours": True}, {"mode": None}],
+)
+async def test_an_unlock_signed_for_other_terms_is_refused(
+    owner: Browser, terms: dict[str, Any]
+) -> None:
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+
+    res = await _unlock(owner, ctx, **terms)
+
+    assert res.ok is False
+    if None not in terms.values():
+        assert res.error.code == "chat.unlock_terms_changed"
+    assert get_chat_unlocks()._unlocks == {}
+    assert context_elevated(await _turn(ctx)) == "on"
+
+
+async def test_the_status_carries_the_gateways_clock(owner: Browser, clock: _Clock) -> None:  # noqa: F811
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+
+    res = await _unlock(owner, ctx)
+
+    assert res.payload["now"] == clock.now
+    assert res.payload["idleExpiresAt"] - res.payload["now"] == 15 * 60_000
+    status = await get_dispatcher().dispatch("s", "chat.unlock.status", {"sessionKey": CHAT}, ctx)
+    assert status.payload["now"] == clock.now
+
+
+async def test_the_status_says_the_mode_an_unlock_grants_now(owner: Browser) -> None:
+    ctx, _turn_ctx = await _unlocked_turn(owner)
+    assert _terms(owner)["mode"] == "auto"
+
+    owner.config.permissions = PermissionsConfig(mode="ask")
+    status = await get_dispatcher().dispatch("s", "chat.unlock.status", {"sessionKey": CHAT}, ctx)
+
+    assert status.payload["unlocked"] is True and status.payload["mode"] == "ask"
+
+
+def _on_disk(owner: Browser, tmp_path: Path) -> RpcContext:  # noqa: F811
+    """The owner's config as a file, and the desktop connection that writes it."""
+    import tomli_w
+
+    path = tmp_path / "agentos.toml"
+    path.write_text(tomli_w.dumps(owner.config.to_toml_dict()), encoding="utf-8")
+    owner.config.config_path = str(path)
+    return _desktop(owner)
+
+
+async def test_turning_unlocking_off_ends_every_live_unlock(owner: Browser, tmp_path: Path) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+    desktop = _on_disk(owner, tmp_path)
+
+    res = await get_dispatcher().dispatch(
+        "c", "config.set", {"path": "auth.devices.unlock_idle_minutes", "value": 0}, desktop
+    )
+
+    assert res.ok, res.error
+    assert context_elevated(turn) == "on"
+    status = await get_dispatcher().dispatch("s", "chat.unlock.status", {"sessionKey": CHAT}, ctx)
+    assert status.payload["unlocked"] is False and status.payload["available"] is False
+
+
+async def test_lowering_the_limits_shortens_live_unlocks(
+    owner: Browser,
+    tmp_path: Path,
+    clock: _Clock,  # noqa: F811
+) -> None:
+    ctx, turn = await _unlocked_turn(owner)
+    desktop = _on_disk(owner, tmp_path)
+    lower = (("auth.devices.unlock_idle_minutes", 5), ("auth.devices.unlock_max_hours", 1))
+    for path, value in lower:
+        res = await get_dispatcher().dispatch(
+            "c", "config.set", {"path": path, "value": value}, desktop
+        )
+        assert res.ok, res.error
+
+    status = await get_dispatcher().dispatch("s", "chat.unlock.status", {"sessionKey": CHAT}, ctx)
+    assert status.payload["idleExpiresAt"] - status.payload["now"] == 5 * 60_000
+    for _ in range(14):  # a turn every 4 minutes keeps the idle time, not the maximum
+        clock.now += 4 * 60_000
+        await _turn(ctx)
+        assert context_elevated(turn) == "bypass"
+    clock.now += 4 * 60_000
+    assert context_elevated(turn) == "on"
+
+
+async def test_many_chats_from_one_browser_do_not_lock_another(
+    owner: Browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chat_unlock, "MAX_BINDINGS", 4)
+    ctx, turn = await _unlocked_turn(owner)
+    other = _conn(owner, _RecordingTurnRunner(), _session(owner))
+
+    for n in range(10):
+        get_chat_unlocks().token_for(owner.id, other.access.device_session, f"agent:main:c{n}")
+
+    assert context_elevated(turn) == "bypass"
+    assert len(get_chat_unlocks()._tokens) == 4
 
 
 async def test_unlocking_and_locking_tell_only_that_device_sessions_connections(

@@ -43,6 +43,7 @@ from agentos.session.models import (
 )
 from agentos.session.naming import normalize_session_name
 from agentos.session.runtime_state import (
+    end_chat_unlocks,
     end_session_team,
     end_waiting_session,
     evict_session_runtime_state,
@@ -588,6 +589,8 @@ class SessionManager:
 
     async def _rotate_session_id(self, node: SessionNode) -> SessionNode:
         old_session_id = node.session_id
+        # A chat that starts over is locked for every browser that unlocked it.
+        end_chat_unlocks(node.session_key)
         await self._archive_session_identity(node, require_success=True)
         await self._storage.delete_transcript(old_session_id)
         await self._storage.delete_summaries(old_session_id)

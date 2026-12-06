@@ -1393,6 +1393,8 @@ async def _sessions_send_impl(
     if session is None and session_intent is SessionIntent.CONTINUE:
         raise KeyError(f"Session not found: {key}")
 
+    if session_intent is SessionIntent.RESET_SAME_KEY:
+        _lock_chat(key)
     if "apply_intent" in dir(ctx.session_manager):
         session, _intent_applied = await ctx.session_manager.apply_intent(
             key,
@@ -2375,11 +2377,15 @@ async def _notify_provider_session_boundary(
             log.warning("sessions.reset.provider_session_switch_failed", error=str(exc))
 
 
-def _lock_chat(key: str, ctx: RpcContext) -> None:
-    """A chat that is reset or deleted locks for every browser that unlocked it."""
-    from agentos.gateway.chat_unlock import announce, get_chat_unlocks
+def _lock_chat(key: str) -> None:
+    """A chat that is reset or deleted locks for every browser that unlocked it.
 
-    announce(get_chat_unlocks().end_chat(key), ctx.config)
+    Before the work that resets it, so a turn still running asks at its next
+    tool call (``chat_unlock.lock_chat``; the session layer calls it too).
+    """
+    from agentos.gateway.chat_unlock import lock_chat
+
+    lock_chat(key)
 
 
 @_d.method("sessions.reset", CONTROL_AND_CHANNEL)
@@ -2398,7 +2404,7 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
     from agentos.session.models import SessionIntent
 
     key = _require_key(params)
-    _lock_chat(key, ctx)
+    _lock_chat(key)
 
     if ctx.session_manager is None:
         raise RpcUnavailableError("No session manager available")
@@ -2715,7 +2721,7 @@ async def _handle_sessions_delete(params: dict | None, ctx: RpcContext) -> dict:
             # form, the same one storage.delete_session normalizes to; evicting
             # the raw request key would miss every entry.
             canonical = canonicalize_session_key(k)
-            _lock_chat(canonical, ctx)
+            _lock_chat(canonical)
             # Cancel first: an in-flight turn handler would otherwise keep
             # writing to a session whose rows are about to disappear, and it
             # could repopulate the runtime state evicted on the next line.

@@ -15,7 +15,9 @@ that one chat for that one browser session: its turns then run at the owner's
   that browser for ``unlock_idle_minutes`` (sliding), ``unlock_max_hours`` after
   the touch, on ``chat.lock`` or sign-out, when the device session ends or the
   device is revoked or stops standing, when the chat is reset or deleted, and
-  at a gateway restart. ``unlock_idle_minutes = 0`` turns unlocking off.
+  at a gateway restart. ``unlock_idle_minutes = 0`` turns unlocking off and,
+  once the config change is live, ends every unlock; a lower idle time or
+  maximum shortens the live ones (``hold_to_config``).
 * **Decided at each tool call.** A turn's ceiling does not carry a higher
   elevation; it carries :attr:`ToolAuthority.unlock`, a token this store issued
   for the browser session and chat, and the tools ask
@@ -102,6 +104,10 @@ class ChatUnlocks:
         self._keys: dict[str, UnlockKey] = {}
         self._unlocks: OrderedDict[UnlockKey, _Unlock] = OrderedDict()
 
+    def now_ms(self) -> int:
+        """This store's clock (epoch ms): the status object's ``now``."""
+        return self._clock_ms()
+
     def reset(self) -> None:
         with self._lock:
             self._tokens.clear()
@@ -120,9 +126,10 @@ class ChatUnlocks:
             self._tokens[key] = token
             self._keys[token] = key
             while len(self._tokens) > MAX_BINDINGS:
-                old_key, old_token = self._tokens.popitem(last=False)
-                self._keys.pop(old_token, None)
-                self._unlocks.pop(old_key, None)
+                # The oldest binding with no unlock: many chats from one browser
+                # never lock another's (live unlocks are far fewer than bindings).
+                old_key = next(k for k in self._tokens if k not in self._unlocks)
+                self._keys.pop(self._tokens.pop(old_key), None)
             return token
 
     def _live(self, key: UnlockKey, now: int) -> _Unlock | None:
@@ -177,17 +184,22 @@ class ChatUnlocks:
     def status(self, device_id: str, session: str, chat: str, *, config: Any) -> dict[str, Any]:
         """The wire status of *chat* for this browser session (``chat.unlock.status``)."""
         key = _key(device_id, session, chat)
+        now = self._clock_ms()
         with self._lock:
-            unlock = self._live(key, self._clock_ms())
+            unlock = self._live(key, now)
             snapshot = (
-                (unlock.elevated, unlock.last_used_at + unlock.idle_ms, unlock.expires_at)
+                (
+                    _granted(unlock.elevated, config),
+                    unlock.last_used_at + unlock.idle_ms,
+                    unlock.expires_at,
+                )
                 if unlock is not None
                 else None
             )
         if snapshot is not None and not _device_session_live(device_id, session):
             self.lock(device_id, session, chat)
             snapshot = None
-        return status_payload(key[2], config, applies=True, unlocked=snapshot)
+        return status_payload(key[2], config, applies=True, unlocked=snapshot, now=now)
 
     def elevation(self, token: str | None) -> str | None:
         """The owner's mode an unlock named by *token* grants now, or ``None`` when locked.
@@ -210,11 +222,37 @@ class ChatUnlocks:
         from agentos.tools.builtin import control
 
         if control._gateway_config is not None:
-            from agentos.permissions import within_owner_mode
-
-            if not within_owner_mode(elevated, control._gateway_config):
-                return owner_elevation(control._gateway_config)
+            return _granted(elevated, control._gateway_config)
         return elevated
+
+    def hold_to(self, config: Any) -> tuple[list[UnlockKey], list[UnlockKey]]:
+        """Hold every live unlock to the settings *config* has now (a config change).
+
+        ``unlock_idle_minutes = 0``, or no owner mode to unlock to, ends them
+        all; a lower idle time or maximum shortens each (the maximum counted
+        from its touch). ``(ended, shortened)``.
+        """
+        idle, most = _limits(config)
+        off = idle == 0 or owner_elevation(config) is None
+        now = self._clock_ms()
+        shortened: list[UnlockKey] = []
+        with self._lock:
+            ended = list(self._unlocks) if off else []
+            for key in ended:
+                del self._unlocks[key]
+            for key, unlock in list(self._unlocks.items()):
+                idle_ms = min(unlock.idle_ms, idle * 60_000)
+                expires_at = min(unlock.expires_at, unlock.created_at + most * 3_600_000)
+                if (idle_ms, expires_at) == (unlock.idle_ms, unlock.expires_at):
+                    continue
+                unlock.idle_ms, unlock.expires_at = idle_ms, expires_at
+                if self._live(key, now) is None:
+                    ended.append(key)
+                else:
+                    shortened.append(key)
+        if ended:
+            log.info("chat_unlock.ended", count=len(ended), reason="config")
+        return ended, shortened
 
     def end(self, which: Callable[[UnlockKey], bool]) -> list[UnlockKey]:
         """Lock every chat whose key *which* matches; the keys that were unlocked."""
@@ -244,6 +282,13 @@ class ChatUnlocks:
         return self.end(lambda key: key in gone) if gone else []
 
 
+def _granted(elevated: str, config: Any) -> str | None:
+    """What an unlock captured at *elevated* grants now: never above the owner's mode now."""
+    from agentos.permissions import within_owner_mode
+
+    return elevated if within_owner_mode(elevated, config) else owner_elevation(config)
+
+
 def _device_session_live(device_id: str, session: str) -> bool:
     """Whether *session* is a live session of *device_id*, and the device still stands."""
     from agentos.gateway.devices import get_device_registry
@@ -260,13 +305,17 @@ def status_payload(
     config: Any,
     *,
     applies: bool,
-    unlocked: tuple[str, int, int] | None = None,
+    unlocked: tuple[str | None, int, int] | None = None,
+    now: int | None = None,
 ) -> dict[str, Any]:
     """The status object of ``chat.unlock.status`` and ``chat.unlock.changed``.
 
     *unlocked* is ``(elevation, idle expiry ms, absolute expiry ms)`` while
-    unlocked. ``mode`` is what an unlock runs the chat at: the owner's mode
-    (``ask`` when the owner's config gives none).
+    unlocked. ``mode`` is what an unlock runs the chat at now: the owner's mode
+    (``ask`` when the owner's config gives none). ``now`` is the gateway's
+    clock, so a browser counts down from the difference and never compares
+    the gateway's times with its own clock. ``available`` says whether an
+    unlock would be granted now; it can be false while one still runs.
     """
     from agentos.permission_modes import public_mode_name
 
@@ -283,6 +332,7 @@ def status_payload(
         "idleMinutes": idle,
         "maxHours": most,
         "available": applies and idle > 0 and owner is not None,
+        "now": now if now is not None else get_chat_unlocks().now_ms(),
     }
 
 
@@ -294,6 +344,37 @@ def announce(keys: list[UnlockKey], config: Any) -> None:
 
     for _device_id, session, chat in keys:
         post_to_device_session(session, CHANGED_EVENT, status_payload(chat, config, applies=True))
+
+
+def lock_chat(chat: str) -> None:
+    """A chat that is reset or deleted locks for every browser that unlocked it.
+
+    The one hook every way a chat starts over or goes away calls
+    (``SessionManager`` reset and delete, the session runtime-state eviction,
+    ``sessions.reset`` / ``sessions.delete`` / ``sessions.send`` with
+    ``intent: "reset_same_key"``). Never raises.
+    """
+    try:
+        from agentos.tools.builtin import control
+
+        announce(get_chat_unlocks().end_chat(chat), control._gateway_config)
+    except Exception:
+        log.warning("chat_unlock.lock_chat_failed", session_key=chat, exc_info=True)
+
+
+def hold_to_config(config: Any) -> None:
+    """A config change went live: hold every unlock to it, and tell the browsers."""
+    store = get_chat_unlocks()
+    ended, shortened = store.hold_to(config)
+    announce(ended, config)
+    if not shortened:
+        return
+    from agentos.gateway.websocket import post_to_device_session
+
+    for device_id, session, chat in shortened:
+        post_to_device_session(
+            session, CHANGED_EVENT, store.status(device_id, session, chat, config=config)
+        )
 
 
 _store = ChatUnlocks()
@@ -309,6 +390,8 @@ __all__ = [
     "UnlockKey",
     "announce",
     "get_chat_unlocks",
+    "hold_to_config",
+    "lock_chat",
     "owner_elevation",
     "status_payload",
 ]
