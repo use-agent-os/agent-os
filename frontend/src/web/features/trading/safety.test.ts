@@ -6,6 +6,7 @@ import path from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
 import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
+import { REQUIRED_METHODS } from '@/lib/required-methods'
 import { TRADING_WRITES } from '@/views/trading/store'
 import { read, TRADING_READ_METHODS, type TradingReadMethod } from './data'
 import {
@@ -121,21 +122,42 @@ describe('trading write guard', () => {
       [
         'trading.allowances.revoke',
         'trading.bracket.approve',
+        'trading.bracket.create',
+        'trading.bracket.fire',
+        'trading.bracket.pause',
         'trading.bracket.reject',
+        'trading.bracket.resume',
+        'trading.bracket.stop',
         'trading.bridge.create',
         'trading.dca.approve',
+        'trading.dca.create',
+        'trading.dca.pause',
         'trading.dca.reject',
+        'trading.dca.resume',
+        'trading.dca.run',
+        'trading.dca.stop',
+        'trading.dca.update',
         'trading.orders.approve',
         'trading.orders.reject',
         'trading.send',
         'trading.swap',
         'trading.tokens.hide',
         'trading.trigger.approve',
+        'trading.trigger.create',
+        'trading.trigger.fire',
+        'trading.trigger.pause',
         'trading.trigger.reject',
+        'trading.trigger.resume',
+        'trading.trigger.stop',
         'wallet.lock',
         'wallet.unlock',
       ].sort(),
     )
+    // Each is a method the gateway has: the console's required list is held
+    // to the gateway's registry (tests/test_console_required_methods.py).
+    const registered = new Set<string>(REQUIRED_METHODS)
+    expect(TRADING_WRITE_METHODS.filter((m) => !registered.has(m))).toEqual([])
+    // And each is a write the shared table names, so the desktop classifies it too.
     const known = new Set<string>(TRADING_WRITES)
     expect(TRADING_WRITE_METHODS.filter((m) => !known.has(m))).toEqual([])
     const reads = new Set<string>(TRADING_READ_METHODS)
