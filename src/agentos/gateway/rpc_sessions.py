@@ -103,7 +103,7 @@ BROWSER_SESSION_CALLER_KIND = BROWSER_SESSION_REQUESTER
 #: each tool call through the ceiling's ``unlock`` token
 #: (:func:`rpc_turn_authority`).
 BROWSER_SESSION_TURN_AUTHORITY = ToolAuthority(
-    caller_kind=BROWSER_SESSION_CALLER_KIND, elevated="on"
+    caller_kind=BROWSER_SESSION_CALLER_KIND, elevated="on", browser_origin=True
 )
 
 _ALLOWED_MEDIA_TYPES = _attachment_ingest.ALLOWED_MEDIA_TYPES

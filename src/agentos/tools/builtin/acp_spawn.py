@@ -41,12 +41,12 @@ from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
 from agentos.tools import output_schema as output_schema_mod
 from agentos.tools.authority import (
-    BROWSER_SESSION_REQUESTER,
     api_restricted,
     authority_from_context,
+    browser_chain,
     context_elevated,
     context_root_ref,
-    elevation_rank,
+    follows_live_unlock,
     operator_root,
 )
 from agentos.tools.chain_workspace import chain_workspace
@@ -173,21 +173,21 @@ def harness_turn_mode(ctx: Any) -> str | None:
 def harness_mode_cap(ctx: Any) -> PermissionMode | None:
     """The loosest ``[acp]`` mode a harness turn of *ctx* may run under, or ``None``.
 
-    ``ask`` for a turn in a browser chat's chain (its ceiling is a browser
-    passkey session's, or follows that chat's unlock: ``gateway.chat_unlock``)
-    that runs at the Ask cap now, as a locked chat's turns do: the harness asks
-    before an edit or a command too, whatever ``[acp].permission_mode`` or an
-    ``agent_permission_modes`` entry says. Read at every route into a harness
-    and at the start of every harness turn, never kept on the row: an unlock
-    lifts it from the next turn on, and a lock or a lapse brings it back.
-    ``None`` for every other turn, an unlocked one included.
+    ``ask`` for any turn of a browser chat's chain (``authority.browser_chain``:
+    the browser's own turn, a subagent at any depth, a goal, a wake, a turn sent
+    to another session, a scheduled job) unless it follows that chat's live
+    unlock now (``authority.follows_live_unlock``: only the browser's own turn
+    and its subagents, while the chat is unlocked). The harness then asks before
+    an edit or a command, whatever ``[acp].permission_mode`` or an
+    ``agent_permission_modes`` entry says. Work that outlives or leaves the
+    browser's turn is capped whatever the chat's state. Read at every route into
+    a harness and at the start of every harness turn, never kept on the row: an
+    unlock lifts it from the next turn on, and a lock or a lapse brings it back.
+    ``None`` for every other turn.
     """
-    if not isinstance(ctx, ToolContext):
+    if not isinstance(ctx, ToolContext) or not browser_chain(ctx):
         return None
-    ceiling = ctx.authority_ceiling
-    if ceiling is None or (ceiling.caller_kind != BROWSER_SESSION_REQUESTER and not ceiling.unlock):
-        return None
-    if elevation_rank(context_elevated(ctx)) > elevation_rank("on"):
+    if follows_live_unlock(ctx):
         return None
     return "ask"
 

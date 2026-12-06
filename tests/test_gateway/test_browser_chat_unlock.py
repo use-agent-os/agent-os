@@ -19,6 +19,7 @@ import json
 import os
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -54,7 +55,8 @@ from agentos.tools.authority import (
     stored_metadata,
 )
 from agentos.tools.builtin import control, filesystem, shell
-from agentos.tools.types import ToolContext, current_tool_context
+from agentos.tools.builtin.acp_spawn import harness_mode_cap
+from agentos.tools.types import ToolContext, ToolError, current_tool_context
 from tests.test_gateway.test_browser_session_turn import (
     _auto_applies,
     _d1_stands,  # noqa: F401 - the stand-in device ``d1`` stands
@@ -985,6 +987,99 @@ async def test_the_owners_own_harness_follows_the_acp_mode(owner: Browser, acp: 
 
     assert spawned["permission_mode"] == "approve-all"
     assert acp.bound == ["approve-all", "approve-all"]
+
+
+async def _queued(rig: Any, turn: ToolContext, call: Any) -> ToolContext:
+    """The turn *call* (a ``sessions`` tool in *turn*) queues, as the runtime routes it:
+    the real envelope ``sessions_spawn`` / ``sessions_send`` builds, held instead of run."""
+    from agentos.tools.builtin import sessions as sessions_tool
+
+    held: list[Any] = []
+
+    async def _hold(envelope: Any, *args: Any, **kwargs: Any) -> Any:
+        held.append(envelope)
+        return SimpleNamespace(task_id=f"held-{len(held)}")
+
+    turn.workspace_dir = str(rig.workspace)
+    enqueue = rig.task_runtime.enqueue
+    rig.task_runtime.enqueue = _hold
+    token = current_tool_context.set(turn)
+    try:
+        await call(sessions_tool)
+    finally:
+        current_tool_context.reset(token)
+        rig.task_runtime.enqueue = enqueue
+    assert len(held) == 1
+    return _route(held[0])
+
+
+async def _subagent(rig: Any, turn: ToolContext, name: str) -> ToolContext:
+    return await _queued(rig, turn, lambda s: s.sessions_spawn(task=f"look into {name}"))
+
+
+async def _sent(rig: Any, turn: ToolContext, key: str) -> ToolContext:
+    await rig.sessions.create(key, agent_id="main")
+    return await _queued(rig, turn, lambda s: s.sessions_send(session_key=key, message="y"))
+
+
+async def _harness_from(rig: Any, turn: ToolContext) -> str:
+    """The ``[acp]`` mode a harness *turn* spawns runs under, or why it was refused."""
+    try:
+        out = await _harness_call(
+            rig, turn, lambda s: s.sessions_spawn(runtime="acp", task="x", acp_agent="codex")
+        )
+    except ToolError as exc:
+        assert "Nobody can answer" in str(exc), exc
+        return "refused: nobody to answer"
+    assert set(rig.bound) == {out["permission_mode"]}, rig.bound
+    return str(out["permission_mode"])
+
+
+async def test_a_harness_two_subagents_below_a_locked_chats_goal_asks(
+    owner: Browser,
+    acp: Any,
+) -> None:
+    goal = await _goal(_conn(owner, _RecordingTurnRunner(), _session(owner)))
+    child = await _subagent(acp, goal, "child")
+    grand = await _subagent(acp, child, "grandchild")
+    assert (child.subagent_depth, grand.subagent_depth) == (1, 2)
+
+    assert harness_mode_cap(grand) == "ask"
+    # Asked, with nobody there to answer it: never under ``approve-all``.
+    assert await _harness_from(acp, grand) == "refused: nobody to answer"
+
+
+async def test_a_harness_two_subagents_below_a_turn_a_locked_chat_sent_asks(
+    owner: Browser,
+    acp: Any,
+) -> None:
+    locked = await _turn(_conn(owner, _RecordingTurnRunner(), _session(owner)))
+    hop = await _sent(acp, locked, "agent:main:other")
+    child = await _subagent(acp, hop, "child")
+    grand = await _subagent(acp, child, "grandchild")
+    assert grand.subagent_depth == 2
+
+    assert harness_mode_cap(child) == harness_mode_cap(grand) == "ask"
+    assert await _harness_from(acp, grand) == "refused: nobody to answer"
+
+
+async def test_an_owner_rooted_harness_at_the_same_depths_follows_the_acp_mode(
+    owner: Browser,
+    acp: Any,
+) -> None:
+    desktop = _desktop(owner)
+    turn = await _turn(desktop)
+    starts = {
+        "subagent": turn,
+        "goal": await _goal(desktop),
+        "sent": await _sent(acp, turn, "agent:main:mine"),
+    }
+    for name, start in starts.items():
+        grand = await _subagent(acp, await _subagent(acp, start, "child"), "grandchild")
+        assert grand.subagent_depth == 2, name
+        assert harness_mode_cap(grand) is None, name
+        assert await _harness_from(acp, grand) == "approve-all", name
+        acp.bound.clear()
 
 
 # ── Work that outlives the sitting ───────────────────────────────────────────

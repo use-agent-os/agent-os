@@ -38,7 +38,10 @@ whose run has ended counts for nothing.
 ``unlock`` is the fourth such id: a browser chat's (``gateway.chat_unlock``).
 Its ceiling caps elevation at Ask; the token only says where to look, at each
 tool call, whether that chat is unlocked now (:func:`unlocked_elevation`).
-Storage never keeps it, so work read back later runs at the cap.
+Storage never keeps it, so work read back later runs at the cap. The chain's
+browser origin is a bound instead (``browser_origin``): kept in storage, never
+cleared at any depth (:func:`browser_chain`), so a coding harness any work of
+that chain starts asks unless the work follows a live unlock.
 
 A subagent has no elevation of its own. In a chain you started yourself, or
 under a scheduled job you elevated, it runs at the elevation its ceiling
@@ -147,6 +150,37 @@ def _unlock_scope(ctx: ToolContext) -> tuple[str, str | None] | None:
     if ctx.caller_kind is CallerKind.WEB and ref is not None and ref.token == ceiling.unlock:
         return ceiling.unlock, _lower(ref.elevated or "full", ceiling.unlock_elevated)
     return None
+
+
+def browser_chain(ctx: ToolContext | None) -> bool:
+    """Whether *ctx* is a browser's chat turn or any work derived from one.
+
+    Sticky like :data:`API_REQUESTER`: a subagent at any depth, a goal, a wake, a
+    turn sent to another session or a scheduled job keeps it
+    (``ToolAuthority.browser_origin``, kept in storage), so the mark survives where
+    the requester kind becomes ``subagent`` and the unlock token is dropped.
+    """
+    ceiling = ctx.authority_ceiling if ctx is not None else None
+    if ceiling is None:
+        return False
+    return (
+        ceiling.browser_origin
+        or ceiling.caller_kind == BROWSER_SESSION_REQUESTER
+        or bool(ceiling.unlock)
+    )
+
+
+def follows_live_unlock(ctx: ToolContext | None) -> bool:
+    """Whether *ctx* runs above Ask now because its browser chat is unlocked.
+
+    True only for the turns :func:`_unlock_scope` lets follow an unlock (the
+    browser's own turn and its subagents, in memory) while the unlock lifts them.
+    Work that outlives or leaves the turn (a goal, a wake, a queued or sent turn, a
+    scheduled job) never follows one, whatever the chat's state.
+    """
+    if ctx is None or _unlock_scope(ctx) is None:
+        return False
+    return _rank(context_elevated(ctx)) > _rank("on")
 
 
 def unlocked_elevation(ctx: ToolContext | None, mode: str | None) -> str | None:
@@ -430,6 +464,7 @@ def narrow_authority(first: ToolAuthority, second: ToolAuthority | None) -> Tool
         elevated=cap_elevated(first.elevated, second),
         unlock=unlock,
         unlock_elevated=unlock_elevated,
+        browser_origin=first.browser_origin or second.browser_origin,
         restricted=first.restricted or second.restricted,
         sandboxed=first.sandboxed or second.sandboxed,
         workspace_lockdown=first.workspace_lockdown or second.workspace_lockdown,
@@ -724,6 +759,7 @@ def authority_to_metadata(authority: ToolAuthority) -> dict[str, Any]:
         JOB_RUN_FIELD: authority.job_run,
         "unlock": authority.unlock,
         "unlock_elevated": authority.unlock_elevated,
+        "browser_origin": authority.browser_origin,
         "sandboxed": authority.sandboxed,
         "workspace_lockdown": authority.workspace_lockdown,
         "write_deny_globs": list(authority.write_deny_globs),
@@ -764,6 +800,8 @@ def authority_from_metadata(metadata: object) -> ToolAuthority | None:
     lockdown = raw.get("workspace_lockdown", False)
     elevated = raw.get("elevated")
     restricted = raw.get("restricted", True)
+    # Absent: a ceiling written before the field, or not a browser chain's.
+    browser = raw.get("browser_origin", False)
 
     def _opt_str(name: str) -> str | None:
         value = raw.get(name)
@@ -793,6 +831,8 @@ def authority_from_metadata(metadata: object) -> ToolAuthority | None:
         job_run=_opt_str(JOB_RUN_FIELD),
         unlock=unlock,
         unlock_elevated=unlock_elevated if unlock is not None else None,
+        browser_origin=(browser if isinstance(browser, bool) else True)
+        or caller_kind == BROWSER_SESSION_REQUESTER,
         sandboxed=sandboxed if isinstance(sandboxed, bool) else True,
         workspace_lockdown=lockdown if isinstance(lockdown, bool) else True,
         write_deny_globs=_union_globs(globs_raw),
@@ -917,11 +957,13 @@ __all__ = [
     "authority_from_metadata",
     "authority_restricted",
     "authority_to_metadata",
+    "browser_chain",
     "cap_elevated",
     "ceiling_root",
     "context_elevated",
     "context_root_ref",
     "elevation_rank",
+    "follows_live_unlock",
     "inherited_elevation",
     "live_root_ref",
     "narrow_authority",
