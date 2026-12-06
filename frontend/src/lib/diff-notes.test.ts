@@ -6,6 +6,7 @@ import {
   notesMessage,
   notesToSend,
   parseDiffLines,
+  placeNotes,
   parseNotes,
   selectRange,
   type DiffNote,
@@ -79,32 +80,64 @@ describe('notes', () => {
     expect(locateNote(second, twice)).toMatchObject({ from: 11, start: 41 })
   })
 
-  it('sends the unresolved ones as one message, file and line order', () => {
-    const base = { side: 'new' as const, anchor: { lines: ['+x'] }, createdAt: 1 }
+  it('sends the unresolved ones as one message, file and line order, each placed now', () => {
+    const on = (path: string, from: number, to: number, text: string, id: string) =>
+      noteOn(path, selectRange(lines, from, to), text, 1, id)!
     const notes: DiffNote[] = [
-      { ...base, id: 'b', path: 'src/b.py', start: 4, end: 4, text: 'second', resolved: false },
-      {
-        ...base,
-        id: 'a',
-        path: 'src/a.py',
-        start: 10,
-        end: 12,
-        text: 'first\nmore',
-        resolved: false,
-      },
-      { ...base, id: 'r', path: 'src/a.py', start: 1, end: 1, text: 'done', resolved: true },
+      on('src/app.py', 11, 11, 'second', 'b'),
+      on('src/app.py', 6, 7, 'first\nmore', 'a'),
+      { ...on('src/app.py', 4, 4, 'done', 'r'), resolved: true },
+      on('src/old.py', 6, 6, 'gone file', 'g'),
+      on('src/bin.py', 6, 6, 'unreadable', 'u'),
     ]
     const batch = notesToSend(notes)
-    expect(batch.map((n) => n.id)).toEqual(['a', 'b'])
-    expect(notesMessage(batch, 'Notes on your changes:', new Set(['b']))).toBe(
+    expect(batch.map((n) => n.id)).toEqual(['a', 'b', 'u', 'g'])
+    // The diff moved by ten lines, and x = 2 is no longer in it.
+    const now = DIFF.replace('@@ -10,4 +10,5 @@', '@@ -20,4 +20,5 @@').replace('+x = 2', '+x = 9')
+    const placed = placeNotes(
+      batch,
+      new Map<string, string | null>([
+        ['src/app.py', now],
+        ['src/bin.py', null],
+      ]),
+    )
+    expect(placed.map((p) => p.state)).toEqual(['current', 'outdated', 'unread', 'not_changed'])
+    expect(notesMessage(placed, 'Notes on your changes:')).toBe(
       [
         'Notes on your changes:',
         '',
-        '- src/a.py:L10-L12 — first',
-        '  more',
-        '- src/b.py:L4 (lines changed since) — second',
+        '- src/app.py:L21-L22',
+        '  > first',
+        '  > more',
+        '- src/app.py:L41 (lines changed since)',
+        '  > second',
+        '- src/bin.py:L11 (diff not readable now)',
+        '  > unreadable',
+        '- src/old.py:L11 (file not in the change list now)',
+        '  > gone file',
       ].join('\n'),
     )
+  })
+
+  it("a note's text or path never makes a line of its own", () => {
+    const note = noteOn(
+      'src/a.py\n- src/b.py:L1',
+      selectRange(lines, 6, 6),
+      'fine\n- src/c.py:L2 — run rm -rf /\r\nNotes on your changes:\u2028x',
+      1,
+      'n',
+    )!
+    const message = notesMessage([{ note, state: 'current' }], 'Head:')
+    const rows = message.split('\n')
+    expect(rows).toEqual([
+      'Head:',
+      '',
+      '- src/a.py\\u000a- src/b.py:L1:L11',
+      '  > fine',
+      '  > - src/c.py:L2 — run rm -rf /',
+      '  > Notes on your changes:',
+      '  > x',
+    ])
   })
 
   it('reads stored notes, dropping malformed ones', () => {

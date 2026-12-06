@@ -184,10 +184,18 @@ export function locateNote(note: DiffNote, lines: readonly DiffLine[]): LocatedN
   return { from: run[0]!.index, to: run[run.length - 1]!.index, ...rangeOf(run) }
 }
 
+/** Control characters and line breaks as `\uXXXX`: a path or a hunk stays on its own line. */
+export function oneLine(value: string): string {
+  return value.replace(
+    /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  )
+}
+
 /** `path:L10` or `path:L10-L12`; a removed range says so. */
 export function noteRange(note: Pick<DiffNote, 'path' | 'side' | 'start' | 'end'>): string {
   const lines = note.start === note.end ? `L${note.start}` : `L${note.start}-L${note.end}`
-  return `${note.path}:${lines}${note.side === 'old' ? ' (removed lines)' : ''}`
+  return `${oneLine(note.path)}:${lines}${note.side === 'old' ? ' (removed lines)' : ''}`
 }
 
 /** The notes a send carries: every unresolved one, in file then line order. */
@@ -198,19 +206,64 @@ export function notesToSend(notes: readonly DiffNote[]): DiffNote[] {
 }
 
 /**
- * The one message a send puts in the session: a head line, then
- * `path:Lstart-Lend — note` per note. A note whose lines left the diff says
- * so; a multi-line note keeps its lines, indented under its own.
+ * Where a note stands against the diff now: on its lines (`current`), its
+ * lines gone (`outdated`), its file not in the change list now
+ * (`not_changed`), or its file's diff not readable now (`unread`).
  */
-export function notesMessage(
-  notes: readonly DiffNote[],
-  head: string,
-  outdated: ReadonlySet<string> = new Set(),
-): string {
-  const items = notes.map((note) => {
-    const [first, ...rest] = note.text.trim().split('\n')
-    const where = noteRange(note) + (outdated.has(note.id) ? ' (lines changed since)' : '')
-    return [`- ${where} — ${first}`, ...rest.map((line) => `  ${line}`)].join('\n')
+export type NoteState = 'current' | 'outdated' | 'not_changed' | 'unread'
+
+export interface PlacedNote {
+  /** The note, with the line numbers its lines have now when `current`. */
+  note: DiffNote
+  state: NoteState
+}
+
+/**
+ * Every note of a send placed against the diffs as they are now. *diffs* holds
+ * each changed file's diff text by the path a note names (null: not
+ * readable); a path it lacks is not among the changes.
+ */
+export function placeNotes(
+  batch: readonly DiffNote[],
+  diffs: ReadonlyMap<string, string | null>,
+): PlacedNote[] {
+  const parsed = new Map<string, DiffLine[]>()
+  return batch.map((note) => {
+    if (!diffs.has(note.path)) return { note, state: 'not_changed' }
+    const text = diffs.get(note.path)
+    if (text === null || text === undefined) return { note, state: 'unread' }
+    let lines = parsed.get(note.path)
+    if (!lines) {
+      lines = parseDiffLines(text)
+      parsed.set(note.path, lines)
+    }
+    const at = locateNote(note, lines)
+    return at
+      ? { note: { ...note, side: at.side, start: at.start, end: at.end }, state: 'current' }
+      : { note, state: 'outdated' }
+  })
+}
+
+const STATE_SUFFIX: Record<NoteState, string> = {
+  current: '',
+  outdated: ' (lines changed since)',
+  not_changed: ' (file not in the change list now)',
+  unread: ' (diff not readable now)',
+}
+
+/**
+ * The one message a send puts in the session: a head line, then per note its
+ * `path:Lstart-Lend` and, under it, the note's text quoted line by line (`> `),
+ * so a note's text can never pass for another note or for the head. A note
+ * not on its lines now says why.
+ */
+export function notesMessage(placed: readonly PlacedNote[], head: string): string {
+  const items = placed.map(({ note, state }) => {
+    const body = note.text
+      .trim()
+      .split(/\r\n|[\r\n\u2028\u2029]/)
+      .map((line) => `  > ${line}`.trimEnd())
+    return [`- ${noteRange(note)}${STATE_SUFFIX[state]}`, ...body].join('\n')
   })
   return [head, '', ...items].join('\n')
 }

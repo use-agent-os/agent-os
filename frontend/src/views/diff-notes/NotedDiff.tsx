@@ -11,13 +11,16 @@ import {
   notesToSend,
   notable,
   parseDiffLines,
+  placeNotes,
   rangeOf,
   selectRange,
   type DiffLine,
   type DiffNote,
   type LocatedNote,
+  type NoteState,
 } from '@/lib/diff-notes'
 import type { DiffNotes } from '@/lib/use-diff-notes'
+import { newIdempotencyKey } from '@/lib/ws-rpc'
 import { highlightSource } from '@/lib/code-highlight'
 import { plain } from '@/lib/session-panel/text'
 import { HIGHLIGHT_MAX_CHARS } from '@/lib/workspace-files'
@@ -221,15 +224,12 @@ export function NotedDiff({
   text,
   notes,
   label,
-  onLocate,
 }: {
   /** The file's path as the change list shows it: what a note names. */
   path: string
   text: string
   notes: DiffNotes
   label: string
-  /** Where this file's notes are now (null: outdated), for the send. */
-  onLocate?(path: string, located: ReadonlyMap<string, LocatedNote | null>): void
 }) {
   const lines = useMemo(() => parseDiffLines(plain(text)), [text])
   const html = useMemo(() => highlightLines(lines), [lines])
@@ -239,7 +239,6 @@ export function NotedDiff({
     for (const note of fileNotes) map.set(note.id, locateNote(note, lines))
     return map
   }, [fileNotes, lines])
-  useEffect(() => onLocate?.(path, located), [onLocate, path, located])
 
   const [selection, setSelection] = useState<{ anchor: number; focus: number } | null>(null)
   const selected = useMemo(
@@ -385,67 +384,156 @@ async function markSent(notes: DiffNotes, batch: readonly DiffNote[]): Promise<v
     .catch(() => undefined)
 }
 
+const STATE_WORDS = {
+  outdated: 'webActivity.notesReviewOutdated',
+  not_changed: 'webActivity.notesReviewNotChanged',
+  unread: 'webActivity.notesReviewUnread',
+} as const satisfies Record<Exclude<NoteState, 'current'>, string>
+
+/** What the confirm step shows, and exactly what Send then sends. */
+interface Review {
+  batch: DiffNote[]
+  message: string
+  /** How many notes are not on their lines now, by why. */
+  off: [Exclude<NoteState, 'current'>, number][]
+  /** One key for this message: a send retried after a dropped connection lands once. */
+  key: string
+}
+
 /**
- * The view's notes in one line, and "Send notes": every unresolved note goes
- * to the session as one message (`path:Lstart-Lend — note`), through the
- * console's own send. Sent notes are marked sent and stay until resolved, so
- * an unresolved one goes again with the next batch.
+ * The view's notes in one line, and "Send notes". Every unresolved note, of
+ * every file (open or not), is placed against the diffs as they are now and
+ * shown first as the exact message that will be sent: a note whose lines are
+ * gone, or whose file is no longer among the changes, says so in the message.
+ * Only Send on that step sends it, as one message through the console's own
+ * send. Sent notes are marked sent and stay until resolved, so an unresolved
+ * one goes again with the next batch.
  */
 export function DiffNotesBar({
   notes,
-  located,
+  readDiffs,
   onSend,
   disabled = false,
 }: {
   notes: DiffNotes
-  /** Where notes are now, per note id, for the files that were opened. */
-  located: ReadonlyMap<string, LocatedNote | null>
-  onSend(message: string): Promise<void>
+  /** The diffs now, by the path a note names (`useNoteDiffs`). */
+  readDiffs(paths: readonly string[]): Promise<ReadonlyMap<string, string | null>>
+  /** Sends *message* once: the same *key* again must not send it twice. */
+  onSend(message: string, key: string): Promise<void>
   disabled?: boolean
 }) {
   const [busy, setBusy] = useState(false)
+  const [review, setReview] = useState<Review | null>(null)
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null)
+  // Set before the first await: a second click before the next render sends nothing.
+  const sending = useRef(false)
   const batch = notesToSend(notes.notes)
-  if (notes.notes.length === 0 && !status) return null
-  const send = async () => {
-    if (busy || batch.length === 0) return
+  if (notes.notes.length === 0 && !status && !review) return null
+
+  const prepare = async () => {
+    if (sending.current || batch.length === 0) return
+    sending.current = true
     setBusy(true)
     setStatus(null)
-    const outdated = new Set<string>()
-    const current = batch.map((note) => {
-      const at = located.get(note.id)
-      if (at === null) outdated.add(note.id)
-      return at ? { ...note, side: at.side, start: at.start, end: at.end } : note
-    })
     try {
-      await onSend(notesMessage(current, t('webActivity.notesMessageHead'), outdated))
-      await markSent(notes, batch)
-      setStatus({ ok: true, text: tPlural('webActivity.notesSent', batch.length) })
+      const placed = placeNotes(batch, await readDiffs(batch.map((n) => n.path)))
+      const off = new Map<Exclude<NoteState, 'current'>, number>()
+      for (const { state } of placed)
+        if (state !== 'current') off.set(state, (off.get(state) ?? 0) + 1)
+      setReview({
+        batch,
+        message: notesMessage(placed, t('webActivity.notesMessageHead')),
+        off: [...off],
+        key: newIdempotencyKey(),
+      })
     } catch (e) {
       setStatus({ ok: false, text: t('webActivity.notesSendFailed', { message: errorText(e) }) })
     } finally {
+      sending.current = false
       setBusy(false)
     }
   }
+
+  const send = async () => {
+    if (sending.current || !review) return
+    sending.current = true
+    setBusy(true)
+    setStatus(null)
+    try {
+      await onSend(review.message, review.key)
+      setReview(null)
+      await markSent(notes, review.batch)
+      setStatus({ ok: true, text: tPlural('webActivity.notesSent', review.batch.length) })
+    } catch (e) {
+      setStatus({ ok: false, text: t('webActivity.notesSendFailed', { message: errorText(e) }) })
+    } finally {
+      sending.current = false
+      setBusy(false)
+    }
+  }
+
   return (
-    <div className="nd-bar" role="group" aria-label={t('webActivity.notesTitle')}>
-      <span className="nd-bar-count">{tPlural('webActivity.notesCount', notes.notes.length)}</span>
-      {status ? (
-        <span role="status" className={status.ok ? 'nd-bar-status' : 'nd-error'}>
-          {status.text}
-        </span>
+    <>
+      {review ? (
+        <section className="nd-review" aria-label={t('webActivity.notesReviewTitle')}>
+          <p className="nd-review-title">
+            {tPlural('webActivity.notesReviewHead', review.batch.length)}
+          </p>
+          {review.off.length > 0 ? (
+            <ul className="nd-review-off">
+              {review.off.map(([state, count]) => (
+                <li key={state}>
+                  <span className="nd-chip nd-chip--outdated">
+                    {tPlural(STATE_WORDS[state], count)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <pre className="nd-message" aria-label={t('webActivity.notesReviewMessage')}>
+            {review.message}
+          </pre>
+          <div className="nd-actions">
+            <button
+              type="button"
+              className="nd-button"
+              disabled={busy}
+              onClick={() => setReview(null)}
+            >
+              {t('webActivity.noteCancel')}
+            </button>
+            <button
+              type="button"
+              className="nd-button nd-button--primary"
+              disabled={disabled || busy}
+              onClick={() => void send()}
+            >
+              {t('webActivity.notesReviewSend')}
+            </button>
+          </div>
+        </section>
       ) : null}
-      <button
-        type="button"
-        className="nd-button nd-button--primary"
-        title={t('webActivity.notesSendHint')}
-        disabled={disabled || busy || batch.length === 0}
-        onClick={() => void send()}
-      >
-        {batch.length > 0
-          ? tPlural('webActivity.notesSendCount', batch.length)
-          : t('webActivity.notesSend')}
-      </button>
-    </div>
+      <div className="nd-bar" role="group" aria-label={t('webActivity.notesTitle')}>
+        <span className="nd-bar-count">
+          {tPlural('webActivity.notesCount', notes.notes.length)}
+        </span>
+        {status ? (
+          <span role="status" className={status.ok ? 'nd-bar-status' : 'nd-error'}>
+            {status.text}
+          </span>
+        ) : null}
+        <button
+          type="button"
+          className="nd-button nd-button--primary"
+          title={t('webActivity.notesSendHint')}
+          disabled={disabled || busy || batch.length === 0 || review !== null}
+          onClick={() => void prepare()}
+        >
+          {batch.length > 0
+            ? tPlural('webActivity.notesSendCount', batch.length)
+            : t('webActivity.notesSend')}
+        </button>
+      </div>
+    </>
   )
 }

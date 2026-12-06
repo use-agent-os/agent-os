@@ -1184,19 +1184,28 @@ the noted lines and the hunk, so it follows its lines when the diff changes;
 when those lines are gone it is listed under the diff as **Outdated**. Notes
 are kept by the gateway per session (`sessions.diff_notes.*`, at most 200), so
 they survive a reload and show in every console open on that session.
-**Send N notes** sends every unresolved note, of every file, to this session
-as one message, through the same send as the composer:
+**Send N notes** places every unresolved note, of every file (opened or not),
+against the diffs as they are now and shows the exact message it will send to
+this session; only **Send** there sends it, once, through the same send as the
+composer. **Cancel** sends nothing. Each note is its range and, under it, its
+text quoted line by line, so a note can never pass for another:
 
 ```text
 Notes on your changes:
 
-- src/app.py:L10-L12 — Use a context manager here.
-- src/app.py:L40 (removed lines) — Keep this check.
+- src/app.py:L10-L12
+  > Use a context manager here.
+- src/app.py:L40 (removed lines)
+  > Keep this check.
 ```
 
 A sent note says when it was sent and stays until you resolve it, so an
-unresolved note goes again with the next batch. A note on lines that have
-changed since says "(lines changed since)" in the message.
+unresolved note goes again with the next batch. A note whose lines have
+changed since says "(lines changed since)" in the message, one on a file that
+is no longer in the change list "(file not in the change list now)", and one
+whose diff cannot be read "(diff not readable now)"; the step counts them
+above the message. From a browser signed in with a passkey, saving a note asks
+for the passkey (the notes become your own message when sent).
 
 ![Changes view with the file list and the diff of src/ci/runner.py](assets/session-panel/session-changes-wide-light.png)
 

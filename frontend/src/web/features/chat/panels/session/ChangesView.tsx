@@ -24,9 +24,9 @@ import { plain } from '@/lib/session-panel/text'
 import {
   diffGone,
   useFileDiff,
+  useNoteDiffs,
   type SessionChanges,
 } from '@/lib/session-panel/use-session-children'
-import type { LocatedNote } from '@/lib/diff-notes'
 import { useDiffNotes, type DiffNotes } from '@/lib/use-diff-notes'
 import { permissionSourceHint } from '@/services/approval-monitor'
 import { DiffNotesBar, NotedDiff } from '@/views/diff-notes/NotedDiff'
@@ -134,12 +134,10 @@ function DiffBody({
   sessionKey,
   file,
   notes,
-  onLocate,
 }: {
   sessionKey: string
   file: ChangedFileWire
   notes: DiffNotes
-  onLocate(path: string, located: ReadonlyMap<string, LocatedNote | null>): void
 }) {
   const query = useFileDiff(sessionKey, file)
   const text = query.data?.text ?? ''
@@ -219,7 +217,6 @@ function DiffBody({
           text={text}
           notes={notes}
           label={t('webSession.changesDiff', { path })}
-          onLocate={onLocate}
         />
       </div>
     </>
@@ -266,22 +263,11 @@ export function ChangesView({
   const selected = files.find((file) => fileId(file) === picked) ?? firstFile(files)
   const rpc = useRpc()
   const notes = useDiffNotes(rpc, sessionKey)
-  // Where each opened file's notes are now (null: outdated), for the send.
-  const [located, setLocated] = useState<ReadonlyMap<string, LocatedNote | null>>(new Map())
-  const onLocate = useCallback(
-    (path: string, found: ReadonlyMap<string, LocatedNote | null>) =>
-      setLocated((prev) => {
-        const next = new Map(prev)
-        for (const note of notes.notes) if (note.path === path) next.delete(note.id)
-        for (const [id, at] of found) next.set(id, at)
-        return next
-      }),
-    [notes.notes],
-  )
+  const readDiffs = useNoteDiffs(sessionKey, files)
   // One message to the session that made these changes, through the console's own send.
   const sendNotes = useCallback(
-    async (message: string) => {
-      const params: Record<string, unknown> = { message, sessionKey }
+    async (message: string, key: string) => {
+      const params: Record<string, unknown> = { message, sessionKey, idempotency_key: key }
       const permission = permissionSourceHint()
       if (permission) params._source = permission
       const outcome = await sendOnce(rpc, 'chat.send', params)
@@ -366,9 +352,8 @@ export function ChangesView({
                 sessionKey={sessionKey}
                 file={selected}
                 notes={notes}
-                onLocate={onLocate}
               />
-              <DiffNotesBar notes={notes} located={located} onSend={sendNotes} />
+              <DiffNotesBar notes={notes} readDiffs={readDiffs} onSend={sendNotes} />
             </>
           ) : (
             <EmptyState size="sm" icon={<FileDiff />} title={t('webSession.changesSelect')} />

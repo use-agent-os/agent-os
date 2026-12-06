@@ -1461,11 +1461,17 @@ describe('Session tab: line notes on the changes', () => {
     expect(await screen.findByRole('article', { name: /^src\/app.py:L2-L3: / })).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Send 1 note' }))
+    // The exact message shows first; nothing is sent until its Send.
+    const review = await screen.findByRole('region', { name: 'Message to send' })
+    const message = 'Notes on your changes:\n\n- src/app.py:L2-L3\n  > Log instead of print.'
+    expect(
+      within(review).getByLabelText('The message, exactly as it will be sent').textContent,
+    ).toBe(message)
+    expect(rpc.callsTo('chat.send')).toEqual([])
+    await user.click(within(review).getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(1))
-    expect(rpc.callsTo('chat.send')[0]).toMatchObject({
-      sessionKey: PARENT,
-      message: 'Notes on your changes:\n\n- src/app.py:L2-L3 — Log instead of print.',
-    })
+    expect(rpc.callsTo('chat.send')[0]).toMatchObject({ sessionKey: PARENT, message })
+    expect(typeof rpc.callsTo('chat.send')[0]!.idempotency_key).toBe('string')
     await waitFor(() => expect(rpc.callsTo('sessions.diff_notes.set')).toHaveLength(2))
     const sent = (rpc.callsTo('sessions.diff_notes.set')[1]!.notes as Record<string, unknown>[])[0]
     expect(typeof sent!.sentAt).toBe('number')
@@ -1496,6 +1502,95 @@ describe('Session tab: line notes on the changes', () => {
     const moved = screen.getByRole('article', { name: /note moved$/ })
     expect(within(moved).queryByText('Outdated')).toBeNull()
     expect(within(moved).getByText('Line 3')).toBeInTheDocument()
+  })
+
+  it('places every note, of files not opened too, in the message before it is sent', async () => {
+    const note = (id: string, path: string, lines: string[], start: number) => ({
+      id,
+      path,
+      side: 'new',
+      start,
+      end: start,
+      text: `note ${id}`,
+      anchor: { lines },
+      resolved: false,
+      createdAt: 1,
+    })
+    const user = userEvent.setup()
+    const rpc = notesRpc([
+      // Never opened: its lines moved from 9 to 3.
+      note('moved', 'new_name.py', ['+    return 0'], 9),
+      note('gone', 'src/app.py', ['+    return 2'], 2),
+      note('elsewhere', 'src/removed.py', ['+x'], 4),
+      note('binary', 'logo.png', ['+x'], 1),
+    ])
+    renderTab(rpc)
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    await user.click(await screen.findByRole('button', { name: 'Send 4 notes' }))
+    const review = await screen.findByRole('region', { name: 'Message to send' })
+    expect(rpc.callsTo('checkpoints.diff').map((c) => c.path)).toEqual(
+      expect.arrayContaining(['src/app.py', 'new_name.py']),
+    )
+    expect(within(review).getByText('1 note on lines changed since')).toBeInTheDocument()
+    expect(
+      within(review).getByText('1 note on a file not in the change list now'),
+    ).toBeInTheDocument()
+    expect(
+      within(review).getByText("1 note on a file whose diff can't be read now"),
+    ).toBeInTheDocument()
+    expect(
+      within(review).getByLabelText('The message, exactly as it will be sent').textContent,
+    ).toBe(
+      [
+        'Notes on your changes:',
+        '',
+        '- logo.png:L1 (diff not readable now)',
+        '  > note binary',
+        '- new_name.py:L3',
+        '  > note moved',
+        '- src/app.py:L2 (lines changed since)',
+        '  > note gone',
+        '- src/removed.py:L4 (file not in the change list now)',
+        '  > note elsewhere',
+      ].join('\n'),
+    )
+    await user.click(within(review).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('region', { name: 'Message to send' })).toBeNull()
+    expect(rpc.callsTo('chat.send')).toEqual([])
+  })
+
+  it('sends a confirmed batch once, however fast Send is clicked', async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => undefined
+    const rpc = notesRpc([
+      {
+        id: 'n1',
+        path: 'src/app.py',
+        side: 'new',
+        start: 3,
+        end: 3,
+        text: 'x',
+        anchor: { lines: ['+    return 0'] },
+        resolved: false,
+        createdAt: 1,
+      },
+    ]).handle(
+      'chat.send',
+      () => new Promise((resolve) => (release = () => resolve({ runId: 'r1' }))),
+    )
+    renderTab(rpc)
+    await user.click(await screen.findByRole('button', { name: /^Changes / }))
+    await user.click(await screen.findByRole('button', { name: 'Send 1 note' }))
+    const send = within(await screen.findByRole('region', { name: 'Message to send' })).getByRole(
+      'button',
+      { name: 'Send' },
+    )
+    send.click()
+    send.click()
+    await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(1))
+    release()
+    expect(await screen.findByText('Sent 1 note to the session')).toBeInTheDocument()
+    expect(rpc.callsTo('chat.send')).toHaveLength(1)
   })
 
   it('takes no notes from a gateway that does not keep them', async () => {

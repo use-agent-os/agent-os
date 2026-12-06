@@ -934,10 +934,17 @@ describe('Session tab: line notes on the changes', () => {
     })
 
     await user.click(await screen.findByRole('button', { name: 'Send 1 note' }))
+    // The exact message shows first; only its Send sends it, once.
+    const review = await screen.findByRole('region', { name: 'Message to send' })
+    const message =
+      'Notes on your changes:\n\n- src/billing/invoice.py:L2\n  > Round **after** summing?'
+    expect(
+      within(review).getByLabelText('The message, exactly as it will be sent').textContent,
+    ).toBe(message)
+    expect(rpc.callsTo('chat.send')).toEqual([])
+    await user.click(within(review).getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(1))
-    expect(rpc.callsTo('chat.send')[0]).toMatchObject({
-      sessionKey: PARENT,
-      message: 'Notes on your changes:\n\n- src/billing/invoice.py:L2 — Round **after** summing?',
-    })
+    expect(rpc.callsTo('chat.send')[0]).toMatchObject({ sessionKey: PARENT, message })
+    expect(typeof rpc.callsTo('chat.send')[0]!.idempotency_key).toBe('string')
   })
 })

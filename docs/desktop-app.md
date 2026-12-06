@@ -391,8 +391,9 @@ with the desktop's own controls. For the subagent lifecycle behind it, see
   returns to the overview. The diff's line numbers take notes as in the Web
   UI ([line notes](web-ui.md#session-tab)): click a number, Shift-click another
   in the same hunk for a range; notes are kept by the gateway, show as
-  outdated when their lines are gone, and **Send N notes** sends the
-  unresolved ones to the conversation as one message.
+  outdated when their lines are gone, and **Send N notes** shows the
+  unresolved ones, of every file, as the exact message it will send; **Send**
+  sends it to the conversation once.
 - **Subagents.** One row per run the conversation spawned, in the order they
   were spawned: the subagent's own avatar with a status badge (queued,
   running, done, failed, cancelled), its label (cut with an ellipsis; hover

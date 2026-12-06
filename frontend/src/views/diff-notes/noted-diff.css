@@ -244,3 +244,42 @@
 .nd-bar .nd-button {
   margin-left: auto;
 }
+
+/* "Send notes" first shows the exact message; only its Send sends it. */
+.nd-review {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 8px 0;
+  padding: 8px 10px;
+  border: 1px solid rgb(127 127 127 / 0.3);
+  border-radius: 8px;
+  background: rgb(127 127 127 / 0.07);
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+}
+.nd-review-title {
+  margin: 0;
+  font-weight: 600;
+}
+.nd-review-off {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.nd-message {
+  max-height: 240px;
+  margin: 0;
+  padding: 6px 8px;
+  overflow: auto;
+  border: 1px solid rgb(127 127 127 / 0.3);
+  border-radius: 6px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
