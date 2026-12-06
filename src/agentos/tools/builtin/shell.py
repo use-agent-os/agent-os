@@ -1146,6 +1146,75 @@ async def exec_command(
         return await _run_exec_subprocess(command, cwd, env, timeout)
 
 
+async def gate_command_for_later(
+    command: str, workdir: str, *, approval_id: str | None = None
+) -> dict[str, object] | None:
+    """Every check ``exec_command`` makes before it would run *command* in
+    *workdir*, for the current tool call; ``None`` when it may run.
+
+    For a command the gateway runs on the caller's behalf after this tool call
+    (a managed worktree's setup command): the same denylist, protected-path,
+    sandbox, lockdown and write-deny refusals, and the same permission table
+    and approval queue under the caller's own mode and session. Otherwise the
+    response ``exec_command`` would give: ``blocked`` or ``approval_denied``,
+    or ``approval_required`` / ``approval_pending`` with the ``approval_id`` to
+    retry with. A command that hands a skill its signing key is refused here.
+    An unattended caller nobody can answer raises
+    :class:`~agentos.tools.types.UnsupportedSurfaceError`, as ``exec_command``
+    does.
+    """
+    result = check_safe_bin(command)
+    if not result.allowed:
+        await _record_shell_denial(
+            "exec_command", command, workdir, DenialReason.POLICY_DENIED, audit_only=True
+        )
+        return {"status": "blocked", "command": command, "message": str(result.reason)}
+    for block in (
+        _sensitive_shell_block("exec_command", command, workdir=workdir),
+        _sandbox_requirement_block("exec_command", command),
+    ):
+        if block is not None:
+            await _record_shell_denial(
+                "exec_command", command, workdir, DenialReason.POLICY_DENIED, audit_only=True
+            )
+            parsed = json.loads(block)
+            return parsed if isinstance(parsed, dict) else {"status": "blocked"}
+    for confined in (
+        _workspace_lockdown_shell_block("exec_command", command, workdir),
+        _workspace_write_deny_shell_block("exec_command", command, workdir),
+    ):
+        if confined is not None:
+            await _record_shell_denial(
+                "exec_command", command, workdir, DenialReason.POLICY_DENIED, audit_only=True
+            )
+            return confined
+    try:
+        signing = classify_signing_command(command, workdir)
+    except SigningRefusedError as exc:
+        return {"status": "signing_refused", "command": command, "message": str(exc)}
+    if signing is not None:
+        return {
+            "status": "signing_refused",
+            "command": command,
+            "message": "A command that signs with a skill's key cannot run as a setup command.",
+        }
+    action, warning = _command_action(command, result, workdir=workdir)
+    if decide(action, _permission_mode()) is Verdict.ALLOW:
+        return None
+    response = await _check_exec_approval(
+        tool_name="exec_command",
+        command=command,
+        workdir=workdir,
+        warning=warning,
+        approval_id=approval_id,
+        background=False,
+        action=action,
+    )
+    if response is not None and response.get("status") == "approval_denied":
+        await _record_shell_denial("exec_command", command, workdir, DenialReason.HUMAN_REJECTED)
+    return response
+
+
 async def _exec_signing_invocation(
     signing: SigningInvocation,
     command: str,

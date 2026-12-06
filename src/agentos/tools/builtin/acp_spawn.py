@@ -487,13 +487,107 @@ async def authorize_resume(
 
 
 async def _discard_worktree(info: dict[str, Any]) -> None:
-    """Remove a worktree created for a spawn that then failed (it is clean)."""
+    """Remove a worktree created for a spawn that then failed, with whatever
+    its preparation copied into it (nobody has worked in it yet)."""
     from agentos.acp.worktree import WorktreeError, WorktreeInfo, remove_worktree
 
     try:
-        await remove_worktree(WorktreeInfo(**info), delete_branch=True)
+        await remove_worktree(WorktreeInfo(**info), force=True, delete_branch=True)
     except (WorktreeError, TypeError, OSError):
         log.warning("acp.spawn.worktree_cleanup_failed", path=info.get("path"), exc_info=True)
+
+
+#: Statuses of a setup command's approval that the caller retries after.
+_SETUP_APPROVAL_WAITING = ("approval_required", "approval_pending")
+WORKTREE_SETUP_SOURCE = ".agentos/worktree.toml setup"
+
+
+async def _prepare_worktree(info: Any, *, grant: Any, setup_approval_id: str | None) -> str | None:
+    """Bring in what the repository's ``.agentos/worktree.toml`` /
+    ``.worktreeinclude`` ask for, and clear its setup command with the caller.
+
+    Files are copied and directories linked now (``acp.worktree.prepare_worktree``).
+    The setup command goes through the caller's own ``exec_command`` checks
+    and approval (``shell.gate_command_for_later``) here, in the spawning
+    call, and is recorded ``pending``: the child's first turn runs it in the
+    worktree before the harness starts. A scheduled run's grant must be
+    ``approve-all`` for it: the job's harness may run commands unasked only then.
+    Returns the tool result when the approval is still open (the worktree is
+    removed; spawning again with the same ``worktree_name`` and
+    ``setup_approval_id`` picks the approval up). Any refusal removes the
+    worktree and raises.
+    """
+    from agentos.acp.worktree import (
+        WorktreeError,
+        load_worktree_config,
+        prepare_worktree,
+        record_prep,
+        setup_record,
+    )
+    from agentos.tools.builtin.shell import gate_command_for_later
+    from agentos.tools.types import UnsupportedSurfaceError
+
+    try:
+        config = load_worktree_config(info.repo_root)
+        if config is None or config.empty:
+            if setup_approval_id:
+                raise ToolError(
+                    "setup_approval_id: this repository has no setup command "
+                    "(.agentos/worktree.toml setup)"
+                )
+            return None
+        prep = await prepare_worktree(info, config)
+        if config.setup:
+            if grant is not None and grant.permission_mode != "approve-all":
+                raise ToolError(
+                    "ACP_WORKTREE_SETUP_REFUSED: this repository's worktree setup command "
+                    f"({config.setup!r}) runs only for a scheduled job whose harness grant is "
+                    f"approve-all; this job's is {grant.permission_mode!r}. Ask the owner to "
+                    f"change it with `agentos cron update {grant.job_id} --acp "
+                    f"{','.join(sorted(grant.agents))} --acp-mode approve-all` "
+                    "from their own terminal."
+                )
+            try:
+                response = await gate_command_for_later(
+                    config.setup, info.path, approval_id=setup_approval_id
+                )
+            except UnsupportedSurfaceError as exc:
+                raise ToolError(
+                    f"ACP_WORKTREE_SETUP_REFUSED: the repository's worktree setup command "
+                    f"({config.setup!r}) needs approval and nobody can give it here: {exc}"
+                ) from exc
+            if response is not None:
+                status = str(response.get("status") or "")
+                if status in _SETUP_APPROVAL_WAITING:
+                    await _discard_worktree(info.to_dict())
+                    return json.dumps(
+                        {
+                            **response,
+                            "message": (
+                                "This repository's worktree setup command "
+                                f"({WORKTREE_SETUP_SOURCE}) needs approval before the harness "
+                                "can start; the worktree was not kept. Once it is approved, "
+                                "call sessions_spawn again with the same arguments plus "
+                                f'worktree_name="{info.name}" and '
+                                f'setup_approval_id="{response.get("approval_id")}".'
+                            ),
+                        }
+                    )
+                raise ToolError(
+                    f"ACP_WORKTREE_SETUP_REFUSED: the repository's worktree setup command "
+                    f"({config.setup!r}) was not allowed ({status or 'blocked'}): "
+                    f"{response.get('message') or response.get('reason') or ''}".rstrip(": ")
+                )
+            prep["setup"] = setup_record(config)
+        info.prep = prep
+        record_prep(info.path, prep)
+    except WorktreeError as exc:
+        await _discard_worktree(info.to_dict())
+        raise ToolError(f"{exc.code}: {exc}") from exc
+    except BaseException:
+        await _discard_worktree(info.to_dict())
+        raise
+    return None
 
 
 async def spawn_acp_session(
@@ -510,6 +604,7 @@ async def spawn_acp_session(
     model: str | None = None,
     output_schema: dict[str, Any] | None = None,
     permission_mode: str | None = None,
+    setup_approval_id: str | None = None,
 ) -> str:
     from agentos.acp.manager import agent_display_name, get_acp_manager
     from agentos.acp.policy import check_harness_mode, effective_permission_mode
@@ -688,10 +783,15 @@ async def spawn_acp_session(
             )
         except WorktreeError as exc:
             raise ToolError(f"{exc.code}: {exc}") from exc
+        pending_approval = await _prepare_worktree(
+            info, grant=grant, setup_approval_id=setup_approval_id
+        )
+        if pending_approval is not None:
+            return pending_approval
         worktree_info = info.to_dict()
         resolved_cwd = Path(info.path)
-    elif worktree_name or worktree_base_ref:
-        raise ToolError("worktree_name / worktree_base_ref need worktree=true")
+    elif worktree_name or worktree_base_ref or setup_approval_id:
+        raise ToolError("worktree_name / worktree_base_ref / setup_approval_id need worktree=true")
 
     origin: dict[str, Any] = {
         "kind": "acp",

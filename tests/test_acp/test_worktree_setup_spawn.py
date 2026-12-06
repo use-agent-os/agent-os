@@ -1,0 +1,245 @@
+"""Worktree preparation through the real spawn path: ``sessions_spawn(runtime="acp",
+worktree=true)`` -> task runtime -> ACP dispatch -> manager, with only the harness
+faked. The setup command clears the requester's own exec approval path in the
+spawning call and runs in the worktree before the harness starts."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from acp_s_harness import PARENT_KEY, acp_rig
+
+from agentos.acp.worktree import list_worktrees, worktrees_root
+from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
+from agentos.tools.builtin import sessions as sessions_tool
+from agentos.tools.builtin.acp_spawn import _prepare_worktree
+from agentos.tools.types import ToolError, current_tool_context
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX shell setup commands")
+
+_GIT_ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+
+def _git(cwd: Path, *args: str) -> str:
+    env = {**os.environ, **_GIT_ENV}
+    return subprocess.run(
+        ["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch):
+    for key, value in _GIT_ENV.items():
+        monkeypatch.setenv(key, value)
+    reset_approval_queue()
+    yield
+    reset_approval_queue()
+
+
+def _make_repo(workspace: Path, *, setup: str | None, include: str = '[".env"]') -> None:
+    _git(workspace, "init", "-q", "-b", "main")
+    (workspace / ".gitignore").write_text(".env\n.setup-done\n")
+    (workspace / "app.py").write_text("print('hi')\n")
+    (workspace / ".agentos").mkdir()
+    lines = [f"include = {include}"]
+    if setup is not None:
+        lines.append(f"setup = {json.dumps(setup)}")
+    (workspace / ".agentos" / "worktree.toml").write_text("\n".join(lines) + "\n")
+    _git(workspace, "add", ".gitignore", "app.py", ".agentos/worktree.toml")
+    _git(workspace, "commit", "-q", "-m", "init")
+    (workspace / ".env").write_text("TOKEN=abc\n")
+
+
+async def _spawn(**kwargs) -> dict:
+    return json.loads(
+        await sessions_tool.sessions_spawn(
+            runtime="acp", acp_agent="claude", worktree=True, task="fix it", **kwargs
+        )
+    )
+
+
+def _ensures(rig) -> list:
+    return [call for call in rig.runtime.calls if call[0] == "ensure_session"]
+
+
+async def test_setup_runs_in_the_worktree_before_the_harness(tmp_path: Path) -> None:
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="test -f app.py && echo ready > .setup-done && echo ok")
+        out = await _spawn()
+        wt = Path(out["worktree"]["path"])
+        # Nothing has run yet: the setup belongs to the child's first turn.
+        assert (wt / ".env").read_text() == "TOKEN=abc\n"
+        assert not (wt / ".setup-done").exists()
+        row = await rig.sessions.get_session(out["session_key"])
+        assert row.origin["worktree"]["prep"]["setup"]["status"] == "pending"
+
+        await rig.task_runtime.wait(out["task_id"], timeout=10)
+        assert (wt / ".setup-done").read_text() == "ready\n"
+        assert len(_ensures(rig)) == 1 and _ensures(rig)[0][1].cwd == str(wt)
+        origin = (await rig.sessions.get_session(out["session_key"])).origin
+        setup = origin["worktree"]["prep"]["setup"]
+        assert setup["status"] == "ok" and setup["exit_code"] == 0 and setup["tail"] == "ok"
+        assert origin["worktree_report"]["prepared"]["setup"]["status"] == "ok"
+        assert origin["worktree_report"]["prepared"]["copied"] == [".env"]
+        (meta,) = list_worktrees(worktrees_root(rig.tmp / "state" / "acp"))
+        assert meta.prep is not None and meta.prep["setup"]["status"] == "ok"
+
+        # A follow-up turn does not run it again.
+        (wt / ".setup-done").unlink()
+        send = json.loads(
+            await sessions_tool.sessions_send(session_key=out["session_key"], message="more")
+        )
+        await rig.task_runtime.wait(send["task_id"], timeout=10)
+        assert not (wt / ".setup-done").exists()
+
+
+async def test_failed_setup_fails_the_spawn_with_its_last_lines(tmp_path: Path) -> None:
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo installing; echo 'E: no lockfile' >&2; exit 3")
+        out = await _spawn()
+        task = await rig.task_runtime.wait(out["task_id"], timeout=10)
+        assert str(getattr(task.status, "value", task.status)) == "failed"
+        assert _ensures(rig) == []  # the harness never started
+        origin = (await rig.sessions.get_session(out["session_key"])).origin
+        assert origin["last_turn"]["error_code"] == "ACP_WORKTREE_SETUP_FAILED"
+        assert "exit code 3" in origin["last_turn"]["error"]
+        assert "E: no lockfile" in origin["last_turn"]["error"]
+        transcript = await rig.sessions.read_recent_transcript(out["session_key"], 10)
+        assert any("E: no lockfile" in str(r.get("content")) for r in transcript)
+
+        # Every later turn is refused the same way, without running it again.
+        send = json.loads(
+            await sessions_tool.sessions_send(session_key=out["session_key"], message="retry")
+        )
+        await rig.task_runtime.wait(send["task_id"], timeout=10)
+        assert _ensures(rig) == []
+
+
+async def test_setup_waits_for_approval_under_ask_mode(tmp_path: Path) -> None:
+    """Security: under a mode that asks before commands, the setup command does
+    not run until the requester's approval exists, and only that approval runs it."""
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo ran > .setup-done")
+        token = current_tool_context.set(dataclasses.replace(rig.ctx(), elevated="on"))
+        try:
+            pending = await _spawn(worktree_name="fix-1")
+            assert pending["status"] == "approval_required"
+            assert 'worktree_name="fix-1"' in pending["message"]
+            approval_id = pending["approval_id"]
+            entry = get_approval_queue().get(approval_id)
+            assert entry.params["command"] == "echo ran > .setup-done"
+            assert entry.params["sessionKey"] == PARENT_KEY
+            # Nothing ran, no child exists and the worktree was not kept.
+            assert list_worktrees(worktrees_root(rig.tmp / "state" / "acp")) == []
+            children = await rig.sessions.list_sessions(spawned_by=PARENT_KEY)
+            assert children == []
+
+            # An approval for another command cannot be used for this one.
+            other = get_approval_queue().request(
+                namespace="exec",
+                params={
+                    "toolName": "exec_command",
+                    "command": "echo other",
+                    "args": {"command": "echo other", "workdir": "/tmp"},
+                    "sessionKey": PARENT_KEY,
+                },
+            )
+            get_approval_queue().resolve(other, True)
+            with pytest.raises(ToolError, match="does not match"):
+                await _spawn(worktree_name="fix-1", setup_approval_id=other)
+
+            get_approval_queue().resolve(approval_id, True)
+            out = await _spawn(worktree_name="fix-1", setup_approval_id=approval_id)
+        finally:
+            current_tool_context.reset(token)
+        await rig.task_runtime.wait(out["task_id"], timeout=10)
+        wt = Path(out["worktree"]["path"])
+        assert (wt / ".setup-done").read_text() == "ran\n"
+
+
+async def test_denied_setup_refuses_the_spawn(tmp_path: Path) -> None:
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo ran > .setup-done")
+        token = current_tool_context.set(dataclasses.replace(rig.ctx(), elevated="on"))
+        try:
+            pending = await _spawn(worktree_name="fix-2")
+            get_approval_queue().resolve(pending["approval_id"], False)
+            with pytest.raises(ToolError, match="ACP_WORKTREE_SETUP_REFUSED.*approval_denied"):
+                await _spawn(worktree_name="fix-2", setup_approval_id=pending["approval_id"])
+        finally:
+            current_tool_context.reset(token)
+        assert list_worktrees(worktrees_root(rig.tmp / "state" / "acp")) == []
+        assert not list(rig.tmp.glob("state/acp/worktrees/*/fix-2/.setup-done"))
+
+
+@pytest.mark.parametrize(
+    "include",
+    ['["../outside.env"]', '["app.py"]', '["escape.env"]'],
+    ids=["outside-repo", "tracked", "symlink-out"],
+)
+async def test_spawn_refuses_paths_outside_the_repo_or_tracked(
+    tmp_path: Path, include: str
+) -> None:
+    """Security: include never reaches outside the repository or copies tracked
+    files, and a refused spawn leaves no worktree behind."""
+    async with acp_rig(tmp_path) as rig:
+        (tmp_path / "outside.env").write_text("SECRET=1\n")
+        _make_repo(rig.workspace, setup="echo ran > .setup-done", include=include)
+        (rig.workspace / ".gitignore").write_text(".env\n.setup-done\nescape.env\n")
+        (rig.workspace / "escape.env").symlink_to(tmp_path / "outside.env")
+        with pytest.raises(ToolError, match="ACP_WORKTREE_(CONFIG_INVALID|PREP_FAILED)"):
+            await _spawn()
+        assert list_worktrees(worktrees_root(rig.tmp / "state" / "acp")) == []
+        assert await rig.sessions.list_sessions(spawned_by=PARENT_KEY) == []
+        assert _git(rig.workspace, "worktree", "list").count("\n") == 0
+
+
+async def test_unknown_key_refuses_the_spawn(tmp_path: Path) -> None:
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup=None)
+        (rig.workspace / ".agentos" / "worktree.toml").write_text('include = []\nsteup = "x"\n')
+        with pytest.raises(ToolError, match="ACP_WORKTREE_CONFIG_INVALID.*unknown key"):
+            await _spawn()
+
+
+async def test_repository_without_config_is_unchanged(tmp_path: Path) -> None:
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup=None)
+        (rig.workspace / ".agentos" / "worktree.toml").unlink()
+        out = await _spawn()
+        await rig.task_runtime.wait(out["task_id"], timeout=10)
+        origin = (await rig.sessions.get_session(out["session_key"])).origin
+        assert "prep" not in origin["worktree"] or origin["worktree"]["prep"] is None
+        assert "prepared" not in origin["worktree_report"]
+        assert not (Path(out["worktree"]["path"]) / ".env").exists()
+        with pytest.raises(ToolError, match="no setup command"):
+            await _spawn(setup_approval_id="abc")
+
+
+async def test_scheduled_grant_needs_approve_all_for_setup(tmp_path: Path) -> None:
+    from agentos.acp.worktree import create_worktree
+
+    async with acp_rig(tmp_path) as rig:
+        _make_repo(rig.workspace, setup="echo ran > .setup-done")
+        info = await create_worktree(
+            rig.workspace, name="cron-1", root=worktrees_root(rig.tmp / "state" / "acp")
+        )
+        grant = SimpleNamespace(
+            permission_mode="approve-reads", job_id="job1", agents=frozenset({"codex"})
+        )
+        with pytest.raises(ToolError, match="approve-all.*--acp-mode approve-all"):
+            await _prepare_worktree(info, grant=grant, setup_approval_id=None)
+        assert not Path(info.path).exists()

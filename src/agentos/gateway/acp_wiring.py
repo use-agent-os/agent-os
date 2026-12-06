@@ -144,7 +144,47 @@ def build_acp_manager(config: Any, *, session_manager: Any) -> AcpSessionManager
     manager = AcpSessionManager(runtime, config=acp_cfg, session_manager=session_manager)
     manager.permission_bridge = permission_bridge
     manager.elicitation_bridge = elicitation_bridge
+    manager.idle_blocker = idle_blocker(session_manager=session_manager, approval_queue=queue)
     return manager
+
+
+def idle_blocker(*, session_manager: Any, approval_queue: Any) -> Any:
+    """Why an idle ``persistent`` harness session must keep its process, or ``None``.
+
+    ``AcpSessionManager.hibernate_idle`` asks before it stops one: a turn
+    queued or running for it in the task runtime, an approval or question
+    still open for it, or a child it started that is still running each keep
+    it. A check that cannot be made counts as a reason (nothing is stopped on
+    a guess).
+    """
+
+    async def _blocker(session_key: str) -> str | None:
+        from agentos.tools.builtin import sessions as sessions_tool
+
+        runtime = sessions_tool._task_runtime
+        list_tasks = getattr(runtime, "list", None)
+        if callable(list_tasks):
+            for row in await list_tasks(session_key=session_key) or []:
+                status = getattr(row, "status", None)
+                if isinstance(row, dict):
+                    status = row.get("status")
+                if str(getattr(status, "value", status)) in ("queued", "running"):
+                    return "turn_queued"
+        list_pending = getattr(approval_queue, "list_pending", None)
+        if callable(list_pending):
+            for entry in list_pending() or []:
+                params = entry.get("params") if isinstance(entry, dict) else None
+                if isinstance(params, dict) and session_key in (
+                    params.get("sessionKey"),
+                    params.get("session_key"),
+                ):
+                    return "approval_pending"
+        if session_manager is not None:
+            if await sessions_tool._count_active_children(session_manager, session_key):
+                return "child_running"
+        return None
+
+    return _blocker
 
 
 async def reap_stale_leases(config: Any) -> int:

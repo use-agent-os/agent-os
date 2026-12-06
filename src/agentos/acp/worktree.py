@@ -17,15 +17,20 @@ branch is already merged goes first, then the oldest clean one.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
+import stat
 import time
-from collections.abc import Iterable
-from dataclasses import asdict, dataclass, fields
-from pathlib import Path
+import tomllib
+from collections import deque
+from collections.abc import Iterable, Mapping
+from dataclasses import MISSING, asdict, dataclass, field, fields
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import structlog
@@ -51,6 +56,18 @@ class WorktreeRepoOutsideError(WorktreeError):
     code = "ACP_WORKTREE_REPO_OUTSIDE"
 
 
+class WorktreeConfigError(WorktreeError):
+    """``.agentos/worktree.toml`` or ``.worktreeinclude`` cannot be used as written."""
+
+    code = "ACP_WORKTREE_CONFIG_INVALID"
+
+
+class WorktreePrepError(WorktreeError):
+    """A file or directory the repository asks for cannot be brought into the worktree."""
+
+    code = "ACP_WORKTREE_PREP_FAILED"
+
+
 @dataclass(slots=True)
 class WorktreeInfo:
     name: str
@@ -60,6 +77,9 @@ class WorktreeInfo:
     fingerprint: str
     base_ref: str
     created_at: float
+    #: What :func:`prepare_worktree` brought in and the setup command's
+    #: outcome (``None``: the repository asks for nothing).
+    prep: dict[str, Any] | None = field(default=None)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -151,9 +171,25 @@ def _write_meta(info: WorktreeInfo) -> None:
 def _read_meta(meta: Path) -> WorktreeInfo | None:
     try:
         data = json.loads(meta.read_text(encoding="utf-8"))
-        return WorktreeInfo(**{f.name: data[f.name] for f in fields(WorktreeInfo)})
+        values: dict[str, Any] = {}
+        for f in fields(WorktreeInfo):
+            if f.name in data:
+                values[f.name] = data[f.name]
+            elif f.default is MISSING:
+                return None
+        return WorktreeInfo(**values)
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def record_prep(path: str | os.PathLike[str], prep: Mapping[str, Any] | None) -> None:
+    """Write *prep* into the metadata of the managed worktree at *path*."""
+    meta = _meta_path(Path(path))
+    info = _read_meta(meta)
+    if info is None:
+        return
+    info.prep = dict(prep) if prep is not None else None
+    _write_meta(info)
 
 
 def list_worktrees(root: str | os.PathLike[str]) -> list[WorktreeInfo]:
@@ -250,7 +286,29 @@ async def worktree_report(info: dict[str, Any]) -> dict[str, Any] | None:
             report["uncommitted"] = len([line for line in status.splitlines() if line.strip()])
     except (WorktreeError, OSError):
         return report
+    finally:
+        prepared = prep_summary(info.get("prep"))
+        if prepared is not None:
+            report["prepared"] = prepared
     return report
+
+
+def prep_summary(prep: Any) -> dict[str, Any] | None:
+    """What :func:`worktree_report` says about a worktree's preparation."""
+    if not isinstance(prep, Mapping):
+        return None
+    summary: dict[str, Any] = {
+        "copied": [str(item.get("path")) for item in prep.get("copied") or [] if item],
+        "shared_dirs": [str(path) for path in prep.get("shared_dirs") or []],
+    }
+    setup = prep.get("setup")
+    if isinstance(setup, Mapping):
+        summary["setup"] = {
+            key: setup.get(key)
+            for key in ("command", "status", "exit_code", "duration_s")
+            if setup.get(key) is not None
+        }
+    return summary
 
 
 def _shell_quote(value: str) -> str:
@@ -380,3 +438,444 @@ async def create_worktree(
     _write_meta(info)
     log.info("acp.worktree.created", name=branch, path=info.path, base_ref=ref)
     return info
+
+
+# --------------------------------------------------------------------------
+# Preparation: files a fresh checkout lacks, and a setup command
+# --------------------------------------------------------------------------
+
+#: Repository opt-in, read from the checkout a worktree is cut from (never from
+#: the new worktree, whose files the harness is about to change).
+WORKTREE_CONFIG_FILE = ".agentos/worktree.toml"
+#: Plain list of paths to copy, one per line; ``#`` starts a comment line.
+WORKTREE_INCLUDE_FILE = ".worktreeinclude"
+WORKTREE_CONFIG_KEYS = ("include", "shared_dirs", "setup", "setup_timeout_s")
+DEFAULT_SETUP_TIMEOUT_S = 600
+MAX_SETUP_TIMEOUT_S = 3600
+#: Most bytes ``include`` may copy into one worktree, all entries together.
+DEFAULT_INCLUDE_BUDGET_BYTES = 50 * 1024 * 1024
+#: Lines of setup output kept for the error and the worktree metadata.
+SETUP_TAIL_LINES = 40
+_CONFIG_MAX_BYTES = 64 * 1024
+_MAX_ENTRIES = 200
+_MAX_SETUP_CHARS = 4096
+_MAX_INCLUDE_FILES = 20_000
+_TAIL_LINE_CHARS = 400
+_TAIL_MAX_CHARS = 6000
+_GLOB_CHARS = frozenset("*?[]{}")
+#: File names a copy keeps private to the owner (mode 0600).
+_SECRET_NAME_RE = re.compile(
+    r"(^\.env($|\.)|\.pem$|\.key$|\.p12$|\.pfx$|^id_[a-z0-9]+$|secret|credential|token"
+    r"|^\.npmrc$|^\.netrc$|^\.pypirc$)",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class WorktreePrepConfig:
+    """What a repository asks for in each of its managed worktrees."""
+
+    include: tuple[str, ...] = ()
+    shared_dirs: tuple[str, ...] = ()
+    setup: str | None = None
+    setup_timeout_s: int = DEFAULT_SETUP_TIMEOUT_S
+    #: The files these came from, relative to the repository root.
+    sources: tuple[str, ...] = ()
+
+    @property
+    def empty(self) -> bool:
+        return not (self.include or self.shared_dirs or self.setup)
+
+
+def _literal_path(raw: Any, *, where: str) -> str:
+    """*raw* as a relative POSIX path inside the repository, or raise."""
+    if not isinstance(raw, str):
+        raise WorktreeConfigError(f"{where}: expected a path string, got {type(raw).__name__}")
+    value = raw.strip()
+    if not value:
+        raise WorktreeConfigError(f"{where}: empty path")
+    if "\x00" in value or "\\" in value:
+        raise WorktreeConfigError(f"{where}: {value!r} must use '/' separators")
+    if _GLOB_CHARS & set(value):
+        raise WorktreeConfigError(
+            f"{where}: {value!r} looks like a pattern; only literal paths are accepted"
+        )
+    if value.startswith("/") or re.match(r"^[A-Za-z]:", value):
+        raise WorktreeConfigError(f"{where}: {value!r} must be relative to the repository root")
+    parts = [part for part in PurePosixPath(value).parts if part not in ("", ".")]
+    if not parts or ".." in parts:
+        raise WorktreeConfigError(f"{where}: {value!r} must stay inside the repository")
+    if parts[0] == ".git":
+        raise WorktreeConfigError(f"{where}: {value!r} is inside .git")
+    return "/".join(parts)
+
+
+def _read_capped(path: Path, root: Path) -> str | None:
+    """The text of the repository file *path*, ``None`` when absent."""
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise WorktreeConfigError(f"{path}: cannot read ({exc})") from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise WorktreeConfigError(f"{path}: not a regular file (a symlink is not followed)")
+    if not _is_within(Path(os.path.realpath(path)), root):
+        raise WorktreeConfigError(f"{path}: outside the repository")
+    if st.st_size > _CONFIG_MAX_BYTES:
+        raise WorktreeConfigError(f"{path}: larger than {_CONFIG_MAX_BYTES} bytes")
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise WorktreeConfigError(f"{path}: cannot read ({exc})") from exc
+
+
+def _path_list(value: Any, *, where: str) -> list[str]:
+    if not isinstance(value, list):
+        raise WorktreeConfigError(f"{where}: expected a list of paths")
+    if len(value) > _MAX_ENTRIES:
+        raise WorktreeConfigError(f"{where}: more than {_MAX_ENTRIES} entries")
+    return [_literal_path(item, where=where) for item in value]
+
+
+def parse_worktree_config(text: str, *, source: str = WORKTREE_CONFIG_FILE) -> WorktreePrepConfig:
+    """Strictly parse ``.agentos/worktree.toml``: unknown keys and wrong types raise."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise WorktreeConfigError(f"{source}: {exc}") from exc
+    unknown = sorted(set(data) - set(WORKTREE_CONFIG_KEYS))
+    if unknown:
+        raise WorktreeConfigError(
+            f"{source}: unknown key(s) {', '.join(unknown)}; "
+            f"allowed: {', '.join(WORKTREE_CONFIG_KEYS)}"
+        )
+    include = _path_list(data.get("include", []), where=f"{source} include")
+    shared = _path_list(data.get("shared_dirs", []), where=f"{source} shared_dirs")
+    setup = data.get("setup")
+    if setup is not None:
+        if not isinstance(setup, str) or not setup.strip():
+            raise WorktreeConfigError(f"{source} setup: expected a non-empty command string")
+        if len(setup) > _MAX_SETUP_CHARS or "\x00" in setup:
+            raise WorktreeConfigError(f"{source} setup: longer than {_MAX_SETUP_CHARS} characters")
+        setup = setup.strip()
+    timeout = data.get("setup_timeout_s", DEFAULT_SETUP_TIMEOUT_S)
+    if isinstance(timeout, bool) or not isinstance(timeout, int):
+        raise WorktreeConfigError(f"{source} setup_timeout_s: expected whole seconds")
+    if not 1 <= timeout <= MAX_SETUP_TIMEOUT_S:
+        raise WorktreeConfigError(
+            f"{source} setup_timeout_s: must be between 1 and {MAX_SETUP_TIMEOUT_S}"
+        )
+    return WorktreePrepConfig(
+        include=tuple(include),
+        shared_dirs=tuple(shared),
+        setup=setup,
+        setup_timeout_s=timeout,
+        sources=(source,),
+    )
+
+
+def parse_worktree_include(text: str, *, source: str = WORKTREE_INCLUDE_FILE) -> list[str]:
+    """``.worktreeinclude``: one literal path per line; blank and ``#`` lines skipped."""
+    paths: list[str] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        paths.append(_literal_path(stripped, where=f"{source}:{number}"))
+    if len(paths) > _MAX_ENTRIES:
+        raise WorktreeConfigError(f"{source}: more than {_MAX_ENTRIES} entries")
+    return paths
+
+
+def load_worktree_config(repo: str | os.PathLike[str]) -> WorktreePrepConfig | None:
+    """The preparation the checkout at *repo* asks for, ``None`` when it asks for none.
+
+    Reads :data:`WORKTREE_CONFIG_FILE` and :data:`WORKTREE_INCLUDE_FILE` from
+    *repo* (the main checkout); their ``include`` lists are merged.
+    """
+    root = Path(os.path.realpath(repo))
+    config_text = _read_capped(root / WORKTREE_CONFIG_FILE, root)
+    include_text = _read_capped(root / WORKTREE_INCLUDE_FILE, root)
+    if config_text is None and include_text is None:
+        return None
+    config = parse_worktree_config(config_text) if config_text is not None else WorktreePrepConfig()
+    include = list(config.include)
+    sources = list(config.sources)
+    if include_text is not None:
+        sources.append(WORKTREE_INCLUDE_FILE)
+        for path in parse_worktree_include(include_text):
+            if path not in include:
+                include.append(path)
+    if len(include) > _MAX_ENTRIES:
+        raise WorktreeConfigError(f"include: more than {_MAX_ENTRIES} entries in all")
+    return WorktreePrepConfig(
+        include=tuple(include),
+        shared_dirs=config.shared_dirs,
+        setup=config.setup,
+        setup_timeout_s=config.setup_timeout_s,
+        sources=tuple(sources),
+    )
+
+
+async def _tracked(repo: Path, rel: str) -> bool:
+    rc, out, _err = await _git("ls-files", "--", rel, cwd=repo)
+    return rc != 0 or bool(out.strip())
+
+
+async def _ignored(repo: Path, rel: str) -> bool:
+    rc, _out, _err = await _git("check-ignore", "-q", "--", rel, cwd=repo)
+    return rc == 0
+
+
+def _plain_source(root: Path, rel: str, *, where: str) -> Path:
+    """``root/rel`` when it exists and no part of it is a symlink, else raise."""
+    source = root / rel
+    if not os.path.lexists(source):
+        raise WorktreePrepError(f"{where} {rel!r}: does not exist in {root}")
+    if os.path.realpath(source) != str(source):
+        raise WorktreePrepError(
+            f"{where} {rel!r}: is or goes through a symlink; only real paths inside the "
+            "repository are used"
+        )
+    return source
+
+
+def _target_in(worktree: Path, rel: str, *, where: str) -> Path:
+    """``worktree/rel`` when it does not exist yet and its parent stays inside."""
+    target = worktree / rel
+    if os.path.lexists(target):
+        raise WorktreePrepError(
+            f"{where} {rel!r}: already exists in the worktree (is it tracked at the base ref?)"
+        )
+    ancestor = target.parent
+    while not ancestor.exists():
+        ancestor = ancestor.parent
+    if not _is_within(Path(os.path.realpath(ancestor)), worktree):
+        raise WorktreePrepError(f"{where} {rel!r}: its directory leads outside the worktree")
+    return target
+
+
+async def _check_source(root: Path, rel: str, *, where: str) -> Path:
+    source = _plain_source(root, rel, where=where)
+    if await _tracked(root, rel):
+        raise WorktreePrepError(
+            f"{where} {rel!r}: is tracked by git; only ignored files are copied or shared "
+            "(tracked files are already in the worktree)"
+        )
+    if not await _ignored(root, rel):
+        raise WorktreePrepError(f"{where} {rel!r}: is not ignored by git in {root}")
+    return source
+
+
+def _include_plan(source: Path) -> tuple[list[tuple[Path, int]], int]:
+    """Regular files under *source* with sizes, and symlinks / specials skipped."""
+    if source.is_file():
+        return [(source, source.stat().st_size)], 0
+    files: list[tuple[Path, int]] = []
+    skipped = 0
+    for dirpath, dirnames, filenames in os.walk(source, followlinks=False):
+        base = Path(dirpath)
+        for name in list(dirnames):
+            if (base / name).is_symlink():
+                dirnames.remove(name)
+                skipped += 1
+        for name in filenames:
+            path = base / name
+            st = path.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                skipped += 1
+                continue
+            files.append((path, st.st_size))
+            if len(files) > _MAX_INCLUDE_FILES:
+                raise WorktreePrepError(
+                    f"include {source}: more than {_MAX_INCLUDE_FILES} files; share it with "
+                    "shared_dirs instead"
+                )
+    return files, skipped
+
+
+def _copy_file(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target, follow_symlinks=False)
+    mode = stat.S_IMODE(source.stat().st_mode)
+    if _SECRET_NAME_RE.search(target.name):
+        mode = 0o600
+    with contextlib.suppress(OSError):
+        os.chmod(target, mode)
+
+
+async def prepare_worktree(
+    info: WorktreeInfo,
+    config: WorktreePrepConfig,
+    *,
+    budget_bytes: int = DEFAULT_INCLUDE_BUDGET_BYTES,
+) -> dict[str, Any]:
+    """Copy ``include`` and link ``shared_dirs`` from the main checkout into *info*.
+
+    Every path must exist in the main checkout without a symlink on the way,
+    be ignored by git there and not tracked (a tracked file is in the worktree
+    already), and must not exist in the new worktree yet. ``include`` copies
+    regular files (symlinks inside a copied directory are skipped), at most
+    *budget_bytes* in all, files whose name looks like a secret with mode 0600;
+    ``shared_dirs`` become symlinks to the main checkout's directories, so what
+    the harness writes there lands in the main checkout. A copy or link that
+    would show up as an untracked file in the worktree is refused. Nothing is
+    run here; the caller runs ``setup`` (after its approval) before the
+    harness starts. Raises :class:`WorktreePrepError`; the caller removes the
+    worktree, which removes whatever was copied.
+    """
+    main = Path(os.path.realpath(info.repo_root))
+    worktree = Path(os.path.realpath(info.path))
+    planned: list[tuple[str, Path, list[tuple[Path, int]]]] = []
+    total = 0
+    skipped = 0
+    for rel in config.include:
+        source = await _check_source(main, rel, where="include")
+        files, skipped_here = _include_plan(source)
+        skipped += skipped_here
+        total += sum(size for _path, size in files)
+        if total > budget_bytes:
+            raise WorktreePrepError(
+                f"include: more than {budget_bytes // (1024 * 1024)} MiB to copy; share large "
+                "directories with shared_dirs instead"
+            )
+        planned.append((rel, source, files))
+    shared: list[tuple[str, Path]] = []
+    for rel in config.shared_dirs:
+        source = await _check_source(main, rel, where="shared_dirs")
+        if not source.is_dir():
+            raise WorktreePrepError(f"shared_dirs {rel!r}: is not a directory")
+        shared.append((rel, source))
+
+    copied: list[dict[str, Any]] = []
+    for rel, source, files in planned:
+        target = _target_in(worktree, rel, where="include")
+        for path, _size in files:
+            _copy_file(path, target / path.relative_to(source) if path != source else target)
+        if not await _ignored(worktree, rel):
+            raise WorktreePrepError(
+                f"include {rel!r}: the copy is not ignored by git in the worktree (the base "
+                "ref's .gitignore differs), so it would show up as a change"
+            )
+        copied.append({"path": rel, "files": len(files), "bytes": sum(size for _p, size in files)})
+    for rel, source in shared:
+        target = _target_in(worktree, rel, where="shared_dirs")
+        if not await _ignored(worktree, rel):
+            raise WorktreePrepError(
+                f"shared_dirs {rel!r}: a link at this path is not ignored by git in the "
+                f"worktree, so it would show up as a change. Ignore it without a trailing "
+                f"slash (for example '/{rel}' rather than '{rel}/') in .gitignore."
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.symlink(source, target, target_is_directory=True)
+        except OSError as exc:
+            raise WorktreePrepError(f"shared_dirs {rel!r}: cannot create the link ({exc})") from exc
+    prep: dict[str, Any] = {
+        "sources": list(config.sources),
+        "copied": copied,
+        "copied_bytes": total,
+        "shared_dirs": [rel for rel, _source in shared],
+        "skipped_links": skipped,
+        "setup": None,
+    }
+    log.info(
+        "acp.worktree.prepared",
+        path=info.path,
+        copied=len(copied),
+        copied_bytes=total,
+        shared=len(shared),
+    )
+    return prep
+
+
+def setup_record(config: WorktreePrepConfig) -> dict[str, Any] | None:
+    """The ``setup`` entry of a prep record before the command has run."""
+    if not config.setup:
+        return None
+    return {
+        "command": config.setup,
+        "timeout_s": config.setup_timeout_s,
+        "status": "pending",
+    }
+
+
+def _kill_tree(proc: asyncio.subprocess.Process) -> None:
+    """Kill the setup shell and its process group (what it started in the background
+    too, which may still hold the output pipe after the shell exited)."""
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        elif proc.returncode is None:
+            proc.kill()
+
+
+async def run_setup(
+    command: str,
+    cwd: str | os.PathLike[str],
+    *,
+    timeout_s: float,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Run a worktree's setup *command* in a shell in *cwd*; never raises for its failure.
+
+    ``status`` is ``ok``, ``failed`` (non-zero exit or it could not start) or
+    ``timeout``; ``tail`` holds the last :data:`SETUP_TAIL_LINES` lines of its
+    combined output. On timeout or cancellation the whole process group is
+    killed (cancellation re-raises).
+    """
+    started = time.monotonic()
+    lines: deque[str] = deque(maxlen=SETUP_TAIL_LINES)
+    try:
+        proc = await asyncio.create_subprocess_shell(
+            command,
+            cwd=os.fspath(cwd),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=dict(env) if env is not None else None,
+            start_new_session=os.name == "posix",
+        )
+    except OSError as exc:
+        return {
+            "status": "failed",
+            "exit_code": None,
+            "duration_s": 0.0,
+            "tail": f"could not start the setup command: {exc}",
+        }
+
+    async def _drain() -> None:
+        assert proc.stdout is not None
+        pending = b""
+        while chunk := await proc.stdout.read(65536):
+            pending += chunk
+            *complete, pending = pending.split(b"\n")
+            for raw in complete:
+                lines.append(raw.decode("utf-8", "replace").rstrip("\r")[:_TAIL_LINE_CHARS])
+            pending = pending[-_TAIL_LINE_CHARS * 4 :]
+        if pending:
+            lines.append(pending.decode("utf-8", "replace").rstrip("\r")[:_TAIL_LINE_CHARS])
+        await proc.wait()
+
+    status = "ok"
+    try:
+        async with asyncio.timeout(timeout_s):
+            await _drain()
+    except TimeoutError:
+        status = "timeout"
+        _kill_tree(proc)
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(proc.wait(), 5.0)
+    except BaseException:
+        _kill_tree(proc)
+        raise
+    exit_code = proc.returncode
+    if status == "ok" and exit_code != 0:
+        status = "failed"
+    return {
+        "status": status,
+        "exit_code": exit_code,
+        "duration_s": round(time.monotonic() - started, 1),
+        "tail": "\n".join(lines)[-_TAIL_MAX_CHARS:],
+    }

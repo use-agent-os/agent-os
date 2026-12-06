@@ -52,7 +52,12 @@ from agentos.acp.types import (
     AcpTurnResult,
     AcpUsage,
 )
-from agentos.acp.worktree import WORKTREE_REPORT_ORIGIN_KEY, worktree_report
+from agentos.acp.worktree import (
+    WORKTREE_REPORT_ORIGIN_KEY,
+    record_prep,
+    run_setup,
+    worktree_report,
+)
 from agentos.engine import types as engine_types
 
 log = structlog.get_logger("agentos.gateway.acp_dispatch")
@@ -318,6 +323,165 @@ async def _write_turn(
     return turn_cost
 
 
+#: Code of a turn refused because its worktree's setup command did not succeed.
+SETUP_FAILED_CODE = "ACP_WORKTREE_SETUP_FAILED"
+_SETUP_ACTIVITY = "Running the worktree setup command"
+
+
+def _setup_of(origin: Mapping[str, Any]) -> dict[str, Any] | None:
+    worktree = origin.get("worktree")
+    prep = worktree.get("prep") if isinstance(worktree, Mapping) else None
+    setup = prep.get("setup") if isinstance(prep, Mapping) else None
+    return dict(setup) if isinstance(setup, Mapping) else None
+
+
+def _setup_failure(setup: Mapping[str, Any], worktree_path: str) -> ProjectedError:
+    status = str(setup.get("status") or "")
+    command = str(setup.get("command") or "")
+    if status == "timeout":
+        what = f"timed out after {setup.get('timeout_s')}s"
+    elif status == "interrupted":
+        what = "was interrupted (the turn was stopped or the gateway restarted) before it finished"
+    else:
+        what = f"failed (exit code {setup.get('exit_code')})"
+    message = (
+        f"The worktree setup command ({command!r}, from .agentos/worktree.toml) {what} in "
+        f"{worktree_path}, so the harness was not started. Fix the command or the repository "
+        "and spawn a new session."
+    )
+    tail = str(setup.get("tail") or "").strip()
+    if tail:
+        message += f"\nLast lines of its output:\n{tail}"
+    return ProjectedError(message=message, code=SETUP_FAILED_CODE)
+
+
+async def _write_setup(
+    session_manager: Any,
+    session_key: str,
+    setup: Mapping[str, Any],
+    *,
+    manager: AcpSessionManager | None,
+) -> None:
+    """Store *setup* in the row's ``origin.worktree.prep.setup`` and the worktree metadata."""
+    guard = getattr(manager, "row_guard", None)
+    lock = guard(session_key) if callable(guard) else contextlib.nullcontext()
+    async with lock:
+        try:
+            row = await session_manager.get_session(session_key)
+        except Exception:  # noqa: BLE001
+            row = None
+        if row is None:
+            return
+        origin = session_origin(row)
+        worktree = dict(origin.get("worktree") or {})
+        prep = dict(worktree.get("prep") or {})
+        prep["setup"] = dict(setup)
+        worktree["prep"] = prep
+        origin["worktree"] = worktree
+        try:
+            await session_manager.update(session_key, origin=origin)
+        except Exception:  # noqa: BLE001
+            log.warning("acp.dispatch.setup_record_failed", session_key=session_key, exc_info=True)
+        remember = getattr(manager, "remember_row", None)
+        if callable(remember):
+            remember(session_key, origin, getattr(row, "status", None))
+        with contextlib.suppress(Exception):
+            if worktree.get("path"):
+                record_prep(str(worktree["path"]), prep)
+
+
+def _setup_env(origin: Mapping[str, Any]) -> tuple[dict[str, str], str | None]:
+    """The environment a setup command runs with, as the requester's own
+    ``exec_command`` would: AgentOS's provider credentials stay out, and a
+    gateway token marks any connection it makes as the requester's agent."""
+    from agentos.gateway.agent_surface import AGENT_TOKEN_ENV, get_agent_surface
+    from agentos.tools.env_passthrough import build_subprocess_env
+
+    env = build_subprocess_env()
+    requester = str(origin.get("parent_session_key") or "") or None
+    agent = str(origin.get("sender_agent") or "") or None
+    if requester:
+        env["AGENTOS_SESSION_KEY"] = requester
+    if agent:
+        env["AGENTOS_AGENT"] = agent
+    env[AGENT_TOKEN_ENV] = get_agent_surface().mint_token(requester, agent)
+    return env, requester
+
+
+async def run_pending_worktree_setup(
+    session_manager: Any,
+    session_key: str,
+    origin: Mapping[str, Any],
+    *,
+    manager: AcpSessionManager | None = None,
+) -> ProjectedError | None:
+    """Run the managed worktree's setup command if it has not run yet.
+
+    ``sessions_spawn`` cleared the command with the requester (its own
+    approval path) and recorded it ``pending``; it runs once, here, before the
+    harness's first turn starts. A command that failed, timed out or was
+    interrupted refuses this turn and every later one with the last lines of
+    its output; the harness never starts in a half-prepared worktree.
+    """
+    setup = _setup_of(origin)
+    if setup is None:
+        return None
+    worktree = origin.get("worktree")
+    path = str(worktree.get("path") or "") if isinstance(worktree, Mapping) else ""
+    status = setup.get("status")
+    if status == "ok":
+        return None
+    if status == "running":
+        # Nothing runs it in this gateway: a restart cut it off.
+        setup["status"] = "interrupted"
+        await _write_setup(session_manager, session_key, setup, manager=manager)
+    if setup.get("status") != "pending":
+        return _setup_failure(setup, path)
+    command = str(setup.get("command") or "")
+    if not command or not path:
+        setup.update(status="failed", tail="no setup command or worktree path recorded")
+        await _write_setup(session_manager, session_key, setup, manager=manager)
+        return _setup_failure(setup, path)
+    setup["status"] = "running"
+    await _write_setup(session_manager, session_key, setup, manager=manager)
+    set_activity = getattr(manager, "set_activity", None)
+    if callable(set_activity):
+        set_activity(session_key, _SETUP_ACTIVITY)
+    try:
+        timeout_s = float(setup.get("timeout_s") or 0) or 600.0
+    except (TypeError, ValueError):
+        timeout_s = 600.0
+    env, requester = _setup_env(origin)
+    log.info("acp.dispatch.worktree_setup_start", session_key=session_key, path=path)
+    from agentos.gateway.agent_surface import get_agent_surface
+
+    try:
+        # While it runs, a new gateway connection that cannot prove it is the
+        # operator's counts as the requester's agent (as for exec_command).
+        with get_agent_surface().exec_window(requester):
+            result = await run_setup(command, path, timeout_s=timeout_s, env=env)
+    except BaseException:
+        setup["status"] = "interrupted"
+        with contextlib.suppress(Exception):
+            await asyncio.shield(_write_setup(session_manager, session_key, setup, manager=manager))
+        raise
+    from agentos.redact import redact_terminal_output
+
+    result["tail"] = redact_terminal_output(str(result.get("tail") or ""), command)
+    setup.update(result)
+    await _write_setup(session_manager, session_key, setup, manager=manager)
+    log.info(
+        "acp.dispatch.worktree_setup_done",
+        session_key=session_key,
+        status=setup.get("status"),
+        exit_code=setup.get("exit_code"),
+        duration_s=setup.get("duration_s"),
+    )
+    if setup.get("status") != "ok":
+        return _setup_failure(setup, path)
+    return None
+
+
 def _admit_turn(
     session: Any,
     origin: Mapping[str, Any],
@@ -439,6 +603,13 @@ async def _projected_turn_stream(
     manager.bind_permissions_from_origin(
         session_key, origin, acp_config=acp_config, owner_rooted=owner_rooted, turn_mode=turn_mode
     )
+
+    setup_failed = await run_pending_worktree_setup(
+        session_manager, session_key, origin, manager=manager
+    )
+    if setup_failed is not None:
+        yield await _refuse(session_manager, session_key, setup_failed, manager=manager)
+        return
 
     delivery = (
         getattr(acp_config, "stream_delivery", DEFAULT_STREAM_DELIVERY)

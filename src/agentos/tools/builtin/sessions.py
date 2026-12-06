@@ -907,6 +907,12 @@ async def _yield_inline(ctx: ToolContext, timeout_seconds: int) -> str:
             "type": "string",
             "description": "runtime=acp + worktree: ref to branch from (default HEAD).",
         },
+        "setup_approval_id": {
+            "type": "string",
+            "description": "runtime=acp + worktree: the approval of the repository's worktree "
+            "setup command, when an earlier spawn returned approval_required for it (pass the "
+            "same worktree_name too).",
+        },
         "output_schema": {
             "type": "object",
             "description": (
@@ -934,6 +940,7 @@ async def sessions_spawn(
     worktree_base_ref: str | None = None,
     output_schema: dict[str, Any] | str | None = None,
     permission_mode: str | None = None,
+    setup_approval_id: str | None = None,
 ) -> str:
     if not task:
         raise ToolError("Task must not be empty")
@@ -955,6 +962,7 @@ async def sessions_spawn(
             model=model,
             output_schema=schema,
             permission_mode=permission_mode,
+            setup_approval_id=setup_approval_id,
         )
     if spawn_runtime != "subagent":
         raise ToolError("runtime must be 'subagent' or 'acp'")

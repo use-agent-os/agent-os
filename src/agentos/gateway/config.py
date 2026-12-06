@@ -2816,6 +2816,12 @@ class AcpConfig(BaseModel):
     turn_timeout_s: int = Field(default=0, ge=0)
     """0 = no wall-clock limit on a harness turn."""
     max_concurrent: int = Field(default=8, ge=1, le=64)
+    persistent_idle_s: int = Field(default=1800, ge=0)
+    """Seconds a ``persistent`` harness process may sit idle before it is
+    stopped; the session stays and its next turn reloads the harness
+    conversation (``session/load``). Only for a harness that advertises
+    ``loadSession``, and never with a turn queued or running, a permission
+    prompt open or a child still running. 0 keeps idle processes forever."""
     state_dir: str | None = None
     """Override for ``<state>/acp`` (session records, leases, isolated homes)."""
     isolate_codex_home: bool = True
