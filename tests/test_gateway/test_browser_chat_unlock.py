@@ -45,6 +45,7 @@ from agentos.tools.authority import (
     authority_from_stored_metadata,
     authority_to_metadata,
     context_elevated,
+    narrow_authority,
     operator_caller,
     operator_root,
     stored_authority_metadata,
@@ -562,6 +563,11 @@ async def test_a_subagent_of_an_unlocked_turn_follows_the_live_unlock(owner: Bro
         default_elevated="full",
     )
     assert context_elevated(child) == "bypass"
+    # A locked turn of the same chain that queues work on the subagent's session
+    # does not pick the unlock up from that session's route.
+    locked = replace(child.authority_ceiling, unlock=None, unlock_elevated=None)
+    assert narrow_authority(locked, child.authority_ceiling).unlock is None
+    assert narrow_authority(child.authority_ceiling, locked).unlock is None
 
     await get_dispatcher().dispatch("l", "chat.lock", {"sessionKey": CHAT}, ctx)
 

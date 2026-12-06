@@ -71,9 +71,9 @@ ACP_RUN_GRANT_FIELD = "acp_run_grant"
 #: The ceiling field (and the cron route-metadata key) of an elevated scheduled
 #: run's token (``agentos.tools.job_grants.JOB_RUN_KEY``).
 JOB_RUN_FIELD = "job_run"
-#: Ceiling fields the task ledger and the goal store never keep or give back.
 #: The ceiling fields of a browser chat's unlock (``gateway.chat_unlock``).
 UNLOCK_FIELDS = ("unlock", "unlock_elevated")
+#: Ceiling fields the task ledger and the goal store never keep or give back.
 _MEMORY_ONLY_FIELDS = ("root_token", "root_ref", ACP_RUN_GRANT_FIELD, JOB_RUN_FIELD, *UNLOCK_FIELDS)
 
 _ELEVATION_RANK: dict[str, int] = {"on": 1, "bypass": 2, "full": 3}
@@ -399,10 +399,8 @@ def _union_globs(*groups: Iterable[object]) -> tuple[str, ...]:
 
 
 def _unlock_bound(ceiling: ToolAuthority) -> str | None:
-    """The most a chat unlock could ever lift *ceiling* to."""
-    if ceiling.sandboxed:
-        return None
-    return ceiling.unlock_elevated if ceiling.unlock else ceiling.elevated
+    """The most the chat unlock *ceiling* follows could ever lift it to."""
+    return None if ceiling.sandboxed else ceiling.unlock_elevated
 
 
 def narrow_authority(first: ToolAuthority, second: ToolAuthority | None) -> ToolAuthority:
@@ -415,10 +413,9 @@ def narrow_authority(first: ToolAuthority, second: ToolAuthority | None) -> Tool
         allowed = first.allowed_tools
     else:
         allowed = first.allowed_tools & second.allowed_tools
-    # One browser chat's unlock is kept, its lift bounded by both sides; two
-    # different ones (or none) leave the work locked.
-    tokens = {token for token in (first.unlock, second.unlock) if token}
-    unlock = tokens.pop() if len(tokens) == 1 else None
+    # A browser chat's unlock is kept only when both sides follow the same one, its
+    # lift bounded by both; anything else leaves the work locked.
+    unlock = first.unlock if first.unlock and first.unlock == second.unlock else None
     unlock_elevated = (
         _lower(_unlock_bound(first), _unlock_bound(second)) if unlock is not None else None
     )
@@ -701,12 +698,9 @@ def authority_from_context(ctx: ToolContext | None) -> ToolAuthority | None:
     )
     # A context that skipped surface resolution has not applied its own
     # inherited ceiling yet; carry it forward regardless.
-    narrowed = narrow_authority(captured, ctx.authority_ceiling)
-    if scope is None and narrowed.unlock is not None:
-        # A turn that runs locked itself (queued, woken, another session) hands no
-        # unlock on.
-        narrowed = replace(narrowed, unlock=None, unlock_elevated=None)
-    return narrowed
+    # A turn that runs locked itself (queued, woken, another session) carries no
+    # token in ``captured``, so it hands no unlock on.
+    return narrow_authority(captured, ctx.authority_ceiling)
 
 
 def authority_to_metadata(authority: ToolAuthority) -> dict[str, Any]:
