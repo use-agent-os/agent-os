@@ -64,10 +64,9 @@ export const useUnlockStore = create<UnlockState>(() => ({ ...EMPTY }))
 const gatewayKey = (state: UnlockState, sessionKey: string): string =>
   state.aliases[sessionKey] ?? sessionKey
 
-/** Whether two chat keys name one chat. */
-export function sameChat(a: string, b: string): boolean {
-  const state = useUnlockStore.getState()
-  return Boolean(a) && gatewayKey(state, a) === gatewayKey(state, b)
+/** Whether two chat keys name one chat, as far as the gateway's answers have said. */
+export function useSameChat(a: string, b: string): boolean {
+  return useUnlockStore((s) => Boolean(a) && gatewayKey(s, a) === gatewayKey(s, b))
 }
 
 /** Forget every chat's status: the connection went, or is no longer a browser's passkey session. */
@@ -198,7 +197,9 @@ export function useUnlockView(sessionKey: string, running = false): UnlockView |
 
   const status = held?.status
   const left = remainingMs(status)
-  const leftNow = left === null || !held ? null : left - (monotonic() - held.at)
+  // An answer with no time left on it when the gateway wrote it still says
+  // unlocked: it shows so, with no minutes, until the next read.
+  const leftNow = left === null || left <= 0 || !held ? null : left - (monotonic() - held.at)
   const lapsed = leftNow !== null && leftNow <= 0
 
   // Its time is up on the gateway's clock: read again, once for each answer

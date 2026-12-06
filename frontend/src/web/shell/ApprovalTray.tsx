@@ -20,7 +20,12 @@ import { copyWithFallback } from '@/lib/clipboard'
 import { gate, requireConnection } from '@/lib/disabled-reason'
 import { cn } from '@/lib/utils'
 import { Button } from '@/web/components/ui/button'
-import { putStatus, refreshUnlock, sameChat, useUnlockView } from '@/web/features/chat/chat-unlock'
+import {
+  putStatus,
+  refreshUnlock,
+  useSameChat,
+  useUnlockView,
+} from '@/web/features/chat/chat-unlock'
 import { useDisplayedConnection } from './use-displayed-connection'
 import { pathToSessionKey, sessionKeyToPath } from './session-url'
 import { usePhone } from './use-media-query'
@@ -69,8 +74,8 @@ export function ApprovalCard({
   // (not a subagent's prompt shown in its parent's chat, nor one in the
   // inbox), is locked and can be unlocked, and never for an answer that is
   // once only or on a gateway without an unlock.
-  const openKey = pathname.startsWith('/chat/') ? pathToSessionKey(pathname) : null
-  const onScreen = openKey !== null && sameChat(openKey, item.sessionKey ?? '')
+  const openKey = (pathname.startsWith('/chat/') && pathToSessionKey(pathname)) || ''
+  const onScreen = useSameChat(openKey, item.sessionKey ?? '')
   const chat = useUnlockView(onScreen ? openKey : '')
   const offerUnlock =
     chat !== null &&

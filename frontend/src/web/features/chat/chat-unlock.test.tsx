@@ -237,6 +237,17 @@ describe('the lock chip', () => {
     await waitFor(() => expect(chip).toHaveTextContent('LockedUnlock'))
   })
 
+  it('never shows as locked a chat a fresh read says is unlocked, even at its very end', async () => {
+    browser()
+    const rpc = gatewayWith(unlocked(0))
+    renderWeb(<UnlockChip sessionKey={KEY} running={false} />, { rpc })
+    const chip = await screen.findByRole('button', { name: /^This chat is unlocked: .*Lock now$/ })
+    act(() => vi.advanceTimersByTime(MIN))
+    await settle()
+    expect(chip).toHaveTextContent('UnlockedLock now')
+    expect(rpc.callsTo('chat.unlock.status')).toHaveLength(1)
+  })
+
   it('keeps Lock now for an unlocked chat where the gateway allows no new unlock', async () => {
     browser()
     const rpc = gatewayWith(unlocked(10, { available: false, idleMinutes: 0 }))
@@ -334,6 +345,7 @@ describe('the lock chip', () => {
       expect(await shownWith(gatewayWith(status()))).toBe(true)
       expect(await shownWith(gatewayWith(notFound()))).toBe(false)
       expect(await shownWith(gatewayWith(status({ applies: false })))).toBe(false)
+      expect(await shownWith(gatewayWith(unlocked(10, { applies: false })))).toBe(false)
       expect(await shownWith(gatewayWith(status({ available: false, idleMinutes: 0 })))).toBe(false)
       // A mode the sheet has no words for is never offered.
       expect(await shownWith(gatewayWith(status({ mode: 'full' })))).toBe(false)
@@ -420,6 +432,7 @@ describe('the approval card', () => {
     const cases: [() => void, unknown][] = [
       [browser, notFound()],
       [browser, unlocked(10)],
+      [browser, status({ available: false, idleMinutes: 0 })],
       [() => useDeviceGate.setState({ required: true, via: 'device' }), status()],
     ]
     for (const [connect, answer] of cases) {
