@@ -653,7 +653,9 @@ revoking another paired device (`devices.revoke`).
 Chatting from that session is not a way around the signature. A message sent
 from it without a signature starts a turn that is not counted as one you
 started yourself, and the work that turn starts (subagents, jobs, messages
-to other sessions) is not counted as yours either:
+to other sessions) is not counted as yours either. The same holds for a goal
+it sets or resumes (`/goal`, `goal.command`): the goal's turns are not yours,
+even on a session where you are chatting at the same moment. So:
 
 - a setup change the agent proposes waits as a card, approved with a
   signature (`setup.proposals.approve`) instead of applying at once;
@@ -662,12 +664,35 @@ to other sessions) is not counted as yours either:
   the passkey;
 - the agent cannot create, run or edit a scheduled job that runs a script,
   raises its tool policy or delegates, and its subagents and coding harnesses
-  do not run as a chain you started.
+  do not run as a chain you started;
+- its message never joins a turn of other standing: sent with
+  `queueMode: "steer"` while a turn of yours runs (from any surface, a goal or
+  a wake of yours included), it waits for that turn to end
+  (`steer_fallback: "operator_turn"`) instead of being read inside it. It still
+  steers a turn the same browser session started;
+- writing a message of any role into a transcript (`chat.inject`) is a signed
+  request.
 
-The turn runs at `[permissions] mode` as before and keeps its tools: what that
-mode lets run without asking still runs. Choose the mode with that in mind
-when you use the console from a browser elsewhere. A desktop app or CLI
-paired with its own key, and the console on this machine, are not affected.
+What it still does: the turn runs at `[permissions] mode` and keeps its tools,
+so what that mode lets run without asking still runs, on this machine. Under
+Bypass that is any command but the few every mode refuses. Under Auto (the
+default) it is every command the check does not hold for a question, which
+includes running a program or a script, and a program can change files and
+settings or read what the gateway can read. Whoever holds only the browser's
+session, without the passkey, can therefore have such programs run by asking
+the agent. If you use the console from a browser on another device, set
+`[permissions] mode = "ask"`: then every command and file change asks, and
+the answer is signed. With an older config that has `default_mode = "off"`
+and no `mode`, a mode you set earlier on that chat (`/elevated`) applies to
+its turns too. Capping these turns at Ask is tracked in
+[#4255](https://github.com/use-agent-os/agent-os/issues/4255). Text it writes
+unsigned that your own later turns read (memory, knowledge, project notes, a
+new chat's first message) and plain scheduled jobs the agent creates from
+such a turn (no elevation, no delegation) are tracked in
+[#4256](https://github.com/use-agent-os/agent-os/issues/4256).
+
+A desktop app or CLI paired with its own key, and the console on this
+machine, are not affected.
 
 The device asks for a nonce (`devices.challenge`), signs a statement naming
 the gateway, itself, the method, the hash of the exact params and that nonce,

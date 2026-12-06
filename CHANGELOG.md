@@ -57,9 +57,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   delegating scheduled jobs and start an owner-rooted chain. Such a turn now carries
   no operator origin and records the browser session as who asked, for itself
   and for the work it starts: the proposal waits for a signed approval and a
-  command the mode asks about waits for a signed answer. It still runs at
-  `[permissions] mode`. A signed send, a desktop app or CLI paired with its
-  own key, and the console on this machine are unchanged.
+  command the mode asks about waits for a signed answer. The same holds for a
+  goal the browser sets or resumes (`goal.command`), also on a session where
+  you are chatting at that moment. Its message no longer steers a turn of
+  yours that is running (from any surface, a goal or wake included): it waits
+  for that turn to end. `chat.inject` is now a signed request for a browser.
+  The turn still runs at `[permissions] mode`, so under Auto or Bypass the
+  commands that mode allows still run without asking; set `mode = "ask"` when
+  you use the console from a browser elsewhere (capping these turns is
+  tracked in #4255; text written unsigned that later turns read, in #4256).
+  A signed send, a desktop app or CLI paired with its own key, and the
+  console on this machine are unchanged.
   See [Signed requests](docs/remote-access.md#signed-requests).
 - **A long shell command no longer stalls the gateway while Auto decides
   whether to ask.** The check for SQL that removes data was one pattern tried

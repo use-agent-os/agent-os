@@ -751,6 +751,20 @@ def authority_from_stored_metadata(metadata: object) -> ToolAuthority | None:
     return authority_from_metadata({**metadata, AUTHORITY_METADATA_KEY: ceiling})
 
 
+def narrow_stored_authority(
+    current: dict[str, Any] | None, new: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The more restricted of a stored ceiling and a new one, both in stored form
+    (:func:`stored_authority_metadata`), provenance kept from *new*: the goal store's
+    ceiling when a turn refines the goal or a request resumes it."""
+    refined = authority_from_stored_metadata({AUTHORITY_METADATA_KEY: new})
+    if refined is None or current is None:
+        return new if current is None else current
+    return stored_authority_metadata(
+        narrow_authority(refined, authority_from_stored_metadata({AUTHORITY_METADATA_KEY: current}))
+    )
+
+
 def apply_authority_ceiling(ctx: ToolContext) -> ToolContext:
     """Clip *ctx*'s tool surface, elevation and confinement to its inherited ceiling.
 

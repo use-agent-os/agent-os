@@ -165,6 +165,24 @@ class TaskHandle:
     deduplicated: bool = False
 
 
+def same_standing(turn: RouteEnvelope, sender: RouteEnvelope) -> bool:
+    """Whether text from *sender*'s route may join *turn* (merged or steered into it).
+
+    The joined turn runs under its own authority whoever wrote the text, so both
+    must carry the same ceiling, the same operator origin and the same agent
+    connection mark. Text from a turn with a different ceiling would run under
+    the first one's (an operator's, or none); with a different origin (``None``
+    included) it would run as the operator's own, or lose the operator's origin.
+    Turns without a ceiling or origin (plain channel, web, cron) compare equal
+    (``None == None``) and keep joining as before.
+    """
+    return (
+        authority_from_metadata(turn.metadata) == authority_from_metadata(sender.metadata)
+        and turn.runtime_state.operator_origin == sender.runtime_state.operator_origin
+        and turn.runtime_state.agent_connection == sender.runtime_state.agent_connection
+    )
+
+
 def _api_derived_route(base: RouteEnvelope) -> RouteEnvelope:
     """The route for a turn an OpenAI-compatible API turn led to, queued on *base*'s session.
 
@@ -1562,14 +1580,15 @@ class TaskRuntime:
             and not running.terminal_emitted
         )
 
-    def running_turn_is_operators(self, session_key: str) -> bool:
-        """True when the session's running turn is one the operator started themself.
+    def running_turn_admits(self, session_key: str, sender: RouteEnvelope) -> bool:
+        """True when a steering message from *sender*'s route may join the running turn.
 
-        A steering message joins that turn and would be read under its authority, so only
-        the operator's own connection may steer it (``rpc_sessions._steer_fallback_reason``).
+        It would be read under that turn's authority, so the rule is the one for merging
+        queued messages (:func:`same_standing`); only the operator's own connection steers
+        any turn (``rpc_sessions._steer_fallback_reason``).
         """
         running = self._running_by_session.get(canonicalize_session_key(session_key))
-        return running is not None and running.envelope.runtime_state.operator_origin is not None
+        return running is not None and same_standing(running.envelope, sender)
 
     def pending_inputs(self, session_key: str) -> builtins.list[dict[str, Any]]:
         """The session's queued messages, oldest first (``chat.history``).
@@ -1937,24 +1956,7 @@ class TaskRuntime:
             )
             if candidate is None:
                 return None
-            if authority_from_metadata(candidate.envelope.metadata) != authority_from_metadata(
-                envelope.metadata
-            ):
-                # Text from a turn with a different authority ceiling never
-                # joins a pending turn: the merged turn would run under the
-                # first one's ceiling (an operator's, or none) whoever wrote it.
-                # Turns without a ceiling (plain channel, web, cron) compare
-                # equal (None == None) and keep merging as before.
-                return None
-            if (
-                candidate.envelope.runtime_state.operator_origin
-                != envelope.runtime_state.operator_origin
-                or candidate.envelope.runtime_state.agent_connection
-                != envelope.runtime_state.agent_connection
-            ):
-                # The same rule for the operator origin: text never joins a pending
-                # turn with a different origin (None included), or it would run as
-                # the operator's own, or lose the operator's origin, by joining.
+            if not same_standing(candidate.envelope, envelope):
                 return None
             if (
                 no_memory_capture
