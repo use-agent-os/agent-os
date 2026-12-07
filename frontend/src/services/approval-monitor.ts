@@ -76,6 +76,18 @@ export interface Approval {
    * "always" and a mode switch on it anyway.
    */
   onceOnly?: boolean
+  /**
+   * "Always allow" would be taken and then ignored (gateway `noAlwaysAllow`):
+   * the tool reads no remembered answer back where this prompt was raised (Ask
+   * with the sandbox off, a patch). Missing on an older gateway.
+   */
+  noAlwaysAllow?: boolean
+  /**
+   * "Allow and switch to Auto" would change nothing (gateway `noModeSwitch`): a
+   * ceiling caps the turn below Auto, such as a paired browser's locked chat,
+   * which only its passkey unlock lifts. Missing on an older gateway.
+   */
+  noModeSwitch?: boolean
   created_at?: number
   title?: string
 }
@@ -356,9 +368,12 @@ export function approvalMeta(item: Approval, mode: string): string {
 }
 
 // "Always Allow This Type" only offered for exec
-// commands, and not for one the agent did not write (`onceOnly`).
+// commands, not for one the agent did not write (`onceOnly`), and not where
+// the gateway would not read it back (`noAlwaysAllow`).
 export function canAlwaysAllow(item: Approval): boolean {
-  return item.namespace === 'exec' && !!item.command && !isOnceOnly(item)
+  return (
+    item.namespace === 'exec' && !!item.command && !isOnceOnly(item) && item.noAlwaysAllow !== true
+  )
 }
 
 /**
@@ -376,12 +391,13 @@ export function isOnceOnly(item: Approval): boolean {
 
 /**
  * Whether "Allow and switch to Auto" / "Stop asking" may be offered for
- * `item`. Not for a once-only namespace, and not for a prompt raised under
+ * `item`. Not for a once-only namespace, not for a prompt raised under
  * Auto or Bypass permissions: switching to Auto there changes nothing (Auto
- * still asks about what cannot be undone) or lowers the mode.
+ * still asks about what cannot be undone) or lowers the mode, and not where
+ * a ceiling caps the turn below Auto (`noModeSwitch`: a locked browser chat).
  */
 export function canBypass(item: Approval): boolean {
-  if (isOnceOnly(item)) return false
+  if (isOnceOnly(item) || item.noModeSwitch === true) return false
   return item.permissionMode !== 'auto' && item.permissionMode !== 'bypass'
 }
 

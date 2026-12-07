@@ -855,7 +855,10 @@ A chat turn a browser's session starts unsigned is not your own turn (no
 setup proposal applies by itself, no owner-rooted chain), and it runs at
 **Ask** whatever `[permissions] mode` says: reading files and read-only
 commands run, every edit and every other command asks. A mode set on the
-chat earlier (`/permissions`, a raised session mode) does not lift it. The
+chat earlier (`/permissions`, a raised session mode) does not lift it, so
+its approval cards offer neither **Allow and switch to Auto** nor, with the
+sandbox off, **Always allow**: the gateway would take both and change nothing
+(the prompt carries `noModeSwitch` and `noAlwaysAllow`). The
 work the turn starts carries the same cap: its subagents (which have nobody
 to ask, so what they would ask about is refused), a turn it sends to another
 session, a goal, a scheduled job.

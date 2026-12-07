@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Approval cards no longer offer answers that change nothing.** In a paired
+  browser's locked chat, **Allow and switch to Auto** was taken and the next
+  command asked all the same (the chat runs at Ask until its passkey unlocks
+  it), and with the sandbox off **Always allow** under Ask, or on any patch,
+  was never read back. The gateway now marks such a prompt (`noModeSwitch`,
+  `noAlwaysAllow`) and the console and the desktop app leave those buttons
+  out; in a locked chat, **Allow and unlock this chat** is the one-touch way
+  to stop the asking.
+
 ## [2026.12.7.post1] - 2026-12-07
 
 ### Fixed

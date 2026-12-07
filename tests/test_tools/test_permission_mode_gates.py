@@ -206,6 +206,32 @@ async def test_a_prompt_records_the_mode_it_was_raised_under(
     assert [row["params"].get("permissionMode") for row in rows] == ["ask"]
 
 
+async def test_a_prompt_offers_always_allow_only_where_it_is_read_back(
+    layout: dict[str, Path],
+) -> None:
+    """With the sandbox off, a remembered "Always allow" is read only under Auto,
+    and apply_patch reads none: a prompt anywhere else is marked so the console
+    does not offer a button that changes nothing."""
+    ws = layout["workspace"]
+
+    for elevated, offered in ((AUTO, True), (ASK, False)):
+        reset_approval_queue()
+        with _as(elevated, ws):
+            out = await shell.exec_command("rm -rf build", workdir=str(ws))
+        assert _asked(out), out
+        [row] = _pending()
+        assert row["params"].get("noAlwaysAllow", False) is (not offered)
+        # The owner's own turn: switching its session's mode takes effect.
+        assert "noModeSwitch" not in row["params"]
+
+    reset_approval_queue()
+    with _as(ASK, ws):
+        out = await patch.apply_patch(patch=_add_file(ws / "patched.txt"))
+    assert _asked(out), out
+    rows = get_approval_queue().list_pending()
+    assert [row["params"].get("noAlwaysAllow") for row in rows] == [True]
+
+
 async def test_auto_edits_the_project_and_outside_it_without_asking(
     layout: dict[str, Path],
 ) -> None:
@@ -807,4 +833,3 @@ async def test_ask_keeps_asking_with_the_sandbox_off_whatever_was_remembered(
 
     assert _asked(out), out
     assert (ws / "old.log").exists()
-

@@ -1472,7 +1472,12 @@ Approvals and the Inbox) names the requesting agent when the request says
 which, and offers **Copy command** for a command. **Allow and switch to Auto** is
 offered only for a request raised under Ask: under Auto or Bypass permissions
 it would change nothing, since Auto still asks before what cannot be undone
-and before secret files. While the gateway connection
+and before secret files. Neither it nor **Always allow** is offered where the
+gateway marks the request as one it would take and then ignore: **Always
+allow** where nothing reads the answer back (Ask with the sandbox off, a
+patch), and the switch where the turn is capped below Auto (a paired
+browser's locked chat, whose cap only its passkey unlock lifts: use **Allow
+and unlock this chat** there). While the gateway connection
 is down the cards stay listed, with their buttons disabled and the reason
 shown, since an answer could not be delivered. A pending approval from another
 session waits in the approval tray at the bottom right of every page; it can

@@ -595,6 +595,37 @@ def mark_owner_turn(params: dict[str, Any], ctx: ToolContext | None) -> None:
         params[OWNER_TURN_PARAMS_KEY] = True
 
 
+def mode_switch_lifts(ctx: ToolContext | None) -> bool:
+    """Whether switching *ctx*'s session to Auto would let its later calls run at Auto.
+
+    No when the turn's ceiling caps elevation below Auto, or it must run
+    under the sandbox: the session's mode is read through the same cap
+    (``shell._context_elevated_mode``). A browser chat's unlock lifts the cap,
+    but only ``chat.unlock`` does that, never the mode switch.
+    """
+    if ctx is None:
+        return True
+    if sandbox_required(ctx):
+        return False
+    return _rank(cap_elevated("bypass", ctx.authority_ceiling)) >= _rank("bypass")
+
+
+def mark_answer_offers(params: dict[str, Any], ctx: ToolContext | None, *, remembers: bool) -> None:
+    """Mark the answers a prompt should not offer because they would change nothing.
+
+    *remembers*: whether the asking tool reads an "Always allow" back before
+    it asks again. The console leaves out what a prompt is marked with
+    (``canAlwaysAllow`` / ``canBypass``) rather than offer a button that is
+    taken and then ignored.
+    """
+    from agentos.application.approval_events import NO_ALWAYS_ALLOW_KEY, NO_MODE_SWITCH_KEY
+
+    if not remembers:
+        params[NO_ALWAYS_ALLOW_KEY] = True
+    if not mode_switch_lifts(ctx):
+        params[NO_MODE_SWITCH_KEY] = True
+
+
 def operator_root(ctx: ToolContext | None) -> str | None:
     """How *ctx*'s chain started, when you started it yourself; ``None`` otherwise.
 
