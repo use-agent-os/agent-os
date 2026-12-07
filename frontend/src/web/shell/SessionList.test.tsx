@@ -15,6 +15,7 @@ afterEach(() => vi.useRealTimers())
 
 const A = 'agent:main:webchat:a'
 const B = 'agent:main:webchat:b'
+const C = 'agent:main:webchat:c'
 
 function list() {
   return screen.getByRole('region', { name: 'Sessions and pages' })
@@ -89,6 +90,24 @@ describe('session rows', () => {
     expect(screen.queryByText('Child')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Show child sessions' }))
     expect(screen.getByRole('link', { name: /Child/ })).toBeInTheDocument()
+  })
+
+  it('keeps a disclosure gutter on every top-level row, with or without children', async () => {
+    renderShell(
+      '/home',
+      shellRpc([
+        sessionRow(A, { display_name: 'Parent' }),
+        sessionRow(B, { display_name: 'Child', parentSessionKey: A }),
+        sessionRow(C, { display_name: 'Leaf' }),
+      ]),
+    )
+    const parent = await screen.findByRole('link', { name: /Parent/ })
+    const leaf = screen.getByRole('link', { name: /Leaf/ })
+    const gutter = (link: HTMLElement) =>
+      link.closest('.session-row')?.querySelector(':scope > [data-disclosure]')
+    expect(gutter(parent)).not.toBeNull()
+    expect(gutter(leaf)).not.toBeNull()
+    expect(gutter(leaf)?.childElementCount).toBe(0)
   })
 })
 

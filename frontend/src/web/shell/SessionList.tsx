@@ -898,7 +898,7 @@ function SessionItem(props: ItemProps) {
               'session-row group relative flex items-center rounded-[10px] transition-colors duration-[var(--duration-fast)]',
               current ? 'bg-surface-3 shadow-highlight' : 'hover:bg-surface-2',
             )}
-            style={{ paddingLeft: depth ? 20 + depth * 14 : 0 }}
+            style={depth ? { paddingLeft: depth * 20 } : undefined}
             onKeyDown={onRowKeyDown}
           >
             {pinnedIndex >= 0 ? (
@@ -907,27 +907,29 @@ function SessionItem(props: ItemProps) {
                 aria-hidden
               />
             ) : null}
-            {node.children.length > 0 ? (
-              <button
-                type="button"
-                onClick={toggle}
-                aria-expanded={expanded}
-                aria-label={expanded ? t('webShell.sessionCollapse') : t('webShell.sessionExpand')}
-                className={cn(
-                  'target -mr-1 inline-flex shrink-0 items-center justify-center rounded text-text-muted hover:text-text',
-                  // A nested parent's chevron sits in the indent: siblings stay aligned.
-                  depth > 0 && 'absolute z-10 -ml-5',
-                )}
-              >
-                <ChevronRight
-                  className={cn(
-                    'size-3.5 transition-transform duration-[var(--duration-base)] ease-[var(--ease-out)]',
-                    expanded && 'rotate-90',
-                  )}
-                  aria-hidden
-                />
-              </button>
-            ) : null}
+            {/* The disclosure gutter: every row keeps it, with or without
+                children, so tiles and titles line up in one column. */}
+            <span data-disclosure className="flex w-4 shrink-0 justify-center">
+              {node.children.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={toggle}
+                  aria-expanded={expanded}
+                  aria-label={
+                    expanded ? t('webShell.sessionCollapse') : t('webShell.sessionExpand')
+                  }
+                  className="target inline-flex items-center justify-center rounded text-text-muted hover:text-text"
+                >
+                  <ChevronRight
+                    className={cn(
+                      'size-3.5 transition-transform duration-[var(--duration-base)] ease-[var(--ease-out)]',
+                      expanded && 'rotate-90',
+                    )}
+                    aria-hidden
+                  />
+                </button>
+              ) : null}
+            </span>
             {renaming ? (
               <form
                 className="flex min-w-0 flex-1 items-center gap-1 px-1.5 py-1.5"
@@ -967,7 +969,7 @@ function SessionItem(props: ItemProps) {
                 }}
                 aria-current={current ? 'page' : undefined}
                 title={label ?? undefined}
-                className="target flex min-w-0 flex-1 items-center gap-2.5 rounded-[10px] py-[7px] pr-2.5 pl-2 text-ui"
+                className="target flex min-w-0 flex-1 items-center gap-2.5 rounded-[10px] py-[7px] pr-2.5 pl-1 text-ui"
               >
                 {subagent ? (
                   <Suspense fallback={tile}>
@@ -1026,7 +1028,9 @@ function SessionItem(props: ItemProps) {
                     ) : null}
                     {!expanded && node.childCount > 0 ? (
                       <span
-                        className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-3 px-1.5 leading-4 tabular-nums"
+                        // Hidden with the time while the row's "…" button shows:
+                        // the button would only half cover it.
+                        className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-3 px-1.5 leading-4 tabular-nums group-focus-within:invisible group-hover:invisible"
                         title={tPlural('webShell.sessionChildren', node.childCount)}
                       >
                         <span className="sr-only">

@@ -19,6 +19,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   every prompt was refused. It now runs at Ask like the first subagent, as
   `docs/remote-access.md` describes; only the direct subagent follows an
   unlock, as before.
+- **Web console: session list rows line up.** Every row keeps a disclosure
+  gutter, so sessions with and without child sessions start in the same
+  column, and the child-session count hides with the time while the row's
+  "…" button shows, instead of peeking out from under it.
 
 ## [2026.12.7.post2] - 2026-12-07
 
