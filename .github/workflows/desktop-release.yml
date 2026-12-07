@@ -10,7 +10,8 @@ name: Desktop Release Assets
 # Two ways in:
 #   - push a `v*` tag to this repository;
 #   - "Run workflow" with the tag to release to (and, optionally, the git ref
-#     to build from and the repository whose release receives the assets).
+#     to build from, the repository whose release receives the assets, and
+#     the macOS runner label).
 #
 # The desktop code lives in this repository while the Python releases (and
 # the `publish` block in desktop/electron-builder.yml) live under
@@ -49,6 +50,13 @@ on:
         description: Repository whose release receives the assets (owner/name)
         required: false
         default: use-agent-os/agent-os
+      runner:
+        description: >-
+          macOS runner label. macos-15-intel is the way out when GitHub's
+          arm64 macOS pool is short (jobs sit in "queued"); the app has no
+          native modules, so either arch builds both the arm64 and x64 apps.
+        required: false
+        default: macos-latest
 
 permissions:
   contents: write
@@ -67,7 +75,7 @@ env:
 jobs:
   build-desktop:
     name: Build macOS app
-    runs-on: macos-latest
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.runner || 'macos-latest' }}
     timeout-minutes: 90
     steps:
       - name: Validate tag
