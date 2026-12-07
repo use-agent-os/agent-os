@@ -618,7 +618,7 @@ def mark_answer_offers(params: dict[str, Any], ctx: ToolContext | None, *, remem
     (``canAlwaysAllow`` / ``canBypass``) rather than offer a button that is
     taken and then ignored.
     """
-    from agentos.application.approval_events import NO_ALWAYS_ALLOW_KEY, NO_MODE_SWITCH_KEY
+    from agentos.gateway.approval_queue import NO_ALWAYS_ALLOW_KEY, NO_MODE_SWITCH_KEY
 
     if not remembers:
         params[NO_ALWAYS_ALLOW_KEY] = True
