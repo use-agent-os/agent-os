@@ -320,6 +320,20 @@ describe('subagent completion card', () => {
     ).toBeInTheDocument()
   })
 
+  it('shows the answer text of a completion whose result is the gateway object', async () => {
+    const completion = JSON.stringify({
+      type: 'subagent_completion',
+      child_session_key: 'agent:researcher:subagent:a1b2c3d4',
+      status: 'succeeded',
+      result: { text: 'Found three sources.', truncated: false, full_chars: 20 },
+    })
+    await openChat(
+      chatRpc([userRow('u1', 'go'), { ...assistantRow('a1', completion), role: 'system' }]),
+    )
+    expect(await screen.findByText('Found three sources.')).toBeInTheDocument()
+    expect(screen.queryByText('[object Object]')).toBeNull()
+  })
+
   it('has no link when the completion does not name the child', async () => {
     const completion = JSON.stringify({ type: 'subagent_completion', status: 'failed' })
     await openChat(
