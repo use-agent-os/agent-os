@@ -7,6 +7,8 @@ from agentos.application.approval_denial import (
     denial_record,
 )
 from agentos.application.approval_events import (
+    NO_ALWAYS_ALLOW_KEY,
+    NO_MODE_SWITCH_KEY,
     REPOSITORY_COMMAND_SOURCE,
     approval_display_title,
     approval_gate_refusal,
@@ -25,6 +27,8 @@ from agentos.application.approval_queue import (
 )
 
 __all__ = [
+    "NO_ALWAYS_ALLOW_KEY",
+    "NO_MODE_SWITCH_KEY",
     "OWNER_TURN_PARAMS_KEY",
     "REPOSITORY_COMMAND_SOURCE",
     "VALID_APPROVAL_MODES",

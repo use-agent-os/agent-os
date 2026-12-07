@@ -66,6 +66,7 @@ from agentos.tools.authority import (
     approval_reaches_owner,
     cap_elevated,
     elevation_rank,
+    mark_answer_offers,
     mark_owner_turn,
     sandbox_required,
     sandbox_requirement_unmet,
@@ -2663,6 +2664,12 @@ async def _check_exec_approval(
     # cache is this session's, for this command's intent only; the queue's
     # standing auto-approve above stays off without a sandbox.
     remembered_intent_applies = not sandbox_off_requires_approval or mode is PermissionMode.AUTO
+    # Leave out of the prompt what would be taken and then ignored: an
+    # "Always allow" this check never reads back, a switch to Auto a ceiling
+    # caps (a locked browser chat runs at Ask whatever the session's mode).
+    mark_answer_offers(
+        params, ctx, remembers=remembered_intent_applies and not human_only and not source
+    )
     if approval_id is None and remembered_intent_applies and not human_only and not source:
         from agentos.sandbox.intent_cache import get_intent_cache
 

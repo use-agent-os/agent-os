@@ -1000,6 +1000,17 @@ describe('approval-monitor service', () => {
       expect(canBypass({ ...exec, permissionMode: 'bypass' })).toBe(false)
     })
 
+    it('does not offer switching to Auto where a ceiling caps it (a locked browser chat)', () => {
+      const exec: Approval = {
+        id: 'e1',
+        namespace: 'exec',
+        command: 'touch a',
+        permissionMode: 'ask',
+      }
+      expect(canBypass({ ...exec, noModeSwitch: true })).toBe(false)
+      expect(canBypass({ ...exec, noModeSwitch: false })).toBe(true)
+    })
+
     it('never sends "always" or an elevation for a once-only spend approval', async () => {
       fetchMock
         .mockResolvedValueOnce(okResponse({ ok: true }))
@@ -1346,6 +1357,12 @@ describe('approval-monitor pure helpers', () => {
       expect(canAlwaysAllow({ id: '1', namespace: 'exec', command: 'ls' })).toBe(true)
       expect(canAlwaysAllow({ id: '1', namespace: 'exec' })).toBe(false)
       expect(canAlwaysAllow({ id: '1', namespace: 'plugin', command: 'ls' })).toBe(false)
+    })
+
+    it('is false where the gateway would not read the answer back', () => {
+      const exec: Approval = { id: '1', namespace: 'exec', command: 'touch a' }
+      expect(canAlwaysAllow({ ...exec, noAlwaysAllow: true })).toBe(false)
+      expect(canAlwaysAllow({ ...exec, noAlwaysAllow: false })).toBe(true)
     })
   })
 

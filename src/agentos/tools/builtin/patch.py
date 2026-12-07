@@ -19,7 +19,7 @@ from agentos.lines import split_lines, split_lines_keepends
 from agentos.permission_modes import ActionClass, Verdict, decide
 from agentos.redact import redact_file_output
 from agentos.sandbox.integration import sandboxed
-from agentos.tools.authority import approval_reaches_owner, mark_owner_turn
+from agentos.tools.authority import approval_reaches_owner, mark_answer_offers, mark_owner_turn
 from agentos.tools.path_aliases import resolve_workspace_alias
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
@@ -690,6 +690,8 @@ def _patch_approval_plan(
         # The mode the prompt was raised under (see shell's approval params).
         params["permissionMode"] = mode.value
     mark_owner_turn(params, ctx)
+    # apply_patch reads no remembered intent back: every patch is asked about.
+    mark_answer_offers(params, ctx, remembers=False)
     return None, _PatchApprovalPlan(command=command, args=args, params=params, warning=warning)
 
 

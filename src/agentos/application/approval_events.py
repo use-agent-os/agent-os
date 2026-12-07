@@ -47,6 +47,14 @@ def approval_once_only(namespace: str, params: Any) -> bool:
     return isinstance(params, dict) and params.get("source") == REPOSITORY_COMMAND_SOURCE
 
 
+#: ``params`` keys a tool's gate sets on a prompt whose "Always allow" it would
+#: not read back (``noAlwaysAllow``), or whose "Allow and switch to Auto" a
+#: ceiling would cap (``noModeSwitch``: a locked browser chat, a subagent):
+#: the clients leave those answers out (``tools.authority.mark_answer_offers``).
+NO_ALWAYS_ALLOW_KEY = "noAlwaysAllow"
+NO_MODE_SWITCH_KEY = "noModeSwitch"
+
+
 #: ``params`` key the gateway sets on a row a program asked for over RPC
 #: (``exec.approval.request``, ``plugin.approval.request``), never taken
 #: from the caller. A tool's own gate refuses such a row as the answer to
@@ -65,6 +73,8 @@ GATE_SET_PARAMS = frozenset(
         "approvalMode",
         OWNER_TURN_PARAMS_KEY,
         REQUESTED_VIA_PARAMS_KEY,
+        NO_ALWAYS_ALLOW_KEY,
+        NO_MODE_SWITCH_KEY,
     }
 )
 
@@ -291,6 +301,9 @@ def approval_display_item(pending: dict[str, Any], *, mode: str) -> dict[str, An
         "permissionMode": str(params.get("permissionMode") or ""),
         # Allow once or deny only (see approval_once_only).
         "onceOnly": approval_once_only(str(pending["namespace"]), params),
+        # Answers that would be taken and then ignored (mark_answer_offers).
+        "noAlwaysAllow": params.get(NO_ALWAYS_ALLOW_KEY) is True,
+        "noModeSwitch": params.get(NO_MODE_SWITCH_KEY) is True,
         "params": params,
         "title": approval_display_title(str(pending["namespace"]), params),
         # What a signed answer names (see approval_terms).
@@ -369,6 +382,8 @@ __all__ = [
     "APPROVAL_REQUESTED",
     "APPROVAL_RESOLVED",
     "GATE_SET_PARAMS",
+    "NO_ALWAYS_ALLOW_KEY",
+    "NO_MODE_SWITCH_KEY",
     "ONCE_ONLY_NAMESPACES",
     "REPOSITORY_COMMAND_SOURCE",
     "REQUESTED_VIA_PARAMS_KEY",

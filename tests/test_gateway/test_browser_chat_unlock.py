@@ -27,6 +27,7 @@ from gateway_turn_rig import wait_for
 from pydantic import ValidationError
 
 from agentos import goals
+from agentos.application.approval_events import approval_display_item
 from agentos.gateway import chat_unlock, websocket
 from agentos.gateway.agent_tasks import get_agent_task_registry
 from agentos.gateway.approval_queue import get_approval_queue
@@ -259,6 +260,33 @@ async def test_a_mode_left_on_the_chat_does_not_lift_a_locked_browser_turn(
         assert context_elevated(await _turn(desktop)) == "full"
     finally:
         get_approval_queue().set_elevated_mode(CHAT, None)
+
+
+@posix_shell
+async def test_a_locked_browser_turns_prompt_offers_no_switch_to_auto(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    """Switching the chat's session to Auto would not lift a locked browser turn
+    (only ``chat.unlock`` does), and with the sandbox off at Ask an "Always allow"
+    is never read back: the prompt is marked so the console offers neither."""
+    owner.config.permissions = PermissionsConfig(mode="auto")
+    ws = layout["workspace"]
+    ctx = _conn(owner, _RecordingTurnRunner(), _session(owner))
+
+    assert not await _runs(await _turn(ctx), ws, "touch made.txt")
+    [row] = get_approval_queue().list_pending("exec")
+    assert row["params"]["noModeSwitch"] is True
+    assert row["params"]["noAlwaysAllow"] is True
+    item = approval_display_item(row, mode="prompt")
+    assert item["noModeSwitch"] is True and item["noAlwaysAllow"] is True
+
+    # Unlocked, the same chat runs at the owner's Auto: what Auto still asks
+    # about carries no such mark for the switch (it is already Auto).
+    assert (await _unlock(owner, ctx)).ok
+    assert not await _runs(await _turn(ctx), ws, "rm -rf build")
+    rows = [r for r in get_approval_queue().list_pending("exec") if r["id"] != row["id"]]
+    assert [r["params"].get("noAlwaysAllow", False) for r in rows] == [False]
 
 
 async def test_work_a_locked_browser_turn_starts_is_capped_the_same(owner: Browser) -> None:
