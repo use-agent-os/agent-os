@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.7.post3] - 2026-12-07
+
 ### Added
 - **Desktop: Mark all read in the Needs you panel.** The toolbar popover gets
   the same "Mark all read" as the web console's Inbox: it marks every finished
@@ -27,6 +29,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   gutter, so sessions with and without child sessions start in the same
   column, and the child-session count hides with the time while the row's
   "…" button shows, instead of peeking out from under it.
+- **`agentos upgrade` no longer crashes with `ImportError` after installing**
+  (#4303): the gateway is restarted and verified from a fresh process.
+- **A new web session can be unlocked before its first message** on a paired
+  browser (#4305).
+- **A spawn group's summary keeps its subagents' refused tools** when it is
+  read while a child is reporting (#4302).
 
 ## [2026.12.7.post2] - 2026-12-07
 
