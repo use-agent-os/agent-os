@@ -33,7 +33,7 @@ from agentos.session.models import AgentTaskStatus, SessionStatus
 from agentos.session.storage import StaleEpochError
 from agentos.session.terminal_reply import is_context_payload_too_large, sanitize_agent_error
 from agentos.tools import output_schema as output_schema_mod
-from agentos.tools.refusals import note_refusal, peek_refusals, take_refusals
+from agentos.tools.refusals import MAX_PER_SESSION, note_refusal, peek_refusals, take_refusals
 from agentos.tools.types import ToolAuthority
 
 log = structlog.get_logger(__name__)
@@ -1929,8 +1929,6 @@ async def _record_blocked_tools(
     of the group (a sibling's wake, a restart) still has them, and passed on to
     a parent that is itself a subagent, so its own report carries them up.
     """
-    from agentos.tools.refusals import MAX_PER_SESSION
-
     kept = _blocked_tools_of(_origin_from_session(child_row).get(BLOCKED_TOOLS_KEY))
     # Read, write the row, then drop the record: a parent collecting inline
     # (``_report_fields``) finds them in one place or the other at every moment.
@@ -1981,6 +1979,25 @@ def _report_fields(row: Any) -> dict[str, Any]:
     blocked += [entry for entry in peek_refusals(_session_key(row)) if entry not in blocked]
     if blocked:
         fields[BLOCKED_TOOLS_KEY] = blocked
+    return fields
+
+
+async def _current_report_fields(row: Any, *, session_manager: Any) -> dict[str, Any]:
+    """``_report_fields`` of *row* as it is now, not as it was when the group was listed.
+
+    The child's announce writes its refusals onto its row and only then drops
+    the in-memory record. A row read before that write, used after the drop,
+    has neither, so: look at the record first, then read the row again. The
+    refusals are in one or the other.
+    """
+    key = _session_key(row)
+    pending = peek_refusals(key)
+    fresh = await _read_child_row(key, session_manager=session_manager) if key else None
+    fields = _report_fields(fresh if fresh is not None else row)
+    blocked = _blocked_tools_of(fields.get(BLOCKED_TOOLS_KEY))
+    blocked += [entry for entry in pending if entry not in blocked]
+    if blocked:
+        fields[BLOCKED_TOOLS_KEY] = blocked[:MAX_PER_SESSION]
     return fields
 
 
@@ -2471,9 +2488,7 @@ def _steered_into_its_turn(rows: list[Any], index: int) -> bool:
     """
     from agentos.engine.steering import is_steer_segment
 
-    following = next(
-        (row for row in rows[index + 1 :] if _row_value(row, "role") != "user"), None
-    )
+    following = next((row for row in rows[index + 1 :] if _row_value(row, "role") != "user"), None)
     if following is None or _row_value(following, "role") != "assistant":
         return False
     segments = _row_value(following, "tool_calls")
@@ -2655,7 +2670,7 @@ async def _build_terminal_group_payloads(
         payload["outcome"] = attempts.completion_outcome(payload["status"])
         payload = _enrich_payload_from_task_row(payload, task_row)
         payload.update(attempts.attempt_fields(_origin_from_session(row)))
-        payload.update(_report_fields(row))
+        payload.update(await _current_report_fields(row, session_manager=session_manager))
         stats = _stats_for_row(row)
         if stats:
             payload["stats"] = stats

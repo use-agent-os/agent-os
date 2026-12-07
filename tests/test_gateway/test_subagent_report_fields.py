@@ -7,6 +7,7 @@ from typing import Any
 
 from agentos.gateway.subagent_announce import (
     _announce_to_parent_channel,
+    _build_terminal_group_payloads,
     _format_parent_wake_message,
     _report_fields,
     blocked_tools_line,
@@ -112,6 +113,45 @@ def test_a_row_read_before_the_childs_own_report_still_has_its_refusals() -> Non
     finally:
         assert refusals.take_refusals(key) == [REFUSED]
     assert _report_fields(row) == {}
+
+
+async def test_a_group_read_while_the_childs_report_moves_its_refusals_still_has_them() -> None:
+    """The group's rows are listed, then the child's own announce writes its
+    refusals onto its row and drops the record: the stale row has neither."""
+    key = "agent:researcher:subagent:racing"
+    stale = {
+        "session_key": key,
+        "spawned_by": "agent:main:cron:job",
+        "status": "done",
+        "agent_id": "researcher",
+        "origin": {"kind": "subagent", "parent_task_id": "t1"},
+    }
+    fresh = {**stale, "origin": {**stale["origin"], "blocked_tools": [REFUSED]}}
+    current = {"row": stale}
+
+    class _Sessions:
+        async def list_sessions(self, **_kwargs: Any) -> list[Any]:
+            rows = [current["row"]]
+            # The child's announce lands between this read and its use.
+            current["row"] = fresh
+            refusals.take_refusals(key)
+            return rows
+
+        async def get_session(self, session_key: str) -> Any:
+            return current["row"] if session_key == key else None
+
+    refusals.note_refusal(key, REFUSED["tool"], REFUSED["reason"])
+    try:
+        payloads = await _build_terminal_group_payloads(
+            parent_session_key="agent:main:cron:job",
+            parent_task_id="t1",
+            session_manager=_Sessions(),
+        )
+    finally:
+        refusals.take_refusals(key)
+
+    assert payloads is not None and payloads[0].get("blocked_tools") == [REFUSED]
+    assert "1 of them refused tool calls" in _format_parent_wake_message("t1", payloads)
 
 
 async def test_the_chat_notice_names_the_refused_tools_without_the_reasons() -> None:
