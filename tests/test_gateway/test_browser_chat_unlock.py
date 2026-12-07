@@ -45,6 +45,7 @@ from agentos.permission_judge import owner_turn
 from agentos.permission_modes import PermissionMode
 from agentos.tools.authority import (
     AUTHORITY_METADATA_KEY,
+    approval_reaches_owner,
     authority_from_context,
     authority_from_stored_metadata,
     authority_to_metadata,
@@ -1292,24 +1293,46 @@ async def test_a_locked_chats_subagents_ask_at_every_depth(owner: Browser) -> No
         assert _mode(depth) is PermissionMode.ASK
 
 
-async def test_only_an_unlocked_chats_direct_subagent_follows_the_unlock(
+async def test_an_unlocked_chats_subagents_follow_the_unlock_at_every_depth(
     owner: Browser,
 ) -> None:
-    """Below the direct subagent the chain stays at Ask, unlocked or not."""
+    """Like a chain started at the desktop: every depth runs at the owner's mode.
+
+    Its prompts reach the owner (the browser answers them) instead of being
+    refused as unattended, and its harnesses follow the ``[acp]`` mode. Locked,
+    every depth is back at Ask and what it would ask about is refused.
+    """
     ctx, turn = await _unlocked_turn(owner)
     child = _spawned(turn, "child")
     grand = _spawned(child, "grandchild")
     great = _spawned(grand, "great")
 
-    assert context_elevated(child) == "bypass"
-    for depth in (grand, great):
-        assert context_elevated(depth) == "on"
-        assert _mode(depth) is PermissionMode.ASK
+    for depth in (child, grand, great):
+        assert context_elevated(depth) == "bypass"
+        assert _mode(depth) is PermissionMode.AUTO
+        assert approval_reaches_owner(depth)
+        assert harness_mode_cap(depth) is None
 
     await get_dispatcher().dispatch("l", "chat.lock", {"sessionKey": CHAT}, ctx)
 
     for depth in (child, grand, great):
         assert context_elevated(depth) == "on"
+        assert not approval_reaches_owner(depth)
+        assert harness_mode_cap(depth) == "ask"
+
+
+async def test_work_that_leaves_an_unlocked_chat_does_not_follow_it_at_any_depth(
+    owner: Browser,
+) -> None:
+    """A goal's subagents stay locked: only the browser's own turn's chain follows."""
+    ctx, _turn_ = await _unlocked_turn(owner)
+    goal = await _goal(ctx)
+    child = _spawned(goal, "child")
+    grand = _spawned(child, "grandchild")
+
+    for depth in (child, grand):
+        assert context_elevated(depth) == "on"
+        assert not approval_reaches_owner(depth)
 
 
 # ── Unlocking from the approval card ─────────────────────────────────────────

@@ -146,15 +146,15 @@ def _unlock_scope(ctx: ToolContext) -> tuple[str, str | None] | None:
 
     Only two kinds of turn follow a browser chat's unlock: the turn that
     browser's own request started in that chat (``ctx.unlock``, set by the route
-    and never carried to a derived turn), and a subagent of such a turn, while it
-    runs in memory. A turn queued, woken or resumed on the chat, a turn sent to
-    another session, a goal and a scheduled job run locked. A subagent gets
-    ``bypass`` at most, as in a chain you started yourself. A subagent's own
-    subagent records ``subagent`` as its requester and runs locked: at Ask
-    (:func:`inherited_elevation`).
+    and never carried to a derived turn), and its subagents at every depth, while
+    they run in memory, as in a chain you started at the desktop. A turn queued,
+    woken or resumed on the chat, a turn sent to another session, a goal and a
+    scheduled job run locked, and so do their subagents: the token is never
+    handed on from them (:func:`authority_from_context`). A subagent gets
+    ``bypass`` at most, as in a chain you started yourself.
     """
     ceiling = ctx.authority_ceiling
-    if ceiling is None or not ceiling.unlock or ceiling.caller_kind != BROWSER_SESSION_REQUESTER:
+    if ceiling is None or not ceiling.unlock or not _browser_ceiling(ceiling):
         return None
     if ctx.caller_kind is CallerKind.SUBAGENT:
         bound = ceiling.unlock_elevated
@@ -696,8 +696,8 @@ def inherited_elevation(ctx: ToolContext | None) -> str | None:
     (:func:`cap_elevated`). Workspace lockdown and write-deny globs are separate
     and unchanged. A subagent of a browser's chat turn runs at that turn's cap
     the same way, at any depth: Ask, so it asks (and, with nobody to answer it,
-    is refused) before an edit or a command; a direct subagent follows the chat's
-    unlock (:func:`unlocked_elevation`), a deeper one stays at Ask. Every other
+    is refused) before an edit or a command, unless the chat is unlocked
+    (:func:`unlocked_elevation`). Every other
     subagent (a channel's, an API turn's, an agent connection's, an unelevated
     or ended scheduled run's, anything after a restart) gets ``None``, as before.
     """
@@ -719,8 +719,9 @@ def approval_reaches_owner(ctx: ToolContext | None) -> bool:
     """Whether an action unattended *ctx* must ask about is asked of you, not refused.
 
     True for work that runs under your permission mode with nobody at the
-    keyboard: a subagent in a chain you started yourself, a scheduled job you
-    gave a mode, and the subagents of that job's live run. The request goes to
+    keyboard: a subagent in a chain you started yourself, a browser chat's
+    subagent while that chat is unlocked, a scheduled job you gave a mode, and
+    the subagents of that job's live run. The request goes to
     the approval queue, which shows it at the console, pushes it to your
     browser and relays it to the chat the chain started in, where only you may
     answer. Every other unattended turn has no mode (no elevation), and what
@@ -729,6 +730,10 @@ def approval_reaches_owner(ctx: ToolContext | None) -> bool:
     if ctx is None or context_elevated(ctx) not in _ELEVATION_RANK:
         return False
     if rooted_subagent(ctx) is not None:
+        return True
+    if ctx.caller_kind is CallerKind.SUBAGENT and follows_live_unlock(ctx):
+        # A browser chat's subagent while the chat is unlocked: its prompts go
+        # to the queue, where the browser answers them, as the desktop does.
         return True
     if ctx.caller_kind is CallerKind.CRON:
         return True

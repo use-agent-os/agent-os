@@ -859,8 +859,9 @@ chat earlier (`/permissions`, a raised session mode) does not lift it, so
 its approval cards offer neither **Allow and switch to Auto** nor, with the
 sandbox off, **Always allow**: the gateway would take both and change nothing
 (the prompt carries `noModeSwitch` and `noAlwaysAllow`). The
-work the turn starts carries the same cap: its subagents (which have nobody
-to ask, so what they would ask about is refused), a turn it sends to another
+work the turn starts carries the same cap: its subagents at every depth
+(which have nobody to ask while the chat is locked, so what they would ask
+about is refused), a turn it sends to another
 session, a goal, a scheduled job.
 
 **Unlocking a chat.** `chat.unlock`, signed with the passkey, unlocks one
@@ -900,10 +901,13 @@ command already running is not stopped; Stop does that). Work that outlives
 the sitting runs locked: a turn queued or woken on the chat, a turn sent to
 another session, a goal and a scheduled job run at Ask even while the chat
 is unlocked, and nothing the gateway stores keeps an unlock. Only the turns
-the browser itself starts in the chat, and the subagents those turns start
-directly, follow it, while they run: such a subagent follows the chat's unlock
-as it is at each tool call, whether or not the chat was unlocked when it
-started. A subagent's own subagent asks.
+the browser itself starts in the chat, and their subagents at every depth,
+follow it, while they run, as a chain you start at the desktop or the CLI
+does: such a subagent follows the chat's unlock as it is at each tool call,
+whether or not the chat was unlocked when it started. While it does, what it
+asks about (under Auto, a command that cannot be undone or a secret file)
+comes to you as a prompt the browser answers, and the subagent waits for it;
+locked, it runs at Ask and what it would ask about is refused.
 
 A background process keeps the standing of the turn that started it. Input to
 it (`process` write, submit or end of input) is decided like a new command at
@@ -929,8 +933,8 @@ subagents at every depth, and everything that outlives or leaves the turn: a
 goal it sets, a turn it sends to another session, a queued or woken turn, and
 their subagents. A scheduled job the chat creates is held by the scheduled-job
 rules instead: it drives no harness without a grant from you. The only
-exception is the browser's own turn and its direct subagents while the chat is
-unlocked: their harness runs under the `[acp]` mode you set. Goals, sent turns and the rest ask even while the
+exception is the browser's own turn and its subagents at every depth while the
+chat is unlocked: their harness runs under the `[acp]` mode you set. Goals, sent turns and the rest ask even while the
 chat is unlocked. This is read at every turn of the harness, never stored:
 once the chat is unlocked the harness's next turn from the browser's own turn
 runs under your mode, and after it locks the next one asks again.
