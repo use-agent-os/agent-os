@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.7.post2] - 2026-12-07
+
+### Added
+- **Worker runs** (#4274): managed worktrees can be prepared from
+  `.agentos/worktree.toml` (a setup command always asks first); idle
+  `persistent` harnesses hibernate and come back; `sessions_spawn(retry_of=...)`
+  replaces a failed child; subagents report progress with `set_status`;
+  a denial can carry a reason and a team coordinator can deny; Claude Code and
+  Codex quota windows hold back scheduled runs; a "needs you" inbox; line
+  notes on a session's diff. Migration `V028` adds the inbox and diff-note
+  tables.
+
+### Security
+- Approval rows are bound to the gate that asked, agent approval requests are
+  limited, and the gateway's own git calls run no repository code (#4274).
+
 ### Fixed
 - **Approval cards no longer offer answers that change nothing.** In a paired
   browser's locked chat, **Allow and switch to Auto** was taken and the next
@@ -15,6 +31,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `noAlwaysAllow`) and the console and the desktop app leave those buttons
   out; in a locked chat, **Allow and unlock this chat** is the one-touch way
   to stop the asking.
+- **The web chat names the model that ran** when an agent's or session's own
+  model beats the router's pick, and a subagent completion card shows the
+  answer text instead of `[object Object]` (#4299).
 
 ## [2026.12.7.post1] - 2026-12-07
 
