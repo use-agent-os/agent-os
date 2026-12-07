@@ -1261,6 +1261,57 @@ async def test_a_subagent_of_an_unlocked_turn_follows_the_live_unlock(owner: Bro
     assert context_elevated(child) == "on"
 
 
+def _spawned(parent: ToolContext, name: str) -> ToolContext:
+    """The subagent *parent* spawns, as the runtime routes it."""
+    return tool_context_from_envelope(
+        build_subagent_route_envelope(
+            session_key=f"agent:main:subagent:{name}",
+            parent_session_key=parent.session_key or CHAT,
+            authority=authority_from_context(parent),
+        ),
+        default_elevated="full",
+    )
+
+
+async def test_a_locked_chats_subagents_ask_at_every_depth(owner: Browser) -> None:
+    """A subagent's own child keeps the chat's Ask: never the no-mode posture.
+
+    Past the first hop the requester kind recorded is ``subagent``; the chain is
+    still the browser's (``browser_origin``), so its children ask like it does
+    instead of being refused everything an unattended turn cannot ask about.
+    """
+    turn = await _turn(_conn(owner, _RecordingTurnRunner(), _session(owner)))
+    child = _spawned(turn, "child")
+    grand = _spawned(child, "grandchild")
+    great = _spawned(grand, "great")
+    assert grand.authority_ceiling is not None
+    assert grand.authority_ceiling.caller_kind == "subagent"
+
+    for depth in (child, grand, great):
+        assert context_elevated(depth) == "on"
+        assert _mode(depth) is PermissionMode.ASK
+
+
+async def test_only_an_unlocked_chats_direct_subagent_follows_the_unlock(
+    owner: Browser,
+) -> None:
+    """Below the direct subagent the chain stays at Ask, unlocked or not."""
+    ctx, turn = await _unlocked_turn(owner)
+    child = _spawned(turn, "child")
+    grand = _spawned(child, "grandchild")
+    great = _spawned(grand, "great")
+
+    assert context_elevated(child) == "bypass"
+    for depth in (grand, great):
+        assert context_elevated(depth) == "on"
+        assert _mode(depth) is PermissionMode.ASK
+
+    await get_dispatcher().dispatch("l", "chat.lock", {"sessionKey": CHAT}, ctx)
+
+    for depth in (child, grand, great):
+        assert context_elevated(depth) == "on"
+
+
 # ── Unlocking from the approval card ─────────────────────────────────────────
 
 
