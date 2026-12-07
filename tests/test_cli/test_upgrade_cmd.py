@@ -56,6 +56,27 @@ def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENTOS_STATE_DIR", str(tmp_path / "home"))
 
 
+@pytest.fixture(autouse=True)
+def _finish_in_this_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the post-install child's body in-process instead of spawning it.
+
+    Keeps the tests that stub ``_restart_and_verify`` / ``_verify_data_after_restart``
+    meaningful without launching a real interpreter. The handoff itself is
+    covered by the ``fresh process`` tests below, which undo this.
+    """
+
+    def run_body(**kwargs: Any) -> dict[str, object]:
+        return upgrade_cmd._finish_upgrade(
+            config_path=kwargs["config_path"],
+            expected_version=kwargs["expected_version"],
+            json_output=kwargs["json_output"],
+            start_only=kwargs["start_only"],
+            snapshot=upgrade_cmd._snapshot_from_path(kwargs["snapshot_path"]),
+        )
+
+    monkeypatch.setattr(upgrade_cmd, "_finish_in_fresh_process", run_body)
+
+
 def _app() -> typer.Typer:
     app = typer.Typer()
     app.command("upgrade")(upgrade_cmd.upgrade_command)
@@ -963,3 +984,285 @@ def test_stop_failure_falls_back_to_the_restart_path(monkeypatch: pytest.MonkeyP
     assert result.exit_code == 0
     assert calls == ["status", "stop"]
     assert restart_kwargs[0]["start_only"] is False
+
+
+# --- post-install handoff to a fresh interpreter ---------------------------
+
+
+_REAL_FINISH_IN_FRESH_PROCESS = upgrade_cmd._finish_in_fresh_process
+
+
+class _FakeFinishChild:
+    """Stands in for the post-install child: records argv, writes a result."""
+
+    instances: list[_FakeFinishChild] = []
+
+    def __init__(
+        self,
+        argv: list[str],
+        *,
+        returncode: int = 0,
+        outcome: dict[str, Any] | None = None,
+        hang: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        self.argv = argv
+        self.kwargs = kwargs
+        self.returncode = returncode
+        self._outcome = outcome
+        self._hang = hang
+        self.terminated = False
+        _FakeFinishChild.instances.append(self)
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self._hang and not self.terminated:
+            raise subprocess.TimeoutExpired(self.argv, timeout or 0)
+        if self._outcome is not None:
+            target = Path(self.argv[self.argv.index("--result-file") + 1])
+            target.write_text(json.dumps(self._outcome), encoding="utf-8")
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.terminated = True
+
+    def kill(self) -> None:
+        self.terminated = True
+
+
+def _use_real_handoff(monkeypatch: pytest.MonkeyPatch, **child: Any) -> list[_FakeFinishChild]:
+    _FakeFinishChild.instances = []
+    monkeypatch.setattr(upgrade_cmd, "_finish_in_fresh_process", _REAL_FINISH_IN_FRESH_PROCESS)
+    monkeypatch.setattr(
+        upgrade_cmd.subprocess,
+        "Popen",
+        lambda argv, **kwargs: _FakeFinishChild(argv, **child, **kwargs),
+    )
+    monkeypatch.setattr(upgrade_cmd, "build_upgrade_plan", _delegated_plan)
+    monkeypatch.setattr(upgrade_cmd, "_installed_version_via", lambda *a, **k: "99999.2.0")
+    return _FakeFinishChild.instances
+
+
+def test_fresh_process_parent_imports_nothing_after_the_install(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The regression: the parent ran old code, imported gateway_cmd lazily
+    # after uv had replaced the files, and mixed old and new modules.
+    children = _use_real_handoff(
+        monkeypatch,
+        outcome={"verified": True, "data": {"ok": True, "checked": [], "problems": []}},
+    )
+    # POSIX path: on Windows the managed gateway is legitimately stopped
+    # through gateway_cmd BEFORE the install, which is not what this pins.
+    monkeypatch.setattr(upgrade_cmd, "_ON_WINDOWS", False)
+    import agentos.cli as cli_package
+
+    for name in ("gateway_cmd", "gateway_lifecycle"):
+        # Unload both the sys.modules entry and the package attribute, so a
+        # re-import here cannot leave a second module object behind for the
+        # tests that patch ``agentos.cli.gateway_cmd`` afterwards.
+        monkeypatch.delitem(sys.modules, f"agentos.cli.{name}", raising=False)
+        monkeypatch.delattr(cli_package, name, raising=False)
+    loaded_at_install: set[str] = set()
+
+    def fake_install(*a: Any, **k: Any) -> upgrade_cmd.UpgradeRunResult:
+        loaded_at_install.update(sys.modules)
+        return _ok_run()
+
+    monkeypatch.setattr(upgrade_cmd, "_run_upgrade_subprocess", fake_install)
+
+    result = runner.invoke(_app(), ["upgrade", "--json", "--config", str(tmp_path / "c.toml")])
+
+    assert result.exit_code == 0, result.output
+    imported_after = {
+        name for name in set(sys.modules) - loaded_at_install if name.startswith("agentos")
+    }
+    assert imported_after == set()
+    assert "agentos.cli.gateway_cmd" not in sys.modules
+    argv = children[0].argv
+    assert argv[:4] == [sys.executable, "-P", "-m", "agentos.cli.main"]
+    assert argv[4:7] == ["upgrade", "--finish-upgrade", "--expected-version"]
+    assert argv[7] == "99999.2.0"
+    assert argv[argv.index("--config") + 1] == str(tmp_path / "c.toml")
+    assert "--snapshot-dir" in argv
+    assert "--json" in argv
+    assert "--start-only" not in argv
+    payload = _json_payload(result.stdout)
+    assert payload["verified"] is True
+    assert payload["data"]["ok"] is True
+
+
+def test_fresh_process_windows_start_only_rides_a_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    _install_fake_lifecycle(monkeypatch, _FakeLifecycleManager(calls))
+    monkeypatch.setattr(upgrade_cmd, "_ON_WINDOWS", True)
+    children = _use_real_handoff(monkeypatch, outcome={"verified": True})
+    monkeypatch.setattr(upgrade_cmd, "_run_upgrade_subprocess", _ok_run)
+
+    result = runner.invoke(_app(), ["upgrade", "--no-snapshot"])
+
+    assert result.exit_code == 0, result.output
+    assert "--start-only" in children[0].argv
+    assert "--snapshot-dir" not in children[0].argv
+
+
+def test_fresh_process_unverified_child_exits_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_real_handoff(monkeypatch, returncode=1, outcome={"verified": False})
+    monkeypatch.setattr(upgrade_cmd, "_run_upgrade_subprocess", _ok_run)
+
+    result = runner.invoke(_app(), ["upgrade", "--json"])
+
+    assert result.exit_code == 1
+    assert _json_payload(result.stdout)["verified"] is False
+
+
+def test_fresh_process_corrupt_data_from_child_exits_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    _use_real_handoff(
+        monkeypatch,
+        returncode=1,
+        outcome={
+            "verified": True,
+            "data": {"ok": False, "checked": ["x.db"], "problems": []},
+            "restored": False,
+        },
+    )
+    monkeypatch.setattr(upgrade_cmd, "_run_upgrade_subprocess", _ok_run)
+
+    result = runner.invoke(_app(), ["upgrade", "--json"])
+
+    assert result.exit_code == 1
+    assert _json_payload(result.stdout)["data"]["ok"] is False
+
+
+def test_fresh_process_timeout_stops_only_the_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    children = _use_real_handoff(monkeypatch, hang=True)
+    monkeypatch.setattr(upgrade_cmd, "_run_upgrade_subprocess", _ok_run)
+    monkeypatch.setattr(
+        upgrade_cmd,
+        "_kill_process_group",
+        lambda *a: pytest.fail("the child's gateway must survive a finish timeout"),
+    )
+
+    result = runner.invoke(_app(), ["upgrade"])
+
+    assert result.exit_code == 1
+    assert children[0].terminated is True
+    assert "agentos gateway restart" in result.output
+
+
+def test_fresh_process_downgrade_falls_back_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    # An older target release has no --finish-upgrade: Click exits 2, no file.
+    _use_real_handoff(monkeypatch, returncode=2)
+    monkeypatch.setattr(upgrade_cmd, "_run_upgrade_subprocess", _ok_run)
+    seen: dict[str, Any] = {}
+
+    def fake_restart(**kwargs: Any) -> bool:
+        seen.update(kwargs)
+        return True
+
+    monkeypatch.setattr(upgrade_cmd, "_restart_and_verify", fake_restart)
+    monkeypatch.setattr(
+        upgrade_cmd,
+        "_verify_data_after_restart",
+        lambda **k: {"data": {"ok": True, "checked": [], "problems": []}, "restored": False},
+    )
+
+    result = runner.invoke(_app(), ["upgrade"])
+
+    assert result.exit_code == 0, result.output
+    assert seen["expected_version"] == "99999.2.0"
+
+
+def test_fresh_process_fallback_mixed_versions_prints_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _use_real_handoff(monkeypatch, returncode=2)
+    monkeypatch.setattr(upgrade_cmd, "_run_upgrade_subprocess", _ok_run)
+
+    def mixed(**_: Any) -> bool:
+        raise ImportError("cannot import name 'approval_gate_refusal'")
+
+    monkeypatch.setattr(upgrade_cmd, "_restart_and_verify", mixed)
+
+    result = runner.invoke(_app(), ["upgrade"])
+
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "agentos gateway restart" in result.output
+
+
+def test_fresh_process_crash_without_result_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _use_real_handoff(monkeypatch, returncode=1)
+    monkeypatch.setattr(upgrade_cmd, "_run_upgrade_subprocess", _ok_run)
+    monkeypatch.setattr(
+        upgrade_cmd, "_restart_and_verify", lambda **k: pytest.fail("no in-process fallback")
+    )
+
+    result = runner.invoke(_app(), ["upgrade"])
+
+    assert result.exit_code == 1
+    assert "exit 1" in result.output
+
+
+def test_finish_entry_writes_the_result_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    (home / "config.toml").write_text("a = 1\n", encoding="utf-8")
+    snap = upgrade_cmd.upgrade_snapshot.create_snapshot(version="1.0")
+    seen: dict[str, Any] = {}
+
+    def fake_restart(**kwargs: Any) -> bool:
+        seen["restart"] = kwargs
+        return True
+
+    def fake_verify(**kwargs: Any) -> dict[str, Any]:
+        seen["snapshot"] = kwargs["snapshot"]
+        return {"data": {"ok": True, "checked": [], "problems": []}, "restored": False}
+
+    monkeypatch.setattr(upgrade_cmd, "_restart_and_verify", fake_restart)
+    monkeypatch.setattr(upgrade_cmd, "_verify_data_after_restart", fake_verify)
+    result_file = tmp_path / "out.json"
+
+    result = runner.invoke(
+        _app(),
+        [
+            "upgrade",
+            "--finish-upgrade",
+            "--expected-version",
+            "99999.2.0",
+            "--result-file",
+            str(result_file),
+            "--snapshot-dir",
+            str(snap.path),
+            "--start-only",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result_file.read_text(encoding="utf-8"))["verified"] is True
+    assert seen["restart"]["start_only"] is True
+    assert seen["restart"]["expected_version"] == "99999.2.0"
+    assert seen["snapshot"].path == snap.path
+    assert len(seen["snapshot"].entries) == len(snap.entries) == 1
+
+
+def test_finish_entry_is_hidden_from_help() -> None:
+    result = runner.invoke(_app(), ["upgrade", "--help"])
+    assert result.exit_code == 0
+    for flag in ("--finish-upgrade", "--result-file", "--expected-version", "--start-only"):
+        assert flag not in result.output
+
+
+def test_fresh_process_clean_exit_without_result_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _use_real_handoff(monkeypatch, returncode=0)
+    monkeypatch.setattr(upgrade_cmd, "_run_upgrade_subprocess", _ok_run)
+
+    result = runner.invoke(_app(), ["upgrade"])
+
+    assert result.exit_code == 1
+    assert "without reporting a result" in result.output

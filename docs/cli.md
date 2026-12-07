@@ -388,6 +388,13 @@ installed, installs the **published PyPI release** of
 success (a "successful" upgrade that leaves the daemon on old code is the
 common upgrade regret).
 
+The restart, version check and data check run in a fresh interpreter on the
+newly installed code: the `agentos upgrade` process itself still holds the old
+release's modules, and importing more of the package after the installer has
+replaced the files could mix the two versions. If that step cannot finish, the
+new version is still installed — run `agentos gateway restart`, then
+`agentos upgrade --verify-data`.
+
 It always targets the release, never a local checkout. To install a checkout,
 run `bash scripts/install_source.sh` — that script is the only path that
 rebuilds the React control UI (`npm ci && npm run build`) before installing.

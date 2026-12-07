@@ -15,10 +15,12 @@ regrets drive the whole command:
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +37,11 @@ from agentos.compat.install_method import (
     release_spec,
 )
 
+# Imported now, before the installer replaces the files on disk: everything the
+# parent needs after the install has to be loaded already (see
+# ``_finish_in_fresh_process``).
+from agentos.safe_python import launch_env, python_argv
+
 # Default upgrade-subprocess timeout (seconds). Overridable via --timeout.
 _DEFAULT_TIMEOUT_S = 600.0
 #: Windows will not let anything replace a file a live process holds open.
@@ -46,6 +53,13 @@ _FILE_LOCK_MARKERS = ("access is denied", "os error 5", "winerror 5")
 # Bounded wait for the restarted gateway to report the new version.
 _VERIFY_TIMEOUT_S = 30.0
 _VERIFY_POLL_S = 0.5
+#: Bound on the post-install child (restart + verify + data check). It covers
+#: the lifecycle defaults (10s shutdown + 60s readiness), the version wait
+#: above, and a stop/restore/start round for a corrupt database, with margin.
+_FINISH_TIMEOUT_S = 300.0
+#: Exit code Click gives an unknown option: a target release that predates the
+#: hidden ``--finish-upgrade`` entry (a downgrade) answers with it.
+_USAGE_ERROR_EXIT = 2
 # Release lookups (PyPI + GitHub) share one bound so --check stays snappy.
 _LOOKUP_TIMEOUT_S = 5.0
 
@@ -479,6 +493,257 @@ def _verify_data_after_restart(
     return payload
 
 
+def _snapshot_from_path(path: str | None) -> upgrade_snapshot.SnapshotResult | None:
+    """Rebuild the parent's snapshot from its manifest (the child only gets a path)."""
+
+    if not path:
+        return None
+    root = Path(path)
+    try:
+        manifest = upgrade_snapshot.read_manifest(root)
+    except (OSError, ValueError):
+        return None
+    entries: list[upgrade_snapshot.SnapshotEntry] = []
+    raw_entries = manifest.get("entries")
+    for raw in raw_entries if isinstance(raw_entries, list) else []:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            entries.append(
+                upgrade_snapshot.SnapshotEntry(
+                    kind=str(raw["kind"]),
+                    source=str(raw["source"]),
+                    relative=str(raw["relative"]),
+                    size=int(raw["size"]),
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+    raw_skipped = manifest.get("skipped")
+    skipped = [str(s) for s in raw_skipped] if isinstance(raw_skipped, list) else []
+    return upgrade_snapshot.SnapshotResult(path=root, entries=entries, skipped=skipped)
+
+
+def _finish_upgrade(
+    *,
+    config_path: str | None,
+    expected_version: str,
+    json_output: bool,
+    start_only: bool,
+    snapshot: upgrade_snapshot.SnapshotResult | None,
+) -> dict[str, object]:
+    """Restart, verify, then check the data: the work after a successful install.
+
+    Runs in the child the parent starts from the freshly installed code, so it
+    may import whatever it needs. Returns ``{"verified": bool, **data_payload}``.
+    """
+
+    verified = _restart_and_verify(
+        config_path=config_path,
+        expected_version=expected_version,
+        json_output=json_output,
+        start_only=start_only,
+    )
+    outcome: dict[str, object] = {"verified": verified}
+    # Only a gateway that verifiably runs the new code has migrated the data;
+    # checking before that would only ever look at the old gateway's files.
+    if verified:
+        outcome |= _verify_data_after_restart(
+            config_path=config_path, snapshot=snapshot, json_output=json_output
+        )
+    return outcome
+
+
+def _finish_command(
+    *,
+    config_path: str | None,
+    expected_version: str,
+    json_output: bool,
+    start_only: bool,
+    snapshot_dir: str | None,
+    result_file: str,
+) -> None:
+    """Hidden ``--finish-upgrade`` entry: the child side of the handoff."""
+
+    outcome = _finish_upgrade(
+        config_path=config_path,
+        expected_version=expected_version,
+        json_output=json_output,
+        start_only=start_only,
+        snapshot=_snapshot_from_path(snapshot_dir),
+    )
+    target = Path(result_file)
+    partial = target.with_name(target.name + ".partial")
+    partial.write_text(json.dumps(outcome), encoding="utf-8")
+    os.replace(partial, target)
+    data = outcome.get("data")
+    data_ok = not (isinstance(data, dict) and data.get("ok") is False)
+    raise typer.Exit(0 if outcome["verified"] and data_ok else 1)
+
+
+def _finish_argv(
+    *,
+    config_path: str | None,
+    expected_version: str,
+    json_output: bool,
+    start_only: bool,
+    snapshot_dir: str | None,
+    result_file: str,
+) -> list[str]:
+    argv = [
+        *python_argv("-m", "agentos.cli.main"),
+        "upgrade",
+        "--finish-upgrade",
+        "--expected-version",
+        expected_version,
+        "--result-file",
+        result_file,
+    ]
+    if config_path:
+        argv += ["--config", config_path]
+    if snapshot_dir:
+        argv += ["--snapshot-dir", snapshot_dir]
+    if start_only:
+        argv.append("--start-only")
+    if json_output:
+        argv.append("--json")
+    return argv
+
+
+def _stop_finish_child(proc: subprocess.Popen[bytes]) -> None:
+    """End the child alone, never its process group or tree.
+
+    A gateway the child (re)started runs in its own session on POSIX, but on
+    Windows ``taskkill /T`` would take it down with the child, so the
+    installer's ``_kill_process_group`` is deliberately not used here.
+    """
+
+    proc.terminate()
+    try:
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def _finish_in_fresh_process(
+    *,
+    config_path: str | None,
+    expected_version: str,
+    json_output: bool,
+    start_only: bool,
+    snapshot_path: str | None,
+    env: dict[str, str],
+) -> dict[str, object]:
+    """Run ``_finish_upgrade`` in a new interpreter on the newly installed code.
+
+    This process loaded the OLD release before the installer replaced the files
+    on disk. Importing anything more here (the gateway lifecycle pulls in the
+    whole tool registry) would mix new files with old modules already in
+    ``sys.modules`` and fail with ``ImportError`` once an export moved, so after
+    the install this process only spawns the child and reads its result file.
+    The child inherits stdio, so its progress streams and Ctrl+C reaches it.
+    """
+
+    with tempfile.TemporaryDirectory(prefix="agentos-upgrade-") as tmp:
+        result_file = os.path.join(tmp, "finish.json")
+        argv = _finish_argv(
+            config_path=config_path,
+            expected_version=expected_version,
+            json_output=json_output,
+            start_only=start_only,
+            snapshot_dir=snapshot_path,
+            result_file=result_file,
+        )
+        try:
+            proc = subprocess.Popen(argv, env=launch_env(env))  # noqa: S603 - argv built internally
+        except OSError as exc:
+            console.print(f"[red]Could not start the post-upgrade step:[/red] {exc}")
+            _emit_finish_recovery()
+            return {"verified": False}
+        try:
+            returncode = proc.wait(timeout=_FINISH_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            _stop_finish_child(proc)
+            console.print(
+                f"[red]The post-upgrade restart did not finish within "
+                f"{_FINISH_TIMEOUT_S:.0f}s.[/red]"
+            )
+            _emit_finish_recovery()
+            return {"verified": False}
+        except KeyboardInterrupt:
+            # The child got the same Ctrl+C; give it a moment to unwind.
+            try:
+                proc.wait(timeout=10.0)
+            except subprocess.TimeoutExpired:
+                _stop_finish_child(proc)
+            raise
+
+        try:
+            outcome = json.loads(Path(result_file).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            outcome = None
+        except (OSError, ValueError):
+            outcome = None
+            returncode = returncode or 1
+
+    if isinstance(outcome, dict) and isinstance(outcome.get("verified"), bool):
+        return outcome
+    if returncode == _USAGE_ERROR_EXIT:
+        # The installed release predates the hidden entry (a downgrade).
+        return _finish_in_process_fallback(
+            config_path=config_path,
+            expected_version=expected_version,
+            json_output=json_output,
+            start_only=start_only,
+            snapshot_path=snapshot_path,
+        )
+    if returncode == 0:
+        console.print("[red]The post-upgrade step exited without reporting a result.[/red]")
+    else:
+        console.print(f"[red]The post-upgrade step failed (exit {returncode}).[/red]")
+    _emit_finish_recovery()
+    return {"verified": False}
+
+
+def _finish_in_process_fallback(
+    *,
+    config_path: str | None,
+    expected_version: str,
+    json_output: bool,
+    start_only: bool,
+    snapshot_path: str | None,
+) -> dict[str, object]:
+    """The pre-handoff behaviour, for a target release without ``--finish-upgrade``.
+
+    It imports the installed files into this (newer) process, which may not fit
+    together; then say what to run instead of printing a traceback.
+    """
+
+    try:
+        return _finish_upgrade(
+            config_path=config_path,
+            expected_version=expected_version,
+            json_output=json_output,
+            start_only=start_only,
+            snapshot=_snapshot_from_path(snapshot_path),
+        )
+    except Exception as exc:  # mixed old/new modules can fail in any way
+        console.print(
+            "[red]The new version is installed, but this process could not "
+            f"restart the gateway:[/red] {markup_escape(str(exc))}"
+        )
+        _emit_finish_recovery()
+        return {"verified": False}
+
+
+def _emit_finish_recovery() -> None:
+    console.print(
+        "The upgrade itself is installed. Recovery: run 'agentos gateway restart', "
+        "then 'agentos upgrade --verify-data'."
+    )
+
+
 def _restore_snapshot_command(target: str, *, config_path: str | None, json_output: bool) -> None:
     """``--restore-snapshot``: copy a snapshot back while the gateway is down."""
 
@@ -607,6 +872,13 @@ def upgrade_command(
     verify_data: bool = typer.Option(
         False, "--verify-data", help="Only check the state databases; change nothing."
     ),
+    # Internal: the parent re-runs this command on the newly installed code to
+    # restart, verify and check data (``_finish_in_fresh_process``).
+    finish_upgrade: bool = typer.Option(False, "--finish-upgrade", hidden=True),
+    expected_version: str = typer.Option("", "--expected-version", hidden=True),
+    result_file: str = typer.Option("", "--result-file", hidden=True),
+    snapshot_dir: str | None = typer.Option(None, "--snapshot-dir", hidden=True),
+    start_only: bool = typer.Option(False, "--start-only", hidden=True),
 ) -> None:
     """Upgrade AgentOS to the published release and restart the gateway to match.
 
@@ -624,6 +896,20 @@ def upgrade_command(
     """
 
     from agentos.cli.output import print_json
+
+    if finish_upgrade:
+        if not expected_version or not result_file:
+            console.print("[red]--finish-upgrade needs --expected-version and --result-file[/red]")
+            # Not the usage-error code: the parent reads that as "no such entry".
+            raise typer.Exit(1)
+        _finish_command(
+            config_path=config_path,
+            expected_version=expected_version,
+            json_output=json_output,
+            start_only=start_only,
+            snapshot_dir=snapshot_dir,
+            result_file=result_file,
+        )
 
     if source not in _SOURCES:
         console.print(f"[red]--source must be one of:[/red] {', '.join(_SOURCES)}")
@@ -791,19 +1077,18 @@ def upgrade_command(
             )
         raise typer.Exit(0)
 
-    verified = _restart_and_verify(
+    # From here on this process runs the OLD code against NEW files on disk:
+    # import nothing more, hand the rest to a fresh interpreter.
+    outcome = _finish_in_fresh_process(
         config_path=config_path,
         expected_version=new_version,
         json_output=json_output,
         start_only=stopped_for_upgrade,
+        snapshot_path=str(snap.path) if snap is not None else None,
+        env=env,
     )
-    # Only a gateway that verifiably runs the new code has migrated the data;
-    # checking before that would only ever look at the old gateway's files.
-    data_payload: dict[str, object] = {}
-    if verified:
-        data_payload = _verify_data_after_restart(
-            config_path=config_path, snapshot=snap, json_output=json_output
-        )
+    verified = outcome.get("verified") is True
+    data_payload = {key: value for key, value in outcome.items() if key != "verified"}
     if json_output:
         print_json(
             {
