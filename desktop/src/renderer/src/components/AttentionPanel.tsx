@@ -1,5 +1,5 @@
 import './attention-panel.css'
-import { AlertTriangle, Inbox } from 'lucide-react'
+import { AlertTriangle, CheckCheck, Inbox } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
@@ -131,6 +131,7 @@ function AttentionPopover({ id, onClose }: { id: string; onClose: () => void }) 
     >
       <div className="attn__head">
         <span className="attn__title">{t('attention.title')}</span>
+        {items.some((item) => item.activity) ? <MarkAllRead /> : null}
       </div>
       {items.length === 0 ? (
         <EmptyPanel />
@@ -166,6 +167,42 @@ function AttentionPopover({ id, onClose }: { id: string; onClose: () => void }) 
         ) : null}
       </div>
     </div>
+  )
+}
+
+/**
+ * Marks every finished run and failed or held-back scheduled run read, on the
+ * gateway (past the ones listed too, up to the list's time). Approvals and
+ * questions stay: they leave when answered.
+ */
+function MarkAllRead() {
+  const rpc = useRpc()
+  const [busy, setBusy] = useState(false)
+  async function markAll() {
+    if (busy) return
+    setBusy(true)
+    try {
+      await markActivityRead(rpc, 'all')
+    } catch (e) {
+      toast.error(
+        tShared('webActivity.markReadFailed', {
+          message: e instanceof Error ? e.message : String(e),
+        }),
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <button
+      type="button"
+      className="attn__link attn__head-action"
+      disabled={busy}
+      onClick={() => void markAll()}
+    >
+      <CheckCheck className="size-3.5" strokeWidth={1.75} aria-hidden />
+      {tShared('webActivity.markAllRead')}
+    </button>
   )
 }
 

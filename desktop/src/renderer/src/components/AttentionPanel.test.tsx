@@ -261,4 +261,42 @@ describe('AttentionPanel: finished work and scheduled runs', () => {
     )
     await waitFor(() => expect(screen.getByTestId('attention-count')).toHaveTextContent('4'))
   })
+
+  it('marks every finished run read at once, up to the list time, and keeps approvals', async () => {
+    const child = (n: number) => ({
+      id: `child:agent:main:subagent:c${n}:${n}`,
+      kind: 'child' as const,
+      state: 'done' as const,
+      needsInput: false,
+      read: false,
+      createdAt: Date.now() - n,
+      sessionKey: `agent:main:subagent:c${n}`,
+      title: `Run ${n}`,
+      preview: '',
+    })
+    useActivityInbox.getState().set([child(1), child(2)], 1234)
+    rpc.call.mockImplementation(async (method: string) =>
+      method === 'activity.inbox' ? { items: [], now: 1300 } : { marked: 2 },
+    )
+    renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: 'Needs you (6)' }))
+    const pop = screen.getByRole('dialog', { name: 'Needs you' })
+    fireEvent.click(within(pop).getByRole('button', { name: 'Mark all read' }))
+    await waitFor(() =>
+      expect(rpc.call).toHaveBeenCalledWith('activity.mark_read', { all: true, before: 1234 }),
+    )
+    await waitFor(() => expect(screen.getByTestId('attention-count')).toHaveTextContent('4'))
+    const kinds = within(pop)
+      .getAllByRole('article')
+      .map((a) => a.getAttribute('data-kind'))
+    expect(kinds).toEqual(['approval', 'question', 'issue'])
+    expect(within(pop).queryByRole('button', { name: 'Mark all read' })).toBeNull()
+  })
+
+  it('offers no mark-all when nothing can be marked read', () => {
+    renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: /Needs you/ }))
+    const pop = screen.getByRole('dialog', { name: 'Needs you' })
+    expect(within(pop).queryByRole('button', { name: 'Mark all read' })).toBeNull()
+  })
 })

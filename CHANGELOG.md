@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Desktop: Mark all read in the Needs you panel.** The toolbar popover gets
+  the same "Mark all read" as the web console's Inbox: it marks every finished
+  run and failed or held-back scheduled run read on the gateway, up to the
+  list's time, and leaves approvals and questions, which wait for an answer.
+
 ## [2026.12.7.post2] - 2026-12-07
 
 ### Added
