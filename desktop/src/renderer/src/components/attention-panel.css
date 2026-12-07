@@ -206,6 +206,17 @@
 .attn__link:hover {
   text-decoration: underline;
 }
+.attn__head-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 12px;
+}
+.attn__head-action:disabled {
+  opacity: 0.5;
+  text-decoration: none;
+}
 
 .attn__question {
   display: flex;
