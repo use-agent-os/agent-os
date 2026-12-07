@@ -123,9 +123,13 @@ jobs:
         working-directory: desktop
         run: npm ci
 
+      # The PR CI already ran these tests at vitest's 5 s default; here the
+      # ceiling is raised so a slower runner (macos-15-intel runs the suite
+      # about twice as slowly) cannot fail a release on a timing margin.
+      # npm appends the flag to the script's last command, `vitest run`.
       - name: Quality gate
         working-directory: desktop
-        run: npm run check
+        run: npm run check -- --testTimeout=20000
 
       - name: Decide whether signing secrets are present
         id: signing
