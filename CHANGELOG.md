@@ -13,12 +13,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   list's time, and leaves approvals and questions, which wait for an answer.
 
 ### Fixed
+- **An unlocked browser chat's subagents work like the desktop's.** While a
+  browser chat is unlocked, its subagents at every depth run at your
+  configured mode (Auto at most), not only the direct one, and what they ask
+  about comes to you as a prompt the browser answers instead of being refused
+  as unattended. Locked, every depth runs at Ask as before.
 - **A browser chat's nested subagents ask instead of being refused.** A
   subagent's own subagent in a chain a browser chat started lost the chat's
   Ask and ran as nobody's turn: file reads were confined to the workspace and
   every prompt was refused. It now runs at Ask like the first subagent, as
-  `docs/remote-access.md` describes; only the direct subagent follows an
-  unlock, as before.
+  `docs/remote-access.md` describes.
 - **Web console: session list rows line up.** Every row keeps a disclosure
   gutter, so sessions with and without child sessions start in the same
   column, and the child-session count hides with the time while the row's
