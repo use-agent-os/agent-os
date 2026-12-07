@@ -12,6 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   run and failed or held-back scheduled run read on the gateway, up to the
   list's time, and leaves approvals and questions, which wait for an answer.
 
+### Fixed
+- **A browser chat's nested subagents ask instead of being refused.** A
+  subagent's own subagent in a chain a browser chat started lost the chat's
+  Ask and ran as nobody's turn: file reads were confined to the workspace and
+  every prompt was refused. It now runs at Ask like the first subagent, as
+  `docs/remote-access.md` describes; only the direct subagent follows an
+  unlock, as before.
+
 ## [2026.12.7.post2] - 2026-12-07
 
 ### Added

@@ -130,6 +130,17 @@ def _lower(first: str | None, second: str | None) -> str | None:
     return first if _rank(first) <= _rank(second) else second
 
 
+def _browser_ceiling(ceiling: ToolAuthority) -> bool:
+    """Whether *ceiling* was captured in a browser chat's chain, at any depth.
+
+    The browser's own turn records :data:`BROWSER_SESSION_REQUESTER`; work it
+    starts records its own kind (``subagent`` from the second hop on) and keeps
+    the chain's ``browser_origin``, so both are read. Without the second, a
+    subagent's own subagent lost the chain's Ask and ran as nobody's turn.
+    """
+    return ceiling.caller_kind == BROWSER_SESSION_REQUESTER or ceiling.browser_origin
+
+
 def _unlock_scope(ctx: ToolContext) -> tuple[str, str | None] | None:
     """The unlock *ctx* may follow and the most it lifts to, or ``None``.
 
@@ -138,7 +149,9 @@ def _unlock_scope(ctx: ToolContext) -> tuple[str, str | None] | None:
     and never carried to a derived turn), and a subagent of such a turn, while it
     runs in memory. A turn queued, woken or resumed on the chat, a turn sent to
     another session, a goal and a scheduled job run locked. A subagent gets
-    ``bypass`` at most, as in a chain you started yourself.
+    ``bypass`` at most, as in a chain you started yourself. A subagent's own
+    subagent records ``subagent`` as its requester and runs locked: at Ask
+    (:func:`inherited_elevation`).
     """
     ceiling = ctx.authority_ceiling
     if ceiling is None or not ceiling.unlock or ceiling.caller_kind != BROWSER_SESSION_REQUESTER:
@@ -682,18 +695,18 @@ def inherited_elevation(ctx: ToolContext | None) -> str | None:
     applies to a subagent, and a ceiling from a sandboxed turn gives none
     (:func:`cap_elevated`). Workspace lockdown and write-deny globs are separate
     and unchanged. A subagent of a browser's chat turn runs at that turn's cap
-    the same way: Ask, so it asks (and, with nobody to answer it, is refused)
-    before an edit or a command, unless the chat is unlocked
-    (:func:`unlocked_elevation`). Every other subagent (a channel's, an API
-    turn's, an agent connection's, an unelevated or ended scheduled run's,
-    anything after a restart) gets ``None``, as before.
+    the same way, at any depth: Ask, so it asks (and, with nobody to answer it,
+    is refused) before an edit or a command; a direct subagent follows the chat's
+    unlock (:func:`unlocked_elevation`), a deeper one stays at Ask. Every other
+    subagent (a channel's, an API turn's, an agent connection's, an unelevated
+    or ended scheduled run's, anything after a restart) gets ``None``, as before.
     """
     if ctx is None or ctx.caller_kind is not CallerKind.SUBAGENT:
         return None
     ceiling = ctx.authority_ceiling
     if ceiling is None:
         return None
-    if rooted_subagent(ctx) is None and ceiling.caller_kind != BROWSER_SESSION_REQUESTER:
+    if rooted_subagent(ctx) is None and not _browser_ceiling(ceiling):
         from agentos.tools.job_grants import context_job_run
 
         if context_job_run(ctx) is None:
