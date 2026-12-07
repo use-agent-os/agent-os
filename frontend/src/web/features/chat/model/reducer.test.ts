@@ -362,3 +362,79 @@ describe('reconciliation', () => {
     expect(state.turns).toHaveLength(1)
   })
 })
+
+describe('router decisions the turn did not honor', () => {
+  // An agent's own model beat the route: the gateway keeps the router's pick
+  // as advice (`routing_applied: false`) and names the model that ran.
+  const overridden = {
+    model: 'gpt-6.1-terra',
+    routed_model: 'claude-haiku-5.5',
+    routed_tier: 'c1',
+    routing_source: 'jev',
+    routing_applied: false,
+    baseline_model: 'gpt-6.1-terra',
+  }
+  const router = (turn: Turn) => turn.items.find((i) => i.kind === 'routerDecision')
+
+  it('names the model that ran, without a tier, from history', () => {
+    const page: HistoryPage = {
+      messages: [
+        { id: 'u1', message_id: 'u1', role: 'user', text: 'hi', timestamp: 10 },
+        {
+          id: 'a1',
+          message_id: 'a1',
+          role: 'assistant',
+          text: 'hello',
+          timestamp: 11,
+          usage: overridden,
+        },
+      ],
+      has_more: false,
+    }
+    expect(router(foldPage(page).turns[0]!)).toMatchObject({ model: 'gpt-6.1-terra', tier: null })
+  })
+
+  it('names the model that ran, without a tier, live', () => {
+    const fx: StreamFixture = {
+      name: 'overridden route',
+      send: 'hi',
+      events: [
+        {
+          name: 'session.event.router_decision',
+          payload: {
+            epoch: 0,
+            tier: 'c1',
+            model: 'claude-haiku-5.5',
+            source: 'jev',
+            routing_applied: false,
+            baseline_model: 'gpt-6.1-terra',
+          },
+        },
+        { name: 'session.event.text_delta', payload: { epoch: 0, text: 'hello' } },
+      ],
+    }
+    const live = foldLive(fx).turns.at(-1)!
+    expect(router(live)).toMatchObject({ model: 'gpt-6.1-terra', tier: null })
+  })
+
+  it('keeps the routed model and tier when the route ran', () => {
+    const page: HistoryPage = {
+      messages: [
+        { id: 'u1', message_id: 'u1', role: 'user', text: 'hi', timestamp: 10 },
+        {
+          id: 'a1',
+          message_id: 'a1',
+          role: 'assistant',
+          text: 'hello',
+          timestamp: 11,
+          usage: { ...overridden, model: 'claude-haiku-5.5', routing_applied: true },
+        },
+      ],
+      has_more: false,
+    }
+    expect(router(foldPage(page).turns[0]!)).toMatchObject({
+      model: 'claude-haiku-5.5',
+      tier: 'c1',
+    })
+  })
+})

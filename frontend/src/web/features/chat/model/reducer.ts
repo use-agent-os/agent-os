@@ -177,14 +177,31 @@ function usageFrom(source: Record<string, unknown> | undefined | null): TurnUsag
   return Object.values(usage).some((v) => v !== undefined) ? usage : undefined
 }
 
+/**
+ * The model a router decision ran on. A route the turn did not honor (an
+ * agent's or session's own model beat it: `routing_applied: false`) keeps the
+ * router's pick only as advice; the model that ran is `baseline_model`, and no
+ * tier applies to it.
+ */
+function routerPick(
+  source: Record<string, unknown>,
+  routed: string,
+  ran: string,
+): { tier: string | null; model: string } | null {
+  if (source.routing_applied === false) return ran ? { tier: null, model: ran } : null
+  return routed ? { tier: str(source.routed_tier ?? source.tier) || null, model: routed } : null
+}
+
 /** A router decision recorded in a turn's usage (live `done` or history row). */
 function routerFromUsage(source: Record<string, unknown> | undefined | null) {
   if (!source) return null
-  const model = str(source.routed_model)
   const routing = str(source.routing_source)
-  if (!model || !routing || routing === 'none') return null
-  const tier = str(source.routed_tier) || null
-  return { tier, model }
+  if (!routing || routing === 'none') return null
+  return routerPick(
+    source,
+    str(source.routed_model),
+    str(source.baseline_model) || str(source.model),
+  )
 }
 
 // ── item builders shared by the live and the history paths ──────────────────
@@ -777,8 +794,8 @@ function applyEvent(
       break
     }
     case 'router_decision': {
-      const model = str(p.model)
-      if (model) items = withRouter(items, { tier: str(p.tier) || null, model }, mint)
+      const router = routerPick(p, str(p.model), str(p.baseline_model))
+      if (router) items = withRouter(items, router, mint)
       break
     }
     case 'steering':

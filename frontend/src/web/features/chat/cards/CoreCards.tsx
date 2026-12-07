@@ -305,6 +305,22 @@ function refusedToolsLine(raw: unknown): string {
     .join('; ')
 }
 
+/**
+ * A completion's answer: the gateway sends `result` as `{text, truncated, …}`
+ * (a plain string in older rows); the terminal reason stands in when it is empty.
+ */
+function completionSummary(payload: Record<string, unknown>): string {
+  const raw = payload.result
+  const text =
+    typeof raw === 'string'
+      ? raw
+      : raw && typeof raw === 'object' && typeof (raw as { text?: unknown }).text === 'string'
+        ? (raw as { text: string }).text
+        : ''
+  if (text.trim()) return text
+  return typeof payload.terminal_reason === 'string' ? payload.terminal_reason : ''
+}
+
 /** Where a harness's work is: its managed worktree, branch and what changed. */
 function worktreeLine(raw: unknown): string {
   if (!raw || typeof raw !== 'object') return ''
@@ -384,7 +400,7 @@ export function CardItem({ item, answered }: { item: Item; answered: boolean }) 
       )
     case 'subagentCompletion': {
       const status = String(item.payload.status ?? '')
-      const summary = String(item.payload.result ?? item.payload.terminal_reason ?? '')
+      const summary = completionSummary(item.payload)
       const child = item.payload.child_session_key
       const refused = refusedToolsLine(item.payload.blocked_tools)
       const worktree = worktreeLine(item.payload.worktree)
