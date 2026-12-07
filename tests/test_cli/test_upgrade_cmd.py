@@ -1051,8 +1051,17 @@ def test_fresh_process_parent_imports_nothing_after_the_install(
         monkeypatch,
         outcome={"verified": True, "data": {"ok": True, "checked": [], "problems": []}},
     )
-    for name in ("agentos.cli.gateway_cmd", "agentos.cli.gateway_lifecycle"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
+    # POSIX path: on Windows the managed gateway is legitimately stopped
+    # through gateway_cmd BEFORE the install, which is not what this pins.
+    monkeypatch.setattr(upgrade_cmd, "_ON_WINDOWS", False)
+    import agentos.cli as cli_package
+
+    for name in ("gateway_cmd", "gateway_lifecycle"):
+        # Unload both the sys.modules entry and the package attribute, so a
+        # re-import here cannot leave a second module object behind for the
+        # tests that patch ``agentos.cli.gateway_cmd`` afterwards.
+        monkeypatch.delitem(sys.modules, f"agentos.cli.{name}", raising=False)
+        monkeypatch.delattr(cli_package, name, raising=False)
     loaded_at_install: set[str] = set()
 
     def fake_install(*a: Any, **k: Any) -> upgrade_cmd.UpgradeRunResult:
