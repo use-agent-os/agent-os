@@ -32,45 +32,69 @@ export function UnlockChip({ sessionKey, running }: { sessionKey: string; runnin
   }, [chat.shown, chat.unlocked])
 
   if (!chat.shown) return null
-  const mode = UNLOCK_MODES[chat.mode] ?? chat.mode
-  const minutes = chat.minutes
-  const label = !chat.unlocked
+  return (
+    <>
+      <UnlockButton
+        unlocked={chat.unlocked}
+        minutes={chat.minutes}
+        mode={chat.mode}
+        disabled={chat.busy || (!chat.unlocked && !chat.canUnlock)}
+        onClick={() => void (chat.unlocked ? chat.lock() : chat.unlock())}
+      />
+      <span role="status" aria-live="polite" className="sr-only">
+        {announcement}
+      </span>
+    </>
+  )
+}
+
+/** The chip itself: where a chat stands, and the one action that changes it. */
+export function UnlockButton({
+  unlocked,
+  minutes,
+  mode: gatewayMode,
+  disabled,
+  onClick,
+}: {
+  unlocked: boolean
+  minutes: number | null
+  mode: string
+  disabled: boolean
+  onClick: () => void
+}) {
+  const mode = UNLOCK_MODES[gatewayMode] ?? gatewayMode
+  const label = !unlocked
     ? t('webChat.unlockStateOff')
     : minutes === null
       ? t('webChat.unlockStateOnUntimed', { mode })
       : t('webChat.unlockStateOn', { minutes, mode })
   return (
-    <>
-      <button
-        type="button"
-        data-chat-unlock
-        data-unlocked={chat.unlocked || undefined}
-        disabled={chat.busy || (!chat.unlocked && !chat.canUnlock)}
-        aria-label={`${label} ${chat.unlocked ? t('webChat.unlockLock') : t('webChat.unlockAction')}`}
-        title={label}
-        onClick={() => void (chat.unlocked ? chat.lock() : chat.unlock())}
-        className="chat-tool-chip chat-tool-action chat-unlock target"
-      >
-        {chat.unlocked ? <LockOpen aria-hidden /> : <Lock aria-hidden />}
-        <span className="chat-tool-chip-label chat-unlock-state" aria-hidden>
-          {!chat.unlocked
-            ? t('webChat.unlockOff')
-            : minutes === null
-              ? t('webChat.unlockOnUntimed')
-              : t('webChat.unlockOn', { minutes })}
-        </span>
-        {chat.unlocked && minutes !== null ? (
-          <span className="chat-unlock-short" aria-hidden>
-            {t('webChat.unlockShort', { minutes })}
-          </span>
-        ) : null}
-        <span className="chat-unlock-action" aria-hidden>
-          {chat.unlocked ? t('webChat.unlockLock') : t('webChat.unlockAction')}
-        </span>
-      </button>
-      <span role="status" aria-live="polite" className="sr-only">
-        {announcement}
+    <button
+      type="button"
+      data-chat-unlock
+      data-unlocked={unlocked || undefined}
+      disabled={disabled}
+      aria-label={`${label} ${unlocked ? t('webChat.unlockLock') : t('webChat.unlockAction')}`}
+      title={label}
+      onClick={onClick}
+      className="chat-tool-chip chat-tool-action chat-unlock target"
+    >
+      {unlocked ? <LockOpen aria-hidden /> : <Lock aria-hidden />}
+      <span className="chat-tool-chip-label chat-unlock-state" aria-hidden>
+        {!unlocked
+          ? t('webChat.unlockOff')
+          : minutes === null
+            ? t('webChat.unlockOnUntimed')
+            : t('webChat.unlockOn', { minutes })}
       </span>
-    </>
+      {unlocked && minutes !== null ? (
+        <span className="chat-unlock-short" aria-hidden>
+          {t('webChat.unlockShort', { minutes })}
+        </span>
+      ) : null}
+      <span className="chat-unlock-action" aria-hidden>
+        {unlocked ? t('webChat.unlockLock') : t('webChat.unlockAction')}
+      </span>
+    </button>
   )
 }

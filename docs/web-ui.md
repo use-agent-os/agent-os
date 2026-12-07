@@ -1374,7 +1374,12 @@ choice. Attach files with the paperclip, by pasting, or by dropping them
 anywhere on the page. The starter suggestions under the composer fill it in
 (they do not send). **Start** (the round button, or the send key from
 Settings › Appearance) creates the session, sends the message and opens it;
-while it cannot run, its tooltip and description say why.
+while it cannot run, its tooltip and description say why. On a paired
+browser (see [Locked and unlocked chats](#locked-and-unlocked-chats-paired-browser))
+the toolbar also has the lock chip, so the first turn need not start locked:
+**Unlock** creates the session and opens the signing sheet for it, and
+**Start** then sends into that unlocked chat. Changing the agent or project
+afterwards locks the chat made ahead, and **Start** creates another.
 If creation fails, the page keeps your message and attachments and shows the
 error; if the first message fails, **Start** again sends into the same new
 session instead of creating another. A link may preset the choices:

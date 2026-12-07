@@ -1,8 +1,10 @@
 import '@/test/web'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
+import { clearUnlocks } from './chat-unlock'
 
 beforeEach(resetShellState)
 
@@ -202,5 +204,106 @@ describe('New session page', () => {
     await user.type(prompt, 'Hello{Enter}')
     await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n4'))
     expect(rpc.callsTo('chat.send')[0]).toMatchObject({ message: 'Hello' })
+  })
+})
+
+describe('New session page on a paired browser', () => {
+  const N1 = 'agent:main:webchat:n1'
+  const N2 = 'agent:main:webchat:n2'
+
+  /** A gateway that unlocks what it is asked to, and says so when read. */
+  function lockingRpc() {
+    const open = new Set<string>()
+    const keys = [N1, N2]
+    const statusOf = (sessionKey: string) => ({
+      sessionKey,
+      applies: true,
+      unlocked: open.has(sessionKey),
+      mode: 'auto',
+      idleExpiresAt: open.has(sessionKey) ? Date.now() + 15 * 60_000 : null,
+      expiresAt: open.has(sessionKey) ? Date.now() + 8 * 60 * 60_000 : null,
+      idleMinutes: 15,
+      maxHours: 8,
+      available: true,
+      now: Date.now(),
+    })
+    return newRpc(() => ({ key: keys.shift() }))
+      .handle('chat.unlock.status', (p: { sessionKey: string }) => statusOf(p.sessionKey))
+      .handle('chat.unlock', (p: { sessionKey: string }) => {
+        open.add(p.sessionKey)
+        return statusOf(p.sessionKey)
+      })
+      .handle('chat.lock', (p: { sessionKey: string }) => {
+        open.delete(p.sessionKey)
+        return statusOf(p.sessionKey)
+      })
+  }
+
+  const chip = () =>
+    within(screen.getByRole('main')).findByRole('button', { name: /^This chat is (un)?locked/ })
+
+  beforeEach(() => {
+    clearUnlocks()
+    useDeviceGate.setState({ required: true, via: 'device_session' })
+  })
+  afterEach(() => useDeviceGate.setState({ ...NO_DEVICE_GATE }))
+
+  it('unlocks the chat before its first message, and Start sends into that chat', async () => {
+    const user = userEvent.setup()
+    const rpc = lockingRpc()
+    const { router } = renderShell('/new', rpc)
+    const locked = await chip()
+    expect(locked).toHaveTextContent('LockedUnlock')
+    // Offering Unlock creates nothing yet.
+    expect(rpc.callsTo('sessions.create')).toEqual([])
+
+    await user.click(locked)
+    await waitFor(async () => expect(await chip()).toHaveTextContent(/Unlocked/))
+    expect(rpc.callsTo('sessions.create')).toEqual([{ agentId: 'main' }])
+    expect(rpc.signedCalls).toEqual(['chat.unlock'])
+    expect(rpc.callsTo('chat.unlock')).toEqual([
+      { sessionKey: N1, mode: 'auto', idleMinutes: 15, maxHours: 8 },
+    ])
+
+    await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Refactor the repo')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
+    expect(rpc.callsTo('sessions.create')).toHaveLength(1)
+    expect(rpc.callsTo('chat.send')[0]).toMatchObject({ sessionKey: N1 })
+  })
+
+  it('locks the chat it made ahead when the project changes, and Start makes another', async () => {
+    const user = userEvent.setup()
+    const rpc = lockingRpc()
+    const { router } = renderShell('/new', rpc)
+    await user.click(await chip())
+    await waitFor(async () => expect(await chip()).toHaveTextContent(/Unlocked/))
+
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: /^Project:/ }))
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Trading' }))
+    await waitFor(() => expect(rpc.callsTo('chat.lock')).toEqual([{ sessionKey: N1 }]))
+    await waitFor(async () => expect(await chip()).toHaveTextContent('LockedUnlock'))
+
+    await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Plan a BTC DCA')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n2'))
+    expect(rpc.callsTo('sessions.create')).toEqual([
+      { agentId: 'main' },
+      { agentId: 'main', projectId: 'p-trading' },
+    ])
+  })
+
+  it('offers no unlock off a browser passkey session', async () => {
+    useDeviceGate.setState({ ...NO_DEVICE_GATE })
+    const rpc = lockingRpc()
+    renderShell('/new', rpc)
+    await screen.findByRole('textbox', { name: 'First message' })
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('main')).getByRole('button', { name: /^Agent:/ }),
+      ).toBeEnabled(),
+    )
+    expect(screen.queryByRole('button', { name: /^This chat is/ })).toBeNull()
+    expect(rpc.callsTo('chat.unlock.status')).toEqual([])
   })
 })

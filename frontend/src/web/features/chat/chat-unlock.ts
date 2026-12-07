@@ -246,8 +246,45 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-const cancelled = (err: unknown): boolean =>
+/** The passkey sheet was closed: nothing was signed, and nothing is reported. */
+export const isSignCancelled = (err: unknown): boolean =>
   (err as { name?: unknown } | null)?.name === 'SignCancelled'
+
+/**
+ * Sign `chat.unlock` for `sessionKey` with the passkey; the gateway's answer.
+ *
+ * The terms the sheet shows are the ones signed, from what the gateway last
+ * said of the chat (read first when nothing is known of it yet, as for a chat
+ * just created). When they changed on the gateway since, it refuses: they are
+ * read again and the sheet shows the new ones (once: a second refusal is
+ * reported).
+ */
+export async function unlockChat(rpc: RpcLike, sessionKey: string): Promise<unknown> {
+  await rpc.waitForConnection()
+  const held = () => {
+    const state = useUnlockStore.getState()
+    return state.statuses[gatewayKey(state, sessionKey)]?.status ?? null
+  }
+  if (!held()) await refreshUnlock(rpc, sessionKey, true)
+  const sign = () => {
+    const terms = unlockTerms(held())
+    if (!terms) throw new Error(t('webChat.unlockUnavailable'))
+    return rpc.callSigned(CHAT_UNLOCK, { ...terms, sessionKey })
+  }
+  try {
+    return await sign()
+  } catch (err) {
+    if (!isTermsChanged(err)) throw err
+    await refreshUnlock(rpc, sessionKey, true)
+    return sign()
+  }
+}
+
+/** `chat.lock`: unsigned, the safe direction; the gateway's answer. */
+export async function lockChat(rpc: RpcLike, sessionKey: string): Promise<unknown> {
+  await rpc.waitForConnection()
+  return rpc.call(CHAT_LOCK, { sessionKey })
+}
 
 export interface ChatUnlock {
   /** Show the chip: this chat, on this connection, is unlocked or can be. */
@@ -278,7 +315,8 @@ export function useChatUnlock(sessionKey: string, running = false): ChatUnlock {
       try {
         if (!putStatus(await send())) void refreshUnlock(rpc, sessionKey)
       } catch (err) {
-        if (!cancelled(err)) toast.error(t('webChat.unlockFailed', { message: errorMessage(err) }))
+        if (!isSignCancelled(err))
+          toast.error(t('webChat.unlockFailed', { message: errorMessage(err) }))
         void refreshUnlock(rpc, sessionKey)
       } finally {
         setBusy(false)
@@ -286,38 +324,8 @@ export function useChatUnlock(sessionKey: string, running = false): ChatUnlock {
     },
     [rpc, sessionKey],
   )
-  const unlock = useCallback(
-    () =>
-      run(async () => {
-        await rpc.waitForConnection()
-        // The terms the sheet shows are the ones signed, from what the
-        // gateway last said. When they changed on the gateway since, it
-        // refuses: they are read again and the sheet shows the new ones
-        // (once: a second refusal is reported).
-        const sign = () => {
-          const state = useUnlockStore.getState()
-          const terms = unlockTerms(state.statuses[gatewayKey(state, sessionKey)]?.status ?? null)
-          if (!terms) throw new Error(t('webChat.unlockUnavailable'))
-          return rpc.callSigned(CHAT_UNLOCK, { ...terms, sessionKey })
-        }
-        try {
-          return await sign()
-        } catch (err) {
-          if (!isTermsChanged(err)) throw err
-          await refreshUnlock(rpc, sessionKey, true)
-          return sign()
-        }
-      }),
-    [rpc, run, sessionKey],
-  )
-  const lock = useCallback(
-    () =>
-      run(async () => {
-        await rpc.waitForConnection()
-        return rpc.call(CHAT_LOCK, { sessionKey })
-      }),
-    [rpc, run, sessionKey],
-  )
+  const unlock = useCallback(() => run(() => unlockChat(rpc, sessionKey)), [rpc, run, sessionKey])
+  const lock = useCallback(() => run(() => lockChat(rpc, sessionKey)), [rpc, run, sessionKey])
   return {
     shown: view !== null,
     unlocked: view?.unlocked ?? false,

@@ -24,6 +24,7 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
+import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
@@ -53,6 +54,15 @@ import { useMediaQuery } from '@/web/shell/use-media-query'
 import '@/web/styles/chat.css'
 import { AgentAvatar } from './AgentAvatar'
 import { StageBackdrop, StageHeading, StageMascot } from './ChatStage'
+import {
+  isSignCancelled,
+  lockChat,
+  putStatus,
+  refreshUnlock,
+  unlockChat,
+  useBrowserSession,
+} from './chat-unlock'
+import { NewSessionUnlock } from './composer/NewSessionUnlock'
 import { composerEnterAction } from './composer/keys'
 import { AttachmentTray, SendButton, ToolbarButton, ToolbarChip } from './composer/parts'
 
@@ -140,9 +150,14 @@ export function NewSessionPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
-  // A session created by a Start whose first message then failed: a retry
-  // with the same choices sends into it instead of creating another.
-  const created = useRef<{ key: string; agent: string; project: string } | null>(null)
+  // A session created ahead of the first message (an Unlock before Start, or
+  // a Start whose first message then failed): Start with the same choices
+  // sends into it instead of creating another.
+  const [created, setCreated] = useState<{ key: string; agent: string; project: string } | null>(
+    null,
+  )
+  const [unlocking, setUnlocking] = useState(false)
+  const browser = useBrowserSession()
   const attachments = useAttachments()
   const fileInput = useRef<HTMLInputElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
@@ -194,22 +209,69 @@ export function NewSessionPage() {
   const quietReason =
     startGate.reason === t('webChat.emptyDraft') || startGate.reason === t('webChat.newLoading')
 
+  const createdKey =
+    created && created.agent === chosenAgent && created.project === chosenProject
+      ? created.key
+      : null
+
+  // The choices change under a session made ahead: Start makes another, and
+  // the one left behind, unlocked or not, is locked (nothing will be sent there).
+  const leaveCreated = () => {
+    if (!created) return
+    if (browser) void lockChat(rpc, created.key).catch(() => {})
+    setCreated(null)
+  }
+  const chooseAgent = (value: string) => {
+    if (value !== chosenAgent) leaveCreated()
+    setAgent(value)
+  }
+  const chooseProject = (value: string) => {
+    if (value !== chosenProject) leaveCreated()
+    setProject(value)
+  }
+
+  const sessionFor = async (agentId: string, projectChoice: string): Promise<string> => {
+    const key =
+      createdKey ??
+      (await createSessionOptimistic(rpc, queryClient, {
+        agentId,
+        projectId: projectChoice || null,
+      }))
+    setCreated({ key, agent: agentId, project: projectChoice })
+    return key
+  }
+
+  // Unlock before the first message: the session is made now, so its first
+  // turn already runs at the gateway's permission mode.
+  const unlockFirst = async () => {
+    if (!chosenAgent || busy || unlocking) return
+    setUnlocking(true)
+    setError(null)
+    let key: string
+    try {
+      key = await sessionFor(chosenAgent, chosenProject)
+    } catch (e) {
+      setError(t('webChat.newFailed', { message: errorMessage(e) }))
+      setUnlocking(false)
+      return
+    }
+    try {
+      if (!putStatus(await unlockChat(rpc, key))) void refreshUnlock(rpc, key)
+    } catch (err) {
+      if (!isSignCancelled(err))
+        toast.error(t('webChat.unlockFailed', { message: errorMessage(err) }))
+      void refreshUnlock(rpc, key)
+    } finally {
+      setUnlocking(false)
+    }
+  }
+
   const start = async () => {
-    if (startGate.disabled || !chosenAgent || busy) return
+    if (startGate.disabled || !chosenAgent || busy || unlocking) return
     setBusy(true)
     setError(null)
     try {
-      const reuse =
-        created.current?.agent === chosenAgent && created.current.project === chosenProject
-          ? created.current.key
-          : null
-      const key =
-        reuse ??
-        (await createSessionOptimistic(rpc, queryClient, {
-          agentId: chosenAgent,
-          projectId: chosenProject || null,
-        }))
-      created.current = { key, agent: chosenAgent, project: chosenProject }
+      const key = await sessionFor(chosenAgent, chosenProject)
       const payload = await attachments.normalizeForSend(text, false)
       const message = payload?.text.trim() || t('webChat.attachmentsPrompt')
       await rpc.call('chat.send', {
@@ -220,7 +282,7 @@ export function NewSessionPage() {
           ? { attachments: payload.attachments.map(outgoingAttachment), displayText: text.trim() }
           : {}),
       })
-      created.current = null
+      setCreated(null)
       navigate(sessionKeyToPath(key))
     } catch (e) {
       // The draft and attachments are still in place: nothing was cleared.
@@ -350,7 +412,7 @@ export function NewSessionPage() {
                 onClick={() => fileInput.current?.click()}
               />
               <DropdownMenu>
-                <DropdownMenuTrigger asChild disabled={loading}>
+                <DropdownMenuTrigger asChild disabled={loading || unlocking}>
                   <ToolbarChip
                     aria-labelledby={`${agentLabelId} ${agentValueId}`}
                     icon={
@@ -379,7 +441,7 @@ export function NewSessionPage() {
                   className="chat-menu max-h-80 min-w-56 overflow-y-auto"
                 >
                   <DropdownMenuLabel>{t('webChat.newAgent')}</DropdownMenuLabel>
-                  <DropdownMenuRadioGroup value={chosenAgent ?? ''} onValueChange={setAgent}>
+                  <DropdownMenuRadioGroup value={chosenAgent ?? ''} onValueChange={chooseAgent}>
                     {(agents.data ?? []).map((a) => (
                       <PickItem key={a.id} value={a.id}>
                         <AgentAvatar size={20} />
@@ -390,7 +452,7 @@ export function NewSessionPage() {
                 </DropdownMenuContent>
               </DropdownMenu>
               <DropdownMenu>
-                <DropdownMenuTrigger asChild disabled={loading}>
+                <DropdownMenuTrigger asChild disabled={loading || unlocking}>
                   <ToolbarChip
                     aria-labelledby={`${projectLabelId} ${projectValueId}`}
                     data-empty={chosenProject ? undefined : true}
@@ -410,7 +472,7 @@ export function NewSessionPage() {
                   className="chat-menu max-h-80 min-w-56 overflow-y-auto"
                 >
                   <DropdownMenuLabel>{t('webChat.newProject')}</DropdownMenuLabel>
-                  <DropdownMenuRadioGroup value={chosenProject} onValueChange={setProject}>
+                  <DropdownMenuRadioGroup value={chosenProject} onValueChange={chooseProject}>
                     <PickItem value="">
                       <Folder aria-hidden />
                       {t('webChat.newProjectNone')}
@@ -425,13 +487,19 @@ export function NewSessionPage() {
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
+              <NewSessionUnlock
+                agentId={loading ? null : chosenAgent}
+                sessionKey={createdKey}
+                busy={unlocking || busy}
+                onUnlock={() => void unlockFirst()}
+              />
               <span className="min-w-0 flex-1" />
               <SendButton
                 mode="send"
                 size="lg"
                 label={busy ? t('webChat.newStarting') : t('webChat.newStart')}
                 busy={busy}
-                disabled={startGate.disabled || busy}
+                disabled={startGate.disabled || busy || unlocking}
                 reason={startGate.reason}
                 reasonId={reasonId}
                 reasonDisplay="external"
