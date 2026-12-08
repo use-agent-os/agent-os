@@ -36,6 +36,27 @@ def _service() -> Any:
     return service
 
 
+def _console_route(ctx: RpcContext, key: str) -> Any:
+    """The console route a ``/goal`` you typed came in on, or ``None``.
+
+    Only for the proved operator on a Control connection with no agent binding
+    (``rpc_sessions._operator_origin``): a chat channel, an agent's connection
+    and a browser's unsigned passkey session get none. The turn the command
+    queues is built from it (``TaskRuntime.send(console_route=...)``), so it
+    runs under your permission mode like a wake of your own chain, as derived
+    work: the route carries no operator origin.
+    """
+    from agentos.gateway.routing import build_web_route_envelope
+    from agentos.gateway.rpc_sessions import _operator_origin
+    from agentos.session.keys import parse_agent_id
+
+    if _operator_origin(ctx, {}) is None:
+        return None
+    return build_web_route_envelope(
+        session_key=key, agent_id=parse_agent_id(key), conn_id=ctx.conn_id
+    )
+
+
 @_d.method("goal.command", CONTROL_AND_CHANNEL)
 async def _handle_goal_command(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Run ``/goal <args>``: set, show, pause, resume or clear.
@@ -53,6 +74,7 @@ async def _handle_goal_command(params: dict | None, ctx: RpcContext) -> dict[str
             args,
             origin_authority=stored_authority_metadata(authority) if authority else None,
             narrow=narrow_stored_authority,
+            follows=_console_route(ctx, key),
         )
     except GoalError as exc:
         raise RpcHandlerError("goal.invalid", str(exc)) from exc

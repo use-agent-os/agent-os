@@ -161,6 +161,10 @@ PEER_MESSAGE_TEXT_KEY = "peer_message_text"
 #: released and its end was reported to a parent.
 TurnEndListener = Callable[[str, str, dict[str, Any], str, str | None], Awaitable[None]]
 
+#: The ceiling work started from a console route of yours carries, or ``None``
+#: for any other route (``TaskRuntime.set_owner_standing``).
+OwnerStanding = Callable[[RouteEnvelope], ToolAuthority | None]
+
 #: Queue mode of a message meant for the running turn (mid-turn steering).
 STEER_QUEUE_MODE = "steer"
 #: ``terminal_reason`` of a queued task whose message a running turn took.
@@ -797,8 +801,10 @@ class TaskRuntime:
         self._turn_stop_noter: TurnStopNoter | None = None
         self._last_envelope_by_session: dict[str, RouteEnvelope] = {}
         #: task id of a console turn you started -> its route and the ceiling
-        #: the subagents it spawned carry (:meth:`_note_owner_spawn`).
+        #: the subagents it spawned carry (:meth:`_note_owner_spawn`), or the one
+        #: work it started would have carried (:meth:`_note_owner_turn_end`).
         self._owner_spawns: OrderedDict[str, tuple[RouteEnvelope, ToolAuthority]] = OrderedDict()
+        self._owner_standing: OwnerStanding | None = None
         self._state_lock = asyncio.Lock()
         # In-flight counters track tasks that have actually acquired a slot.
         # They drive the reserved-slot fairness gate for subagent runs.
@@ -1022,7 +1028,8 @@ class TaskRuntime:
             deferred_input=deferred_input,
             idempotency_key=idempotency_key or None,
         )
-        if run_kind == run_kinds.SUBAGENT:
+        if run_kind in _CHILD_RUN_KINDS:
+            # A subagent or a coding harness: either one's result wakes its parent.
             self._note_owner_spawn(envelope)
         async with self._state_lock:
             # A message arriving behind a turn that waits or runs may correct it
@@ -1461,6 +1468,8 @@ class TaskRuntime:
         mode: str = "followup",
         deferred_input: DeferredUserInput | None = None,
         expected_running_task_id: str | None = None,
+        owner_turn_id: str | None = None,
+        console_route: RouteEnvelope | None = None,
     ) -> TaskHandle:
         """Queue a turn on *session_key*: a follow-up, unless *mode* says otherwise.
 
@@ -1499,6 +1508,17 @@ class TaskRuntime:
         A turn caused by one that belongs to an exchange between sessions
         belongs to it too, at the same depth (:meth:`_task_exchange`): a
         message sent from the wake counts against that exchange's limits.
+
+        *owner_turn_id* names the turn this one answers or continues without
+        being its wake (the reply to a request it sent, the next turn of its
+        goal); *console_route* is a console route the request for this turn
+        came in on, when no turn stands behind it (``/goal`` typed at the
+        console). When that turn, or that route, is yours at the console, the
+        queued turn is built from its route and ceiling as a wake of your own
+        chain is (:meth:`_owner_spawn`, :meth:`_owner_route`); for anyone
+        else's, and after a restart, neither changes anything. They never
+        widen *authority*: a ceiling given with them still bounds the turn,
+        and one that carries no console root keeps the bare route.
         """
         if mode not in ("followup", STEER_QUEUE_MODE, PREEMPT_QUEUE_MODE):
             raise ValueError(f"send mode must be followup, steer or preempt (got {mode!r})")
@@ -1515,6 +1535,11 @@ class TaskRuntime:
             )
             if child_route is None:
                 owner_route, authority = self._owner_spawn(session_key, origin_task_id, authority)
+        if child_route is None and owner_route is None:
+            if owner_turn_id:
+                owner_route, authority = self._owner_spawn(session_key, owner_turn_id, authority)
+            elif console_route is not None:
+                owner_route, authority = self._owner_route(session_key, console_route, authority)
         if idempotency_key is None:
             if child_route is not None:
                 return await self._send_as_child(
@@ -1560,14 +1585,16 @@ class TaskRuntime:
             )
 
     def _note_owner_spawn(self, child: RouteEnvelope) -> None:
-        """Remember the console turn that spawned subagent route *child*, when it is yours.
+        """Remember the console turn that spawned child route *child*, when it is yours.
 
-        The child carries the ceiling captured from the turn that spawned it. When
-        that turn runs on a console session (Web, desktop or CLI) and the ceiling
-        holds a live console root (``authority.ceiling_root``: the turn was your own,
-        or itself a wake of a chain you started), the wake that later resumes the
-        session is built from the turn's route and that ceiling (:meth:`_owner_spawn`)
-        instead of a bare system route. Work anyone else spawned records nothing.
+        *child* is the route of a subagent or of an ACP coding harness (both are
+        queued on a subagent route). It carries the ceiling captured from the turn
+        that spawned it. When that turn runs on a console session (Web, desktop or
+        CLI) and the ceiling holds a live console root (``authority.ceiling_root``:
+        the turn was your own, or itself a wake of a chain you started), the wake
+        that later resumes the session is built from the turn's route and that
+        ceiling (:meth:`_owner_spawn`) instead of a bare system route. Work anyone
+        else spawned records nothing.
         """
         parent_task_id = child.metadata.get("parent_task_id")
         parent = self._tasks.get(parent_task_id) if isinstance(parent_task_id, str) else None
@@ -1601,6 +1628,72 @@ class TaskRuntime:
         if ceiling_root(ceiling) != CONSOLE_ROOT:
             return None, authority
         return noted[0], ceiling
+
+    def set_owner_standing(self, standing: OwnerStanding | None) -> None:
+        """Have *standing* say which console routes are yours, and with what ceiling.
+
+        It is given a turn's route and returns the ceiling work that turn
+        starts would carry when the turn is yours at the console (it holds a
+        live console root), else ``None``. The gateway builds it from the same
+        context a turn on that route runs with. Without one, only turns that
+        spawned a child are remembered (:meth:`_note_owner_spawn`).
+        """
+        self._owner_standing = standing
+
+    def _standing_of(self, route: RouteEnvelope) -> ToolAuthority | None:
+        """*route*'s ceiling when it is a console route of yours, else ``None``."""
+        if self._owner_standing is None:
+            return None
+        if route.source_kind not in (SourceKind.WEB, SourceKind.CLI):
+            return None
+        try:
+            ceiling = self._owner_standing(route)
+        except Exception:  # noqa: BLE001 - unreadable: nobody's, the bare route as before
+            log.debug("task_runtime.owner_standing_failed", exc_info=True)
+            return None
+        if ceiling is None or ceiling.session_key != route.session_key:
+            return None
+        return ceiling if ceiling_root(ceiling) == CONSOLE_ROOT else None
+
+    def _note_owner_turn_end(self, task: _RuntimeTask) -> None:
+        """Remember *task* as it ends, when it was a console turn of yours.
+
+        What follows from such a turn after it ended, without being the wake of
+        a child it spawned (the reply to a request it sent another session, the
+        next turn of the session's goal), is then built from its route and the
+        ceiling its own work would have carried, like that wake
+        (:meth:`_owner_spawn`). A turn already remembered for a child keeps the
+        ceiling that child was given. A subagent's or harness's run, and a turn
+        anyone else started, records nothing.
+        """
+        if task.run_kind in _CHILD_RUN_KINDS or task.task_id in self._owner_spawns:
+            return
+        ceiling = self._standing_of(task.envelope)
+        if ceiling is None:
+            return
+        self._owner_spawns[task.task_id] = (without_operator_origin(task.envelope), ceiling)
+        while len(self._owner_spawns) > _OWNER_SPAWNS_MAX:
+            self._owner_spawns.popitem(last=False)
+
+    def _owner_route(
+        self, session_key: str, route: RouteEnvelope, authority: ToolAuthority | None
+    ) -> tuple[RouteEnvelope | None, ToolAuthority | None]:
+        """The route and ceiling for a turn asked for on console route *route*.
+
+        As :meth:`_owner_spawn`, for a request no turn stands behind:
+        ``(None, authority)`` unchanged unless *route* is a console route of
+        yours on *session_key* and the ceiling to run under still holds a
+        console root.
+        """
+        if canonicalize_session_key(route.session_key) != session_key:
+            return None, authority
+        noted = self._standing_of(route)
+        if noted is None:
+            return None, authority
+        ceiling = authority or noted
+        if ceiling_root(ceiling) != CONSOLE_ROOT:
+            return None, authority
+        return without_operator_origin(route), ceiling
 
     async def _continued_child_route(
         self,
@@ -3666,6 +3759,7 @@ class TaskRuntime:
             if self._running_by_session.get(task.envelope.session_key) is task:
                 self._running_by_session.pop(task.envelope.session_key, None)
             self._tasks.pop(task.task_id, None)
+            self._note_owner_turn_end(task)
             self._reporting[task.task_id] = task.reported
             # Keep the short write lock stable for this session. Popping it can
             # split callers across old/new lock objects while callbacks or

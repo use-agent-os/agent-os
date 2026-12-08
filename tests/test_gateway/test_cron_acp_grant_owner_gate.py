@@ -53,6 +53,7 @@ from agentos.tools.authority import (
     authority_to_metadata,
     operator_root,
 )
+from agentos.tools.builtin.acp_spawn import harness_turn_mode
 from agentos.tools.builtin.control import cron as cron_tool
 from agentos.tools.job_grants import (
     ACP_RUN_GRANT_KEY,
@@ -849,10 +850,11 @@ class _Delegating:
     The first turn on a session spawns a subagent the way ``sessions_spawn``
     does (the child's route carries the turn's ceiling) and ends. The wake the
     completion manager then sends (``send(origin_task_id=<that turn>)``) calls
-    the real ``cron`` tool with ``dev``.
+    the real ``cron`` tool with ``dev``. *child_run_kind* ``"acp"`` spawns a
+    coding harness instead, queued the way ``acp_spawn`` queues it.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, child_run_kind: str = "subagent") -> None:
         from agentos.gateway.task_runtime import TaskRuntime
 
         rows: dict[str, Any] = {}
@@ -872,6 +874,7 @@ class _Delegating:
         storage.update_agent_task = update
         storage.get_agent_task = get
         self.runtime = TaskRuntime(storage=storage, turn_handler=self._turn)
+        self.child_run_kind = child_run_kind
         self.wake_ctx: ToolContext | None = None
         self.wake_result: Any = None
 
@@ -887,7 +890,11 @@ class _Delegating:
                 parent_task_id=run.task_id,
                 authority=authority_from_context(ctx),
             )
-            await self.runtime.enqueue(child, "fix it", mode="followup", run_kind="subagent")
+            # A harness turn is never the session's cached route (``acp_spawn``).
+            extra = {"update_envelope_cache": False} if self.child_run_kind == "acp" else {}
+            await self.runtime.enqueue(
+                child, "fix it", mode="followup", run_kind=self.child_run_kind, **extra
+            )
             return
         self.wake_ctx = ctx
         try:
@@ -927,6 +934,30 @@ async def test_the_wake_after_your_console_turn_delegated_makes_a_dev_job(
     assert ctx.operator_origin is None
 
 
+async def test_the_wake_after_your_console_turn_spawned_a_harness_keeps_your_standing(
+    sched, two_harnesses: None
+) -> None:
+    """A coding harness's result wakes your console session as a subagent's does.
+
+    The wake used to run on a bare system route (an agent caller with no mode),
+    so the follow-up it sent the harness asked before every command although the
+    turn that spawned it ran under Auto.
+    """
+    flow = _Delegating(child_run_kind="acp")
+    web = build_web_route_envelope(session_key="agent:main:main", conn_id="c1")
+
+    made = await flow.delegate_then_wake(web)
+
+    assert not isinstance(made, ToolError), made
+    ctx = flow.wake_ctx
+    assert ctx is not None and ctx.caller_kind is CallerKind.WEB
+    assert operator_root(ctx) == "console"
+    assert ctx.authority_ceiling is not None and ctx.authority_ceiling.caller_kind == "web"
+    assert ctx.operator_origin is None
+    # What a harness turn sent from the wake follows: the spawning turn's mode (Auto).
+    assert harness_turn_mode(ctx) == "auto"
+
+
 async def test_a_second_wake_of_the_same_chain_keeps_your_standing(
     sched, two_harnesses: None
 ) -> None:
@@ -960,10 +991,11 @@ def _agent_connection_route() -> Any:
     [_agent_connection_route, lambda: _route(STRANGER), lambda: _route(is_group=True)],
     ids=["an-agent-connection", "a-strangers-dm", "you-in-a-group"],
 )
+@pytest.mark.parametrize("child_run_kind", ["subagent", "acp"])
 async def test_the_wake_of_work_anyone_else_delegated_is_refused_as_before(
-    sched, two_harnesses: None, route: Any
+    sched, two_harnesses: None, route: Any, child_run_kind: str
 ) -> None:
-    flow = _Delegating()
+    flow = _Delegating(child_run_kind)
 
     refused = await flow.delegate_then_wake(route())
 

@@ -101,6 +101,7 @@ class ReplyRuntime(Protocol):
         *,
         idempotency_key: str | None = None,
         authority: Any = None,
+        owner_turn_id: str | None = None,
     ) -> Any: ...
 
     async def status(self, task_id: str) -> Any: ...
@@ -649,6 +650,11 @@ class ReplyRouter:
                 authority = self._unknown_ceiling
         text = str(payload.get("reply") or "")
 
+        # The reply follows from the turn that asked: when that was a console
+        # turn of yours, the runtime builds this one from its route, as it
+        # does the wake of a child that turn spawned. *authority* still bounds it.
+        asked_by = {"owner_turn_id": dest_task_id} if dest_task_id else {}
+
         async def send(sink: Any = None) -> Any:
             return await self._runtime.send(
                 dest,
@@ -657,6 +663,7 @@ class ReplyRouter:
                 stream_event_sink=sink,
                 idempotency_key=delivery_id,
                 authority=authority,
+                **asked_by,
             )
 
         target = payload.get("origin_channel")
