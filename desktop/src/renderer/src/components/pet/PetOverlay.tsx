@@ -4,13 +4,21 @@ import { useRpc } from '@/app/providers'
 import {
   PET_FRAME_H,
   PET_FRAME_W,
-  PET_LOOP_MS,
+  dragDirection,
+  petFrames,
+  petLoopMs,
+  petPlaysOnce,
   petSheetUrl,
   petStateRow,
   rowFrameCounts,
   sheetGeometry,
+  type DragDirection,
+  type PetBubble,
+  type PetState,
   type SheetGeometry,
 } from '@shared/pet'
+import { t, type MessageKey } from '~/i18n'
+import { useLive } from '~/stores/live'
 import { useSettings } from '~/stores/settings'
 import { bindPetSignals, usePet } from '~/stores/pet'
 import {
@@ -29,7 +37,7 @@ import {
 const POS_KEY = 'agentos-desktop.petPosition'
 
 interface Sheet extends SheetGeometry {
-  /** Real frames per row (see rowFrameCounts). */
+  /** Real frames per row, the whole row counted (see rowFrameCounts, petFrames). */
   frames: number[]
   /** The pixels could not be read; every row runs the full stride. */
   tainted?: boolean
@@ -107,7 +115,9 @@ function measureSheet(img: HTMLImageElement): Sheet | null {
       }
       return true
     }
-    return { ...geometry, frames: rowFrameCounts(geometry, isBlank) }
+    // Count the whole row: a one-shot state (failed) plays every frame it
+    // has; petFrames caps the looping ones back to petdex's stride.
+    return { ...geometry, frames: rowFrameCounts(geometry, isBlank, geometry.cols) }
   } catch (err) {
     tainted = true
     console.warn('[pet] could not measure sheet frames', err)
@@ -161,13 +171,28 @@ function opaqueUnder(
   }
 }
 
+/** The bubble's text: its catalog line with `{name}` values filled in. */
+function bubbleText(bubble: PetBubble): string {
+  let text: string = t(bubble.key as MessageKey) ?? bubble.key
+  for (const [name, value] of Object.entries(bubble.vars ?? {})) {
+    text = text.replace(`{${name}}`, String(value))
+  }
+  return text
+}
+
+/** Room above the pet a bubble needs; nearer the top, it hangs below her. */
+const BUBBLE_ROOM = 44
+/** Keep a bubble's centre this far in from the window's sides. */
+const BUBBLE_EDGE = 72
+
 /** Events a claimed press must not leave behind on the control under the pet. */
 const SWALLOWED = ['click', 'dblclick', 'dragstart', 'selectstart'] as const
 
 /**
  * The petdex mascot floating over the window: one sheet, one row per state,
  * the row's real frames stepped by CSS the way the petdex web app animates.
- * Drag it anywhere (the spot is remembered); click it and it waves back.
+ * Drag it anywhere (the spot is remembered) and it runs the way it is pulled;
+ * click it and it waves back, click it three times quickly and it jumps.
  */
 export function PetOverlay() {
   const rpc = useRpc()
@@ -179,7 +204,12 @@ export function PetOverlay() {
 
 function PetSprite({ slug, scale }: { slug: string; scale: number }) {
   const state = usePet((s) => s.state)
+  const bubble = usePet((s) => s.bubble)
   const poke = usePet((s) => s.poke)
+  // More turns streaming at once, a quicker run (petLoopMs).
+  const liveTurns = useLive((s) => s.ids.size)
+  // Set while she is dragged: she runs the way the pointer pulls her.
+  const [dragDir, setDragDir] = useState<DragDirection | null>(null)
   const [sheet, setSheet] = useState<Sheet | null>(null)
   const win = useWindowSize()
   // Whole pixels: a fractional frame width puts every step on a sub-pixel
@@ -244,7 +274,7 @@ function PetSprite({ slug, scale }: { slug: string; scale: number }) {
   // nothing is stacked above the pet there AND either no control claims that
   // point or the press lands on the drawn sprite itself (petClaimsPress).
   useEffect(() => {
-    let live: { dx: number; dy: number; moved: boolean } | null = null
+    let live: { dx: number; dy: number; lastX: number; moved: boolean } | null = null
     let latest = anchorRef.current
     // The pet does not take pointer events, so the click, a native drag of a
     // draggable row, or a text selection would still start on the element
@@ -264,6 +294,9 @@ function PetSprite({ slug, scale }: { slug: string; scale: number }) {
     const onMove = (e: PointerEvent) => {
       if (!live) return
       live.moved = true
+      const step = e.clientX - live.lastX
+      live.lastX = e.clientX
+      setDragDir((prev) => dragDirection(prev, step))
       latest = anchorFromPixels(
         { x: e.clientX - live.dx, y: e.clientY - live.dy },
         sizeRef.current,
@@ -278,6 +311,7 @@ function PetSprite({ slug, scale }: { slug: string; scale: number }) {
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
       if (!d) return
+      setDragDir(null)
       // The click (and a second click's dblclick) follows pointerup in the
       // same task, so dropping the guard on the next one is late enough.
       clearTimeout(releaseTimer)
@@ -315,7 +349,12 @@ function PetSprite({ slug, scale }: { slug: string; scale: number }) {
       e.stopPropagation()
       clearTimeout(releaseTimer)
       guard(true)
-      live = { dx: e.clientX - rect.left, dy: e.clientY - rect.top, moved: false }
+      live = {
+        dx: e.clientX - rect.left,
+        dy: e.clientY - rect.top,
+        lastX: e.clientX,
+        moved: false,
+      }
       latest = anchorRef.current
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
@@ -334,8 +373,11 @@ function PetSprite({ slug, scale }: { slug: string; scale: number }) {
 
   if (!sheet) return null
   const pos = pixelsFromAnchor(anchor, size, win)
-  const row = petStateRow(state, sheet.rows)
-  const frames = sheet.frames[row] ?? 1
+  const shown: PetState = dragDir ? (dragDir === 'left' ? 'runLeft' : 'runRight') : state
+  const row = petStateRow(shown, sheet.rows)
+  const frames = petFrames(shown, sheet.frames[row] ?? 1)
+  // steps(n, jump-none) needs two frames; a one-frame row has nothing to play.
+  const once = petPlaysOnce(shown) && frames > 1
   const style: React.CSSProperties = {
     width: w,
     height: h,
@@ -344,27 +386,47 @@ function PetSprite({ slug, scale }: { slug: string; scale: number }) {
     backgroundPositionY: `${-row * h}px`,
     ['--pet-frame-w' as string]: `${w}px`,
     ['--pet-frames' as string]: String(frames),
-    ['--pet-loop' as string]: `${Math.round((PET_LOOP_MS * frames) / 6)}ms`,
+    ['--pet-loop' as string]: `${petLoopMs(shown, frames, liveTurns)}ms`,
     left: pos.x,
     top: pos.y,
   }
 
+  const below = pos.y < BUBBLE_ROOM
+  const bubbleX = Math.min(
+    Math.max(pos.x + w / 2, BUBBLE_EDGE),
+    Math.max(BUBBLE_EDGE, win.w - BUBBLE_EDGE),
+  )
+
   return (
-    <button
-      // A new row restarts the walk from its first frame, as Hermes does.
-      key={row}
-      ref={ref}
-      type="button"
-      className="pet app-no-drag"
-      data-state={state}
-      data-frames={frames}
-      data-measured={sheet.tainted ? 'false' : 'true'}
-      aria-label={`Pet: ${state}`}
-      title={slug}
-      style={style}
-      // Keyboard and assistive tech still reach it as an ordinary button; the
-      // pointer path is the window listener above, which cannot swallow a click.
-      onClick={() => poke()}
-    />
+    <>
+      {bubble && (
+        <div
+          className="pet-bubble"
+          data-below={below ? 'true' : 'false'}
+          role="status"
+          aria-live="polite"
+          style={{ left: bubbleX, top: below ? pos.y + h : pos.y }}
+        >
+          {bubbleText(bubble)}
+        </div>
+      )}
+      <button
+        // A new row restarts the walk from its first frame, as Hermes does.
+        key={row}
+        ref={ref}
+        type="button"
+        className="pet app-no-drag"
+        data-state={shown}
+        data-frames={frames}
+        data-once={once ? 'true' : 'false'}
+        data-measured={sheet.tainted ? 'false' : 'true'}
+        aria-label={`Pet: ${shown}`}
+        title={slug}
+        style={style}
+        // Keyboard and assistive tech still reach it as an ordinary button; the
+        // pointer path is the window listener above, which cannot swallow a click.
+        onClick={() => poke()}
+      />
+    </>
   )
 }
