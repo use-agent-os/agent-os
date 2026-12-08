@@ -398,15 +398,18 @@ type BlockToken = Token & { tokens?: BlockToken[]; items?: Array<{ tokens: Block
 /** The fenced code block `tokens` end in, inside any quotes and list items. */
 function trailingFence(tokens: BlockToken[]): Tokens.Code | null {
   let last: BlockToken | undefined
+  let blankAfter = false
   for (let i = tokens.length - 1; i >= 0 && !last; i -= 1) {
     if (tokens[i]?.type !== 'space') last = tokens[i]
+    else blankAfter = true
   }
   if (!last) return null
   if (last.type === 'code') {
     const code = last as Tokens.Code
     return code.codeBlockStyle === 'indented' ? null : code
   }
-  if (last.type === 'blockquote') return trailingFence(last.tokens ?? [])
+  // A blank line ends a block quote, and any fence in it (a list item goes on).
+  if (last.type === 'blockquote') return blankAfter ? null : trailingFence(last.tokens ?? [])
   if (last.type === 'list') return trailingFence(last.items?.at(-1)?.tokens ?? [])
   return null
 }

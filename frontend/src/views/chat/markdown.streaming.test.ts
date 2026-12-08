@@ -226,8 +226,12 @@ function fences(source: string): Tokens.Code[] {
   return out
 }
 
-/** Every way a fenced block is written inside each container, closed in different ways. */
-function fenceCorpus(): string[] {
+/**
+ * Every way a fenced block is written inside each container, closed in
+ * different ways; with each document, the prefix a further line of the
+ * container starts with.
+ */
+function fenceCorpus(): Array<[string, string]> {
   const containers: Array<[string, string]> = [
     ['', ''],
     ['  ', '  '],
@@ -248,7 +252,7 @@ function fenceCorpus(): string[] {
     ['x', '', 'y'],
   ]
   const closers = (fence: string): string[] => [fence, `${fence}${fence[0]}  `, `   ${fence}`]
-  const docs: string[] = []
+  const docs: Array<[string, string]> = []
   for (const [first, cont] of containers) {
     for (const fence of openers) {
       bodies(fence).forEach((body, i) => {
@@ -262,7 +266,7 @@ function fenceCorpus(): string[] {
               '',
               'After.',
             ]
-            docs.push(lines.join(eol))
+            docs.push([lines.join(eol), cont])
           }
         }
       })
@@ -284,6 +288,8 @@ describe('endsInsideOpenFence', () => {
     ['a tilde fence not closed by backticks', '~~~\nplain\n```\n', true],
     ['a fence in a list item', '1. Run:\n   ```bash\n   ls\n', true],
     ['a closed fence in a block quote', '> ```\n> x\n> ```\n', false],
+    ['a block quote ended by a blank line', '> ```\n> x\n\n', false],
+    ['a blank line inside a list item', '- ```\n  x\n\n', true],
     ['a closing line indented four spaces', '```\nx\n    ```\n', true],
     ['CRLF line endings, open', '```ts\r\nconst a = 1\r\n', true],
     ['CRLF line endings, closed', '```ts\r\nconst a = 1\r\n```\r\n', false],
@@ -293,11 +299,12 @@ describe('endsInsideOpenFence', () => {
     expect(endsInsideOpenFence(source)).toBe(open)
   })
 
+  // marked is the judge: the last fenced block of a prefix is still open when
+  // one more line inside its container changes the block's text or language.
   it('agrees with marked on every prefix of a generated corpus', () => {
     const docs = fenceCorpus()
     expect(docs.length).toBeGreaterThan(1000)
-    for (const doc of docs) {
-      const whole = fences(doc)
+    for (const [doc, cont] of docs) {
       for (let end = 1; end <= doc.length; end += 1) {
         const prefix = doc.slice(0, end)
         const seen = fences(prefix)
@@ -308,8 +315,9 @@ describe('endsInsideOpenFence', () => {
           expect(open, label).toBe(false)
           continue
         }
-        if (last.raw !== whole[seen.length - 1]?.raw) {
-          // The block will still change: it must be left alone.
+        const eol = prefix.endsWith('\n') ? '' : '\n'
+        const next = fences(`${prefix}${eol}${cont}zzz`)[seen.length - 1]
+        if (next?.text !== last.text || next?.lang !== last.lang) {
           expect(open, label).toBe(true)
         } else if (open) {
           // Only a closing fence without its line break yet may wait.
