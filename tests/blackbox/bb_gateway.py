@@ -47,6 +47,9 @@ NETGUARD_DIR = HERE / "netguard"
 TOKEN = "bb-test-token-not-a-secret"
 READY_POLL_S = 0.15
 READY_TIMEOUT_S = 120.0
+# Bounds the probe of a port nobody listens on yet; loopback connects to a
+# listening gateway take well under this.
+READY_CONNECT_TIMEOUT_S = 0.25
 STOP_TIMEOUT_S = 20.0
 # Lines only a failed boot prints: the uncaught traceback and the CLI's own
 # refusals. A handled traceback a healthy boot logs is followed by more log,
@@ -207,6 +210,19 @@ def child_env(root: Path, stub_url: str, netguard_log: Path) -> dict[str, str]:
     return env
 
 
+def _listening(port: int) -> bool:
+    """Whether anything accepts a connection on the port, within a short bound.
+
+    Windows answers a connect to a closed loopback port only after retrying
+    it for a second or more, so a plain refusal is not quick there.
+    """
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=READY_CONNECT_TIMEOUT_S):
+            return True
+    except OSError:
+        return False
+
+
 def _get(url: str, timeout: float = 2.0) -> int:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
@@ -244,14 +260,17 @@ def _wait_ready(gateway: Gateway) -> None:
     watch = _BootFailureWatch(gateway.log_path)
     while time.monotonic() < deadline:
         gateway.assert_alive()
-        with contextlib.suppress(OSError):
-            if _get(f"{gateway.http_url}/ready") == 200:
-                return
+        # The log first: how soon a boot failure shows must not depend on how
+        # long a connect to a port nobody listens on takes to fail.
         if watch.failed():
             raise AssertionError(
                 f"gateway boot failed and it is still running\n--- log tail ---\n"
                 f"{gateway.log_tail()}"
             )
+        if _listening(gateway.port):
+            with contextlib.suppress(OSError):
+                if _get(f"{gateway.http_url}/ready") == 200:
+                    return
         time.sleep(max(0.0, min(READY_POLL_S, deadline - time.monotonic())))
     raise AssertionError(
         f"gateway not ready after {READY_TIMEOUT_S:.0f}s\n--- log tail ---\n{gateway.log_tail()}"
