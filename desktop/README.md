@@ -511,9 +511,16 @@ The DMG is the whole install. On launch, main runs _discovery_
 (`main/bootstrap/discovery.ts`): `gateway.cliPath` from settings wins as-is;
 otherwise the CLI found on PATH or in the usual dirs is smoke-tested with
 `agentos --version` and compared with the app's version. Same or newer → the
-gateway starts. Missing, older, or not starting → if a gateway already
-answers on the configured endpoint it is adopted (updating stays a
-Settings › About action); otherwise the setup overlay
+gateway starts. A gateway that already answers `/health` on the configured
+endpoint is adopted whatever the CLI check finds (updating stays a
+Settings › About action); that probe runs while `agentos --version` does, so
+an app reopened over a running gateway connects without waiting on the CLI,
+and nothing answering then is asked once more after the check. An answer
+more than 1 s old when the check ends is asked again too, so a gateway that
+stopped meanwhile is not reported running. A spawned
+gateway counts as started once `/ready` answers: every 100 ms for the first
+2 s, then every 400 ms, for up to 60 s. Missing, older, or not starting and
+no gateway answering → the setup overlay
 (`views/setup/SetupOverlay.tsx`) offers **Install** (or **Update**), or
 "Connect to an existing gateway instead" (external mode).
 
@@ -583,7 +590,8 @@ run`. `main/updates/engine-updater.ts` runs the installed CLI's own
 One release tag covers both, so the shell shows **one notice** for the
 release rather than one per part. `main/updates/auto-check.ts` runs a
 _silent_ check of both updaters — 15 s after launch, when a window regains
-focus (at most once a minute) and every 5 minutes: the app through
+focus or the Mac wakes from sleep (`powerMonitor` `resume`; at most once a
+minute between them) and every hour: the app through
 electron-updater, the engine through `agentos upgrade --check --json`
 (`EngineUpdater.check({ silent: true })` shows no phase and reports no
 failure). `releaseUpdate()` in `shared/updates.ts` folds the two states into
