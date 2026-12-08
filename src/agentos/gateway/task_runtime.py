@@ -1652,6 +1652,66 @@ class TaskRuntime:
             authority=authority,
         )
 
+    async def _subagent_session_route(self, session_key: str) -> RouteEnvelope | None:
+        """The spawn route of subagent session *session_key*, rebuilt from the ledger.
+
+        While the session has work queued or running, a turn sent to it runs on
+        the route cached from its spawn. Once that work ends the cache is
+        dropped, and a later message (its parent's follow-up, a peer's) would
+        run on a bare ``SYSTEM`` route: no longer a subagent turn, so neither
+        the chain's elevation nor the subagent tool policy, and a strict
+        workspace. This gives the same route back from the newest subagent run
+        on the session, ceiling included (its root only while the token is
+        still in memory), so the turn is the one it would have been while the
+        session was busy.
+
+        One-time fields of the spawn (its attempt) are not carried over: the
+        turn is queued as a plain follow-up, not a new delegated run. ``None``
+        for a session no subagent run is on record for (ACP children have their
+        own path), or when the ledger cannot be read.
+        """
+        try:
+            rows = await self._storage.list_agent_tasks(
+                session_key=session_key,
+                limit=_IDEMPOTENCY_SCAN_LIMIT,
+                newest_first=True,
+            )
+        except Exception:  # noqa: BLE001 - no ledger: the bare route, as before
+            log.debug("task_runtime.subagent_route_lookup_failed", exc_info=True)
+            return None
+        for row in reversed(builtins.list(rows or [])):
+            if str(getattr(row, "run_kind", "") or "") != run_kinds.SUBAGENT:
+                continue
+            row_session = canonicalize_session_key(str(getattr(row, "session_key", "") or ""))
+            if row_session != session_key:
+                continue
+            details = getattr(row, "details", None)
+            metadata = details.get("metadata") if isinstance(details, dict) else None
+            if not isinstance(metadata, dict):
+                return None
+            parent_session_key = metadata.get("parent_session_key")
+            if not isinstance(parent_session_key, str) or not parent_session_key:
+                return None
+            parent_task_id = metadata.get("parent_task_id")
+            run_id = metadata.get("run_id")
+            origin = metadata.get("origin")
+            try:
+                spawn_depth = int(metadata.get("spawn_depth") or 0)
+            except (TypeError, ValueError):
+                spawn_depth = 0
+            return build_subagent_route_envelope(
+                session_key=session_key,
+                parent_session_key=parent_session_key,
+                agent_id=getattr(row, "agent_id", None),
+                run_id=run_id if isinstance(run_id, str) else None,
+                parent_task_id=parent_task_id if isinstance(parent_task_id, str) else None,
+                spawn_depth=spawn_depth,
+                origin=origin if isinstance(origin, str) and origin else "sessions_spawn",
+                authority=authority_from_stored_metadata(metadata),
+                parent_collects=metadata.get(PARENT_COLLECTS_METADATA_KEY) is True,
+            )
+        return None
+
     async def _send_as_child(
         self,
         route: RouteEnvelope,
@@ -1803,10 +1863,18 @@ class TaskRuntime:
             # but not its authority: the cached envelope's elevation is the
             # target's, and the sender's ceiling narrows any it already had.
             # An idle console session of yours is woken on the route of the
-            # turn that started the work (``_owner_spawn``).
+            # turn that started the work (``_owner_spawn``); an idle subagent
+            # session on its spawn route, as while it was busy
+            # (``_subagent_session_route``).
+            spawn_route = (
+                await self._subagent_session_route(session_key)
+                if cached is None and owner_route is None
+                else None
+            )
             base = (
                 cached
                 or owner_route
+                or spawn_route
                 or RouteEnvelope(
                     source_kind=SourceKind.SYSTEM,
                     source_name="task_runtime",
