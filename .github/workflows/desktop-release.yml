@@ -227,6 +227,10 @@ jobs:
           calver="$(node scripts/release-version.mjs --calver)"
           echo "Packaging ${calver} as ${semver}"
           npm run build
+          # The same check PR CI runs (desktop/scripts/check-bundle.mjs), on
+          # the build that ships: main loads only `dependencies`, the
+          # sandboxed preload nothing, and each renderer page fits its budget.
+          node scripts/check-bundle.mjs
           # electron-builder validates package.json's own version (loose
           # semver) before extraMetadata applies. A CalVer .postN only got
           # through when loose parsing misread a two-digit day as a
@@ -317,6 +321,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
           npm run build
+          node scripts/check-bundle.mjs
           cp package.json "${RUNNER_TEMP}/package.json.calver"
           npm pkg set version="$(node scripts/release-version.mjs)"
           npx electron-builder --mac --config electron-builder.yml --publish never

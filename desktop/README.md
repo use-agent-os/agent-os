@@ -668,7 +668,7 @@ npm ci                      # Node >= 22
 npm run dev                 # electron-vite dev with HMR
 npm run check               # tsc (node + web), eslint, prettier, vitest
 npm run build               # out/{main,preload,renderer}
-npm run check:bundle        # production build + scripts/check-bundle.mjs (dependencies, entry size)
+npm run check:bundle        # production build + scripts/check-bundle.mjs (dependencies, startup size)
 npm run package:dir         # unpacked .app in release/ (Developer ID if present, else ad-hoc)
 npm run package:mac         # dmg + zip + latest-mac.yml (signed + notarized when credentials are set)
 ```
@@ -677,13 +677,19 @@ If `npm ci` did not download the Electron binary (sandboxed installs skip
 postinstall), run `node node_modules/electron/install.js` once; `npm run dev`
 then signs it on its `predev` step (see [Notifications](#notifications)).
 
-`dependencies` in `package.json` holds only what the packaged main and
-preload load at runtime (`@electron-toolkit/utils`, `electron-updater`):
-electron-builder copies every dependency, with its whole tree, into
-`app.asar`. Vite bundles what the renderer imports, so a package the
-renderer uses (React, pdfjs-dist, …) goes in `devDependencies`. `npm run
-check:bundle` fails when the two disagree, and when the renderer's entry
-script grows past `RENDERER_ENTRY_BUDGET` in `scripts/check-bundle.mjs`.
+`dependencies` in `package.json` holds only what the packaged main loads
+at runtime (`@electron-toolkit/utils`, `electron-updater`): electron-builder
+copies every dependency, with its whole tree, into `app.asar`. Vite bundles
+what the renderer imports, so a package the renderer uses (React,
+pdfjs-dist, …) goes in `devDependencies`. The preload runs sandboxed and can
+`require` only `electron` and the sandbox's `events`/`timers`/`url`, so
+whatever it imports is bundled into its one file. `npm run check:bundle`
+fails when main and `dependencies` disagree, when the preload loads anything
+else, and when the scripts a renderer page loads at startup (its entry plus
+every chunk imported statically, so shared chunks count against each page
+that loads them) grow past that page's budget in `RENDERER_BUDGETS` in
+`scripts/check-bundle.mjs`. A new HTML page needs its own entry there. The
+release workflow runs the same check before packaging.
 `electron-vite build` minifies main, preload and the renderer (JS and CSS)
 without source maps; read a stack trace under `npm run dev`.
 

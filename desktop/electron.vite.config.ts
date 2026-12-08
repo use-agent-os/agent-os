@@ -39,6 +39,8 @@ const dedupe = [
  * so a production bundle would ship its dev-only checks and warnings. Built
  * apps take the production build it ships beside it; `npm run dev` keeps the
  * development one. Exact match only: subpaths keep their own resolution.
+ * The path is react-router's internal layout: re-check it when upgrading
+ * (a moved file fails the build).
  */
 const reactRouterProduction = {
   find: /^react-router$/,
@@ -57,12 +59,18 @@ export default defineConfig(({ command }) => ({
     build: { minify: true },
   },
   preload: {
-    plugins: [externalizeDepsPlugin()],
     resolve: { alias: { '@shared': shared } },
     // The window runs with `sandbox: true`, and sandboxed preload scripts must
     // be CommonJS: Electron will not load an ESM preload into a sandboxed
     // renderer. Keep the package ESM and emit just this bundle as .cjs.
-    build: { minify: true, rollupOptions: { output: { format: 'cjs' } } },
+    // Its require() cannot reach node_modules either, so packages are bundled
+    // in rather than externalised like main's (scripts/check-bundle.mjs
+    // fails on anything but electron and the sandbox's polyfills).
+    build: {
+      minify: true,
+      externalizeDeps: false,
+      rollupOptions: { output: { format: 'cjs' } },
+    },
   },
   renderer: {
     plugins: [react(), tailwindcss()],

@@ -1066,6 +1066,24 @@ def test_desktop_release_hands_electron_builder_a_semver_package_version() -> No
         assert save < swap < build < restore
 
 
+def test_desktop_release_checks_the_bundle_it_ships() -> None:
+    # The build that gets packaged goes through the same bundle check as PR
+    # CI (desktop/scripts/check-bundle.mjs), before electron-builder runs.
+    workflow = yaml.safe_load((WORKFLOW_DIR / "desktop-release.yml").read_text(encoding="utf-8"))
+    runs = [
+        step["run"]
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if "npx electron-builder" in step.get("run", "")
+    ]
+    assert len(runs) == 2
+    for run in runs:
+        build = run.index("npm run build")
+        check = run.index("node scripts/check-bundle.mjs")
+        package = run.index("npx electron-builder")
+        assert build < check < package
+
+
 def test_docker_image_workflow_builds_on_tags_and_dispatch() -> None:
     data = _workflow("docker-image.yml")
     assert _trigger_keys(data) == {"push", "workflow_dispatch"}
