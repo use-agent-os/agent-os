@@ -241,7 +241,7 @@ async def test_an_unreadable_ledger_keeps_the_bare_route(storage: SessionStorage
         async def _broken(*_args: Any, **_kwargs: Any) -> Any:
             raise RuntimeError("ledger down")
 
-        rt.runtime._storage = _BrokenList(storage, _broken)  # type: ignore[assignment]
+        rt.runtime._storage = _BrokenLatest(storage, _broken)  # type: ignore[assignment]
         envelope, _ = await rt.follow_up(_console_ceiling())
     finally:
         await rt.runtime.shutdown()
@@ -249,12 +249,55 @@ async def test_an_unreadable_ledger_keeps_the_bare_route(storage: SessionStorage
     assert envelope.source_kind is SourceKind.SYSTEM
 
 
-class _BrokenList:
-    """*storage* whose ``list_agent_tasks`` fails."""
+async def test_a_long_lived_child_is_found_past_many_follow_ups(
+    storage: SessionStorage,
+) -> None:
+    rt = _Runtime(storage)
+    try:
+        await rt.spawn(_console_ceiling())
+        # More plain follow-ups than any fixed window of recent tasks.
+        for _ in range(60):
+            await rt.follow_up(_console_ceiling())
+        envelope, kind = await rt.follow_up(_console_ceiling())
+    finally:
+        await rt.runtime.shutdown()
+
+    assert kind == "default"
+    assert envelope.source_kind is SourceKind.SUBAGENT
+    ctx = _ctx(envelope)
+    assert ctx.elevated == "bypass"
+    assert ctx.workspace_strict is False
+
+
+async def test_a_session_that_is_not_a_subagent_never_reads_the_ledger(
+    storage: SessionStorage,
+) -> None:
+    rt = _Runtime(storage)
+    lookups: list[Any] = []
+
+    async def _counted(*args: Any, **kwargs: Any) -> Any:
+        lookups.append(args)
+        return await storage.latest_agent_task(*args, **kwargs)
+
+    rt.runtime._storage = _BrokenLatest(storage, _counted)  # type: ignore[assignment]
+    try:
+        handle = await rt.runtime.send(
+            PARENT, "hello", provenance={"kind": "inter_session"}, authority=_console_ceiling()
+        )
+        await rt.runtime.wait(handle.task_id, timeout=5.0)
+    finally:
+        await rt.runtime.shutdown()
+
+    assert lookups == []
+    assert rt.seen[-1][0].source_kind is SourceKind.SYSTEM
+
+
+class _BrokenLatest:
+    """*storage* whose ``latest_agent_task`` fails."""
 
     def __init__(self, storage: SessionStorage, broken: Any) -> None:
         self._storage = storage
-        self.list_agent_tasks = broken
+        self.latest_agent_task = broken
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._storage, name)
