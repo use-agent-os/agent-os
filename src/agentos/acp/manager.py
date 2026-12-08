@@ -284,12 +284,16 @@ class AcpSessionManager:
         interactive: bool | None = None,
         requested_by: tuple[str, str] | None = None,
         reject_unanswered: bool = False,
+        mode_switch: bool = True,
     ) -> None:
         """Tell the permission bridge which mode and operator surface this
         session has (spawn-time ``ToolContext`` decides unattended vs not),
         and, for a subagent's harness, which agent and session asked for it.
         ``reject_unanswered``: a scheduled job's harness, whose prompts nobody
-        can answer, has them rejected instead of failing its turn."""
+        can answer, has them rejected instead of failing its turn.
+        ``mode_switch=False``: this turn's mode is held down by more than the
+        config (a locked browser chat's cap), so an answer to one of its
+        prompts cannot switch it to ``auto``."""
         bind = getattr(self.permission_bridge, "bind_session", None)
         if callable(bind):
             extra: dict[str, Any] = {}
@@ -297,6 +301,8 @@ class AcpSessionManager:
                 extra["requested_by"] = requested_by
             if reject_unanswered:
                 extra["reject_unanswered"] = True
+            if not mode_switch:
+                extra["mode_switch"] = False
             bind(
                 session_key,
                 permission_mode=permission_mode,
@@ -442,6 +448,9 @@ class AcpSessionManager:
             interactive=attended if isinstance(attended, bool) else None,
             requested_by=requested_by,
             reject_unanswered=row_job_mode(origin) is not None,
+            # A cap is this turn's own ceiling (a locked browser chat): only
+            # what lifts the cap loosens it, never an answer to a prompt.
+            mode_switch=mode_cap is None,
         )
 
     def _forget_permissions(self, session_key: str) -> None:
