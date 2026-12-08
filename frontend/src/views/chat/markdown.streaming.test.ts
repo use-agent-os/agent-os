@@ -379,11 +379,20 @@ describe('the streaming cache', () => {
     expect(streamingHighlightCacheSize().blocks).toBeLessThanOrEqual(64)
   })
 
+  // One long comment line each: a single span, so highlight.js stays cheap
+  // here (thousands of short lines make jsdom's highlightElement crawl).
   it('keeps a bounded amount of text', () => {
-    const big = 'const x = "a"\n'.repeat(8_000)
-    for (let i = 0; i < 40; i += 1) flushBlock(`// ${i}\n${big}`)
-    expect(streamingHighlightCacheSize().chars).toBeLessThanOrEqual(1_000_000)
-    expect(streamingHighlightCacheSize().blocks).toBeGreaterThan(0)
+    const long = 'a'.repeat(200_000)
+    for (let i = 0; i < 6; i += 1) flushBlock(`// ${i} ${long}`)
+    const { blocks, chars } = streamingHighlightCacheSize()
+    expect(chars).toBeLessThanOrEqual(1_000_000)
+    expect(blocks).toBeGreaterThan(0)
+    expect(blocks).toBeLessThan(6)
+  })
+
+  it('does not keep a block larger than the whole budget', () => {
+    flushBlock(`// ${'a'.repeat(600_000)}`)
+    expect(streamingHighlightCacheSize()).toEqual({ blocks: 0, chars: 0 })
   })
 
   it.each([
