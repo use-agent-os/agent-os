@@ -15,7 +15,7 @@ type Listener = (status: GatewayStatus) => void
 export const READY_TIMEOUT_MS = 60_000
 export const READY_POLL_MS = 400
 /**
- * A gateway with nothing configured is ready about 1.3 s after the spawn, so
+ * A gateway with nothing configured is ready about 1.2 s after the spawn, so
  * the first READY_FAST_WINDOW_MS poll faster: at most 21 probes (42 requests
  * on an engine without `/ready`, which also asks `/health`), well inside the
  * gateway's per-address HTTP budget (`rate_limit.max_requests`, 100 a minute
@@ -446,7 +446,11 @@ export class GatewaySupervisor {
     if (this.child && (this.status.state === 'running' || this.status.state === 'starting')) {
       return this.current()
     }
+    const generation = this.startGeneration
     if (!(await this.probe(url))) return null
+    // A start or stop issued meanwhile (a mode or endpoint change) owns the
+    // status now; adopting the old URL over it would leave it stale.
+    if (generation !== this.startGeneration) return this.current()
     this.startGeneration++
     return this.set(status({ state: 'running', url }))
   }

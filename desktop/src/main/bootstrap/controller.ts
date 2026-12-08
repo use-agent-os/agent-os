@@ -24,6 +24,12 @@ export interface BootstrapControllerDeps {
 }
 
 /**
+ * How long the gateway's answer to the launch probe is trusted once the
+ * engine check is done; an older answer is asked again.
+ */
+export const EARLY_ADOPT_FRESH_MS = 1_000
+
+/**
  * The launch sequence: find the engine, install or update it if this app
  * needs to, then start the gateway. Every later launch takes the fast path
  * (probe says "same version" → start), so the installer only ever shows
@@ -43,9 +49,28 @@ export class BootstrapController {
     // A gateway already up (a terminal, a previous launch) is adopted whatever
     // the engine check below finds, so look for it while `agentos --version`
     // runs rather than after: the window connects without waiting on the CLI.
-    const early = this.deps.gateway.adopt().catch(() => null)
+    let answeredAt = 0
+    const early = this.deps.gateway
+      .adopt()
+      .then((found) => {
+        answeredAt = Date.now()
+        return found
+      })
+      .catch(() => null)
     const discovery = await this.discover()
-    if (await early) return this.deps.runner.markReady(discovery)
+    if (await early) {
+      // A slow check (up to its 15 s timeout) may have outlived that gateway:
+      // ask once more before calling the launch done, as the path below would.
+      if (
+        Date.now() - answeredAt <= EARLY_ADOPT_FRESH_MS ||
+        this.deps.getSettings().mode !== 'managed' ||
+        (await this.deps.gateway.adopt().catch(() => null))
+      ) {
+        return this.deps.runner.markReady(discovery)
+      }
+      // Gone: drop its "running" and carry on as if nothing had answered.
+      await this.deps.gateway.stop()
+    }
     // Nothing answered then: the same path as without the early look, which
     // asks again, so a gateway that came up during the check is still adopted.
     if (!discovery.needsInstall) {

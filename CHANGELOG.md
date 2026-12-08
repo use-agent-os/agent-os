@@ -12,9 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   first 2 seconds (then every 400 ms, as before), and a gateway already
   running is found while the app still checks the `agentos` CLI rather than
   after. The app and engine look for a new release 15 seconds after launch,
-  when the window comes to the front (at most once a minute) and every hour
-  instead of every 5 minutes, so a release can take up to an hour to show
-  while the app sits in the background.
+  when the window comes to the front or the Mac wakes from sleep (at most
+  once a minute) and every hour instead of every 5 minutes, so a release can
+  take up to an hour to show while the app sits in the background.
 
 ## [2026.12.7.post3] - 2026-12-07
 

@@ -703,7 +703,8 @@ The app and the engine update together from one release.
   the engine in place, then downloads the app; **Restart** installs it. The
   pill stays until the release is fully applied.
 - The app looks for a release on its own 15 seconds after launch, whenever
-  its window comes to the front (at most once a minute) and once an hour, so
+  its window comes to the front or the Mac wakes from sleep (at most once a
+  minute) and once an hour, so
   a release published while the app sits in the background can take up to an
   hour to appear. **Check for updates** in Settings › About looks right away.
 - Settings › About has an **Engine** card and an **App** card. Each shows

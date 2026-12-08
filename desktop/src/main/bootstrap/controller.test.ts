@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { BootstrapState } from '@shared/bootstrap'
 import type { GatewaySettings, SettingsPatch } from '@shared/settings'
 import { GatewaySupervisor } from '../gateway/supervisor'
-import { BootstrapController } from './controller'
+import { BootstrapController, EARLY_ADOPT_FRESH_MS } from './controller'
 import type { ProbeResult } from './discovery'
 import type { BootstrapRunner } from './runner'
 
@@ -403,6 +403,43 @@ describe('BootstrapController.launch: the adopt probe and the version check', ()
     release()
     expect((await launched).phase).toBe('ready')
     expect(events.slice(3)).toEqual(['version:end'])
+  })
+
+  it('does not report a gateway that stopped while a slow `agentos --version` ran', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const c of [
+        { cli: 'current', phase: 'ready', state: 'running', spawned: 1 },
+        { cli: 'old', phase: 'choice', state: 'stopped', spawned: 0 },
+      ] as const) {
+        let up = true
+        let release: () => void = () => {}
+        const versionGate = new Promise<void>((resolve) => (release = resolve))
+        const { controller, supervisor, runner, events, spawned } = launchCase({
+          cli: c.cli,
+          answering: () => up,
+          versionGate,
+        })
+        const launched = controller.launch()
+        await vi.waitFor(() => expect(supervisor.current().state).toBe('running'))
+        up = false
+        await vi.advanceTimersByTimeAsync(EARLY_ADOPT_FRESH_MS + 1)
+        release()
+        const state = await launched
+        await settle(supervisor)
+        // The same outcome as a launch that never saw it running.
+        expect(state.phase).toBe(c.phase)
+        expect(supervisor.current().state).toBe(c.state)
+        expect(spawned()).toBe(c.spawned)
+        expect(runner.offer).toHaveBeenCalledTimes(c.phase === 'choice' ? 1 : 0)
+        expect(events.filter((e) => e.startsWith('health:')).slice(0, 2)).toEqual([
+          'health:up',
+          'health:down',
+        ])
+      }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('still adopts a gateway that came up while `agentos --version` ran', async () => {

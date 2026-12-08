@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { APP_UPDATE_CHECK_INTERVAL_MS } from '@shared/updates'
 import { startAutoCheck } from './auto-check'
@@ -100,6 +101,41 @@ describe('startAutoCheck', () => {
     await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
     expect(check).toHaveBeenCalledTimes(4)
     stop()
+  })
+
+  it('checks on wake from sleep through the focus debounce, once for a wake that also focuses', async () => {
+    const check = vi.fn(async () => {})
+    const powerMonitor = new EventEmitter()
+    const focusListeners = new Set<() => void>()
+    const stop = startAutoCheck({
+      check,
+      onFocus: (listener) => {
+        focusListeners.add(listener)
+        return () => focusListeners.delete(listener)
+      },
+      onResume: (listener) => {
+        powerMonitor.on('resume', listener)
+        return () => powerMonitor.removeListener('resume', listener)
+      },
+    })
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(check).toHaveBeenCalledTimes(1)
+    // Woken 30 s after the launch check: inside the debounce, nothing.
+    await vi.advanceTimersByTimeAsync(30_000)
+    powerMonitor.emit('resume')
+    expect(check).toHaveBeenCalledTimes(1)
+    // A wake long before the hourly tick checks at once.
+    await vi.advanceTimersByTimeAsync(20 * 60 * 1000)
+    powerMonitor.emit('resume')
+    expect(check).toHaveBeenCalledTimes(2)
+    // The window regaining focus right after that wake does not check again.
+    focusListeners.forEach((fn) => fn())
+    expect(check).toHaveBeenCalledTimes(2)
+    stop()
+    expect(powerMonitor.listenerCount('resume')).toBe(0)
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+    powerMonitor.emit('resume')
+    expect(check).toHaveBeenCalledTimes(2)
   })
 
   it('unsubscribes from focus on stop', () => {

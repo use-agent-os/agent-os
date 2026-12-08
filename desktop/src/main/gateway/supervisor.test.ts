@@ -113,6 +113,25 @@ describe('GatewaySupervisor.adopt', () => {
     expect(await sup.adopt()).toBeNull()
     expect(sup.current().state).toBe('stopped')
   })
+
+  it('leaves the status to a start issued while its probe was out', async () => {
+    let settings = managed
+    let answer: (up: boolean) => void = () => {}
+    const sup = new GatewaySupervisor(() => settings, {
+      probe: (url) =>
+        url === 'http://127.0.0.1:18791'
+          ? new Promise<boolean>((resolve) => (answer = resolve))
+          : Promise.resolve(true),
+      locate: () => null,
+    })
+    const adopting = sup.adopt()
+    // Settings › Advanced switches to another endpoint while the probe runs.
+    settings = { ...external, host: 'gw.example.com', port: 443, scheme: 'https' }
+    expect(await sup.start()).toMatchObject({ state: 'running', url: 'https://gw.example.com:443' })
+    answer(true)
+    expect(await adopting).toMatchObject({ url: 'https://gw.example.com:443' })
+    expect(sup.current()).toMatchObject({ state: 'running', url: 'https://gw.example.com:443' })
+  })
 })
 
 /** A spawn stand-in that records each call and hands back a quiet child. */
