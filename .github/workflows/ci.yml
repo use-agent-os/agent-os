@@ -294,6 +294,17 @@ jobs:
         shell: bash
         run: npm --prefix desktop run check
 
+      # electron-builder packs every `dependencies` package into app.asar,
+      # so this builds the app and fails when main loads a package that is
+      # not a dependency, when main never loads a dependency, when the
+      # sandboxed preload loads anything but electron, or when a renderer
+      # page's startup scripts outgrow their budget (scripts/check-bundle.mjs).
+      # desktop-release.yml runs the same check on the build it packages.
+      # The renderer build also proves the console's dependencies resolve.
+      - name: Build desktop app and check the bundle
+        shell: bash
+        run: npm --prefix desktop run check:bundle
+
   # The suite is split into timing-balanced shards (tests/ci_shard.py, timings
   # in .github/ci-test-timings.json), one runner each. Within a shard it is
   # mostly I/O wait, so xdist workers still cut wall time ~3x;
