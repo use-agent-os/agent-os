@@ -68,7 +68,13 @@ the command line:
   `git checkout -- …` / `git restore`, `git stash drop|clear`, `git branch -D`,
   `git push --force`, deleting a remote branch.
 - **Running as root, or running a download:** `sudo`, `curl … | sh`,
-  `curl … | python3`, `curl … && bash …`.
+  `curl … | python3`, and a download followed by an interpreter that is
+  handed a script file or reads its program from stdin
+  (`curl -o x.sh … && bash x.sh`, `wget … ; python3 x.py`). An interpreter
+  whose program is written in the command (`python3 -c '…'`, `bash -c '…'`,
+  `node -e`, `perl -e`, `ruby -e`, a heredoc) is not this:
+  `curl -o a.json … ; python3 -c 'json.load(open("a.json"))'` reads the
+  download as data and runs unasked.
 - **Disks:** `dd of=`, `mkfs`, `wipefs`, `diskutil erase…`.
 - **Infrastructure:** `terraform|tofu|pulumi|cdk destroy` (and `apply
   -destroy`; a `plan -destroy` only plans), `kubectl delete`,
@@ -94,7 +100,9 @@ Approving a delete with **remember** stops the asking for that same delete
 (same target) in that session for half an hour, in Auto too. It covers
 deletes only: `git push --force`, `sudo`, `terraform destroy` and the rest ask
 every time. A different target still asks, a recursive delete is not covered
-by a plain one, and the same command in another session asks.
+by a plain one, and the same command in another session asks. A prompt for
+a command with nothing to remember leaves **Always allow** out, rather than
+offer an answer that is taken and then asked for again.
 
 The list is a set of patterns over the command text, not an understanding of
 what the command does. It will miss a destructive command it has no pattern
