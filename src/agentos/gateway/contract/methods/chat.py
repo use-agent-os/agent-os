@@ -72,11 +72,13 @@ class ChatAbortParams(SessionParams):
 
 class ChatAbortResult(WireModel):
     sessionKey: str  # noqa: N815
-    #: A list (of stopped task ids, empty) when ``taskId`` named a queued message.
+    #: The run ids stopped (empty when ``taskId`` named a queued message), or
+    #: a bare flag where no task runtime is wired.
     aborted: bool | list[str]
     ok: bool | None = None
     key: str | None = None
-    children_aborted: int | None = None
+    #: Child session keys whose runs were stopped.
+    children_aborted: list[str] | None = None
     withdrawn: bool | None = None
     #: A running turn already took the message.
     delivered: bool | None = None
