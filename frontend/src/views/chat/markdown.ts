@@ -2,29 +2,44 @@ import { t } from '@/i18n'
 import '@/i18n/en/chat'
 
 import DOMPurify from 'dompurify'
-import hljs from 'highlight.js/lib/core'
-import bash from 'highlight.js/lib/languages/bash'
-import javascript from 'highlight.js/lib/languages/javascript'
-import json from 'highlight.js/lib/languages/json'
-import python from 'highlight.js/lib/languages/python'
-import typescript from 'highlight.js/lib/languages/typescript'
-import yaml from 'highlight.js/lib/languages/yaml'
+import hljsCore from 'highlight.js/lib/core'
 import 'highlight.js/styles/github-dark.css'
 import { Marked } from 'marked'
 import { toast } from 'sonner'
 import type { MarkdownDep } from './transcript/stream'
 import { codeCopyText } from '@/lib/code-copy'
+import { HIGHLIGHT_GRAMMARS } from '@/lib/highlight-grammars'
 import { qrDataUrl } from '@/lib/qr'
 
-// Import the lightweight core plus the languages used in AgentOS transcripts.
-// Importing `highlight.js` registers every bundled grammar and adds roughly a
-// megabyte to the first Chat route download.
-hljs.registerLanguage('bash', bash)
-hljs.registerLanguage('javascript', javascript)
-hljs.registerLanguage('json', json)
-hljs.registerLanguage('python', python)
-hljs.registerLanguage('typescript', typescript)
-hljs.registerLanguage('yaml', yaml)
+/**
+ * The languages a code block without a name is guessed among: the ones
+ * AgentOS transcripts use most. Every guess runs each of these grammars over
+ * the block, so the list stays short.
+ */
+const AUTO_DETECT_LANGUAGES = [
+  'bash',
+  'javascript',
+  'json',
+  'python',
+  'typescript',
+  'yaml',
+] as const
+
+/**
+ * The chat's own highlight.js instance (the lightweight core: importing
+ * `highlight.js` would register every bundled grammar). A block that names
+ * its language is highlighted with any grammar the file viewer knows; a block
+ * without one is guessed among AUTO_DETECT_LANGUAGES only, whatever else
+ * registers grammars on the shared core.
+ */
+export const chatHighlighter = hljsCore.newInstance()
+for (const name of AUTO_DETECT_LANGUAGES) {
+  chatHighlighter.registerLanguage(name, HIGHLIGHT_GRAMMARS[name])
+}
+for (const [name, language] of Object.entries(HIGHLIGHT_GRAMMARS)) {
+  if (!chatHighlighter.getLanguage(name)) chatHighlighter.registerLanguage(name, language)
+}
+chatHighlighter.configure({ languages: [...AUTO_DETECT_LANGUAGES] })
 
 // Ported. Code spans win at the same position,
 // so dollar signs inside code are never interpreted as LaTeX-ish content.
@@ -373,15 +388,102 @@ export function bindCopy(container: HTMLElement): void {
   })
 }
 
-/** Apply syntax highlighting after the sanitized HTML has entered the DOM. */
-export function bindHighlight(container: HTMLElement): void {
-  container.querySelectorAll<HTMLElement>('pre code').forEach((code) => {
-    try {
-      hljs.highlightElement(code)
-    } catch {
-      // Unknown language aliases degrade to readable, unhighlighted code.
-    }
-  })
+function highlightElement(code: HTMLElement): void {
+  try {
+    chatHighlighter.highlightElement(code)
+  } catch {
+    // Unknown language aliases degrade to readable, unhighlighted code.
+  }
 }
 
-export const chatMarkdown: MarkdownDep = { render, bindCopy, bindHighlight }
+/** Apply syntax highlighting after the sanitized HTML has entered the DOM. */
+export function bindHighlight(container: HTMLElement): void {
+  container.querySelectorAll<HTMLElement>('pre code').forEach(highlightElement)
+}
+
+// A container prefix a fence line may carry: block quote markers, a list
+// item marker, indentation. Read loosely: a line taken for a fence that is not
+// one only leaves a block plain until the reply ends.
+const FENCE_CONTAINER = /^(?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*/
+const FENCE_LINE = /^(`{3,}|~{3,})(.*)$/
+
+/** Whether `source` ends inside a fenced code block whose closing fence has not arrived. */
+export function endsInsideOpenFence(source: string): boolean {
+  let open: { char: string; length: number } | null = null
+  for (const line of source.split('\n')) {
+    const fence = FENCE_LINE.exec(line.replace(FENCE_CONTAINER, ''))
+    if (!fence) continue
+    const run = fence[1] ?? ''
+    const info = fence[2] ?? ''
+    const char = run.charAt(0)
+    if (!open) {
+      // A backtick fence's info string cannot hold a backtick (CommonMark).
+      if (char === '`' && info.includes('`')) continue
+      open = { char, length: run.length }
+    } else if (char === open.char && run.length >= open.length && !info.trim()) {
+      open = null
+    }
+  }
+  return open !== null
+}
+
+// highlight.js's own reading of a block's language (its default
+// `languageDetectRe`, then a bare class that names a grammar).
+const LANGUAGE_CLASS = /\blang(?:uage)?-([\w-]+)\b/i
+
+function namesKnownLanguage(code: HTMLElement): boolean {
+  const classes = `${code.className} ${(code.parentNode as Element | null)?.className ?? ''}`
+  const named = LANGUAGE_CLASS.exec(classes)
+  if (named) return chatHighlighter.getLanguage(named[1] ?? '') !== undefined
+  return classes.split(/\s+/).some((name) => !!name && !!chatHighlighter.getLanguage(name))
+}
+
+/**
+ * Highlighted blocks of the reply streaming in, by language classes and text.
+ * Each flush renders the whole reply again, so a finished block comes back as
+ * plain code every frame: it takes its highlighting from here instead of
+ * running highlight.js again.
+ */
+const streamedBlocks = new Map<string, { html: string; className: string }>()
+const STREAMED_BLOCKS_MAX = 256
+
+function highlightOnce(code: HTMLElement): void {
+  const key = JSON.stringify([
+    code.className,
+    (code.parentNode as Element | null)?.className ?? '',
+    code.textContent ?? '',
+  ])
+  const done = streamedBlocks.get(key)
+  if (done) {
+    // highlight.js's own output for this very text, as highlightElement left it.
+    code.innerHTML = done.html
+    code.className = done.className
+    code.dataset.highlighted = 'yes'
+    return
+  }
+  highlightElement(code)
+  if (code.dataset.highlighted !== 'yes') return
+  if (streamedBlocks.size >= STREAMED_BLOCKS_MAX) {
+    const oldest = streamedBlocks.keys().next().value
+    if (oldest !== undefined) streamedBlocks.delete(oldest)
+  }
+  streamedBlocks.set(key, { html: code.innerHTML, className: code.className })
+}
+
+/**
+ * Highlighting for a reply still streaming in; `source` is the Markdown just
+ * rendered into `container`. A block is highlighted once, when its closing
+ * fence has arrived, and only when it names its language: a block still being
+ * written stays plain escaped code, and guessing the language of an unnamed
+ * one waits for bindHighlight when the reply ends.
+ */
+export function bindStreamingHighlight(container: HTMLElement, source: string): void {
+  const blocks = [...container.querySelectorAll<HTMLElement>('pre code')]
+  // An open fence runs to the end of the text: it is the last block.
+  if (blocks.length > 0 && endsInsideOpenFence(source)) blocks.pop()
+  for (const code of blocks) {
+    if (namesKnownLanguage(code)) highlightOnce(code)
+  }
+}
+
+export const chatMarkdown: MarkdownDep = { render, bindCopy, bindHighlight, bindStreamingHighlight }

@@ -198,6 +198,12 @@ export interface MarkdownDep {
   render(text: string): string
   bindCopy(el: HTMLElement): void
   bindHighlight?(el: HTMLElement): void
+  /**
+   * Highlighting while a reply streams in; `source` is the Markdown just
+   * rendered into `el`. Runs on every flush, so it should only touch what has
+   * stopped changing. Without it the flush falls back to bindHighlight.
+   */
+  bindStreamingHighlight?(el: HTMLElement, source: string): void
 }
 
 /**
@@ -1095,11 +1101,13 @@ export function createStreamController(
       return
     }
     if (_activeTextSeg && _activeTextRaw) {
-      _activeTextSeg.innerHTML = Markdown.render(
-        stripProtocolTextLeak(stripDirectiveTags(stripGeneratedArtifactMarkers(_activeTextRaw))),
+      const source = stripProtocolTextLeak(
+        stripDirectiveTags(stripGeneratedArtifactMarkers(_activeTextRaw)),
       )
+      _activeTextSeg.innerHTML = Markdown.render(source)
       Markdown.bindCopy(_activeTextSeg)
-      Markdown.bindHighlight?.(_activeTextSeg)
+      if (Markdown.bindStreamingHighlight) Markdown.bindStreamingHighlight(_activeTextSeg, source)
+      else Markdown.bindHighlight?.(_activeTextSeg)
     }
     _renderDirty = false
     if (_autoScroll) scrollToBottom()
