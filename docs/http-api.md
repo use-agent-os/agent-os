@@ -614,7 +614,9 @@ uses this transport.
    feature names such as `typed-errors`, `challenge-ts`, `auth-rate-limit`,
    `rpc-http`, `supervisor-contract`; treat an unknown one as absent), `policy` and
    `auth.nonce` (the challenge nonce, so a client can check it answered its
-   own challenge).
+   own challenge). `features.events` lists every event name the gateway may
+   send (a connection that may only pair gets none); the same list is
+   exported in `src/agentos/gateway/contract/schema/_events.json`.
 
 Messages before `hello-ok` are capped at 64 KiB: a larger one (plain,
 fragmented or compressed) closes the socket with `1009` before it is read.

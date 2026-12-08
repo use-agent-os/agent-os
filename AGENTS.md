@@ -278,6 +278,13 @@ Docs live in `docs/` (`docs/README.md` is the index); helper scripts in `scripts
   `uv run python scripts/protocol_schema.py write` and commit the JSON. A field
   the handler reads under two spellings (`taskId` / `task_id`) is listed as
   two optional fields.
+- **Gateway events have a registry.** Every event name the gateway sends is
+  in `gateway/contract/events.py`: a fixed name in `FIXED_EVENTS`, or a
+  member of a family (`session.event.<AgentEvent kind>`,
+  `task.<AgentTaskStatus>`, `session.event.task_group.<TaskGroupPhase>`). A
+  new name goes there in the same change; `tests/test_gateway/test_event_registry.py`
+  and strict mode in the suite fail on one that is missing. Then run
+  `uv run python scripts/protocol_schema.py write` and commit `_events.json`.
 
 ## Commits & PRs
 
