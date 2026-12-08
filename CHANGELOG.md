@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **A follow-up to a coding harness keeps the mode of the turn that spawned
+  it** (#4329): when a harness you started from the console reports back, the
+  turn that wakes your session is part of your chain again, as it already was
+  for a subagent. A follow-up your agent sends the harness from it runs under
+  the same mode as the spawn (`auto` under Auto) instead of falling back to
+  `[acp] permission_mode` and asking before every command.
+- **"Allow and switch to Auto" on a harness prompt switches the harness**
+  (#4329): the rest of that harness turn runs under `auto`, so ordinary edits
+  and commands stop asking (compound commands that "Always allow" cannot
+  remember included) and a command that cannot be taken back still asks. It
+  used to remember one command at most and keep asking. The switch is for that
+  harness session's turn only, never the chat's own mode, and is not offered
+  where it would change nothing: a turn already under `auto`, a locked browser
+  chat's harness, a scheduled job's harness.
+
 ## [2026.12.8] - 2026-12-08
 
 ### Added
