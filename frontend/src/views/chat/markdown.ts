@@ -2,44 +2,29 @@ import { t } from '@/i18n'
 import '@/i18n/en/chat'
 
 import DOMPurify from 'dompurify'
-import hljsCore from 'highlight.js/lib/core'
+import hljs from 'highlight.js/lib/core'
+import bash from 'highlight.js/lib/languages/bash'
+import javascript from 'highlight.js/lib/languages/javascript'
+import json from 'highlight.js/lib/languages/json'
+import python from 'highlight.js/lib/languages/python'
+import typescript from 'highlight.js/lib/languages/typescript'
+import yaml from 'highlight.js/lib/languages/yaml'
 import 'highlight.js/styles/github-dark.css'
-import { Marked } from 'marked'
+import { Marked, type Token, type Tokens } from 'marked'
 import { toast } from 'sonner'
 import type { MarkdownDep } from './transcript/stream'
 import { codeCopyText } from '@/lib/code-copy'
-import { HIGHLIGHT_GRAMMARS } from '@/lib/highlight-grammars'
 import { qrDataUrl } from '@/lib/qr'
 
-/**
- * The languages a code block without a name is guessed among: the ones
- * AgentOS transcripts use most. Every guess runs each of these grammars over
- * the block, so the list stays short.
- */
-const AUTO_DETECT_LANGUAGES = [
-  'bash',
-  'javascript',
-  'json',
-  'python',
-  'typescript',
-  'yaml',
-] as const
-
-/**
- * The chat's own highlight.js instance (the lightweight core: importing
- * `highlight.js` would register every bundled grammar). A block that names
- * its language is highlighted with any grammar the file viewer knows; a block
- * without one is guessed among AUTO_DETECT_LANGUAGES only, whatever else
- * registers grammars on the shared core.
- */
-export const chatHighlighter = hljsCore.newInstance()
-for (const name of AUTO_DETECT_LANGUAGES) {
-  chatHighlighter.registerLanguage(name, HIGHLIGHT_GRAMMARS[name])
-}
-for (const [name, language] of Object.entries(HIGHLIGHT_GRAMMARS)) {
-  if (!chatHighlighter.getLanguage(name)) chatHighlighter.registerLanguage(name, language)
-}
-chatHighlighter.configure({ languages: [...AUTO_DETECT_LANGUAGES] })
+// Import the lightweight core plus the languages used in AgentOS transcripts.
+// Importing `highlight.js` registers every bundled grammar and adds roughly a
+// megabyte to the first Chat route download.
+hljs.registerLanguage('bash', bash)
+hljs.registerLanguage('javascript', javascript)
+hljs.registerLanguage('json', json)
+hljs.registerLanguage('python', python)
+hljs.registerLanguage('typescript', typescript)
+hljs.registerLanguage('yaml', yaml)
 
 // Ported. Code spans win at the same position,
 // so dollar signs inside code are never interpreted as LaTeX-ish content.
@@ -388,64 +373,109 @@ export function bindCopy(container: HTMLElement): void {
   })
 }
 
-function highlightElement(code: HTMLElement): void {
-  try {
-    chatHighlighter.highlightElement(code)
-  } catch {
-    // Unknown language aliases degrade to readable, unhighlighted code.
-  }
-}
-
 /** Apply syntax highlighting after the sanitized HTML has entered the DOM. */
 export function bindHighlight(container: HTMLElement): void {
-  container.querySelectorAll<HTMLElement>('pre code').forEach(highlightElement)
-}
-
-// A container prefix a fence line may carry: block quote markers, a list
-// item marker, indentation. Read loosely: a line taken for a fence that is not
-// one only leaves a block plain until the reply ends.
-const FENCE_CONTAINER = /^(?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*/
-const FENCE_LINE = /^(`{3,}|~{3,})(.*)$/
-
-/** Whether `source` ends inside a fenced code block whose closing fence has not arrived. */
-export function endsInsideOpenFence(source: string): boolean {
-  let open: { char: string; length: number } | null = null
-  for (const line of source.split('\n')) {
-    const fence = FENCE_LINE.exec(line.replace(FENCE_CONTAINER, ''))
-    if (!fence) continue
-    const run = fence[1] ?? ''
-    const info = fence[2] ?? ''
-    const char = run.charAt(0)
-    if (!open) {
-      // A backtick fence's info string cannot hold a backtick (CommonMark).
-      if (char === '`' && info.includes('`')) continue
-      open = { char, length: run.length }
-    } else if (char === open.char && run.length >= open.length && !info.trim()) {
-      open = null
+  container.querySelectorAll<HTMLElement>('pre code').forEach((code) => {
+    try {
+      hljs.highlightElement(code)
+    } catch {
+      // Unknown language aliases degrade to readable, unhighlighted code.
     }
-  }
-  return open !== null
+  })
 }
 
-// highlight.js's own reading of a block's language (its default
-// `languageDetectRe`, then a bare class that names a grammar).
-const LANGUAGE_CLASS = /\blang(?:uage)?-([\w-]+)\b/i
+/* ── highlighting while a reply streams in ─────────────────────────────── */
 
-function namesKnownLanguage(code: HTMLElement): boolean {
+/** The block-level tokens marked gives the fenced-code question below. */
+type BlockToken = Token & { tokens?: BlockToken[]; items?: Array<{ tokens: BlockToken[] }> }
+
+/** The fenced code block `tokens` end in, inside any quotes and list items. */
+function trailingFence(tokens: BlockToken[]): Tokens.Code | null {
+  let last: BlockToken | undefined
+  for (let i = tokens.length - 1; i >= 0 && !last; i -= 1) {
+    if (tokens[i]?.type !== 'space') last = tokens[i]
+  }
+  if (!last) return null
+  if (last.type === 'code') {
+    const code = last as Tokens.Code
+    return code.codeBlockStyle === 'indented' ? null : code
+  }
+  if (last.type === 'blockquote') return trailingFence(last.tokens ?? [])
+  if (last.type === 'list') return trailingFence(last.items?.at(-1)?.tokens ?? [])
+  return null
+}
+
+const FENCE_OPENING = /^ {0,3}(`{3,}|~{3,})/
+
+/**
+ * Whether `source` ends inside a fenced code block still being written: its
+ * closing fence has not arrived, or has no line break after it yet (`` ``` ``
+ * followed by `js` would make it a line of the block instead).
+ *
+ * The block structure is marked's own: `source` is lexed exactly as render()
+ * parses it, so indentation, block quotes, list items, CRLF, tildes and longer
+ * fences are read the way the rendered HTML reads them. All that is added is
+ * which branch of marked's fence rule matched: a fence token's raw text ends
+ * in its closing line, or runs to the end of the text.
+ */
+export function endsInsideOpenFence(source: string): boolean {
+  let fence: Tokens.Code | null
+  try {
+    const { text } = stashMath(inlineQrImages(source))
+    fence = trailingFence(
+      markdown.lexer(text, { ...markdown.defaults, breaks: true, gfm: true }) as BlockToken[],
+    )
+  } catch {
+    // render() fell back to its own formatting: keep the last block plain.
+    return true
+  }
+  if (!fence) return false
+  // A top-level token's raw text keeps the line break after it.
+  const lines = fence.raw.replace(/\n$/, '').split('\n')
+  const run = FENCE_OPENING.exec(lines[0] ?? '')?.[1] ?? ''
+  const last = lines.length > 1 ? (lines[lines.length - 1] ?? '') : ''
+  // marked's closing line: ` {0,3}` + the opening run + `[~`]*` + spaces.
+  const closed = !!run && last.trimStart().startsWith(run) && /^ {0,3}[`~]+ *$/.test(last)
+  if (!closed) return true
+  const text = source.replace(/\r\n?/g, '\n')
+  return !text.endsWith('\n') && text.endsWith(last.trimStart())
+}
+
+// highlight.js's defaults: the `languageDetectRe` naming a block's language,
+// and the class that opts a block out.
+const LANGUAGE_CLASS = /\blang(?:uage)?-([\w-]+)\b/i
+const NO_HIGHLIGHT = /^(no-?highlight)$/i
+
+/**
+ * The language highlight.js will read off `code` (its `blockLanguage`): a
+ * grammar name, `no-highlight` (a name it does not know, or the opt-out
+ * class), or undefined when it will guess.
+ */
+function blockLanguage(code: HTMLElement): string | undefined {
   const classes = `${code.className} ${(code.parentNode as Element | null)?.className ?? ''}`
   const named = LANGUAGE_CLASS.exec(classes)
-  if (named) return chatHighlighter.getLanguage(named[1] ?? '') !== undefined
-  return classes.split(/\s+/).some((name) => !!name && !!chatHighlighter.getLanguage(name))
+  if (named) return hljs.getLanguage(named[1] ?? '') ? named[1] : 'no-highlight'
+  return classes.split(/\s+/).find((name) => NO_HIGHLIGHT.test(name) || hljs.getLanguage(name))
 }
 
 /**
- * Highlighted blocks of the reply streaming in, by language classes and text.
+ * Highlighted blocks of the reply streaming in, by class names and text.
  * Each flush renders the whole reply again, so a finished block comes back as
  * plain code every frame: it takes its highlighting from here instead of
- * running highlight.js again.
+ * running highlight.js again. Bounded, and emptied whenever a stream starts
+ * or ends (resetStreamingHighlight).
  */
 const streamedBlocks = new Map<string, { html: string; className: string }>()
-const STREAMED_BLOCKS_MAX = 256
+const STREAMED_BLOCKS_MAX = 64
+const STREAMED_CHARS_MAX = 1_000_000
+let streamedChars = 0
+
+function forgetOldestStreamedBlock(): void {
+  const oldest = streamedBlocks.entries().next().value
+  if (!oldest) return
+  streamedBlocks.delete(oldest[0])
+  streamedChars -= oldest[0].length + oldest[1].html.length
+}
 
 function highlightOnce(code: HTMLElement): void {
   const key = JSON.stringify([
@@ -461,34 +491,62 @@ function highlightOnce(code: HTMLElement): void {
     code.dataset.highlighted = 'yes'
     return
   }
-  highlightElement(code)
+  try {
+    hljs.highlightElement(code)
+  } catch {
+    // Unknown language aliases degrade to readable, unhighlighted code.
+  }
   if (code.dataset.highlighted !== 'yes') return
-  if (streamedBlocks.size >= STREAMED_BLOCKS_MAX) {
-    const oldest = streamedBlocks.keys().next().value
-    if (oldest !== undefined) streamedBlocks.delete(oldest)
+  const size = key.length + code.innerHTML.length
+  if (size > STREAMED_CHARS_MAX) return
+  while (
+    streamedBlocks.size >= STREAMED_BLOCKS_MAX ||
+    (streamedBlocks.size > 0 && streamedChars + size > STREAMED_CHARS_MAX)
+  ) {
+    forgetOldestStreamedBlock()
   }
   streamedBlocks.set(key, { html: code.innerHTML, className: code.className })
+  streamedChars += size
+}
+
+/** Empty the streaming cache: a stream started, ended or was dropped. */
+export function resetStreamingHighlight(): void {
+  streamedBlocks.clear()
+  streamedChars = 0
+}
+
+/** What the streaming cache holds, for tests. */
+export function streamingHighlightCacheSize(): { blocks: number; chars: number } {
+  return { blocks: streamedBlocks.size, chars: streamedChars }
 }
 
 /**
  * Highlighting for a reply still streaming in; `source` is the Markdown just
- * rendered into `container`. A block is highlighted once, when its closing
- * fence has arrived, and only when it names its language: a block still being
- * written stays plain escaped code, and guessing the language of an unnamed
- * one waits for bindHighlight when the reply ends.
+ * rendered into `container`. A block that names its language is highlighted
+ * once its closing fence has arrived; the block still being written stays
+ * plain escaped code, and guessing the language of an unnamed block waits for
+ * bindHighlight when the reply ends.
  */
 export function bindStreamingHighlight(container: HTMLElement, source: string): void {
   const blocks = [...container.querySelectorAll<HTMLElement>('pre code')]
   // An open fence runs to the end of the text: it is the last block.
-  if (blocks.length > 0 && endsInsideOpenFence(source)) blocks.pop()
+  const open = blocks.length > 0 && endsInsideOpenFence(source) ? blocks.pop() : undefined
   for (const code of blocks) {
-    if (namesKnownLanguage(code)) highlightOnce(code)
+    const language = blockLanguage(code)
+    if (language && !NO_HIGHLIGHT.test(language)) highlightOnce(code)
   }
-  // A block left plain keeps the highlighted block's box (the theme pads and
-  // colours `.hljs`), so it does not jump when its colours arrive.
-  container.querySelectorAll<HTMLElement>('pre code:not(.hljs)').forEach((code) => {
-    code.classList.add('hljs')
-  })
+  // A block left plain gets the class bindHighlight will give it, which is
+  // what pads and colours its box, so it does not move when it is highlighted.
+  for (const code of open ? [...blocks, open] : blocks) {
+    if (code.classList.contains('hljs')) continue
+    if (!NO_HIGHLIGHT.test(blockLanguage(code) ?? '')) code.classList.add('hljs')
+  }
 }
 
-export const chatMarkdown: MarkdownDep = { render, bindCopy, bindHighlight, bindStreamingHighlight }
+export const chatMarkdown: MarkdownDep = {
+  render,
+  bindCopy,
+  bindHighlight,
+  bindStreamingHighlight,
+  resetStreamingHighlight,
+}
