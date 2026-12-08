@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.8.post1] - 2026-12-08
+
 ### Changed
 - **Desktop: the gateway is ready sooner, update checks run hourly.** A
   gateway the app starts is asked whether it is ready every 100 ms for its
