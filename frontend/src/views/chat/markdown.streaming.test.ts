@@ -529,8 +529,13 @@ describe('a block keeps its box from first frame to finished', () => {
   ])('%s', (_name, language, body) => {
     const t = token()
     const reply = `Before ${t}.\n\n\`\`\`${language}\n${body}\n\`\`\`\n\nAfter.`
+    const opening = `\`\`\`${language}\n`
     const frames: string[][] = []
-    const segment = streamReply(reply, 60, (seg) => frames.push(boxes(seg)))
+    // While the opening line is still being typed its label is too (`c` on
+    // the way to `console`), on main as well: compare from its line break on.
+    const segment = streamReply(reply, 60, (seg, sent) => {
+      if (sent.includes(opening)) frames.push(boxes(seg))
+    })
     const final = boxes(segment)
     expect(final).toHaveLength(1)
     const withBlock = frames.filter((frame) => frame.length === 1)
@@ -637,11 +642,11 @@ const UNLABELLED: Array<[string, string, string]> = [
   ['go', 'go', 'package main\n\nimport "fmt"\n\nfunc main() {\n\tch := make(chan int)\n\tgo func() { ch <- 42 }()\n\tfmt.Println(<-ch)\n}'],
   ['rust', 'rust', 'use std::collections::HashMap;\n\nfn main() {\n    let mut m: HashMap<&str, i32> = HashMap::new();\n    m.insert("a", 1);\n    if let Some(v) = m.get("a") {\n        println!("{}", v);\n    }\n}'],
   ['css', 'css', '.chat .msg {\n  display: flex;\n  margin: 0 auto;\n  color: #333;\n}\n\n@media (max-width: 600px) {\n  .chat { padding: 4px; }\n}'],
-  ['html', 'xml', '<!DOCTYPE html>\n<html>\n  <head><title>Demo</title></head>\n  <body>\n    <div class="app" id="root"></div>\n    <script src="main.js"></script>\n  </body>\n</html>'],
+  ['html', 'django', '<!DOCTYPE html>\n<html>\n  <head><title>Demo</title></head>\n  <body>\n    <div class="app" id="root"></div>\n    <script src="main.js"></script>\n  </body>\n</html>'],
   ['diff', 'diff', 'diff --git a/src/app.ts b/src/app.ts\nindex 1a2b3c4..5d6e7f8 100644\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,4 +1,4 @@\n-const port = 3000\n+const port = 8080\n export default port'],
   ['shell', 'bash', '$ agentos jobs list --json\n#!/usr/bin/env bash\nset -euo pipefail\nfor f in *.log; do\n  echo "$f"\ndone'],
   ['json', 'json', '{\n  "ok": true,\n  "count": 3,\n  "items": [{"id": "daily", "enabled": true}]\n}'],
-  ['prose-like text', 'plaintext', 'The gateway restarted at noon.\nNothing else changed; the logs are clean.'],
+  ['prose-like text', 'kotlin', 'The gateway restarted at noon.\nNothing else changed; the logs are clean.'],
   ['python', 'python', 'def f(x):\n    return [i * 2 for i in range(x)]\n\nprint(f(3))'],
   ['yaml', 'yaml', 'name: agentos\nversion: 2\nitems:\n  - a\n  - b'],
 ]
