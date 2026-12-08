@@ -414,7 +414,10 @@ config file, a job or the session row, so `/permissions ask` reaches a running
 harness session on its next turn and switching back to Auto lifts it again.
 When the harness reports back, the turn that wakes your console session is
 part of the chain you started, so a follow-up your agent sends the harness
-from it follows the same mode as the spawn did.
+from it follows the same mode as the spawn did. The same holds for a
+follow-up sent from a reply to a request your console turn made and from a
+turn of a goal you set at the console
+([What a turn inherits](approvals-and-permissions.md#what-a-turn-inherits)).
 The turn's mode is its own after its caps: your direct message is never above
 Auto, and a subagent never above what the chain's first turn had. In order,
 the mode of such a harness is a gateway-wide `deny-all`, else the agent's
