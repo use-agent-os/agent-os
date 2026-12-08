@@ -182,8 +182,8 @@ if (!app.requestSingleInstanceLock()) {
     // A marker from a previous launch means an engine update never finished.
     engineUpdater.recover()
     // Ambient checks for a new release, app and engine alike: after launch,
-    // on focus, every 5 minutes. Silent by contract; a hit surfaces as the
-    // shell's single "AgentOS X is available" notice.
+    // on focus (at most once a minute), every hour. Silent by contract; a hit
+    // surfaces as the shell's single "AgentOS X is available" notice.
     const stopAutoCheck = startAutoCheck({
       check: () =>
         Promise.all([appUpdater.check({ silent: true }), engineUpdater.check({ silent: true })]),

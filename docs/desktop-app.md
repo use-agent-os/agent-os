@@ -702,6 +702,10 @@ The app and the engine update together from one release.
   notice. Nothing downloads or installs until you click: **Update** updates
   the engine in place, then downloads the app; **Restart** installs it. The
   pill stays until the release is fully applied.
+- The app looks for a release on its own 15 seconds after launch, whenever
+  its window comes to the front (at most once a minute) and once an hour, so
+  a release published while the app sits in the background can take up to an
+  hour to appear. **Check for updates** in Settings › About looks right away.
 - Settings › About has an **Engine** card and an **App** card. Each shows
   the running version and a **Latest** row with the newest version ("Not
   checked yet" before the first check) and, while the app downloads, the

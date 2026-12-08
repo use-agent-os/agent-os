@@ -577,7 +577,7 @@ run`. `main/updates/engine-updater.ts` runs the installed CLI's own
 One release tag covers both, so the shell shows **one notice** for the
 release rather than one per part. `main/updates/auto-check.ts` runs a
 _silent_ check of both updaters — 15 s after launch, when a window regains
-focus (at most once a minute) and every 5 minutes: the app through
+focus (at most once a minute) and every hour: the app through
 electron-updater, the engine through `agentos upgrade --check --json`
 (`EngineUpdater.check({ silent: true })` shows no phase and reports no
 failure). `releaseUpdate()` in `shared/updates.ts` folds the two states into
