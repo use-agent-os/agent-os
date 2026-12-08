@@ -198,6 +198,14 @@ export interface MarkdownDep {
   render(text: string): string
   bindCopy(el: HTMLElement): void
   bindHighlight?(el: HTMLElement): void
+  /**
+   * Highlighting while a reply streams in; `source` is the Markdown just
+   * rendered into `el`. Runs on every flush, so it should only touch what has
+   * stopped changing. Without it the flush falls back to bindHighlight.
+   */
+  bindStreamingHighlight?(el: HTMLElement, source: string): void
+  /** Drop what bindStreamingHighlight kept for the stream that just started or ended. */
+  resetStreamingHighlight?(): void
 }
 
 /**
@@ -958,6 +966,7 @@ export function createStreamController(
     _streamSessionKey = getSessionKey() || ''
     if (_streamSessionKey) liveStreamStateBySession.delete(_streamSessionKey)
     _streamGeneration += 1
+    Markdown.resetStreamingHighlight?.()
     applySessionRunState({ run_status: 'running', active_task: { status: 'running' } })
     _streamRaw = ''
     _segments = []
@@ -1095,11 +1104,13 @@ export function createStreamController(
       return
     }
     if (_activeTextSeg && _activeTextRaw) {
-      _activeTextSeg.innerHTML = Markdown.render(
-        stripProtocolTextLeak(stripDirectiveTags(stripGeneratedArtifactMarkers(_activeTextRaw))),
+      const source = stripProtocolTextLeak(
+        stripDirectiveTags(stripGeneratedArtifactMarkers(_activeTextRaw)),
       )
+      _activeTextSeg.innerHTML = Markdown.render(source)
       Markdown.bindCopy(_activeTextSeg)
-      Markdown.bindHighlight?.(_activeTextSeg)
+      if (Markdown.bindStreamingHighlight) Markdown.bindStreamingHighlight(_activeTextSeg, source)
+      else Markdown.bindHighlight?.(_activeTextSeg)
     }
     _renderDirty = false
     if (_autoScroll) scrollToBottom()
@@ -1129,6 +1140,7 @@ export function createStreamController(
       _renderRafId = null
     }
     _renderDirty = false
+    Markdown.resetStreamingHighlight?.()
     clearStreamIdleTimer()
     clearStreamActiveMarkReveal()
     _streamIdlePausedForApproval = false
@@ -1246,6 +1258,7 @@ export function createStreamController(
   function splitStreamAtSteer(text: string, messageId = ''): void {
     if (!_isStreaming) return
     flushPendingTextSegment()
+    Markdown.resetStreamingHighlight?.()
     hideThinkingIndicator()
     if (_streamBubble) {
       _streamBubble.classList.remove('streaming')
@@ -1362,6 +1375,7 @@ export function createStreamController(
       _renderRafId = null
     }
     _renderDirty = false
+    Markdown.resetStreamingHighlight?.()
     clearStreamIdleTimer()
     _streamIdlePausedForApproval = false
     _approvalPendingForCurrentSession = false
@@ -1480,6 +1494,7 @@ export function createStreamController(
       _renderRafId = null
     }
     _renderDirty = false
+    Markdown.resetStreamingHighlight?.()
     clearStreamIdleTimer()
     _streamIdlePausedForApproval = false
     _approvalPendingForCurrentSession = false

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, safeStorage } from 'electron'
+import { app, BrowserWindow, globalShortcut, powerMonitor, safeStorage } from 'electron'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -182,14 +182,18 @@ if (!app.requestSingleInstanceLock()) {
     // A marker from a previous launch means an engine update never finished.
     engineUpdater.recover()
     // Ambient checks for a new release, app and engine alike: after launch,
-    // on focus, every 5 minutes. Silent by contract; a hit surfaces as the
-    // shell's single "AgentOS X is available" notice.
+    // on focus or wake from sleep (at most once a minute), every hour. Silent by contract; a hit
+    // surfaces as the shell's single "AgentOS X is available" notice.
     const stopAutoCheck = startAutoCheck({
       check: () =>
         Promise.all([appUpdater.check({ silent: true }), engineUpdater.check({ silent: true })]),
       onFocus: (listener) => {
         app.on('browser-window-focus', listener)
         return () => app.removeListener('browser-window-focus', listener)
+      },
+      onResume: (listener) => {
+        powerMonitor.on('resume', listener)
+        return () => powerMonitor.removeListener('resume', listener)
       },
     })
     app.once('will-quit', stopAutoCheck)

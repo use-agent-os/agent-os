@@ -6,6 +6,58 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.8.post1] - 2026-12-08
+
+### Changed
+- **Desktop: the gateway is ready sooner, update checks run hourly.** A
+  gateway the app starts is asked whether it is ready every 100 ms for its
+  first 2 seconds (then every 400 ms, as before), and a gateway already
+  running is found while the app still checks the `agentos` CLI rather than
+  after. The app and engine look for a new release 15 seconds after launch,
+  when the window comes to the front or the Mac wakes from sleep (at most
+  once a minute) and every hour instead of every 5 minutes, so a release can
+  take up to an hour to show while the app sits in the background.
+
+### Fixed
+- **Auto no longer asks about a download that an inline program only reads,
+  and "Always allow" is offered only where it is remembered** (#4336):
+  `curl -o a.json … ; python3 -c 'json.load(open("a.json"))'` used to be
+  asked about as "running a download", once per command, though the
+  interpreter runs the program written in the command and the download is its
+  data. Auto now asks only when the interpreter after a download is handed a
+  script file or reads stdin (`curl -o x.sh … && bash x.sh`,
+  `wget … ; python3 x.py`, `… ; python3 -`); `python3 -c`, `sh -c`,
+  `node -e`, `perl -e`, `ruby -e` and a heredoc run unasked. `curl … | sh`
+  and `curl … | python3` ask as before. And a prompt for a command an
+  approval cannot be remembered for (anything but a delete) no longer shows
+  **Always allow**, which was accepted and then asked for again on the next
+  command.
+- **A reply to your console and a goal's next turn keep your permission mode**
+  (#4331): the reply to a request your console turn sent another session,
+  arriving after that turn ended, and every turn of a `/goal` on your console
+  used to run with no mode, so a coding harness they messaged asked before
+  every command under Auto. Both are now turns of your chain, under the
+  ceiling of the turn they follow from, like the wake after a subagent
+  reports. Turns anyone else started, and anything after a gateway restart,
+  are unchanged. `docs/approvals-and-permissions.md` gains a table of what
+  every such turn inherits.
+- **A follow-up to a coding harness keeps the mode of the turn that spawned
+  it** (#4329): when a harness you started from the console reports back, the
+  turn that wakes your session is part of your chain again, as it already was
+  for a subagent. A follow-up your agent sends the harness from it runs under
+  the same mode as the spawn (`auto` under Auto) instead of falling back to
+  `[acp] permission_mode` and asking before every command.
+- **"Allow and switch to Auto" on a harness prompt switches the harness**
+  (#4329): the rest of that harness turn runs under `auto`, so ordinary edits
+  and commands stop asking (compound commands that "Always allow" cannot
+  remember included) and a command that cannot be taken back still asks. It
+  used to remember one command at most and keep asking. The switch is for that
+  harness session's turn only, never the chat's own mode, and is not offered
+  where it would change nothing: a turn already under `auto`, a locked browser
+  chat's harness, a scheduled job's harness.
+
+## [2026.12.8] - 2026-12-08
+
 ### Added
 - **Desktop: Luma does more.** The pet now reads while the model thinks and
   runs while a tool runs, jumps when an order fills, a scheduled job or a flow
@@ -14,6 +66,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   faster with more turns streaming, fidgets when left idle, and says what
   happened in a small speech bubble (an order filled, a job done, approvals
   waiting, the gateway down).
+
+### Fixed
+- **A follow-up to an idle subagent runs on its spawn route** (#4312): it gets
+  the same elevation, workspace, deny list and depth as a follow-up sent while
+  the subagent is still busy, instead of a bare route that could refuse files
+  the subagent had just read.
 
 ## [2026.12.7.post3] - 2026-12-07
 

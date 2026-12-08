@@ -44,6 +44,10 @@ os.environ.setdefault("AGENTOS_TURN_CALL_LOG", "0")
 os.environ.setdefault("AGENTOS_OPENCAP_LIVE_PRICING", "0")
 os.environ.setdefault("AGENTOS_SURPLUS_LIVE_PRICING", "0")
 os.environ.setdefault("AGENTOS_OPENROUTER_LIVE_PRICING", "0")
+# Every dispatched RPC call is checked against its method's wire contract
+# (``agentos.gateway.contract``): a params or result mismatch fails the call
+# with CONTRACT_VIOLATION, so the existing dispatch tests prove the specs.
+os.environ.setdefault("AGENTOS_RPC_CONTRACT", "strict")
 
 
 import pytest  # noqa: E402

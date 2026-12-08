@@ -128,6 +128,9 @@ class ErrorDetailCode(StrEnum):
     FANOUT_LIMIT = "FANOUT_LIMIT"
     INTEGRITY_ERROR = "INTEGRITY_ERROR"
     UNSUPPORTED_MEDIA_TYPE = "UNSUPPORTED_MEDIA_TYPE"
+    # A call's params or result disagree with its method's contract (only
+    # sent when ``AGENTOS_RPC_CONTRACT=strict``, as in the test suite).
+    CONTRACT_VIOLATION = "CONTRACT_VIOLATION"
 
 
 #: The canonical categories: what a client may branch on without knowing

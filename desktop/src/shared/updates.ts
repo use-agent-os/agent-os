@@ -102,8 +102,13 @@ export function idleAppState(current: string): AppUpdateState {
   }
 }
 
-/** How often the app looks for a new build on its own, between focus checks. */
-export const APP_UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000
+/**
+ * How often the app looks for a new build on its own, between focus checks.
+ * Each check runs `agentos upgrade --check` (a Python process) and asks GitHub
+ * and PyPI, so an idle app does that once an hour; launch and focus checks
+ * cover the moments someone is there to see a new release.
+ */
+export const APP_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000
 
 /**
  * One release covers the engine and the app, so the shell shows one notice.

@@ -1,0 +1,499 @@
+{
+  "protocol_version": 3,
+  "min_protocol_version": 3,
+  "error_codes": [
+    "INVALID_REQUEST",
+    "UNAUTHORIZED",
+    "FORBIDDEN",
+    "NOT_FOUND",
+    "METHOD_NOT_FOUND",
+    "UNAVAILABLE",
+    "RATE_LIMITED",
+    "INTERNAL_ERROR",
+    "NOT_LINKED",
+    "NOT_PAIRED",
+    "AGENT_TIMEOUT",
+    "APPROVAL_NOT_FOUND"
+  ],
+  "error_detail_codes": [
+    "PROTOCOL_MISMATCH",
+    "AUTH_RATE_LIMITED",
+    "DEVICE_REQUIRED",
+    "REQUEST_START_TIMEOUT",
+    "QUEUE_FULL",
+    "GATEWAY_RESTARTING",
+    "SLOW_CONSUMER",
+    "REQUEST_CONFLICT",
+    "ABORT_INCOMPLETE",
+    "STARTUP_SIDECARS",
+    "INVALID_FRAME",
+    "INVALID_CONNECT_PARAMS",
+    "PAYLOAD_TOO_LARGE",
+    "METHOD_NOT_ALLOWED_OVER_HTTP",
+    "POLICY_DENIED",
+    "APPROVAL_REQUIRED",
+    "TOOL_TIMEOUT",
+    "FANOUT_LIMIT",
+    "INTEGRITY_ERROR",
+    "UNSUPPORTED_MEDIA_TYPE",
+    "CONTRACT_VIOLATION"
+  ],
+  "frames": {
+    "ResFrame": {
+      "$defs": {
+        "ErrorShape": {
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "details": {
+              "anyOf": [
+                {},
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Details"
+            },
+            "retryable": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Retryable"
+            },
+            "retry_after_ms": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Retry After Ms"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "title": "ErrorShape",
+          "type": "object"
+        }
+      },
+      "description": "RPC response frame sent by server.",
+      "properties": {
+        "type": {
+          "const": "res",
+          "default": "res",
+          "title": "Type",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "payload": {
+          "anyOf": [
+            {},
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Payload"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorShape"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "ok"
+      ],
+      "title": "ResFrame",
+      "type": "object"
+    },
+    "ErrorShape": {
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "details": {
+          "anyOf": [
+            {},
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "retryable": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retryable"
+        },
+        "retry_after_ms": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retry After Ms"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorShape",
+      "type": "object"
+    },
+    "EventFrame": {
+      "$defs": {
+        "StateVersion": {
+          "properties": {
+            "presence": {
+              "default": 0,
+              "title": "Presence",
+              "type": "integer"
+            },
+            "health": {
+              "default": 0,
+              "title": "Health",
+              "type": "integer"
+            }
+          },
+          "title": "StateVersion",
+          "type": "object"
+        }
+      },
+      "description": "Server-pushed event frame.",
+      "properties": {
+        "type": {
+          "const": "event",
+          "default": "event",
+          "title": "Type",
+          "type": "string"
+        },
+        "event": {
+          "title": "Event",
+          "type": "string"
+        },
+        "payload": {
+          "anyOf": [
+            {},
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Payload"
+        },
+        "meta": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Meta"
+        },
+        "seq": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seq"
+        },
+        "state_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StateVersion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "event"
+      ],
+      "title": "EventFrame",
+      "type": "object"
+    },
+    "HelloOk": {
+      "$defs": {
+        "FeaturesInfo": {
+          "properties": {
+            "methods": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Methods",
+              "type": "array"
+            },
+            "events": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Events",
+              "type": "array"
+            },
+            "capabilities": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Capabilities",
+              "type": "array"
+            }
+          },
+          "required": [
+            "methods",
+            "events"
+          ],
+          "title": "FeaturesInfo",
+          "type": "object"
+        },
+        "PolicyInfo": {
+          "properties": {
+            "max_payload": {
+              "default": 26214400,
+              "title": "Max Payload",
+              "type": "integer"
+            },
+            "max_buffered_bytes": {
+              "default": 52428800,
+              "title": "Max Buffered Bytes",
+              "type": "integer"
+            },
+            "tick_interval_ms": {
+              "default": 30000,
+              "title": "Tick Interval Ms",
+              "type": "integer"
+            },
+            "agent_stream_heartbeat_interval_ms": {
+              "default": 15000,
+              "title": "Agent Stream Heartbeat Interval Ms",
+              "type": "integer"
+            },
+            "agent_stream_idle_timeout_ms": {
+              "default": 600000,
+              "title": "Agent Stream Idle Timeout Ms",
+              "type": "integer"
+            },
+            "webui_stream_idle_grace_ms": {
+              "default": 630000,
+              "title": "Webui Stream Idle Grace Ms",
+              "type": "integer"
+            },
+            "client_ws_keepalive_timeout_ms": {
+              "default": 120000,
+              "title": "Client Ws Keepalive Timeout Ms",
+              "type": "integer"
+            }
+          },
+          "title": "PolicyInfo",
+          "type": "object"
+        },
+        "ServerInfo": {
+          "properties": {
+            "version": {
+              "title": "Version",
+              "type": "string"
+            },
+            "conn_id": {
+              "title": "Conn Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "conn_id"
+          ],
+          "title": "ServerInfo",
+          "type": "object"
+        },
+        "SnapshotInfo": {
+          "properties": {
+            "presence": {
+              "default": [],
+              "items": {},
+              "title": "Presence",
+              "type": "array"
+            },
+            "health": {
+              "default": null,
+              "title": "Health"
+            },
+            "state_version": {
+              "$ref": "#/$defs/StateVersion",
+              "default": {
+                "presence": 0,
+                "health": 0
+              }
+            },
+            "uptime_ms": {
+              "default": 0,
+              "title": "Uptime Ms",
+              "type": "integer"
+            },
+            "config_path": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Config Path"
+            },
+            "state_dir": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "State Dir"
+            },
+            "auth_mode": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Auth Mode"
+            }
+          },
+          "title": "SnapshotInfo",
+          "type": "object"
+        },
+        "StateVersion": {
+          "properties": {
+            "presence": {
+              "default": 0,
+              "title": "Presence",
+              "type": "integer"
+            },
+            "health": {
+              "default": 0,
+              "title": "Health",
+              "type": "integer"
+            }
+          },
+          "title": "StateVersion",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "type": {
+          "const": "hello-ok",
+          "default": "hello-ok",
+          "title": "Type",
+          "type": "string"
+        },
+        "protocol": {
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "server": {
+          "$ref": "#/$defs/ServerInfo"
+        },
+        "features": {
+          "$ref": "#/$defs/FeaturesInfo"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/SnapshotInfo"
+        },
+        "policy": {
+          "$ref": "#/$defs/PolicyInfo"
+        },
+        "auth": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Auth"
+        }
+      },
+      "required": [
+        "protocol",
+        "server",
+        "features",
+        "snapshot",
+        "policy"
+      ],
+      "title": "HelloOk",
+      "type": "object"
+    }
+  }
+}

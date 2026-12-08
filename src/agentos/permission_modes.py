@@ -287,7 +287,20 @@ _IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         # Nothing after it, or ``-`` (stdin as the program, arguments or not);
         # ``cat data | python3 report.py`` names its own script and is not this.
         r"\|\s*(?:sudo\s+)?(?:python3?|node|perl|ruby|php)(?:\s+-(?:\s|$)|\s*(?:$|[;&|]))",
-        r"\b(?:curl|wget)\b.*(?:&&|;)\s*(?:sudo\s+)?(?:(?:ba|z|da|k)?sh|python3?|node|perl|ruby)\b",
+        # ``curl -o x.sh URL; sh x.sh``: a download, then an interpreter that may
+        # be running it: handed a script file, or reading its program from
+        # stdin. An interpreter whose program is written in the command itself
+        # (``python3 -c '…'``, ``bash -lc '…'``, ``node -e``, ``perl -ne``,
+        # ``ruby -e``, a heredoc) is running that text, not the download:
+        # ``curl -o a.json URL; python3 -c 'json.load(open("a.json"))'`` reads
+        # the file as data. Each interpreter is followed by one fixed-shape
+        # lookahead, so the search costs what it did before.
+        r"\b(?:curl|wget)\b.*(?:&&|;)\s*(?:sudo\s+)?"
+        r"(?:(?:(?:ba|z|da|k)?sh|python3?)\b(?!\s+-[A-Za-z]*c\s)"
+        r"|node\b(?!\s+(?:-[ep]|--eval|--print)[\s=])"
+        r"|perl\b(?!\s+-[A-Za-z]*[eE]\s)"
+        r"|ruby\b(?!\s+-[A-Za-z]*e\s))"
+        r"(?!\s*(?:-\s*)?<<)",
         # Deleting a file at all: ``rm x`` as a command of its own (not ``git
         # rm``, ``docker run --rm``, ``npm run rm-cache``).
         r"(?:^|[;&|(]|\bthen\b|\bdo\b)\s*"

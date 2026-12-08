@@ -1,0 +1,109 @@
+{
+  "module": "models",
+  "methods": {
+    "models.list": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
+          "capabilities": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Capabilities"
+          }
+        },
+        "title": "ModelsListParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "ModelInfo": {
+            "additionalProperties": true,
+            "properties": {
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "name": {
+                "title": "Name",
+                "type": "string"
+              },
+              "provider": {
+                "title": "Provider",
+                "type": "string"
+              },
+              "contextWindow": {
+                "title": "Contextwindow",
+                "type": "integer"
+              },
+              "capabilities": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Capabilities",
+                "type": "array"
+              },
+              "pricing": {
+                "$ref": "#/$defs/ModelPricing"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "provider",
+              "contextWindow",
+              "capabilities",
+              "pricing"
+            ],
+            "title": "ModelInfo",
+            "type": "object"
+          },
+          "ModelPricing": {
+            "additionalProperties": true,
+            "properties": {
+              "inputPer1k": {
+                "title": "Inputper1K",
+                "type": "number"
+              },
+              "outputPer1k": {
+                "title": "Outputper1K",
+                "type": "number"
+              }
+            },
+            "required": [
+              "inputPer1k",
+              "outputPer1k"
+            ],
+            "title": "ModelPricing",
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/$defs/ModelInfo"
+        },
+        "type": "array"
+      }
+    }
+  }
+}

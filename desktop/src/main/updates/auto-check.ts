@@ -6,6 +6,12 @@ export interface AutoCheckDeps {
   check(): Promise<unknown>
   /** Subscribes to "a window gained focus"; returns the unsubscribe. */
   onFocus(listener: () => void): () => void
+  /**
+   * Subscribes to "the machine woke from sleep"; returns the unsubscribe. A
+   * window that was already focused gets no focus event on wake, and the
+   * hourly tick may not count the time asleep.
+   */
+  onResume?(listener: () => void): () => void
   /** After launch, before the first check: the gateway boot gets the network first. */
   initialDelayMs?: number
   intervalMs?: number
@@ -23,7 +29,7 @@ const DEFAULT_FOCUS_DEBOUNCE_MS = 60 * 1000
 
 /**
  * Looks for a new build at launch, whenever the window comes back to the
- * front and on a periodic tick, the way Vex does it. Every check is silent:
+ * front or the machine wakes from sleep, and on a periodic tick, the way Vex does it. Every check is silent:
  * a hit shows up as the shell's update toast and in About, a miss or a
  * failure shows nothing. Returns the disposer.
  */
@@ -52,14 +58,19 @@ export function startAutoCheck(deps: AutoCheckDeps): () => void {
 
   const initial = setT(() => void run(), deps.initialDelayMs ?? DEFAULT_INITIAL_DELAY_MS)
   const tick = setI(() => void run(), deps.intervalMs ?? APP_UPDATE_CHECK_INTERVAL_MS)
-  const offFocus = deps.onFocus(() => {
+  // Focus and wake share the debounce, so a wake that also focuses the
+  // window checks once.
+  const ambient = (): void => {
     if (now() - lastAt < debounce) return
     void run()
-  })
+  }
+  const offFocus = deps.onFocus(ambient)
+  const offResume = deps.onResume?.(ambient)
 
   return () => {
     clearT(initial)
     clearI(tick)
     offFocus()
+    offResume?.()
   }
 }
