@@ -17,6 +17,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   take up to an hour to show while the app sits in the background.
 
 ### Fixed
+- **Auto no longer asks about a download that an inline program only reads,
+  and "Always allow" is offered only where it is remembered** (#4336):
+  `curl -o a.json … ; python3 -c 'json.load(open("a.json"))'` used to be
+  asked about as "running a download", once per command, though the
+  interpreter runs the program written in the command and the download is its
+  data. Auto now asks only when the interpreter after a download is handed a
+  script file or reads stdin (`curl -o x.sh … && bash x.sh`,
+  `wget … ; python3 x.py`, `… ; python3 -`); `python3 -c`, `sh -c`,
+  `node -e`, `perl -e`, `ruby -e` and a heredoc run unasked. `curl … | sh`
+  and `curl … | python3` ask as before. And a prompt for a command an
+  approval cannot be remembered for (anything but a delete) no longer shows
+  **Always allow**, which was accepted and then asked for again on the next
+  command.
 - **A reply to your console and a goal's next turn keep your permission mode**
   (#4331): the reply to a request your console turn sent another session,
   arriving after that turn ended, and every turn of a `/goal` on your console

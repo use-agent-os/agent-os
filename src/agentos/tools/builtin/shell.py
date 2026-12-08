@@ -2667,22 +2667,27 @@ async def _check_exec_approval(
     # Leave out of the prompt what would be taken and then ignored: an
     # "Always allow" this check never reads back, a switch to Auto a ceiling
     # caps (a locked browser chat runs at Ask whatever the session's mode).
-    mark_answer_offers(
-        params, ctx, remembers=remembered_intent_applies and not human_only and not source
-    )
-    if approval_id is None and remembered_intent_applies and not human_only and not source:
-        from agentos.sandbox.intent_cache import get_intent_cache
+    # The check reads back what the cache could file the approval under; a
+    # command it reads no intent from (``git push --force``, a download run by
+    # an interpreter) has nothing to remember, whoever is asking.
+    from agentos.sandbox.intent_cache import can_remember, get_intent_cache
 
-        if get_intent_cache().check(
+    intent_is_read_back = remembered_intent_applies and not human_only and not source
+    mark_answer_offers(params, ctx, remembers=intent_is_read_back and can_remember(command))
+    if (
+        approval_id is None
+        and intent_is_read_back
+        and get_intent_cache().check(
             command, session_key=str(params["sessionKey"]), base_dir=workdir
-        ):
-            log.info(
-                "shell_approval_intent_cached",
-                command=_audit_command(command),
-                tool=tool_name,
-            )
-            _elevate_current_call.set(True)
-            return None
+        )
+    ):
+        log.info(
+            "shell_approval_intent_cached",
+            command=_audit_command(command),
+            tool=tool_name,
+        )
+        _elevate_current_call.set(True)
+        return None
 
     # Auto mode's judge, last before the prompt: every hard block has passed
     # and nothing else answered. It can only replace this one prompt.
