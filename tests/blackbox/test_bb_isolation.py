@@ -169,3 +169,29 @@ def test_a_guarded_process_ends_when_the_watched_parent_is_gone(tmp_path: Path) 
             if proc.poll() is None:
                 proc.kill()
             proc.wait(timeout=10)
+
+
+def test_a_guarded_process_ends_at_once_when_the_parent_is_already_gone(tmp_path: Path) -> None:
+    """pytest died while the gateway was still starting: it must not run on."""
+    parent = subprocess.Popen([sys.executable, "-c", "pass"])
+    parent.wait(timeout=30)
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import sys; print('up', flush=True); sys.stdin.read()"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env=_guarded_env(tmp_path / "net.log", AGENTOS_BB_PARENT_PID=str(parent.pid)),
+        start_new_session=sys.platform != "win32",
+    )
+    try:
+        # stdin stays open: only the watchdog can end the script.
+        assert child.wait(timeout=30) == (-9 if sys.platform != "win32" else 70)
+        assert child.stdout is not None
+        out = child.stdout.read()
+        if sys.platform != "win32":
+            # POSIX ends it while the guard loads, before the script runs. On
+            # Windows a thread ends it, so the script may print first.
+            assert out == b""
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)

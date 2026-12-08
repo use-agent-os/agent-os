@@ -11,7 +11,14 @@ Lifetime: the fixture stops the gateway at the end of the session. If that
 never runs, an ``atexit`` hook stops it when pytest exits; if pytest is
 killed outright, the guard's watchdog ends the gateway within a second. On
 POSIX the gateway leads its own process group and is stopped with the whole
-group; on Windows ``taskkill /T`` ends its process tree.
+group; on Windows ``taskkill /T`` ends its process tree. A killed run leaves
+its scratch directory behind; the next run removes every one whose owner
+process is gone.
+
+A boot that fails does not always exit (the gateway can print its traceback
+and then hang at interpreter exit), so the wait for ``/ready`` also watches
+the gateway's log and gives up about a second after a boot failure shows
+there, with the log tail in the failure.
 
 Polling here sleeps for real: the gateway is a real process with a real
 clock, so there is no clock to fake. Each wait is bounded by a deadline.
@@ -41,6 +48,17 @@ TOKEN = "bb-test-token-not-a-secret"
 READY_POLL_S = 0.15
 READY_TIMEOUT_S = 120.0
 STOP_TIMEOUT_S = 20.0
+# Lines only a failed boot prints: the uncaught traceback and the CLI's own
+# refusals. A handled traceback a healthy boot logs is followed by more log,
+# so a marker counts only once the log has also stopped growing this long.
+BOOT_FAILURE_MARKERS = (
+    "Traceback (most recent call last)",
+    "Gateway could not start",
+    "AgentOS config error",
+)
+BOOT_FAILURE_QUIET_S = 0.75
+SCRATCH_PREFIX = "agentos-bb-"
+OWNER_FILE = "owner.pid"
 # A harmless name the suite asks the gateway to resolve, to prove the guard
 # refuses lookups inside the process it talks to (RFC 6761: never resolves).
 CANARY_HOST = "bb-netguard-canary.invalid"
@@ -92,10 +110,26 @@ class Gateway:
         }
 
     def assert_alive(self) -> None:
-        if self.proc.poll() is not None:
-            raise AssertionError(
-                f"gateway exited with {self.proc.returncode}\n--- log tail ---\n{self.log_tail()}"
-            )
+        code = exit_code(self.proc)
+        if code is not None:
+            raise AssertionError(f"gateway exited with {code}\n--- log tail ---\n{self.log_tail()}")
+
+
+def exit_code(proc: subprocess.Popen[bytes]) -> int | None:
+    """The exit code once the process has ended; on POSIX it stays unreaped.
+
+    An unreaped leader keeps its pid, so its process group id cannot pass to
+    an unrelated process before :func:`stop_gateway` signals the group.
+    """
+    if proc.returncode is not None or sys.platform == "win32" or not hasattr(os, "waitid"):
+        return proc.poll()
+    try:
+        info = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        return proc.poll()
+    if info is None:
+        return None
+    return info.si_status if info.si_code == os.CLD_EXITED else -info.si_status
 
 
 def log_tail(path: Path, lines: int = 60) -> str:
@@ -182,13 +216,42 @@ def _get(url: str, timeout: float = 2.0) -> int:
         return int(exc.code)
 
 
+class _BootFailureWatch:
+    """Notices a boot failure in the gateway's log, whether or not it exits."""
+
+    def __init__(self, log_path: Path) -> None:
+        self.log_path = log_path
+        self.size = -1
+        self.changed_at = time.monotonic()
+
+    def failed(self) -> bool:
+        try:
+            size = self.log_path.stat().st_size
+        except OSError:
+            return False
+        now = time.monotonic()
+        if size != self.size:
+            self.size, self.changed_at = size, now
+            return False
+        if now - self.changed_at < BOOT_FAILURE_QUIET_S:
+            return False
+        text = self.log_path.read_text(encoding="utf-8", errors="replace")
+        return any(marker in text for marker in BOOT_FAILURE_MARKERS)
+
+
 def _wait_ready(gateway: Gateway) -> None:
     deadline = time.monotonic() + READY_TIMEOUT_S
+    watch = _BootFailureWatch(gateway.log_path)
     while time.monotonic() < deadline:
         gateway.assert_alive()
         with contextlib.suppress(OSError):
             if _get(f"{gateway.http_url}/ready") == 200:
                 return
+        if watch.failed():
+            raise AssertionError(
+                f"gateway boot failed and it is still running\n--- log tail ---\n"
+                f"{gateway.log_tail()}"
+            )
         time.sleep(max(0.0, min(READY_POLL_S, deadline - time.monotonic())))
     raise AssertionError(
         f"gateway not ready after {READY_TIMEOUT_S:.0f}s\n--- log tail ---\n{gateway.log_tail()}"
@@ -229,12 +292,16 @@ def _spawn(root: Path, port: int, stub_url: str) -> Gateway:
     return Gateway(proc=proc, port=port, root=root, log_path=log_path, netguard_log=netguard_log)
 
 
-def start_gateway(stub_base_url: str) -> Gateway:
+def start_gateway(stub_base_url: str, config_text: str | None = None) -> Gateway:
     """Boot a gateway; retry on a port another process grabbed meanwhile."""
-    root = Path(tempfile.mkdtemp(prefix="agentos-bb-"))
+    sweep_stale_scratch(Path(tempfile.gettempdir()))
+    root = Path(tempfile.mkdtemp(prefix=SCRATCH_PREFIX))
+    (root / OWNER_FILE).write_text(str(os.getpid()), encoding="ascii")
     for name in ("home", "state", "logs", "vault-keys", "cwd"):
         (root / name).mkdir()
-    (root / "config.toml").write_text(config_toml(stub_base_url), encoding="utf-8")
+    if config_text is None:
+        config_text = config_toml(stub_base_url)
+    (root / "config.toml").write_text(config_text, encoding="utf-8")
     last_error: AssertionError | None = None
     for _attempt in range(3):
         gateway = _spawn(root, free_port(), stub_base_url)
@@ -253,40 +320,104 @@ def start_gateway(stub_base_url: str) -> Gateway:
 
 
 def stop_gateway(gateway: Gateway, *, remove: bool = True) -> None:
-    """Stop the gateway and every process it started; safe to call twice."""
+    """Stop the gateway and every process it started; safe to call twice.
+
+    Nothing is signalled once the gateway has been reaped, so a second call
+    only removes the scratch directory.
+    """
     atexit.unregister(stop_gateway)
     proc = gateway.proc
-    if sys.platform == "win32":
-        if proc.poll() is None:
-            # The whole tree: the venv launcher, the interpreter, its children.
-            subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                capture_output=True,
-                timeout=STOP_TIMEOUT_S,
-                check=False,
-            )
-            try:
-                proc.wait(timeout=STOP_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=STOP_TIMEOUT_S)
-    else:
-        if proc.poll() is None:
-            _signal_group(proc.pid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=STOP_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=STOP_TIMEOUT_S)
-        # Children that outlived the gateway share its group id.
-        _signal_group(proc.pid, signal.SIGKILL)
+    if proc.returncode is None:
+        if sys.platform == "win32":
+            _stop_tree_windows(proc)
+        else:
+            _stop_group_posix(proc)
     if remove:
         remove_tree(gateway.root)
+
+
+def _stop_tree_windows(proc: subprocess.Popen[bytes]) -> None:
+    # Popen holds a handle to the process until it is collected, and Windows
+    # never hands out a pid that still has an open handle, so this pid is
+    # still the gateway's.
+    if proc.poll() is None:
+        # The whole tree: the venv launcher, the interpreter, its children.
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            capture_output=True,
+            timeout=STOP_TIMEOUT_S,
+            check=False,
+        )
+    try:
+        proc.wait(timeout=STOP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=STOP_TIMEOUT_S)
+
+
+def _stop_group_posix(proc: subprocess.Popen[bytes]) -> None:
+    # The group id is the leader's pid. Signal the group only while that pid
+    # is still ours: alive, or ended but not yet reaped (a zombie keeps its
+    # pid, so no other process can lead a group with that id). Waiting with
+    # WNOWAIT (exit_code) sees the exit without reaping; only the last step
+    # reaps. Signalling after the reap could hit a stranger's group.
+    _signal_group(proc.pid, signal.SIGTERM)
+    deadline = time.monotonic() + STOP_TIMEOUT_S
+    while exit_code(proc) is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if proc.returncode is None:  # Still unreaped, so the group id is still ours.
+        # Children that outlived the gateway, and a gateway that ignored
+        # SIGTERM, share its group id.
+        _signal_group(proc.pid, signal.SIGKILL)
+    proc.wait(timeout=STOP_TIMEOUT_S)
 
 
 def _signal_group(pgid: int, sig: int) -> None:
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pgid, sig)
+
+
+def _pid_alive(pid: int) -> bool:
+    """Whether a process with this pid exists; a reused pid counts as alive."""
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+        handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no such pid
+        try:
+            return bool(kernel32.WaitForSingleObject(handle, 0) == 0x102)  # WAIT_TIMEOUT
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def sweep_stale_scratch(tmp: Path) -> list[Path]:
+    """Remove scratch directories whose owning pytest process is gone (best effort).
+
+    A run killed outright never reaches its own clean-up. Directories with no
+    readable owner file, or whose owner still runs, are left alone.
+    """
+    removed: list[Path] = []
+    for root in tmp.glob(f"{SCRATCH_PREFIX}*"):
+        try:
+            owner = int((root / OWNER_FILE).read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            continue
+        if owner != os.getpid() and not _pid_alive(owner):
+            shutil.rmtree(root, ignore_errors=True)
+            removed.append(root)
+    return removed
 
 
 def remove_tree(root: Path) -> None:

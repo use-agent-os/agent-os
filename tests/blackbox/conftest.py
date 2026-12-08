@@ -10,6 +10,7 @@ host while booting or at any point before it stops, and it proves the net
 guard is active in the process that serves the socket: that process reports
 its pid, the guard logged ``armed`` for that pid, and a lookup of
 :data:`bb_gateway.CANARY_HOST` asked of that process is refused and logged.
+The frames of that proof are checked against the exported contract too.
 ``live_gateway`` attributes each later blocked attempt, unexpected stub
 request or contract breach to the test that caused it.
 """
@@ -65,7 +66,11 @@ def gateway(stub_model: StubModel) -> Iterator[Gateway]:
     try:
         boot = running.blocked_connections()
         assert boot == [], f"the gateway tried to reach a non-loopback host while booting: {boot}"
+        problems_before = len(FRAME_PROBLEMS)
         asyncio.run(prove_guard_is_armed(running))
+        # Frames seen during the proof come before any test's baseline.
+        problems = FRAME_PROBLEMS[problems_before:]
+        assert problems == [], f"frames that break the exported contract: {problems}"
         yield running
         blocked = running.blocked_connections()
         assert blocked == [], f"the gateway tried to reach a non-loopback host: {blocked}"

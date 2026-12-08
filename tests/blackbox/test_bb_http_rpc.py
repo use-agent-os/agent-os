@@ -98,7 +98,13 @@ async def test_http_and_websocket_answer_the_same(live_gateway: Gateway, method:
         assert normalise(method, body["payload"]) == normalise(method, ws_res["payload"])
     else:
         assert body["error"] == ws_res["error"]
-        assert status == ERROR_STATUS[ws_res["error"]["code"]], (status, body)
+        code = ws_res["error"]["code"]
+        expected = ERROR_STATUS.get(code)
+        assert expected is not None, (
+            f"{method} answered {code!r}, which has no documented HTTP status here; "
+            "add it to ERROR_STATUS from docs/http-api.md or drop the method from PARITY_METHODS"
+        )
+        assert status == expected, (status, body)
 
 
 async def test_method_not_allowed_over_http_is_refused(live_gateway: Gateway) -> None:

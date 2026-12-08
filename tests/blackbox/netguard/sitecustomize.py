@@ -17,11 +17,19 @@ What it cannot see: processes that are not Python (node, git, a browser),
 native code that resolves or dials on its own (a C library with its own
 DNS client), and on Windows an asyncio connect to a literal IP address (the
 proactor loop calls ``ConnectEx`` directly; a host *name* is still caught at
-the lookup). Every loopback address and port is allowed.
+the lookup). Every loopback address and port is allowed, so traffic through
+a local relay passes too: a pure-Python DNS client that queries a stub
+resolver on ``127.0.0.53:53`` (which then asks the network), or a proxy
+listening on loopback.
 
-When ``AGENTOS_BB_PARENT_PID`` is set, a daemon thread ends the process (on
-POSIX, its whole process group when it leads one) once that process is
-gone, so a gateway cannot outlive a pytest run that was killed.
+When ``AGENTOS_BB_PARENT_PID`` is set, the process ends (on POSIX, with its
+whole process group when it leads one) once that process is gone, so a
+gateway cannot outlive a pytest run that was killed. A parent that is
+already gone at start-up ends it right here, before anything else runs. On
+POSIX a daemon thread polls the pid and, in a direct child, also notices
+being reparented, which covers a reused pid and macOS, where there is no
+``/proc`` to tell a dead parent nobody reaped from a live one. On Windows a
+thread waits on a handle to the parent, which a reused pid cannot fool.
 """
 
 from __future__ import annotations
@@ -127,18 +135,25 @@ def _parent_alive(pid: int) -> bool:
         return True
 
 
-def _watch_parent(pid: int) -> None:
-    # A real wait: this runs inside the gateway, not in a test.
-    while _parent_alive(pid):
-        time.sleep(0.5)
-    if os.getpgid(0) == os.getpid():
+def _end_process() -> None:
+    if sys.platform != "win32" and os.getpgid(0) == os.getpid():
         os.killpg(os.getpid(), signal.SIGKILL)
     os._exit(70)
 
 
+def _watch_parent(pid: int, direct_child: bool) -> None:
+    # A real wait: this runs inside the gateway, not in a test.
+    while _parent_alive(pid) and (not direct_child or os.getppid() == pid):
+        time.sleep(0.5)
+    _end_process()
+
+
 def _watch_parent_windows(kernel32: Any, handle: int) -> None:
     if kernel32.WaitForSingleObject(handle, 0xFFFFFFFF) == 0:  # INFINITE → WAIT_OBJECT_0
-        os._exit(70)
+        _end_process()
+
+
+_ERROR_INVALID_PARAMETER = 87  # OpenProcess: no process has this pid
 
 
 def _start_watchdog(pid: int) -> None:
@@ -150,12 +165,14 @@ def _start_watchdog(pid: int) -> None:
         kernel32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
         handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
         if not handle:
-            return
+            if ctypes.get_last_error() == _ERROR_INVALID_PARAMETER:
+                _end_process()
+            return  # Any other refusal: the parent exists, so leave the process be.
         target, args = _watch_parent_windows, (kernel32, handle)
     else:
         if not _parent_alive(pid):
-            return
-        target, args = _watch_parent, (pid,)
+            _end_process()
+        target, args = _watch_parent, (pid, os.getppid() == pid)
     threading.Thread(target=target, args=args, name="bb-parent-watchdog", daemon=True).start()
 
 
