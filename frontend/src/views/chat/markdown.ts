@@ -147,8 +147,21 @@ const QR_IMAGE = /!\[([^\]\n]*)\]\(\s*agentos-qr:([^)\s]+)\s*\)/g
 /** Roughly a version-25 symbol. Past this a QR is unreadable on a screen. */
 const QR_MAX_CHARS = 512
 
+// The last text with QR images and what it became: a streaming flush renders
+// the reply and then lexes the same text (endsInsideOpenFence), and the second
+// pass takes the first one's images instead of encoding each of them again.
+let lastQrText = ''
+let lastQrResult = ''
+
 function inlineQrImages(text: string): string {
   if (!text.includes('agentos-qr:')) return text
+  if (text === lastQrText) return lastQrResult
+  lastQrResult = encodeQrImages(text)
+  lastQrText = text
+  return lastQrResult
+}
+
+function encodeQrImages(text: string): string {
   return text.replace(QR_IMAGE, (whole, alt: string, payload: string) => {
     let data = payload
     try {
@@ -468,25 +481,29 @@ function blockLanguage(code: HTMLElement): string | undefined {
 }
 
 /**
- * Highlighted blocks of the reply streaming in, by class names and text.
- * Each flush renders the whole reply again, so a finished block comes back as
- * plain code every frame: it takes its highlighting from here instead of
- * running highlight.js again. Bounded, and emptied whenever a stream starts
- * or ends (resetStreamingHighlight).
+ * Highlighted blocks of the reply streaming in, keyed by class names, the
+ * parent's class names and the full text (no hash, no truncation). Each flush
+ * renders the whole reply again, so a finished block comes back as plain code
+ * every frame: it takes its highlighting from here instead of running
+ * highlight.js again.
+ *
+ * The rule: nothing is evicted while a stream is live, since the cache is
+ * emptied whenever a stream starts or ends (resetStreamingHighlight). Instead
+ * the text kept (keys and highlighted HTML) has a ceiling: a block is only
+ * highlighted if the cache plus its key still fits under it, and one that
+ * does not stays plain until the final pass. The cache only grows during a
+ * stream, so a block left out once is left out on every frame, and a block
+ * highlighted once is a hit on every frame after: no block is highlighted
+ * twice, and memory stays under the ceiling plus one block's markup.
  */
 const streamedBlocks = new Map<string, { html: string; className: string }>()
-const STREAMED_BLOCKS_MAX = 64
-const STREAMED_CHARS_MAX = 1_000_000
+const STREAMED_CHARS_MAX = 4_000_000
+let streamedCharsMax = STREAMED_CHARS_MAX
 let streamedChars = 0
 
-function forgetOldestStreamedBlock(): void {
-  const oldest = streamedBlocks.entries().next().value
-  if (!oldest) return
-  streamedBlocks.delete(oldest[0])
-  streamedChars -= oldest[0].length + oldest[1].html.length
-}
-
 function highlightOnce(code: HTMLElement): void {
+  // Already marked: not highlighted here, so nothing of it is kept.
+  if (code.dataset.highlighted) return
   const key = JSON.stringify([
     code.className,
     (code.parentNode as Element | null)?.className ?? '',
@@ -500,28 +517,27 @@ function highlightOnce(code: HTMLElement): void {
     code.dataset.highlighted = 'yes'
     return
   }
+  if (streamedChars + key.length > streamedCharsMax) return
   try {
     hljs.highlightElement(code)
   } catch {
     // Unknown language aliases degrade to readable, unhighlighted code.
   }
+  // Unmarked before the call, so `yes` means highlightElement wrote this HTML.
   if (code.dataset.highlighted !== 'yes') return
-  const size = key.length + code.innerHTML.length
-  if (size > STREAMED_CHARS_MAX) return
-  while (
-    streamedBlocks.size >= STREAMED_BLOCKS_MAX ||
-    (streamedBlocks.size > 0 && streamedChars + size > STREAMED_CHARS_MAX)
-  ) {
-    forgetOldestStreamedBlock()
-  }
   streamedBlocks.set(key, { html: code.innerHTML, className: code.className })
-  streamedChars += size
+  streamedChars += key.length + code.innerHTML.length
 }
 
 /** Empty the streaming cache: a stream started, ended or was dropped. */
 export function resetStreamingHighlight(): void {
   streamedBlocks.clear()
   streamedChars = 0
+}
+
+/** Set the streaming cache's ceiling (the default when omitted), for tests. */
+export function setStreamingHighlightCeiling(chars = STREAMED_CHARS_MAX): void {
+  streamedCharsMax = chars
 }
 
 /** What the streaming cache holds, for tests. */

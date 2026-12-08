@@ -38,9 +38,11 @@ import {
   endsInsideOpenFence,
   render,
   resetStreamingHighlight,
+  setStreamingHighlightCeiling,
   streamingHighlightCacheSize,
 } from './markdown'
 import { createStreamController } from './transcript/stream'
+import * as qr from '@/lib/qr'
 // The desktop bundle runs the chat's registrations first, then loads the file
 // viewer's grammars onto the same core (Files, Changes): the chat guesses
 // among all of them, and the order breaks ties between equal guesses.
@@ -60,6 +62,8 @@ mainHljs.registerLanguage('json', json)
 mainHljs.registerLanguage('python', python)
 mainHljs.registerLanguage('typescript', typescript)
 mainHljs.registerLanguage('yaml', yaml)
+// lib/code-highlight.ts's list, in its order: a grammar added there must be
+// added here too, or the "same order" test below fails.
 const MAIN_FILE_VIEWER_LANGUAGES = {
   bash,
   c,
@@ -360,6 +364,17 @@ describe('bindStreamingHighlight', () => {
     expect(el.querySelector('pre code')?.children).toHaveLength(0)
   })
 
+  it('draws each QR image once per flush', () => {
+    const spy = vi.spyOn(qr, 'qrDataUrl')
+    const source = `![pay](agentos-qr:0x${token()})\n\n\`\`\`ts\nconst a = 1\n`
+    const el = document.createElement('div')
+    el.innerHTML = render(source)
+    bindStreamingHighlight(el, source)
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(el.querySelector('img')?.getAttribute('src')).toMatch(/^data:image\/svg\+xml;base64,/)
+    expect(el.querySelector('pre code')?.dataset.highlighted).toBeUndefined()
+  })
+
   it('reuses the first highlighting of a block on later flushes', () => {
     const spy = vi.spyOn(sharedHljs, 'highlightElement')
     const source = `\`\`\`json\n{ "id": "${token()}" }\n\`\`\`\n`
@@ -382,24 +397,45 @@ describe('the streaming cache', () => {
     bindStreamingHighlight(el, source)
   }
 
-  it('keeps a bounded number of blocks', () => {
-    for (let i = 0; i < 300; i += 1) flushBlock(`const n${i} = ${i}`)
-    expect(streamingHighlightCacheSize().blocks).toBeLessThanOrEqual(64)
+  describe('under a small ceiling', () => {
+    // The default ceiling holds megabytes; the rule is the same at 400.
+    beforeEach(() => setStreamingHighlightCeiling(400))
+    afterEach(() => setStreamingHighlightCeiling())
+
+    it('stops highlighting new blocks once full, and keeps what it has', () => {
+      const spy = vi.spyOn(sharedHljs, 'highlightElement')
+      const texts = Array.from({ length: 20 }, (_, i) => `const n${i} = ${i}`)
+      for (let frame = 0; frame < 3; frame += 1) for (const text of texts) flushBlock(text)
+      const { blocks, chars } = streamingHighlightCacheSize()
+      expect(blocks).toBeGreaterThan(0)
+      expect(blocks).toBeLessThan(texts.length)
+      // Under the ceiling plus the last block's markup.
+      expect(chars).toBeLessThan(400 + 200)
+      // Every block was highlighted at most once over the three frames.
+      expect(spy).toHaveBeenCalledTimes(blocks)
+    })
+
+    it('leaves a block larger than the ceiling plain, in its final box', () => {
+      const spy = vi.spyOn(sharedHljs, 'highlightElement')
+      const source = `\`\`\`ts\n// ${'a'.repeat(500)}\n\`\`\`\n`
+      const el = document.createElement('div')
+      el.innerHTML = render(source)
+      bindStreamingHighlight(el, source)
+      const code = el.querySelector<HTMLElement>('pre code')
+      expect(spy).not.toHaveBeenCalled()
+      expect(code?.children).toHaveLength(0)
+      expect(code?.classList.contains('hljs')).toBe(true)
+      expect(streamingHighlightCacheSize()).toEqual({ blocks: 0, chars: 0 })
+    })
   })
 
-  // One long comment line each: a single span, so highlight.js stays cheap
-  // here (thousands of short lines make jsdom's highlightElement crawl).
-  it('keeps a bounded amount of text', () => {
-    const long = 'a'.repeat(200_000)
-    for (let i = 0; i < 6; i += 1) flushBlock(`// ${i} ${long}`)
-    const { blocks, chars } = streamingHighlightCacheSize()
-    expect(chars).toBeLessThanOrEqual(1_000_000)
-    expect(blocks).toBeGreaterThan(0)
-    expect(blocks).toBeLessThan(6)
-  })
-
-  it('does not keep a block larger than the whole budget', () => {
-    flushBlock(`// ${'a'.repeat(600_000)}`)
+  it('keeps nothing from a block that came in already marked highlighted', () => {
+    const spy = vi.spyOn(sharedHljs, 'highlightElement')
+    const el = document.createElement('div')
+    el.innerHTML =
+      '<pre><code class="language-ts" data-highlighted="yes"><b>not</b> from hljs</code></pre>'
+    bindStreamingHighlight(el, '')
+    expect(spy).not.toHaveBeenCalled()
     expect(streamingHighlightCacheSize()).toEqual({ blocks: 0, chars: 0 })
   })
 
@@ -482,6 +518,21 @@ describe('streaming a reply', () => {
     expect(streamed).toHaveLength(2)
     for (const [code] of streamed) expect(code.className).toMatch(/language-(bash|yaml)/)
     expect(segment.querySelectorAll('pre code[data-highlighted="yes"]')).toHaveLength(3)
+  })
+
+  it('highlights each of more than 64 finished blocks once over the whole stream', () => {
+    const t = token()
+    const count = 70
+    const reply = Array.from({ length: count }, (_, i) => `\`\`\`ts\nn${i}${t}\n\`\`\`\n`).join('')
+    const spy = vi.spyOn(sharedHljs, 'highlightElement')
+    // Two blocks a frame: the last few frames re-render more than 64 finished
+    // blocks, which a cache that evicts would highlight again on each of them.
+    streamReply(reply, count / 2)
+    const calls = spy.mock.calls
+    // The final pass highlights every block once more, as main does.
+    const streamed = calls.slice(0, calls.length - count)
+    expect(streamed).toHaveLength(count)
+    expect(new Set(streamed.map(([code]) => code.textContent)).size).toBe(count)
   })
 
   it('streams through bindHighlight when a renderer has no streaming variant', () => {
