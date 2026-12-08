@@ -1022,7 +1022,8 @@ class TaskRuntime:
             deferred_input=deferred_input,
             idempotency_key=idempotency_key or None,
         )
-        if run_kind == run_kinds.SUBAGENT:
+        if run_kind in _CHILD_RUN_KINDS:
+            # A subagent or a coding harness: either one's result wakes its parent.
             self._note_owner_spawn(envelope)
         async with self._state_lock:
             # A message arriving behind a turn that waits or runs may correct it
@@ -1560,14 +1561,16 @@ class TaskRuntime:
             )
 
     def _note_owner_spawn(self, child: RouteEnvelope) -> None:
-        """Remember the console turn that spawned subagent route *child*, when it is yours.
+        """Remember the console turn that spawned child route *child*, when it is yours.
 
-        The child carries the ceiling captured from the turn that spawned it. When
-        that turn runs on a console session (Web, desktop or CLI) and the ceiling
-        holds a live console root (``authority.ceiling_root``: the turn was your own,
-        or itself a wake of a chain you started), the wake that later resumes the
-        session is built from the turn's route and that ceiling (:meth:`_owner_spawn`)
-        instead of a bare system route. Work anyone else spawned records nothing.
+        *child* is the route of a subagent or of an ACP coding harness (both are
+        queued on a subagent route). It carries the ceiling captured from the turn
+        that spawned it. When that turn runs on a console session (Web, desktop or
+        CLI) and the ceiling holds a live console root (``authority.ceiling_root``:
+        the turn was your own, or itself a wake of a chain you started), the wake
+        that later resumes the session is built from the turn's route and that
+        ceiling (:meth:`_owner_spawn`) instead of a bare system route. Work anyone
+        else spawned records nothing.
         """
         parent_task_id = child.metadata.get("parent_task_id")
         parent = self._tasks.get(parent_task_id) if isinstance(parent_task_id, str) else None

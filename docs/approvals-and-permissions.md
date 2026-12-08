@@ -846,10 +846,15 @@ When nobody can answer (an unattended cron run, or a chat that is not
 with `ACP_PERMISSION_PROMPT_UNAVAILABLE`, `deny` rejects the prompt and lets
 the harness continue. Questions are always declined when nobody can answer.
 
-Choosing **Always** (or **Bypass**) on an `acp` prompt remembers the grant for
+Choosing **Always** on an `acp` prompt remembers the grant for
 that harness session only, per tool kind and, for commands, per program and
 subcommand (`git log`): it never changes the session's elevated mode and is
-forgotten when the harness session closes. Interpreters, shells, package
+forgotten when the harness session closes. **Allow and switch to Auto** on an
+`acp` prompt remembers the same grant and also runs the rest of that harness
+turn under `auto`, so its ordinary edits and commands stop asking while a
+command that cannot be taken back still asks; it changes that harness session
+only, never the mode of the chat showing the prompt, and ends with the turn
+([ACP agents](acp-agents.md#permission-modes)). Interpreters, shells, package
 runners (`npx`, `uvx`, `uv run`), `make`, `docker`, `curl`, `rm`-style
 programs and `git push`/`reset`/`clean`/`checkout`/`restore` are never
 remembered and always ask ([ACP agents](acp-agents.md#permission-modes)). Forms are asked at most three

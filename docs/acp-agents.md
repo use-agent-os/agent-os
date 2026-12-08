@@ -412,6 +412,9 @@ The mode is worked out from the turn every time it is read (at spawn, and at
 the start of every later turn of the session) and is never written to the
 config file, a job or the session row, so `/permissions ask` reaches a running
 harness session on its next turn and switching back to Auto lifts it again.
+When the harness reports back, the turn that wakes your console session is
+part of the chain you started, so a follow-up your agent sends the harness
+from it follows the same mode as the spawn did.
 The turn's mode is its own after its caps: your direct message is never above
 Auto, and a subagent never above what the chain's first turn had. In order,
 the mode of such a harness is a gateway-wide `deny-all`, else the agent's
@@ -508,6 +511,18 @@ The program is recognised by its file name, lower-cased and without an
 link points to, so `C:/Tools/Python.EXE`, `npx.cmd` and a link named `ls` to
 `python3` all ask. A grant remembered before this rule never answers one of
 these prompts.
+
+Answering an `ask` or `approve-reads` prompt with **Allow and switch to Auto**
+allows that call and runs the rest of that harness turn under `auto` (the
+table above): its later edits and ordinary commands no longer ask, the
+compound commands Always allow cannot remember included, and a command that
+cannot be taken back still comes to you. It switches that one harness session,
+never the permission mode of the chat that shows the prompt, and it ends with
+the turn: the session's next turn starts under the mode its own route gives
+it. The answer is not offered, and changes nothing if a client sends it
+anyway, on a prompt of a turn already under `auto`, of a locked browser chat's
+harness (only unlocking the chat lifts that), or of a scheduled job's harness
+(the job's mode is fixed).
 
 With `ask` and nobody able to answer (cron, unattended runs),
 `non_interactive_permissions = "fail"` fails the turn with
