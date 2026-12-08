@@ -122,7 +122,11 @@ needs from you).
 
 - **continue** queues an internal turn on the same session through the normal
   task queue. A message you send meanwhile runs first and is judged when it
-  finishes, so you can steer at any time.
+  finishes, so you can steer at any time. On your console the goal's turns
+  run under your permission mode, as the turn they follow did: the first one
+  when you typed `/goal` there, each later one when the turn before it was
+  yours or the goal's own. After a turn anyone else ran on the session, and
+  after a gateway restart, the next one has no mode.
 - **done** stops and posts a short status line. **blocked** stops and asks you;
   answer, then `/goal resume`.
 - Limits: `--max-turns N` (default 20, at most 100) and an optional
@@ -622,8 +626,11 @@ it is not also sent as a message.
   only through `sessions_yield(task_id=...)`; one still pending when the run
   ends is dropped.
 - **The reply runs with the asker's authority.** The turn the reply starts has
-  the tool access the asking turn had, not the answering session's. When the
-  asking turn is no longer on record (its task row was pruned), the turn the
+  the tool access the asking turn had, not the answering session's. A reply
+  to a console turn of yours is a turn of your chain, at that turn's
+  permission mode, like the wake after a subagent it spawned (see
+  [What a turn inherits](approvals-and-permissions.md#what-a-turn-inherits)).
+  When the asking turn is no longer on record (its task row was pruned), the turn the
   reply starts can read and answer but runs no tools.
 - **A reply to a chat.** When a person's turn in Telegram, Slack or another
   channel asked and ended before the answer came, the turn the reply starts
@@ -957,7 +964,9 @@ allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
   continuation turn runs, under the ceiling of the turn that spawned the
   child, started the command or set (or last refined) the goal. The ceiling
   is kept with the task record and the goal, so it survives a gateway
-  restart; a wake for a child one of your own turns spawned stays yours.
+  restart; a wake for a child one of your own turns spawned stays yours, and
+  so do a reply to a request your console turn sent and the next turn of a
+  goal that follows a console turn of yours.
   Text queued in `collect` mode with a different ceiling is never merged into
   a pending turn. A wake or continuation turn never starts from more than the
   turn behind it, and one whose origin carried no ceiling carries none.

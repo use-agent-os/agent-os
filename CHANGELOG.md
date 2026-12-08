@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Fixed
+- **A reply to your console and a goal's next turn keep your permission mode**
+  (#4331): the reply to a request your console turn sent another session,
+  arriving after that turn ended, and every turn of a `/goal` on your console
+  used to run with no mode, so a coding harness they messaged asked before
+  every command under Auto. Both are now turns of your chain, under the
+  ceiling of the turn they follow from, like the wake after a subagent
+  reports. Turns anyone else started, and anything after a gateway restart,
+  are unchanged. `docs/approvals-and-permissions.md` gains a table of what
+  every such turn inherits.
 - **A follow-up to a coding harness keeps the mode of the turn that spawned
   it** (#4329): when a harness you started from the console reports back, the
   turn that wakes your session is part of your chain again, as it already was

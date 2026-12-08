@@ -60,10 +60,19 @@ def build_goal_service(
         provenance: dict[str, Any],
         key: str,
         authority: dict[str, Any] | None = None,
+        follows: Any = None,
     ) -> Any:
         runtime = task_runtime_ref()
         if runtime is None:
             raise RuntimeError("task runtime is not ready")
+        # What the turn follows from: the turn that just ended on the session
+        # (its id), or the console route ``/goal`` was typed on. The runtime
+        # builds the turn from it only when it is yours at the console.
+        standing: dict[str, Any] = {}
+        if isinstance(follows, str):
+            standing["owner_turn_id"] = follows
+        elif follows is not None:
+            standing["console_route"] = follows
         # The ceiling stored with the goal (stored route-metadata form), if the
         # turn that set it ran on someone else's behalf.
         ceiling = (
@@ -72,7 +81,7 @@ def build_goal_service(
             else None
         )
         return await runtime.send(
-            session_key, text, provenance, idempotency_key=key, authority=ceiling
+            session_key, text, provenance, idempotency_key=key, authority=ceiling, **standing
         )
 
     async def read_transcript(session_key: str, n: int) -> list[dict[str, Any]]:
