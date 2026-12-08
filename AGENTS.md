@@ -268,6 +268,16 @@ Docs live in `docs/` (`docs/README.md` is the index); helper scripts in `scripts
   `write_stdout()` for a single result payload; pass `**SUBPROCESS_UTF8` to a
   `subprocess.run` that decodes a child's output. `tests/test_skill_stdout_utf8.py`
   fails a new script that does neither.
+- **RPC methods have a wire contract.** Each handler module `gateway/rpc_<x>.py`
+  has `gateway/contract/methods/<x>.py` with `SPECS` (params and result
+  models) and `PENDING`. Tests run with `AGENTOS_RPC_CONTRACT=strict`, so a
+  specced method whose handler returns (or accepts) a shape its spec does not
+  describe fails any test that calls it: change the spec with the handler. A
+  method added to `frontend/src/lib/required-methods.ts` or the desktop list
+  needs a `PENDING` entry or a spec. After changing a spec, run
+  `uv run python scripts/protocol_schema.py write` and commit the JSON. A field
+  the handler reads under two spellings (`taskId` / `task_id`) is listed as
+  two optional fields.
 
 ## Commits & PRs
 
