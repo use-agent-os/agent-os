@@ -37,6 +37,7 @@ from agentos.acp.types import (
     PermissionRequest,
 )
 from agentos.application.approval_denial import denial_message
+from agentos.application.approval_events import MODE_SWITCH_PARAMS_KEY, NO_MODE_SWITCH_KEY
 from agentos.permission_modes import is_irreversible_command
 from agentos.util.bounded_registry import BoundedRegistry
 
@@ -565,6 +566,11 @@ def reject_decision(options: list[PermissionOptionInfo]) -> PermissionDecision:
     return picked if picked is not None else "cancel"
 
 
+#: Modes that ask a person about ordinary edits and commands: the ones your
+#: answer "Allow and switch to Auto" loosens for the rest of a harness turn.
+_SWITCHABLE_MODES = frozenset({"ask", "approve-reads"})
+
+
 class ApprovalQueuePermissionBridge:
     """:class:`~agentos.acp.types.PermissionBridge` over ``ApprovalQueue``.
 
@@ -610,6 +616,19 @@ class ApprovalQueuePermissionBridge:
             name="ApprovalQueuePermissionBridge._requesters",
             session_of=lambda key, _value: key,
         )
+        #: harness sessions whose running turn you answered "Allow and switch to
+        #: Auto" in: an asking mode reads as ``auto`` (:meth:`mode_for`) until
+        #: the next turn binds the session.
+        self._auto_switched: BoundedRegistry[str, bool] = BoundedRegistry(
+            name="ApprovalQueuePermissionBridge._auto_switched",
+            session_of=lambda key, _value: key,
+        )
+        #: harness sessions whose turn an answer may not switch to ``auto`` (a
+        #: capped turn, a scheduled job's fixed mode): their prompts say so.
+        self._no_mode_switch: BoundedRegistry[str, bool] = BoundedRegistry(
+            name="ApprovalQueuePermissionBridge._no_mode_switch",
+            session_of=lambda key, _value: key,
+        )
 
     # ------------------------------------------------------------------
     # session bookkeeping
@@ -624,6 +643,7 @@ class ApprovalQueuePermissionBridge:
         requester_ctx: Any = None,
         requested_by: tuple[str, str] | None = None,
         reject_unanswered: bool = False,
+        mode_switch: bool = True,
     ) -> None:
         """Record a session's effective mode and whether a human can answer.
 
@@ -637,11 +657,22 @@ class ApprovalQueuePermissionBridge:
         fixed mode does not approve is rejected (the harness goes on without
         that edit or command) instead of failing the turn. Each bind sets it
         anew, so a later turn outside the job's run does not keep it.
+        ``mode_switch`` is whether your answer "Allow and switch to Auto" may
+        run the rest of this turn under ``auto`` (:meth:`switch_to_auto`):
+        ``False`` for a turn whose mode something other than the config holds
+        down (a locked browser chat's cap, a scheduled job's fixed mode). A
+        switch made in an earlier turn ends here: every turn is bound by its
+        own route.
         """
         if reject_unanswered:
             self._reject_unanswered[session_key] = True
         else:
             self._reject_unanswered.pop(session_key, None)
+        self._auto_switched.pop(session_key, None)
+        if mode_switch and not reject_unanswered:
+            self._no_mode_switch.pop(session_key, None)
+        else:
+            self._no_mode_switch[session_key] = True
         if permission_mode:
             self._session_modes[session_key] = permission_mode
         if requested_by is not None:
@@ -658,6 +689,8 @@ class ApprovalQueuePermissionBridge:
         self._remembered.pop(session_key, None)
         self._requesters.pop(session_key, None)
         self._reject_unanswered.pop(session_key, None)
+        self._auto_switched.pop(session_key, None)
+        self._no_mode_switch.pop(session_key, None)
 
     def remembered(self, session_key: str) -> set[tuple[str, str]]:
         return set(self._remembered.get(session_key) or ())
@@ -678,7 +711,41 @@ class ApprovalQueuePermissionBridge:
         self._remembered[request.session_key] = grants
 
     def mode_for(self, session_key: str) -> str:
-        return self._session_modes.get(session_key) or self._mode or self._config.permission_mode
+        mode = self._session_modes.get(session_key) or self._mode or self._config.permission_mode
+        if mode in _SWITCHABLE_MODES and self._auto_switched.get(session_key):
+            return "auto"
+        return mode
+
+    def can_switch_to_auto(self, session_key: str) -> bool:
+        """Whether "Allow and switch to Auto" would change this session's turn.
+
+        Only a mode that asks about ordinary work can be switched (``ask``,
+        ``approve-reads``): ``auto`` already asks only about what cannot be
+        taken back, and nothing else asks. Never a turn bound with
+        ``mode_switch=False`` (:meth:`bind_session`).
+        """
+        if self._no_mode_switch.get(session_key):
+            return False
+        return self.mode_for(session_key) in _SWITCHABLE_MODES
+
+    def switch_to_auto(self, request: PermissionRequest) -> bool:
+        """Run the rest of the session's turn under ``auto``; ``False`` when it may not.
+
+        Your answer "Allow and switch to Auto" to one of its prompts. From the
+        next prompt on, the bridge answers as ``auto`` does: ordinary edits and
+        commands are allowed, a command that cannot be taken back still asks.
+        Only this harness session, and only until its next turn is bound.
+        """
+        if not self.can_switch_to_auto(request.session_key):
+            return False
+        self._auto_switched[request.session_key] = True
+        log.info(
+            "acp.permission.switched_to_auto",
+            session_key=request.session_key,
+            agent_id=request.agent_id,
+            tool_call_id=request.tool_call_id,
+        )
+        return True
 
     def _queue(self) -> ApprovalQueue:
         source = self._queue_source
@@ -834,6 +901,10 @@ class ApprovalQueuePermissionBridge:
                 f"harness session {request.session_key}] {title}"
             )
             extra = {"requested_by_agent": agent, "requested_by_session": requester_key}
+        if not self.can_switch_to_auto(request.session_key):
+            # "Allow and switch to Auto" would change nothing here (the turn is
+            # already ``auto``, or its mode is held down): do not offer it.
+            extra[NO_MODE_SWITCH_KEY] = True
         return {
             **extra,
             "session_key": request.session_key,
@@ -903,6 +974,10 @@ class ApprovalQueuePermissionBridge:
                 said = denial_message(entry.params, "")
                 request.denial = said or None
             return self._log(request, mode, reject_decision(options), source=source)
+        if entry is not None and entry.params.get(MODE_SWITCH_PARAMS_KEY) is True:
+            # "Allow and switch to Auto": the turn's later prompts are answered
+            # as ``auto`` answers them, whether or not this one can be remembered.
+            self.switch_to_auto(request)
         if entry is not None and entry.params.get("rememberDecision"):
             self.remember(request)
         return self._log(request, mode, allow_decision(options), source="operator")

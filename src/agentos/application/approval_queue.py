@@ -19,6 +19,8 @@ from agentos.application.approval_denial import DENIAL_PARAMS_KEY
 from agentos.application.approval_events import (
     APPROVAL_REQUESTED,
     APPROVAL_RESOLVED,
+    MODE_SWITCH_PARAMS_KEY,
+    NO_MODE_SWITCH_KEY,
     approval_needs_a_person,
     approval_once_only,
     approval_requested_payload,
@@ -165,10 +167,13 @@ SESSION_REMEMBER_NAMESPACES = frozenset({"acp"})
 #: remembered as an "always allow" intent).
 NO_ELEVATION_NAMESPACES = frozenset({"acp", "acp_elicitation", "flow"})
 #: ``params`` keys only :meth:`ApprovalQueue.resolve` writes: what the answer
-#: was (the elevation it carried, "remember for this session", who denied it
-#: and why). A request arrives without them; one that names them had them
-#: dropped, so a caller cannot answer its own prompt in advance.
-GATEWAY_OWNED_PARAMS = frozenset({"elevatedMode", "rememberDecision", DENIAL_PARAMS_KEY})
+#: was (the elevation it carried, "remember for this session", the harness's
+#: switch to Auto, who denied it and why). A request arrives without them; one
+#: that names them had them dropped, so a caller cannot answer its own prompt
+#: in advance.
+GATEWAY_OWNED_PARAMS = frozenset(
+    {"elevatedMode", "rememberDecision", MODE_SWITCH_PARAMS_KEY, DENIAL_PARAMS_KEY}
+)
 
 
 class ApprovalQueue:
@@ -620,14 +625,17 @@ class ApprovalQueue:
             allow_always = remember_intent = False
             elevated_mode = None
         if entry.namespace in NO_ELEVATION_NAMESPACES:
-            # An ACP prompt is not an exec prompt: "bypass" on it means "stop
-            # asking for this harness session", never "elevate the session".
-            if (
-                approved
-                and entry.namespace in SESSION_REMEMBER_NAMESPACES
-                and (allow_always or remember_intent or elevated_mode in ("bypass", "full"))
-            ):
-                params["rememberDecision"] = True
+            # An ACP prompt is not an exec prompt: a mode switch on it means
+            # "stop asking for this harness session" (the bridge then runs that
+            # one harness session under ``auto``), never "elevate the session".
+            # A prompt marked ``noModeSwitch`` said the switch would change
+            # nothing, so it is taken as the plain "remember this" it always was.
+            if approved and entry.namespace in SESSION_REMEMBER_NAMESPACES:
+                switch = elevated_mode in ("bypass", "full")
+                if allow_always or remember_intent or switch:
+                    params["rememberDecision"] = True
+                if switch and params.get(NO_MODE_SWITCH_KEY) is not True:
+                    params[MODE_SWITCH_PARAMS_KEY] = True
             elevated_mode = None
         if approved and elevated_mode in VALID_ELEVATED_MODES:
             params["elevatedMode"] = elevated_mode

@@ -54,6 +54,13 @@ def approval_once_only(namespace: str, params: Any) -> bool:
 NO_ALWAYS_ALLOW_KEY = "noAlwaysAllow"
 NO_MODE_SWITCH_KEY = "noModeSwitch"
 
+#: ``params`` key the queue sets on an approved ``acp`` prompt answered with
+#: "Allow and switch to Auto" (``ApprovalQueue.resolve``, which alone writes
+#: it): the harness session that asked runs under ``auto`` from then on (the
+#: ACP permission bridge reads it). Never the elevated mode of the session the
+#: prompt is shown in, and never set for a prompt marked ``noModeSwitch``.
+MODE_SWITCH_PARAMS_KEY = "modeSwitch"
+
 
 #: ``params`` key the gateway sets on a row a program asked for over RPC
 #: (``exec.approval.request``, ``plugin.approval.request``), never taken
@@ -382,6 +389,7 @@ __all__ = [
     "APPROVAL_REQUESTED",
     "APPROVAL_RESOLVED",
     "GATE_SET_PARAMS",
+    "MODE_SWITCH_PARAMS_KEY",
     "NO_ALWAYS_ALLOW_KEY",
     "NO_MODE_SWITCH_KEY",
     "ONCE_ONLY_NAMESPACES",

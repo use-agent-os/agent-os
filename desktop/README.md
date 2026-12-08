@@ -369,13 +369,24 @@ wave → waiting → run → review → idle).
   (listed under `img-src` in the renderer CSP) so a 2 MB sheet never crosses
   IPC and the image cache does its job.
 - `stores/pet.ts` derives the state from what the app already tracks: a turn
-  streaming (`useLive`), approvals pending, the gateway in error, and
-  `task.succeeded` / `task.failed` / `task.timeout` beats that hold ~3 s.
+  streaming (`useLive`) and what it is doing (`session.event.thinking` →
+  review, `tool_use_start` until its `tool_result` → run), approvals pending,
+  the gateway in error, and `task.succeeded` / `task.failed` /
+  `task.timeout` beats that hold ~3 s. Bigger news jumps: a confirmed
+  `trading.order.finished`, a successful `cron.run.finished`, a `flows.run`
+  that is `done` (their failures play failed). A news event also puts a line
+  in a speech bubble for ~4 s; with no news the bubble says the gateway is
+  down or that approvals are waiting. An idle pet fidgets (a wave or a jump)
+  every 1.5–4 min.
 - `components/pet/PetOverlay.tsx` paints it: one `<button>` whose
   background-position steps across the row (petdex's own `steps()` CSS),
   draggable (the spot is remembered as a fraction of the window's free
   space, so a resized window carries the pet along and never strands it
-  off screen; see `components/pet/logic.ts`), click to wave. Sheets are left-packed
+  off screen; see `components/pet/logic.ts`) and running the way she is
+  pulled (the sheet's `running-left` / `running-right` rows), click to wave,
+  three quick clicks to jump. A run steps faster with more turns streaming
+  at once (`petLoopMs`), and failed plays its whole row once and holds the
+  last frame (`petPlaysOnce`) instead of looping six frames. Sheets are left-packed
   (a wave may have 4 frames, a jump 5), so the sheet is decoded once on a
   canvas to count each row's real frames (`rowFrameCounts`) and only those
   are stepped; the scheme is CORS-open for that pixel read. Frame sizes are

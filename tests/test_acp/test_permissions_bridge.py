@@ -264,6 +264,171 @@ async def test_bypass_in_web_ui_remembers_without_elevating(tmp_path) -> None:
     queue.close()
 
 
+# -- "Allow and switch to Auto" ------------------------------------------------
+
+#: What a coding harness usually runs: a compound command no "always" can
+#: remember (``remember_key`` is ``None`` for a pipe), so each one used to ask.
+_PIPED = "gh run view 1 --json status | jq -r .status"
+_PIPED_TOO = "gh release view v1 | head -5"
+
+
+async def _answer(bridge, queue, request, seen: set[str], **answer):
+    """Decide *request*, answer the prompt it raises, return (decision, row)."""
+    task = asyncio.create_task(bridge.decide(request))
+    row = await next_pending(queue, ACP_APPROVAL_NAMESPACE, seen=seen)
+    queue.resolve(row["id"], answer.pop("approved", True), **answer)
+    return await task, row
+
+
+async def test_switch_to_auto_stops_asking_for_the_rest_of_the_turn(tmp_path) -> None:
+    session = "agent:main:acp:0123abcd"
+    bridge, queue = _bridge(tmp_path)
+    bridge.bind_session(session, permission_mode="ask")
+    seen: set[str] = set()
+
+    decision, row = await _answer(
+        bridge, queue, perm_request(title=_PIPED), seen, elevated_mode="bypass"
+    )
+
+    assert decision == "allow_once"
+    assert "noModeSwitch" not in row["params"]
+    # The harness session is switched, never the mode of a session of yours.
+    assert bridge.mode_for(session) == "auto"
+    assert queue.get_elevated_mode(session) is None
+    assert bridge.remembered(session) == set()
+    # Ordinary work no longer asks, compound commands and edits included.
+    assert await bridge.decide(perm_request(title=_PIPED_TOO)) == "allow_once"
+    assert await bridge.decide(perm_request(tool_kind="edit", title="Edit a.py")) == "allow_once"
+    assert queue.list_pending(ACP_APPROVAL_NAMESPACE) == []
+
+    # What cannot be taken back still asks, and that prompt offers no switch.
+    decision, row = await _answer(
+        bridge, queue, perm_request(title="rm -rf build"), seen, approved=False
+    )
+    assert decision == "reject_once"
+    assert row["params"]["noModeSwitch"] is True
+
+    # Another harness session is untouched.
+    other = perm_request(session_key="agent:main:acp:ffff0000", title=_PIPED)
+    decision, _ = await _answer(bridge, queue, other, seen, approved=False)
+    assert decision == "reject_once"
+    queue.close()
+
+
+async def test_switch_to_auto_ends_with_the_turn(tmp_path) -> None:
+    session = "agent:main:acp:0123abcd"
+    bridge, queue = _bridge(tmp_path)
+    bridge.bind_session(session, permission_mode="ask")
+    seen: set[str] = set()
+    await _answer(bridge, queue, perm_request(title=_PIPED), seen, elevated_mode="bypass")
+    assert bridge.mode_for(session) == "auto"
+
+    # The next turn binds the session by its own route: the switch is not kept.
+    bridge.bind_session(session, permission_mode="ask")
+
+    assert bridge.mode_for(session) == "ask"
+    decision, _ = await _answer(bridge, queue, perm_request(title=_PIPED_TOO), seen, approved=False)
+    assert decision == "reject_once"
+    queue.close()
+
+
+async def test_switch_to_auto_lifts_approve_reads_too(tmp_path) -> None:
+    session = "agent:main:acp:0123abcd"
+    bridge, queue = _bridge(tmp_path, permission_mode="approve-reads")
+    edit = perm_request(tool_kind="edit", title="Edit a.py")
+
+    decision, _ = await _answer(bridge, queue, edit, set(), elevated_mode="bypass")
+
+    assert decision == "allow_once"
+    assert bridge.mode_for(session) == "auto"
+    assert await bridge.decide(perm_request(title=_PIPED)) == "allow_once"
+    queue.close()
+
+
+@pytest.mark.parametrize("held", ["capped", "scheduled-job"])
+async def test_a_turn_whose_mode_is_held_down_is_not_switched(tmp_path, held: str) -> None:
+    """A locked browser chat's cap and a scheduled job's fixed mode outrank an answer."""
+    session = "agent:main:acp:0123abcd"
+    bridge, queue = _bridge(tmp_path)
+    if held == "capped":
+        bridge.bind_session(session, permission_mode="ask", mode_switch=False)
+    else:
+        bridge.bind_session(
+            session, permission_mode="ask", interactive=True, reject_unanswered=True
+        )
+    seen: set[str] = set()
+
+    decision, row = await _answer(
+        bridge, queue, perm_request(title=_PIPED), seen, elevated_mode="bypass"
+    )
+
+    assert decision == "allow_once"
+    # The prompt said so, so no console offers the switch ...
+    assert row["params"]["noModeSwitch"] is True
+    # ... and a client that sends it anyway changes nothing.
+    assert "modeSwitch" not in queue.get(row["id"]).params
+    assert bridge.mode_for(session) == "ask"
+    decision, _ = await _answer(bridge, queue, perm_request(title=_PIPED_TOO), seen, approved=False)
+    assert decision == "reject_once"
+    queue.close()
+
+
+async def test_always_allow_alone_never_switches_the_mode(tmp_path) -> None:
+    session = "agent:main:acp:0123abcd"
+    bridge, queue = _bridge(tmp_path)
+    seen: set[str] = set()
+
+    decision, row = await _answer(
+        bridge, queue, perm_request(title=_PIPED), seen, allow_always=True
+    )
+
+    assert decision == "allow_once"
+    assert "modeSwitch" not in queue.get(row["id"]).params
+    assert bridge.mode_for(session) == "ask"
+    decision, _ = await _answer(bridge, queue, perm_request(title=_PIPED_TOO), seen, approved=False)
+    assert decision == "reject_once"
+    queue.close()
+
+
+async def test_a_prompt_cannot_arrive_already_switched(tmp_path) -> None:
+    """``modeSwitch`` is the queue's to write: a request naming it has it dropped."""
+    queue = make_queue(tmp_path)
+    approval_id = queue.request(
+        namespace=ACP_APPROVAL_NAMESPACE, params={"modeSwitch": True, "title": "x"}
+    )
+
+    assert "modeSwitch" not in queue.get(approval_id).params
+    queue.resolve(approval_id, True)
+    assert "modeSwitch" not in queue.get(approval_id).params
+    queue.close()
+
+
+@pytest.mark.parametrize(("mode_cap", "switchable"), [(None, True), ("ask", False)])
+async def test_a_capped_turn_is_bound_without_the_switch(
+    tmp_path, mode_cap: str | None, switchable: bool
+) -> None:
+    """A locked browser chat's turn (``harness_mode_cap``) keeps asking, whatever is answered."""
+    from agentos.acp.manager import AcpSessionManager
+
+    session = "agent:main:acp:0123abcd"
+    bridge, queue = _bridge(tmp_path)
+    manager = AcpSessionManager(None, config=AcpConfig())
+    manager.permission_bridge = bridge
+
+    manager.bind_permissions_from_origin(
+        session, {"kind": "acp", "permission_mode": "ask", "attended": True}, mode_cap=mode_cap
+    )
+
+    assert bridge.can_switch_to_auto(session) is switchable
+    decision, row = await _answer(
+        bridge, queue, perm_request(title=_PIPED), set(), elevated_mode="bypass"
+    )
+    assert decision == "allow_once"
+    assert (row["params"].get("noModeSwitch") is True) is not switchable
+    assert bridge.mode_for(session) == ("auto" if switchable else "ask")
+    queue.close()
+
+
 async def test_plain_approve_is_not_remembered(tmp_path) -> None:
     bridge, queue = _bridge(tmp_path)
     task = asyncio.create_task(bridge.decide(perm_request()))
