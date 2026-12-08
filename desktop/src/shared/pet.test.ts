@@ -2,8 +2,22 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  PET_COMBO_MS,
+  PET_IDLE_MIN_MS,
+  PET_IDLE_SPREAD_MS,
+  PET_LOOP_MS,
+  PET_ONE_SHOT_FRAME_MS,
+  clickBeat,
   derivePetState,
+  dragDirection,
+  idleFidget,
   isPetSlug,
+  nextTurnActivity,
+  petBubble,
+  petFrames,
+  petLoopMs,
+  petPlaysOnce,
+  summarizeActivity,
   parsePetFolder,
   petStateRow,
   rowFrameCounts,
@@ -148,5 +162,113 @@ describe('petdex sheets', () => {
     expect(isPetSlug('Cache Capy')).toBe(false)
     expect(isPetSlug('../x')).toBe(false)
     expect(isPetSlug('')).toBe(false)
+  })
+})
+
+describe('pet variety', () => {
+  it('runs left and right on a sheet with directional rows, in place on an older one', () => {
+    expect(petStateRow('runRight', 9)).toBe(1)
+    expect(petStateRow('runLeft', 9)).toBe(2)
+    // The legacy 8-row taxonomy has no directional run: plain run instead of idle.
+    expect(petStateRow('runLeft', 8)).toBe(2)
+    expect(petStateRow('runRight', 8)).toBe(2)
+  })
+
+  it('counts the whole row when asked, so a one-shot state keeps its last frames', () => {
+    const geometry = { cols: 8, rows: 2 }
+    // Row 0 has 8 real frames, row 1 has 4.
+    const isBlank = (col: number, row: number) => row === 1 && col >= 4
+    expect(rowFrameCounts(geometry, isBlank)).toEqual([6, 4])
+    expect(rowFrameCounts(geometry, isBlank, geometry.cols)).toEqual([8, 4])
+  })
+
+  it('plays failed once over every frame and caps looping rows at six', () => {
+    expect(petPlaysOnce('failed')).toBe(true)
+    expect(petPlaysOnce('run')).toBe(false)
+    expect(petFrames('failed', 8)).toBe(8)
+    expect(petFrames('runLeft', 8)).toBe(6)
+    expect(petFrames('wave', 4)).toBe(4)
+    expect(petFrames('idle', 0)).toBe(1)
+  })
+
+  it('speeds the run up with more turns streaming, to a cap', () => {
+    expect(petLoopMs('idle', 6, 5)).toBe(PET_LOOP_MS)
+    expect(petLoopMs('run', 6, 1)).toBe(PET_LOOP_MS)
+    expect(petLoopMs('run', 6, 2)).toBe(Math.round(PET_LOOP_MS / 1.25))
+    expect(petLoopMs('runLeft', 6, 20)).toBe(Math.round(PET_LOOP_MS / 1.75))
+    expect(petLoopMs('wave', 4)).toBe(Math.round((PET_LOOP_MS * 4) / 6))
+    expect(petLoopMs('failed', 8)).toBe(8 * PET_ONE_SHOT_FRAME_MS)
+  })
+
+  it('turns the way the drag pulls, and ignores a wobble', () => {
+    expect(dragDirection(null, 0)).toBe('right')
+    expect(dragDirection(null, -5)).toBe('left')
+    expect(dragDirection('left', 1)).toBe('left')
+    expect(dragDirection('left', 3)).toBe('right')
+  })
+
+  it('waves on a click and jumps on a quick burst of three', () => {
+    const a = clickBeat([], 1000)
+    expect(a.beat).toBe('wave')
+    const b = clickBeat(a.history, 1200)
+    expect(b.beat).toBe('wave')
+    const c = clickBeat(b.history, 1400)
+    expect(c).toEqual({ beat: 'jump', history: [] })
+    // Slow clicks never add up.
+    const slow = clickBeat(clickBeat([0], PET_COMBO_MS).history, PET_COMBO_MS * 2)
+    expect(slow.beat).toBe('wave')
+  })
+
+  it('fidgets after a quiet stretch with a wave or a jump', () => {
+    const draws = [0, 0.2]
+    expect(idleFidget(() => draws.shift()!)).toEqual({ delayMs: PET_IDLE_MIN_MS, beat: 'wave' })
+    const late = [1, 0.9]
+    expect(idleFidget(() => late.shift()!)).toEqual({
+      delayMs: PET_IDLE_MIN_MS + PET_IDLE_SPREAD_MS,
+      beat: 'jump',
+    })
+  })
+
+  it('tracks a turn: thinking, then tools, then the reply', () => {
+    let a = nextTurnActivity(undefined, 'thinking')
+    expect(a).toEqual({ tools: 0, reasoning: true })
+    a = nextTurnActivity(a, 'tool_use_start')
+    a = nextTurnActivity(a, 'tool_use_start')
+    expect(a).toEqual({ tools: 2, reasoning: false })
+    a = nextTurnActivity(a, 'tool_result')
+    expect(summarizeActivity([a])).toEqual({ toolRunning: true, reasoning: false })
+    a = nextTurnActivity(nextTurnActivity(a, 'tool_result'), 'tool_result')
+    expect(a.tools).toBe(0)
+    a = nextTurnActivity(nextTurnActivity(a, 'thinking'), 'text_delta')
+    expect(a).toEqual({ tools: 0, reasoning: false })
+    expect(nextTurnActivity({ tools: 3, reasoning: true }, 'end')).toEqual({
+      tools: 0,
+      reasoning: false,
+    })
+  })
+
+  it('shows review while thinking and run while a tool runs', () => {
+    const { toolRunning, reasoning } = summarizeActivity([
+      { tools: 0, reasoning: true },
+      { tools: 1, reasoning: false },
+    ])
+    expect(derivePetState({ busy: true, reasoning })).toBe('review')
+    expect(derivePetState({ busy: true, reasoning, toolRunning })).toBe('run')
+  })
+
+  it('says the news first, then the gateway, then approvals', () => {
+    const news = { key: 'pet.bubble.trade' }
+    expect(petBubble({ news, gatewayDown: true, approvals: 2 })).toBe(news)
+    expect(petBubble({ news: null, gatewayDown: true, approvals: 2 })).toEqual({
+      key: 'pet.bubble.offline',
+    })
+    expect(petBubble({ news: null, gatewayDown: false, approvals: 1 })).toEqual({
+      key: 'pet.bubble.approval',
+    })
+    expect(petBubble({ news: null, gatewayDown: false, approvals: 3 })).toEqual({
+      key: 'pet.bubble.approvals',
+      vars: { n: 3 },
+    })
+    expect(petBubble({ news: null, gatewayDown: false, approvals: 0 })).toBeNull()
   })
 })

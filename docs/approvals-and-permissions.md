@@ -232,8 +232,12 @@ terminal (`agentos chat`, `agentos agent`), your own direct message with the
 bot, scheduled jobs you created, and the subagents of all of these.
 
 A turn you did not start (a group chat, a direct message from someone else, an
-OpenAI-compatible API request, a queued or wake-up turn) has no mode. It keeps
-the conservative rules it always had: it can edit files in its workspace and run
+OpenAI-compatible API request, a turn another session queued) has no mode. A
+turn that follows from a console turn of yours (the wake after its subagent or
+harness reports, a reply to a request it sent, its goal's next turn) is part of
+your chain and keeps the mode: see [What a turn inherits](#what-a-turn-inherits).
+A turn with no mode keeps the conservative rules it always had: it can edit
+files in its workspace and run
 ordinary commands under the sandbox or tool policy you configured, a warned
 command (`rm`, `pip install`) or a write outside the workspace needs an approval
 nobody there can give, so it fails, and it can never reach a secret file.
@@ -412,6 +416,49 @@ subagent's behalf.
 A child that was refused a tool call still ends its turn, so its completion
 says so: the parent reads `refused_tools=<tool> (<reason>)` beside the child's
 status and passes it up, and the Session tab marks the row.
+
+### What a turn inherits
+
+Every turn that is not a message you typed was caused by another turn: a
+parent's task for a subagent, a message one session sent another, the wake
+after a child reports, a reply, a goal's next turn. This table says what each
+one runs with when the chain started at your console under `auto`. "Yours"
+means the turn follows your mode and what it must ask about asks you; "no
+mode" means the conservative rules of [a turn you did not
+start](#who-the-mode-applies-to), and a coding harness such a turn messages
+falls back to `[acp] permission_mode`.
+
+| The turn | Runs as | Mode |
+| --- | --- | --- |
+| **Parent to child** | | |
+| Your console turn spawns a subagent or a coding harness | The child, in your chain | Yours (a subagent never above `auto`) |
+| Your console turn sends its subagent a follow-up, while it works or after it finished | The subagent again, on the route it was spawned on | Yours |
+| A subagent spawns its own subagent or harness, at any depth | The child, in your chain | Yours, lowered by every turn in between |
+| **Child to parent** | | |
+| A subagent or harness reports back and wakes your console session | A console turn of your chain | Yours |
+| A subagent's own child reports back and wakes the subagent | The subagent again | Yours |
+| The agent sends the harness a follow-up from that wake | The harness, for your chain | Yours |
+| **Between sessions** | | |
+| A subagent sends a sibling subagent a message | The sibling, on the route it was spawned on, under the sender's ceiling | Yours, when both are in your chain |
+| A reply to a request your console turn sent, arriving after that turn ended | A console turn of your chain | Yours |
+| Your console turn sends a message to another chat of yours, or to another agent's main session | A turn nobody is at, under your turn's ceiling | No mode |
+| A subagent sends a message to your console session while it is idle | A turn nobody is at, under the subagent's ceiling | No mode |
+| **Goals** | | |
+| `/goal` typed at your console: its first turn | A console turn of your chain | Yours |
+| A goal's next turn after a turn of yours, or after one of its own turns | A console turn of your chain | Yours |
+| A goal's next turn after a turn anyone else ran on the session | A turn nobody is at | No mode |
+| **Not started at your console** | | |
+| Your own direct message spawns a subagent or harness | The child, in your chain | Your direct message's mode |
+| The wake on your direct-message session after that child reports | A turn nobody is at | No mode |
+| Anything a group chat, a stranger's direct message, an OpenAI-compatible API request or an agent's own connection started, its subagents, wakes and replies included | That caller's turn or its child | No mode |
+| Anything above, after a gateway restart | As it would be for a chain nobody started | No mode |
+
+Three rules hold in every row. A turn never gets more than the turn that caused
+it: its tools, permission mode, sandbox, workspace lockdown and write-deny globs
+are a ceiling on everything that follows. A turn that follows from yours is
+derived work, never your own message: it cannot answer its own prompts, and
+only you do. And who started a chain is recorded by the gateway (in memory,
+which is why a restart ends it), never read from what a model writes.
 
 ## Your Own Direct Message
 
@@ -846,10 +893,15 @@ When nobody can answer (an unattended cron run, or a chat that is not
 with `ACP_PERMISSION_PROMPT_UNAVAILABLE`, `deny` rejects the prompt and lets
 the harness continue. Questions are always declined when nobody can answer.
 
-Choosing **Always** (or **Bypass**) on an `acp` prompt remembers the grant for
+Choosing **Always** on an `acp` prompt remembers the grant for
 that harness session only, per tool kind and, for commands, per program and
 subcommand (`git log`): it never changes the session's elevated mode and is
-forgotten when the harness session closes. Interpreters, shells, package
+forgotten when the harness session closes. **Allow and switch to Auto** on an
+`acp` prompt remembers the same grant and also runs the rest of that harness
+turn under `auto`, so its ordinary edits and commands stop asking while a
+command that cannot be taken back still asks; it changes that harness session
+only, never the mode of the chat showing the prompt, and ends with the turn
+([ACP agents](acp-agents.md#permission-modes)). Interpreters, shells, package
 runners (`npx`, `uvx`, `uv run`), `make`, `docker`, `curl`, `rm`-style
 programs and `git push`/`reset`/`clean`/`checkout`/`restore` are never
 remembered and always ask ([ACP agents](acp-agents.md#permission-modes)). Forms are asked at most three

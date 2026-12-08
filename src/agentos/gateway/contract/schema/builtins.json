@@ -1,0 +1,260 @@
+{
+  "module": "builtins",
+  "methods": {
+    "config.get": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Path"
+          }
+        },
+        "title": "ConfigGetParams",
+        "type": "object"
+      },
+      "result": {}
+    },
+    "gateway.identity.get": {
+      "params": {
+        "additionalProperties": true,
+        "description": "Params of a method that reads none (any object is accepted).",
+        "properties": {},
+        "title": "NoParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "machine_name": {
+            "title": "Machine Name",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "conn_id": {
+            "title": "Conn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine_name",
+          "version",
+          "conn_id"
+        ],
+        "title": "GatewayIdentityResult",
+        "type": "object"
+      }
+    },
+    "health": {
+      "params": {
+        "additionalProperties": true,
+        "description": "Params of a method that reads none (any object is accepted).",
+        "properties": {},
+        "title": "NoParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "uptime_ms": {
+            "title": "Uptime Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "uptime_ms"
+        ],
+        "title": "HealthResult",
+        "type": "object"
+      }
+    },
+    "last-heartbeat": {
+      "params": {
+        "additionalProperties": true,
+        "description": "Params of a method that reads none (any object is accepted).",
+        "properties": {},
+        "title": "NoParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "description": "The last heartbeat run's status, or only ``ts`` before any ran.",
+        "properties": {
+          "ts": {
+            "title": "Ts",
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "session_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Key"
+          }
+        },
+        "required": [
+          "ts"
+        ],
+        "title": "LastHeartbeatResult",
+        "type": "object"
+      }
+    },
+    "sessions.get": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "SessionsGetParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "session_key": {
+            "title": "Session Key",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_key",
+          "session_id",
+          "status",
+          "agent_id",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "SessionsGetResult",
+        "type": "object"
+      }
+    },
+    "status": {
+      "params": {
+        "additionalProperties": true,
+        "description": "Params of a method that reads none (any object is accepted).",
+        "properties": {},
+        "title": "NoParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "uptime_ms": {
+            "title": "Uptime Ms",
+            "type": "integer"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "active_sessions": {
+            "title": "Active Sessions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "version",
+          "uptime_ms",
+          "provider",
+          "active_sessions"
+        ],
+        "title": "StatusResult",
+        "type": "object"
+      }
+    }
+  }
+}

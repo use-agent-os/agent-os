@@ -343,7 +343,12 @@ class GoalStorage(Protocol):
 Judge = Callable[[Goal, str, str], Awaitable[str]]
 """``(goal, transcript_text, session_key) -> raw judge reply``."""
 Send = Callable[[str, str, dict[str, Any], str], Awaitable[Any]]
-"""``(session_key, text, provenance, idempotency_key[, authority=...])`` queues a turn."""
+"""``(session_key, text, provenance, idempotency_key)`` queues a turn.
+
+Also given ``authority=...`` for a goal with a ceiling and ``follows=...`` when
+the turn follows from something (``GoalService._follows``), passed on as it was
+given: the service never reads it.
+"""
 Notify = Callable[[str, str, Goal], Awaitable[None]]
 """``(session_key, text, goal)`` posts a status message to the session."""
 ReadTranscript = Callable[[str, int], Awaitable[list[dict[str, Any]]]]
@@ -382,6 +387,12 @@ class GoalService:
         self._locks: dict[str, asyncio.Lock] = {}
         self._retries: dict[str, asyncio.Task[None]] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
+        #: session -> what its goal's next turn follows from: the id of the turn
+        #: that last ended there, or what a ``/goal`` set or resumed it with
+        #: (the route it was typed on, when the caller gave one). In memory
+        #: only, and handed to ``send`` untouched: whoever queues the turn
+        #: decides what standing, if any, that gives it.
+        self._follows: dict[str, Any] = {}
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -433,6 +444,12 @@ class GoalService:
         self._cache[session_key] = goal
         await self._storage.put_session_goal(session_key, goal.to_dict())
 
+    def _set_follows(self, session_key: str, follows: Any) -> None:
+        if follows is None:
+            self._follows.pop(session_key, None)
+        else:
+            self._follows[session_key] = follows
+
     def _cancel_retry(self, session_key: str) -> None:
         task = self._retries.pop(session_key, None)
         if task is not None and not task.done() and task is not asyncio.current_task():
@@ -457,11 +474,17 @@ class GoalService:
         budget_tokens: int | None = None,
         start: bool = True,
         origin_authority: dict[str, Any] | None = None,
+        follows: Any = None,
     ) -> Goal:
-        """Replace the session's goal and (by default) queue its first turn."""
+        """Replace the session's goal and (by default) queue its first turn.
+
+        *follows* is what that first turn follows from (see ``_follows``). A
+        goal set without one follows nothing an earlier turn left behind.
+        """
         objective = clean_objective(objective)
         async with self._lock(session_key):
             self._cancel_retry(session_key)
+            self._set_follows(session_key, follows)
             goal = Goal(
                 objective=objective,
                 max_turns=clamp_turns(max_turns, self._default_max_turns),
@@ -492,13 +515,15 @@ class GoalService:
         origin_authority: dict[str, Any] | None = None,
         narrow: Callable[[dict[str, Any] | None, dict[str, Any]], dict[str, Any] | None]
         | None = None,
+        follows: Any = None,
     ) -> Goal:
         """Continue a paused or exhausted goal and queue its next turn.
 
         Resumed by someone with a ceiling (*origin_authority*), the goal's own
         narrows to it as in :meth:`agent_update`: an objective set with the
         operator's authority does not continue with it when someone with less
-        asked for the next turn.
+        asked for the next turn. The turn it queues follows *follows*, never
+        whichever turn ended on the session before.
         """
         async with self._lock(session_key):
             goal = await self.get(session_key)
@@ -508,6 +533,7 @@ class GoalService:
                 raise GoalError("The goal is already done. Set a new one with /goal <objective>.")
             if goal.status == ACTIVE:
                 return goal
+            self._set_follows(session_key, follows)
             if goal.status == EXHAUSTED:
                 # A fresh allowance: another round of turns, a new token window.
                 goal.turns_used = 0
@@ -531,6 +557,7 @@ class GoalService:
             self._cancel_retry(session_key)
             existed = await self.get(session_key) is not None
             self._cache.pop(session_key, None)
+            self._follows.pop(session_key, None)
             await self._storage.delete_session_goal(session_key)
             return existed
 
@@ -590,11 +617,13 @@ class GoalService:
         origin_authority: dict[str, Any] | None = None,
         narrow: Callable[[dict[str, Any] | None, dict[str, Any]], dict[str, Any] | None]
         | None = None,
+        follows: Any = None,
     ) -> tuple[str, Goal | None]:
         """Run a parsed ``/goal`` and return ``(reply text, goal)``.
 
         *origin_authority* is the ceiling of whoever sent it (stored form), when
         that is not the operator: a goal it sets, or resumes, runs its turns under it.
+        *follows* is what the turn a set or a resume queues follows from.
         """
         cmd = parse_goal_command(args)
         if cmd.action == "show":
@@ -607,6 +636,7 @@ class GoalService:
                 max_turns=cmd.max_turns,
                 budget_tokens=cmd.budget_tokens,
                 origin_authority=origin_authority,
+                follows=follows,
             )
             return "Goal set. " + format_status(goal), goal
         if cmd.action == "pause":
@@ -615,7 +645,9 @@ class GoalService:
                 return format_status(None), None
             return "Goal paused. Use /goal resume to continue.", goal
         if cmd.action == "resume":
-            goal = await self.resume(session_key, origin_authority=origin_authority, narrow=narrow)
+            goal = await self.resume(
+                session_key, origin_authority=origin_authority, narrow=narrow, follows=follows
+            )
             return "Goal resumed. " + format_status(goal), goal
         existed = await self.clear(session_key)
         return ("Goal cleared." if existed else format_status(None)), None
@@ -629,11 +661,15 @@ class GoalService:
         succeeded: bool,
         cancelled: bool = False,
         has_followup: bool = False,
+        task_id: str | None = None,
     ) -> None:
         """Lifecycle hook: a turn on *session_key* reached a terminal state.
 
         Never blocks the caller; the judge call runs as a background task.
+        *task_id* names the turn: the goal's next turn follows from it, whoever
+        ran it. Without one, the next turn follows nothing.
         """
+        self._set_follows(session_key, task_id)
         self._spawn(
             self._after_turn(
                 session_key, succeeded=succeeded, cancelled=cancelled, has_followup=has_followup
@@ -774,6 +810,9 @@ class GoalService:
         # Only a goal born in a delegated turn passes a ceiling, so a send hook
         # that predates it keeps working.
         extra = {"authority": goal.origin_authority} if goal.origin_authority else {}
+        follows = self._follows.get(session_key)
+        if follows is not None:
+            extra["follows"] = follows
         try:
             await self._send(session_key, text, dict(CONTINUATION_PROVENANCE), key, **extra)
         except Exception as exc:
