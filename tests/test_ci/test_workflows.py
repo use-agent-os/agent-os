@@ -456,6 +456,9 @@ def test_desktop_check_runs_on_linux_and_blocks_merge_when_it_fails() -> None:
     assert commands.index("npm --prefix desktop run check:bundle") > commands.index(
         "npm --prefix frontend ci"
     )
+    # In PR CI the size budget is fatal (no --budget=warn, unlike the release).
+    scripts = json.loads(Path("desktop/package.json").read_text(encoding="utf-8"))["scripts"]
+    assert scripts["check:bundle"] == "electron-vite build && node scripts/check-bundle.mjs"
 
     setup_node = next(step for step in steps if step.get("uses") == "actions/setup-node@v4")
     assert setup_node["with"]["node-version"] == "22"
@@ -1066,22 +1069,36 @@ def test_desktop_release_hands_electron_builder_a_semver_package_version() -> No
         assert save < swap < build < restore
 
 
+def _live_lines(run: str) -> list[str]:
+    """A step's shell lines, without blank lines and comments."""
+    lines = (line.strip() for line in run.splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
 def test_desktop_release_checks_the_bundle_it_ships() -> None:
     # The build that gets packaged goes through the same bundle check as PR
     # CI (desktop/scripts/check-bundle.mjs), before electron-builder runs.
+    # Dependency and preload errors stop the release; the size budget only
+    # warns there (PR CI keeps it fatal).
     workflow = yaml.safe_load((WORKFLOW_DIR / "desktop-release.yml").read_text(encoding="utf-8"))
     runs = [
-        step["run"]
+        _live_lines(step["run"])
         for job in workflow["jobs"].values()
         for step in job.get("steps", [])
         if "npx electron-builder" in step.get("run", "")
     ]
     assert len(runs) == 2
-    for run in runs:
-        build = run.index("npm run build")
-        check = run.index("node scripts/check-bundle.mjs")
-        package = run.index("npx electron-builder")
+    for lines in runs:
+        build = lines.index("npm run build")
+        check = lines.index("node scripts/check-bundle.mjs --budget=warn")
+        package = next(i for i, line in enumerate(lines) if line.startswith("npx electron-builder"))
         assert build < check < package
+
+
+def test_live_lines_drop_a_commented_out_check() -> None:
+    check = "node scripts/check-bundle.mjs --budget=warn"
+    run = f"npm run build\n  # {check}\nnpx electron-builder --mac\n"
+    assert _live_lines(run) == ["npm run build", "npx electron-builder --mac"]
 
 
 def test_docker_image_workflow_builds_on_tags_and_dispatch() -> None:

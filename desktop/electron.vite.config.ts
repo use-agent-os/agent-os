@@ -1,4 +1,4 @@
-import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
+import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
@@ -54,9 +54,10 @@ const reactRouterProduction = {
 // app.asar; reproduce a stack with `npm run dev` instead.
 export default defineConfig(({ command }) => ({
   main: {
-    plugins: [externalizeDepsPlugin()],
     resolve: { alias: { '@shared': shared } },
-    build: { minify: true },
+    // Main loads its `dependencies` from app.asar at runtime, so they stay
+    // external (scripts/check-bundle.mjs checks the two lists agree).
+    build: { minify: true, externalizeDeps: true },
   },
   preload: {
     resolve: { alias: { '@shared': shared } },

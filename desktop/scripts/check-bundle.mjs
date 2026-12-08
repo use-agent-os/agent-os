@@ -16,12 +16,15 @@
  * `require` knows only `electron` and a few Node polyfills, never
  * node_modules or a second file. So it may load nothing else at all.
  *
- * It also keeps what each out/renderer/*.html loads at startup (its entry
- * script and every chunk that imports statically) under its budget in
- * RENDERER_BUDGETS. Raise a budget in the same change that needs it, and say
- * why in the pull request.
+ * It also keeps what each HTML page under out/renderer loads at startup (its
+ * entry script and every chunk that imports statically) under its budget in
+ * RENDERER_BUDGETS, and fails when one of those files is not there. Raise a
+ * budget in the same change that needs it, and say why in the pull request.
  *
- *   node scripts/check-bundle.mjs [root]   # root defaults to desktop/
+ *   node scripts/check-bundle.mjs [--budget=warn] [root]   # root defaults to desktop/
+ *
+ * --budget=warn (the release workflow) prints budget errors as GitHub Actions
+ * warnings and exits 0 on them; every other error still fails.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { builtinModules } from 'node:module'
@@ -154,28 +157,39 @@ export function htmlScripts(html) {
 /**
  * Every file `entries` load before the page runs: themselves and, through
  * static imports only, every chunk they pull in. `import()` stays lazy.
+ * Entries resolve against `pageDir`, imports against the importing file, and
+ * a leading `/` against `rendererDir`. `missing` lists what is loaded but not
+ * there, as `[file, loaded by]`: a page that would fail to start.
  */
-export function startupClosure(rendererDir, entries) {
+export function startupClosure(rendererDir, entries, pageDir = rendererDir) {
+  const resolve = (from, specifier) => {
+    const file = specifier.replace(/[?#].*$/, '')
+    return file.startsWith('/') ? path.join(rendererDir, file.slice(1)) : path.resolve(from, file)
+  }
   const seen = new Set()
-  const pending = entries.map((entry) =>
-    path.join(rendererDir, entry.startsWith('/') ? entry.slice(1) : entry),
-  )
+  const files = []
+  const missing = []
+  const pending = entries.map((entry) => [resolve(pageDir, entry), null])
   while (pending.length) {
-    const file = pending.pop()
-    if (seen.has(file) || !existsSync(file)) continue
+    const [file, loadedBy] = pending.pop()
+    if (seen.has(file)) continue
     seen.add(file)
+    if (!existsSync(file) || !statSync(file).isFile()) {
+      missing.push([file, loadedBy])
+      continue
+    }
+    files.push(file)
     const code = readFileSync(file, 'utf8')
     for (const pattern of [
       /(?:^|[\s;})])(?:import|export)\b[^;'"`]*?\bfrom\s*["']([^"']+)["']/g,
       /(?:^|[\s;})])import\s*["']([^"']+)["']/g,
     ]) {
       for (const [, specifier] of code.matchAll(pattern)) {
-        if (specifier.startsWith('.')) pending.push(path.resolve(path.dirname(file), specifier))
-        else if (specifier.startsWith('/')) pending.push(path.join(rendererDir, specifier.slice(1)))
+        if (/^[./]/.test(specifier)) pending.push([resolve(path.dirname(file), specifier), file])
       }
     }
   }
-  return [...seen].sort()
+  return { files: files.sort(), missing }
 }
 
 function filesUnder(dir) {
@@ -230,36 +244,59 @@ export function checkBundle(root, budgets = RENDERER_BUDGETS) {
     }
   }
 
+  // Over a budget, or a page without one: fatal in PR CI, a warning in the
+  // release (--budget=warn), which should not stop over a few kB.
+  const budgetErrors = []
   const rendererDir = path.join(root, 'out', 'renderer')
-  const pages = readdirSync(rendererDir).filter((name) => name.endsWith('.html'))
+  const posix = (file) => path.relative(rendererDir, file).split(path.sep).join('/')
+  const pages = readdirSync(rendererDir, { recursive: true })
+    .map((name) => String(name).split(path.sep).join('/'))
+    .filter((name) => name.endsWith('.html'))
   const renderer = []
   for (const page of pages.sort()) {
-    const entries = htmlScripts(readFileSync(path.join(rendererDir, page), 'utf8'))
+    const pagePath = path.join(rendererDir, page)
+    const entries = htmlScripts(readFileSync(pagePath, 'utf8'))
     if (!entries.length) {
       errors.push(`out/renderer/${page} loads no module script.`)
       continue
     }
-    const files = startupClosure(rendererDir, entries)
+    const { files, missing } = startupClosure(rendererDir, entries, path.dirname(pagePath))
+    for (const [file, loadedBy] of missing) {
+      const by = loadedBy ? `, imported by ${posix(loadedBy)}` : ''
+      errors.push(
+        `out/renderer/${page} loads ${posix(file)}${by}, which is not in out/renderer: the page would fail to start. Check the path the build wrote.`,
+      )
+    }
     const bytes = files.reduce((sum, file) => sum + statSync(file).size, 0)
     const budget = budgets[page]
-    const chunks = files.map((file) => path.relative(rendererDir, file))
+    const chunks = files.map(posix)
     renderer.push({ page, chunks, bytes, budget })
     if (budget === undefined) {
-      errors.push(
+      budgetErrors.push(
         `out/renderer/${page} has no startup budget. Add it to RENDERER_BUDGETS in scripts/check-bundle.mjs (it loads ${bytes} bytes today).`,
       )
     } else if (bytes > budget) {
-      errors.push(
+      budgetErrors.push(
         `out/renderer/${page} loads ${bytes} bytes of JavaScript at startup (${chunks.join(', ')}), over its ${budget}-byte budget. Find what grew, and load it lazily (React.lazy or import()) if the page does not need it to start. If it does, raise RENDERER_BUDGETS['${page}'] in scripts/check-bundle.mjs and say why in the pull request; the tests read the budget from there.`,
       )
     }
   }
-  return { errors, imported: [...imported.keys()].sort(), renderer }
+  return { errors, budgetErrors, imported: [...imported.keys()].sort(), renderer }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2)
+  const warnOnBudget = args.includes('--budget=warn')
+  const unknown = args.filter((arg) => arg.startsWith('--') && arg !== '--budget=warn')
+  if (unknown.length) {
+    console.error(
+      `error: unknown option ${unknown.join(' ')} (usage: check-bundle.mjs [--budget=warn] [root])`,
+    )
+    process.exit(2)
+  }
   const root = path.resolve(
-    process.argv[2] ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..'),
+    args.find((arg) => !arg.startsWith('--')) ??
+      path.join(path.dirname(fileURLToPath(import.meta.url)), '..'),
   )
   const result = checkBundle(root)
   console.log(`main loads: ${result.imported.join(', ') || '(no packages)'}`)
@@ -268,6 +305,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       `renderer ${page}: ${bytes} bytes at startup (budget ${budget ?? 'none'}): ${chunks.join(', ')}`,
     )
   }
-  for (const error of result.errors) console.error(`error: ${error}`)
-  process.exit(result.errors.length ? 1 : 0)
+  // `::warning::` is a GitHub Actions annotation: it shows on the run page.
+  const fatal = warnOnBudget ? result.errors : [...result.errors, ...result.budgetErrors]
+  if (warnOnBudget) for (const warning of result.budgetErrors) console.log(`::warning::${warning}`)
+  for (const error of fatal) console.error(`error: ${error}`)
+  process.exit(fatal.length ? 1 : 0)
 }

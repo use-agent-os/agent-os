@@ -688,8 +688,10 @@ fails when main and `dependencies` disagree, when the preload loads anything
 else, and when the scripts a renderer page loads at startup (its entry plus
 every chunk imported statically, so shared chunks count against each page
 that loads them) grow past that page's budget in `RENDERER_BUDGETS` in
-`scripts/check-bundle.mjs`. A new HTML page needs its own entry there. The
-release workflow runs the same check before packaging.
+`scripts/check-bundle.mjs`, or are not there at all. A new HTML page,
+in a subfolder too, needs its own entry there. The release workflow runs the
+same check before packaging, with `--budget=warn`: there a page over its
+budget prints a warning instead of stopping the release.
 `electron-vite build` minifies main, preload and the renderer (JS and CSS)
 without source maps; read a stack trace under `npm run dev`.
 

@@ -15,6 +15,7 @@ interface CheckBundleModule {
     budgets?: Record<string, number>,
   ) => {
     errors: string[]
+    budgetErrors: string[]
     renderer: { page: string; chunks: string[]; bytes: number; budget?: number }[]
   }
 }
@@ -63,8 +64,8 @@ function fixture({ dependencies, main, preload, entryBytes = 1000, files = {} }:
   return root
 }
 
-function check(root: string) {
-  const run = spawnSync('node', [script, root], { encoding: 'utf8' })
+function check(root: string, options: string[] = []) {
+  const run = spawnSync('node', [script, ...options, root], { encoding: 'utf8' })
   return { status: run.status, stdout: run.stdout, stderr: run.stderr }
 }
 
@@ -186,10 +187,36 @@ describe('scripts/check-bundle.mjs', () => {
     )
   })
 
+  it('only warns about the budget with --budget=warn, and still fails on the rest', () => {
+    const root = fixture({ dependencies: runtimeDeps, main: shippedMain, entryBytes: BUDGET + 1 })
+    const warned = check(root, ['--budget=warn'])
+    expect(warned.stderr).toBe('')
+    expect(warned.status).toBe(0)
+    expect(warned.stdout).toContain(
+      `::warning::out/renderer/index.html loads ${BUDGET + 1} bytes of JavaScript at startup`,
+    )
+
+    const preload = '"use strict";const t=require("electron"),f=require("fs");'
+    const broken = fixture({
+      dependencies: runtimeDeps,
+      main: shippedMain,
+      preload,
+      entryBytes: BUDGET + 1,
+    })
+    const result = check(broken, ['--budget=warn'])
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('out/preload/index.cjs loads "fs"')
+    expect(result.stderr).not.toContain('over its')
+    expect(result.stdout).toContain('::warning::out/renderer/index.html loads')
+
+    expect(check(root, ['--budget=off']).status).toBe(2)
+  })
+
   it('budgets each HTML entry with the chunks it imports statically, not the lazy ones', () => {
     const files = {
       // index.html: entry -> shared chunk (static), PdfView (lazy), plus a
-      // modulepreload link; quick-ask.html: its own entry -> the same chunk.
+      // modulepreload link; quick-ask/index.html, in a subfolder like the
+      // ones Vite writes for nested entries: its own entry -> the same chunk.
       'renderer/index.html': page(
         './assets/index-abc.js',
         '<link rel="modulepreload" crossorigin href="./assets/vendor-p.js">',
@@ -198,7 +225,7 @@ describe('scripts/check-bundle.mjs', () => {
       'renderer/assets/shared-1.js': `import"./leaf-2.js";export const a=1;${' '.repeat(1000)}`,
       'renderer/assets/leaf-2.js': ' '.repeat(10),
       'renderer/assets/vendor-p.js': ' '.repeat(7),
-      'renderer/quick-ask.html': page('./assets/quick-ask-q.js'),
+      'renderer/quick-ask/index.html': page('../assets/quick-ask-q.js'),
       'renderer/assets/quick-ask-q.js': `import{a}from"./shared-1.js";`,
     }
     const root = fixture({ dependencies: runtimeDeps, main: shippedMain, files })
@@ -207,8 +234,9 @@ describe('scripts/check-bundle.mjs', () => {
     const index = size(files['renderer/assets/index-abc.js']) + shared + 7
     const quickAsk = size(files['renderer/assets/quick-ask-q.js']) + shared
 
-    const fits = mod.checkBundle(root, { 'index.html': index, 'quick-ask.html': quickAsk })
+    const fits = mod.checkBundle(root, { 'index.html': index, 'quick-ask/index.html': quickAsk })
     expect(fits.errors).toEqual([])
+    expect(fits.budgetErrors).toEqual([])
     expect(fits.renderer).toEqual([
       {
         page: 'index.html',
@@ -222,7 +250,7 @@ describe('scripts/check-bundle.mjs', () => {
         budget: index,
       },
       {
-        page: 'quick-ask.html',
+        page: 'quick-ask/index.html',
         chunks: ['assets/leaf-2.js', 'assets/quick-ask-q.js', 'assets/shared-1.js'],
         bytes: quickAsk,
         budget: quickAsk,
@@ -230,16 +258,42 @@ describe('scripts/check-bundle.mjs', () => {
     ])
 
     // The shared chunk counts against both pages.
-    const tight = mod.checkBundle(root, { 'index.html': index, 'quick-ask.html': quickAsk - 1 })
-    expect(tight.errors).toEqual([
-      expect.stringContaining(`out/renderer/quick-ask.html loads ${quickAsk} bytes`),
+    const tight = mod.checkBundle(root, {
+      'index.html': index,
+      'quick-ask/index.html': quickAsk - 1,
+    })
+    expect(tight.errors).toEqual([])
+    expect(tight.budgetErrors).toEqual([
+      expect.stringContaining(`out/renderer/quick-ask/index.html loads ${quickAsk} bytes`),
     ])
 
     // A new page needs its own budget.
     const result = check(root)
     expect(result.status).toBe(1)
     expect(result.stderr).toContain(
-      `out/renderer/quick-ask.html has no startup budget. Add it to RENDERER_BUDGETS`,
+      `out/renderer/quick-ask/index.html has no startup budget. Add it to RENDERER_BUDGETS`,
     )
+  })
+
+  it('fails when a page loads a script that is not there', () => {
+    const files = {
+      // A dangling entry, a static import of a missing chunk, and a query
+      // string on a chunk that exists (the browser loads the file).
+      'renderer/index.html': page('./assets/index-abc.js', page('./assets/gone-1.js')),
+      'renderer/assets/index-abc.js': `import"./shared-1.js?v=1";import{b}from"./missing-2.js";`,
+      'renderer/assets/shared-1.js': 'export const a=1;',
+    }
+    const root = fixture({ dependencies: runtimeDeps, main: shippedMain, files })
+    const result = check(root, ['--budget=warn'])
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain(
+      'out/renderer/index.html loads assets/gone-1.js, which is not in out/renderer',
+    )
+    expect(result.stderr).toContain(
+      'out/renderer/index.html loads assets/missing-2.js, imported by assets/index-abc.js, which is not in out/renderer',
+    )
+    expect(result.stderr).not.toContain('shared-1.js')
+    // The chunk behind the query string is measured.
+    expect(result.stdout).toContain(`(budget ${BUDGET}): assets/index-abc.js, assets/shared-1.js`)
   })
 })
