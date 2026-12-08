@@ -8,9 +8,10 @@ from typing import Any
 import pytest
 from bb_client import connect, http_client, http_rpc
 from bb_gateway import TOKEN, Gateway
+from bb_methods import READS
 
 # Reads on the HTTP allowlist whose answers do not depend on the transport.
-# Every one is also on the black-box read allowlist (test_bb_read_methods.py).
+# Every one is also on the black-box read allowlist (bb_methods.READS).
 PARITY_METHODS = (
     "health",
     "status",
@@ -53,6 +54,10 @@ def normalise(value: Any) -> Any:
     if isinstance(value, list):
         return [normalise(item) for item in value]
     return value
+
+
+def test_parity_methods_are_checked_reads() -> None:
+    assert set(PARITY_METHODS) <= READS
 
 
 def test_normalise_blanks_only_volatile_fields() -> None:
