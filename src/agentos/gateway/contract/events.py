@@ -181,15 +181,26 @@ def take_rejected() -> list[str]:
 def check_event(event: str) -> None:
     """Check one outgoing event name as ``AGENTOS_RPC_CONTRACT`` says.
 
-    Raises only under ``strict``; under ``observe`` it never raises, even
-    when the registry itself cannot be built.
+    Raises only under ``strict``, also when the registry itself cannot be
+    built (the error names the cause); under ``observe`` it never raises.
     """
 
     mode = contract_mode()
     if mode is ContractMode.OFF:
         return
     if mode is ContractMode.STRICT:
-        if not is_registered(event):
+        try:
+            registered = is_registered(event)
+        except Exception as exc:
+            if len(_rejected) < MAX_REJECTED:
+                _rejected.append(event)
+            log.error("gateway.event_registry_failed", event_name=event, exc_info=True)
+            raise UnregisteredEventError(
+                f"the gateway event registry cannot be built ({type(exc).__name__}: {exc}), "
+                f"so {event!r} cannot be checked: see FAMILIES in "
+                "agentos/gateway/contract/events.py"
+            ) from exc
+        if not registered:
             if len(_rejected) < MAX_REJECTED:
                 _rejected.append(event)
             log.error("gateway.event_unregistered", event_name=event)

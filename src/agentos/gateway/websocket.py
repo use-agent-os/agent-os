@@ -293,8 +293,11 @@ class WsConnection:
 
         Synchronous, so a caller ends a connection without waiting on its
         peer; closing the socket comes after, in the background
-        (:func:`settle_devices`). True when *last* was queued (the writer
-        sends it); False when it was not and the closer has to.
+        (:func:`settle_devices`). True when the closer must not send *last*:
+        it was queued (the writer sends it), or the writer is live and it
+        could not be queued (the socket closes without it, since a direct
+        send would be a second sender beside the writer). False when there
+        is no writer and the closer sends it.
 
         The connection is cut off first, so a *last* that cannot be queued
         (its name refused under strict, say) never leaves it open.
@@ -307,12 +310,17 @@ class WsConnection:
             return False
         try:
             frame = self._event_frame(*last, None)
-            if frame is None:
-                return False
-            self._enqueue_frame(frame)
-        except Exception:  # noqa: BLE001 - the cut-off stands; the closer tries once more
-            log.warning("gateway.ws_cut_off_last_failed", conn_id=self.conn_id, event_name=last[0])
-            return False
+            if frame is not None:
+                self._enqueue_frame(frame)
+                return True
+        except Exception:  # noqa: BLE001 - the cut-off stands whatever the last event does
+            log.warning(
+                "gateway.ws_cut_off_last_failed",
+                conn_id=self.conn_id,
+                event_name=last[0],
+                exc_info=True,
+            )
+        log.warning("gateway.ws_cut_off_without_last", conn_id=self.conn_id, event_name=last[0])
         return True
 
     def post_event(self, event: str, payload: Any = None) -> bool:
@@ -1686,8 +1694,9 @@ def settle_devices() -> None:
         last = None
         if alert is not None and access.admitted and access.surface == ConnectionSurface.CONTROL:
             last = ("trading.integrity.alert", alert)
-        queued = conn.cut_off(last)
-        ending.append((conn, None if queued else last))
+        # The closer sends *last* only when the connection has no writer.
+        closer_skips_last = conn.cut_off(last)
+        ending.append((conn, None if closer_skips_last else last))
     if alert is not None:
         for conn in _registry.control_audience():
             if not conn.post_event("trading.integrity.alert", alert):

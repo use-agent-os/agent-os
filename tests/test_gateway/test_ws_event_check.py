@@ -19,6 +19,7 @@ import structlog
 from starlette.websockets import WebSocketState
 
 from agentos.gateway import config_watcher, setup_proposals
+from agentos.gateway import websocket as websocket_mod
 from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.auth import AccessContext
 from agentos.gateway.config import GatewayConfig
@@ -281,6 +282,20 @@ def test_strict_keeps_a_bounded_number_of_refused_names(monkeypatch: pytest.Monk
     assert len(events.take_rejected()) == events.MAX_REJECTED
 
 
+def test_strict_names_a_registry_that_cannot_be_built(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(CONTRACT_ENV, "strict")
+
+    def _broken(event: str) -> bool:
+        raise ImportError("no module named 'agentos.engine.types'")
+
+    monkeypatch.setattr(events, "is_registered", _broken)
+    with pytest.raises(UnregisteredEventError, match="registry cannot be built.*ImportError"):
+        events.check_event("sessions.changed")
+    # A fan-out drops it like a refused name, and the suite's conftest sees it.
+    assert events.fan_out_allowed("sessions.changed") is False
+    assert events.take_rejected() == ["sessions.changed", "sessions.changed"]
+
+
 async def test_unset_mode_never_consults_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     # Unset is ``off``: each send costs one mode read, as before the registry.
     monkeypatch.delenv(CONTRACT_ENV, raising=False)
@@ -308,10 +323,51 @@ async def test_a_cut_off_stands_when_the_last_event_cannot_be_queued(
             raise RuntimeError("frame build failed")
 
         monkeypatch.setattr(conn, "_event_frame", _raise)
-    assert conn.cut_off(("not.registered", {})) is False
+    with structlog.testing.capture_logs() as logs:
+        # True: the writer is live, so the closer must not send it beside it.
+        assert conn.cut_off(("not.registered", {})) is True
     assert conn._cut_off is True  # noqa: SLF001
+    failed = [entry for entry in logs if entry["event"] == "gateway.ws_cut_off_last_failed"]
+    assert len(failed) == 1 and failed[0]["exc_info"] is True
     events.take_rejected()
     await conn._stop_writer()  # noqa: SLF001
+    assert ws.sent == []
+
+
+@pytest.mark.parametrize("mode", ["strict", "off"])
+async def test_a_settled_device_with_a_live_writer_is_closed_without_a_direct_send(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    # Queueing the alert fails on a connection whose writer runs: the closer
+    # must not send it directly beside the writer, only close the socket.
+    monkeypatch.setenv(CONTRACT_ENV, mode)
+    alert = {"reason": "tampered"}
+    registry = SimpleNamespace(
+        state=lambda: "tampered", take_alert=lambda: alert, standing=lambda _id: None
+    )
+    monkeypatch.setattr("agentos.gateway.devices.get_device_registry", lambda: registry)
+    conn, ws = _conn(queued=True)
+    conn.access = AccessContext(
+        surface=ConnectionSurface.CONTROL,
+        admitted=True,
+        credential_verified=True,
+        operator_via="device",
+        device_id="d1",
+    )
+
+    def _raise(*_args: Any) -> None:
+        raise RuntimeError("frame build failed")
+
+    monkeypatch.setattr(conn, "_event_frame", _raise)
+    get_registry().register(conn)
+    try:
+        websocket_mod.settle_devices()
+        await asyncio.gather(*list(websocket_mod._device_tasks))  # noqa: SLF001
+    finally:
+        get_registry().unregister(conn.conn_id)
+    assert ws.sent == []
+    assert ws.closed_with is not None
+    events.take_rejected()
 
 
 @pytest.mark.parametrize("mode", ["strict", "off"])
