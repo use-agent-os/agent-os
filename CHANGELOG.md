@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.8] - 2026-12-08
+
 ### Added
 - **Desktop: Luma does more.** The pet now reads while the model thinks and
   runs while a tool runs, jumps when an order fills, a scheduled job or a flow
@@ -14,6 +16,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   faster with more turns streaming, fidgets when left idle, and says what
   happened in a small speech bubble (an order filled, a job done, approvals
   waiting, the gateway down).
+
+### Fixed
+- **A follow-up to an idle subagent runs on its spawn route** (#4312): it gets
+  the same elevation, workspace, deny list and depth as a follow-up sent while
+  the subagent is still busy, instead of a bare route that could refuse files
+  the subagent had just read.
 
 ## [2026.12.7.post3] - 2026-12-07
 
