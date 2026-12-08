@@ -1482,7 +1482,9 @@ gateway marks the request as one it would take and then ignore: **Always
 allow** where nothing reads the answer back (Ask with the sandbox off, a
 patch), and the switch where the turn is capped below Auto (a paired
 browser's locked chat, whose cap only its passkey unlock lifts: use **Allow
-and unlock this chat** there). While the gateway connection
+and unlock this chat** there). On a coding harness's card the switch is for
+that harness session's turn, not for the chat
+([ACP agents](acp-agents.md#permission-modes)). While the gateway connection
 is down the cards stay listed, with their buttons disabled and the reason
 shown, since an answer could not be delivered. A pending approval from another
 session waits in the approval tray at the bottom right of every page; it can

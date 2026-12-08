@@ -39,8 +39,59 @@
     background-position-x: calc(var(--pet-frame-w) * -1 * var(--pet-frames));
   }
 }
+/* A one-shot row (failed) plays once and holds its last frame: jump-none
+   spreads the n frames over the run and ends on frame n − 1, not past it. */
+.pet[data-once='true'] {
+  animation: pet-walk-once var(--pet-loop) steps(var(--pet-frames), jump-none) 1 forwards;
+}
+@keyframes pet-walk-once {
+  from {
+    background-position-x: 0;
+  }
+  to {
+    background-position-x: calc(var(--pet-frame-w) * -1 * (var(--pet-frames) - 1));
+  }
+}
+
+/* What the pet says: a small bubble over her head (below her when she sits
+   at the top edge). Decoration only, so it never takes a press. */
+.pet-bubble {
+  position: fixed;
+  z-index: calc(var(--z-toolbar) + 6);
+  transform: translate(-50%, calc(-100% - 6px));
+  max-width: 180px;
+  padding: 4px 10px;
+  border-radius: 10px;
+  background: var(--popover, var(--background));
+  color: var(--popover-foreground, var(--foreground));
+  box-shadow:
+    0 0 0 0.5px var(--hairline),
+    0 4px 12px rgba(0, 0, 0, 0.18);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  animation: pet-bubble-in 160ms ease-out;
+}
+.pet-bubble[data-below='true'] {
+  transform: translate(-50%, 6px);
+}
+@keyframes pet-bubble-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .pet {
+  .pet,
+  .pet[data-once='true'],
+  .pet-bubble {
     animation: none;
   }
 }
