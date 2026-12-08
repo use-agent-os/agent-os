@@ -3,6 +3,17 @@ export const shell = {
   'shell.tagline':
     'Give me a task, a question, or a snippet. I keep the session, cite what I used, and ask before I guess.',
 
+  // What the pet says in its speech bubble (components/pet/PetOverlay).
+  'pet.bubble.approval': 'Needs your approval',
+  'pet.bubble.approvals': '{n} approvals waiting',
+  'pet.bubble.offline': 'Gateway is down',
+  'pet.bubble.trade': 'Order filled!',
+  'pet.bubble.tradeFailed': 'Order failed',
+  'pet.bubble.job': 'Job done!',
+  'pet.bubble.jobFailed': 'A job failed',
+  'pet.bubble.flow': 'Flow finished!',
+  'pet.bubble.flowFailed': 'A flow failed',
+
   'sidebar.new': 'New session',
   'sidebar.jobs': 'Scheduled jobs',
   'sidebar.skills': 'Skills',

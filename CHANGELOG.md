@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Desktop: Luma does more.** The pet now reads while the model thinks and
+  runs while a tool runs, jumps when an order fills, a scheduled job or a flow
+  finishes, runs left or right the way you drag her, jumps on three quick
+  clicks, plays her whole fall when something fails and stays sitting, runs
+  faster with more turns streaming, fidgets when left idle, and says what
+  happened in a small speech bubble (an order filled, a job done, approvals
+  waiting, the gateway down).
+
 ## [2026.12.7.post3] - 2026-12-07
 
 ### Added
