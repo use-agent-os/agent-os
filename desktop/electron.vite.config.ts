@@ -34,10 +34,27 @@ const dedupe = [
   'tailwind-merge',
 ]
 
-export default defineConfig({
+/**
+ * react-router's export map points every condition at its development build,
+ * so a production bundle would ship its dev-only checks and warnings. Built
+ * apps take the production build it ships beside it; `npm run dev` keeps the
+ * development one. Exact match only: subpaths keep their own resolution.
+ */
+const reactRouterProduction = {
+  find: /^react-router$/,
+  replacement: path.resolve(__dirname, 'node_modules/react-router/dist/production/index.mjs'),
+}
+
+// electron-vite turns minification off for every target by default. The
+// release ships what `electron-vite build` writes, so minify it all (the
+// renderer's CSS follows `minify`). No source maps: nothing collects stack
+// traces from installed apps, and maps under out/ would be packaged into
+// app.asar; reproduce a stack with `npm run dev` instead.
+export default defineConfig(({ command }) => ({
   main: {
     plugins: [externalizeDepsPlugin()],
     resolve: { alias: { '@shared': shared } },
+    build: { minify: true },
   },
   preload: {
     plugins: [externalizeDepsPlugin()],
@@ -45,16 +62,22 @@ export default defineConfig({
     // The window runs with `sandbox: true`, and sandboxed preload scripts must
     // be CommonJS: Electron will not load an ESM preload into a sandboxed
     // renderer. Keep the package ESM and emit just this bundle as .cjs.
-    build: { rollupOptions: { output: { format: 'cjs' } } },
+    build: { minify: true, rollupOptions: { output: { format: 'cjs' } } },
   },
   renderer: {
     plugins: [react(), tailwindcss()],
     resolve: {
-      alias: { '~': rendererSrc, '@': webSrc, '@shared': shared },
+      alias: [
+        ...(command === 'build' ? [reactRouterProduction] : []),
+        { find: '~', replacement: rendererSrc },
+        { find: '@', replacement: webSrc },
+        { find: '@shared', replacement: shared },
+      ],
       dedupe,
     },
+    build: { minify: true },
     // Vite refuses to serve files outside the project root in dev unless the
     // directory is allow-listed.
     server: { fs: { allow: [path.resolve(__dirname, '..')] } },
   },
-})
+}))

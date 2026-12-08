@@ -450,6 +450,13 @@ def test_desktop_check_runs_on_linux_and_blocks_merge_when_it_fails() -> None:
     assert commands.count("npm --prefix desktop run check") == 1
     assert not any(u.startswith(("actions/setup-python", "astral-sh/setup-uv")) for u in uses)
 
+    # The production build + bundle check (scripts/check-bundle.mjs) runs
+    # after both installs: the renderer build resolves the console's packages.
+    assert commands.count("npm --prefix desktop run check:bundle") == 1
+    assert commands.index("npm --prefix desktop run check:bundle") > commands.index(
+        "npm --prefix frontend ci"
+    )
+
     setup_node = next(step for step in steps if step.get("uses") == "actions/setup-node@v4")
     assert setup_node["with"]["node-version"] == "22"
     assert setup_node["with"]["cache"] == "npm"

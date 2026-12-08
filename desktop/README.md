@@ -659,13 +659,16 @@ runtime needs; none of them widens what the app can reach).
 ## Commands
 
 The console's dependencies are separate; `frontend/` has its own
-`npm ci`. This app only needs its own.
+`npm ci`. Run it too: the renderer imports the console's source through `@/`,
+and some of its packages (e.g. `qrcode-generator`) resolve only from
+`frontend/node_modules`.
 
 ```sh
 npm ci                      # Node >= 22
 npm run dev                 # electron-vite dev with HMR
 npm run check               # tsc (node + web), eslint, prettier, vitest
 npm run build               # out/{main,preload,renderer}
+npm run check:bundle        # production build + scripts/check-bundle.mjs (dependencies, entry size)
 npm run package:dir         # unpacked .app in release/ (Developer ID if present, else ad-hoc)
 npm run package:mac         # dmg + zip + latest-mac.yml (signed + notarized when credentials are set)
 ```
@@ -673,6 +676,16 @@ npm run package:mac         # dmg + zip + latest-mac.yml (signed + notarized whe
 If `npm ci` did not download the Electron binary (sandboxed installs skip
 postinstall), run `node node_modules/electron/install.js` once; `npm run dev`
 then signs it on its `predev` step (see [Notifications](#notifications)).
+
+`dependencies` in `package.json` holds only what the packaged main and
+preload load at runtime (`@electron-toolkit/utils`, `electron-updater`):
+electron-builder copies every dependency, with its whole tree, into
+`app.asar`. Vite bundles what the renderer imports, so a package the
+renderer uses (React, pdfjs-dist, …) goes in `devDependencies`. `npm run
+check:bundle` fails when the two disagree, and when the renderer's entry
+script grows past `RENDERER_ENTRY_BUDGET` in `scripts/check-bundle.mjs`.
+`electron-vite build` minifies main, preload and the renderer (JS and CSS)
+without source maps; read a stack trace under `npm run dev`.
 
 Pull requests run `npm run check` in CI too: the `desktop` job in
 `.github/workflows/ci.yml` runs on Ubuntu, and must pass, when a PR touches:
@@ -690,8 +703,10 @@ cover it instead. Vitest has no `passWithNoTests`, so a test glob that matches
 nothing fails the job rather than passing it. The manifest's `os: darwin`
 refuses `npm ci` on Linux, so the job uses `npm ci --force --ignore-scripts`:
 enough for the type-check, lint and tests, and it skips the macOS signing
-postinstall and the Electron download. Packaging and signing still need a
-Mac: only `desktop-release.yml` runs them.
+postinstall and the Electron download. The job then runs `npm run
+check:bundle`: the production build (which also proves the console's
+dependencies resolve) and the bundle check above. Packaging and signing
+still need a Mac: only `desktop-release.yml` runs them.
 
 ## Conventions
 
