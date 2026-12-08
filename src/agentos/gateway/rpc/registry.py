@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +23,7 @@ from agentos.gateway.access import (
     normalize_audiences,
 )
 from agentos.gateway.auth import AccessContext
+from agentos.gateway.contract import MethodSpec, begin_check
 from agentos.gateway.protocol import (
     ERROR_METHOD_NOT_FOUND,
     ERROR_UNAUTHORIZED,
@@ -163,6 +164,9 @@ class RpcRegistry:
     def __init__(self) -> None:
         self._methods: dict[str, RpcMethodEntry] = {}
         self._locked = False
+        #: Method name → wire contract, joined when the registry is locked.
+        #: Empty for a registry nobody joined (the checks never run).
+        self._contract: Mapping[str, MethodSpec] = {}
 
     def register(
         self,
@@ -189,6 +193,14 @@ class RpcRegistry:
     def lock_registration(self) -> None:
         """Prevent additional methods from being registered after boot."""
         self._locked = True
+
+    def join_contract(self, specs: Mapping[str, MethodSpec]) -> None:
+        """Check calls to these methods against their specs on dispatch.
+
+        Whether a call is checked, and what a mismatch does, is
+        ``AGENTOS_RPC_CONTRACT`` (:mod:`agentos.gateway.contract.enforce`).
+        """
+        self._contract = dict(specs)
 
     def method(
         self,
@@ -299,8 +311,12 @@ class RpcRegistry:
                 params = signed.params
                 ctx = replace(ctx, signed=signed)
 
+        check = begin_check(method, self._contract.get(method), params)
         try:
             result = await entry.handler(params, ctx)
+            violation = check.finish(req_id, result) if check is not None else None
+            if violation is not None:
+                return violation
             return make_ok_res(req_id, result)
         except RpcHandlerError as exc:
             return make_error_res(
@@ -460,7 +476,12 @@ def get_dispatcher() -> RpcRegistry:
 
 
 def validate_classification(registry: RpcRegistry | None = None) -> None:
-    """Audit the small non-Control RPC surface and lock registrations."""
+    """Audit the small non-Control RPC surface and lock registrations.
+
+    For the process-wide registry, also check the device-class table and the
+    wire contract (``agentos.gateway.contract``) against the registered
+    methods, and join the contract so dispatch can check calls against it.
+    """
 
     target = registry if registry is not None else _registry
     for name in target.methods():
@@ -480,4 +501,9 @@ def validate_classification(registry: RpcRegistry | None = None) -> None:
             raise AudienceDriftError(f"{name!r} enroll audience disagrees with ENROLL_RPC_METHODS")
     if registry is None:
         validate_device_classes(target.methods())
+        from agentos.gateway.contract import load_table, validate_table
+
+        contract = load_table()
+        validate_table(contract, target.methods())
+        target.join_contract(contract.specs)
         target.lock_registration()

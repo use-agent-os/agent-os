@@ -1,0 +1,161 @@
+{
+  "module": "commands",
+  "methods": {
+    "commands.list_for_surface": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "surface": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Surface"
+          }
+        },
+        "title": "CommandsListParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "ArgumentChoice": {
+            "additionalProperties": true,
+            "properties": {
+              "value": {
+                "title": "Value",
+                "type": "string"
+              },
+              "description": {
+                "title": "Description",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "description"
+            ],
+            "title": "ArgumentChoice",
+            "type": "object"
+          },
+          "CommandExecution": {
+            "additionalProperties": true,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "rpc",
+                  "local"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "action": {
+                "title": "Action",
+                "type": "string"
+              },
+              "rpc_method": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Rpc Method"
+              }
+            },
+            "required": [
+              "kind",
+              "action"
+            ],
+            "title": "CommandExecution",
+            "type": "object"
+          },
+          "SlashCommand": {
+            "additionalProperties": true,
+            "properties": {
+              "name": {
+                "title": "Name",
+                "type": "string"
+              },
+              "usage": {
+                "title": "Usage",
+                "type": "string"
+              },
+              "description": {
+                "title": "Description",
+                "type": "string"
+              },
+              "aliases": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Aliases",
+                "type": "array"
+              },
+              "argument_choices": {
+                "items": {
+                  "$ref": "#/$defs/ArgumentChoice"
+                },
+                "title": "Argument Choices",
+                "type": "array"
+              },
+              "execution": {
+                "$ref": "#/$defs/CommandExecution"
+              },
+              "rpc_method": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Rpc Method"
+              }
+            },
+            "required": [
+              "name",
+              "usage",
+              "description",
+              "aliases",
+              "argument_choices",
+              "execution"
+            ],
+            "title": "SlashCommand",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          },
+          "commands": {
+            "items": {
+              "$ref": "#/$defs/SlashCommand"
+            },
+            "title": "Commands",
+            "type": "array"
+          }
+        },
+        "required": [
+          "surface",
+          "commands"
+        ],
+        "title": "CommandsListResult",
+        "type": "object"
+      }
+    }
+  },
+  "pending": []
+}
