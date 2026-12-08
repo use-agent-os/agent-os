@@ -12,11 +12,14 @@ The layout read here is the one the registry's ``export.py`` writes:
   "error_codes": [...], "error_detail_codes": [...],
   "frames": {"HelloOk": {...}, "ResFrame": {...}, ...}}``, frames keyed by
   the model's class name;
+- ``_events.json``: ``{"events": [every event name], "fixed": [...],
+  "families": [{"prefix", "source", "members"}]}``;
 - ``<module>.json``: ``{"module": "<module>", "methods": {"<method>":
   {"params": {...}, "result": {...}, "since"?: "..."}}}``.
 
-Each schema carries its own ``$defs``. Events are not exported, so an event
-is checked only against the ``EventFrame`` envelope.
+Each schema carries its own ``$defs``. Event payloads are not exported: an
+event is checked against the ``EventFrame`` envelope and, when the tree
+exports event names, its name against them.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ SCHEMA_DIR = Path(
     or REPO_ROOT / "src" / "agentos" / "gateway" / "contract" / "schema"
 )
 FRAMES_FILE = "_frames.json"
+EVENTS_FILE = "_events.json"
 
 # Wire ``type`` (or role) → the frame model's exported name.
 FRAME_NAMES = {
@@ -55,6 +59,7 @@ class Contract:
     frames: dict[str, dict[str, Any]] = field(default_factory=dict)
     error_codes: frozenset[str] = frozenset()
     error_detail_codes: frozenset[str] = frozenset()
+    event_names: frozenset[str] = frozenset()
     files: tuple[str, ...] = ()
 
     @property
@@ -92,6 +97,9 @@ def load_contract(directory: Path = SCHEMA_DIR) -> Contract:
             contract.error_codes = frozenset(map(str, data.get("error_codes") or ()))
             contract.error_detail_codes = frozenset(map(str, data.get("error_detail_codes") or ()))
             continue
+        if path.name == EVENTS_FILE:
+            contract.event_names = frozenset(map(str, data.get("events") or ()))
+            continue
         for name, spec in (data.get("methods") or {}).items():
             if not isinstance(spec, dict):
                 continue
@@ -124,6 +132,8 @@ def frame_errors(frame: Any, contract: Contract | None = None) -> list[str]:
     errors = schema_errors(contract.frame_schema(str(kind)), frame)
     if kind == "res" and isinstance(frame.get("error"), dict):
         errors += [f"error: {e}" for e in error_code_problems(frame["error"], contract)]
+    if kind == "event" and contract.event_names and frame.get("event") not in contract.event_names:
+        errors.append(f"event {frame.get('event')!r} is not in the exported event names")
     return errors
 
 

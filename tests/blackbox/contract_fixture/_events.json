@@ -1,0 +1,32 @@
+{
+  "events": [
+    "connect.challenge",
+    "session.event.done",
+    "session.event.text_delta",
+    "sessions.changed",
+    "task.queued",
+    "tick"
+  ],
+  "fixed": [
+    "connect.challenge",
+    "sessions.changed",
+    "tick"
+  ],
+  "families": [
+    {
+      "prefix": "session.event.",
+      "source": "agentos.engine.types.AgentEvent kinds",
+      "members": [
+        "text_delta",
+        "done"
+      ]
+    },
+    {
+      "prefix": "task.",
+      "source": "agentos.session.models.AgentTaskStatus",
+      "members": [
+        "queued"
+      ]
+    }
+  ]
+}

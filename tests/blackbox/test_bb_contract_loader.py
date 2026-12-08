@@ -2,9 +2,10 @@
 
 ``contract_fixture/`` holds files in the exact layout the gateway's contract
 registry exports (``_frames.json`` with frames keyed by model name and the
-error-code sets; one ``<module>.json`` per contract module), trimmed to a
-few entries. If the loader stopped finding frames, methods or codes in that
-layout, validation would silently switch off; these tests fail instead.
+error-code sets; ``_events.json`` with the event names; one
+``<module>.json`` per contract module), trimmed to a few entries. If the
+loader stopped finding frames, methods, codes or event names in that layout,
+validation would silently switch off; these tests fail instead.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ def test_a_tree_without_schemas_validates_nothing(tmp_path: Path) -> None:
 def test_the_registry_layout_is_read() -> None:
     contract = load_contract(FIXTURE)
 
-    assert contract.files == ("_frames.json", "builtins.json", "models.json")
+    assert contract.files == ("_events.json", "_frames.json", "builtins.json", "models.json")
     # Frames are exported under their model name; wire names map onto them.
     assert contract.frame_schema("hello-ok") is contract.frame_schema("HelloOk") is not None
     assert contract.frame_schema("res") is not None
@@ -56,6 +57,7 @@ def test_the_registry_layout_is_read() -> None:
     assert {"INVALID_REQUEST", "METHOD_NOT_FOUND"} <= contract.error_codes
     assert "PROTOCOL_MISMATCH" in contract.error_detail_codes
     assert {"health", "status", "models.list"} <= contract.methods.keys()
+    assert {"tick", "session.event.done"} <= contract.event_names
 
 
 def test_registry_schemas_are_enforced() -> None:
@@ -76,8 +78,16 @@ def test_registry_schemas_are_enforced() -> None:
     # The envelope of an event and of an error answer.
     assert frame_errors({"type": "event", "event": "tick", "payload": {}}, contract) == []
     assert frame_errors({"type": "event", "payload": {}}, contract) == [
-        "<root>: 'event' is a required property"
+        "<root>: 'event' is a required property",
+        "event None is not in the exported event names",
     ]
+    assert frame_errors({"type": "event", "event": "chat.done", "payload": {}}, contract) == [
+        "event 'chat.done' is not in the exported event names"
+    ]
+    # Without exported names, any name passes.
+    names_off = load_contract(FIXTURE)
+    names_off.event_names = frozenset()
+    assert frame_errors({"type": "event", "event": "chat.done", "payload": {}}, names_off) == []
     refused = {"type": "res", "id": "1", "ok": False, "error": {"code": "BOGUS", "message": "m"}}
     assert frame_errors(refused, contract) == ["error: undeclared error.code 'BOGUS'"]
 
@@ -131,3 +141,4 @@ def test_an_exported_tree_switches_validation_on() -> None:
     assert CONTRACT.frame_schema("hello-ok") is not None, CONTRACT.files
     assert CONTRACT.error_codes and CONTRACT.error_detail_codes, CONTRACT.files
     assert any(CONTRACT.result_schema(method) for method in READS), CONTRACT.files
+    assert "connect.challenge" in CONTRACT.event_names, CONTRACT.files

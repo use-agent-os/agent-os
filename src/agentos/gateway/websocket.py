@@ -20,6 +20,7 @@ from agentos.gateway.access import ConnectionSurface, resolve_client_ip
 from agentos.gateway.auth import AccessContext
 from agentos.gateway.auth_rate_limit import TOKEN_SCOPE, AuthGuard
 from agentos.gateway.config import GatewayConfig
+from agentos.gateway.contract.events import UnregisteredEventError, check_event, event_names
 from agentos.gateway.origin_policy import (
     OriginPolicy,
     build_origin_policy,
@@ -39,6 +40,7 @@ from agentos.gateway.protocol import (
     ConnectParams,
     ErrorCode,
     ErrorDetailCode,
+    EventFrame,
     HelloOk,
     PolicyInfo,
     ReqFrame,
@@ -162,8 +164,19 @@ class _SeqSkip:
 _EVENT_SEQ_PLACEHOLDER_SUFFIX = ',"seq":0,"state_version":null}'
 
 
+def _new_event(
+    event: str, payload: Any, *, seq: int, meta: dict[str, Any] | None = None
+) -> EventFrame:
+    """Every event frame a connection sends is built here, its name checked first.
+
+    :func:`check_event` raises only under ``AGENTOS_RPC_CONTRACT=strict``.
+    """
+    check_event(event)
+    return make_event(event, payload, seq=seq, meta=meta)
+
+
 def _event_wire_template(event: str, payload: Any, meta: dict[str, Any] | None) -> str:
-    return make_event(event, payload, seq=0, meta=meta).model_dump_json()
+    return _new_event(event, payload, seq=0, meta=meta).model_dump_json()
 
 
 def _event_wire_with_seq(template: str, seq: int) -> str:
@@ -336,7 +349,7 @@ class WsConnection:
         # Legacy direct-send path (pre-auth, kill-switch off).
         async with self._send_lock:
             if self.ws.client_state == WebSocketState.CONNECTED:
-                wire_frame = make_event(event, payload, seq=self.next_seq(), meta=meta)
+                wire_frame = _new_event(event, payload, seq=self.next_seq(), meta=meta)
                 await self.ws.send_text(wire_frame.model_dump_json())
 
     def _event_frame(
@@ -344,6 +357,8 @@ class WsConnection:
     ) -> _OutboundFrame | None:
         try:
             wire = _event_wire_template(event, payload, meta)
+        except UnregisteredEventError:
+            raise
         except Exception:  # noqa: BLE001 - one bad payload must not kill the writer
             log.warning("gateway.ws_event_serialize_failed", conn_id=self.conn_id, event_name=event)
             return None
@@ -581,7 +596,7 @@ class WsConnection:
                         if item.wire is not None:
                             text = _event_wire_with_seq(item.wire, self.next_seq())
                         else:
-                            text = make_event(
+                            text = _new_event(
                                 item.event_name,
                                 item.payload,
                                 seq=self.next_seq(),
@@ -1588,7 +1603,7 @@ async def _end_device_connection(
     if last is not None and conn.ws.client_state == WebSocketState.CONNECTED:
         # No writer queue (the kill switch): the last event goes direct.
         async with conn._send_lock:
-            await conn.ws.send_text(make_event(*last, seq=conn.next_seq()).model_dump_json())
+            await conn.ws.send_text(_new_event(*last, seq=conn.next_seq()).model_dump_json())
     await conn.flush()
     await conn.close(code=WS_CLOSE_POLICY_VIOLATION, reason=reason)
 
@@ -2153,21 +2168,4 @@ def _build_features(dispatcher: RpcDispatcher, *, enroll_only: bool = False) -> 
 
         return FeaturesInfo(methods=sorted(ENROLL_RPC_METHODS), events=[], capabilities=[])
     methods = dispatcher.list_methods()
-    events = [
-        "connect.challenge",
-        "agent",
-        "session.message",
-        "sessions.changed",
-        "presence",
-        "tick",
-        "shutdown",
-        "health",
-        "heartbeat",
-        "cron",
-        "approval.requested",
-        "approval.resolved",
-        "setup.proposal.created",
-        "setup.proposal.decided",
-        "config.changed",
-    ]
-    return FeaturesInfo(methods=methods, events=events, capabilities=sorted(CAPABILITIES))
+    return FeaturesInfo(methods=methods, events=event_names(), capabilities=sorted(CAPABILITIES))

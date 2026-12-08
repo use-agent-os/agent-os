@@ -7,6 +7,10 @@ registry is locked (:func:`agentos.gateway.rpc.registry.validate_classification`
 and checked on dispatch as ``AGENTOS_RPC_CONTRACT`` says (see
 :mod:`agentos.gateway.contract.enforce`). ``scripts/protocol_schema.py``
 exports the table as JSON Schema under ``contract/schema/``.
+
+The names of the events the gateway sends live in
+:mod:`agentos.gateway.contract.events`, checked on every sent event under the
+same mode and exported beside the schemas.
 """
 
 from __future__ import annotations
@@ -17,6 +21,14 @@ from agentos.gateway.contract.enforce import (
     ContractMode,
     begin_check,
     contract_mode,
+)
+from agentos.gateway.contract.events import (
+    FAMILIES,
+    FIXED_EVENTS,
+    EventFamily,
+    UnregisteredEventError,
+    check_event,
+    event_names,
 )
 from agentos.gateway.contract.spec import ContractDriftError, MethodSpec, NoParams, WireModel
 from agentos.gateway.contract.table import (
@@ -29,17 +41,23 @@ from agentos.gateway.contract.table import (
 
 __all__ = [
     "CONTRACT_ENV",
+    "FAMILIES",
+    "FIXED_EVENTS",
     "CallCheck",
     "ContractDriftError",
     "ContractFile",
     "ContractMode",
     "ContractTable",
+    "EventFamily",
     "MethodSpec",
     "NoParams",
+    "UnregisteredEventError",
     "WireModel",
     "begin_check",
+    "check_event",
     "contract_mode",
     "contract_module_for",
+    "event_names",
     "load_table",
     "validate_table",
 ]

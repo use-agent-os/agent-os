@@ -1,7 +1,10 @@
 """Render the contract as JSON Schema files under ``contract/schema/``.
 
 One ``<module>.json`` per contract file with at least one spec, plus
-``_frames.json`` for the frames, the handshake and the error codes. The files
+``_frames.json`` for the frames, the handshake and the error codes, and
+``_events.json`` for the event names (:mod:`agentos.gateway.contract.events`):
+``{"events": [every name], "fixed": [...], "families": [{"prefix", "source",
+"members"}]}``. The files
 are checked in; ``scripts/protocol_schema.py check`` (and a test) fails when
 they no longer match the code.
 """
@@ -15,10 +18,12 @@ from typing import Any
 from pydantic import TypeAdapter
 
 from agentos.gateway import protocol
+from agentos.gateway.contract import events
 from agentos.gateway.contract.table import ContractTable, load_table
 
 SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 FRAMES_FILE = "_frames.json"
+EVENTS_FILE = "_events.json"
 
 _FRAME_MODELS: tuple[type[Any], ...] = (
     protocol.ReqFrame,
@@ -50,11 +55,23 @@ def _frames_document() -> dict[str, Any]:
     }
 
 
+def _events_document() -> dict[str, Any]:
+    return {
+        "events": events.event_names(),
+        "fixed": sorted(events.FIXED_EVENTS),
+        "families": [
+            {"prefix": family.prefix, "source": family.source, "members": list(family.members())}
+            for family in events.FAMILIES
+        ],
+    }
+
+
 def render(table: ContractTable | None = None) -> dict[str, str]:
     """File name → content of every schema file, as ``write`` would leave them."""
 
     table = table if table is not None else load_table()
     files = {FRAMES_FILE: _dump(_frames_document())}
+    files[EVENTS_FILE] = _dump(_events_document())
     for contract_file in table.files:
         if not contract_file.specs:
             continue
