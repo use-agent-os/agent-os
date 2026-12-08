@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 import pytest
@@ -31,50 +30,55 @@ PARITY_METHODS = (
     "activity.inbox",
 )
 
-# Values that legitimately differ between two calls a moment apart.
-_VOLATILE_SNAKE = re.compile(r"(^|_)(ts|at|ms|time|timestamp|uptime|now|seconds|age|elapsed)$")
-_VOLATILE_CAMEL = re.compile(r"[a-z](At|Ms|Time)$")
-_VOLATILE_NAMES = frozenset({"conn_id", "connId"})
+# Top-level clock fields that legitimately differ between two calls a moment
+# apart, per method. Nothing else is blanked: any other difference fails.
+VOLATILE: dict[str, frozenset[str]] = {
+    "health": frozenset({"uptime_ms"}),
+    "status": frozenset({"uptime_ms"}),
+    "sessions.list": frozenset({"ts"}),
+    "projects.list": frozenset({"ts"}),
+    "activity.inbox": frozenset({"now"}),
+}
+
+# docs/http-api.md, "RPC over HTTP": the status of an error, by category.
+ERROR_STATUS = {
+    "INVALID_REQUEST": 400,
+    "UNAUTHORIZED": 403,
+    "FORBIDDEN": 403,
+    "NOT_FOUND": 404,
+    "METHOD_NOT_FOUND": 404,
+    "RATE_LIMITED": 429,
+    "UNAVAILABLE": 503,
+    "INTERNAL_ERROR": 500,
+}
 
 
-def _volatile(key: str) -> bool:
-    return (
-        key in _VOLATILE_NAMES
-        or _VOLATILE_SNAKE.search(key) is not None
-        or _VOLATILE_CAMEL.search(key) is not None
-    )
-
-
-def normalise(value: Any) -> Any:
-    """Blank out clock- and connection-dependent fields, keep everything else."""
-    if isinstance(value, dict):
-        return {
-            key: "<volatile>" if _volatile(key) else normalise(item) for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [normalise(item) for item in value]
-    return value
+def normalise(method: str, payload: Any) -> Any:
+    """Blank the method's named clock fields when they hold a number, keep the rest."""
+    names = VOLATILE.get(method, frozenset())
+    if not isinstance(payload, dict):
+        return payload
+    return {
+        key: "<volatile>" if key in names and isinstance(value, int | float) else value
+        for key, value in payload.items()
+    }
 
 
 def test_parity_methods_are_checked_reads() -> None:
-    assert set(PARITY_METHODS) <= READS
+    assert set(PARITY_METHODS) <= READS.keys()
+    assert VOLATILE.keys() <= set(PARITY_METHODS)
 
 
-def test_normalise_blanks_only_volatile_fields() -> None:
-    raw = {
-        "uptime_ms": 5,
-        "updatedAt": "x",
-        "conn_id": "c",
-        "items": [{"created_at": 1, "name": "keep"}],
+def test_normalise_blanks_only_named_numeric_fields() -> None:
+    raw = {"ts": 5, "count": 2, "items": [{"ts": 1}], "now": 3}
+    assert normalise("sessions.list", raw) == {
+        "ts": "<volatile>",
         "count": 2,
+        "items": [{"ts": 1}],
+        "now": 3,
     }
-    assert normalise(raw) == {
-        "uptime_ms": "<volatile>",
-        "updatedAt": "<volatile>",
-        "conn_id": "<volatile>",
-        "items": [{"created_at": "<volatile>", "name": "keep"}],
-        "count": 2,
-    }
+    assert normalise("sessions.list", {"ts": {"nested": 1}}) == {"ts": {"nested": 1}}
+    assert normalise("config.get", raw) == raw
 
 
 @pytest.mark.parametrize("method", PARITY_METHODS)
@@ -91,9 +95,10 @@ async def test_http_and_websocket_answer_the_same(live_gateway: Gateway, method:
     assert body["ok"] is ws_res["ok"], (body, ws_res)
     if ws_res["ok"]:
         assert status == 200
-        assert normalise(body["payload"]) == normalise(ws_res["payload"])
+        assert normalise(method, body["payload"]) == normalise(method, ws_res["payload"])
     else:
-        assert body["error"]["code"] == ws_res["error"]["code"]
+        assert body["error"] == ws_res["error"]
+        assert status == ERROR_STATUS[ws_res["error"]["code"]], (status, body)
 
 
 async def test_method_not_allowed_over_http_is_refused(live_gateway: Gateway) -> None:

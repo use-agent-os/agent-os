@@ -1,0 +1,83 @@
+{
+  "module": "builtins",
+  "methods": {
+    "health": {
+      "params": {
+        "additionalProperties": true,
+        "description": "Params of a method that reads none (any object is accepted).",
+        "properties": {},
+        "title": "NoParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "uptime_ms": {
+            "title": "Uptime Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "uptime_ms"
+        ],
+        "title": "HealthResult",
+        "type": "object"
+      }
+    },
+    "status": {
+      "params": {
+        "additionalProperties": true,
+        "description": "Params of a method that reads none (any object is accepted).",
+        "properties": {},
+        "title": "NoParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "uptime_ms": {
+            "title": "Uptime Ms",
+            "type": "integer"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "active_sessions": {
+            "title": "Active Sessions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "version",
+          "uptime_ms",
+          "provider",
+          "active_sessions"
+        ],
+        "title": "StatusResult",
+        "type": "object"
+      }
+    }
+  }
+}

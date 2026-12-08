@@ -107,3 +107,29 @@ async def test_extra_unknown_param_field_is_accepted(live_gateway: Gateway) -> N
     assert plain["ok"] is True, plain
     assert extra["ok"] is True, extra
     assert extra["payload"]["count"] == plain["payload"]["count"]
+
+
+async def test_the_frame_hook_sees_every_frame_in_order(live_gateway: Gateway) -> None:
+    recorded: list[tuple[str, str]] = []
+
+    def record(direction: str, frame: dict[str, Any]) -> None:
+        recorded.append(
+            (direction, str(frame.get("event") or frame.get("method") or frame["type"]))
+        )
+
+    client = await connect(live_gateway.ws_url, TOKEN, on_frame=record)
+    try:
+        await client.call("health", {})
+    finally:
+        await client.close()
+    assert recorded[:5] == [
+        ("recv", "connect.challenge"),
+        ("send", "connect"),
+        ("recv", "hello-ok"),
+        ("send", "health"),
+        ("recv", "res"),
+    ]
+    # Off unless asked for.
+    plain = await connect(live_gateway.ws_url, TOKEN)
+    await plain.close()
+    assert plain.on_frame is None

@@ -3,6 +3,16 @@
 It speaks only the documented wire protocol (``docs/http-api.md``): the
 ``connect.challenge`` → ``connect`` → ``hello-ok`` handshake, ``req``/``res``
 frames matched by id, and ``event`` frames collected in arrival order.
+
+Every frame received is checked against its exported envelope schema
+(:mod:`bb_contract`), and every error against the declared code sets; what
+breaks them goes to :data:`FRAME_PROBLEMS`, which the ``live_gateway``
+fixture asserts is empty after each test. :meth:`WsClient.call` also checks
+a result against the method's exported result schema.
+
+``on_frame(direction, frame)`` sees every frame of a connection in order,
+handshake included, with ``direction`` ``"send"`` or ``"recv"``. It is off
+unless given, and is the hook a record/replay harness attaches to.
 """
 
 from __future__ import annotations
@@ -16,48 +26,19 @@ from typing import Any
 
 import httpx
 import websockets
+from bb_contract import CONTRACT, frame_errors, schema_errors
 
 PROTOCOL = 3
 FRAME_TIMEOUT_S = 30.0
 
-# The documented ``error.code`` set (docs/http-api.md, "Errors"): the eight
-# categories, the long-standing codes kept for existing clients, and
-# namespaced domain codes ``<namespace>.<reason>``.
-CATEGORY_CODES = frozenset(
-    {
-        "INVALID_REQUEST",
-        "UNAUTHORIZED",
-        "FORBIDDEN",
-        "NOT_FOUND",
-        "METHOD_NOT_FOUND",
-        "UNAVAILABLE",
-        "RATE_LIMITED",
-        "INTERNAL_ERROR",
-    }
-)
-LEGACY_CODES = frozenset(
-    {
-        "NOT_LINKED",
-        "NOT_PAIRED",
-        "AGENT_TIMEOUT",
-        "APPROVAL_NOT_FOUND",
-        "QUEUE_FULL",
-        "QUEUE_FULL_DIRTY",
-        "GATEWAY_RESTARTING",
-        "RESTART_UNSUPPORTED",
-        "INVALID_PARAMS",
-        "flush_unavailable",
-    }
-)
+FrameHook = Callable[[str, dict[str, Any]], None]
+# ``<method or frame>: <problem>`` for every received frame that breaks the
+# exported contract; checked by the ``live_gateway`` fixture.
+FRAME_PROBLEMS: list[str] = []
 
 
-def is_documented_error_code(code: object) -> bool:
-    if not isinstance(code, str) or not code:
-        return False
-    if code in CATEGORY_CODES or code in LEGACY_CODES or code.startswith("ACP_"):
-        return True
-    namespace, _, reason = code.rpartition(".")
-    return bool(namespace) and bool(reason)
+def check_frame(frame: dict[str, Any], label: str) -> None:
+    FRAME_PROBLEMS.extend(f"{label}: {problem}" for problem in frame_errors(frame))
 
 
 def connect_params(token: str | None, **overrides: Any) -> dict[str, Any]:
@@ -76,13 +57,15 @@ def connect_params(token: str | None, **overrides: Any) -> dict[str, Any]:
 class WsClient:
     """One WebSocket connection. Use :func:`connect` to open it."""
 
-    def __init__(self, ws: Any) -> None:
+    def __init__(self, ws: Any, on_frame: FrameHook | None = None) -> None:
         self.ws = ws
+        self.on_frame = on_frame
         self.hello: dict[str, Any] = {}
         self.challenge: dict[str, Any] = {}
         self.events: list[dict[str, Any]] = []
         self._ids = itertools.count(1)
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._methods: dict[str, str] = {}
         self._event_signal = asyncio.Event()
         self._reader: asyncio.Task[None] | None = None
         self.closed_with: BaseException | None = None
@@ -94,7 +77,11 @@ class WsClient:
         try:
             async for raw in self.ws:
                 frame = json.loads(raw)
+                if self.on_frame is not None:
+                    self.on_frame("recv", frame)
                 kind = frame.get("type")
+                method = self._methods.pop(str(frame.get("id")), "") if kind == "res" else ""
+                check_frame(frame, method or str(frame.get("event") or kind))
                 if kind == "res":
                     future = self._pending.pop(str(frame.get("id")), None)
                     if future is not None and not future.done():
@@ -120,14 +107,23 @@ class WsClient:
         frame: dict[str, Any] = {"type": "req", "id": req_id, "method": method}
         if params is not None:
             frame["params"] = params
+        self._methods[req_id] = method
+        if self.on_frame is not None:
+            self.on_frame("send", frame)
         await self.ws.send(json.dumps(frame))
         return await asyncio.wait_for(future, timeout)
 
     async def call(self, method: str, params: Any = None) -> Any:
-        """The payload of a successful call; fails the test on an error frame."""
+        """The payload of a successful call, checked against its exported result schema.
+
+        Fails the test on an error frame or a payload that breaks the schema.
+        """
         res = await self.request(method, params)
         assert res.get("ok") is True, f"{method} failed: {res.get('error')}"
-        return res.get("payload")
+        payload = res.get("payload")
+        errors = schema_errors(CONTRACT.result_schema(method), payload)
+        assert errors == [], f"{method} result breaks its exported schema: {errors}"
+        return payload
 
     async def wait_event(
         self, predicate: Callable[[dict[str, Any]], bool], *, timeout: float = FRAME_TIMEOUT_S
@@ -160,29 +156,39 @@ async def open_socket(url: str) -> Any:
     return await websockets.connect(url, proxy=None, max_size=None, open_timeout=FRAME_TIMEOUT_S)
 
 
-async def recv_json(ws: Any, timeout: float = FRAME_TIMEOUT_S) -> dict[str, Any]:
+async def recv_json(
+    ws: Any, timeout: float = FRAME_TIMEOUT_S, on_frame: FrameHook | None = None
+) -> dict[str, Any]:
     frame = json.loads(await asyncio.wait_for(ws.recv(), timeout))
     assert isinstance(frame, dict), frame
+    if on_frame is not None:
+        on_frame("recv", frame)
     return frame
 
 
-async def raw_handshake(url: str, params: dict[str, Any]) -> tuple[Any, dict[str, Any], dict]:
+async def raw_handshake(
+    url: str, params: dict[str, Any], *, on_frame: FrameHook | None = None
+) -> tuple[Any, dict[str, Any], dict]:
     """Open a socket, read the challenge, send ``connect``; return the raw answer."""
     ws = await open_socket(url)
-    challenge = await recv_json(ws)
-    await ws.send(
-        json.dumps({"type": "req", "id": "connect", "method": "connect", "params": params})
-    )
-    return ws, challenge, await recv_json(ws)
+    challenge = await recv_json(ws, on_frame=on_frame)
+    check_frame(challenge, "connect.challenge")
+    request = {"type": "req", "id": "connect", "method": "connect", "params": params}
+    if on_frame is not None:
+        on_frame("send", request)
+    await ws.send(json.dumps(request))
+    answer = await recv_json(ws, on_frame=on_frame)
+    check_frame(answer, "connect")
+    return ws, challenge, answer
 
 
-async def connect(url: str, token: str | None) -> WsClient:
+async def connect(url: str, token: str | None, *, on_frame: FrameHook | None = None) -> WsClient:
     """A connected, authenticated client; fails the test if the handshake does."""
-    ws, challenge, answer = await raw_handshake(url, connect_params(token))
+    ws, challenge, answer = await raw_handshake(url, connect_params(token), on_frame=on_frame)
     if answer.get("type") != "hello-ok":
         await ws.close()
         raise AssertionError(f"handshake refused: {answer}")
-    client = WsClient(ws)
+    client = WsClient(ws, on_frame)
     client.challenge = challenge
     client.hello = answer
     client.start()
