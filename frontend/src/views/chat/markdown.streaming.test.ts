@@ -99,6 +99,14 @@ it('the shared core holds the grammars main had, in the same order', () => {
   expect(sharedHljs.listLanguages()).toEqual(mainHljs.listLanguages())
 })
 
+it('loading the chat renderer after the file viewer sets up no grammar again', async () => {
+  const register = vi.spyOn(sharedHljs, 'registerLanguage')
+  vi.resetModules()
+  await import('@/lib/code-highlight')
+  await import('./markdown')
+  expect(register).not.toHaveBeenCalled()
+})
+
 function mainBindHighlight(container: HTMLElement): void {
   container.querySelectorAll<HTMLElement>('pre code').forEach((code) => {
     try {

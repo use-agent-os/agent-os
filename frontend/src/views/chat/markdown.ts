@@ -18,13 +18,19 @@ import { qrDataUrl } from '@/lib/qr'
 
 // Import the lightweight core plus the languages used in AgentOS transcripts.
 // Importing `highlight.js` registers every bundled grammar and adds roughly a
-// megabyte to the first Chat route download.
-hljs.registerLanguage('bash', bash)
-hljs.registerLanguage('javascript', javascript)
-hljs.registerLanguage('json', json)
-hljs.registerLanguage('python', python)
-hljs.registerLanguage('typescript', typescript)
-hljs.registerLanguage('yaml', yaml)
+// megabyte to the first Chat route download. lib/code-highlight.ts registers
+// the same grammars on this core for the file viewer: whichever module loads
+// second leaves the ones already there alone, so none is set up twice.
+for (const [name, language] of Object.entries({
+  bash,
+  javascript,
+  json,
+  python,
+  typescript,
+  yaml,
+})) {
+  if (!hljs.getLanguage(name)) hljs.registerLanguage(name, language)
+}
 
 // Ported. Code spans win at the same position,
 // so dollar signs inside code are never interpreted as LaTeX-ish content.
