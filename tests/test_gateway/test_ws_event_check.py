@@ -23,7 +23,12 @@ from agentos.gateway.contract import events
 from agentos.gateway.contract.enforce import CONTRACT_ENV
 from agentos.gateway.contract.events import UnregisteredEventError
 from agentos.gateway.rpc.registry import RpcRegistry
-from agentos.gateway.websocket import ConnectionRegistry, WsConnection, _build_features
+from agentos.gateway.websocket import (
+    ConnectionRegistry,
+    WsConnection,
+    _build_features,
+    post_to_device_session,
+)
 
 SRC = Path(events.__file__).resolve().parents[2]
 
@@ -74,6 +79,8 @@ async def test_strict_refuses_an_unregistered_event(
         with pytest.raises(UnregisteredEventError):
             conn.post_event("not.registered", {})
     assert await _sent(conn, ws, queued) == ["sessions.changed"]
+    expected = ["not.registered", "not.registered"] if queued else ["not.registered"]
+    assert events.take_rejected() == expected
 
 
 @pytest.mark.parametrize("queued", [True, False], ids=["writer-queue", "direct"])
@@ -124,10 +131,27 @@ async def test_a_broadcast_of_an_unregistered_event_reaches_nobody_under_strict(
     )
     registry = ConnectionRegistry()
     registry.register(conn)
-    await registry.broadcast("not.registered", {})
+    await registry.broadcast("not.registered", {})  # swallowed by the broadcast ...
     await registry.broadcast("sessions.changed", {})
     await asyncio.sleep(0)
     assert [frame["event"] for frame in ws.sent] == ["sessions.changed"]
+    # ... but kept, so the suite's conftest fails the test that sent it.
+    assert events.take_rejected() == ["not.registered"]
+
+
+@pytest.mark.parametrize("mode", ["strict", "observe", "off"])
+async def test_a_fan_out_to_nobody_still_checks_the_name(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    # Most emitters run in tests with no connection open: the name is checked
+    # before the fan-out, and a fan-out never raises.
+    monkeypatch.setenv(CONTRACT_ENV, mode)
+    registry = ConnectionRegistry()
+    await registry.broadcast("not.registered", {})
+    await registry.broadcast_control("not.registered", {})
+    assert post_to_device_session("no-session", "not.registered", {}) == 0
+    expected = ["not.registered"] * 3 if mode == "strict" else []
+    assert events.take_rejected() == expected
 
 
 def test_hello_ok_advertises_the_registry() -> None:

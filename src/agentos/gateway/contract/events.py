@@ -19,7 +19,10 @@ fails on a name an emitter sends that is not here.
 * ``observe``: an unregistered name is logged (``gateway.event_unregistered``,
   the name only, never the payload), once per name, and the event is sent;
 * ``strict``: an unregistered name raises :class:`UnregisteredEventError`
-  and the event is not sent. The test suite runs in this mode.
+  and the event is not sent. A sender may swallow the error (a broadcast
+  goes on to the next connection), so the name is also logged at error level
+  and kept for :func:`take_rejected`: the test suite runs in this mode and
+  fails the test that sent it.
 """
 
 from __future__ import annotations
@@ -154,6 +157,16 @@ class UnregisteredEventError(RuntimeError):
 
 #: Names ``observe`` has logged, so each is logged once per process.
 _reported: set[str] = set()
+#: Names ``strict`` refused since the last :func:`take_rejected`.
+_rejected: list[str] = []
+
+
+def take_rejected() -> list[str]:
+    """The names ``strict`` refused since the last call, and forget them."""
+
+    rejected = list(_rejected)
+    _rejected.clear()
+    return rejected
 
 
 def check_event(event: str) -> None:
@@ -168,6 +181,8 @@ def check_event(event: str) -> None:
         return
     if mode is ContractMode.STRICT:
         if not is_registered(event):
+            _rejected.append(event)
+            log.error("gateway.event_unregistered", event_name=event)
             raise UnregisteredEventError(
                 f"{event!r} is not a registered gateway event: add it to FIXED_EVENTS "
                 "in agentos/gateway/contract/events.py (or to the source of its family)"

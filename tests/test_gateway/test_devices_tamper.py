@@ -309,7 +309,7 @@ async def test_a_wallet_unlock_that_finds_the_seal_broken_ends_device_connection
     assert _sock(console).closed is None
     heard = _sock(console).events()
     assert heard[0] == "trading.integrity.alert" and heard.count("trading.integrity.alert") == 1
-    assert heard[-1] == "chat.event"
+    assert heard[-1] == "sessions.changed"
     # The alert is raised once; the owner can still read the verdict afterwards.
     listed = await call("devices.list", {}, _owner_ctx(stack["config"]))
     assert listed.ok and listed.payload["state"] == "tampered"
@@ -387,7 +387,7 @@ async def test_a_device_connection_that_only_listens_hears_nothing_once_the_seal
     assert _sock(console).events().count("trading.integrity.alert") == 1
     assert [e for e in _sock(console).events() if e != "trading.integrity.alert"] == [
         "trading.changed",
-        "chat.event",
+        "sessions.changed",
         "trading.changed",
     ]
 
@@ -415,7 +415,7 @@ async def test_a_connection_whose_authority_is_not_the_device_stays_and_hears_th
     await _settled()
     assert _sock(phone).closed is not None
     assert _sock(desktop).closed is None
-    assert _sock(desktop).events() == ["trading.integrity.alert", "chat.event"]
+    assert _sock(desktop).events() == ["trading.integrity.alert", "sessions.changed"]
     # It no longer carries the device, so the dispatcher lets its calls through.
     assert desktop.access.device_id is None
     ctx = RpcContext(conn_id="desktop", access=desktop.access)

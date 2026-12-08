@@ -395,6 +395,8 @@ def test_strict_rejects_an_unregistered_name(monkeypatch: pytest.MonkeyPatch) ->
     events.check_event("sessions.changed")
     with pytest.raises(events.UnregisteredEventError, match="add it to FIXED_EVENTS"):
         events.check_event("not.registered")
+    assert events.take_rejected() == ["not.registered"]
+    assert events.take_rejected() == []
 
 
 def test_observe_logs_an_unregistered_name_once(monkeypatch: pytest.MonkeyPatch) -> None:

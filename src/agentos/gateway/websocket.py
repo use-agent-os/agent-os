@@ -175,6 +175,19 @@ def _new_event(
     return make_event(event, payload, seq=seq, meta=meta)
 
 
+def _fan_out_allowed(event: str) -> bool:
+    """Check a name once before a fan-out, which may reach no connection at all.
+
+    False only under strict for an unregistered name (refused and recorded by
+    :func:`check_event`); a fan-out never raised, and still does not.
+    """
+    try:
+        check_event(event)
+    except UnregisteredEventError:
+        return False
+    return True
+
+
 def _event_wire_template(event: str, payload: Any, meta: dict[str, Any] | None) -> str:
     return _new_event(event, payload, seq=0, meta=meta).model_dump_json()
 
@@ -789,6 +802,8 @@ class ConnectionRegistry:
         return list(self._connections.values())
 
     async def broadcast(self, event: str, payload: Any = None) -> None:
+        if not _fan_out_allowed(event):
+            return
         for conn in self.all():
             # A connection waiting to be paired is sent nothing.
             surface = getattr(getattr(conn, "access", None), "surface", None)
@@ -808,6 +823,8 @@ class ConnectionRegistry:
         still gets them, as it can read the same list from
         ``GET /api/approvals``.
         """
+        if not _fan_out_allowed(event):
+            return
         for conn in self.control_audience():
             try:
                 await conn.send_event(event, payload)
@@ -1553,6 +1570,8 @@ def post_to_device_session(session: str, event: str, payload: Any) -> int:
     waits on a peer. How many connections it went to.
     """
     sent = 0
+    if not _fan_out_allowed(event):
+        return sent
     for conn in _registry.all():
         if conn._cut_off or conn.access.device_session != session:
             continue
