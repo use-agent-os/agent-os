@@ -1,9 +1,11 @@
 """Render the contract as JSON Schema files under ``contract/schema/``.
 
 One ``<module>.json`` per contract file with at least one spec, plus
-``_frames.json`` for the frames, the handshake and the error codes. The files
-are checked in; ``scripts/protocol_schema.py check`` (and a test) fails when
-they no longer match the code.
+``_frames.json`` for the frames, the handshake and the error codes. The same
+documents are rendered again as TypeScript under ``frontend/src/lib/protocol/``
+(:mod:`agentos.gateway.contract.typescript`). Both sets are checked in;
+``scripts/protocol_schema.py check`` (and a test) fails when they no longer
+match the code.
 """
 
 from __future__ import annotations
@@ -12,13 +14,18 @@ import json
 from pathlib import Path
 from typing import Any
 
-from pydantic import TypeAdapter
+from pydantic import AliasChoices, TypeAdapter
+from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
+from pydantic_core import core_schema
 
 from agentos.gateway import protocol
+from agentos.gateway.contract import typescript
 from agentos.gateway.contract.table import ContractTable, load_table
 
 SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 FRAMES_FILE = "_frames.json"
+#: Where the TypeScript goes: a source checkout's console (absent from a wheel).
+TS_DIR = Path(__file__).resolve().parents[4] / "frontend" / "src" / "lib" / "protocol"
 
 _FRAME_MODELS: tuple[type[Any], ...] = (
     protocol.ReqFrame,
@@ -32,8 +39,63 @@ _FRAME_MODELS: tuple[type[Any], ...] = (
 )
 
 
+class _EverySpelling(GenerateJsonSchema):
+    """List a field under every name validation accepts, not only the first.
+
+    pydantic names a property after a field's first alias; ``name`` accepted
+    for ``id``, or ``display_name`` for ``displayName``, would be invisible.
+    The other names are added after it, optional, with the same schema.
+    """
+
+    def model_schema(self, schema: core_schema.ModelSchema) -> JsonSchemaValue:
+        json_schema = super().model_schema(schema)
+        properties = json_schema.get("properties")
+        if not isinstance(properties, dict):
+            return json_schema
+        model = schema["cls"]
+        by_name = bool(model.model_config.get("populate_by_name"))
+        #: The property pydantic emitted → the other names of the same field.
+        spelled: dict[str, list[str]] = {}
+        for field_name, info in model.model_fields.items():
+            names = _accepted_names(field_name, info.alias, info.validation_alias, by_name)
+            primary = next((name for name in names if name in properties), None)
+            others = [name for name in names if name not in properties]
+            if primary is not None and others:
+                spelled[primary] = others
+        if not spelled:
+            return json_schema
+        merged: dict[str, Any] = {}
+        for name, value in properties.items():
+            merged[name] = value
+            for other in spelled.get(name, ()):
+                merged[other] = value
+        json_schema["properties"] = merged
+        required = json_schema.get("required")
+        if required:
+            # Either spelling satisfies a required field, so neither is required.
+            json_schema["required"] = [name for name in required if name not in spelled]
+            if not json_schema["required"]:
+                del json_schema["required"]
+        return json_schema
+
+
+def _accepted_names(
+    field_name: str, alias: str | None, validation_alias: Any, by_name: bool
+) -> list[str]:
+    names: list[str] = []
+    if isinstance(validation_alias, AliasChoices):
+        names.extend(choice for choice in validation_alias.choices if isinstance(choice, str))
+    elif isinstance(validation_alias, str):
+        names.append(validation_alias)
+    elif alias is not None:
+        names.append(alias)
+    if by_name or not names:
+        names.append(field_name)
+    return list(dict.fromkeys(names))
+
+
 def _schema(annotation: Any) -> dict[str, Any]:
-    return TypeAdapter(annotation).json_schema()
+    return TypeAdapter(annotation).json_schema(schema_generator=_EverySpelling)
 
 
 def _dump(document: dict[str, Any]) -> str:
@@ -76,15 +138,18 @@ def render(table: ContractTable | None = None) -> dict[str, str]:
     return files
 
 
+def render_typescript(json_files: dict[str, str] | None = None) -> dict[str, str]:
+    """File name → content of every TypeScript file, rendered from the schema files."""
+
+    return typescript.render(json_files if json_files is not None else render())
+
+
 def _read(path: Path) -> str:
     # Normalised: a Windows checkout may have turned the newlines into CRLF.
     return path.read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
-def check(directory: Path = SCHEMA_DIR) -> list[str]:
-    """What differs between the checked-in files and the code (empty: current)."""
-
-    expected = render()
+def _differences(directory: Path, expected: dict[str, str], pattern: str) -> list[str]:
     problems: list[str] = []
     for name, content in expected.items():
         path = directory / name
@@ -92,16 +157,13 @@ def check(directory: Path = SCHEMA_DIR) -> list[str]:
             problems.append(f"missing: {name}")
         elif _read(path) != content:
             problems.append(f"stale: {name}")
-    for path in sorted(directory.glob("*.json")) if directory.exists() else []:
+    for path in sorted(directory.glob(pattern)) if directory.exists() else []:
         if path.name not in expected:
             problems.append(f"no longer generated: {path.name}")
     return problems
 
 
-def write(directory: Path = SCHEMA_DIR) -> list[str]:
-    """Bring the files up to date; returns what changed (``wrote x.json``, ``removed y.json``)."""
-
-    expected = render()
+def _bring_up_to_date(directory: Path, expected: dict[str, str], pattern: str) -> list[str]:
     directory.mkdir(parents=True, exist_ok=True)
     changed: list[str] = []
     for name, content in expected.items():
@@ -110,8 +172,26 @@ def write(directory: Path = SCHEMA_DIR) -> list[str]:
             continue
         path.write_text(content, encoding="utf-8", newline="\n")
         changed.append(f"wrote {name}")
-    for path in sorted(directory.glob("*.json")):
+    for path in sorted(directory.glob(pattern)):
         if path.name not in expected:
             path.unlink()
             changed.append(f"removed {path.name}")
     return changed
+
+
+def check(directory: Path = SCHEMA_DIR, ts_directory: Path = TS_DIR) -> list[str]:
+    """What differs between the checked-in files and the code (empty: current)."""
+
+    json_files = render()
+    return _differences(directory, json_files, "*.json") + _differences(
+        ts_directory, render_typescript(json_files), typescript.GENERATED_GLOB
+    )
+
+
+def write(directory: Path = SCHEMA_DIR, ts_directory: Path = TS_DIR) -> list[str]:
+    """Bring the files up to date; returns what changed (``wrote x.json``, ``removed y.json``)."""
+
+    json_files = render()
+    return _bring_up_to_date(directory, json_files, "*.json") + _bring_up_to_date(
+        ts_directory, render_typescript(json_files), typescript.GENERATED_GLOB
+    )

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { WsRpcClient } from '@/lib/ws-rpc'
+import { callTyped, type WsRpcClient } from '@/lib/ws-rpc'
 
 export interface NextSuggestion {
   /** The suggested next prompt, or null when there is nothing to offer. */
@@ -48,8 +48,7 @@ export function useNextSuggestion(
     // answers one request at a time per connection least of all.
     const timer = setTimeout(() => {
       if (generation !== generationRef.current) return
-      rpc
-        .call<{ text?: string | null }>('chat.suggestNext', { sessionKey })
+      callTyped(rpc, 'chat.suggestNext', { sessionKey })
         .then((res) => {
           if (generation !== generationRef.current) return
           const text = typeof res?.text === 'string' ? res.text.trim() : ''

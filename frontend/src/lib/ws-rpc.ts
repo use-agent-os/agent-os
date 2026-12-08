@@ -1,5 +1,7 @@
 /** AgentOS Control — WebSocket RPC client. Typed port of legacy static/js/rpc.js. */
 
+import type { RpcMethod, RpcParams, RpcResult } from './protocol'
+
 export type RpcState = 'disconnected' | 'connecting' | 'connected'
 
 export class RpcError extends Error {
@@ -601,6 +603,24 @@ export class WsRpcClient {
     this.stateValue = s
     this.emit('_state', s)
   }
+}
+
+/** The params argument of `callTyped`: optional when the method needs no field. */
+type TypedParams<M extends RpcMethod> =
+  Record<string, never> extends RpcParams<M> ? [params?: RpcParams<M>] : [params: RpcParams<M>]
+
+/**
+ * `rpc.call` with the params and the result its contract declares
+ * (`@/lib/protocol`): only methods with a spec are accepted, a field the spec
+ * does not list is a type error, and the answer is typed. Types only: the
+ * call is `rpc.call` itself, and nothing is checked at runtime.
+ */
+export function callTyped<M extends RpcMethod>(
+  rpc: Pick<WsRpcClient, 'call'>,
+  method: M,
+  ...params: TypedParams<M>
+): Promise<RpcResult<M>> {
+  return rpc.call<RpcResult<M>>(method, ...(params as [Record<string, unknown>?]))
 }
 
 /** A fresh per-request idempotency key (the gateway dedupes on it). */
