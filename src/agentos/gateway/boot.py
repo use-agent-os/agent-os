@@ -879,6 +879,32 @@ def build_peer_message_payload(run: Any) -> dict[str, Any] | None:
     }
 
 
+def console_standing(route: Any, config: Any) -> Any:
+    """The ceiling work started from *route* carries when it is your console's, else ``None``.
+
+    Read from the context a turn on *route* runs with
+    (:func:`dispatch_task_runtime_turn`): yours when that turn's chain started
+    at your console (``authority.operator_root``), which an agent's connection,
+    a browser's passkey session, a channel and a turn anyone else queued there
+    are not. The task runtime asks as a console turn ends and for a ``/goal``
+    typed at the console (``TaskRuntime.set_owner_standing``), so that a reply
+    or a goal's next turn that follows keeps the standing a wake of your own
+    chain has. The ceiling holds what the route started with: its permission
+    mode, never one an approval gave the turn while it ran.
+    """
+    from agentos.gateway.routing import tool_context_from_envelope
+    from agentos.tools.authority import CONSOLE_ROOT, authority_from_context, operator_root
+
+    ctx = tool_context_from_envelope(
+        route,
+        default_elevated=configured_default_elevated(config),
+        owner_dm_mode=configured_owner_dm_mode(config),
+    )
+    if operator_root(ctx) != CONSOLE_ROOT:
+        return None
+    return authority_from_context(ctx)
+
+
 async def dispatch_task_runtime_turn(
     run: Any,
     *,
@@ -1206,6 +1232,7 @@ def _make_task_session_lifecycle_listener(
                 succeeded=event.task_status == AgentTaskStatus.SUCCEEDED,
                 cancelled=event.task_status == AgentTaskStatus.CANCELLED,
                 has_followup=event.has_followup,
+                task_id=event.task_id,
             )
         if event.phase == "terminal" and event.has_followup:
             # More work is queued on the session (an interrupt's replacement
@@ -3794,6 +3821,7 @@ async def start_gateway_server(
             config.task_runtime, "pending_overflow_policy", "reject_newest"
         ),
     )
+    task_runtime.set_owner_standing(lambda route: console_standing(route, config))
     # Wire task_runtime's short write-lock provider into turn_runner.
     turn_runner.set_session_lock_provider(task_runtime._get_session_lock_for_turn)
     svc.task_runtime = task_runtime

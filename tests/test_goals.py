@@ -43,6 +43,8 @@ class Harness:
         self.storage = storage or FakeStorage()
         self.replies: list[Any] = []
         self.sent: list[tuple[str, str, dict[str, Any], str]] = []
+        #: ``follows`` of each queued turn, ``None`` when the service gave none.
+        self.followed: list[Any] = []
         self.said: list[str] = []
         self.judged: list[tuple[goals.Goal, str]] = []
         self.sleeps: list[float] = []
@@ -68,10 +70,13 @@ class Harness:
             raise reply
         return reply if isinstance(reply, str) else json.dumps(reply)
 
-    async def _send(self, key: str, text: str, provenance: dict[str, Any], idem: str) -> None:
+    async def _send(
+        self, key: str, text: str, provenance: dict[str, Any], idem: str, **extra: Any
+    ) -> None:
         if self.send_error is not None:
             raise self.send_error
         self.sent.append((key, text, provenance, idem))
+        self.followed.append(extra.get("follows"))
 
     async def _notify(self, _key: str, text: str, _goal: goals.Goal) -> None:
         self.said.append(text)
@@ -337,6 +342,39 @@ async def test_agent_update_refines_objective_and_note() -> None:
     goal = await h.service.agent_update(KEY, objective="ship it v2", note="start with tests")
     assert goal.objective == "ship it v2" and goal.next_step == "start with tests"
     assert h.sent == []
+
+
+async def test_each_turn_follows_the_turn_that_ended_before_it() -> None:
+    """What a goal's turn follows from decides its standing (``TaskRuntime.send``).
+
+    The first turn follows what ``/goal`` was typed on; each later one the turn
+    that just ended, whoever ran it; a turn nobody named follows nothing.
+    """
+    h = Harness()
+    typed_on = object()
+    await h.service.handle_command(KEY, "ship it", follows=typed_on)
+    h.replies = [verdict("continue"), verdict("continue"), verdict("continue")]
+    await h.finish_turn(task_id="turn-1")
+    await h.finish_turn(task_id="turn-2")
+    await h.finish_turn()
+
+    assert h.followed == [typed_on, "turn-1", "turn-2", None]
+
+
+async def test_a_goal_set_or_resumed_follows_only_what_the_command_gave() -> None:
+    """Never the turn that ended on the session before someone else's ``/goal``."""
+    h = Harness()
+    await h.service.set_goal(KEY, "ship it", start=False)
+    h.replies = [verdict("continue")]
+    await h.finish_turn(task_id="your-turn")
+    assert h.followed == ["your-turn"]
+
+    await h.service.pause(KEY)
+    await h.finish_turn(task_id="your-next-turn")
+    await h.service.handle_command(KEY, "resume")
+    await h.service.handle_command(KEY, "something else")
+
+    assert h.followed == ["your-turn", None, None]
 
 
 async def test_resume_of_a_done_goal_is_refused() -> None:
