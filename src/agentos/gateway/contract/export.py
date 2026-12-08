@@ -37,6 +37,8 @@ _FRAME_MODELS: tuple[type[Any], ...] = (
     protocol.ConnectParams,
     protocol.HelloOk,
 )
+#: Frames a client sends: listed under every spelling, like method params.
+_CLIENT_FRAMES = frozenset({protocol.ReqFrame, protocol.PingFrame, protocol.ConnectParams})
 
 
 class _EverySpelling(GenerateJsonSchema):
@@ -45,6 +47,8 @@ class _EverySpelling(GenerateJsonSchema):
     pydantic names a property after a field's first alias; ``name`` accepted
     for ``id``, or ``display_name`` for ``displayName``, would be invisible.
     The other names are added after it, optional, with the same schema.
+    Used for what a client sends (params, client frames) only: a result keeps
+    one spelling, so a field the handler always returns stays required.
     """
 
     def model_schema(self, schema: core_schema.ModelSchema) -> JsonSchemaValue:
@@ -94,8 +98,9 @@ def _accepted_names(
     return list(dict.fromkeys(names))
 
 
-def _schema(annotation: Any) -> dict[str, Any]:
-    return TypeAdapter(annotation).json_schema(schema_generator=_EverySpelling)
+def _schema(annotation: Any, *, every_spelling: bool) -> dict[str, Any]:
+    generator = _EverySpelling if every_spelling else GenerateJsonSchema
+    return TypeAdapter(annotation).json_schema(schema_generator=generator)
 
 
 def _dump(document: dict[str, Any]) -> str:
@@ -108,7 +113,10 @@ def _frames_document() -> dict[str, Any]:
         "min_protocol_version": protocol.MIN_PROTOCOL_VERSION,
         "error_codes": [code.value for code in protocol.ErrorCode],
         "error_detail_codes": [code.value for code in protocol.ErrorDetailCode],
-        "frames": {model.__name__: _schema(model) for model in _FRAME_MODELS},
+        "frames": {
+            model.__name__: _schema(model, every_spelling=model in _CLIENT_FRAMES)
+            for model in _FRAME_MODELS
+        },
     }
 
 
@@ -124,8 +132,8 @@ def render(table: ContractTable | None = None) -> dict[str, str]:
         for name in sorted(contract_file.specs):
             spec = contract_file.specs[name]
             entry: dict[str, Any] = {
-                "params": _schema(spec.params),
-                "result": _schema(spec.result),
+                "params": _schema(spec.params, every_spelling=True),
+                "result": _schema(spec.result, every_spelling=False),
             }
             if spec.since is not None:
                 entry["since"] = spec.since
@@ -138,10 +146,15 @@ def render(table: ContractTable | None = None) -> dict[str, str]:
     return files
 
 
-def render_typescript(json_files: dict[str, str] | None = None) -> dict[str, str]:
-    """File name → content of every TypeScript file, rendered from the schema files."""
+def render_typescript(table: ContractTable | None = None) -> dict[str, str]:
+    """File name → content of every TypeScript file, rendered from the schema files.
 
-    return typescript.render(json_files if json_files is not None else render())
+    One file per contract module, specs or not, so a module's first spec
+    changes that module's file and no shared one.
+    """
+
+    table = table if table is not None else load_table()
+    return typescript.render(render(table), [f.module for f in table.files])
 
 
 def _read(path: Path) -> str:
@@ -182,16 +195,16 @@ def _bring_up_to_date(directory: Path, expected: dict[str, str], pattern: str) -
 def check(directory: Path = SCHEMA_DIR, ts_directory: Path = TS_DIR) -> list[str]:
     """What differs between the checked-in files and the code (empty: current)."""
 
-    json_files = render()
-    return _differences(directory, json_files, "*.json") + _differences(
-        ts_directory, render_typescript(json_files), typescript.GENERATED_GLOB
+    table = load_table()
+    return _differences(directory, render(table), "*.json") + _differences(
+        ts_directory, render_typescript(table), typescript.GENERATED_GLOB
     )
 
 
 def write(directory: Path = SCHEMA_DIR, ts_directory: Path = TS_DIR) -> list[str]:
     """Bring the files up to date; returns what changed (``wrote x.json``, ``removed y.json``)."""
 
-    json_files = render()
-    return _bring_up_to_date(directory, json_files, "*.json") + _bring_up_to_date(
-        ts_directory, render_typescript(json_files), typescript.GENERATED_GLOB
+    table = load_table()
+    return _bring_up_to_date(directory, render(table), "*.json") + _bring_up_to_date(
+        ts_directory, render_typescript(table), typescript.GENERATED_GLOB
     )

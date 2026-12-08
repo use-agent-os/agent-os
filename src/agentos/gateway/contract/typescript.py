@@ -4,16 +4,20 @@ Input is what :func:`agentos.gateway.contract.export.render` produces, so the
 types cannot say anything the schema does not. Output, under
 ``frontend/src/lib/protocol/``:
 
-* ``<module>.generated.ts`` per contract file with specs: one declaration
+* ``<module>.generated.ts`` per contract file, specs or not: one declaration
   per model, and ``<Module>Methods``, the map of its methods to their
-  ``{ params; result }``;
+  ``{ params; result }`` (empty for a file with no specs yet);
 * ``_frames.generated.ts``: the frames, the handshake, the error codes;
 * ``_methods.generated.ts``: ``RpcMethods``, every module's map joined, which
   is what the hand-written ``index.ts`` builds ``RpcParams`` and
-  ``RpcResult`` from, so that file never changes when a module gains specs.
+  ``RpcResult`` from. It and the index change only when a contract file is
+  added or removed, so two changes that each give a different module its
+  first spec touch no common line.
 
-Only the JSON Schema pydantic emits is handled: objects, arrays, scalars,
-``const``/``enum``, ``anyOf``, ``$ref`` into ``$defs``. Optional means not
+Only the JSON Schema pydantic emits is handled: objects, arrays, tuples,
+scalars, ``const``/``enum``, ``anyOf``/``oneOf``, ``$ref`` into ``$defs``.
+Any other construct raises, naming the method; ``unknown`` is only for a
+schema that puts no constraint on the value (``Any``). Optional means not
 in ``required``: a field with a default may be absent on the wire. Unknown
 fields are allowed on the wire, yet no model type gets an index signature:
 ``additionalProperties: true`` on a model is dropped, so a misspelt field in
@@ -45,22 +49,52 @@ _SCALARS = {
 }
 #: A single-line union longer than this is written one member per line.
 _LINE = 100
+#: Keywords that only describe or bound a value; the type ignores them.
+_ANNOTATIONS = frozenset(
+    {
+        "title", "description", "default", "examples", "deprecated", "readOnly",
+        "writeOnly", "format", "minimum", "maximum", "exclusiveMinimum",
+        "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "pattern",
+        "minItems", "maxItems", "uniqueItems", "minProperties", "maxProperties",
+        "discriminator",
+    }
+)  # fmt: skip
+#: Keywords the rendering reads.
+_SHAPES = frozenset(
+    {
+        "type", "properties", "required", "additionalProperties", "items",
+        "prefixItems", "anyOf", "oneOf", "allOf", "const", "enum", "$ref", "$defs",
+    }
+)  # fmt: skip
+#: Names a model cannot take: the generated code means something else by them.
+_TAKEN = frozenset(
+    {
+        "Array", "Record", "Partial", "Readonly", "Pick", "Omit", "any", "bigint",
+        "boolean", "never", "null", "number", "object", "string", "symbol",
+        "undefined", "unknown", "void",
+    }
+)  # fmt: skip
 
 
-def render(json_files: Mapping[str, str]) -> dict[str, str]:
-    """File name → content of every TypeScript file, from the schema files' contents."""
+def render(json_files: Mapping[str, str], modules: Iterable[str]) -> dict[str, str]:
+    """File name → content of every TypeScript file.
+
+    ``json_files`` are the schema files' contents; ``modules`` every contract
+    file, so one without specs (and so without a schema file) still gets its
+    empty map.
+    """
 
     files: dict[str, str] = {}
-    modules: list[str] = []
+    methods: dict[str, Mapping[str, Any]] = {module: {} for module in modules}
     for name in sorted(json_files):
         document = json.loads(json_files[name])
         if name == _FRAMES_JSON:
             files[FRAMES_TS] = _frames_file(document)
         elif not name.startswith("_") and "methods" in document:
-            module = document["module"]
-            files[f"{module}.generated.ts"] = _module_file(module, document["methods"])
-            modules.append(module)
-    files[METHODS_TS] = _methods_file(modules)
+            methods[document["module"]] = document["methods"]
+    for module in sorted(methods):
+        files[f"{module}.generated.ts"] = _module_file(module, methods[module])
+    files[METHODS_TS] = _methods_file(sorted(methods))
     return files
 
 
@@ -81,30 +115,40 @@ def _header(source: str) -> list[str]:
 def _module_file(module: str, methods: Mapping[str, Any]) -> str:
     declarations = _Declarations(f"contract/methods/{module}.py")
     entries: list[str] = []
-    for method in sorted(methods):
-        entry = methods[method]
-        params = declarations.add_document(entry["params"])
-        result = declarations.add_document(entry["result"])
-        if "since" in entry:
-            entries.append(f"  /** Since {entry['since']}. */")
-        entries.append(f"  {_key(method)}: {{ params: {params}; result: {result} }}")
     interface = methods_interface(module)
     declarations.reserve(interface)
+    for method in sorted(methods):
+        entry = methods[method]
+        types: dict[str, str] = {}
+        for side in ("params", "result"):
+            try:
+                types[side] = declarations.add_document(entry[side])
+            except ValueError as exc:
+                raise ValueError(f"contract/methods/{module}.py {method} {side}: {exc}") from None
+        if "since" in entry:
+            entries.append(f"  /** Since {entry['since']}. */")
+        entries.append(
+            f"  {_key(method)}: {{ params: {types['params']}; result: {types['result']} }}"
+        )
     lines = _header(f"src/agentos/gateway/contract/methods/{module}.py")
     lines += declarations.lines()
-    lines += [
-        f"/** The methods `contract/methods/{module}.py` specifies. */",
-        f"export type {interface} = {{",
-        *entries,
-        "}",
-    ]
+    lines.append(f"/** The methods `contract/methods/{module}.py` specifies. */")
+    if entries:
+        lines += [f"export type {interface} = {{", *entries, "}"]
+    else:
+        lines.append(f"export type {interface} = Record<never, never>")
     return "\n".join(lines) + "\n"
 
 
 def _frames_file(document: Mapping[str, Any]) -> str:
     declarations = _Declarations("agentos.gateway.protocol")
-    for schema in document["frames"].values():
-        declarations.add_document(schema)
+    declarations.reserve("ErrorCode")
+    declarations.reserve("ErrorDetailCode")
+    for frame, schema in document["frames"].items():
+        try:
+            declarations.add_document(schema)
+        except ValueError as exc:
+            raise ValueError(f"agentos.gateway.protocol {frame}: {exc}") from None
     lines = _header("agentos.gateway.protocol")
     lines += [
         "/** The protocol version this gateway speaks, and the oldest it accepts. */",
@@ -148,7 +192,7 @@ class _Declarations:
     def reserve(self, name: str) -> None:
         if name in self._schemas:
             raise ValueError(
-                f"{self._source}: a model is named {name}, which the generated map uses"
+                f"{self._source}: a model is named {name}, which the generated code uses"
             )
         self._reserved.add(name)
 
@@ -168,9 +212,17 @@ class _Declarations:
         known = self._schemas.get(name)
         if known is None:
             _identifier(name)
+            if name in self._reserved or name in _TAKEN:
+                raise ValueError(
+                    f"{self._source}: a model is named {name}, which the generated code uses"
+                )
+            _type(schema, "")  # Fails now, while the method is known, on what cannot render.
             self._schemas[name] = schema
         elif known != schema:
-            raise ValueError(f"{self._source}: two different models are named {name}; rename one")
+            raise ValueError(
+                f"{self._source}: two different models are named {name}; rename one"
+                " (a model with aliases differs as params and as a result: use one for each)"
+            )
 
     def lines(self) -> list[str]:
         out: list[str] = []
@@ -214,6 +266,9 @@ def _union_members(schema: Any, indent: str) -> list[str]:
 
     if schema is True or not isinstance(schema, dict):
         return ["unknown"]
+    unsupported = sorted(set(schema) - _SHAPES - _ANNOTATIONS)
+    if unsupported:
+        raise ValueError(f"unsupported schema construct {', '.join(unsupported)}")
     if "$ref" in schema:
         ref = schema["$ref"]
         if not ref.startswith(_REF_PREFIX):
@@ -227,7 +282,9 @@ def _union_members(schema: Any, indent: str) -> list[str]:
         if keyword in schema:
             members = _unique(m for part in schema[keyword] for m in _union_members(part, indent))
             return ["unknown"] if "unknown" in members else members
-    if "allOf" in schema and len(schema["allOf"]) == 1:
+    if "allOf" in schema:
+        if len(schema["allOf"]) != 1:
+            raise ValueError(f"unsupported schema construct allOf of {len(schema['allOf'])}")
         return _union_members(schema["allOf"][0], indent)
     kind = schema.get("type")
     if isinstance(kind, list):
@@ -238,11 +295,15 @@ def _union_members(schema: Any, indent: str) -> list[str]:
         return [_array(schema, indent)]
     if kind == "object":
         return [_object(schema, indent)]
-    return ["unknown"]
+    if kind is None and not set(schema) & _SHAPES:
+        return ["unknown"]  # Free-form: nothing but annotations.
+    raise ValueError(f"unsupported schema construct type {kind!r}")
 
 
 def _array(schema: Mapping[str, Any], indent: str) -> str:
     if "prefixItems" in schema:
+        if "items" in schema:
+            raise ValueError("unsupported schema construct prefixItems with items")
         items = [_type(item, indent) for item in schema["prefixItems"]]
         return f"[{', '.join(items)}]"
     members = _union_members(schema.get("items", True), indent)
