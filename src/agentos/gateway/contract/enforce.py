@@ -48,7 +48,12 @@ class ContractMode(StrEnum):
 
 
 def contract_mode() -> ContractMode:
-    raw = os.environ.get(CONTRACT_ENV, "").strip().lower()
+    # Read on every call and every event frame: unset, the usual case, is one
+    # env read and a comparison, never the enum's ValueError.
+    raw = os.environ.get(CONTRACT_ENV, "")
+    if not raw:
+        return ContractMode.OFF
+    raw = raw.strip().lower()
     try:
         return ContractMode(raw)
     except ValueError:
