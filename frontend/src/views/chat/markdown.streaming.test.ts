@@ -609,7 +609,10 @@ const LABELLED: Array<[string, string]> = [
     'languages only the file viewer registered',
     '```rust\nfn main() { println!("hi"); }\n```\n\n```go\npackage main\nfunc main() {}\n```\n\n```html\n<div class="x">&amp;</div>\n```\n\n```diff\n- old\n+ new\n```\n\n```sql\nSELECT 1;\n```',
   ],
-  ['unknown labels', '```text\nplain <b>words</b>\n```\n\n```toml\n[tool]\nname = "x"\n```\n\n```console\n$ ls\n```'],
+  [
+    'unknown labels',
+    '```text\nplain <b>words</b>\n```\n\n```toml\n[tool]\nname = "x"\n```\n\n```console\n$ ls\n```',
+  ],
   ['an unknown language', "```klingon\nqapla' <b>bold</b>\n```"],
   [
     'nested fences',
@@ -628,7 +631,10 @@ const LABELLED: Array<[string, string]> = [
     'a block in a list and a quote',
     '1. Install:\n   ```bash\n   pip install agentos\n   ```\n2. Run it.\n\n> ```python\n> print("quoted")\n> ```',
   ],
-  ['math and dollars around code', 'Cost is $5 and $x^2$ but not in `$HOME` or\n\n```bash\necho $PATH\n```'],
+  [
+    'math and dollars around code',
+    'Cost is $5 and $x^2$ but not in `$HOME` or\n\n```bash\necho $PATH\n```',
+  ],
   [
     'html the model wrote',
     '<pre><code class="language-python">print("raw")</code></pre>\n\n<details><summary>more</summary>text</details>',
@@ -638,15 +644,51 @@ const LABELLED: Array<[string, string]> = [
 
 /** Unlabelled blocks, and the language main's highlighting guessed for each. */
 const UNLABELLED: Array<[string, string, string]> = [
-  ['sql', 'sql', 'SELECT u.id, u.name, COUNT(o.id) AS orders\nFROM users u\nLEFT JOIN orders o ON o.user_id = u.id\nWHERE u.created_at > NOW() - INTERVAL 30 DAY\nGROUP BY u.id, u.name\nORDER BY orders DESC;'],
-  ['go', 'go', 'package main\n\nimport "fmt"\n\nfunc main() {\n\tch := make(chan int)\n\tgo func() { ch <- 42 }()\n\tfmt.Println(<-ch)\n}'],
-  ['rust', 'rust', 'use std::collections::HashMap;\n\nfn main() {\n    let mut m: HashMap<&str, i32> = HashMap::new();\n    m.insert("a", 1);\n    if let Some(v) = m.get("a") {\n        println!("{}", v);\n    }\n}'],
-  ['css', 'css', '.chat .msg {\n  display: flex;\n  margin: 0 auto;\n  color: #333;\n}\n\n@media (max-width: 600px) {\n  .chat { padding: 4px; }\n}'],
-  ['html', 'django', '<!DOCTYPE html>\n<html>\n  <head><title>Demo</title></head>\n  <body>\n    <div class="app" id="root"></div>\n    <script src="main.js"></script>\n  </body>\n</html>'],
-  ['diff', 'diff', 'diff --git a/src/app.ts b/src/app.ts\nindex 1a2b3c4..5d6e7f8 100644\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,4 +1,4 @@\n-const port = 3000\n+const port = 8080\n export default port'],
-  ['shell', 'bash', '$ agentos jobs list --json\n#!/usr/bin/env bash\nset -euo pipefail\nfor f in *.log; do\n  echo "$f"\ndone'],
-  ['json', 'json', '{\n  "ok": true,\n  "count": 3,\n  "items": [{"id": "daily", "enabled": true}]\n}'],
-  ['prose-like text', 'kotlin', 'The gateway restarted at noon.\nNothing else changed; the logs are clean.'],
+  [
+    'sql',
+    'sql',
+    'SELECT u.id, u.name, COUNT(o.id) AS orders\nFROM users u\nLEFT JOIN orders o ON o.user_id = u.id\nWHERE u.created_at > NOW() - INTERVAL 30 DAY\nGROUP BY u.id, u.name\nORDER BY orders DESC;',
+  ],
+  [
+    'go',
+    'go',
+    'package main\n\nimport "fmt"\n\nfunc main() {\n\tch := make(chan int)\n\tgo func() { ch <- 42 }()\n\tfmt.Println(<-ch)\n}',
+  ],
+  [
+    'rust',
+    'rust',
+    'use std::collections::HashMap;\n\nfn main() {\n    let mut m: HashMap<&str, i32> = HashMap::new();\n    m.insert("a", 1);\n    if let Some(v) = m.get("a") {\n        println!("{}", v);\n    }\n}',
+  ],
+  [
+    'css',
+    'css',
+    '.chat .msg {\n  display: flex;\n  margin: 0 auto;\n  color: #333;\n}\n\n@media (max-width: 600px) {\n  .chat { padding: 4px; }\n}',
+  ],
+  [
+    'html',
+    'django',
+    '<!DOCTYPE html>\n<html>\n  <head><title>Demo</title></head>\n  <body>\n    <div class="app" id="root"></div>\n    <script src="main.js"></script>\n  </body>\n</html>',
+  ],
+  [
+    'diff',
+    'diff',
+    'diff --git a/src/app.ts b/src/app.ts\nindex 1a2b3c4..5d6e7f8 100644\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,4 +1,4 @@\n-const port = 3000\n+const port = 8080\n export default port',
+  ],
+  [
+    'shell',
+    'bash',
+    '$ agentos jobs list --json\n#!/usr/bin/env bash\nset -euo pipefail\nfor f in *.log; do\n  echo "$f"\ndone',
+  ],
+  [
+    'json',
+    'json',
+    '{\n  "ok": true,\n  "count": 3,\n  "items": [{"id": "daily", "enabled": true}]\n}',
+  ],
+  [
+    'prose-like text',
+    'kotlin',
+    'The gateway restarted at noon.\nNothing else changed; the logs are clean.',
+  ],
   ['python', 'python', 'def f(x):\n    return [i * 2 for i in range(x)]\n\nprint(f(3))'],
   ['yaml', 'yaml', 'name: agentos\nversion: 2\nitems:\n  - a\n  - b'],
 ]
@@ -666,7 +708,10 @@ describe('a finished message looks as it did on main', () => {
   })
 
   it('history rendering (bindHighlight) gives the same HTML as main', () => {
-    const all = [...LABELLED.map(([, md]) => md), ...UNLABELLED.map(([, , body]) => `\`\`\`\n${body}\n\`\`\``)]
+    const all = [
+      ...LABELLED.map(([, md]) => md),
+      ...UNLABELLED.map(([, , body]) => `\`\`\`\n${body}\n\`\`\``),
+    ]
     for (const markdown of all) {
       const el = document.createElement('div')
       el.innerHTML = render(markdown.trim())
