@@ -15,6 +15,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   when the window comes to the front or the Mac wakes from sleep (at most
   once a minute) and every hour instead of every 5 minutes, so a release can
   take up to an hour to show while the app sits in the background.
+- **`hello-ok.features.events` lists the events the gateway really sends**
+  (#4333): the 63 names of the new gateway event registry (the
+  `session.event.*`, `task.*`, `cron.*`, `trading.*`, approval, activity and
+  setup events among them) replace the hand-kept list of 15. `agent`,
+  `session.message`, `presence`, `heartbeat` and `cron` are gone from it:
+  the gateway never sent them. The same list is exported as
+  `src/agentos/gateway/contract/schema/_events.json`. A client that reads the
+  list to decide what to listen for sees the new names.
 
 ### Fixed
 - **A reply to your console and a goal's next turn keep your permission mode**

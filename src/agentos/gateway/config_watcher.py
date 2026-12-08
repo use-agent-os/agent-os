@@ -290,8 +290,11 @@ def note_operator_reload(result: Any) -> None:
 async def broadcast_to_control(event: str, payload: dict[str, Any]) -> None:
     """Send ``event`` to every Control connection (config paths are operator data)."""
     from agentos.gateway.access import ConnectionSurface
+    from agentos.gateway.contract.events import fan_out_allowed
     from agentos.gateway.websocket import get_registry
 
+    if not fan_out_allowed(event):
+        return
     for conn in get_registry().all():
         if getattr(conn.access, "surface", None) is not ConnectionSurface.CONTROL:
             continue

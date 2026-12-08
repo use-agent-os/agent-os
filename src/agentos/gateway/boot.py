@@ -49,6 +49,7 @@ from agentos.gateway.config import (
     enforce_public_bind_auth_guard,
     is_public_bind,
 )
+from agentos.gateway.contract.events import fan_out_allowed
 from agentos.gateway.llm_runtime import resolve_llm_runtime_config
 from agentos.gateway.protocol import MAX_PAYLOAD_BYTES
 from agentos.gateway.rpc import get_dispatcher
@@ -3965,6 +3966,8 @@ async def start_gateway_server(
 
         async def _cron_ws_emitter(topic: str, event: str, payload: dict) -> int:
             """Targeted WS push with per-connection error isolation."""
+            if not fan_out_allowed(event):
+                return 0
             _registry = get_registry()
             _sub_mgr = subscription_manager
             if _sub_mgr is None:
@@ -4045,6 +4048,8 @@ async def start_gateway_server(
             event_name: str,
             payload: dict[str, Any],
         ) -> None:
+            if not fan_out_allowed(event_name):
+                return
             _sub_mgr = subscription_manager
             if _sub_mgr is None:
                 return

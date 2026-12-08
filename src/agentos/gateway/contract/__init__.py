@@ -29,6 +29,7 @@ from agentos.gateway.contract.events import (
     UnregisteredEventError,
     check_event,
     event_names,
+    fan_out_allowed,
     take_rejected,
 )
 from agentos.gateway.contract.spec import ContractDriftError, MethodSpec, NoParams, WireModel
@@ -59,6 +60,7 @@ __all__ = [
     "contract_mode",
     "contract_module_for",
     "event_names",
+    "fan_out_allowed",
     "take_rejected",
     "load_table",
     "validate_table",

@@ -12,8 +12,10 @@ advertises it and ``scripts/protocol_schema.py`` exports it. A new event name
 goes in :data:`FIXED_EVENTS`; ``tests/test_gateway/test_event_registry.py``
 fails on a name an emitter sends that is not here.
 
-:func:`check_event` runs on every event a connection sends, as
-``AGENTOS_RPC_CONTRACT`` says (see :mod:`agentos.gateway.contract.enforce`):
+:func:`check_event` runs on every event a connection sends, and
+:func:`fan_out_allowed` at the entry of every fan-out (before it looks for a
+recipient or records anything for replay), as ``AGENTOS_RPC_CONTRACT`` says
+(see :mod:`agentos.gateway.contract.enforce`):
 
 * ``off``: nothing beyond reading the mode;
 * ``observe``: an unregistered name is logged (``gateway.event_unregistered``,
@@ -23,6 +25,10 @@ fails on a name an emitter sends that is not here.
   goes on to the next connection), so the name is also logged at error level
   and kept for :func:`take_rejected`: the test suite runs in this mode and
   fails the test that sent it.
+
+``strict`` is meant for the test suite. A gateway run with it drops the event
+(a direct ``send_event`` raises to its caller) and keeps at most
+:data:`MAX_REJECTED` refused names; run production ``off`` or ``observe``.
 """
 
 from __future__ import annotations
@@ -157,6 +163,9 @@ class UnregisteredEventError(RuntimeError):
 
 #: Names ``observe`` has logged, so each is logged once per process.
 _reported: set[str] = set()
+#: Refused names kept between two :func:`take_rejected` calls; the rest are
+#: only logged, so a strict process nobody drains stays bounded.
+MAX_REJECTED = 100
 #: Names ``strict`` refused since the last :func:`take_rejected`.
 _rejected: list[str] = []
 
@@ -181,7 +190,8 @@ def check_event(event: str) -> None:
         return
     if mode is ContractMode.STRICT:
         if not is_registered(event):
-            _rejected.append(event)
+            if len(_rejected) < MAX_REJECTED:
+                _rejected.append(event)
             log.error("gateway.event_unregistered", event_name=event)
             raise UnregisteredEventError(
                 f"{event!r} is not a registered gateway event: add it to FIXED_EVENTS "
@@ -195,3 +205,20 @@ def check_event(event: str) -> None:
         log.warning("gateway.event_unregistered", event_name=event)
     except Exception:  # noqa: BLE001 - observing must never break delivery
         return
+
+
+def fan_out_allowed(event: str) -> bool:
+    """Check a name once at the entry of a fan-out, which may reach no one.
+
+    Called before a fan-out looks for recipients or records the event for
+    replay, so a name is checked whether or not anyone is connected, and a
+    refused one is never replayed. False only under ``strict`` for an
+    unregistered name (refused and kept by :func:`check_event`); a fan-out
+    never raised, and still does not.
+    """
+
+    try:
+        check_event(event)
+    except UnregisteredEventError:
+        return False
+    return True

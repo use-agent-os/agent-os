@@ -11,22 +11,32 @@ import ast
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import structlog
 from starlette.websockets import WebSocketState
 
+from agentos.gateway import config_watcher, setup_proposals
 from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.auth import AccessContext
+from agentos.gateway.config import GatewayConfig
 from agentos.gateway.contract import events
 from agentos.gateway.contract.enforce import CONTRACT_ENV
 from agentos.gateway.contract.events import UnregisteredEventError
-from agentos.gateway.rpc.registry import RpcRegistry
+from agentos.gateway.event_bridge import EventBridge
+from agentos.gateway.rpc import get_dispatcher
+from agentos.gateway.rpc.registry import RpcContext, RpcRegistry
+from agentos.gateway.rpc_sessions import _emit_to_subscribers
+from agentos.gateway.session_streams import get_session_streams
 from agentos.gateway.websocket import (
     ConnectionRegistry,
+    SubscriptionManager,
     WsConnection,
     _build_features,
+    _end_device_connection,
+    get_registry,
     post_to_device_session,
 )
 
@@ -38,12 +48,13 @@ class _Ws:
 
     def __init__(self) -> None:
         self.sent: list[dict[str, Any]] = []
+        self.closed_with: int | None = None
 
     async def send_text(self, raw: str) -> None:
         self.sent.append(json.loads(raw))
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
-        return None
+        self.closed_with = code
 
 
 async def _sent(conn: WsConnection, ws: _Ws, queued: bool) -> list[str]:
@@ -78,7 +89,10 @@ async def test_strict_refuses_an_unregistered_event(
     if queued:
         with pytest.raises(UnregisteredEventError):
             conn.post_event("not.registered", {})
-    assert await _sent(conn, ws, queued) == ["sessions.changed"]
+    await conn.send_event("health", {})
+    assert await _sent(conn, ws, queued) == ["sessions.changed", "health"]
+    # A refused frame takes no seq: the client sees no gap.
+    assert [frame["seq"] for frame in ws.sent] == [1, 2]
     expected = ["not.registered", "not.registered"] if queued else ["not.registered"]
     assert events.take_rejected() == expected
 
@@ -184,3 +198,137 @@ def test_every_event_frame_is_built_where_the_name_is_checked() -> None:
         "gateway/protocol.py:make_event:EventFrame",
         "gateway/websocket.py:_new_event:make_event",
     ]
+
+
+def _wrappers() -> list[Any]:
+    """Every fan-out outside ``websocket.py`` that may find no one to send to."""
+
+    ctx = SimpleNamespace(session_manager=None, subscription_manager=None)
+    bridge_with_subs = EventBridge(SubscriptionManager(), ConnectionRegistry())
+    return [
+        lambda name: EventBridge(None, None).emit("agent:main:w", name, {}),
+        lambda name: bridge_with_subs.emit("agent:main:w", name, {}),
+        lambda name: _emit_to_subscribers(ctx, "agent:main:w", name, {}),  # type: ignore[arg-type]
+        lambda name: config_watcher.broadcast_to_control(name, {}),
+        lambda name: setup_proposals.broadcast_to_operators(name, {}),
+    ]
+
+
+@pytest.mark.parametrize("mode", ["strict", "observe", "off"])
+async def test_a_wrapper_with_no_subscriber_still_checks_the_name(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setenv(CONTRACT_ENV, mode)
+    wrappers = _wrappers()
+    for wrapper in wrappers:
+        await wrapper("not.registered")
+    expected = ["not.registered"] * len(wrappers) if mode == "strict" else []
+    assert events.take_rejected() == expected
+
+
+async def test_a_refused_name_is_not_recorded_for_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(CONTRACT_ENV, "strict")
+    key = "agent:main:refused-replay"
+    ctx = SimpleNamespace(session_manager=None, subscription_manager=SubscriptionManager())
+    await EventBridge(SubscriptionManager(), ConnectionRegistry()).emit(
+        key, "session.event.not_a_kind", {}
+    )
+    await _emit_to_subscribers(ctx, key, "session.event.not_a_kind", {})  # type: ignore[arg-type]
+    assert get_session_streams().current_seq(key) == 0
+    assert events.take_rejected() == ["session.event.not_a_kind"] * 2
+
+
+class _ReplayConn:
+    def __init__(self, conn_id: str) -> None:
+        self.conn_id = conn_id
+        self.events: list[str] = []
+
+    async def send_event(self, event: str, payload: Any = None, meta: Any = None) -> None:
+        events.check_event(event)
+        self.events.append(event)
+
+
+async def test_resubscribe_after_a_refused_name_does_not_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(CONTRACT_ENV, "strict")
+    key = "agent:main:refused-resubscribe"
+    subs = SubscriptionManager()
+    bridge = EventBridge(subs, get_registry())
+    await bridge.emit(key, "session.event.not_a_kind", {})
+    await bridge.emit(key, "session.event.text_delta", {"text": "a"})
+    assert events.take_rejected() == ["session.event.not_a_kind"]
+
+    conn = _ReplayConn("refused-resubscribe-conn")
+    get_registry().register(conn)  # type: ignore[arg-type]
+    try:
+        ctx = RpcContext(conn_id=conn.conn_id, config=GatewayConfig(), subscription_manager=subs)
+        res = await get_dispatcher().dispatch(
+            "r1", "sessions.messages.subscribe", {"key": key, "since_stream_seq": 0}, ctx
+        )
+    finally:
+        get_registry().unregister(conn.conn_id)
+    assert res.ok is True
+    assert res.payload is not None
+    assert res.payload["replayed_count"] == 1
+    assert conn.events == ["session.event.text_delta"]
+
+
+def test_strict_keeps_a_bounded_number_of_refused_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(CONTRACT_ENV, "strict")
+    for index in range(events.MAX_REJECTED + 5):
+        assert events.fan_out_allowed(f"not.registered.{index}") is False
+    assert len(events.take_rejected()) == events.MAX_REJECTED
+
+
+async def test_unset_mode_never_consults_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Unset is ``off``: each send costs one mode read, as before the registry.
+    monkeypatch.delenv(CONTRACT_ENV, raising=False)
+
+    def _consulted(event: str) -> bool:
+        raise AssertionError(f"registry consulted for {event!r}")
+
+    monkeypatch.setattr(events, "is_registered", _consulted)
+    for wrapper in _wrappers():
+        await wrapper("not.registered")
+    conn, ws = _conn(queued=False)
+    await conn.send_event("not.registered", {})
+    assert [frame["event"] for frame in ws.sent] == ["not.registered"]
+
+
+@pytest.mark.parametrize("mode", ["strict", "off"])
+async def test_a_cut_off_stands_when_the_last_event_cannot_be_queued(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setenv(CONTRACT_ENV, mode)
+    conn, ws = _conn(queued=True)
+    if mode == "off":
+
+        def _raise(*_args: Any) -> None:
+            raise RuntimeError("frame build failed")
+
+        monkeypatch.setattr(conn, "_event_frame", _raise)
+    assert conn.cut_off(("not.registered", {})) is False
+    assert conn._cut_off is True  # noqa: SLF001
+    events.take_rejected()
+    await conn._stop_writer()  # noqa: SLF001
+
+
+@pytest.mark.parametrize("mode", ["strict", "off"])
+async def test_a_cut_off_connection_is_closed_when_the_last_send_raises(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setenv(CONTRACT_ENV, mode)
+    conn, ws = _conn(queued=False)
+    conn.cut_off()
+    if mode == "off":
+
+        async def _raise(_raw: str) -> None:
+            raise RuntimeError("peer gone")
+
+        monkeypatch.setattr(ws, "send_text", _raise)
+    with pytest.raises((UnregisteredEventError, RuntimeError)):
+        await _end_device_connection(conn, "device revoked", ("not.registered", {}))
+    assert ws.closed_with is not None
+    assert ws.sent == []
+    events.take_rejected()

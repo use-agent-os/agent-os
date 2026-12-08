@@ -11,6 +11,7 @@ from typing import Any
 
 import structlog
 
+from agentos.gateway.contract.events import fan_out_allowed
 from agentos.gateway.session_streams import get_session_streams
 
 log = structlog.get_logger(__name__)
@@ -43,8 +44,11 @@ class EventBridge:
 
         Replayable frames (``session.event.*``, ``task.*``,
         ``sessions.changed``) are recorded in the session's replay buffer
-        first, so a client that subscribes late still receives them.
+        first, so a client that subscribes late still receives them. The
+        name is checked before anything else, subscribers or not.
         """
+        if not fan_out_allowed(event_name):
+            return
         if self._subs is None:
             return
 

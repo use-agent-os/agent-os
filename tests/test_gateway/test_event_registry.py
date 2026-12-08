@@ -27,8 +27,8 @@ from agentos.gateway.contract.enforce import CONTRACT_ENV
 
 SRC = Path(events.__file__).resolve().parents[2]
 REGISTRY_FILE = "src/agentos/gateway/contract/events.py"
-#: Not walked: clients of the gateway, scripts that run on their own, the registry.
-SKIPPED_DIRS = ("cli/", "skills/bundled/", "gateway/contract/")
+#: Not walked: clients of the gateway, scripts that run on their own, the registry file.
+SKIPPED = ("cli/", "skills/bundled/", "gateway/contract/events.py")
 
 #: Calls that send an event, by the called name; any argument may be the name.
 HELPER = re.compile(
@@ -230,7 +230,7 @@ def _sources() -> dict[str, str]:
     files: dict[str, str] = {}
     for file in sorted(SRC.rglob("*.py")):
         path = file.relative_to(SRC).as_posix()
-        if not path.startswith(SKIPPED_DIRS):
+        if not path.startswith(SKIPPED):
             files[path] = file.read_text(encoding="utf-8")
     return files
 
