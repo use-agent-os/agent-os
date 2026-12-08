@@ -68,12 +68,10 @@ def render(table: ContractTable | None = None) -> dict[str, str]:
             if spec.since is not None:
                 entry["since"] = spec.since
             methods[name] = entry
+        # ``PENDING`` stays out: it is test bookkeeping, and adding a name
+        # to it must not need a regenerate.
         files[f"{contract_file.module}.json"] = _dump(
-            {
-                "module": contract_file.module,
-                "methods": methods,
-                "pending": sorted(contract_file.pending),
-            }
+            {"module": contract_file.module, "methods": methods}
         )
     return files
 
@@ -101,7 +99,7 @@ def check(directory: Path = SCHEMA_DIR) -> list[str]:
 
 
 def write(directory: Path = SCHEMA_DIR) -> list[str]:
-    """Bring the files up to date; returns the names written or removed."""
+    """Bring the files up to date; returns what changed (``wrote x.json``, ``removed y.json``)."""
 
     expected = render()
     directory.mkdir(parents=True, exist_ok=True)
@@ -111,9 +109,9 @@ def write(directory: Path = SCHEMA_DIR) -> list[str]:
         if path.exists() and _read(path) == content:
             continue
         path.write_text(content, encoding="utf-8", newline="\n")
-        changed.append(name)
+        changed.append(f"wrote {name}")
     for path in sorted(directory.glob("*.json")):
         if path.name not in expected:
             path.unlink()
-            changed.append(path.name)
+            changed.append(f"removed {path.name}")
     return changed

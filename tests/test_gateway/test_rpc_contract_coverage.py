@@ -18,9 +18,11 @@ from tests.test_console_required_methods import _LISTS, _REPO_ROOT, _required
 _FILES = "src/agentos/gateway/contract/methods"
 
 
-def _handler_module(method: str) -> str:
+def _handler_module(method: str) -> str | None:
+    """The module whose handler serves ``method``; ``None`` when unregistered."""
     entry = get_dispatcher().get_entry(method)
-    assert entry is not None, method
+    if entry is None:
+        return None
     module = inspect.getmodule(entry.handler)
     assert module is not None, method
     return module.__name__
@@ -43,6 +45,8 @@ def test_every_required_method_is_specced_or_pending() -> None:
         if method in table.specs or method in table.pending:
             continue
         module = _handler_module(method)
+        if module is None:
+            continue  # not registered at all: test_console_required_methods says so
         missing.append(
             f"{method} (required by {listed_in}, handled in {module}): add it to PENDING in "
             f"{_FILES}/{contract_module_for(module)}.py, or write its spec there"
@@ -66,7 +70,9 @@ def test_each_method_is_declared_in_its_handler_modules_file() -> None:
     table = load_table()
     misplaced = []
     for method, owner in sorted(table.owner.items()):
-        expected = contract_module_for(_handler_module(method))
+        handler_module = _handler_module(method)
+        assert handler_module is not None, method  # validate_table refuses it first
+        expected = contract_module_for(handler_module)
         if owner != expected:
             misplaced.append(f"{method}: move it from {_FILES}/{owner}.py to {expected}.py")
     assert misplaced == [], "\n".join(misplaced)
@@ -74,7 +80,11 @@ def test_each_method_is_declared_in_its_handler_modules_file() -> None:
 
 def test_every_handler_module_has_a_contract_file() -> None:
     registry = get_dispatcher()
-    expected = {contract_module_for(_handler_module(method)) for method in registry.methods()}
+    expected = {
+        contract_module_for(module)
+        for module in map(_handler_module, registry.methods())
+        if module is not None
+    }
     have = {contract_file.module for contract_file in load_table().files}
     assert sorted(expected - have) == [], (
         f"create {_FILES}/<module>.py (SPECS and PENDING) for these handler modules"

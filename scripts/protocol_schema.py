@@ -28,8 +28,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "write":
         changed = export.write()
-        for name in changed:
-            print(f"wrote {name}")
+        for change in changed:
+            print(change)
         where = export.SCHEMA_DIR.relative_to(_REPO_ROOT, walk_up=True).as_posix()
         print(f"{len(changed)} file(s) changed in {where}")
         return 0

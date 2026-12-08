@@ -13,6 +13,11 @@ The check never changes a call: the handler receives the raw params object
 and its result is sent as returned, not re-serialised. A params mismatch
 counts only when the handler accepted the call, so a spec can never be
 stricter than its handler; when the handler fails, its own error stands.
+
+A spec that cannot be checked (its validator fails to build, or the check
+itself raises) is a ``contract_error`` like any other mismatch: logged in
+``observe``, ``CONTRACT_VIOLATION`` in ``strict``. It never escapes dispatch,
+and in ``off`` the spec is never touched.
 """
 
 from __future__ import annotations
@@ -61,6 +66,11 @@ def _errors(exc: ValidationError, part: str) -> list[dict[str, str]]:
     ][:_MAX_ERRORS]
 
 
+def _contract_error(part: str, exc: BaseException) -> dict[str, str]:
+    # The exception's type only: its text may quote the value being checked.
+    return {"loc": part, "type": "contract_error", "msg": type(exc).__name__}
+
+
 class CallCheck:
     """One call's check: params before the handler runs, result after."""
 
@@ -69,37 +79,64 @@ class CallCheck:
         self.spec = spec
         self.mode = mode
         # Validated before the handler runs: a handler may mutate its params.
-        self.params_errors = self._validate("params", spec.params_adapter, params)
+        self.params_errors = self._validate("params", params)
 
-    def _validate(self, part: str, adapter: Any, value: Any) -> list[dict[str, str]]:
+    def _validate(self, part: str, value: Any) -> list[dict[str, str]]:
+        """The mismatches of ``value``; never raises (a broken spec is one)."""
+
         if part == "params" and value is None:
             value = {}
         try:
+            # Read here, not by the caller: building the adapter can fail too.
+            adapter = self.spec.params_adapter if part == "params" else self.spec.result_adapter
             adapter.validate_python(value)
+            return []
         except ValidationError as exc:
-            return _errors(exc, part)
+            mismatch = exc
         except Exception as exc:  # noqa: BLE001 - a broken spec must not break the call
-            return [{"loc": part, "type": "contract_error", "msg": type(exc).__name__}]
-        return []
+            return [_contract_error(part, exc)]
+        try:
+            return _errors(mismatch, part)
+        except Exception as exc:  # noqa: BLE001 - same
+            return [_contract_error(part, exc)]
 
     def finish(self, req_id: str, result: Any) -> ResFrame | None:
-        """The error to answer with instead of ``result``, or ``None``."""
+        """The error to answer with instead of ``result``, or ``None``.
 
-        errors = self.params_errors + self._validate("result", self.spec.result_adapter, result)
-        if not errors:
-            return None
-        if self.mode is ContractMode.OBSERVE:
-            log.warning(
-                "rpc.contract_mismatch",
-                method=self.method,
-                errors=[f"{e['loc']}:{e['type']}" for e in errors],
-            )
-            return None
+        Never raises: the caller sends ``result`` when this returns ``None``.
+        """
+
+        try:
+            errors = self.params_errors + self._validate("result", result)
+            if not errors:
+                return None
+            if self.mode is ContractMode.OBSERVE:
+                log.warning(
+                    "rpc.contract_mismatch",
+                    method=self.method,
+                    errors=[f"{e['loc']}:{e['type']}" for e in errors],
+                )
+                return None
+            return self._violation(req_id, errors)
+        except Exception as exc:  # noqa: BLE001 - same
+            if self.mode is ContractMode.OBSERVE:
+                log.warning(
+                    "rpc.contract_check_failed", method=self.method, error=type(exc).__name__
+                )
+                return None
+            return self._violation(req_id, [_contract_error("result", exc)])
+
+    def _violation(self, req_id: str, errors: list[dict[str, str]]) -> ResFrame:
         first = errors[0]
+        if first["type"] == "contract_error":
+            problem = f"the {first['loc']} contract cannot be checked"
+        else:
+            problem = f"{first['loc']} does not match the contract"
+        message = f"{self.method}: {problem} ({first['msg']})"
         return make_error_res(
             req_id,
             ErrorCode.INTERNAL_ERROR,
-            f"{self.method}: {first['loc']} does not match the contract ({first['msg']})",
+            message,
             details={
                 "code": ErrorDetailCode.CONTRACT_VIOLATION.value,
                 "method": self.method,
@@ -116,4 +153,6 @@ def begin_check(method: str, spec: MethodSpec | None, params: Any) -> CallCheck 
     mode = contract_mode()
     if mode is ContractMode.OFF:
         return None
+    # Never raises: dispatch calls this outside its try, and the check only
+    # runs ``_validate``, which turns any failure into a ``contract_error``.
     return CallCheck(method, spec, mode, params)

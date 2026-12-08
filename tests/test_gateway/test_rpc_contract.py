@@ -204,6 +204,98 @@ async def test_a_method_without_a_spec_is_not_checked(monkeypatch: pytest.Monkey
     assert res.ok is True and res.payload == "anything"
 
 
+class _Opaque:
+    """A type pydantic cannot build a validator for."""
+
+
+class _ExplodingSpec(MethodSpec):
+    """A spec whose validators raise as soon as anything reads them."""
+
+    @property
+    def params_adapter(self) -> Any:  # type: ignore[override]
+        raise RuntimeError("params validator")
+
+    @property
+    def result_adapter(self) -> Any:  # type: ignore[override]
+        raise RuntimeError("result validator")
+
+
+_BROKEN_SPECS = {
+    "unbuildable result": MethodSpec(params=_Params, result=_Opaque),
+    "raising validators": _ExplodingSpec(params=_Params, result=_Result),
+}
+
+
+def _broken_registry(spec: MethodSpec, result: Any) -> RpcRegistry:
+    async def handler(params: Any, ctx: RpcContext) -> Any:
+        return result
+
+    registry = RpcRegistry()
+    registry.register("demo.call", handler)
+    registry.join_contract({"demo.call": spec})
+    return registry
+
+
+@pytest.mark.parametrize("mode", [None, "off"])
+@pytest.mark.parametrize("which", sorted(_BROKEN_SPECS))
+async def test_off_never_touches_a_broken_spec(
+    monkeypatch: pytest.MonkeyPatch, mode: str | None, which: str
+) -> None:
+    if mode is None:
+        monkeypatch.delenv("AGENTOS_RPC_CONTRACT", raising=False)
+    else:
+        monkeypatch.setenv("AGENTOS_RPC_CONTRACT", mode)
+    result = {"count": 1}
+    res = await _call(_broken_registry(_BROKEN_SPECS[which], result), {"name": "x"})
+    assert res.ok is True and res.payload is result
+
+
+@pytest.mark.parametrize("which", sorted(_BROKEN_SPECS))
+async def test_observe_answers_as_usual_when_a_spec_cannot_be_checked(
+    monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    monkeypatch.setenv("AGENTOS_RPC_CONTRACT", "observe")
+    result = {"count": 1}
+    with capture_logs() as logs:
+        res = await _call(_broken_registry(_BROKEN_SPECS[which], result), {"name": "x"})
+    assert res.ok is True and res.payload is result
+    mismatches = [entry for entry in logs if entry["event"] == "rpc.contract_mismatch"]
+    assert len(mismatches) == 1
+    assert "result:contract_error" in mismatches[0]["errors"]
+
+
+@pytest.mark.parametrize("which", sorted(_BROKEN_SPECS))
+async def test_strict_answers_a_spec_that_cannot_be_checked_with_a_contract_error(
+    monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    monkeypatch.setenv("AGENTOS_RPC_CONTRACT", "strict")
+    res = await _call(_broken_registry(_BROKEN_SPECS[which], {"count": 1}), {"name": "x"})
+    assert res.ok is False
+    assert res.error.code == "INTERNAL_ERROR"
+    assert res.error.details["code"] == "CONTRACT_VIOLATION"
+    assert "result" in [e["loc"] for e in res.error.details["errors"]]
+    assert {e["type"] for e in res.error.details["errors"]} == {"contract_error"}
+    assert "cannot be checked" in res.error.message
+    # The exception's type, never its text (which may quote a value).
+    assert "validator" not in str(res.error)
+
+
+async def test_a_broken_spec_never_replaces_the_handlers_own_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AGENTOS_RPC_CONTRACT", "strict")
+
+    async def handler(params: Any, ctx: RpcContext) -> Any:
+        raise ValueError("params.name is required")
+
+    registry = RpcRegistry()
+    registry.register("demo.call", handler)
+    registry.join_contract({"demo.call": _ExplodingSpec(params=_Params, result=_Result)})
+    res = await _call(registry, {})
+    assert res.error.code == "INVALID_REQUEST"
+    assert res.error.message == "params.name is required"
+
+
 def _table(specs: dict[str, MethodSpec], pending: frozenset[str] = frozenset()) -> ContractTable:
     owner = dict.fromkeys([*specs, *pending], "demo")
     return ContractTable(
