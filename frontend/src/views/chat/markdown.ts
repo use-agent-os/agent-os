@@ -484,6 +484,11 @@ export function bindStreamingHighlight(container: HTMLElement, source: string): 
   for (const code of blocks) {
     if (namesKnownLanguage(code)) highlightOnce(code)
   }
+  // A block left plain keeps the highlighted block's box (the theme pads and
+  // colours `.hljs`), so it does not jump when its colours arrive.
+  container.querySelectorAll<HTMLElement>('pre code:not(.hljs)').forEach((code) => {
+    code.classList.add('hljs')
+  })
 }
 
 export const chatMarkdown: MarkdownDep = { render, bindCopy, bindHighlight, bindStreamingHighlight }

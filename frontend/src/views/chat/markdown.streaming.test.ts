@@ -155,6 +155,8 @@ describe('bindStreamingHighlight', () => {
     expect(open?.children).toHaveLength(0)
     expect(open?.textContent).toBe(`print('${t}')\n`)
     expect(open?.dataset.highlighted).toBeUndefined()
+    // Same box as a highlighted block, so it does not move when it closes.
+    expect(open?.classList.contains('hljs')).toBe(true)
   })
 
   it('does not guess the language of an unnamed block', () => {
