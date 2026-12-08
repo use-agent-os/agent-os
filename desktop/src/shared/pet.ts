@@ -23,8 +23,12 @@ export function isPetSlug(value: unknown): value is string {
   return typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,80}$/.test(value)
 }
 
-/** What the pet is doing on screen. Hermes' activity names. */
-export type PetState = 'idle' | 'wave' | 'run' | 'failed' | 'review' | 'jump' | 'waiting'
+/**
+ * What the pet is doing on screen. Hermes' activity names, plus the two
+ * directional runs a drag plays (`runLeft`, `runRight`).
+ */
+export type PetState =
+  'idle' | 'wave' | 'run' | 'failed' | 'review' | 'jump' | 'waiting' | 'runLeft' | 'runRight'
 
 /** Current petdex sheets: 8 columns × 9 rows (v1) or × 11 rows (v2, two custom rows). */
 const CODEX_ROWS = [
@@ -50,6 +54,9 @@ const ALIASES: Record<PetState, readonly string[]> = {
   failed: ['failed'],
   review: ['review'],
   waiting: ['waiting'],
+  // A sheet with no directional rows runs in place.
+  runLeft: ['running-left', 'run', 'running'],
+  runRight: ['running-right', 'run', 'running'],
 }
 
 export interface SheetGeometry {
@@ -69,16 +76,18 @@ export function sheetGeometry(width: number, height: number): SheetGeometry | nu
  * Real frames per row. Petdex sheets are left-packed: a state with fewer
  * frames than the grid is wide leaves the rest of its row transparent, so
  * animating across the whole row blinks the pet out. Stop at the first
- * blank frame, and never step more than PET_FRAMES_PER_STATE.
+ * blank frame, and never count more than `cap` (PET_FRAMES_PER_STATE unless
+ * the caller wants the whole row, see petFrames).
  */
 export function rowFrameCounts(
   geometry: SheetGeometry,
   isBlank: (col: number, row: number) => boolean,
+  cap: number = PET_FRAMES_PER_STATE,
 ): number[] {
   const counts: number[] = []
   for (let row = 0; row < geometry.rows; row++) {
     let n = 0
-    while (n < Math.min(geometry.cols, PET_FRAMES_PER_STATE) && !isBlank(n, row)) n++
+    while (n < Math.min(geometry.cols, cap) && !isBlank(n, row)) n++
     counts.push(Math.max(1, n))
   }
   return counts
@@ -92,6 +101,158 @@ export function petStateRow(state: PetState, rows: number): number {
     if (i >= 0 && i < rows) return i
   }
   return 0
+}
+
+/**
+ * A state that plays its row once and holds the last frame instead of
+ * looping. Luma's failed row ends with her sitting hugging her knees; a loop
+ * would jump her back up every second.
+ */
+export function petPlaysOnce(state: PetState): boolean {
+  return state === 'failed'
+}
+
+/**
+ * Frames to step for `state`, from the row's measured count. A looping state
+ * keeps petdex's six-frame stride; a one-shot state plays the whole row.
+ */
+export function petFrames(state: PetState, measured: number): number {
+  const n = Math.max(1, measured)
+  return petPlaysOnce(state) ? n : Math.min(n, PET_FRAMES_PER_STATE)
+}
+
+/** Per-frame time of a one-shot row: slow enough to read the fall. */
+export const PET_ONE_SHOT_FRAME_MS = 200
+/** The fastest a run gets, however many turns stream at once. */
+export const PET_MAX_TEMPO = 1.75
+
+/**
+ * How long one pass of the row takes. Looping rows keep petdex's pace (six
+ * frames per PET_LOOP_MS); a run speeds up by a quarter for every other turn
+ * streaming at the same time, up to PET_MAX_TEMPO.
+ */
+export function petLoopMs(state: PetState, frames: number, liveTurns = 0): number {
+  const n = Math.max(1, frames)
+  if (petPlaysOnce(state)) return n * PET_ONE_SHOT_FRAME_MS
+  const base = (PET_LOOP_MS * n) / PET_FRAMES_PER_STATE
+  const running = state === 'run' || state === 'runLeft' || state === 'runRight'
+  if (!running || liveTurns <= 1) return Math.round(base)
+  const tempo = Math.min(PET_MAX_TEMPO, 1 + 0.25 * (liveTurns - 1))
+  return Math.round(base / tempo)
+}
+
+export type DragDirection = 'left' | 'right'
+
+/** Pointer travel, in px, before a drag turns the pet around. */
+export const PET_TURN_SLOP = 2
+
+/**
+ * Which way the pet runs while dragged. A move smaller than PET_TURN_SLOP
+ * keeps the last direction, so a hand that wobbles does not flip her every
+ * frame; the first move of a drag starts facing right.
+ */
+export function dragDirection(prev: DragDirection | null, dx: number): DragDirection {
+  if (dx <= -PET_TURN_SLOP) return 'left'
+  if (dx >= PET_TURN_SLOP) return 'right'
+  return prev ?? 'right'
+}
+
+/** Clicks within this window count as one burst. */
+export const PET_COMBO_MS = 900
+/** Clicks in one burst that make her jump instead of wave. */
+export const PET_COMBO_CLICKS = 3
+
+/**
+ * A click on the pet: one waves back, a quick burst of PET_COMBO_CLICKS
+ * makes her jump. Returns the beat and the click times to keep.
+ */
+export function clickBeat(
+  history: readonly number[],
+  now: number,
+): { beat: 'wave' | 'jump'; history: number[] } {
+  const recent = [...history.filter((t) => now - t < PET_COMBO_MS), now]
+  if (recent.length >= PET_COMBO_CLICKS) return { beat: 'jump', history: [] }
+  return { beat: 'wave', history: recent }
+}
+
+/** First quiet stretch before an idle pet fidgets, and the spread after it. */
+export const PET_IDLE_MIN_MS = 90_000
+export const PET_IDLE_SPREAD_MS = 150_000
+
+/**
+ * The next idle fidget: when, and which beat. `rand` is two draws in [0, 1)
+ * so tests can pin it.
+ */
+export function idleFidget(rand: () => number = Math.random): {
+  delayMs: number
+  beat: 'wave' | 'jump'
+} {
+  const delayMs = Math.round(PET_IDLE_MIN_MS + rand() * PET_IDLE_SPREAD_MS)
+  return { delayMs, beat: rand() < 0.5 ? 'wave' : 'jump' }
+}
+
+/** What one streaming turn is doing right now, from its session events. */
+export interface TurnActivity {
+  /** Tool calls started and not yet answered. */
+  tools: number
+  /** The model is thinking (no tool running, no reply text yet). */
+  reasoning: boolean
+}
+
+/** The session events that move a turn's activity. */
+export type TurnEvent = 'thinking' | 'tool_use_start' | 'tool_result' | 'text_delta' | 'end'
+
+export function nextTurnActivity(prev: TurnActivity | undefined, event: TurnEvent): TurnActivity {
+  const cur = prev ?? { tools: 0, reasoning: false }
+  switch (event) {
+    case 'thinking':
+      return { ...cur, reasoning: true }
+    case 'tool_use_start':
+      return { tools: cur.tools + 1, reasoning: false }
+    case 'tool_result':
+      return { tools: Math.max(0, cur.tools - 1), reasoning: false }
+    case 'text_delta':
+      return { ...cur, reasoning: false }
+    case 'end':
+      return { tools: 0, reasoning: false }
+  }
+}
+
+/** Across every live turn: is any tool running, is any model thinking? */
+export function summarizeActivity(activity: Iterable<TurnActivity>): {
+  toolRunning: boolean
+  reasoning: boolean
+} {
+  let toolRunning = false
+  let reasoning = false
+  for (const a of activity) {
+    if (a.tools > 0) toolRunning = true
+    if (a.reasoning) reasoning = true
+  }
+  return { toolRunning, reasoning }
+}
+
+/** A line the pet says in a speech bubble: an i18n key and its values. */
+export interface PetBubble {
+  key: string
+  vars?: Record<string, string | number>
+}
+
+/**
+ * The bubble to show. A news bubble (a trade settled, a job ran) wins while
+ * it lasts; otherwise the standing conditions speak: the gateway being down,
+ * then approvals waiting on the user. Nothing to say is null.
+ */
+export function petBubble(input: {
+  news: PetBubble | null
+  gatewayDown: boolean
+  approvals: number
+}): PetBubble | null {
+  if (input.news) return input.news
+  if (input.gatewayDown) return { key: 'pet.bubble.offline' }
+  if (input.approvals === 1) return { key: 'pet.bubble.approval' }
+  if (input.approvals > 1) return { key: 'pet.bubble.approvals', vars: { n: input.approvals } }
+  return null
 }
 
 export interface PetSignals {
