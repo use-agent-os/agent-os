@@ -372,7 +372,7 @@ describe('bindStreamingHighlight', () => {
     bindStreamingHighlight(el, source)
     expect(spy).toHaveBeenCalledTimes(1)
     expect(el.querySelector('img')?.getAttribute('src')).toMatch(/^data:image\/svg\+xml;base64,/)
-    expect(el.querySelector('pre code')?.dataset.highlighted).toBeUndefined()
+    expect(el.querySelector<HTMLElement>('pre code')?.dataset.highlighted).toBeUndefined()
   })
 
   it('reuses the first highlighting of a block on later flushes', () => {
