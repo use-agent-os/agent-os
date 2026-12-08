@@ -40,14 +40,21 @@ export class BootstrapController {
       void this.deps.gateway.start()
       return this.deps.runner.markReady(await this.discover())
     }
+    // A gateway already up (a terminal, a previous launch) is adopted whatever
+    // the engine check below finds, so look for it while `agentos --version`
+    // runs rather than after: the window connects without waiting on the CLI.
+    const early = this.deps.gateway.adopt().catch(() => null)
     const discovery = await this.discover()
+    if (await early) return this.deps.runner.markReady(discovery)
+    // Nothing answered then: the same path as without the early look, which
+    // asks again, so a gateway that came up during the check is still adopted.
     if (!discovery.needsInstall) {
       void this.deps.gateway.start()
       return this.deps.runner.markReady(discovery)
     }
-    // An engine we would install over may already be serving a gateway (a
-    // terminal, a previous launch). That gateway is usable now; adopt it and
-    // leave the update to Settings › About rather than blocking the window.
+    // An engine we would install over may already be serving a gateway. That
+    // gateway is usable now; adopt it and leave the update to Settings › About
+    // rather than blocking the window.
     if (await this.deps.gateway.adopt()) {
       return this.deps.runner.markReady(discovery)
     }

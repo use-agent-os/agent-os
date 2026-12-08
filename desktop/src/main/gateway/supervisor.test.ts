@@ -9,6 +9,10 @@ import type { GatewaySettings } from '@shared/settings'
 import {
   gatewayEnv,
   GatewaySupervisor,
+  READY_FAST_POLL_MS,
+  READY_FAST_WINDOW_MS,
+  READY_POLL_MS,
+  READY_TIMEOUT_MS,
   STOP_DRAIN_MS,
   STOP_FORCE_MS,
   summarizeDoctorReport,
@@ -706,6 +710,70 @@ describe('GatewaySupervisor (readiness of a spawned child)', () => {
     // Only the pre-spawn adoption check used /health.
     expect(calls.filter((url) => url.endsWith('/health'))).toHaveLength(1)
     expect(seen).toEqual(['starting', 'running'])
+  })
+
+  it('polls /ready every 100 ms for the first 2 s after the spawn, then every 400 ms', async () => {
+    vi.useFakeTimers()
+    try {
+      const { spawn } = scriptedSpawn(() => {})
+      const probedAt: number[] = []
+      const probeReady = vi.fn(async () => {
+        probedAt.push(Date.now())
+        return probedAt.length < 25 ? ('waiting' as const) : ('ready' as const)
+      })
+      const sup = new GatewaySupervisor(
+        () => managedCli,
+        managedDeps({ probe: async () => false, probeReady, spawn }),
+      )
+      const pending = sup.start()
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(await pending).toMatchObject({ state: 'running', pid: 5000 })
+
+      const gaps = probedAt.slice(1).map((at, i) => at - probedAt[i]!)
+      // Probes at 0, 100, …, 2000 ms after the spawn, then 2400, …, 3600.
+      expect(gaps).toEqual([
+        ...Array<number>(20).fill(READY_FAST_POLL_MS),
+        ...Array<number>(4).fill(READY_POLL_MS),
+      ])
+      expect(probedAt[20]! - probedAt[0]!).toBe(READY_FAST_WINDOW_MS)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the 60 s deadline: a child never ready is stopped and reported', async () => {
+    vi.useFakeTimers()
+    try {
+      const kills: string[] = []
+      const { spawn } = scriptedSpawn(() => {})
+      const probeReady = vi.fn(async () => 'waiting' as const)
+      const sup = new GatewaySupervisor(
+        () => managedCli,
+        managedDeps({
+          probe: async () => false,
+          probeReady,
+          spawn: ((...args: Parameters<typeof spawn>) => {
+            const child = spawn(...args)
+            child.kill = (signal) => (kills.push(String(signal)), true)
+            return child
+          }) as typeof spawn,
+        }),
+      )
+      const pending = sup.start()
+      await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS - 500)
+      expect(sup.current().state).toBe('starting')
+      expect(kills).toEqual([])
+      await vi.advanceTimersByTimeAsync(1_000)
+      const status = await pending
+      expect(status.state).toBe('error')
+      expect(status.error).toBe('Gateway did not become healthy within 60s.')
+      expect(kills).toEqual(['SIGTERM'])
+      // 0, 100, …, 2000 ms (21 probes), then 2400, …, 59600 ms (144); a
+      // 400 ms poll from the start made 150.
+      expect(probeReady).toHaveBeenCalledTimes(21 + 144)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('falls back to /health on an engine whose /ready is a 404', async () => {

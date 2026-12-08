@@ -12,8 +12,17 @@ import { locateCli } from './cli-locator'
 type Listener = (status: GatewayStatus) => void
 
 /** How long a freshly spawned gateway may take to answer /health. */
-const READY_TIMEOUT_MS = 60_000
-const READY_POLL_MS = 400
+export const READY_TIMEOUT_MS = 60_000
+export const READY_POLL_MS = 400
+/**
+ * A gateway with nothing configured is ready about 1.3 s after the spawn, so
+ * the first READY_FAST_WINDOW_MS poll faster: at most 21 probes (42 requests
+ * on an engine without `/ready`, which also asks `/health`), well inside the
+ * gateway's per-address HTTP budget (`rate_limit.max_requests`, 100 a minute
+ * by default), which counts `/ready` and `/health` too.
+ */
+export const READY_FAST_POLL_MS = 100
+export const READY_FAST_WINDOW_MS = 2_000
 /**
  * Stop: SIGTERM starts the gateway's orderly shutdown (drain turns, stop
  * channels, tell clients). If it is still draining after STOP_DRAIN_MS, a
@@ -529,19 +538,24 @@ export class GatewaySupervisor {
     return false
   }
 
-  /** Like `waitReady`, for a spawned child: `/ready`, else `/health` on an older engine. */
+  /**
+   * Like `waitReady`, for a child just spawned: `/ready`, else `/health` on
+   * an older engine; every READY_FAST_POLL_MS at first, then READY_POLL_MS.
+   */
   private async waitChildReady(
     url: string,
     timeoutMs: number,
     stillWanted: () => boolean,
   ): Promise<boolean> {
-    const deadline = Date.now() + timeoutMs
+    const spawnedAt = Date.now()
+    const deadline = spawnedAt + timeoutMs
     while (Date.now() < deadline && stillWanted()) {
       const ready = await this.probeReady(url)
       if (ready === 'ready') return true
       if (ready === 'unsupported' && (await this.probe(url))) return true
       if (!stillWanted()) return false
-      await new Promise((r) => setTimeout(r, READY_POLL_MS))
+      const early = Date.now() - spawnedAt < READY_FAST_WINDOW_MS
+      await new Promise((r) => setTimeout(r, early ? READY_FAST_POLL_MS : READY_POLL_MS))
     }
     return false
   }
