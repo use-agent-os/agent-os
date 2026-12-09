@@ -200,7 +200,7 @@ def test_a_scheduled_job_may_run_in_ask_mode() -> None:
     "command",
     [
         "rm -rf build",
-        "rm -fR /tmp/x",
+        "rm -fR /var/x",
         "rm --recursive dir",
         "git push --force origin main",
         "git push origin +main",

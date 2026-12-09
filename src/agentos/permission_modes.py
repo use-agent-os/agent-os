@@ -25,8 +25,10 @@ CLI and the tools layer can all use it.
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
+import tempfile
 from enum import StrEnum
 from typing import Any
 
@@ -342,18 +344,173 @@ _IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 )
 
 
-def is_irreversible_command(command: str) -> bool:
-    """Whether *command* is one Auto still asks about.
+#: Where a command's own throwaway files live. ``rm`` of a path inside one
+#: (never the root itself) is cleanup, not a deletion worth asking about.
+_FIXED_SCRATCH_ROOTS: tuple[str, ...] = ("/tmp", "/private/tmp")
+_TMPDIR_REF_RE = re.compile(r"\$\{TMPDIR\}|\$TMPDIR(?![A-Za-z0-9_])")
+#: In an ``rm`` the scratch exemption reads, anything the shell would expand
+#: or redirect: a variable other than ``$TMPDIR``, a substitution, a group.
+_SCRATCH_RM_UNSAFE_CHARS = frozenset("$`(){}<>!\n\r")
+_RM_PROGRAMS: frozenset[str] = frozenset({"rm", "/bin/rm", "/usr/bin/rm"})
+_RM_SHORT_FLAGS = frozenset("rRfvdiI")
+_RM_LONG_FLAGS: frozenset[str] = frozenset({"--recursive", "--force", "--verbose", "--dir"})
+_GLOB_CHARS = frozenset("*?[")
+_BRACKET_EXPRESSION_RE = re.compile(r"\[[^]]*\]")
 
-    What :data:`_IRREVERSIBLE_PATTERNS` names, SQL that removes data
-    (:func:`_sql_removes_data`), and any command too long to read
-    (:data:`MAX_CLASSIFIED_COMMAND_CHARS`).
+
+def _scratch_roots() -> list[str]:
+    """The scratch directories, resolved (``/tmp`` is ``/private/tmp`` on macOS)."""
+    roots = [*_FIXED_SCRATCH_ROOTS, tempfile.gettempdir()]
+    tmpdir = os.environ.get("TMPDIR")
+    if tmpdir:
+        roots.append(tmpdir)
+    resolved: list[str] = []
+    for root in roots:
+        real = os.path.realpath(root).rstrip("/")
+        if real and real != "/" and real not in resolved:
+            resolved.append(real)
+    return resolved
+
+
+def _under(path: str, root: str, *, or_equal: bool = False) -> bool:
+    return (or_equal and path == root) or path.startswith(root + "/")
+
+
+def _rm_operand_is_scratch(operand: str, roots: list[str]) -> bool:
+    """Whether deleting *operand* can only remove a file inside a scratch root.
+
+    The path is resolved as the shell will reach it: symlinks first, then
+    ``..`` (``os.path.realpath``; normalizing first would read
+    ``/tmp/link/../x`` as ``/tmp/x``). A glob may only sit in the last
+    component, after literal text: ``/tmp/aos_*.json`` but not ``/tmp/*``
+    or ``/tmp/*/x``.
+    """
+    if not operand.startswith("/"):
+        return False
+    head, _, last = operand.rstrip("/").rpartition("/")
+    if any(ch in _GLOB_CHARS for ch in head):
+        return False
+    if any(ch in _GLOB_CHARS for ch in last):
+        literal = _BRACKET_EXPRESSION_RE.sub("", last)
+        if not literal.strip("*?.") or last in (".", ".."):
+            return False
+        parent = os.path.realpath(head or "/")
+        return any(_under(parent, root, or_equal=True) for root in roots)
+    real = os.path.realpath(operand)
+    return any(_under(real, root) for root in roots)
+
+
+def _is_scratch_rm(segment: str) -> bool:
+    """Whether *segment* (one simple command) is an ``rm`` of scratch files only.
+
+    Every operand must be a literal absolute path (``$TMPDIR`` aside) that
+    resolves inside ``/tmp``, the platform temp directory or ``$TMPDIR``,
+    and not the directory itself. Options are only the ones that choose how
+    to delete, not what.
+    """
+    tmpdir = os.environ.get("TMPDIR", "")
+    if _TMPDIR_REF_RE.search(segment):
+        if not tmpdir:
+            return False
+        segment = _TMPDIR_REF_RE.sub(lambda _m: tmpdir, segment)
+    if any(ch in _SCRATCH_RM_UNSAFE_CHARS for ch in segment):
+        return False
+    try:
+        tokens = shlex.split(segment, posix=True)
+    except ValueError:
+        return False
+    if len(tokens) < 2 or tokens[0] not in _RM_PROGRAMS:
+        return False
+    operands: list[str] = []
+    options_done = False
+    for token in tokens[1:]:
+        if options_done or not token.startswith("-") or token == "-":
+            operands.append(token)
+        elif token == "--":
+            options_done = True
+        elif token.startswith("--"):
+            if token not in _RM_LONG_FLAGS:
+                return False
+        elif not set(token[1:]) <= _RM_SHORT_FLAGS:
+            return False
+    if not operands:
+        return False
+    roots = _scratch_roots()
+    return all(_rm_operand_is_scratch(operand, roots) for operand in operands)
+
+
+def _simple_command_spans(text: str) -> list[tuple[int, int]]:
+    """Where each simple command of *text* starts and ends.
+
+    Split on an unquoted, unescaped ``;``, ``&``, ``|`` or newline. Quotes
+    the scan cannot balance (a heredoc body with an apostrophe) only make a
+    span longer, which never makes an ``rm`` read as scratch cleanup.
+    """
+    spans: list[tuple[int, int]] = []
+    start = 0
+    quote = ""
+    escaped = False
+    for index, ch in enumerate(text):
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch in ";&|\n":
+            spans.append((start, index))
+            start = index + 1
+    spans.append((start, len(text)))
+    return spans
+
+
+def _without_scratch_rm(command: str) -> str:
+    """*command* with each ``rm`` of scratch files only (:func:`_is_scratch_rm`) taken out.
+
+    The rest is left for :data:`_IRREVERSIBLE_PATTERNS` as written, with ``:``
+    where the ``rm`` was, so ``curl … | sh; rm -f /tmp/x`` still reads as
+    running a download.
+    """
+    if "rm" not in command:
+        return command
+    pieces: list[str] = []
+    last = 0
+    for start, end in _simple_command_spans(command):
+        segment = command[start:end]
+        if "rm" in segment and _is_scratch_rm(segment.strip()):
+            pieces.append(command[last:start])
+            pieces.append(" : ")
+            last = end
+    pieces.append(command[last:])
+    return "".join(pieces)
+
+
+def irreversible_rule(command: str) -> str | None:
+    """Why Auto asks about *command*, or ``None`` when it does not.
+
+    The matched :data:`_IRREVERSIBLE_PATTERNS` entry, ``"sql removes data"``
+    (:func:`_sql_removes_data`), or ``"too long to classify"``
+    (:data:`MAX_CLASSIFIED_COMMAND_CHARS`). An ``rm`` whose every target is a
+    scratch file (:func:`_without_scratch_rm`) counts for nothing; the rest
+    of the line is read as before.
     """
     if len(command) > MAX_CLASSIFIED_COMMAND_CHARS:
-        return True
-    return _sql_removes_data(command) or any(
-        pattern.search(command) for pattern in _IRREVERSIBLE_PATTERNS
-    )
+        return "too long to classify"
+    checked = _without_scratch_rm(command)
+    if _sql_removes_data(checked):
+        return "sql removes data"
+    for pattern in _IRREVERSIBLE_PATTERNS:
+        if pattern.search(checked):
+            return pattern.pattern
+    return None
+
+
+def is_irreversible_command(command: str) -> bool:
+    """Whether *command* is one Auto still asks about (:func:`irreversible_rule`)."""
+    return irreversible_rule(command) is not None
 
 
 #: Programs that only read, whatever their arguments (short of the breakers
@@ -536,6 +693,7 @@ __all__ = [
     "decide",
     "elevation_for_mode",
     "elevation_from_public",
+    "irreversible_rule",
     "is_irreversible_command",
     "is_read_only_command",
     "mode_for_elevation",

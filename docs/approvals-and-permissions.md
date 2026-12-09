@@ -63,7 +63,11 @@ Auto asks before a command that matches one of these, wherever it appears in
 the command line:
 
 - **Deleting files:** any `rm` or `unlink`, `find -delete`, `xargs rm`,
-  `shred`, `rsync --delete`.
+  `shred`, `rsync --delete`. One exception: an `rm` whose every target is a
+  literal path inside `/tmp`, the system temp directory or `$TMPDIR` (not the
+  directory itself, not through a symlink that leads out, a glob only after
+  literal text such as `/tmp/out_*.json`) is a command cleaning up its own
+  scratch files, and runs. The rest of the line is still checked.
 - **Throwing away work in git:** `git reset --hard`, `git clean -f`,
   `git checkout -- …` / `git restore`, `git stash drop|clear`, `git branch -D`,
   `git push --force`, deleting a remote branch.
@@ -1044,7 +1048,15 @@ For contributors. The design in one place:
 - **Two tiers of protected path** (`agentos.sandbox.sensitive_paths`). The
   floor (AgentOS's vault, keys, ledger, approval queue, config) is `protected`
   and refused in every mode. Everything else on the list is a `secret`, which
-  the table opens, asks about or refuses by mode.
+  the table opens, asks about or refuses by mode. `/dev` is on the list, but
+  the device nodes that hold nothing (`/dev/null`, `/dev/zero`,
+  `/dev/random`, `/dev/urandom`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr`,
+  `/dev/tty`, `/dev/fd/N`) are not, however a command names them
+  (`> /dev/null`, `curl -o /dev/null`, `--log /dev/stderr`).
+- **Why it asked.** Every approval it queues logs `shell_approval_requested`
+  with the class (`irreversible`, `secret`, ...), the reason shown on the
+  card (a protected path names its marker) and, for a command that cannot be
+  undone, the `rule` that matched.
 - **The mode travels as a token.** Inside the runtime a mode is the elevation
   token it replaced (`ToolContext.elevated`, authority ceilings, stored job
   policies): `on` is Ask, `bypass` is Auto, `full` is Bypass, no token is "not
