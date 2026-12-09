@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [2026.12.9] - 2026-12-09
 
+### Changed
+- **Desktop: the app ships only runtime packages and a minified bundle**
+  (#4320).
+
 ### Fixed
 - **Auto no longer asks about `/dev/null` arguments or cleanup of scratch
   files in `/tmp`.** An `rm` of a direct entry in `/tmp` or `/private/tmp`
