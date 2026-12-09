@@ -13,6 +13,7 @@ same command had just written to ``/tmp`` as a deletion that cannot be undone.
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -141,3 +142,11 @@ def test_tmpdir_in_the_shell_env_param_asks(tmp_path: Path) -> None:
         command, shell.check_safe_bin(command), workdir=str(tmp_path), env={"TMPDIR": "~"}
     )
     assert decide(action, PermissionMode.AUTO) is not Verdict.ALLOW
+
+
+def test_the_users_own_temp_directory_is_not_scratch(tmp_path: Path) -> None:
+    # Only /tmp is: the user's temp directory can be moved aside and linked.
+    temp = tempfile.gettempdir().rstrip("/")
+    if temp in ("/tmp", "/private/tmp"):
+        pytest.skip("the temp directory is /tmp here")
+    assert _verdict(f"rm -f {temp}/x.json", str(tmp_path)) is not Verdict.ALLOW

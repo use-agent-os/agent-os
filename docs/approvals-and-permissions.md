@@ -64,10 +64,10 @@ the command line:
 
 - **Deleting files:** any `rm` or `unlink`, `find -delete`, `xargs rm`,
   `shred`, `rsync --delete`. One exception: an `rm` whose every target is a
-  literal path naming an entry directly in `/tmp` or the system temp
-  directory (`/tmp/out.json`, `/tmp/build-123`, `/tmp/out_*.json`; not the
-  directory itself, not `/tmp/sub/x` or `/tmp/l/../x`, no trailing `/`, no `$VAR` such as
-  `$TMPDIR`, a glob only after literal text) is a command cleaning up its own
+  literal path naming an entry directly in `/tmp` (`/tmp/out.json`,
+  `/tmp/build-123`, `/tmp/out_*.json`; not `/tmp` itself, not `/tmp/sub/x` or
+  `/tmp/l/../x`, no trailing `/`, no `$VAR`, not `$TMPDIR` or another temp
+  directory, a glob only after literal text) is a command cleaning up its own
   scratch files, and runs. The rest of the line is still checked.
 - **Throwing away work in git:** `git reset --hard`, `git clean -f`,
   `git checkout -- …` / `git restore`, `git stash drop|clear`, `git branch -D`,

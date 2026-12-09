@@ -25,10 +25,8 @@ CLI and the tools layer can all use it.
 
 from __future__ import annotations
 
-import os
 import re
 import shlex
-import tempfile
 from enum import StrEnum
 from typing import Any
 
@@ -344,12 +342,14 @@ _IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 )
 
 
-#: Where a command's own throwaway files live. ``rm`` of an entry directly in
-#: one (never the directory itself) is cleanup, not a deletion worth asking
-#: about. ``$TMPDIR`` is deliberately not read from the command: the shell
-#: expands it with the command's own environment (``TMPDIR=~; rm -rf
-#: $TMPDIR/x``), not the gateway's.
-_FIXED_SCRATCH_ROOTS: tuple[str, ...] = ("/tmp", "/private/tmp")
+#: Where a command's own throwaway files live, as a command spells them
+#: (``/tmp`` is ``/private/tmp`` on macOS). ``rm`` of an entry directly in one
+#: (never the directory itself) is cleanup, not a deletion worth asking about.
+#: Only these two: they belong to root and are sticky, so no command can swap
+#: them for a link. The user's own temp directory (``$TMPDIR``, macOS's
+#: ``/var/folders/…/T``) can be moved aside and replaced by one, and the shell
+#: expands ``$TMPDIR`` with the command's environment, not the gateway's.
+_SCRATCH_ROOTS: frozenset[str] = frozenset({"/tmp", "/private/tmp"})
 #: In an ``rm`` the scratch exemption reads, anything the shell would expand
 #: or redirect: a variable, a substitution, a group, history.
 _SCRATCH_RM_UNSAFE_CHARS = frozenset("$`(){}<>!\n\r")
@@ -360,21 +360,10 @@ _GLOB_CHARS = frozenset("*?[")
 _BRACKET_EXPRESSION_RE = re.compile(r"\[[^]]*\]")
 
 
-def _scratch_roots() -> frozenset[str]:
-    """Every literal spelling of a scratch directory a command may name.
-
-    ``/tmp`` and ``/private/tmp`` (the same directory on macOS), and the
-    platform temp directory as Python reports it and as it resolves.
-    """
-    temp = tempfile.gettempdir()
-    spellings = {*_FIXED_SCRATCH_ROOTS, temp, os.path.realpath(temp)}
-    return frozenset(root.rstrip("/") for root in spellings if root.rstrip("/"))
-
-
-def _rm_operand_is_scratch(operand: str, roots: frozenset[str]) -> bool:
+def _rm_operand_is_scratch(operand: str) -> bool:
     """Whether deleting *operand* can only remove one entry of a scratch root.
 
-    The operand's directory must be, as written, one of the root spellings:
+    The operand's directory must be, as written, ``/tmp`` or ``/private/tmp``:
     ``/tmp/out.json``, ``/tmp/build-123``, ``/tmp/aos_*.json``; not
     ``/tmp/sub/x``, ``/tmp/l/../x`` or ``/tmp/./x``. It is compared as text,
     never resolved: the command may create the link or directory it goes
@@ -387,7 +376,7 @@ def _rm_operand_is_scratch(operand: str, roots: frozenset[str]) -> bool:
     if not operand.startswith("/") or operand.endswith("/"):
         return False
     head, _, last = operand.rpartition("/")
-    if head not in roots or not last or last in (".", ".."):
+    if head not in _SCRATCH_ROOTS or not last or last in (".", ".."):
         return False
     if any(ch in _GLOB_CHARS for ch in last):
         literal = _BRACKET_EXPRESSION_RE.sub("", last)
@@ -400,7 +389,7 @@ def _is_scratch_rm(segment: str) -> bool:
     """Whether *segment* (one simple command) is an ``rm`` of scratch entries only.
 
     Every operand must be a literal absolute path naming an entry directly in
-    ``/tmp`` or the platform temp directory (:func:`_rm_operand_is_scratch`).
+    ``/tmp`` (:func:`_rm_operand_is_scratch`).
     Options are only the ones that choose how to delete, not what.
     """
     if any(ch in _SCRATCH_RM_UNSAFE_CHARS for ch in segment):
@@ -425,8 +414,7 @@ def _is_scratch_rm(segment: str) -> bool:
             return False
     if not operands:
         return False
-    roots = _scratch_roots()
-    return all(_rm_operand_is_scratch(operand, roots) for operand in operands)
+    return all(_rm_operand_is_scratch(operand) for operand in operands)
 
 
 def _simple_command_spans(text: str) -> list[tuple[int, int]]:
