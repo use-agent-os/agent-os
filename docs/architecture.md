@@ -358,6 +358,26 @@ What makes this safe to leave running:
   `archived`) is separate from `status`: an idle chat or a subagent that
   already reported still takes a message, a closed one refuses.
 
+### Permission Inheritance Between Sessions
+
+Does the session on the receiving end follow the permission of the session
+that started it? "Capped" means it never gets more tools, sandbox freedom or
+mode than the sender had.
+
+| Flow | Follows the parent's permission? | Example: you start at the console in `auto` | Note |
+| --- | --- | --- | --- |
+| Session → subagent | **Yes**, capped | Subagent runs in `auto` | `bypass` is passed on as `auto`. Only in a chain you started; otherwise no mode |
+| Subagent → its own subagent | **Yes**, capped | `auto` at every depth | Lowered by every level in between |
+| Subagent → parent (completion wake) | **Yes** | The wake on your console runs in `auto` | Runs as the turn that spawned the child |
+| Subagent → parent (`sessions_send`, needs `peers=true`) | **No mode**, capped | No mode: `rm` or a write outside the workspace is refused | Tools capped by the subagent |
+| Subagent ↔ sibling subagent (`peers=true`) | **Yes**, capped | Sibling runs in `auto` | When both are in your chain |
+| Session → ACP harness | **No** | In a managed worktree: `auto`. Anywhere else: `[acp] permission_mode` (default `ask`) | Follows `[acp] permission_mode`. Exception: in a chain you started, in a managed worktree, it follows the turn's mode |
+| Session → another ordinary session | **No mode**, capped | No mode: `rm` or a write outside the workspace is refused | Tools capped by the sender |
+
+A gateway restart ends every chain: the turns after it run with no mode.
+Every turn in detail:
+[`approvals-and-permissions.md#what-a-turn-inherits`](approvals-and-permissions.md#what-a-turn-inherits).
+
 ### Driving Another Session's Turn
 
 A plain message waits its turn. `mode` asks for more, and
