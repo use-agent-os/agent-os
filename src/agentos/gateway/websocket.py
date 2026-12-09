@@ -20,6 +20,12 @@ from agentos.gateway.access import ConnectionSurface, resolve_client_ip
 from agentos.gateway.auth import AccessContext
 from agentos.gateway.auth_rate_limit import TOKEN_SCOPE, AuthGuard
 from agentos.gateway.config import GatewayConfig
+from agentos.gateway.contract.events import (
+    UnregisteredEventError,
+    check_event,
+    event_names,
+    fan_out_allowed,
+)
 from agentos.gateway.origin_policy import (
     OriginPolicy,
     build_origin_policy,
@@ -39,6 +45,7 @@ from agentos.gateway.protocol import (
     ConnectParams,
     ErrorCode,
     ErrorDetailCode,
+    EventFrame,
     HelloOk,
     PolicyInfo,
     ReqFrame,
@@ -131,7 +138,7 @@ _LOSSY_EVENTS: frozenset[str] = frozenset({"tick"})
 # else closes the socket 1008 ``slow consumer``: losing a state-bearing frame
 # silently is never an option. Like ``_LOSSY_EVENTS``, these are periodic
 # refreshes that no session stream records.
-_DROPPABLE_EVENTS: frozenset[str] = _LOSSY_EVENTS | frozenset({"presence", "health"})
+_DROPPABLE_EVENTS: frozenset[str] = _LOSSY_EVENTS | frozenset({"health"})
 
 # Sentinel pushed into the outbox by ``_stop_writer`` to wake a writer
 # blocked in ``await self._outbox.get()`` and exit cleanly.
@@ -162,8 +169,24 @@ class _SeqSkip:
 _EVENT_SEQ_PLACEHOLDER_SUFFIX = ',"seq":0,"state_version":null}'
 
 
+def _new_event(
+    event: str,
+    payload: Any,
+    *,
+    next_seq: Callable[[], int],
+    meta: dict[str, Any] | None = None,
+) -> EventFrame:
+    """Every event frame a connection sends is built here, its name checked first.
+
+    :func:`check_event` raises only under ``AGENTOS_RPC_CONTRACT=strict``; it
+    runs before *next_seq*, so a refused frame takes no seq.
+    """
+    check_event(event)
+    return make_event(event, payload, seq=next_seq(), meta=meta)
+
+
 def _event_wire_template(event: str, payload: Any, meta: dict[str, Any] | None) -> str:
-    return make_event(event, payload, seq=0, meta=meta).model_dump_json()
+    return _new_event(event, payload, next_seq=lambda: 0, meta=meta).model_dump_json()
 
 
 def _event_wire_with_seq(template: str, seq: int) -> str:
@@ -270,18 +293,35 @@ class WsConnection:
 
         Synchronous, so a caller ends a connection without waiting on its
         peer; closing the socket comes after, in the background
-        (:func:`settle_devices`). True when *last* was queued (the writer
-        sends it); False when it was not and the closer has to.
+        (:func:`settle_devices`). True when the closer must not send *last*:
+        it was queued (the writer sends it), or the writer is live and it
+        could not be queued (the socket closes without it, since a direct
+        send would be a second sender beside the writer). False when there
+        is no writer and the closer sends it.
+
+        The connection is cut off first, so a *last* that cannot be queued
+        (its name refused under strict, say) never leaves it open.
         """
-        queued = False
-        if not self._cut_off and last is not None:
-            if self._queue_enabled and self._outbox is not None and not self._closing:
-                frame = self._event_frame(*last, None)
-                if frame is not None:
-                    self._enqueue_frame(frame)
-                    queued = True
+        was_cut_off = self._cut_off
         self._cut_off = True
-        return queued
+        if was_cut_off or last is None:
+            return False
+        if not self._queue_enabled or self._outbox is None or self._closing:
+            return False
+        try:
+            frame = self._event_frame(*last, None)
+            if frame is not None:
+                self._enqueue_frame(frame)
+                return True
+        except Exception:  # noqa: BLE001 - the cut-off stands whatever the last event does
+            log.warning(
+                "gateway.ws_cut_off_last_failed",
+                conn_id=self.conn_id,
+                event_name=last[0],
+                exc_info=True,
+            )
+        log.warning("gateway.ws_cut_off_without_last", conn_id=self.conn_id, event_name=last[0])
+        return True
 
     def post_event(self, event: str, payload: Any = None) -> bool:
         """:meth:`send_event` without awaiting, where it never has to.
@@ -336,7 +376,7 @@ class WsConnection:
         # Legacy direct-send path (pre-auth, kill-switch off).
         async with self._send_lock:
             if self.ws.client_state == WebSocketState.CONNECTED:
-                wire_frame = make_event(event, payload, seq=self.next_seq(), meta=meta)
+                wire_frame = _new_event(event, payload, next_seq=self.next_seq, meta=meta)
                 await self.ws.send_text(wire_frame.model_dump_json())
 
     def _event_frame(
@@ -344,6 +384,8 @@ class WsConnection:
     ) -> _OutboundFrame | None:
         try:
             wire = _event_wire_template(event, payload, meta)
+        except UnregisteredEventError:
+            raise
         except Exception:  # noqa: BLE001 - one bad payload must not kill the writer
             log.warning("gateway.ws_event_serialize_failed", conn_id=self.conn_id, event_name=event)
             return None
@@ -581,10 +623,10 @@ class WsConnection:
                         if item.wire is not None:
                             text = _event_wire_with_seq(item.wire, self.next_seq())
                         else:
-                            text = make_event(
+                            text = _new_event(
                                 item.event_name,
                                 item.payload,
-                                seq=self.next_seq(),
+                                next_seq=self.next_seq,
                                 meta=item.meta,
                             ).model_dump_json()
                         await self.ws.send_text(text)
@@ -774,6 +816,8 @@ class ConnectionRegistry:
         return list(self._connections.values())
 
     async def broadcast(self, event: str, payload: Any = None) -> None:
+        if not fan_out_allowed(event):
+            return
         for conn in self.all():
             # A connection waiting to be paired is sent nothing.
             surface = getattr(getattr(conn, "access", None), "surface", None)
@@ -793,6 +837,8 @@ class ConnectionRegistry:
         still gets them, as it can read the same list from
         ``GET /api/approvals``.
         """
+        if not fan_out_allowed(event):
+            return
         for conn in self.control_audience():
             try:
                 await conn.send_event(event, payload)
@@ -1538,6 +1584,8 @@ def post_to_device_session(session: str, event: str, payload: Any) -> int:
     waits on a peer. How many connections it went to.
     """
     sent = 0
+    if not fan_out_allowed(event):
+        return sent
     for conn in _registry.all():
         if conn._cut_off or conn.access.device_session != session:
             continue
@@ -1585,12 +1633,17 @@ async def _end_device_connection(
     conn: WsConnection, reason: str, last: tuple[str, Any] | None
 ) -> None:
     """Close a connection :func:`settle_devices` cut off; nobody waits on this."""
-    if last is not None and conn.ws.client_state == WebSocketState.CONNECTED:
-        # No writer queue (the kill switch): the last event goes direct.
-        async with conn._send_lock:
-            await conn.ws.send_text(make_event(*last, seq=conn.next_seq()).model_dump_json())
-    await conn.flush()
-    await conn.close(code=WS_CLOSE_POLICY_VIOLATION, reason=reason)
+    try:
+        if last is not None and conn.ws.client_state == WebSocketState.CONNECTED:
+            # No writer queue (the kill switch): the last event goes direct.
+            async with conn._send_lock:
+                await conn.ws.send_text(_new_event(*last, next_seq=conn.next_seq).model_dump_json())
+    finally:
+        # Closed even when the last event could not be sent.
+        try:
+            await conn.flush()
+        finally:
+            await conn.close(code=WS_CLOSE_POLICY_VIOLATION, reason=reason)
 
 
 def settle_devices() -> None:
@@ -1641,8 +1694,9 @@ def settle_devices() -> None:
         last = None
         if alert is not None and access.admitted and access.surface == ConnectionSurface.CONTROL:
             last = ("trading.integrity.alert", alert)
-        queued = conn.cut_off(last)
-        ending.append((conn, None if queued else last))
+        # The closer sends *last* only when the connection has no writer.
+        closer_skips_last = conn.cut_off(last)
+        ending.append((conn, None if closer_skips_last else last))
     if alert is not None:
         for conn in _registry.control_audience():
             if not conn.post_event("trading.integrity.alert", alert):
@@ -2153,21 +2207,4 @@ def _build_features(dispatcher: RpcDispatcher, *, enroll_only: bool = False) -> 
 
         return FeaturesInfo(methods=sorted(ENROLL_RPC_METHODS), events=[], capabilities=[])
     methods = dispatcher.list_methods()
-    events = [
-        "connect.challenge",
-        "agent",
-        "session.message",
-        "sessions.changed",
-        "presence",
-        "tick",
-        "shutdown",
-        "health",
-        "heartbeat",
-        "cron",
-        "approval.requested",
-        "approval.resolved",
-        "setup.proposal.created",
-        "setup.proposal.decided",
-        "config.changed",
-    ]
-    return FeaturesInfo(methods=methods, events=events, capabilities=sorted(CAPABILITIES))
+    return FeaturesInfo(methods=methods, events=event_names(), capabilities=sorted(CAPABILITIES))

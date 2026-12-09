@@ -7,7 +7,7 @@ import inspect
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 
@@ -22,6 +22,9 @@ EventEmitter = Callable[[str, str, dict[str, Any]], Awaitable[None]]
 EnqueueResult = Callable[[BaseException | None], Awaitable[None]]
 #: Entered right before a wake is enqueued; yields whether it is still owed.
 DispatchGuard = Callable[[], AbstractAsyncContextManager[bool]]
+#: A task group's phase, sent as ``session.event.task_group.<phase>``. The
+#: gateway's event registry (``agentos.gateway.contract.events``) reads it.
+TaskGroupPhase = Literal["waiting", "synthesizing", "done", "failed"]
 
 
 @asynccontextmanager
@@ -809,7 +812,7 @@ class BackgroundCompletionManager:
             return _DeliveryResult("failed", type(exc).__name__, str(exc))
         return _DeliveryResult("sent")
 
-    async def _emit(self, session_key: str, phase: str, payload: dict[str, Any]) -> None:
+    async def _emit(self, session_key: str, phase: TaskGroupPhase, payload: dict[str, Any]) -> None:
         if self._event_emitter is None:
             return
         try:

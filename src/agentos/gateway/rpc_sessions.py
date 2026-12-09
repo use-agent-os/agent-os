@@ -1922,8 +1922,12 @@ async def _emit_to_subscribers(
     payload: dict,
 ) -> None:
     """Send an event to all connections subscribed to a session's messages."""
+    from agentos.gateway.contract.events import fan_out_allowed
     from agentos.gateway.websocket import get_registry
 
+    # Checked before the replay buffer records it or any subscriber is looked up.
+    if not fan_out_allowed(event_name):
+        return
     # Inject current epoch into session.event.* and sessions.changed
     # payloads so the frontend _isStaleEpoch guard can filter pre-reset frames.
     # Read from the in-process cache on SessionManager (populated by reset path) to

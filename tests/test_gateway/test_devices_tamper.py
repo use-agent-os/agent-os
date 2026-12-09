@@ -298,7 +298,7 @@ async def test_a_wallet_unlock_that_finds_the_seal_broken_ends_device_connection
     assert len(registry.sessions) == 0
 
     # Cut off before the reply: nothing sent from here on reaches them.
-    await get_connections().broadcast_control("chat.event", {"secret": 1})
+    await get_connections().broadcast_control("sessions.changed", {"secret": 1})
     await _settled()
     for conn in (by_key, by_passkey):
         sock = _sock(conn)
@@ -309,7 +309,7 @@ async def test_a_wallet_unlock_that_finds_the_seal_broken_ends_device_connection
     assert _sock(console).closed is None
     heard = _sock(console).events()
     assert heard[0] == "trading.integrity.alert" and heard.count("trading.integrity.alert") == 1
-    assert heard[-1] == "chat.event"
+    assert heard[-1] == "sessions.changed"
     # The alert is raised once; the owner can still read the verdict afterwards.
     listed = await call("devices.list", {}, _owner_ctx(stack["config"]))
     assert listed.ok and listed.payload["state"] == "tampered"
@@ -376,9 +376,9 @@ async def test_a_device_connection_that_only_listens_hears_nothing_once_the_seal
     vault.unlocked = True
     # Something else reads the registry first (an HTTP request's session).
     assert registry.resolve_session("nope") is None
-    await get_connections().broadcast_control("chat.event", {"n": 2})
+    await get_connections().broadcast_control("sessions.changed", {"n": 2})
     await get_connections().broadcast("trading.changed", {"n": 3})
-    await subscriber.send_event("session.event", {"n": 4})
+    await subscriber.send_event("session.event.text_delta", {"n": 4})
     await _settled()
 
     for conn in (listener, subscriber):
@@ -387,7 +387,7 @@ async def test_a_device_connection_that_only_listens_hears_nothing_once_the_seal
     assert _sock(console).events().count("trading.integrity.alert") == 1
     assert [e for e in _sock(console).events() if e != "trading.integrity.alert"] == [
         "trading.changed",
-        "chat.event",
+        "sessions.changed",
         "trading.changed",
     ]
 
@@ -411,11 +411,11 @@ async def test_a_connection_whose_authority_is_not_the_device_stays_and_hears_th
     # The phone's next call is refused, and that ends what the device held.
     refused = await rpc.dispatch("1", "health", {}, _device_ctx(device.device_id))
     assert refused.error is not None and refused.error.code == "device.revoked"
-    await get_connections().broadcast_control("chat.event", {})
+    await get_connections().broadcast_control("sessions.changed", {})
     await _settled()
     assert _sock(phone).closed is not None
     assert _sock(desktop).closed is None
-    assert _sock(desktop).events() == ["trading.integrity.alert", "chat.event"]
+    assert _sock(desktop).events() == ["trading.integrity.alert", "sessions.changed"]
     # It no longer carries the device, so the dispatcher lets its calls through.
     assert desktop.access.device_id is None
     ctx = RpcContext(conn_id="desktop", access=desktop.access)
@@ -473,7 +473,7 @@ async def test_a_refused_device_call_ends_the_devices_other_connections(
     assert _sock(console).events() == ["trading.integrity.alert", "trading.changed"]
     # The alert is raised once, whoever asks again.
     await revoke_device(device.device_id)
-    await get_connections().broadcast_control("chat.event", {})
+    await get_connections().broadcast_control("sessions.changed", {})
     await _settled()
     assert _sock(console).events().count("trading.integrity.alert") == 1
 

@@ -61,6 +61,42 @@ from ci_shard import (  # noqa: E402, F401
     pytest_testnodedown,
 )
 
+#: The test :func:`_no_unregistered_events` last saw start.
+_last_test_nodeid: str | None = None
+
+
+@pytest.fixture(autouse=True)
+def _no_unregistered_events(request: pytest.FixtureRequest):
+    """Fail a test whose code sent an event the registry does not know.
+
+    Under strict the send path raises, but a broadcast swallows the error and
+    goes on, so the refused names are collected and checked here. Fix it by
+    registering the name in ``agentos/gateway/contract/events.py``.
+
+    A name refused between two tests (a background task an earlier test left
+    running) fails the next test, naming the test that ran before it.
+    """
+    global _last_test_nodeid
+    events = sys.modules.get("agentos.gateway.contract.events")
+    leftover = events.take_rejected() if events is not None else []
+    previous, _last_test_nodeid = _last_test_nodeid, request.node.nodeid
+    if leftover:
+        pytest.fail(
+            f"unregistered gateway events {sorted(set(leftover))} were sent after "
+            f"{previous} ended (a task it left running?): add them to FIXED_EVENTS "
+            "in src/agentos/gateway/contract/events.py",
+            pytrace=False,
+        )
+    yield
+    events = sys.modules.get("agentos.gateway.contract.events")
+    rejected = events.take_rejected() if events is not None else []
+    if rejected:
+        pytest.fail(
+            f"sent unregistered gateway events {sorted(set(rejected))}: add them to "
+            "FIXED_EVENTS in src/agentos/gateway/contract/events.py",
+            pytrace=False,
+        )
+
 
 @pytest.fixture(autouse=True)
 def _reset_redaction_secret_registry():

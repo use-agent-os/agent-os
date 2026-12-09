@@ -17,6 +17,7 @@ from agentos.gateway.contract import (
     ContractTable,
     MethodSpec,
     WireModel,
+    enforce,
     validate_table,
 )
 from agentos.gateway.contract.enforce import ContractMode, contract_mode
@@ -65,6 +66,39 @@ def test_mode_comes_from_the_env(
     else:
         monkeypatch.setenv("AGENTOS_RPC_CONTRACT", raw)
     assert contract_mode() is mode
+
+
+class _CountingMode:
+    """Stands in for :class:`ContractMode` and counts the values it is asked to parse."""
+
+    OFF = ContractMode.OFF
+
+    def __init__(self) -> None:
+        self.parsed: list[str] = []
+
+    def __call__(self, raw: str) -> ContractMode:
+        self.parsed.append(raw)
+        return ContractMode(raw)
+
+
+@pytest.mark.parametrize(
+    ("raw", "parsed"),
+    [(None, []), ("", []), ("  ", [""]), ("bogus", ["bogus"])],
+    ids=["unset", "empty", "whitespace", "invalid"],
+)
+def test_an_unset_mode_is_off_without_parsing(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None, parsed: list[str]
+) -> None:
+    # Read on every call and every event frame: unset or empty is off without
+    # the enum (and the ValueError an unknown value costs).
+    if raw is None:
+        monkeypatch.delenv("AGENTOS_RPC_CONTRACT", raising=False)
+    else:
+        monkeypatch.setenv("AGENTOS_RPC_CONTRACT", raw)
+    counting = _CountingMode()
+    monkeypatch.setattr(enforce, "ContractMode", counting)
+    assert contract_mode() is ContractMode.OFF
+    assert counting.parsed == parsed
 
 
 @pytest.mark.parametrize("mode", [None, "off"])
