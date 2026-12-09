@@ -120,6 +120,10 @@ def test_auto_asks(command: str, auto_context: Path) -> None:
     assert _verdict(command, str(auto_context)) is not Verdict.ALLOW
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or not Path("/tmp").is_dir(),
+    reason="makes a real link in /tmp, which only a POSIX host has",
+)
 def test_rm_through_a_scratch_symlink_that_leaves_it_asks(tmp_path: Path) -> None:
     # A link that already exists in /tmp and points out of it.
     link = Path("/tmp") / f"aos-corpus-{os.getpid()}-link"
