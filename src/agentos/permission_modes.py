@@ -360,38 +360,40 @@ _GLOB_CHARS = frozenset("*?[")
 _BRACKET_EXPRESSION_RE = re.compile(r"\[[^]]*\]")
 
 
-def _scratch_roots() -> list[str]:
-    """The scratch directories, resolved (``/tmp`` is ``/private/tmp`` on macOS)."""
-    resolved: list[str] = []
-    for root in (*_FIXED_SCRATCH_ROOTS, tempfile.gettempdir()):
-        real = os.path.realpath(root).rstrip("/")
-        if real and real != "/" and real not in resolved:
-            resolved.append(real)
-    return resolved
+def _scratch_roots() -> frozenset[str]:
+    """Every literal spelling of a scratch directory a command may name.
+
+    ``/tmp`` and ``/private/tmp`` (the same directory on macOS), and the
+    platform temp directory as Python reports it and as it resolves.
+    """
+    temp = tempfile.gettempdir()
+    spellings = {*_FIXED_SCRATCH_ROOTS, temp, os.path.realpath(temp)}
+    return frozenset(root.rstrip("/") for root in spellings if root.rstrip("/"))
 
 
-def _rm_operand_is_scratch(operand: str, roots: list[str]) -> bool:
+def _rm_operand_is_scratch(operand: str, roots: frozenset[str]) -> bool:
     """Whether deleting *operand* can only remove one entry of a scratch root.
 
-    The operand's directory must resolve to a scratch root itself:
-    ``/tmp/out.json``, ``/tmp/build-123``, ``/tmp/aos_*.json``, not
-    ``/tmp/sub/x``. ``rm`` removes such an entry where it stands (a symlink is
-    unlinked, ``-r`` does not follow links inside), so nothing the same
-    command does first (``ln -s ~ /tmp/l; rm -rf /tmp/l/x``) can point the
-    deletion elsewhere. No trailing ``/`` (``rm -rf /tmp/link/`` follows the
-    link), no ``.``/``..``, and a glob only in that last component, after
-    literal text (not ``/tmp/*``).
+    The operand's directory must be, as written, one of the root spellings:
+    ``/tmp/out.json``, ``/tmp/build-123``, ``/tmp/aos_*.json``; not
+    ``/tmp/sub/x``, ``/tmp/l/../x`` or ``/tmp/./x``. It is compared as text,
+    never resolved: the command may create the link or directory it goes
+    through before ``rm`` runs (``ln -s ~ /tmp/l; rm -rf /tmp/l/../x``), and
+    the kernel follows a link before ``..``. ``rm`` removes such an entry where
+    it stands (a symlink is unlinked, ``-r`` does not follow links inside).
+    No trailing ``/`` (``rm -rf /tmp/link/`` follows the link), no
+    ``.``/``..``, and a glob only after literal text (not ``/tmp/*``).
     """
     if not operand.startswith("/") or operand.endswith("/"):
         return False
     head, _, last = operand.rpartition("/")
-    if not last or last in (".", "..") or any(ch in _GLOB_CHARS for ch in head):
+    if head not in roots or not last or last in (".", ".."):
         return False
     if any(ch in _GLOB_CHARS for ch in last):
         literal = _BRACKET_EXPRESSION_RE.sub("", last)
         if not literal.strip("*?."):
             return False
-    return os.path.realpath(head or "/") in roots
+    return True
 
 
 def _is_scratch_rm(segment: str) -> bool:
