@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Export the gateway's RPC contract as JSON Schema, or check the export.
+"""Export the gateway's RPC contract as JSON Schema and TypeScript, or check the export.
 
 ``write`` regenerates ``src/agentos/gateway/contract/schema/`` from the
 contract files (``src/agentos/gateway/contract/methods/<module>.py``) and the
-frame models in ``agentos.gateway.protocol``. ``check`` changes nothing and
-exits 1 when the checked-in files differ from what ``write`` would produce.
+frame models in ``agentos.gateway.protocol``, then the TypeScript types in
+``frontend/src/lib/protocol/*.generated.ts`` from that schema. ``check``
+changes nothing and exits 1 when the checked-in files differ from what
+``write`` would produce.
 
     uv run python scripts/protocol_schema.py write
     uv run python scripts/protocol_schema.py check
@@ -25,12 +27,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     from agentos.gateway.contract import export
+    from agentos.gateway.contract.typescript import REGENERATE
 
     if args.command == "write":
         changed = export.write()
         for change in changed:
             print(change)
-        where = export.SCHEMA_DIR.relative_to(_REPO_ROOT, walk_up=True).as_posix()
+        where = " and ".join(
+            directory.relative_to(_REPO_ROOT, walk_up=True).as_posix()
+            for directory in (export.SCHEMA_DIR, export.TS_DIR)
+        )
         print(f"{len(changed)} file(s) changed in {where}")
         return 0
 
@@ -38,9 +44,10 @@ def main(argv: list[str] | None = None) -> int:
     for problem in problems:
         print(problem)
     if problems:
-        print("the schema files are out of date: run python scripts/protocol_schema.py write")
+        print(f"the contract's schema or TypeScript files are out of date: run {REGENERATE}")
         return 1
-    print(f"schema files are current ({len(export.render())} files)")
+    count = len(export.render()) + len(export.render_typescript())
+    print(f"schema files are current ({count} files)")
     return 0
 
 
