@@ -344,12 +344,14 @@ _IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 )
 
 
-#: Where a command's own throwaway files live. ``rm`` of a path inside one
-#: (never the root itself) is cleanup, not a deletion worth asking about.
+#: Where a command's own throwaway files live. ``rm`` of an entry directly in
+#: one (never the directory itself) is cleanup, not a deletion worth asking
+#: about. ``$TMPDIR`` is deliberately not read from the command: the shell
+#: expands it with the command's own environment (``TMPDIR=~; rm -rf
+#: $TMPDIR/x``), not the gateway's.
 _FIXED_SCRATCH_ROOTS: tuple[str, ...] = ("/tmp", "/private/tmp")
-_TMPDIR_REF_RE = re.compile(r"\$\{TMPDIR\}|\$TMPDIR(?![A-Za-z0-9_])")
 #: In an ``rm`` the scratch exemption reads, anything the shell would expand
-#: or redirect: a variable other than ``$TMPDIR``, a substitution, a group.
+#: or redirect: a variable, a substitution, a group, history.
 _SCRATCH_RM_UNSAFE_CHARS = frozenset("$`(){}<>!\n\r")
 _RM_PROGRAMS: frozenset[str] = frozenset({"rm", "/bin/rm", "/usr/bin/rm"})
 _RM_SHORT_FLAGS = frozenset("rRfvdiI")
@@ -360,59 +362,45 @@ _BRACKET_EXPRESSION_RE = re.compile(r"\[[^]]*\]")
 
 def _scratch_roots() -> list[str]:
     """The scratch directories, resolved (``/tmp`` is ``/private/tmp`` on macOS)."""
-    roots = [*_FIXED_SCRATCH_ROOTS, tempfile.gettempdir()]
-    tmpdir = os.environ.get("TMPDIR")
-    if tmpdir:
-        roots.append(tmpdir)
     resolved: list[str] = []
-    for root in roots:
+    for root in (*_FIXED_SCRATCH_ROOTS, tempfile.gettempdir()):
         real = os.path.realpath(root).rstrip("/")
         if real and real != "/" and real not in resolved:
             resolved.append(real)
     return resolved
 
 
-def _under(path: str, root: str, *, or_equal: bool = False) -> bool:
-    return (or_equal and path == root) or path.startswith(root + "/")
-
-
 def _rm_operand_is_scratch(operand: str, roots: list[str]) -> bool:
-    """Whether deleting *operand* can only remove a file inside a scratch root.
+    """Whether deleting *operand* can only remove one entry of a scratch root.
 
-    The path is resolved as the shell will reach it: symlinks first, then
-    ``..`` (``os.path.realpath``; normalizing first would read
-    ``/tmp/link/../x`` as ``/tmp/x``). A glob may only sit in the last
-    component, after literal text: ``/tmp/aos_*.json`` but not ``/tmp/*``
-    or ``/tmp/*/x``.
+    The operand's directory must resolve to a scratch root itself:
+    ``/tmp/out.json``, ``/tmp/build-123``, ``/tmp/aos_*.json``, not
+    ``/tmp/sub/x``. ``rm`` removes such an entry where it stands (a symlink is
+    unlinked, ``-r`` does not follow links inside), so nothing the same
+    command does first (``ln -s ~ /tmp/l; rm -rf /tmp/l/x``) can point the
+    deletion elsewhere. No trailing ``/`` (``rm -rf /tmp/link/`` follows the
+    link), no ``.``/``..``, and a glob only in that last component, after
+    literal text (not ``/tmp/*``).
     """
-    if not operand.startswith("/"):
+    if not operand.startswith("/") or operand.endswith("/"):
         return False
-    head, _, last = operand.rstrip("/").rpartition("/")
-    if any(ch in _GLOB_CHARS for ch in head):
+    head, _, last = operand.rpartition("/")
+    if not last or last in (".", "..") or any(ch in _GLOB_CHARS for ch in head):
         return False
     if any(ch in _GLOB_CHARS for ch in last):
         literal = _BRACKET_EXPRESSION_RE.sub("", last)
-        if not literal.strip("*?.") or last in (".", ".."):
+        if not literal.strip("*?."):
             return False
-        parent = os.path.realpath(head or "/")
-        return any(_under(parent, root, or_equal=True) for root in roots)
-    real = os.path.realpath(operand)
-    return any(_under(real, root) for root in roots)
+    return os.path.realpath(head or "/") in roots
 
 
 def _is_scratch_rm(segment: str) -> bool:
-    """Whether *segment* (one simple command) is an ``rm`` of scratch files only.
+    """Whether *segment* (one simple command) is an ``rm`` of scratch entries only.
 
-    Every operand must be a literal absolute path (``$TMPDIR`` aside) that
-    resolves inside ``/tmp``, the platform temp directory or ``$TMPDIR``,
-    and not the directory itself. Options are only the ones that choose how
-    to delete, not what.
+    Every operand must be a literal absolute path naming an entry directly in
+    ``/tmp`` or the platform temp directory (:func:`_rm_operand_is_scratch`).
+    Options are only the ones that choose how to delete, not what.
     """
-    tmpdir = os.environ.get("TMPDIR", "")
-    if _TMPDIR_REF_RE.search(segment):
-        if not tmpdir:
-            return False
-        segment = _TMPDIR_REF_RE.sub(lambda _m: tmpdir, segment)
     if any(ch in _SCRATCH_RM_UNSAFE_CHARS for ch in segment):
         return False
     try:
