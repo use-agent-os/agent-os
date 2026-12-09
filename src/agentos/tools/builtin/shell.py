@@ -37,6 +37,7 @@ from agentos.permission_modes import (
     Verdict,
     classify_command,
     decide,
+    irreversible_rule,
     mode_for_elevation,
 )
 from agentos.redact import redact_terminal_output
@@ -60,6 +61,7 @@ from agentos.sandbox.integration import (
 )
 from agentos.sandbox.policy import build_policy, select_level
 from agentos.sandbox.procio import OutputFile, read_file_capped, truncation_marker
+from agentos.sandbox.sensitive_paths import is_benign_device_path
 from agentos.sandbox.types import DenialReason, DenialResult, SandboxPolicy, SandboxRequest
 from agentos.skill_stdio import INLINE_ARTIFACT_NONCE_ENV
 from agentos.tools.authority import (
@@ -136,12 +138,9 @@ _SANDBOX_NETWORK_FAILURE_MARKERS: tuple[str, ...] = (
     "failed to resolve",
     "curl: (6)",
 )
-_NULL_SINK_PATH = "/dev/null"
-_NULL_SINK_PATHS: frozenset[str] = frozenset({"/dev/null", "nul"})
-_SHELL_NULL_REDIRECT_RE = re.compile(
-    r"""(?:(?<=^)|(?<=[\s;|&]))\d*[<>]{1,2}\s*(?:/dev/null|nul|"/dev/null"|'/dev/null'|"nul"|'nul')(?=$|[\s;|&])""",
-    re.IGNORECASE,
-)
+#: Windows' null device. The POSIX device nodes that read and write nothing
+#: are ``sensitive_paths.is_benign_device_path``'s, one list for every check.
+_WINDOWS_NULL_SINK = "nul"
 PROCESS_ACTIONS: frozenset[str] = frozenset(
     {"eof", "kill", "list", "log", "poll", "remove", "submit", "write"}
 )
@@ -304,10 +303,6 @@ def _permission_mode() -> PermissionMode | None:
     return mode_for_elevation(_context_elevated_mode())
 
 
-def _without_shell_null_redirections(command: str) -> str:
-    return _SHELL_NULL_REDIRECT_RE.sub(" ", command)
-
-
 def _workdir_is_configured_workspace(workdir: str | None) -> bool:
     if not workdir:
         return False
@@ -395,9 +390,8 @@ def _shell_secret_marker(
     """The text checked, the protected path it names (if any) and its class."""
     from agentos.sandbox.sensitive_paths import sensitive_path_in_text
 
-    checked_command = _without_shell_null_redirections(command)
     include_workdir = bool(workdir) and not _workdir_is_configured_workspace(workdir)
-    checked_text = f"{workdir} {checked_command}" if include_workdir else checked_command
+    checked_text = f"{workdir} {command}" if include_workdir else command
     ctx = current_tool_context.get()
     workspace = ctx.workspace_dir if ctx is not None else None
 
@@ -463,7 +457,6 @@ def _sensitive_shell_block(
 
     mode = _permission_mode()
     checked_text, marker, action = _shell_secret_marker(command, workdir=workdir, env=env)
-    checked_command = _without_shell_null_redirections(command)
     if marker is not None and action is not None and decide(action, mode) is Verdict.DENY:
         return json.dumps(
             build_block_envelope(checked_text, marker, tool_name=tool_name),
@@ -491,7 +484,7 @@ def _sensitive_shell_block(
     # scan, mirroring the gate ``code_exec`` already applies. Without it the
     # check reads every command as if it were an upload, and ``grep "token: "``
     # or a commit message mentioning a token is refused for no gain.
-    if not _has_network_egress(checked_command):
+    if not _has_network_egress(command):
         return None
 
     for token in checked_text.split():
@@ -575,13 +568,11 @@ _TEE_PATTERN = re.compile(
 
 
 def _shell_write_targets(command: str) -> list[str]:
-    # Discarding output is not a write, so the null sink must not read as a
-    # write target -- otherwise ``> /dev/null`` alone blocks the command under
-    # workspace lockdown. Stripping the redirections first mirrors what
-    # ``_sensitive_shell_block`` already does; the trailing filter is what
-    # covers ``tee /dev/null``, where the sink arrives as an argument rather
-    # than as a redirection and so survives the stripper.
-    scanned = _FD_DUP_PATTERN.sub(" ", _without_shell_null_redirections(command))
+    # Discarding output is not a write, so a null sink or a standard stream
+    # must not read as a write target -- otherwise ``> /dev/null`` or
+    # ``tee /dev/stderr`` alone blocks the command under workspace lockdown.
+    # Which device nodes count is the protected-path scan's own list.
+    scanned = _FD_DUP_PATTERN.sub(" ", command)
     targets: list[str] = []
     for pattern in (_REDIRECTION_PATTERN, _TEE_PATTERN):
         for match in pattern.finditer(scanned):
@@ -591,7 +582,7 @@ def _shell_write_targets(command: str) -> list[str]:
     return [
         target
         for target in targets
-        if target != _NULL_SINK_PATH and target.strip("'\"").lower() not in _NULL_SINK_PATHS
+        if not is_benign_device_path(target) and target.strip("'\"").lower() != _WINDOWS_NULL_SINK
     ]
 
 
@@ -2714,6 +2705,21 @@ async def _check_exec_approval(
 
     if approval_id is None:
         approval_id = queue.request(namespace="exec", params=params)
+        # What made this ask, so a prompt nobody expected is a one-line lookup:
+        # the class, the card's reason (a protected path names its marker) and,
+        # for a command that cannot be undone, the pattern it matched.
+        log.info(
+            "shell_approval_requested",
+            approval_id=approval_id,
+            command=_audit_command(command),
+            tool=tool_name,
+            session_key=params["sessionKey"],
+            action=action.value,
+            reason=warning,
+            rule=irreversible_rule(command) if action is ActionClass.IRREVERSIBLE else None,
+            mode=mode.value if mode is not None else None,
+            sandbox_off=sandbox_off_requires_approval,
+        )
         if _wait_for_inline_browser_approval(background):
             try:
                 # Free this call's batch slot while the operator decides, so
