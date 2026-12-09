@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.9] - 2026-12-09
+
+### Fixed
+- **Auto no longer asks about `/dev/null` arguments or cleanup of scratch
+  files in `/tmp`.** An `rm` of a direct entry in `/tmp` or `/private/tmp`
+  runs unasked; the directory is matched as written, so a link, `..` or
+  subdirectory still asks.
+- **Gemini gets only the reasoning efforts and URL paths it accepts**
+  (#4344).
+- **Desktop: the session disclosure arrow is spaced off the state dot**
+  (#4346).
+
 ## [2026.12.8.post1] - 2026-12-08
 
 ### Changed
