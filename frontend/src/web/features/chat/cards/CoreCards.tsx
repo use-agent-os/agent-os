@@ -27,6 +27,7 @@ import {
   isImageArtifact,
   type Artifact,
 } from '@/views/chat/transcript/artifacts'
+import { harnessDisplayName, isAcpSessionKey } from '@/views/chat/transcript/harness'
 import { modelDisplayName } from '@/views/chat/transcript/routerFx'
 import { cn } from '@/lib/utils'
 import { Button } from '@/web/components/ui/button'
@@ -34,6 +35,7 @@ import { sessionKeyToPath } from '@/web/shell/session-url'
 import { artifactTarget, useArtifactDownload, useArtifactImage } from '../artifact-files'
 import { Markdown } from '../markdown'
 import type { Item } from '../model/types'
+import { HarnessBadge } from './HarnessBadge'
 import { useChatActions } from '../transcript/context'
 
 const DataCard = lazy(async () => ({ default: (await import('./DataCards')).DataCard }))
@@ -250,6 +252,13 @@ export function ArtifactChip({ item }: { item: Extract<Item, { kind: 'artifact' 
   )
 }
 
+function firstText(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return ''
+}
+
 export function AcpCard({ args, result }: { args: unknown; result: unknown }) {
   const rpc = useRpc()
   const spec = (args ?? {}) as Record<string, unknown>
@@ -260,10 +269,24 @@ export function AcpCard({ args, result }: { args: unknown; result: unknown }) {
     parsed = {}
   }
   const key = String(parsed?.session_key ?? parsed?.child_session_key ?? '')
-  const name = String(spec.agent_id ?? spec.agentId ?? spec.harness ?? 'harness')
+  // The harness: `acp_agent` on the result, `agent` (or `acp_agent`) on the call.
+  const agentId = firstText(
+    parsed?.acp_agent,
+    spec.acp_agent,
+    spec.agent,
+    spec.agent_id,
+    spec.agentId,
+    spec.harness,
+  )
+  const name =
+    harnessDisplayName(agentId, parsed?.acp_agent_name ?? parsed?.agent_name) || 'harness'
   const [cancelled, setCancelled] = useState(false)
   return (
-    <CardShell icon={<Bot />} title={t('webChat.acpTitle', { name })}>
+    <CardShell
+      icon={<Bot />}
+      tile={<HarnessBadge agentId={agentId} name={name} />}
+      title={t('webChat.acpTitle', { name })}
+    >
       {key ? (
         <p className="chat-mono-chip max-w-full">
           <span className="truncate">{key}</span>
@@ -335,6 +358,22 @@ function worktreeLine(raw: unknown): string {
   })
 }
 
+/**
+ * The coding harness a completion came from, when it was one (`runtime:
+ * "acp"`, or an `agent:<agent>:acp:<id>` child): its badge replaces the
+ * subagent avatar, as on the desktop's completion card.
+ */
+function completionHarness(
+  payload: Record<string, unknown>,
+): { agentId: string; name: string } | null {
+  const childKey = firstText(payload.child_session_key, payload.session_key)
+  const runtime = firstText(payload.runtime).toLowerCase()
+  const acp = runtime === 'acp' || (runtime !== 'subagent' && isAcpSessionKey(childKey))
+  if (!acp) return null
+  const agentId = firstText(payload.acp_agent)
+  return { agentId, name: harnessDisplayName(agentId, payload.acp_agent_name) }
+}
+
 export function CardItem({ item, answered }: { item: Item; answered: boolean }) {
   switch (item.kind) {
     case 'ask':
@@ -404,11 +443,14 @@ export function CardItem({ item, answered }: { item: Item; answered: boolean }) 
       const child = item.payload.child_session_key
       const refused = refusedToolsLine(item.payload.blocked_tools)
       const worktree = worktreeLine(item.payload.worktree)
+      const harness = completionHarness(item.payload)
       return (
         <CardShell
           icon={<Bot />}
           tile={
-            typeof child === 'string' && child ? (
+            harness ? (
+              <HarnessBadge agentId={harness.agentId} name={harness.name} />
+            ) : typeof child === 'string' && child ? (
               <Suspense
                 fallback={
                   <span className="chat-tile" aria-hidden>
