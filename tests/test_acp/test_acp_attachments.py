@@ -95,3 +95,10 @@ def test_bad_base64_becomes_a_note(tmp_path: Path) -> None:
     assert acp_attachments(
         [{"type": "image/png", "name": "b.png", "data": "!!!"}], media_root=tmp_path
     ) == [{"type": "text", "text": "[attachment unavailable: b.png]"}]
+
+
+def test_spawn_cap_matches_the_gateway_cap() -> None:
+    from agentos.contracts.attachments import MAX_ATTACHMENTS
+    from agentos.tools.builtin.acp_spawn import MAX_SPAWN_ATTACHMENTS
+
+    assert MAX_SPAWN_ATTACHMENTS == MAX_ATTACHMENTS

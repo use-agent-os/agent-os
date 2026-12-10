@@ -33,7 +33,6 @@ from agentos.acp.policy import (
 )
 from agentos.acp.registry import get_harness, normalize_agent_id
 from agentos.acp.types import AcpAgentNotAllowedError, AcpError
-from agentos.contracts.attachments import MAX_ATTACHMENTS
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
 from agentos.gateway.approval_custody import note_child_requester
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
@@ -727,8 +726,9 @@ def _setup_inputs_note(config: Any, main: Path) -> str:
     return "".join(parts)
 
 
-#: Most files one spawn hands the harness: the gateway's own per-message cap.
-MAX_SPAWN_ATTACHMENTS = MAX_ATTACHMENTS
+#: Most files one spawn hands the harness (the gateway's per-message cap,
+#: ``agentos.contracts.attachments.MAX_ATTACHMENTS``).
+MAX_SPAWN_ATTACHMENTS = 10
 
 
 def _attachment_from_path(raw: str) -> dict[str, Any]:

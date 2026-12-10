@@ -7,6 +7,7 @@ import base64
 import dataclasses
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 from acp_s_harness import acp_rig
@@ -62,7 +63,7 @@ async def test_spawn_forwards_turn_attachments_to_the_harness(tmp_path) -> None:
         assert base64.b64decode(image["data"]) == PNG
         assert pdf["type"] == "file" and pdf["name"] == "spec.pdf"
         # A named copy the harness can open by its extension.
-        assert pdf["path"].endswith("/spec.pdf")
+        assert Path(pdf["path"]).name == "spec.pdf"
         assert open(pdf["path"], "rb").read() == PDF
         assert hashlib.sha256(PDF).hexdigest() in pdf["path"]
 
