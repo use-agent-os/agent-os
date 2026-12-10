@@ -775,4 +775,41 @@ describe('cards', () => {
     await user.click(within(log()).getByRole('button', { name: 'Cancel' }))
     expect(rpc.callsTo('acp.cancel')).toEqual([{ session_key: 'agent:codex:acp:1' }])
   })
+
+  it.each([
+    ['claude', 'Claude Code', 'mask'],
+    ['codex', 'Codex', 'mask'],
+    ['opencode', 'OpenCode', 'raster'],
+    ['kiro', 'Kiro', 'mono'],
+  ])('badges an ACP %s run with its harness mark', async (agent, name, mark) => {
+    const user = userEvent.setup()
+    const rpc = chatRpc([
+      userRow('u1', 'code'),
+      assistantRow('a1', 'Spawned.', {
+        tool_calls: [
+          {
+            type: 'tool_use',
+            tool_use_id: 's',
+            name: 'sessions_spawn',
+            input: { runtime: 'acp', agent },
+          },
+          {
+            type: 'tool_result',
+            tool_use_id: 's',
+            name: 'sessions_spawn',
+            result: JSON.stringify({ session_key: 'agent:main:acp:1' }),
+            is_error: false,
+          },
+          { type: 'text', text: 'Spawned.' },
+        ],
+      }),
+    ])
+    await openChat(rpc)
+    await user.click(await within(log()).findByRole('button', { name: /Worked for/ }))
+    const title = within(log()).getByText(`Coding agent: ${name}`)
+    const badge = title.closest('section')!.querySelector('.chat-harness')
+    expect(badge).toHaveAttribute('data-acp-agent', agent)
+    expect(badge).toHaveAttribute('data-mark', mark)
+    expect(badge).toHaveAttribute('aria-hidden', 'true')
+  })
 })

@@ -655,6 +655,58 @@
     color: var(--accent);
   }
 
+  /* A coding harness's tile (HarnessBadge): its brand mark on a plate in
+     the harness's tint, as the desktop's ACP cards draw it (desktop
+     views/chat/acp.css); a monogram for harnesses without a mark. */
+  .chat-harness {
+    --harness-tint: var(--text-muted);
+    overflow: hidden;
+    border-color: color-mix(in oklab, var(--harness-tint), transparent 72%);
+    background: color-mix(in oklab, var(--harness-tint) 13%, var(--surface-2));
+    color: var(--harness-tint);
+  }
+  .chat-harness[data-acp-agent='claude'] {
+    --harness-tint: #d97757;
+  }
+  .chat-harness[data-acp-agent='codex'] {
+    --harness-tint: var(--foreground);
+  }
+  .chat-harness[data-acp-agent='gemini'] {
+    --harness-tint: #3186ff;
+  }
+  :root[data-theme='light'] .chat-harness[data-acp-agent='claude'] {
+    --harness-tint: #c15f3c;
+  }
+  :root[data-theme='light'] .chat-harness[data-acp-agent='gemini'] {
+    --harness-tint: #1f6feb;
+  }
+  .chat-harness-mark {
+    width: 15px;
+    height: 15px;
+    background: currentColor;
+    mask-position: center;
+    mask-size: contain;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+    -webkit-mask-size: contain;
+    -webkit-mask-repeat: no-repeat;
+  }
+  .chat-harness[data-mark='raster'] {
+    background: transparent;
+  }
+  .chat-harness-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .chat-harness-mono {
+    color: color-mix(in oklab, var(--harness-tint) 62%, var(--foreground));
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+
   .chat-artifact {
     display: flex;
     align-items: center;
