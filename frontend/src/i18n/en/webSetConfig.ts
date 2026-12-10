@@ -28,6 +28,7 @@ export const webSetConfig = defineNamespace('webSetConfig', {
   modelsLoading: 'Loading the provider’s models…',
   modelsFailed: 'Couldn’t load the provider’s models: {message}',
   modelsNone: 'the provider listed none.',
+  modelsAsk: 'press Reload to ask it.',
   modelsCount: 'Models: {count}',
   modelsReload: 'Reload',
   logins: 'Subscription logins',

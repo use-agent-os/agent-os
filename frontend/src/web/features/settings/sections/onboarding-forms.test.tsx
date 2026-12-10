@@ -568,6 +568,33 @@ describe('Settings › Providers & Routers', () => {
     expect(within(provider).getByRole('combobox', { name: 'model' })).toHaveTextContent('or/live')
   })
 
+  it('asks a keyless provider only on Reload: a probe spends a turn', async () => {
+    const user = userEvent.setup()
+    const snap = snapshot()
+    snap.catalog = {
+      ...CATALOG,
+      providers: CATALOG.providers.map((p) =>
+        p.providerId === 'openrouter' ? { ...p, requiresApiKey: false } : p,
+      ),
+    }
+    const rpc = formsRpc(snap)
+      .handle('models.list', (p: Record<string, unknown>) =>
+        p.provider === 'openai' ? [{ id: 'gpt-a' }] : [],
+      )
+      .handle('providers.probe', { ok: true, models: [{ id: 'cli-model' }] })
+    renderShell('/settings/models', rpc)
+    const provider = await screen.findByRole('region', { name: 'Provider' })
+    await user.selectOptions(
+      within(provider).getByRole('combobox', { name: 'Provider' }),
+      'openrouter',
+    )
+    await user.click(within(provider).getByRole('combobox', { name: 'model' }))
+    expect(await screen.findByText(/press Reload to ask it/)).toBeInTheDocument()
+    expect(rpc.callsTo('providers.probe')).toEqual([])
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    expect(await screen.findByRole('option', { name: 'cli-model' })).toBeInTheDocument()
+  })
+
   it('offers vision models only for the image tier', async () => {
     const user = userEvent.setup()
     const rpc = formsRpc().handle('models.list', [

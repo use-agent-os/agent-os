@@ -67,6 +67,9 @@ export function useProviderModels(snapshot: SettingsSnapshot, providerId: string
       const listed = await rpc.call<ModelListEntry[]>('models.list', { provider: providerId })
       if (Array.isArray(listed) && listed.length) return listed
       const spec = providerAdapter.specs(snapshot).find((s) => s.providerId === providerId)
+      // A probe also sends a one-token turn. Looking at a subscription CLI or a
+      // local server must not start one: those are asked on Reload only.
+      if (spec?.requiresApiKey === false) throw new Error(t('webSetConfig.modelsAsk'))
       const saved = spec ? providerAdapter.seed(snapshot, spec) : {}
       return probedModels(
         await rpc.call<ProbeResult>('providers.probe', connectionParams(providerId, saved)),

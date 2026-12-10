@@ -760,8 +760,8 @@ A model field (the provider's model, the judge model, each tier) opens the
 chosen provider's models with a search field on top: type to narrow by id or
 name, or use an id the list does not have. The list comes from `models.list`;
 for a provider that is not the active one the gateway asks it directly with its
-saved connection (`providers.probe`, which also sends a one-token turn). After
-pasting a key or changing the base URL, **Reload** in the list asks again with
+saved connection (`providers.probe`, which also sends a one-token turn; a
+provider that takes no API key is asked only on **Reload**). After pasting a key or changing the base URL, **Reload** in the list asks again with
 what the form holds. The image tier lists vision models only.
 
 Search, X search and image generation have an **API key environment
