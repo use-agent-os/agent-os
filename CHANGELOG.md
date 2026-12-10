@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Web console: "Copy path" in the Files tab shows the same link icon as the
+  desktop app,** not the two-sheet copy glyph.
+
 ## [2026.12.9] - 2026-12-09
 
 ### Fixed
