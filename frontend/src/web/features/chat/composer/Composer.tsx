@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { Check, Loader2, Paperclip, Pencil, Route, Settings2, Trash2 } from 'lucide-react'
+import { Check, Loader2, Paperclip, Pencil, Settings2, Trash2 } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -30,7 +30,6 @@ import {
   type SlashCommand,
 } from '@/views/chat/logic'
 import { useNextSuggestion } from '@/views/chat/useNextSuggestion'
-import { useRoutePin } from '@/views/chat/useRoutePin'
 import { useSlashCommands } from '@/views/chat/useSlashCommands'
 import { Button } from '@/web/components/ui/button'
 import {
@@ -44,15 +43,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/web/components/ui/dropdown-menu'
-import { SearchPicker, type PickerGroup } from '@/web/components/ui/search-picker'
 import { useMediaQuery } from '@/web/shell/use-media-query'
 import type { SendInput } from '../useChatSession'
-import {
-  usePermissionMode,
-  usePilotRouter,
-  useSessionUsage,
-  useUnpinnedRoute,
-} from './capabilities'
+import { usePermissionMode, usePilotRouter, useSessionUsage } from './capabilities'
 import {
   clearDraft,
   loadDraft,
@@ -62,7 +55,8 @@ import {
 } from './drafts'
 import { composerEnterAction } from './keys'
 import { enqueueMessage, readQueue, useQueue, writeQueue } from './queue'
-import { AttachmentTray, isUploading, SendButton, ToolbarButton, ToolbarChip } from './parts'
+import { AttachmentTray, isUploading, SendButton, ToolbarButton } from './parts'
+import { RoutePicker } from './RoutePicker'
 import { useTrayClearance } from './tray-clearance'
 import { UnlockChip } from './UnlockChip'
 
@@ -634,80 +628,6 @@ function CheckItem({
         <Check className="text-accent!" aria-hidden />
       </DropdownMenuItemIndicator>
     </DropdownMenuCheckboxItem>
-  )
-}
-
-function RoutePicker({ sessionKey }: { sessionKey: string }) {
-  const rpc = useRpc()
-  const pin = useRoutePin(rpc, sessionKey)
-  const unpinned = useUnpinnedRoute()
-  const label = pin.pinnedModel
-    ? t('webChat.routePinnedModel', { model: pin.pinnedModel })
-    : pin.pinned
-      ? t('webChat.routePinnedTier', { tier: pin.pinned })
-      : unpinned
-  // One list, three kinds of route: the prefix tells a tier from a model id.
-  const groups = useMemo<PickerGroup[]>(
-    () => [
-      { id: 'auto', options: [{ value: 'auto', label: unpinned }] },
-      {
-        id: 'tiers',
-        label: t('webChat.routeTiers'),
-        options: pin.tiers.map((tier) => ({
-          value: `tier:${tier.tier}`,
-          label: `${tier.tier} · ${tier.model}`,
-        })),
-      },
-      {
-        id: 'models',
-        label: t('webChat.routeModels'),
-        options: pin.models.map((model) => ({
-          value: `model:${model.id}`,
-          label: model.name,
-          keywords: model.id,
-          title: model.id,
-        })),
-      },
-    ],
-    [unpinned, pin.tiers, pin.models],
-  )
-  const value = pin.pinnedModel
-    ? `model:${pin.pinnedModel}`
-    : pin.pinned
-      ? `tier:${pin.pinned}`
-      : 'auto'
-  const select = (next: string) => {
-    if (next.startsWith('tier:')) pin.pin(next.slice('tier:'.length))
-    else if (next.startsWith('model:')) pin.pinModel(next.slice('model:'.length))
-    else pin.clear()
-  }
-  return (
-    <SearchPicker
-      label={t('webChat.route')}
-      value={value}
-      groups={groups}
-      onSelect={select}
-      onOpenChange={(open) => open && pin.reload()}
-      searchLabel={t('webChat.routeSearch')}
-      emptyLabel={t('webChat.routeNoMatch')}
-      className="chat-menu w-80"
-      footer={
-        !pin.tiers.length && !pin.models.length ? (
-          <p role="status" className="px-2.5 py-2 text-small text-text-muted">
-            {t('webChat.routeLoading')}
-          </p>
-        ) : null
-      }
-    >
-      <ToolbarChip
-        aria-label={`${t('webChat.route')}: ${label}`}
-        data-pinned={pin.isPinned || undefined}
-        // The one toolbar control that gives way on a narrow composer, so Send stays inside it.
-        icon={<Route aria-hidden />}
-        label={label}
-        className="ml-0.5 min-w-0 shrink"
-      />
-    </SearchPicker>
   )
 }
 

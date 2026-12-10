@@ -721,23 +721,6 @@
       max-width: 6rem;
     }
   }
-  /* An unset chip (no project) folds to its icon on phones, so the agent's
-   * name keeps its room. The label still describes the button. */
-  @media (max-width: 639px) {
-    .chat-tool-chip[data-empty] {
-      padding-inline: 0;
-      width: 32px;
-      justify-content: center;
-    }
-    .chat-tool-chip[data-empty] > :not(svg:first-child) {
-      display: none;
-    }
-  }
-  @media (max-width: 639px) and (pointer: coarse) {
-    .chat-tool-chip[data-empty] {
-      width: 44px;
-    }
-  }
   @media (max-width: 400px) {
     .chat-tool-chip-chevron {
       display: none;
@@ -759,6 +742,7 @@
   /* A labelled action pill (attach): no chevron, a little more
    * room on the label side. */
   .chat-tool-action {
+    flex-shrink: 0;
     padding-inline: 9px 11px;
   }
   /* A pressed toggle reads as on: accent icon, a lime-tinted rim. */
@@ -771,11 +755,8 @@
     color: var(--accent);
   }
   /* The lock chip: its state, then its action in the accent. Unlocked
-   * reads as on, like a pressed toggle. In a narrow composer the state
-   * folds to the icon (and the minutes left, while unlocked). */
-  .chat-unlock {
-    flex-shrink: 0;
-  }
+   * reads as on, like a pressed toggle. In a narrow composer it folds to
+   * the lock icon in the accent (and the minutes left, while unlocked). */
   .chat-unlock-action {
     color: var(--accent);
   }
@@ -791,7 +772,16 @@
     display: none;
   }
   @container composer (max-width: 640px) {
-    .chat-unlock > .chat-unlock-state {
+    .chat-unlock {
+      min-width: var(--chip-size);
+      justify-content: center;
+      padding-inline: 9px;
+    }
+    .chat-unlock > svg {
+      color: var(--accent);
+    }
+    .chat-unlock > .chat-unlock-state,
+    .chat-unlock > .chat-unlock-action {
       display: none;
     }
     .chat-unlock > .chat-unlock-short {
@@ -803,18 +793,49 @@
   /* Collapsible pills fold to a round icon in a narrow composer (a phone,
    * or the thread beside an open side panel), before their labels clip. */
   @container composer (max-width: 640px) {
-    .chat-tool-action[data-collapse] {
+    .chat-tool-chip[data-collapse] {
       width: var(--chip-size);
+      flex-shrink: 0;
       padding-inline: 0;
       justify-content: center;
     }
-    .chat-tool-action[data-collapse] > .chat-tool-chip-label {
+    .chat-tool-chip[data-collapse] > :is(.chat-tool-chip-label, .chat-tool-chip-chevron) {
       display: none;
     }
   }
   @media (pointer: coarse) {
-    .chat-tool-action[data-collapse] {
+    .chat-tool-chip[data-collapse] {
       min-width: 44px;
+    }
+  }
+  /* The hero's row has the most chips: its lock chip is the accent lock icon
+   * at any width (with the minutes left while unlocked, where there is room),
+   * so the names beside it keep theirs. The smallest phones (320px) close the
+   * gaps: six 44px targets just fit. */
+  .chat-composer[data-size='hero'] .chat-unlock {
+    min-width: var(--chip-size);
+    justify-content: center;
+    padding-inline: 9px;
+  }
+  .chat-composer[data-size='hero'] .chat-unlock > svg {
+    color: var(--accent);
+  }
+  .chat-composer[data-size='hero'] .chat-unlock > :is(.chat-unlock-state, .chat-unlock-action) {
+    display: none;
+  }
+  .chat-composer[data-size='hero'] .chat-unlock > .chat-unlock-short {
+    display: inline;
+    font-variant-numeric: tabular-nums;
+  }
+  @container composer (max-width: 640px) {
+    .chat-composer[data-size='hero'] .chat-unlock > .chat-unlock-short {
+      display: none;
+    }
+  }
+  @container composer (max-width: 310px) {
+    .chat-composer[data-size='hero'] .chat-toolbar {
+      gap: 2px;
+      padding-inline: 4px;
     }
   }
 
