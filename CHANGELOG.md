@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Web console: model settings are picked from the provider's own models,**
   with a search field: the provider's model, the judge model and every Pilot
   Router tier. An id the list does not have can still be typed.
+- **Web console: Trading has an Automations view** for DCA plans, price
+  triggers and brackets, which sat at the foot of Orders with one line each.
+  It groups them by state, follows the wallet picker, and shows each one's
+  figures and run history.
 
 ### Changed
 - **Web console: Settings › Models & routing is now "Providers & Routers".**
