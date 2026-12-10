@@ -65,7 +65,7 @@ function useArrived(live: boolean): boolean {
   return arrived
 }
 
-/** Copy and time in a small pill that surfaces on hover or focus. */
+/** A bare copy icon and the time, shown on hover or focus. */
 function MessageActions({
   text,
   at,
@@ -82,7 +82,7 @@ function MessageActions({
         variant="ghost"
         aria-label={t('webChat.copyMessage')}
         onClick={() => void copy(text)}
-        className="size-7 rounded-full text-text-muted hover:text-text"
+        className="size-7 text-text-muted hover:bg-transparent hover:text-text"
       >
         <Copy />
       </Button>
@@ -90,7 +90,7 @@ function MessageActions({
         <time
           dateTime={new Date(at).toISOString()}
           title={new Date(at).toLocaleString()}
-          className="pr-2.5 pl-0.5 text-small whitespace-nowrap text-text-muted tabular-nums"
+          className="pr-1 text-small whitespace-nowrap text-text-muted tabular-nums"
         >
           {timeLabel(at)}
         </time>

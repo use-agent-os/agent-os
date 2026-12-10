@@ -105,6 +105,10 @@ the error and ask; do not silently switch harness or do the work yourself.
   run in a managed git worktree instead of the checkout. Use it for parallel
   workers on one repo and for anything you want isolated from the user's
   working tree.
+- Files the user attached to the message you are answering go to the
+  harness with the task (`forward_attachments`, default true; pass `false`
+  when they are not for it). Add others with `attachments: ["path", ...]`
+  (workspace-relative or absolute). Say in `task` what the files are for.
 - `resume_session_id`: the harness session id (`acp_session_id`) of a
   child that was closed, to carry its conversation into a new child. A child
   that is only finished or stopped is continued with `sessions_send`

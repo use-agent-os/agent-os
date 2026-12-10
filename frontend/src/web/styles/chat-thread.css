@@ -1,5 +1,5 @@
 /* The conversation thread (chat v2): turns, the reply identity line, the
- * message action pill, the activity block, the thinking indicator, the failed
+ * message actions, the activity block, the thinking indicator, the failed
  * turn card, transcript cards, the approval dock and the side panel.
  * Imported by the transcript and panel components (chat chunk only).
  *
@@ -111,18 +111,13 @@
     min-width: 0;
   }
 
-  /* ---- Message actions: a pill that surfaces on hover or focus ------------ */
+  /* ---- Message actions: a bare icon and time, shown on hover or focus ----- */
 
   .chat-msg-actions {
     display: inline-flex;
     align-items: center;
     align-self: flex-start;
     gap: 2px;
-    padding: 2px;
-    border: 1px solid var(--border);
-    border-radius: 9999px;
-    background: var(--surface-overlay);
-    box-shadow: var(--elevation-card);
     opacity: 0;
     transform: translateY(-3px);
     transition:
@@ -132,8 +127,8 @@
   .chat-msg-actions[data-side='user'] {
     align-self: flex-end;
   }
-  /* On a pointer, the user's pill hangs under the bubble's corner, in the
-   * gap before the reply: it takes no room. */
+  /* On a pointer, the user's actions hang under the bubble's corner, in the
+   * gap before the reply: they take no room. */
   @media (hover: hover) {
     .chat-msg-actions[data-side='user'] {
       position: absolute;
@@ -142,30 +137,23 @@
       z-index: 1;
     }
   }
-  /* The reply's pill hangs in the gap below it: it takes no room. */
+  /* The reply's actions hang in the gap below it: they take no room. The
+   * negative left puts the icon on the text's edge. */
   .chat-reply > .chat-msg-actions {
     position: absolute;
     top: calc(100% + 2px);
-    left: -4px;
+    left: -6px;
   }
   :is(.chat-user, .chat-reply):is(:hover, :focus-within) > .chat-msg-actions,
   .chat-reply[data-last] > .chat-msg-actions {
     opacity: 1;
     transform: none;
   }
-  .chat-reply[data-last]:not(:hover, :focus-within) > .chat-msg-actions {
-    border-color: transparent;
-    background: transparent;
-    box-shadow: none;
-  }
-  /* On touch the pill is always there, so it stays quiet: no chrome. */
+  /* On touch they are always there. */
   @media (pointer: coarse) {
     .chat-msg-actions {
       opacity: 1;
       transform: none;
-      border-color: transparent;
-      background: transparent;
-      box-shadow: none;
     }
     .chat-reply > .chat-msg-actions {
       position: static;
@@ -1089,8 +1077,7 @@
   .chat-turn-error,
   .chat-card,
   .chat-activity,
-  .chat-fold-summary,
-  .chat-msg-actions {
+  .chat-fold-summary {
     border: 1px solid CanvasText;
   }
 }

@@ -4405,6 +4405,7 @@ class TurnRunner:
             tool_context,
             session_key=session_key,
             tool_run_budget_key=f"{session_key}:{uuid.uuid4().hex}",
+            turn_attachments=list(attachments or []),
             router_control_config=getattr(self._config, "agentos_router", None),
             router_control_hold_store=self._router_control_hold_store,
             router_control_replay_depth=router_control_replay_depth,
