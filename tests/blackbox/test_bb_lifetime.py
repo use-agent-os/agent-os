@@ -157,7 +157,9 @@ def test_a_boot_failure_that_does_not_exit_ends_the_wait_quickly(tmp_path: Path)
     message = str(failure.value)
     assert "boot failed and it is still running" in message
     assert "RuntimeError: bb stand-in boot failure" in message
-    assert elapsed < 5, f"the wait took {elapsed:.1f}s"
+    # Far under the 120 s readiness timeout it guards against, with room for
+    # Windows, where a refused connection alone can take about 2 s per poll.
+    assert elapsed < 15, f"the wait took {elapsed:.1f}s"
 
 
 def test_a_gateway_that_cannot_boot_fails_fast_with_its_log(tmp_path: Path) -> None:
