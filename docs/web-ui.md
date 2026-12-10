@@ -138,9 +138,9 @@ The console is chat-first. On screens wider than 768 px it has three columns:
   (with a badge counting approvals, agent questions and runtime issues) and the
   status menu (connection state, theme, keyboard shortcuts, Settings).
 - **List pane**: the Sessions list or the Pages catalog. The catalog is a
-  compact list in two groups (Overview: Home, Usage, Trading, Inbox; Work: Sessions,
-  Projects, Scheduled jobs) with Settings at the foot; Sessions shows the session
-  count (with a live dot while one runs) and Inbox how many items wait. Arrow
+  compact list in two groups (Overview: Home, Usage, Trading, Inbox, Settings;
+  Work: Sessions, Projects, Scheduled jobs); Sessions shows the session count
+  (with a live dot while one runs) and Inbox how many items wait. Arrow
   keys, Home and End move between its links. Activate the selected
   view's button again, or press Ctrl+B (⌘B on macOS), to collapse it. Drag its
   edge (or focus the edge and use the arrow keys) to resize it; the width is

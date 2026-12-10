@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   figures and run history.
 
 ### Changed
+- **Web console: Settings sits in the Overview group of the Pages list,** not
+  at the foot of the pane where it was easy to miss.
 - **Web console: Settings › Models & routing is now "Providers & Routers".**
 - **Web console: a coding-agent (ACP) card shows the harness's brand mark,**
   as the desktop app does: Claude Code, Codex, Gemini CLI and OpenCode get
