@@ -135,14 +135,14 @@ describe('pages and titles', () => {
     const { router } = renderShell('/home')
     await user.click(await within(rail()).findByRole('button', { name: 'Pages' }))
     const pages = await screen.findByRole('navigation', { name: 'Pages' })
-    // Compact one-line links in two named groups, then Settings at the foot.
+    // Compact one-line links in two named groups; Settings closes Overview.
     const group = (name: string) =>
       within(within(pages).getByRole('region', { name }))
         .getAllByRole('link')
         .map((l) => l.querySelector('[data-page-label]')?.textContent)
-    expect(group('Overview')).toEqual(['Home', 'Usage', 'Trading', 'Inbox'])
+    expect(group('Overview')).toEqual(['Home', 'Usage', 'Trading', 'Inbox', 'Settings'])
     expect(group('Work')).toEqual(['Sessions', 'Projects', 'Scheduled jobs'])
-    expect(within(pages).getAllByRole('link').at(-1)).toHaveAccessibleName('Settings')
+    expect(within(pages).getAllByRole('link', { name: 'Settings' })).toHaveLength(1)
     // The description is no longer a second line of text: it is the link's
     // accessible description.
     expect(within(pages).queryByText('Scheduled jobs and their runs')).not.toBeVisible()
@@ -154,7 +154,7 @@ describe('pages and titles', () => {
     await user.keyboard('{ArrowDown}')
     expect(within(pages).getByRole('link', { name: 'Usage' })).toHaveFocus()
     await user.keyboard('{End}')
-    expect(within(pages).getByRole('link', { name: 'Settings' })).toHaveFocus()
+    expect(within(pages).getByRole('link', { name: 'Scheduled jobs' })).toHaveFocus()
     await user.keyboard('{ArrowDown}')
     expect(within(pages).getByRole('link', { name: 'Home' })).toHaveFocus()
     await user.click(within(pages).getByRole('link', { name: /Scheduled jobs/ }))
