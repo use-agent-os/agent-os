@@ -33,10 +33,11 @@ from agentos.acp.policy import (
 )
 from agentos.acp.registry import get_harness, normalize_agent_id
 from agentos.acp.types import AcpAgentNotAllowedError, AcpError
+from agentos.contracts.attachments import MAX_ATTACHMENTS
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
 from agentos.gateway.approval_custody import note_child_requester
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
-from agentos.permission_modes import public_mode_name
+from agentos.permission_modes import Verdict, public_mode_name
 from agentos.session.attempts import ATTEMPT_ORIGIN_KEY
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
 from agentos.session.keys import normalize_agent_id as normalize_owner_agent_id
@@ -726,6 +727,52 @@ def _setup_inputs_note(config: Any, main: Path) -> str:
     return "".join(parts)
 
 
+#: Most files one spawn hands the harness: the gateway's own per-message cap.
+MAX_SPAWN_ATTACHMENTS = MAX_ATTACHMENTS
+
+
+def _attachment_from_path(raw: str) -> dict[str, Any]:
+    """A file the caller named, checked as ``read_file`` checks it."""
+    import mimetypes
+
+    from agentos.tools.builtin import filesystem
+
+    if not isinstance(raw, str) or not raw.strip():
+        raise ToolError("attachments entries must be non-empty file paths")
+    path = filesystem._resolve_path(raw.strip())
+    marker, _action, verdict = filesystem._protected_path(path)
+    if marker is not None and verdict is not Verdict.ALLOW:
+        raise ToolError(f"attachments: {raw} is a protected path and cannot be attached")
+    filesystem._gate_workspace_strict_read("sessions_spawn", path, raw)
+    if not path.is_file():
+        raise ToolError(f"attachments: file not found: {raw}")
+    mime = mimetypes.guess_type(path.name)[0]
+    kind = "image" if mime is not None and mime.startswith("image/") else "file"
+    item: dict[str, Any] = {"type": kind, "path": str(path), "name": path.name}
+    if mime:
+        item["mime_type"] = mime
+    return item
+
+
+def spawn_attachments(ctx: Any, paths: list[str] | None, *, forward: bool) -> list[dict[str, Any]]:
+    """The attachments a harness child's first prompt carries.
+
+    The files attached to the message the spawning turn answers (when
+    *forward*), then the files the caller named in *paths*. The gateway turns
+    them into ACP prompt blocks when the child's turn runs
+    (``agentos.acp.attachments``).
+    """
+    if paths is not None and not isinstance(paths, list):
+        raise ToolError("attachments must be a list of file paths")
+    out: list[dict[str, Any]] = []
+    if forward and ctx is not None:
+        out.extend(dict(att) for att in ctx.turn_attachments or [] if isinstance(att, dict))
+    out.extend(_attachment_from_path(raw) for raw in paths or [])
+    if len(out) > MAX_SPAWN_ATTACHMENTS:
+        raise ToolError(f"at most {MAX_SPAWN_ATTACHMENTS} attachments per spawn ({len(out)} given)")
+    return out
+
+
 async def spawn_acp_session(
     *,
     task: str,
@@ -743,12 +790,17 @@ async def spawn_acp_session(
     setup_approval_id: str | None = None,
     attempt: dict[str, Any] | None = None,
     reuse_worktree: dict[str, Any] | None = None,
+    attachments: list[str] | None = None,
+    forward_attachments: bool = True,
 ) -> str:
     """Start a harness child session.
 
     *attempt* is the child's attempt record (``session.attempts``);
     *reuse_worktree* the managed worktree of the attempt a retry replaces
     (``sessions_spawn(retry_of=...)``), which the new attempt runs in.
+    *attachments* are file paths for the harness's first prompt; with
+    *forward_attachments* the files attached to the message this turn
+    answers go too (:func:`spawn_attachments`).
     """
     from agentos.acp.manager import agent_display_name, get_acp_manager
     from agentos.acp.policy import check_harness_mode, effective_permission_mode
@@ -773,6 +825,7 @@ async def spawn_acp_session(
     parent_session_key = ctx.session_key if ctx is not None else None
     parent_task_id = ctx.task_id if ctx is not None else None
     current_depth = (ctx.subagent_depth if ctx is not None else 0) or 0
+    task_attachments = spawn_attachments(ctx, attachments, forward=forward_attachments)
     try:
         current_session = await mgr.get_current_session()
         if current_session is not None:
@@ -1065,6 +1118,8 @@ async def spawn_acp_session(
     }
     if isinstance(message_id, str) and message_id:
         enqueue_kwargs["persisted_user_message_id"] = message_id
+    if task_attachments:
+        enqueue_kwargs["attachments"] = task_attachments
     handle = await runtime.enqueue(envelope, task, **enqueue_kwargs)
     log.info(
         "acp.spawn.queued",
@@ -1073,6 +1128,7 @@ async def spawn_acp_session(
         mode=session_mode,
         worktree=bool(worktree_info),
         resumed=resume_origin is not None,
+        attachments=len(task_attachments),
     )
     payload: dict[str, Any] = {
         "session_key": session_key,
@@ -1086,6 +1142,7 @@ async def spawn_acp_session(
         "task_id": handle.task_id,
         "status": "queued",
         "spawn_depth": spawn_depth,
+        **({"attachments": len(task_attachments)} if task_attachments else {}),
         **({"attempt_id": attempt["id"]} if attempt is not None else {}),
         **sessions_tool.completion_hint(
             ctx,

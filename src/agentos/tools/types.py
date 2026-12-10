@@ -212,6 +212,9 @@ class ToolContext:
     artifact_max_bytes: int | None = None
     artifact_disk_budget_bytes: int | None = None
     published_artifacts: list[dict[str, Any]] = field(default_factory=list)
+    # The attachments of the user message this turn runs (refs or inline payloads,
+    # as the gateway resolved them): sessions_spawn(runtime='acp') hands them on.
+    turn_attachments: list[dict[str, Any]] = field(default_factory=list)
     workspace_file_writes: list[dict[str, Any]] = field(default_factory=list)
     allowed_tools: set[str] | None = None
     denied_tools: set[str] = field(default_factory=set)

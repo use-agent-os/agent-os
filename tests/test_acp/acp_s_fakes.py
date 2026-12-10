@@ -53,6 +53,8 @@ class FakeRuntime:
         self.closed: list[tuple[str, bool]] = []
         self.cancelled: list[str] = []
         self.turn_cancels = 0
+        #: The ``attachments`` each ``start_turn`` was handed, in order.
+        self.turn_attachments: list[list[dict[str, Any]] | None] = []
         self.release = asyncio.Event()
         self.turn_started = asyncio.Event()
         self.config_options: list[dict[str, Any]] = [{"id": "model"}]
@@ -97,6 +99,7 @@ class FakeRuntime:
         session_key: str,
     ) -> AcpTurn:
         self.calls.append(("start_turn", text))
+        self.turn_attachments.append(attachments)
         script = self._next_script(text)
         cancelled = asyncio.Event()
         loop = asyncio.get_running_loop()
