@@ -37,6 +37,7 @@ import { afterConfigWrite } from '../config-editor'
 import { SecretInput, useReveal } from '../fields'
 import { WriteBlockedNotice } from '../SaveBar'
 import { Disclosure, Notice, SettingsCard } from '../ui'
+import { ModelField } from './model-field'
 import {
   collectParams,
   isSecretField,
@@ -44,8 +45,9 @@ import {
   type CapabilityAdapter,
   type FormValues,
 } from './onboarding-adapters'
+import { useProviderModels, type ProviderModels } from './provider-models'
 
-// Forms driven by the onboarding catalog (Models & routing, Search, Media and
+// Forms driven by the onboarding catalog (Providers & Routers, Search, Media and
 // the guided setup share them). Each submits one onboarding.*.configure call
 // with the revision the snapshot was read at. Those calls rewrite a whole
 // section, so every form starts from the saved values and sends all of them.
@@ -298,11 +300,16 @@ function SpecField({
   field,
   fieldId,
   value,
+  models,
+  onReloadModels,
   onChange,
 }: {
   field: FieldSpec
   fieldId: string
   value: unknown
+  /** Set for the field that picks one of the provider's models. */
+  models?: ProviderModels
+  onReloadModels?(): void
   onChange(value: unknown): void
 }) {
   const id = useId()
@@ -313,7 +320,20 @@ function SpecField({
   const help = field.description || field.help
   const describedBy = help ? helpId : undefined
   let control: React.ReactNode
-  if (field.type === 'bool') {
+  if (models) {
+    control = (
+      <ModelField
+        id={id}
+        label={label}
+        describedBy={describedBy}
+        value={String(value ?? '')}
+        models={models}
+        emptyLabel={t('webSetConfig.modelDefault')}
+        onReload={onReloadModels}
+        onChange={onChange}
+      />
+    )
+  } else if (field.type === 'bool') {
     control = (
       <Switch
         id={id}
@@ -474,6 +494,7 @@ export function SpecForm({
   const { providerId, values } = draft.value
   const spec = specs.find((s) => s.providerId === providerId)
   const fields = visibleFields(spec ? adapter.fields(spec) : [], values)
+  const models = useProviderModels(snapshot, adapter.modelField ? providerId : '')
   const configure = useConfigure()
   const selectId = useId()
   const [params] = useSearchParams()
@@ -521,6 +542,8 @@ export function SpecForm({
       field={field}
       fieldId={adapter.fieldPath(field.name, providerId)}
       value={values[field.name]}
+      models={field.name === adapter.modelField ? models : undefined}
+      onReloadModels={() => models.reload(values)}
       onChange={(v) => setValue(field.name, v)}
     />
   )
@@ -713,7 +736,6 @@ export function routerParams(snapshot: SettingsSnapshot, draft: RouterDraft) {
 
 /** Pilot Router mode, default tier, per-mode settings and the tier table. */
 export function RouterForm({ snapshot }: { snapshot: SettingsSnapshot }) {
-  const router = snapshot.config?.agentos_router ?? {}
   const provider = snapshot.config?.llm?.provider ?? ''
   const seed = useMemo(() => routerSeed(snapshot), [snapshot])
   const draft = useSeededDraft(seed, `${provider}|${JSON.stringify(seed)}`)
@@ -723,6 +745,7 @@ export function RouterForm({ snapshot }: { snapshot: SettingsSnapshot }) {
   const forProvider = (v: RouterDraft): RouterDraft =>
     v.provider === provider ? v : { ...v, provider, rows: seed.rows }
   const d = forProvider(draft.value)
+  const models = useProviderModels(snapshot, provider)
   const configure = useConfigure()
   const id = useId()
   const set = (patch: Partial<RouterDraft>) =>
@@ -734,12 +757,14 @@ export function RouterForm({ snapshot }: { snapshot: SettingsSnapshot }) {
     })
 
   const judgeProfile = snapshot.catalog?.routerProfiles?.judge?.profiles?.[provider] ?? {}
-  const judgeModels = (judgeProfile.models ?? []).filter((m) => typeof m === 'string')
   const judgeAuto = judgeProfile.autoModel
-  // A saved judge the catalog does not list stays selectable.
-  if (router.judge_model && !judgeModels.includes(router.judge_model)) {
-    judgeModels.unshift(router.judge_model)
-  }
+  // The recommended judges first, then everything else the provider serves.
+  const judgeIds = (judgeProfile.models ?? []).filter((m) => typeof m === 'string')
+  const judgeOptions = [
+    ...judgeIds.map((m) => models.options.find((o) => o.id === m) ?? { id: m, name: m }),
+    ...models.options.filter((o) => !judgeIds.includes(o.id)),
+  ]
+  const visionOptions = models.options.filter((o) => o.supportsVision)
 
   const submit = () =>
     void configure.run(
@@ -841,23 +866,27 @@ export function RouterForm({ snapshot }: { snapshot: SettingsSnapshot }) {
         tierOptions,
         (v) => set({ defaultTier: v }),
       )}
-      {d.mode === 'llm_judge'
-        ? select(
-            'agentos_router.judge_model',
-            t('webSetConfig.judgeModel'),
-            d.judge,
-            [
-              {
-                value: '',
-                label: judgeAuto
-                  ? t('webSetConfig.judgeAutoModel', { model: judgeAuto })
-                  : t('webSetConfig.judgeAuto'),
-              },
-              ...judgeModels.map((m) => ({ value: m, label: m })),
-            ],
-            (v) => set({ judge: v }),
-          )
-        : null}
+      {d.mode === 'llm_judge' ? (
+        <SpecRow
+          fieldId="agentos_router.judge_model"
+          inputId={`${id}-judge`}
+          label={t('webSetConfig.judgeModel')}
+        >
+          <ModelField
+            id={`${id}-judge`}
+            label={t('webSetConfig.judgeModel')}
+            value={d.judge}
+            models={models}
+            options={judgeOptions}
+            emptyLabel={
+              judgeAuto
+                ? t('webSetConfig.judgeAutoModel', { model: judgeAuto })
+                : t('webSetConfig.judgeAuto')
+            }
+            onChange={(judge) => set({ judge })}
+          />
+        </SpecRow>
+      ) : null}
       {d.mode === 'pilot-v1'
         ? numberField(
             'agentos_router.pilot.safety_net_threshold',
@@ -937,13 +966,12 @@ export function RouterForm({ snapshot }: { snapshot: SettingsSnapshot }) {
                     </code>
                   </div>
                   <div role="cell" data-col="model" className="min-w-0">
-                    <Input
-                      aria-label={t('webSetConfig.tierModel', { tier })}
-                      className="font-mono text-small"
+                    <ModelField
+                      label={t('webSetConfig.tierModel', { tier })}
                       value={row.model}
-                      title={row.model}
-                      autoComplete="off"
-                      onChange={(e) => setRow(tier, { model: e.target.value })}
+                      models={models}
+                      options={image ? visionOptions : models.options}
+                      onChange={(model) => setRow(tier, { model })}
                     />
                   </div>
                   <div role="cell" data-col="thinking" className="min-w-0">

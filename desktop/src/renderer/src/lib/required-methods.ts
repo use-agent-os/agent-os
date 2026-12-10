@@ -40,7 +40,6 @@ export const DESKTOP_REQUIRED_METHODS: readonly string[] = [
   'onboarding.channel.disable',
   'onboarding.channel.enable',
   'onboarding.channel.remove',
-  'providers.probe',
   'providers.status',
   'search.query',
   'sessions.preview',

@@ -128,6 +128,7 @@ export const REQUIRED_METHODS: readonly string[] = [
   'projects.delete',
   'projects.list',
   'projects.update',
+  'providers.probe',
   'push.web.subscribe',
   'push.web.unsubscribe',
   'push.web.vapid_public_key',

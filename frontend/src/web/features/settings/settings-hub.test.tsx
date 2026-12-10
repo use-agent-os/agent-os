@@ -73,7 +73,7 @@ describe('settings hub', () => {
     expect(groups).toEqual([
       ['General', ['Appearance', 'Notifications']],
       ['Connections', ['Gateway', 'Channels']],
-      ['Agents', ['Agents', 'Models & routing', 'Search', 'Skills', 'MCP', 'Memory', 'Media']],
+      ['Agents', ['Agents', 'Providers & Routers', 'Search', 'Skills', 'MCP', 'Memory', 'Media']],
       ['Security', ['Approvals', 'Environment']],
       ['System', ['Health', 'Logs', 'Advanced', 'Debug', 'Updates', 'About']],
     ])

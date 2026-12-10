@@ -21,7 +21,7 @@ export const webSettings = defineNamespace('webSettings', {
   channelsDescription: 'Adapters, pairing requests and channel setup',
   agents: 'Agents',
   agentsDescription: 'Create, edit and customize agents',
-  models: 'Models & routing',
+  models: 'Providers & Routers',
   modelsDescription: 'Providers, Pilot Router tiers and subscription logins',
   search: 'Search',
   searchDescription: 'Web search and X search',

@@ -40,6 +40,8 @@ export interface CapabilityAdapter {
   shared?: readonly string[]
   /** One fixed spec (X search): no provider choice to show. */
   single?: boolean
+  /** The field naming one of the provider's chat models: picked from its list. */
+  modelField?: string
   /** Folded under "Advanced connection settings". */
   advanced?(field: FieldSpec, spec: ProviderSpec): boolean
 }
@@ -141,6 +143,7 @@ type LlmSource = NonNullable<SetupConfig['llm']>
 export const providerAdapter: CapabilityAdapter = {
   method: 'onboarding.provider.configure',
   providerPath: 'llm.provider',
+  modelField: 'model',
   fieldPath: (name) => `llm.${name}`,
   specs: (s) => supportedSpecs(s.catalog?.providers),
   current: (s) => str(s.config?.llm?.provider),
