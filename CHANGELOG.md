@@ -6,7 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.10] - 2026-12-10
+
 ### Added
+- **Coding-agent (ACP) harnesses get your attachments.** Files attached to the
+  message go with a `sessions_spawn(runtime="acp")` task (images inline, other
+  files as links; `forward_attachments=false` keeps them back), `attachments`
+  adds more by path, and a chat turn into a harness session no longer drops
+  them (#4360).
 - **Web console: the composer's model list has a search field,** as the
   desktop app's does.
 - **Web console: model settings are picked from the provider's own models,**
