@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Web console: New session has the model route picker.** The route chosen
+  there is pinned on the new session before its first message.
+
+### Changed
+- **Web console: the New session toolbar fits a phone.** Agent, project, model
+  route and lock fold to icons, and a locked chat shows its lock in the accent
+  colour.
+
 ## [2026.12.10] - 2026-12-10
 
 ### Added

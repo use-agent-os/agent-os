@@ -65,6 +65,7 @@ import {
 import { NewSessionUnlock } from './composer/NewSessionUnlock'
 import { composerEnterAction } from './composer/keys'
 import { AttachmentTray, SendButton, ToolbarButton, ToolbarChip } from './composer/parts'
+import { applyRoute, AUTO_ROUTE, NewSessionRoute, type RouteChoice } from './composer/RoutePicker'
 
 const MAX_HEIGHT_PX = 320
 
@@ -120,8 +121,8 @@ function PickItem({ children, className, ...props }: ComponentProps<typeof Dropd
 
 /**
  * `/new` (chat spec "New session page"): the front door. A greeting over one
- * large composer whose toolbar carries the agent and project as menu chips,
- * starter suggestions and keyboard hints. Start creates the session, sends
+ * large composer whose toolbar carries the agent, project and model route as
+ * menu chips, starter suggestions and keyboard hints. Start creates the session, sends
  * the message and opens it; on failure the draft and attachments stay and
  * the error shows.
  */
@@ -152,10 +153,14 @@ export function NewSessionPage() {
   const [dragging, setDragging] = useState(false)
   // A session created ahead of the first message (an Unlock before Start, or
   // a Start whose first message then failed): Start with the same choices
-  // sends into it instead of creating another.
-  const [created, setCreated] = useState<{ key: string; agent: string; project: string } | null>(
-    null,
-  )
+  // sends into it instead of creating another. `route` is the one it has now.
+  const [created, setCreated] = useState<{
+    key: string
+    agent: string
+    project: string
+    route: RouteChoice
+  } | null>(null)
+  const [route, setRoute] = useState<RouteChoice>(AUTO_ROUTE)
   const [unlocking, setUnlocking] = useState(false)
   const browser = useBrowserSession()
   const attachments = useAttachments()
@@ -209,10 +214,9 @@ export function NewSessionPage() {
   const quietReason =
     startGate.reason === t('webChat.emptyDraft') || startGate.reason === t('webChat.newLoading')
 
-  const createdKey =
-    created && created.agent === chosenAgent && created.project === chosenProject
-      ? created.key
-      : null
+  const ahead =
+    created && created.agent === chosenAgent && created.project === chosenProject ? created : null
+  const createdKey = ahead?.key ?? null
 
   // The choices change under a session made ahead: Start makes another, and
   // the one left behind, unlocked or not, is locked (nothing will be sent there).
@@ -237,7 +241,12 @@ export function NewSessionPage() {
         agentId,
         projectId: projectChoice || null,
       }))
-    setCreated({ key, agent: agentId, project: projectChoice })
+    setCreated({
+      key,
+      agent: agentId,
+      project: projectChoice,
+      route: ahead?.route ?? AUTO_ROUTE,
+    })
     return key
   }
 
@@ -272,6 +281,12 @@ export function NewSessionPage() {
     setError(null)
     try {
       const key = await sessionFor(chosenAgent, chosenProject)
+      // Before the message, or its turn would run on another model; a route
+      // the gateway refuses stops here with the reason.
+      if (route !== (ahead?.route ?? AUTO_ROUTE)) {
+        await applyRoute(rpc, key, route)
+        setCreated({ key, agent: chosenAgent, project: chosenProject, route })
+      }
       const payload = await attachments.normalizeForSend(text, false)
       const message = payload?.text.trim() || t('webChat.attachmentsPrompt')
       await rpc.call('chat.send', {
@@ -415,6 +430,7 @@ export function NewSessionPage() {
                 <DropdownMenuTrigger asChild disabled={loading || unlocking}>
                   <ToolbarChip
                     aria-labelledby={`${agentLabelId} ${agentValueId}`}
+                    collapse
                     icon={
                       loading ? (
                         <Loader2 className="motion-status animate-spin" aria-hidden />
@@ -455,7 +471,7 @@ export function NewSessionPage() {
                 <DropdownMenuTrigger asChild disabled={loading || unlocking}>
                   <ToolbarChip
                     aria-labelledby={`${projectLabelId} ${projectValueId}`}
-                    data-empty={chosenProject ? undefined : true}
+                    collapse
                     icon={chosenProject ? <FolderOpen aria-hidden /> : <Folder aria-hidden />}
                     label={
                       <span>
@@ -487,6 +503,7 @@ export function NewSessionPage() {
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
+              <NewSessionRoute value={route} disabled={loading || busy} onChange={setRoute} />
               <NewSessionUnlock
                 agentId={loading ? null : chosenAgent}
                 sessionKey={createdKey}

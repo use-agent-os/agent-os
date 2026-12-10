@@ -207,6 +207,93 @@ describe('New session page', () => {
   })
 })
 
+describe('New session page model route', () => {
+  const N1 = 'agent:main:webchat:n1'
+
+  function routingRpc() {
+    return newRpc(() => ({ key: N1 }))
+      .handle('router.hold.get', {
+        enabled: true,
+        provider: 'openrouter',
+        hold: null,
+        tiers: [{ tier: 'c3', model: 'big/model' }],
+      })
+      .handle('models.list', [{ id: 'acme/fast', name: 'Acme Fast' }])
+      .handle('router.hold.set', {})
+      .handle('router.hold.clear', { cleared: true })
+  }
+  const routeChip = () =>
+    within(screen.getByRole('main')).findByRole('button', { name: /^Model route:/ })
+  const pick = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+    const chip = await routeChip()
+    await waitFor(() => expect(chip).toBeEnabled())
+    await user.click(chip)
+    await user.click(await screen.findByRole('option', { name }))
+  }
+  const methods = (rpc: ReturnType<typeof routingRpc>) =>
+    rpc.calls.map((c) => c.method).filter((m) => /^(router\.hold\.(set|clear)|chat\.send)$/.test(m))
+
+  it('pins the chosen model on the new session before the first message', async () => {
+    const user = userEvent.setup()
+    const rpc = routingRpc()
+    const { router } = renderShell('/new', rpc)
+    await pick(user, 'Acme Fast')
+    expect(await routeChip()).toHaveAccessibleName('Model route: Pinned: acme/fast')
+    // There is no session to pin yet.
+    expect(methods(rpc)).toEqual([])
+    await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Hi')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
+    expect(methods(rpc)).toEqual(['router.hold.set', 'chat.send'])
+    expect(rpc.callsTo('router.hold.set')).toEqual([{ key: N1, model: 'acme/fast' }])
+  })
+
+  it('leaves the route alone when none was chosen', async () => {
+    const user = userEvent.setup()
+    const rpc = routingRpc()
+    const { router } = renderShell('/new', rpc)
+    await waitFor(async () => expect(await routeChip()).toBeEnabled())
+    await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Hi')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
+    expect(methods(rpc)).toEqual(['chat.send'])
+  })
+
+  it('sends nothing when the gateway refuses the route, and keeps the message', async () => {
+    const user = userEvent.setup()
+    const rpc = routingRpc().handle('router.hold.set', () => {
+      throw new Error('unknown tier')
+    })
+    renderShell('/new', rpc)
+    await pick(user, 'c3 · big/model')
+    await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Hi')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('unknown tier')
+    expect(rpc.callsTo('router.hold.set')).toEqual([{ key: N1, tier: 'c3' }])
+    expect(rpc.callsTo('chat.send')).toEqual([])
+    expect(screen.getByRole('textbox', { name: 'First message' })).toHaveValue('Hi')
+  })
+
+  it('takes the pin off again when a retry goes back to the automatic route', async () => {
+    const user = userEvent.setup()
+    let attempts = 0
+    const rpc = routingRpc().handle('chat.send', () => {
+      if (++attempts === 1) throw new Error('provider down')
+      return { ok: true }
+    })
+    const { router } = renderShell('/new', rpc)
+    await pick(user, 'c3 · big/model')
+    await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Hi')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    await pick(user, 'Default model')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
+    expect(methods(rpc)).toEqual(['router.hold.set', 'chat.send', 'router.hold.clear', 'chat.send'])
+    expect(rpc.callsTo('router.hold.clear')).toEqual([{ key: N1 }])
+  })
+})
+
 describe('New session page on a paired browser', () => {
   const N1 = 'agent:main:webchat:n1'
   const N2 = 'agent:main:webchat:n2'

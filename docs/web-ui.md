@@ -1353,8 +1353,8 @@ composer's toolbar says where the chat stands:
   `chat.lock`, which needs no signature. Locking takes effect at the agent's
   next tool call.
 
-In a narrow composer (a phone) the chip folds to its lock icon, the minutes
-left while unlocked, and its action. A screen reader hears the chip's state
+In a narrow composer (a phone) the chip folds to its lock icon in the accent
+colour, with the minutes left while unlocked; pressing it is still the action. A screen reader hears the chip's state
 and action as its name, and "Chat unlocked." or "Chat locked" when it changes.
 
 While such a chat is locked and open on screen, its own approval cards for
@@ -1378,15 +1378,19 @@ unlock (`unlock_idle_minutes = 0`); a chat still unlocked then keeps
 ### New session
 
 `/new` (rail **New session**, `Mod+Shift+O`) greets you with one large
-composer. Its toolbar holds the **Agent** chip (preset to the active one) and
-the **Project** chip (optional); each opens a menu with a check on the current
-choice. Attach files with the paperclip, by pasting, or by dropping them
+composer. Its toolbar holds the **Agent** chip (preset to the active one), the
+**Project** chip (optional) and the **Model route** picker (the chat composer's,
+preset to the automatic route); each opens a menu with a check on the current
+choice. **Start** pins the chosen route on the new session before it sends the
+message. In a narrow composer (a phone) every chip folds to its icon. Attach files with the paperclip, by pasting, or by dropping them
 anywhere on the page. The starter suggestions under the composer fill it in
 (they do not send). **Start** (the round button, or the send key from
 Settings › Appearance) creates the session, sends the message and opens it;
 while it cannot run, its tooltip and description say why. On a paired
 browser (see [Locked and unlocked chats](#locked-and-unlocked-chats-paired-browser))
-the toolbar also has the lock chip, so the first turn need not start locked:
+the toolbar also has the lock chip (here always its lock icon in the accent
+colour, with the minutes left while unlocked where there is room; its name
+says the state and action), so the first turn need not start locked:
 **Unlock** creates the session and opens the signing sheet for it, and
 **Start** then sends into that unlocked chat. Changing the agent or project
 afterwards locks the chat made ahead, and **Start** creates another.

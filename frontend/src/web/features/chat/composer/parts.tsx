@@ -81,16 +81,24 @@ export function AttachmentTray({
 
 /**
  * A quiet chip in the composer toolbar that opens a menu (agent, project,
- * model route). Spread into a Radix `DropdownMenuTrigger asChild`.
+ * model route). Spread into a Radix `DropdownMenuTrigger asChild`. `collapse`
+ * folds it to its icon on narrow composers; its accessible name must then not
+ * depend on the label being shown (`aria-label` or `aria-labelledby`).
  */
 export function ToolbarChip({
   icon,
   label,
+  collapse,
   className,
   ...props
-}: ComponentProps<'button'> & { icon: ReactNode; label: ReactNode }) {
+}: ComponentProps<'button'> & { icon: ReactNode; label: ReactNode; collapse?: boolean }) {
   return (
-    <button type="button" className={cn('chat-tool-chip target', className)} {...props}>
+    <button
+      type="button"
+      data-collapse={collapse || undefined}
+      className={cn('chat-tool-chip target', className)}
+      {...props}
+    >
       {icon}
       <span className="chat-tool-chip-label">{label}</span>
       <ChevronDown className="chat-tool-chip-chevron" aria-hidden />
