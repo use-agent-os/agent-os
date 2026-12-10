@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Web console: a message's copy action is a quiet icon beside its time,**
   without the bordered pill or a hover fill around it.
 
+### Fixed
+- **Web console: "Copy path" in the Files tab shows the same link icon as the
+  desktop app,** not the two-sheet copy glyph.
+
 ## [2026.12.9] - 2026-12-09
 
 ### Fixed
