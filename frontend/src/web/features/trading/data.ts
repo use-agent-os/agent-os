@@ -350,7 +350,7 @@ export function useLpBook(wallet: string | undefined, on: boolean) {
   })
 }
 
-/** DCA mandates, triggers and brackets, live and finished, for the Orders view. */
+/** DCA mandates, triggers and brackets, live and finished, for the Automations view. */
 export function useAutomations(on: boolean) {
   const rpc = useRpc()
   const connected = useConnected()

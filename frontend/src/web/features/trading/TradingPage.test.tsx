@@ -17,12 +17,14 @@ import {
   holding,
   lpBook,
   lpPosition,
+  mandate,
   order,
   portfolio,
   token,
   totals,
   tradingRpc,
   tradingStatus,
+  trigger,
   vaultStatus,
   wallet,
 } from '@/test/web-trading'
@@ -33,7 +35,7 @@ function renderPage(rpc = tradingRpc()) {
   return renderWeb(<TradingPage />, { rpc })
 }
 
-async function openView(name: RegExp) {
+async function openView(name: RegExp | string) {
   await screen.findByRole('radiogroup', { name: /views/i })
   fireEvent.click(screen.getByRole('radio', { name }))
 }
@@ -142,6 +144,8 @@ describe('TradingPage views', () => {
     for (const name of [/cancel/i, /approve/i, /reject/i, /pause/i]) {
       expect(screen.queryByRole('button', { name })).toBeNull()
     }
+    await openView('Automations')
+    expect(await screen.findByText('No automations yet')).toBeInTheDocument()
     expect(rpc.callsTo('trading.dca.list')).toEqual([{ all: true }])
   })
 
@@ -159,19 +163,10 @@ describe('TradingPage views', () => {
 
   it("reads a DCA plan's schedule as the engine words it, without doubling it", async () => {
     const rpc = tradingRpc().handle('trading.dca.list', {
-      mandates: [
-        {
-          name: 'Weekly ETH',
-          status: 'active',
-          chain: { id: 8453 },
-          token: ETH,
-          schedule: { label: 'every week' },
-          budget: { spentUsd: 100, capUsd: 500 },
-        },
-      ],
+      mandates: [mandate()],
     })
     renderPage(rpc)
-    await openView(/orders/i)
+    await openView('Automations')
     const row = await screen.findByTestId('trd-automation-dca')
     expect(row).toHaveTextContent(/Runs every week/)
     expect(row).not.toHaveTextContent(/every every/i)
@@ -426,23 +421,18 @@ describe('TradingPage untrusted and edge-case figures', () => {
   })
 
   it("masks a trigger's action, which names an amount, behind the privacy switch", async () => {
-    const trigger = {
-      id: 'trg_1',
-      name: 'Dip buy',
-      status: 'armed',
-      chain: { id: 8453 },
-      token: token('ETH'),
-      bracket: null,
-      condition: { label: 'under $3,800' },
-      action: { label: 'buy $50 of ETH with USDC' },
-    }
+    const base = trigger()
+    const dip = trigger({
+      condition: { ...base.condition, label: 'under $3,800' },
+      action: { ...base.action, label: 'buy $50 of ETH with USDC' },
+    })
     const rpc = tradingRpc().handle('trading.trigger.list', {
       kind: 'triggers',
-      triggers: [trigger],
+      triggers: [dip],
       totals: { count: 1, armed: 1, awaiting: 0, triggered: 0 },
     })
     renderPage(rpc)
-    await openView(/orders/i)
+    await openView('Automations')
     const row = await screen.findByTestId('trd-automation-trigger')
     expect(row.textContent).toContain('buy $50 of ETH')
     fireEvent.click(screen.getByRole('button', { name: /hide/i }))
@@ -632,25 +622,20 @@ describe('TradingPage engine text behind the privacy switch', () => {
   })
 
   it('leaves an alert-only trigger\'s "notify" readable with the amounts hidden', async () => {
-    const trigger = {
-      id: 'trg_2',
-      name: 'Price alert',
-      status: 'armed',
-      chain: { id: 8453 },
-      token: token('ETH'),
-      bracket: null,
-      condition: { label: 'under $3,000' },
-      action: { label: 'notify' },
-    }
+    const base = trigger()
+    const alert = trigger({
+      kind: 'alert',
+      action: { ...base.action, kind: 'alert', estimatedUsd: null, label: 'notify' },
+    })
     const rpc = tradingRpc().handle('trading.trigger.list', {
       kind: 'triggers',
-      triggers: [trigger],
+      triggers: [alert],
       totals: { count: 1, armed: 1, awaiting: 0, triggered: 0 },
     })
     localStorage.setItem('agentos-web.trading.balancesHidden', 'true')
     reloadBalancePrivacy()
     renderPage(rpc)
-    await openView(/orders/i)
+    await openView('Automations')
     const row = await screen.findByTestId('trd-automation-trigger')
     expect(row.textContent).toContain('notify')
     expect(row.textContent).not.toContain(BALANCE_MASK)

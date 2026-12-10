@@ -8,7 +8,7 @@ import '@/test/web'
 import { renderWeb } from '@/test/render-web'
 import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
 import { useConnection } from '@/stores/connection'
-import { ETH, order, tradingRpc, vaultStatus } from '@/test/web-trading'
+import { mandate, order, tradingRpc, vaultStatus } from '@/test/web-trading'
 import { reloadBalancePrivacy } from './safety'
 import { WsRpcClient } from '@/lib/ws-rpc'
 import { SECRET_PARAMS } from '@/lib/passkey-request'
@@ -33,6 +33,11 @@ async function openOrders() {
   fireEvent.click(screen.getByRole('radio', { name: /orders/i }))
 }
 
+async function openAutomations() {
+  await screen.findByRole('radiogroup', { name: /views/i })
+  fireEvent.click(screen.getByRole('radio', { name: 'Automations' }))
+}
+
 /** As `passkey-request.ts` rejects when the signing sheet is closed. */
 function signCancelled(): Error {
   const err = new Error('Cancelled. Nothing was signed.')
@@ -45,16 +50,10 @@ const WAITING = order({
   status: 'awaiting_approval',
   approval: { digest: 'd-w1' },
 })
-const MANDATE = {
-  id: 'dca_1',
-  name: 'Weekly ETH',
+const MANDATE = mandate({
   status: 'awaiting_approval',
-  chain: { id: 8453 },
-  token: ETH,
-  schedule: { label: 'every week' },
-  budget: { spentUsd: 0, capUsd: 500 },
   approval: { digest: 'd-dca' },
-}
+})
 
 beforeEach(() => {
   vi.mocked(toast.success).mockClear()
@@ -81,11 +80,15 @@ describe('a connection that is not a paired browser', () => {
     renderWeb(<TradingPage />, { rpc })
     await openOrders()
     await screen.findAllByTestId('trd-order')
-    await screen.findByTestId('trd-automation-dca')
-    for (const name of [/approve/i, /reject/i, /lock vault/i]) {
-      expect(screen.queryByRole('button', { name })).toBeNull()
+    const offersNothing = () => {
+      for (const name of [/approve/i, /reject/i, /lock vault/i])
+        expect(screen.queryByRole('button', { name })).toBeNull()
     }
+    offersNothing()
     expect(screen.getByRole('note')).toHaveTextContent(/in the desktop app/)
+    await openAutomations()
+    expect(await screen.findByTestId('trd-automation-dca')).toHaveTextContent(/in the desktop app/)
+    offersNothing()
     expect(writesOf(rpc)).toEqual([])
   })
 })
@@ -147,7 +150,7 @@ describe('approving and rejecting on a paired browser', () => {
       .handle('trading.dca.approve', { mandate: MANDATE })
       .handle('trading.dca.reject', { mandate: MANDATE })
     renderWeb(<TradingPage />, { rpc })
-    await openOrders()
+    await openAutomations()
     const row = await screen.findByTestId('trd-automation-dca')
     fireEvent.click(within(row).getByRole('button', { name: 'Approve' }))
     await waitFor(() =>
@@ -165,8 +168,10 @@ describe('approving and rejecting on a paired browser', () => {
     })
     renderWeb(<TradingPage />, { rpc })
     await openOrders()
-    await screen.findByTestId('trd-automation-dca')
     await screen.findAllByTestId('trd-order')
+    expect(screen.queryByTestId('trd-decision')).toBeNull()
+    await openAutomations()
+    await screen.findByTestId('trd-automation-dca')
     expect(screen.queryByTestId('trd-decision')).toBeNull()
   })
 
