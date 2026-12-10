@@ -1159,6 +1159,22 @@ async def _yield_inline(ctx: ToolContext, timeout_seconds: int) -> str:
             "setup command, when an earlier spawn returned approval_required for it (pass the "
             "same worktree_name too).",
         },
+        "attachments": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "runtime=acp: paths of files to hand the harness with the task (relative paths "
+                "are read from the agent workspace). Images go inline, other files as links "
+                "to a named copy the harness can read."
+            ),
+        },
+        "forward_attachments": {
+            "type": "boolean",
+            "description": (
+                "runtime=acp: also hand the harness the files attached to the message this "
+                "turn answers (images, documents the user sent). Default true."
+            ),
+        },
         "output_schema": {
             "type": "object",
             "description": (
@@ -1199,6 +1215,8 @@ async def sessions_spawn(
     setup_approval_id: str | None = None,
     retry_of: str | None = None,
     peers: bool = False,
+    attachments: list[str] | None = None,
+    forward_attachments: bool = True,
 ) -> str:
     if retry_of is not None and retry_of.strip():
         return await _spawn_retry(
@@ -1219,6 +1237,8 @@ async def sessions_spawn(
             resume_session_id=resume_session_id,
             setup_approval_id=setup_approval_id,
             peers=peers,
+            attachments=attachments,
+            forward_attachments=forward_attachments,
         )
     return await _spawn(
         agent_id=agent_id,
@@ -1237,6 +1257,8 @@ async def sessions_spawn(
         permission_mode=permission_mode,
         setup_approval_id=setup_approval_id,
         peers=peers,
+        attachments=attachments,
+        forward_attachments=forward_attachments,
     )
 
 
@@ -1259,6 +1281,8 @@ async def _spawn_retry(
     resume_session_id: str | None,
     setup_approval_id: str | None,
     peers: bool,
+    attachments: list[str] | None = None,
+    forward_attachments: bool = True,
 ) -> str:
     """``sessions_spawn(retry_of=...)``: the next attempt of a child (``spawn_retry``)."""
     from agentos.tools.builtin import spawn_retry
@@ -1317,6 +1341,8 @@ async def _spawn_retry(
                 permission_mode=permission_mode,
                 attempt=plan.attempt,
                 reuse_worktree=plan.worktree,
+                attachments=attachments,
+                forward_attachments=forward_attachments,
             )
         else:
             row = await mgr.get_session(plan.previous_key)
@@ -1373,6 +1399,8 @@ async def _spawn(
     attempt: dict[str, Any] | None = None,
     reuse_worktree: dict[str, Any] | None = None,
     peers: bool = False,
+    attachments: list[str] | None = None,
+    forward_attachments: bool = True,
 ) -> str:
     if not task:
         raise ToolError("Task must not be empty")
@@ -1406,9 +1434,13 @@ async def _spawn(
             output_schema=schema,
             permission_mode=permission_mode,
             setup_approval_id=setup_approval_id,
+            attachments=attachments,
+            forward_attachments=forward_attachments,
         )
     if spawn_runtime != "subagent":
         raise ToolError("runtime must be 'subagent' or 'acp'")
+    if attachments:
+        raise ToolError("attachments is for runtime='acp'")
 
     try:
         mgr = _get_session_manager()

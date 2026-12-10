@@ -151,6 +151,8 @@ The main agent delegates with `sessions_spawn`:
 | `permission_mode` | A stricter mode than the configured one for this harness (`auto`, `approve-reads`, `ask`, `deny-all`); a looser one is refused with `ACP_PERMISSION_MODE_NOT_ALLOWED`, since only you can loosen it. |
 | `resume_session_id` | Carry a closed child's harness conversation (its `acp_session_id`) into a new child. A finished or stopped child is continued with `sessions_send` to its key instead; a session key passed here is refused with that advice. |
 | `worktree`, `worktree_name`, `worktree_base_ref` | Run in a managed git worktree under `<state>/acp/worktrees/` instead of the checkout itself. The repository may ask for files and a setup command in it; see [Preparing a worktree](#preparing-a-worktree). |
+| `forward_attachments` | Default `true`: the files attached to the message the spawning turn answers (images, documents the user sent) go with the task. Images are sent inline as ACP image blocks; any other file is copied under `<media>/acp-attachments/<sha256>/<name>` and sent as a `resource_link` the harness reads. `false` keeps them back. |
+| `attachments` | Paths of more files to send with the task (relative paths are read from the agent workspace), at most 10 in all. A missing or protected path refuses the spawn. |
 | `setup_approval_id` | With `worktree`: the approval of the repository's setup command, after a spawn returned `approval_required` for it. Pass the same `worktree_name` too. |
 
 A harness runs on the host with its own shell and file tools, so a turn
