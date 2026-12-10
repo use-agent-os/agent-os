@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Web console: a message's copy action is a quiet icon beside its time,**
+  without the bordered pill or a hover fill around it.
+
 ## [2026.12.9] - 2026-12-09
 
 ### Fixed
