@@ -6,7 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Web console: the composer's model list has a search field,** as the
+  desktop app's does.
+- **Web console: model settings are picked from the provider's own models,**
+  with a search field: the provider's model, the judge model and every Pilot
+  Router tier. An id the list does not have can still be typed.
+
 ### Changed
+- **Web console: Settings › Models & routing is now "Providers & Routers".**
 - **Web console: a coding-agent (ACP) card shows the harness's brand mark,**
   as the desktop app does: Claude Code, Codex, Gemini CLI and OpenCode get
   their logo on the spawn card and the completion card, other harnesses a

@@ -6,7 +6,7 @@ import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 import { useRestartNotice } from '../config-editor'
 import { needsSentence } from './onboarding-forms'
 
-// The catalog-driven forms (Models & routing, Search, Media, guided setup).
+// The catalog-driven forms (Providers & Routers, Search, Media, guided setup).
 // Every onboarding.*.configure call rewrites its whole section, so these
 // assert the exact params: a field the form does not send is a field the
 // gateway resets.
@@ -488,12 +488,134 @@ describe('Settings › Media', () => {
   })
 })
 
-describe('Settings › Models & routing', () => {
+/** Open a model field, type an id and take the top row. */
+async function useModel(
+  user: ReturnType<typeof userEvent.setup>,
+  field: HTMLElement,
+  model: string,
+) {
+  await user.click(field)
+  await user.type(await screen.findByRole('combobox', { name: 'Search models' }), model)
+  await user.keyboard('{Enter}')
+}
+
+describe('Settings › Providers & Routers', () => {
+  const optionNames = () =>
+    within(screen.getByRole('dialog'))
+      .getAllByRole('option')
+      .map((o) => o.textContent)
+
+  it("picks the model from the chosen provider's list, through the search field", async () => {
+    const user = userEvent.setup()
+    const rpc = formsRpc().handle('models.list', [
+      { id: 'gpt-a', name: 'Alpha', contextWindow: 128000 },
+      { id: 'gpt-b', name: 'Beta' },
+    ])
+    renderShell('/settings/models', rpc)
+    const provider = await screen.findByRole('region', { name: 'Provider' })
+    await user.click(within(provider).getByRole('combobox', { name: 'model' }))
+    await screen.findByRole('option', { name: 'gpt-a · 128k' })
+    // The saved model is not in the list, and stays selectable.
+    expect(screen.getByRole('option', { name: 'gpt-saved' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    await user.type(screen.getByRole('combobox', { name: 'Search models' }), 'beta')
+    expect(optionNames()).toEqual(['gpt-b', 'Use “beta”'])
+    await user.click(screen.getByRole('option', { name: 'gpt-b' }))
+    await apply(provider)
+    await waitFor(() =>
+      expect(rpc.callsTo('onboarding.provider.configure')[0]).toMatchObject({ model: 'gpt-b' }),
+    )
+    // The active provider lists its models itself: no probe turn is spent.
+    expect(rpc.callsTo('providers.probe')).toEqual([])
+  })
+
+  it('asks a provider that is not active directly, and again with a pasted key', async () => {
+    const user = userEvent.setup()
+    const rpc = formsRpc()
+      .handle('models.list', [])
+      .handle('providers.probe', (p: Record<string, unknown>) =>
+        p.apiKey
+          ? { ok: true, models: [{ id: 'or/live', name: 'Live' }] }
+          : { ok: false, models: [], error: 'No API key to try.' },
+      )
+    renderShell('/settings/models', rpc)
+    const provider = await screen.findByRole('region', { name: 'Provider' })
+    await user.selectOptions(
+      within(provider).getByRole('combobox', { name: 'Provider' }),
+      'openrouter',
+    )
+    const saved = {
+      providerId: 'openrouter',
+      apiKeyEnv: 'OPENROUTER_API_KEY',
+      baseUrl: 'https://openrouter.ai/api/v1',
+    }
+    await waitFor(() => expect(rpc.callsTo('providers.probe')).toContainEqual(saved))
+    const before = rpc.callsTo('providers.probe').length
+    await user.type(within(provider).getByLabelText(/^api_key$/), 'sk-typed')
+    await user.click(within(provider).getByRole('combobox', { name: 'model' }))
+    expect(await screen.findByText(/No API key to try\./)).toBeInTheDocument()
+    // Typing alone sends nothing.
+    expect(rpc.callsTo('providers.probe')).toHaveLength(before)
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    await user.click(await screen.findByRole('option', { name: 'or/live' }))
+    expect(rpc.callsTo('providers.probe').at(-1)).toEqual({
+      providerId: 'openrouter',
+      baseUrl: saved.baseUrl,
+      apiKey: 'sk-typed',
+    })
+    expect(within(provider).getByRole('combobox', { name: 'model' })).toHaveTextContent('or/live')
+  })
+
+  it('asks a keyless provider only on Reload: a probe spends a turn', async () => {
+    const user = userEvent.setup()
+    const snap = snapshot()
+    snap.catalog = {
+      ...CATALOG,
+      providers: CATALOG.providers.map((p) =>
+        p.providerId === 'openrouter' ? { ...p, requiresApiKey: false } : p,
+      ),
+    }
+    const rpc = formsRpc(snap)
+      .handle('models.list', (p: Record<string, unknown>) =>
+        p.provider === 'openai' ? [{ id: 'gpt-a' }] : [],
+      )
+      .handle('providers.probe', { ok: true, models: [{ id: 'cli-model' }] })
+    renderShell('/settings/models', rpc)
+    const provider = await screen.findByRole('region', { name: 'Provider' })
+    await user.selectOptions(
+      within(provider).getByRole('combobox', { name: 'Provider' }),
+      'openrouter',
+    )
+    await user.click(within(provider).getByRole('combobox', { name: 'model' }))
+    expect(await screen.findByText(/press Reload to ask it/)).toBeInTheDocument()
+    expect(rpc.callsTo('providers.probe')).toEqual([])
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    expect(await screen.findByRole('option', { name: 'cli-model' })).toBeInTheDocument()
+  })
+
+  it('offers vision models only for the image tier', async () => {
+    const user = userEvent.setup()
+    const rpc = formsRpc().handle('models.list', [
+      { id: 'text-only', capabilities: ['chat'] },
+      { id: 'sees', capabilities: ['chat', 'vision'] },
+    ])
+    renderShell('/settings/models', rpc)
+    const router = await screen.findByRole('region', { name: 'Pilot Router' })
+    await user.click(within(router).getByRole('combobox', { name: 'image_model model' }))
+    await screen.findByRole('option', { name: 'sees' })
+    expect(optionNames()).toEqual(['my/custom-image', 'sees', 'oa-image'])
+    await user.keyboard('{Escape}')
+    await user.click(within(router).getByRole('combobox', { name: 'c0 model' }))
+    expect(await screen.findByRole('option', { name: 'text-only' })).toBeInTheDocument()
+  })
+
   it('prefills the provider form from llm.* and sends it back whole', async () => {
     const rpc = formsRpc()
     renderShell('/settings/models', rpc)
     const provider = await screen.findByRole('region', { name: 'Provider' })
-    expect(within(provider).getByRole('textbox', { name: 'model' })).toHaveValue('gpt-saved')
+    expect(within(provider).getByRole('combobox', { name: 'model' })).toHaveTextContent('gpt-saved')
     expect(within(provider).getByText('Model tiers:')).toBeInTheDocument()
     await apply(provider)
     await waitFor(() =>
@@ -546,7 +668,7 @@ describe('Settings › Models & routing', () => {
     const rpc = formsRpc()
     renderShell('/settings/models', rpc)
     const router = await screen.findByRole('region', { name: 'Pilot Router' })
-    expect(within(router).getByRole('textbox', { name: 'image_model model' })).toHaveValue(
+    expect(within(router).getByRole('combobox', { name: 'image_model model' })).toHaveTextContent(
       'my/custom-image',
     )
     expect(within(router).getByRole('spinbutton', { name: 'Safety-net threshold' })).toHaveValue(
@@ -614,15 +736,15 @@ describe('Settings › Models & routing', () => {
     renderShell('/settings/models', rpc)
     const provider = await screen.findByRole('region', { name: 'Provider' })
     const router = form('Pilot Router')
-    const c1 = () => within(router).getByRole('textbox', { name: 'c1 model' })
-    expect(c1()).toHaveValue('oa-c1')
+    const c1 = () => within(router).getByRole('combobox', { name: 'c1 model' })
+    expect(c1()).toHaveTextContent('oa-c1')
     const select = within(provider).getByRole('combobox', { name: 'Provider' })
     await user.selectOptions(select, 'openrouter')
     await apply(provider)
-    await waitFor(() => expect(c1()).toHaveValue('or-c1'))
+    await waitFor(() => expect(c1()).toHaveTextContent('or-c1'))
     await user.selectOptions(select, 'openai')
     await apply(provider)
-    await waitFor(() => expect(c1()).toHaveValue('oa-c1'))
+    await waitFor(() => expect(c1()).toHaveTextContent('oa-c1'))
     await user.selectOptions(
       within(router).getByRole('combobox', { name: 'Routing mode' }),
       'pilot-v1',
@@ -657,21 +779,19 @@ describe('Settings › Models & routing', () => {
     const provider = await screen.findByRole('region', { name: 'Provider' })
     const router = form('Pilot Router')
     await user.selectOptions(within(router).getByRole('combobox', { name: 'Default tier' }), 'c2')
-    const c3 = within(router).getByRole('textbox', { name: 'c3 model' })
-    await user.clear(c3)
-    await user.type(c3, 'typed-before')
+    const c3 = within(router).getByRole('combobox', { name: 'c3 model' })
+    await useModel(user, c3, 'typed-before')
     await user.selectOptions(
       within(provider).getByRole('combobox', { name: 'Provider' }),
       'openrouter',
     )
     await apply(provider)
     await waitFor(() =>
-      expect(within(router).getByRole('textbox', { name: 'c3 model' })).toHaveValue('or-c3'),
+      expect(within(router).getByRole('combobox', { name: 'c3 model' })).toHaveTextContent('or-c3'),
     )
     // Typed after the switch: that is the user's choice for this provider.
-    const c0 = within(router).getByRole('textbox', { name: 'c0 model' })
-    await user.clear(c0)
-    await user.type(c0, 'typed-after')
+    const c0 = within(router).getByRole('combobox', { name: 'c0 model' })
+    await useModel(user, c0, 'typed-after')
     await apply(router)
     await waitFor(() => expect(rpc.callsTo('onboarding.router.configure')).toHaveLength(1))
     expect(rpc.callsTo('onboarding.router.configure')[0]).toMatchObject({
@@ -725,14 +845,14 @@ describe('Settings › Models & routing', () => {
     renderShell('/settings/models', rpc)
     const provider = await screen.findByRole('region', { name: 'Provider' })
     const router = form('Pilot Router')
-    expect(within(router).getByRole('textbox', { name: 'c1 model' })).toHaveValue('oa-c1')
+    expect(within(router).getByRole('combobox', { name: 'c1 model' })).toHaveTextContent('oa-c1')
     await user.selectOptions(
       within(provider).getByRole('combobox', { name: 'Provider' }),
       'openrouter',
     )
     await apply(provider)
     await waitFor(() =>
-      expect(within(router).getByRole('textbox', { name: 'c1 model' })).toHaveValue('or-c1'),
+      expect(within(router).getByRole('combobox', { name: 'c1 model' })).toHaveTextContent('or-c1'),
     )
     await apply(router)
     await waitFor(() => expect(rpc.callsTo('onboarding.router.configure')).toHaveLength(1))
@@ -748,9 +868,8 @@ describe('Settings › Models & routing', () => {
     const rpc = formsRpc().handle('config.snapshot', () => current)
     const { queryClient } = renderShell('/settings/models', rpc)
     const router = await screen.findByRole('region', { name: 'Pilot Router' })
-    const c1 = within(router).getByRole('textbox', { name: 'c1 model' })
-    await user.clear(c1)
-    await user.type(c1, 'mine')
+    const c1 = within(router).getByRole('combobox', { name: 'c1 model' })
+    await useModel(user, c1, 'mine')
     const moved = config()
     moved.agentos_router = { ...moved.agentos_router, default_tier: 'c3' }
     current = snapshot({ revision: 'rev-9' }, moved)
@@ -758,9 +877,9 @@ describe('Settings › Models & routing', () => {
     expect(
       await within(router).findByText(/The saved settings changed since you started editing/),
     ).toBeInTheDocument()
-    expect(c1).toHaveValue('mine')
+    expect(c1).toHaveTextContent('mine')
     await user.click(within(router).getByRole('button', { name: 'Reload' }))
-    expect(within(router).getByRole('textbox', { name: 'c1 model' })).toHaveValue('oa-c1')
+    expect(within(router).getByRole('combobox', { name: 'c1 model' })).toHaveTextContent('oa-c1')
     expect(within(router).getByRole('combobox', { name: 'Default tier' })).toHaveValue('c3')
   })
 })

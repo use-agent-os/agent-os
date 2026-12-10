@@ -733,7 +733,7 @@ back to the list.
 | Connections | Gateway | Connection URL, auth mode, version and identity; change credentials, reconnect, disconnect, restart. |
 | Connections | Channels | Adapter status, pairing approve, deny and revoke (Telegram, and Discord, Slack or MS Teams with pairing on), and the channel setup dialog. |
 | Agents | Agents | Create, edit, customize and delete agents. |
-| Agents | Models & routing | Provider setup (current values, router support), Pilot Router mode, judge / safety-net / Jev settings, translation cap and the tier table including the image tier, subscription logins. |
+| Agents | Providers & Routers | Provider setup (current values, router support), Pilot Router mode, judge / safety-net / Jev settings, translation cap and the tier table including the image tier, subscription logins. Every model is picked from the provider's own list, with a search field. |
 | Agents | Search | Web search and X search setup, X search sign-in. |
 | Agents | Skills | Installed, partner and community skills; install, remove, update, dependencies, missing env keys. |
 | Agents | MCP | The runtime toggle, servers, connect and disconnect, OAuth. |
@@ -751,10 +751,20 @@ back to the list.
 **Guided setup** (`/control/settings/setup`) walks through provider, router,
 extras (search, memory embeddings, image generation, audio) and a finish
 summary. While setup is incomplete, a prompt at the top of the console links to
-it. The catalog forms (Models & routing, Search, Media, Guided setup) start from
+it. The catalog forms (Providers & Routers, Search, Media, Guided setup) start from
 the saved values and send every field they show, because each onboarding
 operation rewrites its whole section. Only providers the gateway can run are
-offered. Search, X search and image generation have an **API key environment
+offered.
+
+A model field (the provider's model, the judge model, each tier) opens the
+chosen provider's models with a search field on top: type to narrow by id or
+name, or use an id the list does not have. The list comes from `models.list`;
+for a provider that is not the active one the gateway asks it directly with its
+saved connection (`providers.probe`, which also sends a one-token turn; a
+provider that takes no API key is asked only on **Reload**). After pasting a key or changing the base URL, **Reload** in the list asks again with
+what the form holds. The image tier lists vision models only.
+
+Search, X search and image generation have an **API key environment
 variable** field; a pasted key replaces it for that save. X search has an
 **Enable X search** switch, shows which xAI credential is in use, and offers
 **Sign in with xAI** or **Sign out of xAI**.
@@ -822,7 +832,7 @@ reason instead of reporting the change as fully live.
 An external edit to the active config file is fail-closed. In that state,
 `config.snapshot` returns `revision: null`, `diskDiverged: true`, and
 `writeBlocked: true`; Settings explains why, offers **Reload**, and disables
-the writes of Guided setup, Models & routing, Search, Media and Advanced until
+the writes of Guided setup, Providers & Routers, Search, Media and Advanced until
 the file is reloaded. Reload or restart the gateway with that file before
 editing again. Refreshing only the browser cannot reconcile a stale running
 configuration.
@@ -1043,7 +1053,7 @@ own unsent draft (and staged attachments) while you switch sessions.
 Under the text field: attach files (also paste or drop them; they appear in a
 tray with remove buttons), the **Model route** picker (Auto/Pilot Router, or
 **Default · <model>** when the router is off, a pinned tier, or a named model —
-the session's route hold), the
+the session's route hold; a search field on top narrows the list), the
 **Capabilities** menu (permission mode, Pilot Router, visual effects)
 and the session's token and cost readout. The Capabilities menu's **Permission
 mode** choice (Default, Ask, Auto, Bypass permissions) sets the mode for chats

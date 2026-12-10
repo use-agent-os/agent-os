@@ -118,7 +118,7 @@ function ProviderForm({ snapshot }: { snapshot: SettingsSnapshot }) {
   )
 }
 
-/** Settings › Models & routing: provider, Pilot Router tiers, subscription logins. */
+/** Settings › Providers & Routers: provider, Pilot Router tiers, subscription logins. */
 export function ModelsSection() {
   useRegisterFields('models', [
     { id: 'llm.provider', label: t('webSetConfig.provider') },

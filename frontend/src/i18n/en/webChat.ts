@@ -120,6 +120,8 @@ export const webChat = defineNamespace('webChat', {
   routePinnedModel: 'Pinned: {model}',
   routeTiers: 'Tiers',
   routeModels: 'Models',
+  routeSearch: 'Search models',
+  routeNoMatch: 'No models match your search.',
   routeLoading: 'Loading routes…',
   usage: 'Session usage: {tokens} tokens · {cost}',
   slashMenu: 'Slash commands',

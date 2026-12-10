@@ -554,8 +554,8 @@ describe('composer', () => {
     const user = userEvent.setup()
     await openChat(chatRpc())
     await user.click(screen.getByRole('button', { name: /^Model route:/ }))
-    const items = await screen.findAllByRole('menuitemcheckbox')
-    const checked = items.filter((item) => item.getAttribute('aria-checked') === 'true')
+    const items = await screen.findAllByRole('option')
+    const checked = items.filter((item) => item.getAttribute('aria-selected') === 'true')
     expect(checked).toHaveLength(1)
     // The state is visible, not only announced: a check mark on that row alone.
     expect(checked[0]!.querySelector('svg')).not.toBeNull()
@@ -569,12 +569,50 @@ describe('composer', () => {
     const rpc = chatRpc()
     await openChat(rpc)
     await user.click(screen.getByRole('button', { name: /^Model route:/ }))
-    await user.click(await screen.findByRole('menuitemcheckbox', { name: 'Claude Opus' }))
+    await user.click(await screen.findByRole('option', { name: 'Claude Opus' }))
     await waitFor(() =>
       expect(rpc.callsTo('router.hold.set')).toContainEqual(
         expect.objectContaining({ key: KEY, model: 'anthropic/claude-opus' }),
       ),
     )
+  })
+
+  it('searches the route picker by name or id, and picks with Enter', async () => {
+    const user = userEvent.setup()
+    const rpc = chatRpc()
+    await openChat(rpc)
+    await user.click(screen.getByRole('button', { name: /^Model route:/ }))
+    const search = await screen.findByRole('combobox', { name: 'Search models' })
+    expect(search).toHaveFocus()
+    await screen.findByRole('option', { name: 'Claude Opus' })
+    await user.type(search, 'nothing-like-it')
+    expect(screen.queryAllByRole('option')).toEqual([])
+    expect(screen.getByText('No models match your search.')).toBeInTheDocument()
+    await user.clear(search)
+    await user.type(search, 'ANTHROPIC/')
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Claude Opus'])
+    await user.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(rpc.callsTo('router.hold.set')).toEqual([
+        { key: KEY, model: 'anthropic/claude-opus' },
+      ]),
+    )
+    expect(screen.queryByRole('combobox', { name: 'Search models' })).toBeNull()
+  })
+
+  it('Escape closes the route picker without stopping the turn or clearing the draft', async () => {
+    const user = userEvent.setup()
+    const rpc = chatRpc()
+    const { composer } = await openChat(rpc)
+    await user.type(composer, 'draft')
+    await user.click(screen.getByRole('button', { name: /^Model route:/ }))
+    await screen.findByRole('combobox', { name: 'Search models' })
+    await user.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(screen.queryByRole('combobox', { name: 'Search models' })).toBeNull(),
+    )
+    expect(composer).toHaveValue('draft')
+    expect(rpc.callsTo('chat.abort')).toEqual([])
   })
 
   it('filters slash commands and runs /compact with Enter', async () => {
