@@ -2209,7 +2209,6 @@ def run_interactive_onboard(options: OnboardOptions) -> PersistResult:
     if not options.skip_channels and questionary.confirm(
         "Configure a messaging channel now?",
         default=False,
-        instruction="Enter accepts default; y/n chooses ",
     ).ask():
         _run_optional_section(
             section="channel",
@@ -2222,7 +2221,6 @@ def run_interactive_onboard(options: OnboardOptions) -> PersistResult:
     if not options.skip_search and questionary.confirm(
         "Configure web search now?",
         default=False,
-        instruction="Enter accepts default; y/n chooses ",
     ).ask():
         _run_optional_section(
             section="search",
@@ -2234,7 +2232,6 @@ def run_interactive_onboard(options: OnboardOptions) -> PersistResult:
     if not options.skip_image_generation and questionary.confirm(
         "Enable image generation now?",
         default=False,
-        instruction="Enter accepts default; y/n chooses ",
     ).ask():
         _run_optional_section(
             section="image-generation",
