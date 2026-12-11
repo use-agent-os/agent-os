@@ -74,7 +74,7 @@ export const webSetAccess = defineNamespace('webSetAccess', {
   chRequired: '{field} is required.',
   chDuplicate: 'A channel named “{name}” already exists.',
   chWriteOnly: 'Credentials are write-only and never shown again.',
-  chWriteBlocked: 'Configuration changed on disk. Reload the gateway state before saving.',
+  chWriteBlocked: 'Configuration changed on disk. Refresh before saving.',
   chConflict: 'Settings changed elsewhere. Your draft is kept; review it against the latest.',
   chUseLatest: 'Use latest version',
   chSaveFailed: 'Channel could not be saved: {message}',

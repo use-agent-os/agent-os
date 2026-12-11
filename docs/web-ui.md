@@ -145,6 +145,9 @@ The console is chat-first. On screens wider than 768 px it has three columns:
   view's button again, or press Ctrl+B (⌘B on macOS), to collapse it. Drag its
   edge (or focus the edge and use the arrow keys) to resize it; the width is
   remembered by the browser. A fresh load always starts with the pane open.
+  Settings has its own section list, so the pane steps aside while a
+  Settings page is open (the view buttons still reopen it) and comes back
+  when you leave.
 - **Main area**: the current route.
 
 The Sessions list shows every session from `sessions.list`, grouped **By date**
@@ -592,9 +595,9 @@ The console's own origin also serves downloads (artifacts, attachments, the lega
 next to the console and read its storage; the legacy session-key routes had no CSP or
 `nosniff` before and now do. Nothing else on that origin serves agent-chosen content.
 
-Settings › Approvals also holds **Setup requests from chat**: **Apply my own setup
-requests at once** (`[setup] auto_apply`: `operator`, `all` or `never`) and how long a
-browser stays remembered. With `operator`, a change to an agent's own access, or one that
+Settings › Approvals also holds **Setup requests from chat**, three cards for
+`[setup] auto_apply`: **My own requests** (`operator`), **Everything I ask for**
+(`all`) and **Always ask** (`never`), and how long a browser stays remembered. With `operator`, a change to an agent's own access, or one that
 widens session access, still shows as a pending card with one click to approve.
 
 ![The same Inbox after opening the single-use link: the bar is gone and the cards can be decided](assets/setup-approvals/web-inbox-unlocked-by-link-dark.png)
@@ -727,10 +730,22 @@ Press `g`, then a destination key within **1.5 seconds**:
 Everything you configure lives under **Settings** (`/control/settings`, or
 **Settings** in the status menu). A **Search settings** field at the top of its
 sidebar matches section names, descriptions and field labels; choosing a field
-opens its section and focuses it. `/control/settings` itself summarizes
-readiness and setup progress. On a phone the sidebar and a section never share
+opens its section and focuses it. `/control/settings` itself shows the active
+provider and model, readiness, and a **Setup checklist**: every part the
+gateway reports on (provider, router, search, channels, memory embeddings,
+image generation, audio), the ones that need attention first, each a link to
+the section that fixes it. On a phone the sidebar and a section never share
 the screen: a section opens on its own with **All settings** above it to go
 back to the list.
+
+Every page uses one layout: the section's icon, title and description, with
+the page's own actions (**Refresh**, **Add …**, **Export**) top right. Each
+card inside is titled the same way (icon tile, title, one line of
+description, the card's own actions on its right). Forms say **Save** wherever
+they write: sections that edit the configuration use the docked save bar, and
+the catalog forms (Providers & Routers, Web search, Media, Guided setup) end
+with their own **Save**, showing **Unsaved changes** and **Discard** while
+edited. Appearance and other browser-only preferences apply at once.
 
 | Group | Section | Holds |
 | --- | --- | --- |
@@ -739,25 +754,26 @@ back to the list.
 | Connections | Gateway | Connection URL, auth mode, version and identity; change credentials, reconnect, disconnect, restart. |
 | Connections | Channels | Adapter status, pairing approve, deny and revoke (Telegram, and Discord, Slack or MS Teams with pairing on), and the channel setup dialog. |
 | Agents | Agents | Create, edit, customize and delete agents. |
-| Agents | Providers & Routers | Provider setup (current values, router support), Pilot Router mode, judge / safety-net / Jev settings, translation cap and the tier table including the image tier, subscription logins. Every model is picked from the provider's own list, with a search field. |
-| Agents | Search | Web search and X search setup, X search sign-in. |
-| Agents | Skills | Installed, partner and community skills; install, remove, update, dependencies, missing env keys. |
-| Agents | MCP | The runtime toggle, servers, connect and disconnect, OAuth. |
-| Agents | Memory | Curated memory, the knowledge base, raw sources, search, reindex, embeddings. |
-| Agents | Media | Image generation and audio. |
-| Security | Approvals | The [permission mode](approvals-and-permissions.md#permission-modes) (Ask, Auto or Bypass permissions; writes `permissions.mode`), setup auto-apply, remembered browsers, pending requests (with **Refresh**). |
-| Security | Environment | Set, unset, reveal and import environment variables. |
-| System | Health | Doctor findings with fix steps, marked when diagnostics are incomplete, a repair is pending or the config does not match. |
-| System | Logs | The live log tail, filters, follow and export. |
-| System | Advanced | The full configuration editor: a form built from `config.schema`, or YAML. |
-| System | Debug | Snapshots of status, health, doctor, models and the last heartbeat, recent events, and (with diagnostics enabled) a manual RPC tool. |
+| Agents | Approvals | The [permission mode](approvals-and-permissions.md#permission-modes) (Ask, Auto or Bypass permissions; writes `permissions.mode`), setup requests from chat, remembered browsers, pending requests (with **Refresh**). |
+| Capabilities | Providers & Routers | The language model (provider, current values, router support), Pilot Router mode, judge / safety-net / Jev settings, translation cap and the tier table including the image tier, subscription logins. Every model is picked from the provider's own list, with a search field. |
+| Capabilities | Web search | Web search and X search setup, X search sign-in. |
+| Capabilities | Skills | Installed, partner and community skills; install, remove, update, dependencies, missing env keys. |
+| Capabilities | MCP | The runtime toggle, servers, connect and disconnect, OAuth. |
+| Capabilities | Memory | Curated memory, the knowledge base, raw sources, search, reindex, embeddings. |
+| Capabilities | Media | Image generation and audio. |
+| Security | Environment & secrets | Set, unset, reveal and import environment variables and API keys. |
 | System | Updates | Check for and apply updates, with the preflight. |
+| System | Advanced | The full configuration editor: a form built from `config.schema`, or YAML. |
 | System | About | The version and third-party licenses. |
+| Diagnostics | Health | Doctor findings with fix steps, marked when diagnostics are incomplete, a repair is pending or the config does not match. |
+| Diagnostics | Logs | The live log tail, filters, follow and export. |
+| Diagnostics | Debug | Snapshots of status, health, doctor, models and the last heartbeat, recent events, and (with diagnostics enabled) a manual RPC tool. |
 
 **Guided setup** (`/control/settings/setup`) walks through provider, router,
 extras (search, memory embeddings, image generation, audio) and a finish
 summary. While setup is incomplete, a prompt at the top of the console links to
-it. The catalog forms (Providers & Routers, Search, Media, Guided setup) start from
+it; while that prompt shows, the update notice waits (one bar at a time) and
+the Settings overview leaves out its own **Open guided setup**. The catalog forms (Providers & Routers, Search, Media, Guided setup) start from
 the saved values and send every field they show, because each onboarding
 operation rewrites its whole section. Only providers the gateway can run are
 offered.
@@ -767,11 +783,13 @@ chosen provider's models with a search field on top: type to narrow by id or
 name, or use an id the list does not have. The list comes from `models.list`;
 for a provider that is not the active one the gateway asks it directly with its
 saved connection (`providers.probe`, which also sends a one-token turn; a
-provider that takes no API key is asked only on **Reload**). After pasting a key or changing the base URL, **Reload** in the list asks again with
+provider that takes no API key is asked only on **Refresh**). After pasting a key or changing the base URL, **Refresh** in the list asks again with
 what the form holds. The image tier lists vision models only.
 
 Search, X search and image generation have an **API key environment
-variable** field; a pasted key replaces it for that save. X search has an
+variable** field; a pasted key replaces it for that save. Unless the catalog
+requires it, that field (like the provider's) sits under **Advanced connection
+settings**. X search has an
 **Enable X search** switch, shows which xAI credential is in use, and offers
 **Sign in with xAI** or **Sign out of xAI**.
 
@@ -780,8 +798,10 @@ values become choices, descriptions become help, sensitive fields are masked
 until revealed, read-only keys (`host`, `port`, `config_path`, `auth.token`,
 `auth.password`) are shown but not editable, and a key the schema does not
 describe is still editable, typed from its value. Each row is labelled with its
-dotted config path, the schema title beside it, and a filter box narrows the
-rows. Optional values offer a **Default** choice (booleans and enums) or are
+schema title, or its last key written as words (`base_url` → "Base URL"), with
+the dotted config path beside it; groups are named the same way (`tls` →
+"TLS"). A read-only text value is shown as is, without quotes. A filter box
+narrows the rows by title or path. Optional values offer a **Default** choice (booleans and enums) or are
 unset when emptied (text). A JSON value that does not parse is marked and
 blocks Save. The YAML view applies the whole document with `config.apply`. On a
 paired device, whose writes are signed, it instead has the gateway read the
@@ -793,8 +813,8 @@ anchors or aliases (`&name`, `*name`, `<<: *name`): write the value out. The
 gateway takes no signed YAML text. Its
 draft is kept when the configuration changes underneath it, with a notice. It
 cannot be applied while form edits are pending, and the form is read-only while
-a YAML draft is pending. **Reload** loads the current configuration (disabled
-while there are unsaved edits).
+a YAML draft is pending; its button is **Save YAML**. **Refresh** (top right)
+loads the current configuration (disabled while there are unsaved edits).
 
 The hub reads one redacted `config.snapshot` composite for a coherent view of
 the catalog, readiness, active configuration, revision, persistence target,
@@ -809,7 +829,7 @@ sticky save bar ("2 unsaved changes", **Review changes** as `path: old → new`,
 **Discard**, **Save**), and asks before you navigate away with edits. A newly
 typed secret is masked in **Review changes**. Each write carries the revision
 the first edit was made against as `expectedRevision`. If another client saved
-in the meantime nothing is written: **Reload** loads the newer configuration
+in the meantime nothing is written: **Load latest** loads the newer configuration
 and **Overwrite** reapplies your edits on top of it; when a refetch shows the
 configuration moved while edits are unsaved, that choice is shown straight
 away. A validation error is shown at the field it names and every edit stays in
@@ -837,7 +857,7 @@ reason instead of reporting the change as fully live.
 
 An external edit to the active config file is fail-closed. In that state,
 `config.snapshot` returns `revision: null`, `diskDiverged: true`, and
-`writeBlocked: true`; Settings explains why, offers **Reload**, and disables
+`writeBlocked: true`; Settings explains why, offers **Refresh**, and disables
 the writes of Guided setup, Providers & Routers, Search, Media and Advanced until
 the file is reloaded. Reload or restart the gateway with that file before
 editing again. Refreshing only the browser cannot reconcile a stale running
@@ -1554,7 +1574,8 @@ after the scheduler answered that it is not running.
 
 If a newer release of `use-agent-os` is available on PyPI, the status menu
 shows an **Update available** badge, and a dismissible notice at the top of
-the console links to Settings › Updates. The check matches the 24h throttling
+the console links to Settings › Updates (it waits while the first-run setup
+prompt is showing). The check matches the 24h throttling
 behavior of the CLI update checks. Dismissing the notice suppresses it for that
 release version (persisted in local storage); the badge in the status menu
 stays. Both honor the global `updates.notify` setting and the

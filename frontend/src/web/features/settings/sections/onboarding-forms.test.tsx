@@ -312,10 +312,24 @@ function form(name: string): HTMLElement {
 }
 
 async function apply(section: HTMLElement) {
-  await userEvent.setup().click(within(section).getByRole('button', { name: 'Apply' }))
+  await userEvent.setup().click(within(section).getByRole('button', { name: 'Save' }))
 }
 
 describe('Settings › Search', () => {
+  it('says when the form has unsaved changes, and Discard puts the saved values back', async () => {
+    const user = userEvent.setup()
+    renderShell('/settings/search', formsRpc())
+    const web = await screen.findByRole('region', { name: 'Web search' })
+    expect(within(web).queryByText('Unsaved changes')).not.toBeInTheDocument()
+    const count = within(web).getByRole('spinbutton', { name: 'max_results' })
+    await user.clear(count)
+    await user.type(count, '25')
+    expect(within(web).getByText('Unsaved changes')).toBeInTheDocument()
+    await user.click(within(web).getByRole('button', { name: 'Discard' }))
+    expect(count).toHaveValue(10)
+    expect(within(web).queryByText('Unsaved changes')).not.toBeInTheDocument()
+  })
+
   it('sends every saved search setting with a newly typed key, then clears the key', async () => {
     const user = userEvent.setup()
     const rpc = formsRpc()
@@ -512,7 +526,7 @@ describe('Settings › Providers & Routers', () => {
       { id: 'gpt-b', name: 'Beta' },
     ])
     renderShell('/settings/models', rpc)
-    const provider = await screen.findByRole('region', { name: 'Provider' })
+    const provider = await screen.findByRole('region', { name: 'Language model' })
     await user.click(within(provider).getByRole('combobox', { name: 'model' }))
     await screen.findByRole('option', { name: 'gpt-a · 128k' })
     // The saved model is not in the list, and stays selectable.
@@ -541,7 +555,7 @@ describe('Settings › Providers & Routers', () => {
           : { ok: false, models: [], error: 'No API key to try.' },
       )
     renderShell('/settings/models', rpc)
-    const provider = await screen.findByRole('region', { name: 'Provider' })
+    const provider = await screen.findByRole('region', { name: 'Language model' })
     await user.selectOptions(
       within(provider).getByRole('combobox', { name: 'Provider' }),
       'openrouter',
@@ -558,7 +572,7 @@ describe('Settings › Providers & Routers', () => {
     expect(await screen.findByText(/No API key to try\./)).toBeInTheDocument()
     // Typing alone sends nothing.
     expect(rpc.callsTo('providers.probe')).toHaveLength(before)
-    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
     await user.click(await screen.findByRole('option', { name: 'or/live' }))
     expect(rpc.callsTo('providers.probe').at(-1)).toEqual({
       providerId: 'openrouter',
@@ -583,15 +597,15 @@ describe('Settings › Providers & Routers', () => {
       )
       .handle('providers.probe', { ok: true, models: [{ id: 'cli-model' }] })
     renderShell('/settings/models', rpc)
-    const provider = await screen.findByRole('region', { name: 'Provider' })
+    const provider = await screen.findByRole('region', { name: 'Language model' })
     await user.selectOptions(
       within(provider).getByRole('combobox', { name: 'Provider' }),
       'openrouter',
     )
     await user.click(within(provider).getByRole('combobox', { name: 'model' }))
-    expect(await screen.findByText(/press Reload to ask it/)).toBeInTheDocument()
+    expect(await screen.findByText(/press Refresh to ask it/)).toBeInTheDocument()
     expect(rpc.callsTo('providers.probe')).toEqual([])
-    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
     expect(await screen.findByRole('option', { name: 'cli-model' })).toBeInTheDocument()
   })
 
@@ -614,7 +628,7 @@ describe('Settings › Providers & Routers', () => {
   it('prefills the provider form from llm.* and sends it back whole', async () => {
     const rpc = formsRpc()
     renderShell('/settings/models', rpc)
-    const provider = await screen.findByRole('region', { name: 'Provider' })
+    const provider = await screen.findByRole('region', { name: 'Language model' })
     expect(within(provider).getByRole('combobox', { name: 'model' })).toHaveTextContent('gpt-saved')
     expect(within(provider).getByText('Model tiers:')).toBeInTheDocument()
     await apply(provider)
@@ -636,7 +650,7 @@ describe('Settings › Providers & Routers', () => {
     const user = userEvent.setup()
     const rpc = formsRpc()
     renderShell('/settings/models', rpc)
-    const provider = await screen.findByRole('region', { name: 'Provider' })
+    const provider = await screen.findByRole('region', { name: 'Language model' })
     await user.selectOptions(
       within(provider).getByRole('combobox', { name: 'Provider' }),
       'openrouter',
@@ -734,7 +748,7 @@ describe('Settings › Providers & Routers', () => {
         return OK
       })
     renderShell('/settings/models', rpc)
-    const provider = await screen.findByRole('region', { name: 'Provider' })
+    const provider = await screen.findByRole('region', { name: 'Language model' })
     const router = form('Pilot Router')
     const c1 = () => within(router).getByRole('combobox', { name: 'c1 model' })
     expect(c1()).toHaveTextContent('oa-c1')
@@ -776,7 +790,7 @@ describe('Settings › Providers & Routers', () => {
         return OK
       })
     renderShell('/settings/models', rpc)
-    const provider = await screen.findByRole('region', { name: 'Provider' })
+    const provider = await screen.findByRole('region', { name: 'Language model' })
     const router = form('Pilot Router')
     await user.selectOptions(within(router).getByRole('combobox', { name: 'Default tier' }), 'c2')
     const c3 = within(router).getByRole('combobox', { name: 'c3 model' })
@@ -843,7 +857,7 @@ describe('Settings › Providers & Routers', () => {
       return OK
     })
     renderShell('/settings/models', rpc)
-    const provider = await screen.findByRole('region', { name: 'Provider' })
+    const provider = await screen.findByRole('region', { name: 'Language model' })
     const router = form('Pilot Router')
     expect(within(router).getByRole('combobox', { name: 'c1 model' })).toHaveTextContent('oa-c1')
     await user.selectOptions(
@@ -878,7 +892,7 @@ describe('Settings › Providers & Routers', () => {
       await within(router).findByText(/The saved settings changed since you started editing/),
     ).toBeInTheDocument()
     expect(c1).toHaveTextContent('mine')
-    await user.click(within(router).getByRole('button', { name: 'Reload' }))
+    await user.click(within(router).getByRole('button', { name: 'Refresh' }))
     expect(within(router).getByRole('combobox', { name: 'c1 model' })).toHaveTextContent('oa-c1')
     expect(within(router).getByRole('combobox', { name: 'Default tier' })).toHaveValue('c3')
   })
@@ -899,16 +913,16 @@ describe('what you need', () => {
 })
 
 describe('write-blocked configuration', () => {
-  it('explains the block, disables Apply and reloads on request', async () => {
+  it('explains the block, disables Save and refreshes on request', async () => {
     const user = userEvent.setup()
     const rpc = formsRpc(snapshot({ writeBlocked: true, diskDiverged: true, revision: null }))
     renderShell('/settings/search', rpc)
     const web = await screen.findByRole('region', { name: 'Web search' })
-    expect(within(web).getByRole('button', { name: 'Apply' })).toBeDisabled()
+    expect(within(web).getByRole('button', { name: 'Save' })).toBeDisabled()
     const notice = within(web).getByRole('alert')
     expect(notice).toHaveTextContent('The config file changed on disk')
     const before = rpc.callsTo('config.snapshot').length
-    await user.click(within(notice).getByRole('button', { name: 'Reload' }))
+    await user.click(within(notice).getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(rpc.callsTo('config.snapshot').length).toBeGreaterThan(before))
     expect(rpc.callsTo('onboarding.search.configure')).toEqual([])
   })
@@ -945,7 +959,7 @@ describe('settings search targets', () => {
     ['media', 'audio.enabled'],
   ])('/settings/%s has a field for %s', async (section, id) => {
     renderShell(`/settings/${section}`, formsRpc())
-    await screen.findAllByRole('button', { name: 'Apply' })
+    await screen.findAllByRole('button', { name: 'Save' })
     expect(document.querySelector(`[data-field-id="${id}"]`)).not.toBeNull()
   })
 })

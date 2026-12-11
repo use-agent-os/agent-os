@@ -58,7 +58,7 @@ function advancedRpc(
 
 async function open(rpc = advancedRpc()) {
   const utils = renderShell('/settings/advanced', rpc)
-  await screen.findByRole('combobox', { name: 'mode' })
+  await screen.findByRole('combobox', { name: 'Mode' })
   return utils
 }
 
@@ -85,7 +85,7 @@ describe('Advanced › YAML on a paired browser', () => {
     await user.click(yamlTab())
     const baseline = (yamlBox() as HTMLTextAreaElement).value
     await user.type(yamlBox(), '\nextra: 1')
-    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    await user.click(screen.getByRole('button', { name: 'Save YAML' }))
     return baseline
   }
 
@@ -111,7 +111,7 @@ describe('Advanced › YAML on a paired browser', () => {
     const rpc = paired().handle('config.parse', { baseline: CONFIG, config: CONFIG })
     await edit(rpc)
     await waitFor(() => expect(rpc.callsTo('config.parse')).toHaveLength(1))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save YAML' })).toBeDisabled())
     expect(rpc.callsTo('config.patch')).toEqual([])
     expect(rpc.callsTo('config.apply')).toEqual([])
   })
@@ -134,7 +134,7 @@ describe('Advanced › YAML', () => {
     await user.click(yamlTab())
     const baseline = (yamlBox() as HTMLTextAreaElement).value
     await user.type(yamlBox(), '\nextra: 1')
-    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    await user.click(screen.getByRole('button', { name: 'Save YAML' }))
     await waitFor(() =>
       expect(rpc.callsTo('config.apply')).toEqual([
         {
@@ -165,11 +165,11 @@ describe('Advanced › YAML', () => {
   it('will not apply YAML over pending form edits', async () => {
     const user = userEvent.setup()
     await open()
-    await user.selectOptions(screen.getByRole('combobox', { name: 'mode' }), 'b')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'b')
     await user.click(yamlTab())
     await user.type(yamlBox(), '\nx: 1')
     expect(screen.getByText(/Save or discard the pending form changes/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save YAML' })).toBeDisabled()
   })
 
   it('guards leaving with an unapplied YAML draft', async () => {
@@ -190,7 +190,7 @@ describe('Advanced › form', () => {
   it('keeps the leave guard for form edits while the YAML tab is showing', async () => {
     const user = userEvent.setup()
     const { router } = await open()
-    await user.selectOptions(screen.getByRole('combobox', { name: 'mode' }), 'b')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'b')
     await user.click(yamlTab())
     await act(() => router.navigate('/home'))
     expect(
@@ -202,9 +202,9 @@ describe('Advanced › form', () => {
   it('Discard drops the edits and the save bar', async () => {
     const user = userEvent.setup()
     await open()
-    await user.selectOptions(screen.getByRole('combobox', { name: 'mode' }), 'b')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'b')
     await user.click(screen.getByRole('button', { name: 'Discard' }))
-    expect(screen.getByRole('combobox', { name: 'mode' })).toHaveValue('a')
+    expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveValue('a')
     expect(screen.queryByTestId('unsaved-count')).not.toBeInTheDocument()
   })
 
@@ -212,7 +212,7 @@ describe('Advanced › form', () => {
     const user = userEvent.setup()
     const rpc = advancedRpc()
     await open(rpc)
-    const json = screen.getByRole('textbox', { name: 'routing.order' })
+    const json = screen.getByRole('textbox', { name: 'Order' })
     await user.clear(json)
     await user.type(json, '[["a", ')
     expect(
@@ -232,7 +232,7 @@ describe('Advanced › form', () => {
   it('Discard resets the JSON text to the saved value', async () => {
     const user = userEvent.setup()
     await open()
-    const json = screen.getByRole('textbox', { name: 'routing.order' })
+    const json = screen.getByRole('textbox', { name: 'Order' })
     await user.clear(json)
     await user.type(json, '[["a", ')
     await user.click(screen.getByRole('button', { name: 'Discard' }))
@@ -247,7 +247,7 @@ describe('Advanced › form', () => {
       revision: 'rev-1',
     }))
     await open(rpc)
-    const select = screen.getByRole('combobox', { name: /^agent_timeout_context_recovery/ })
+    const select = screen.getByRole('combobox', { name: /^Agent timeout context recovery/ })
     expect(
       within(select)
         .getAllByRole('option')
@@ -267,7 +267,7 @@ describe('Advanced › form', () => {
     const user = userEvent.setup()
     const rpc = advancedRpc()
     await open(rpc)
-    await user.clear(screen.getByRole('textbox', { name: 'llm.base_url' }))
+    await user.clear(screen.getByRole('textbox', { name: 'Base URL' }))
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() =>
       expect(rpc.callsTo('config.patch')).toEqual([
@@ -279,7 +279,7 @@ describe('Advanced › form', () => {
   it('masks a typed secret in the review', async () => {
     const user = userEvent.setup()
     await open()
-    await user.type(screen.getByLabelText('llm.api_key'), 'sk-very-secret')
+    await user.type(screen.getByLabelText('API key'), 'sk-very-secret')
     await user.click(screen.getByRole('button', { name: 'Review changes' }))
     const review = await screen.findByTestId('pending-review')
     expect(review).toHaveTextContent('llm.api_key')
@@ -291,7 +291,7 @@ describe('Advanced › form', () => {
     let current: Record<string, unknown> = { config: CONFIG, revision: 'rev-1' }
     const rpc = advancedRpc(() => current)
     const { queryClient } = await open(rpc)
-    await user.selectOptions(screen.getByRole('combobox', { name: 'mode' }), 'b')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'b')
     current = { config: CONFIG, revision: 'rev-2' }
     await act(() => queryClient.invalidateQueries())
     expect(
@@ -317,9 +317,9 @@ describe('Advanced › form', () => {
     await open(rpc)
     const notice = screen.getByRole('alert')
     expect(notice).toHaveTextContent('The config file changed on disk')
-    expect(screen.getByRole('combobox', { name: 'mode' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Mode' })).toBeDisabled()
     const before = rpc.callsTo('config.snapshot').length
-    await user.click(within(notice).getByRole('button', { name: 'Reload' }))
+    await user.click(within(notice).getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(rpc.callsTo('config.snapshot').length).toBeGreaterThan(before))
   })
 })

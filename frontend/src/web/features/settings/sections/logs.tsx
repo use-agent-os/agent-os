@@ -25,6 +25,7 @@ import { Input } from '@/web/components/ui/input'
 import { Skeleton } from '@/web/components/ui/states'
 import { Switch } from '@/web/components/ui/switch'
 import { useRegisterFields } from '../fields'
+import { SectionActions } from '../ui'
 
 // System › Logs: the gateway log tail. `logs.tail` is read by cursor every
 // 3 s while the page is visible; the buffer keeps the newest 2000 lines.
@@ -234,8 +235,7 @@ export function LogsSection() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <StatusPills status={status.data} />
+      <SectionActions>
         <Button
           variant="outline"
           size="sm"
@@ -245,6 +245,9 @@ export function LogsSection() {
           <Download aria-hidden />
           {t('webSetSystem.logExport')}
         </Button>
+      </SectionActions>
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusPills status={status.data} />
       </div>
 
       <ul

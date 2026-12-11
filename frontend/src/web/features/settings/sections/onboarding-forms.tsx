@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, CircleAlert, Copy, Loader2, Terminal } from 'lucide-react'
+import { Check, CircleAlert, Copy, Loader2, Route, Terminal } from 'lucide-react'
 import { useId, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
@@ -28,6 +28,7 @@ import {
   type RouterMode,
   type TierSpec,
 } from '@/views/setup/logic'
+import { StatusDot } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
 import { Input, Select } from '@/web/components/ui/input'
 import { ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
@@ -179,24 +180,35 @@ function useSeededDraft<T>(seed: T, key: string) {
   }
 }
 
-/** The shared footer: Apply, connection / write-blocked reasons, the last error. */
+/**
+ * The shared footer, in the save bar's words: "Unsaved changes" with Discard
+ * while the form is edited, then Save; connection / write-blocked reasons and
+ * the last error on the left.
+ */
 function ApplyBar({
   snapshot,
   busy,
   error,
   disabled,
+  dirty,
+  onDiscard,
   onApply,
 }: {
   snapshot: SettingsSnapshot
   busy: boolean
   error: string | null
   disabled?: boolean
+  dirty?: boolean
+  onDiscard?(): void
   onApply(): void
 }) {
   const connection = useDisplayedConnection()
   const blocked = gate(requireConnection(connection))
   return (
-    <div className="mt-4 flex flex-wrap items-center justify-end gap-x-3 gap-y-2 border-t border-border pt-3.5">
+    <div
+      data-dirty={dirty || undefined}
+      className="mt-4 flex flex-wrap items-center justify-end gap-x-3 gap-y-2 border-t border-border pt-3.5"
+    >
       {blocked.reason ? (
         <span className="mr-auto text-small text-text-muted">{blocked.reason}</span>
       ) : null}
@@ -208,6 +220,16 @@ function ApplyBar({
           <CircleAlert className="size-3.5 shrink-0" aria-hidden data-status-icon />
           {error}
         </span>
+      ) : dirty && !blocked.reason ? (
+        <span className="anim-fade-in mr-auto flex items-center gap-2 text-small font-medium">
+          <StatusDot tone="accent" className="size-2" />
+          {t('webSetConfig.unsavedChanges')}
+        </span>
+      ) : null}
+      {dirty && onDiscard ? (
+        <Button variant="ghost" size="sm" disabled={busy} onClick={onDiscard}>
+          {t('webSettings.discard')}
+        </Button>
       ) : null}
       <Button
         variant="primary"
@@ -464,10 +486,13 @@ export function SpecForm({
   status,
   recovery,
   aside,
+  icon,
   children,
   buildParams,
 }: {
   title: string
+  /** The card's icon tile. */
+  icon?: React.ReactNode
   adapter: CapabilityAdapter
   snapshot: SettingsSnapshot
   /** A one-line status for the capability (ready, missing key, …). */
@@ -499,7 +524,12 @@ export function SpecForm({
   const selectId = useId()
   const [params] = useSearchParams()
   const focusField = params.get('field') ?? ''
-  const advanced = fields.filter((f) => spec && adapter.advanced?.(f, spec))
+  // Which environment variable holds the key is plumbing: it folds away with
+  // the connection settings unless the catalog requires it.
+  const advanced = fields.filter(
+    (f) =>
+      spec && (adapter.advanced?.(f, spec) || (f.name === 'api_key_env' && f.required !== true)),
+  )
   const core = fields.filter((f) => !advanced.includes(f))
   const advancedOpen = advanced.some(
     (f) => f.required || adapter.fieldPath(f.name, providerId) === focusField,
@@ -550,7 +580,7 @@ export function SpecForm({
   const command = recovery ? envRecoveryCommand(snapshot.status ?? {}, recovery) : ''
 
   return (
-    <SettingsCard aria-label={title} title={title} description={status}>
+    <SettingsCard aria-label={title} title={title} description={status} icon={icon}>
       {command ? <CommandLine command={command} className="mt-3" /> : null}
       <div className="mt-3 empty:hidden">
         <FormNotices snapshot={snapshot} stale={draft.stale} onReload={draft.reload} />
@@ -597,6 +627,8 @@ export function SpecForm({
         busy={configure.busy}
         error={configure.error}
         disabled={!spec}
+        dirty={draft.dirty}
+        onDiscard={draft.reload}
         onApply={submit}
       />
     </SettingsCard>
@@ -837,6 +869,7 @@ export function RouterForm({ snapshot }: { snapshot: SettingsSnapshot }) {
       aria-label={t('webSetConfig.router')}
       title={t('webSetConfig.router')}
       description={t('webSetConfig.routerHelp')}
+      icon={<Route />}
     >
       <div className="mt-3 empty:hidden">
         <FormNotices snapshot={snapshot} stale={draft.stale} onReload={draft.reload} />
@@ -1013,6 +1046,8 @@ export function RouterForm({ snapshot }: { snapshot: SettingsSnapshot }) {
         busy={configure.busy}
         error={configure.error}
         disabled={!provider}
+        dirty={draft.dirty}
+        onDiscard={draft.reload}
         onApply={submit}
       />
     </SettingsCard>

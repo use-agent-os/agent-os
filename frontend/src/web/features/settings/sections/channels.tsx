@@ -80,7 +80,7 @@ import { ChannelIcon } from '@/web/shell/channel-icon'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useRestartNotice } from '../config-editor'
 import { SecretInput, useRegisterFields, useReveal } from '../fields'
-import { Disclosure, Notice } from '../ui'
+import { Disclosure, Notice, SectionActions } from '../ui'
 
 // Settings › Channels (overhaul-control-ui 7.4, Appendix A "Channels"):
 // adapter status and stats, sender pairing, and the channel setup dialog.
@@ -977,12 +977,9 @@ export function ChannelsSection() {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center gap-2" data-field-id="channels.add">
-        <Button variant="primary" disabled={write.disabled} onClick={() => openSetup()}>
-          <Plus />
-          {t('webSetAccess.chAdd')}
-        </Button>
+      <SectionActions>
         <Button
+          size="sm"
           variant="outline"
           disabled={channelsQuery.isFetching}
           onClick={() => void queryClient.invalidateQueries({ queryKey: CHANNELS_KEY })}
@@ -990,6 +987,18 @@ export function ChannelsSection() {
           <RefreshCw className={channelsQuery.isFetching ? 'animate-spin' : undefined} />
           {t('webSetAccess.refresh')}
         </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          data-field-id="channels.add"
+          disabled={write.disabled}
+          onClick={() => openSetup()}
+        >
+          <Plus />
+          {t('webSetAccess.chAdd')}
+        </Button>
+      </SectionActions>
+      <div className="flex flex-wrap items-center gap-2 empty:hidden">
         <span className="inline-flex items-center gap-1.5 text-small text-text-muted">
           <StatusDot tone="ok" live className="size-1.5" />
           {t('webSetAccess.chCadence')}

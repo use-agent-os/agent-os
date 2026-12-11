@@ -33,6 +33,7 @@ import {
 import { Badge } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
 import { SectionHeader } from '@/web/components/ui/section-header'
+import { SectionActions } from '../ui'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import '@/web/styles/settings.css'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
@@ -326,18 +327,20 @@ export function HealthSection() {
   const refresh = gate(requireConnection(connection))
 
   const header = (
-    <div className="flex flex-wrap items-center gap-2">
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={refresh.disabled || query.isFetching}
-        onClick={() => void query.refetch()}
-      >
-        <RefreshCw className={query.isFetching ? 'animate-spin' : undefined} aria-hidden />
-        {query.isFetching ? t('webSetSystem.checking') : t('webSetSystem.refresh')}
-      </Button>
-      {refresh.reason ? <span className="text-small text-text-muted">{refresh.reason}</span> : null}
-    </div>
+    <>
+      <SectionActions>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={refresh.disabled || query.isFetching}
+          onClick={() => void query.refetch()}
+        >
+          <RefreshCw className={query.isFetching ? 'animate-spin' : undefined} aria-hidden />
+          {query.isFetching ? t('webSetSystem.checking') : t('webSetSystem.refresh')}
+        </Button>
+      </SectionActions>
+      {refresh.reason ? <p className="text-small text-text-muted">{refresh.reason}</p> : null}
+    </>
   )
 
   if (query.isPending) {

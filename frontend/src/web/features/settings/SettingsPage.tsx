@@ -5,6 +5,10 @@ import {
   Brain,
   Bug,
   ChevronLeft,
+  ChevronRight,
+  Circle,
+  CircleAlert,
+  CircleCheck,
   Cpu,
   Download,
   Globe,
@@ -12,6 +16,7 @@ import {
   Image as ImageIcon,
   Info,
   KeyRound,
+  ListChecks,
   Loader2,
   MessagesSquare,
   Palette,
@@ -30,6 +35,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react'
+import type * as React from 'react'
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { t, tPlural, type MessageKey } from '@/i18n'
@@ -40,9 +46,11 @@ import {
   loadSettingsSnapshot,
   readinessFromSnapshot,
   SETTINGS_SNAPSHOT_QUERY_KEY,
+  type SettingsSnapshot,
 } from '@/views/settings/snapshot'
+import type { SectionDetail } from '@/views/setup/logic'
+import { Badge } from '@/web/components/ui/badge'
 import { Button, buttonVariants } from '@/web/components/ui/button'
-import { Card } from '@/web/components/ui/card'
 import { Input } from '@/web/components/ui/input'
 import { SectionHeader } from '@/web/components/ui/section-header'
 import { useGlide } from '@/web/components/ui/use-glide'
@@ -52,7 +60,8 @@ import { useSettingsFields } from './fields'
 import { findSection, SETTINGS_GROUPS, SETTINGS_SECTIONS } from './registry'
 import { searchSettings } from './search'
 import { Docked } from './tray-clearance'
-import { Notice } from './ui'
+import { Notice, SectionActionsSlot, SettingsCard } from './ui'
+import { useShell } from '@/web/shell/shell-store'
 
 function section(load: () => Promise<Record<string, unknown>>, name: string) {
   return lazy(async () => ({ default: (await load())[name] as ComponentType }))
@@ -226,43 +235,202 @@ function useSettingsSnapshot() {
   })
 }
 
+/** Readiness sections (config.snapshot) and the settings section that fixes each. */
+const READINESS_TARGETS: Record<string, string> = {
+  llm: 'models',
+  router: 'models',
+  search: 'search',
+  channels: 'channels',
+  image_generation: 'media',
+  audio: 'media',
+  memory_embedding: 'memory',
+}
+
+type ChecklistState = 'action' | 'optional' | 'ok'
+
+interface ChecklistItem {
+  id: string
+  label: string
+  detail: string
+  state: ChecklistState
+  required: boolean
+  target: string
+}
+
+function checklistFromSnapshot(snapshot: SettingsSnapshot): ChecklistItem[] {
+  const details =
+    snapshot.readiness?.sectionDetails ??
+    snapshot.status?.sectionDetails ??
+    ({} as Record<string, SectionDetail>)
+  const order: Record<ChecklistState, number> = { action: 0, optional: 1, ok: 2 }
+  return Object.entries(details)
+    .map(([id, d]): ChecklistItem => {
+      const action = Boolean(
+        d.blocking ||
+        d.actionRequired ||
+        d.status === 'missing' ||
+        d.status === 'degraded' ||
+        d.status === 'unknown',
+      )
+      return {
+        id,
+        label: d.label || id,
+        detail: typeof d.detail === 'string' ? d.detail : '',
+        state: action ? 'action' : d.status === 'ok' ? 'ok' : 'optional',
+        required: Boolean(d.required || d.blocking),
+        target: READINESS_TARGETS[id] ?? 'setup',
+      }
+    })
+    .sort((a, b) => order[a.state] - order[b.state] || Number(b.required) - Number(a.required))
+}
+
+function ChecklistIcon({ item }: { item: ChecklistItem }) {
+  if (item.state === 'ok') return <CircleCheck className="text-ok" data-status-icon aria-hidden />
+  if (item.state === 'optional') return <Circle className="text-text-muted" aria-hidden />
+  return (
+    <CircleAlert
+      className={item.required ? 'text-danger' : 'text-warn'}
+      data-status-icon
+      aria-hidden
+    />
+  )
+}
+
+/** What each part of AgentOS needs, the ones to fix first, each a link to its section. */
+function SetupChecklist({ snapshot }: { snapshot: SettingsSnapshot }) {
+  const items = checklistFromSnapshot(snapshot)
+  if (!items.length) return null
+  return (
+    <SettingsCard
+      aria-label={t('webSettings.checklistTitle')}
+      title={t('webSettings.checklistTitle')}
+      description={t('webSettings.checklistDescription')}
+      icon={<ListChecks />}
+    >
+      <ul role="list" className="set-list mt-3 shadow-none" data-testid="settings-checklist">
+        {items.map((item) => (
+          <li key={item.id}>
+            <Link
+              to={`/settings/${item.target}`}
+              data-state={item.state}
+              className="target flex items-start gap-3 px-3.5 py-2.5 hover:bg-surface-2 focus-visible:bg-surface-2"
+            >
+              <span className="mt-0.5 shrink-0 [&_svg]:size-4">
+                <ChecklistIcon item={item} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">{item.label}</span>
+                {item.detail ? (
+                  <span className="block text-small text-text-muted">{item.detail}</span>
+                ) : null}
+              </span>
+              <Badge
+                tone={
+                  item.state === 'ok'
+                    ? 'ok'
+                    : item.state === 'optional'
+                      ? 'neutral'
+                      : item.required
+                        ? 'danger'
+                        : 'warn'
+                }
+                className="shrink-0"
+              >
+                {item.state === 'ok'
+                  ? t('webSettings.checklistReady')
+                  : item.state === 'optional'
+                    ? t('webSettings.checklistOptional')
+                    : t('webSettings.checklistFix')}
+              </Badge>
+              <ChevronRight className="mt-0.5 size-4 shrink-0 text-text-muted" aria-hidden />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </SettingsCard>
+  )
+}
+
+/** A page title with its actions top right: the one header every settings page uses. */
+function PageHeader({
+  icon,
+  title,
+  description,
+  actions,
+  slotRef,
+}: {
+  icon?: React.ReactNode
+  title: string
+  description?: string
+  actions?: React.ReactNode
+  slotRef?: (el: HTMLDivElement | null) => void
+}) {
+  return (
+    <header className="set-page-header mb-6 flex flex-wrap items-start gap-x-3.5 gap-y-3">
+      {icon ? (
+        <span
+          aria-hidden
+          className="mt-0.5 grid size-10 shrink-0 place-items-center rounded-card border border-border bg-surface-1 text-accent shadow-card"
+        >
+          {icon}
+        </span>
+      ) : null}
+      <div className="min-w-0 flex-1 basis-48">
+        <h1 className="set-title">{title}</h1>
+        {description ? <p className="mt-0.5 text-text-muted">{description}</p> : null}
+      </div>
+      <div
+        ref={slotRef}
+        data-testid="section-actions"
+        className="flex flex-wrap items-center gap-2 empty:hidden"
+      >
+        {actions}
+      </div>
+    </header>
+  )
+}
+
 function SettingsSummary() {
   const query = useSettingsSnapshot()
+  // The shell's setup bar carries "Open guided setup" while it shows: one per screen.
+  const setupBarShown = useShell((s) => s.setupPromptShown)
+  const refresh = (
+    <Button
+      size="sm"
+      variant="outline"
+      disabled={query.isFetching}
+      onClick={() => void query.refetch()}
+    >
+      <RefreshCw aria-hidden className={cn(query.isFetching && 'animate-spin')} />
+      {t('webSettings.reload')}
+    </Button>
+  )
+  const header = <PageHeader title={t('webSettings.summaryTitle')} actions={refresh} />
   if (query.isPending) {
     return (
-      <LoadingRegion className="flex flex-col gap-4">
-        <Skeleton className="h-8 w-40" />
-        <Skeleton className="h-36 rounded-card" />
-        <div className="grid gap-3 sm:grid-cols-2">
-          {[0, 1, 2, 3].map((i) => (
-            <Skeleton key={i} className="h-20 rounded-card" />
-          ))}
-        </div>
-      </LoadingRegion>
+      <>
+        {header}
+        <LoadingRegion className="flex flex-col gap-4">
+          <Skeleton className="h-36 rounded-card" />
+          <Skeleton className="h-64 rounded-card" />
+        </LoadingRegion>
+      </>
     )
   }
   if (query.isError)
     return (
-      <ErrorState title={t('webSettings.summaryFailed')} onRetry={() => void query.refetch()} />
+      <>
+        {header}
+        <ErrorState title={t('webSettings.summaryFailed')} onRetry={() => void query.refetch()} />
+      </>
     )
   const r = readinessFromSnapshot(query.data)
   const llm = query.data.config?.llm ?? {}
   const percent = r.total ? Math.round((r.ready / r.total) * 100) : 0
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center gap-2">
-        <h1 className="set-title flex-1">{t('webSettings.summaryTitle')}</h1>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          <RefreshCw aria-hidden className={cn(query.isFetching && 'animate-spin')} />
-          {t('webSettings.reload')}
-        </Button>
-      </div>
-      <section className="set-card relative flex flex-col gap-4 overflow-hidden sm:flex-row sm:items-center">
+    <div className="flex flex-col gap-4">
+      {header}
+      <section className="set-card relative -mt-2 flex flex-col gap-4 overflow-hidden sm:flex-row sm:items-center">
         <div
           aria-hidden
           className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_120%_at_100%_0%,var(--accent-tint),transparent_70%)]"
@@ -297,42 +465,16 @@ function SettingsSummary() {
             </div>
           </div>
         </div>
-        <div className="relative">
-          {/* Outline: the shell's setup bar carries the lime "Open guided
-              setup" while setup is unfinished, and one view gets one primary. */}
-          <Link to="/settings/setup" className={buttonVariants({ variant: 'outline' })}>
-            <Sparkles aria-hidden />
-            {t('webSettings.summarySetup')}
-          </Link>
-        </div>
+        {setupBarShown ? null : (
+          <div className="relative">
+            <Link to="/settings/setup" className={buttonVariants({ variant: 'outline' })}>
+              <Sparkles aria-hidden />
+              {t('webSettings.summarySetup')}
+            </Link>
+          </div>
+        )}
       </section>
-      {SETTINGS_GROUPS.map((group) => (
-        <section key={group.id} aria-label={t(group.titleKey)} className="flex flex-col gap-2">
-          <SectionHeader as="h2" size="sm" title={t(group.titleKey)} />
-          <ul role="list" className="anim-stagger grid gap-2.5 sm:grid-cols-2">
-            {SETTINGS_SECTIONS.filter((s) => s.group === group.id).map((s) => (
-              <li key={s.id}>
-                <Card asChild variant="interactive" padding="sm" className="flex h-full gap-3">
-                  <Link to={`/settings/${s.id}`}>
-                    <span
-                      aria-hidden
-                      className="grid size-8 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight"
-                    >
-                      <SectionIcon id={s.id} className="size-4" />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block font-medium">{t(s.titleKey)}</span>
-                      <span className="block text-small text-text-muted">
-                        {t(s.descriptionKey)}
-                      </span>
-                    </span>
-                  </Link>
-                </Card>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
+      <SetupChecklist snapshot={query.data} />
     </div>
   )
 }
@@ -460,6 +602,7 @@ export function SettingsPage() {
   useFocusField()
   const meta = section ? findSection(section) : null
   const Section = meta ? SECTION_COMPONENTS[meta.id] : null
+  const [actionSlot, setActionSlot] = useState<HTMLDivElement | null>(null)
   return (
     // Phones get master-detail: the section list, or one section with a way
     // back. Side by side, the long list squeezed the section pane to 0 px.
@@ -501,18 +644,12 @@ export function SettingsPage() {
             <SettingsSummary />
           ) : Section && meta ? (
             <>
-              <header className="mb-6 flex items-start gap-3.5">
-                <span
-                  aria-hidden
-                  className="mt-0.5 grid size-10 shrink-0 place-items-center rounded-card border border-border bg-surface-1 text-accent shadow-card"
-                >
-                  <SectionIcon id={meta.id} className="size-5" />
-                </span>
-                <div className="min-w-0">
-                  <h1 className="set-title">{t(meta.titleKey)}</h1>
-                  <p className="mt-0.5 text-text-muted">{t(meta.descriptionKey)}</p>
-                </div>
-              </header>
+              <PageHeader
+                icon={<SectionIcon id={meta.id} className="size-5" />}
+                title={t(meta.titleKey)}
+                description={t(meta.descriptionKey)}
+                slotRef={setActionSlot}
+              />
               <Suspense
                 fallback={
                   <LoadingRegion className="flex flex-col gap-4">
@@ -521,7 +658,9 @@ export function SettingsPage() {
                   </LoadingRegion>
                 }
               >
-                <Section />
+                <SectionActionsSlot.Provider value={actionSlot}>
+                  <Section />
+                </SectionActionsSlot.Provider>
               </Suspense>
             </>
           ) : (

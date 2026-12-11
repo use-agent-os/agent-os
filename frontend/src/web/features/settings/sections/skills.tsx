@@ -92,7 +92,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/web/components/ui/ta
 import { useGlide } from '@/web/components/ui/use-glide'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { SecretInput, useRegisterFields, useReveal } from '../fields'
-import { Notice, SettingsCard } from '../ui'
+import { Notice, SectionActions, SettingsCard } from '../ui'
 
 // Settings › Skills (control-ui-settings "Skills"): installed skills grouped by
 // publisher, the partner catalogs (Bankr, Aeon, Capminal) and the community
@@ -406,6 +406,12 @@ export function SkillsSection() {
     <div className="flex flex-col gap-4">
       <GateNotice id={reasonId} blocked={blocked} />
       <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)}>
+        <SectionActions>
+          <Button size="sm" variant="outline" onClick={() => void actions.refresh()}>
+            <RefreshCw aria-hidden className={cn(installed.isFetching && 'animate-spin')} />
+            {t('webSetCapabilities.refresh')}
+          </Button>
+        </SectionActions>
         <div className="flex flex-wrap items-center gap-2">
           <TabsList aria-label={t('webSetCapabilities.skillsTabs')} className="flex-wrap">
             <TabsTrigger value="installed" data-field-id="skills-installed">
@@ -423,11 +429,6 @@ export function SkillsSection() {
               {t('webSetCapabilities.skillsTabCommunity')}
             </TabsTrigger>
           </TabsList>
-          <span className="flex-1" />
-          <Button size="sm" variant="ghost" onClick={() => void actions.refresh()}>
-            <RefreshCw aria-hidden className={cn(installed.isFetching && 'animate-spin')} />
-            {t('webSetCapabilities.refresh')}
-          </Button>
         </div>
 
         <TabsContent value="installed" className="mt-4">

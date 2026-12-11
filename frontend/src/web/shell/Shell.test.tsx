@@ -42,6 +42,15 @@ describe('navigation rail', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Pages')
   })
 
+  it('steps the list pane aside in Settings and brings it back on the way out', async () => {
+    const { router } = renderShell('/home')
+    expect(await screen.findByTestId('list-pane')).toBeInTheDocument()
+    await act(() => router.navigate('/settings/appearance'))
+    await waitFor(() => expect(screen.queryByTestId('list-pane')).not.toBeInTheDocument())
+    await act(() => router.navigate('/home'))
+    expect(await screen.findByTestId('list-pane')).toBeInTheDocument()
+  })
+
   it('opens /new from New session with the active agent preselected', async () => {
     const user = userEvent.setup()
     const { router } = renderShell()

@@ -8,6 +8,7 @@ import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { useConnection } from '@/stores/connection'
 import { Button } from '@/web/components/ui/button'
 import { ShellBar } from './ShellBar'
+import { useShell } from './shell-store'
 import { useDismissedVersion, useUpdateCheck } from './updates'
 
 const UpdateApplyDialog = lazy(async () => ({
@@ -70,7 +71,9 @@ export function ConnectionNotices({
   }, [mismatch, handshake?.reloadRequired, bootstrap.version, reload])
 
   const latest = update.check?.latest ?? ''
-  const showUpdate = update.available && dismissed !== latest
+  // One bar at a time: the first-run setup bar goes first, the update waits.
+  const setupShown = useShell((s) => s.setupPromptShown)
+  const showUpdate = update.available && dismissed !== latest && !setupShown
 
   return (
     <>

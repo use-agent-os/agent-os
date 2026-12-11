@@ -53,7 +53,7 @@ import { Switch } from '@/web/components/ui/switch'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useUnlock } from '@/web/features/setup/UnlockApprovals'
 import { useRegisterFields } from '../fields'
-import { Notice } from '../ui'
+import { Notice, SectionActions } from '../ui'
 
 // Settings › Agents (overhaul-control-ui 7.5, Appendix A "Agents"): cards,
 // create, edit with a dirty-discard prompt, Customize (clone a built-in) and
@@ -581,17 +581,19 @@ export function AgentsSection() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-3" data-field-id="agents.create">
+      <SectionActions>
         <Button
+          size="sm"
           variant="primary"
+          data-field-id="agents.create"
           disabled={write.disabled}
           onClick={() => setDialog({ kind: 'create', seed: { ...EMPTY_FORM } })}
         >
           <Plus />
           {t('webSetAccess.agNew')}
         </Button>
-        <GateReason gate={write} />
-      </div>
+      </SectionActions>
+      <GateReason gate={write} />
 
       {deleteError ? (
         <Notice role="alert" tone="danger" className="anim-fade-in text-small">
