@@ -173,9 +173,32 @@ What to know before relying on one:
   another provider: titles, summaries and recall each start one short CLI
   process that keeps no session. Point `[auxiliary]` at an API provider if
   you would rather not spend subscription quota on them.
-- **Router.** Each is a single-model provider, like a local one: with the
-  router on, a tier that names another provider's model is run on the
-  configured `[llm] model`.
+- **Router.** Each has a Pilot Router tier profile of its own
+  (`tier_profile = "claude_cli"` / `"codex_cli"`), picked when you switch to
+  it:
+
+  | Tier | `claude_cli` | `codex_cli` |
+  |---|---|---|
+  | `c0` | `haiku` | `gpt-6-luna` |
+  | `c1` | `sonnet` | `gpt-6-luna` |
+  | `c2` | `sonnet` (more reasoning) | `gpt-6.1-terra` |
+  | `c3` | `opus` | `gpt-6.2-sol` |
+  | `image_model` | `sonnet` | `gpt-6-luna` |
+
+  A tier left behind by a provider switch (it names another provider's
+  model) runs a model the CLI can: the same model when the CLI takes it
+  (`anthropic/claude-opus-5.5` runs as `claude-opus-5-5`), otherwise the
+  profile's model for that tier, so `c0` stays fast and `c3` strongest. The
+  chat bar's route picker shows the model that runs, and a model picked there
+  is run as picked.
+- **Agent and session models** must be ones the CLI takes: `sonnet`, `opus`,
+  `haiku`, a `claude-*` id for `claude_cli`; an OpenAI model id for
+  `codex_cli`. Catalog spellings are converted (`claude-haiku-5.5` runs as
+  `claude-haiku-5-5`). A model the CLI cannot run (an agent still set to
+  `gpt-6.2-sol` on `claude_cli`) is skipped with a
+  `turn_runner.explicit_model_not_runnable` warning, and the router or
+  `[llm] model` picks instead. A session keeps the model its agent had when
+  the session was created.
 - **API-key variables are removed** from the CLI's environment
   (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`;
   `OPENAI_API_KEY`, `CODEX_API_KEY`, `OPENAI_BASE_URL`), along with AgentOS's

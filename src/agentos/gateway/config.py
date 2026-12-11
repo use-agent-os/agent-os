@@ -26,6 +26,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from agentos import __version__, model_registry
 from agentos.checkpoints.store import CheckpointPolicy
+from agentos.cli_provider_models import CLI_TIER_MODELS
 from agentos.engine.usage import DEFAULT_TURN_RESERVATION_USD
 from agentos.gateway.config_migration import (
     backup_and_write_migrated_config,
@@ -1315,9 +1316,62 @@ def _openrouter_tiers() -> dict:
     }
 
 
+# tier -> (description, thinking_level) of a subscription CLI profile; the
+# model of each tier is ``CLI_TIER_MODELS`` (``agentos.cli_provider_models``).
+_CLI_TIER_ROLES: dict[str, dict[str, tuple[str, str]]] = {
+    "claude_cli": {
+        "c0": ("Claude Code fast route: Haiku for trivial chat and simple Q&A", "low"),
+        "c1": ("Claude Code balanced route: Sonnet for normal agent and coding work", "medium"),
+        "c2": ("Claude Code strong route: Sonnet with more reasoning for harder tasks", "high"),
+        "c3": ("Claude Code highest route: Opus for deep planning, review and debugging", "high"),
+        "image_model": (
+            "Claude Code image route: Sonnet for attached images and screenshots",
+            "medium",
+        ),
+    },
+    "codex_cli": {
+        "c0": ("Codex fast route: GPT-6 Luna for trivial chat and simple Q&A", "low"),
+        "c1": ("Codex balanced route: GPT-6 Luna for normal agent work", "medium"),
+        "c2": ("Codex strong route: GPT-6.1 Terra for complex text and coding tasks", "medium"),
+        "c3": ("Codex highest route: GPT-6.2 Sol with high reasoning", "high"),
+        "image_model": (
+            "Codex image route: GPT-6 Luna for attached images and screenshots",
+            "medium",
+        ),
+    },
+}
+
+
+def _cli_tiers(provider: str) -> dict:
+    """A subscription CLI's tier profile (``claude_cli`` / ``codex_cli``).
+
+    Unlike :func:`_tier` this does not consult ``agentos.model_registry``: the
+    model is whatever the CLI's own ``--model`` takes (``sonnet`` follows the
+    latest Sonnet) and carries no per-token price. Only ``image_model`` takes
+    images, as in every other profile: a text tier flagged ``supports_image``
+    would be a candidate for every image turn.
+    """
+    tiers: dict = {}
+    for name, (description, thinking_level) in _CLI_TIER_ROLES[provider].items():
+        image_only = name == "image_model"
+        tier: dict = {
+            "provider": provider,
+            "model": CLI_TIER_MODELS[provider][name],
+            "description": description,
+            "supports_image": image_only,
+            "thinking_level": thinking_level,
+        }
+        if image_only:
+            tier["image_only"] = True
+        tiers[name] = tier
+    return tiers
+
+
 ROUTER_TIER_PROFILE_IDS = frozenset(
     {
         "bankr",
+        "claude_cli",
+        "codex_cli",
         "opencap",
         "surplus",
         "openrouter",
@@ -1363,6 +1417,8 @@ def _router_tier_profile_defaults(profile: str | None) -> dict:
         return _surplus_tiers()
     if normalized == "openrouter":
         return _openrouter_tiers()
+    if normalized in _CLI_TIER_ROLES:
+        return _cli_tiers(normalized)
     profiles = {
         "openai": {
             "c0": _tier(

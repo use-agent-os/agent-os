@@ -1783,10 +1783,16 @@ def _derive_router_tier_fallbacks(
     if primary_cfg is None:
         return None
 
+    from agentos.cli_provider_models import cli_tier_model
+    from agentos.provider.registry import is_cli_provider
     from agentos.provider.selector import ProviderConfig
 
     fallbacks: list[ProviderConfig] = []
     seen_models: set[str] = {turn.model or primary_cfg.model}
+    primary_provider = str(getattr(primary_cfg, "provider", "") or "")
+    # A subscription CLI fails over to its own other models: a tier left behind
+    # by a provider switch names a provider this gateway has no key for.
+    on_cli = is_cli_provider(primary_provider)
 
     for tier_name in candidate_tiers:
         tier_data = tiers.get(tier_name)
@@ -1795,12 +1801,20 @@ def _derive_router_tier_fallbacks(
         if tier_data.get("image_only"):
             continue
         candidate_model = tier_data.get("model")
+        if candidate_model and on_cli:
+            candidate_model, _ = cli_tier_model(
+                primary_provider,
+                tier_name=tier_name,
+                tier_provider=str(tier_data.get("provider") or ""),
+                model=str(candidate_model),
+                fallback_model=str(getattr(primary_cfg, "model", "") or ""),
+            )
         if not candidate_model or candidate_model in seen_models:
             continue
         seen_models.add(candidate_model)
 
-        candidate_provider = str(
-            tier_data.get("provider") or getattr(primary_cfg, "provider", "") or ""
+        candidate_provider = (
+            primary_provider if on_cli else str(tier_data.get("provider") or primary_provider or "")
         )
         fallbacks.append(
             ProviderConfig(

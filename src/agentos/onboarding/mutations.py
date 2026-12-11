@@ -41,7 +41,11 @@ from agentos.onboarding.redaction import (
     redact_x_search_payload,
 )
 from agentos.onboarding.search_specs import get_search_provider_setup_spec
-from agentos.provider.registry import is_local_provider, openrouter_url_refusal
+from agentos.provider.registry import (
+    is_cli_provider,
+    is_local_provider,
+    openrouter_url_refusal,
+)
 from agentos.router_tiers import (
     DEFAULT_TEXT_TIER,
     TEXT_TIERS,
@@ -279,7 +283,9 @@ def _reconcile_router_profile_for_provider(
         return []
     if current_profile and str(current_profile).strip().lower() == provider_id:
         return []
-    if is_local_provider(provider_id):
+    # A subscription CLI has a tier profile of its own (Haiku..Opus, Luna..Sol),
+    # so it takes the profile branch below rather than the single-model pin.
+    if is_local_provider(provider_id) and not is_cli_provider(provider_id):
         # Local providers have no tier profile and build no per-tier client.
         # When the current tiers are the untouched shipped defaults OR tiers a
         # previous reconcile local-pinned, rewrite them to this provider+model so

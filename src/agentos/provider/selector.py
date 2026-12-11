@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
+from agentos.cli_provider_models import cli_model_for
+
 from .anthropic import AnthropicProvider
 from .circuit_breaker import (
     BreakerState,
@@ -15,7 +17,12 @@ from .ollama import OllamaProvider
 from .openai import OpenAIProvider
 from .openai_responses import OpenAIResponsesProvider
 from .protocol import LLMProvider, ProviderPlugin, resolve_failover_chain
-from .registry import UnknownProviderError, get_provider_spec, openrouter_url_refusal
+from .registry import (
+    UnknownProviderError,
+    get_provider_spec,
+    is_cli_provider,
+    openrouter_url_refusal,
+)
 from .retry_after import DEFAULT_RETRY_AFTER_CAP_SECONDS
 
 
@@ -202,6 +209,11 @@ class ModelSelector:
         return start
 
     @property
+    def primary_provider_id(self) -> str:
+        """Configured provider id of the chain's primary link (``llm.provider``)."""
+        return self._chain[0].provider
+
+    @property
     def active_provider_id(self) -> str:
         """Configured provider id of the currently-active chain link.
 
@@ -307,6 +319,11 @@ class ModelSelector:
         so it is replaced with a private copy instead of mutated in place --
         otherwise one turn's tier fallbacks would leak into every later clone.
         """
+        if model and is_cli_provider(self._chain[0].provider):
+            # A subscription CLI runs only its own vendor's models: an agent or
+            # session model written for another provider (``gpt-6.2-sol`` on
+            # ``claude_cli``) keeps the configured model instead of failing.
+            model = cli_model_for(self._chain[0].provider, model) or ""
         if model and model != self._chain[0].model:
             self._chain[0] = replace(self._chain[0], model=model)
         if fallbacks is not None:

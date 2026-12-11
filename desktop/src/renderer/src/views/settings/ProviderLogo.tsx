@@ -25,6 +25,10 @@ import { CUSTOM_PROVIDER_ID } from './logic'
  */
 const MARKS: Record<string, string> = {
   anthropic,
+  // The subscription CLIs wear their vendor's mark, as the ACP harness
+  // badges do for the same CLIs (`claude`, `codex`).
+  claude_cli: anthropic,
+  codex_cli: openai,
   dashscope,
   deepseek,
   gemini,
