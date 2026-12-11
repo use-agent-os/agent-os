@@ -115,3 +115,54 @@
   color: var(--foreground);
   font-size: 13px;
 }
+
+/* A coding agent's question (HarnessQuestionFields.tsx): the same sheet, an
+   accent mark instead of the warning one, and a small form. */
+.approval-dialog__icon--question {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+}
+.approval-question {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.approval-question__title {
+  padding: 0;
+  margin-bottom: 2px;
+  font-weight: 600;
+  word-break: break-word;
+}
+.approval-question__required,
+.approval-question__description {
+  color: var(--dim);
+  font-weight: 400;
+  word-break: break-word;
+}
+.approval-question__row {
+  display: flex;
+  gap: 16px;
+}
+.approval-question__option {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  word-break: break-word;
+}
+.approval-question__option input {
+  margin-top: 2px;
+}
+.approval-question__problem {
+  color: var(--danger);
+  font-size: 12px;
+}
+.approval-question__link {
+  color: var(--primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  word-break: break-all;
+}

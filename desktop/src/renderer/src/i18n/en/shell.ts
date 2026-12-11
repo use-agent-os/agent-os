@@ -122,4 +122,19 @@ export const shell = {
   'approval.bypass': 'Switch to Auto',
   'approval.bypass.title':
     'Allow this call and use Auto for the rest of this app session: ordinary work runs without asking; commands that cannot be undone and secret files still ask',
+  // A coding agent's question in the same dialog (approval/HarnessQuestionFields.tsx).
+  'approval.question.title': '{agent} asks',
+  'approval.question.agent': 'The coding agent',
+  'approval.question.required': '(required)',
+  'approval.question.yes': 'Yes',
+  'approval.question.no': 'No',
+  'approval.question.notNumber': 'Enter a number.',
+  'approval.question.notWhole': 'Enter a whole number.',
+  'approval.question.batch': 'Questions, part {batch} of {batches}',
+  'approval.question.linkHelp':
+    'Open the link, finish the step in your browser, then choose Continue.',
+  'approval.question.send': 'Send Answer',
+  'approval.question.continue': 'Continue',
+  'approval.question.decline': 'Decline',
+  'approval.question.decline.title': 'Tell the agent you will not answer',
 } as const

@@ -991,6 +991,28 @@ describe('approval-monitor service', () => {
       expect(fetchMock.mock.calls[1]![0]).toBe('/api/approvals')
     })
 
+    it("sends a coding agent's answers with the approval, and never with a deny", async () => {
+      fetchMock.mockResolvedValue(okResponse({ ok: true, pending: [], mode: 'prompt' }))
+      const question: Approval = { id: 'el1', namespace: 'acp_elicitation' }
+      const mon = makeMonitor()
+      await mon.resolve(question, 'once', undefined, { content: { engine: 'pg' } })
+      const sent = JSON.parse(fetchMock.mock.calls[0]![1].body as string)
+      expect(sent).toMatchObject({
+        id: 'el1',
+        namespace: 'acp_elicitation',
+        approved: true,
+        payload: { content: { engine: 'pg' } },
+      })
+      expect(toast.success).toHaveBeenCalledWith('Answer sent', expect.anything())
+
+      fetchMock.mockClear()
+      await mon.resolve({ ...question, id: 'el2' }, 'deny', undefined, { content: { a: 1 } })
+      const denied = JSON.parse(fetchMock.mock.calls[0]![1].body as string)
+      expect(denied.approved).toBe(false)
+      expect(denied.payload).toBeUndefined()
+      expect(toast.info).toHaveBeenCalledWith('Question declined', expect.anything())
+    })
+
     it('offers switching to Auto only when the prompt was not raised under Auto or Bypass', () => {
       const exec: Approval = { id: 'e1', namespace: 'exec', command: 'rm -rf build' }
       expect(canBypass({ ...exec, permissionMode: 'ask' })).toBe(true)

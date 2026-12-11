@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Answer a coding agent's questions from the web console and the desktop
+  app.** A question a harness (Claude Code, Codex, OpenCode) asks in the
+  middle of its turn now shows as a form on the approval card and in the
+  desktop's approval dialog, and the answers go back to it; before, approving
+  sent no answer, and a required question was declined (#4367).
 - **Web console: New session has the model route picker.** The route chosen
   there is pinned on the new session before its first message.
 

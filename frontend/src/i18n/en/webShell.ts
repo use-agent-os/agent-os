@@ -149,6 +149,19 @@ export const webShell = defineNamespace('webShell', {
   trayDenyReasonPlaceholder: 'Why? Sent with Deny',
   trayFailed: "Couldn't resolve: {message}",
   trayAnnounce: 'Approval needed: {tool}',
+  // A coding agent's question on the approval card (HarnessQuestionFields)
+  questionFrom: '{agent} asks',
+  questionAgent: 'The coding agent',
+  questionRequired: '(required)',
+  questionYes: 'Yes',
+  questionNo: 'No',
+  questionNotNumber: 'Enter a number.',
+  questionNotWhole: 'Enter a whole number.',
+  questionBatch: 'Questions, part {batch} of {batches}',
+  questionLinkHelp: 'Open the link, finish the step in your browser, then choose Continue.',
+  questionSend: 'Send answer',
+  questionContinue: 'Continue',
+  questionDecline: 'Decline',
 
   // Status menu (placeholder until the connection work lands)
   themeLabel: 'Theme',

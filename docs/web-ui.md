@@ -226,6 +226,12 @@ chat pages (the open session has its own approval card above the composer, and
 the expanded tray would cover the newest lines); once you expand or collapse
 it, that choice holds as you move between pages.
 
+A coding agent's question (a harness asking in the middle of its turn, see
+[ACP harnesses](acp-agents.md#permission-modes)) comes through the same card,
+in the tray, the chat's approval card and the Inbox, as a short form: pick or
+type the answers and choose **Send answer**, or **Decline**. A browser step
+shows its link and **Continue**.
+
 ### Routes
 
 All routes live under the console base path (`/control` by default) and work as
