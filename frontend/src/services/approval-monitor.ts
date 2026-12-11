@@ -30,7 +30,6 @@ import type { Answer } from './approval-answer'
 import { useDeviceGate } from '@/lib/device-gate'
 import { authenticatedHeaders } from '@/lib/http-auth'
 import { toast } from 'sonner'
-import { harnessAskOf } from './harness-question'
 
 // elevated-mode storage constants.
 export const ELEVATED_MODE_KEY = 'agentos.elevatedMode'
@@ -346,10 +345,15 @@ export function approvalCommand(item: Approval): string {
 // detail body: warning text, else pretty-printed
 // args/params truncated at 900 chars.
 export function approvalDetail(item: Approval): string {
-  // A coding agent's question: what it asks, not the gateway's answer notes.
-  const ask = harnessAskOf(item)
-  if (ask)
-    return ask.kind === 'url' ? [ask.message, ask.url].filter(Boolean).join('\n') : ask.message
+  // A coding agent's question (services/harness-question, kept out of this
+  // startup module): what it asks, not the gateway's notes for CLI clients.
+  if (item.namespace === 'acp_elicitation') {
+    const params = (item.params ?? {}) as { message?: unknown; url?: unknown }
+    const asked = [params.message, params.url].filter(
+      (part): part is string => typeof part === 'string' && part.trim() !== '',
+    )
+    if (asked.length > 0) return asked.join('\n')
+  }
   if (item.warning) return String(item.warning)
   const args = item.args ?? item.params ?? null
   if (!args) return ''
