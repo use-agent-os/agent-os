@@ -159,4 +159,89 @@ describe('ApprovalDialog', () => {
     expect(dialog).toHaveTextContent('What the agent that asks says')
     expect(dialog.querySelector('pre')?.textContent).toBe('Run the tests\ncwd: /w')
   })
+
+  describe('a coding agent question', () => {
+    const QUESTION: Approval = {
+      id: 'el_1',
+      namespace: 'acp_elicitation',
+      toolName: 'Codex asks: Which branch?',
+      sessionKey: 'agent:main:acp:1',
+      warning:
+        'Which branch?\nAnswer with payload {"content": {"<field>": <value>}} when approving.',
+      warningSource: 'caller',
+      params: {
+        mode: 'form',
+        agent: 'Codex',
+        message: 'Which branch?',
+        batch: 1,
+        batches: 2,
+        questions: [
+          {
+            id: 'branch',
+            type: 'choice',
+            title: 'Branch',
+            required: true,
+            secret: false,
+            choices: [
+              { value: 'main', label: 'main' },
+              { value: 'dev', label: 'dev' },
+            ],
+          },
+          { id: 'force', type: 'boolean', title: 'Force push?', required: false, secret: false },
+        ],
+      },
+    }
+
+    it('asks with a form and sends the answers with the approval', async () => {
+      setPending([QUESTION])
+      render(<ApprovalDialog />)
+      const dialog = screen.getByRole('alertdialog')
+      expect(dialog).toHaveTextContent('Codex asks')
+      expect(dialog).toHaveTextContent('Which branch?')
+      expect(dialog).toHaveTextContent('Questions, part 1 of 2')
+      expect(dialog).not.toHaveTextContent('Answer with payload')
+      const names = screen.getAllByRole('button').map((b) => b.textContent)
+      expect(names).toEqual(['Send Answer', 'Decline'])
+      const send = screen.getByRole('button', { name: 'Send Answer' })
+      expect(send).toBeDisabled()
+
+      fireEvent.click(screen.getByRole('radio', { name: 'dev' }))
+      fireEvent.click(screen.getByRole('radio', { name: 'No' }))
+      expect(send).toBeEnabled()
+      fireEvent.click(send)
+      await waitFor(() =>
+        expect(resolveSpy).toHaveBeenCalledWith(QUESTION, 'once', undefined, {
+          content: { branch: 'dev', force: false },
+        }),
+      )
+    })
+
+    it('declines without answers', async () => {
+      setPending([QUESTION])
+      render(<ApprovalDialog />)
+      fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+      await waitFor(() => expect(resolveSpy).toHaveBeenCalledWith(QUESTION, 'deny'))
+    })
+
+    it('shows a browser step as a link with Continue', async () => {
+      const step: Approval = {
+        id: 'el_2',
+        namespace: 'acp_elicitation',
+        params: {
+          mode: 'url',
+          agent: 'Claude Code',
+          message: 'Sign in',
+          url: 'https://example.com/a',
+        },
+      }
+      setPending([step])
+      render(<ApprovalDialog />)
+      expect(screen.getByRole('link', { name: 'https://example.com/a' })).toHaveAttribute(
+        'href',
+        'https://example.com/a',
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      await waitFor(() => expect(resolveSpy).toHaveBeenCalledWith(step, 'once'))
+    })
+  })
 })

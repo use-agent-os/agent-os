@@ -532,8 +532,14 @@ harness (only unlocking the chat lifts that), or of a scheduled job's harness
 With `ask` and nobody able to answer (cron, unattended runs),
 `non_interactive_permissions = "fail"` fails the turn with
 `ACP_PERMISSION_PROMPT_UNAVAILABLE`; `"deny"` rejects and lets the harness
-carry on. Harness questions (ACP elicitation) go to the same queue under
-`acp_elicitation`; they are declined after 15 minutes.
+carry on. Harness questions (ACP elicitation: Claude Code's `AskUserQuestion`,
+Codex's `request_user_input`, an OpenCode form) go to the same queue under
+`acp_elicitation`; they are declined after 15 minutes. The web console's
+approval card and the desktop app's approval dialog show them as a form
+(choices, yes/no, text, numbers, a hidden field for a secret) with **Send
+answer** and **Decline**, and a browser step as its link with **Continue**;
+the answers go back with the approval as `payload: {"content": {...}}`.
+Approving without an answer to a required question declines it.
 
 `agentos acp run` has no approval surface: it uses `approve-reads` with
 reject-instead-of-ask, unless you pass `--permissions approve-all` or

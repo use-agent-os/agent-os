@@ -30,6 +30,7 @@ import type { Answer } from './approval-answer'
 import { useDeviceGate } from '@/lib/device-gate'
 import { authenticatedHeaders } from '@/lib/http-auth'
 import { toast } from 'sonner'
+import { harnessAskOf } from './harness-question'
 
 // elevated-mode storage constants.
 export const ELEVATED_MODE_KEY = 'agentos.elevatedMode'
@@ -345,6 +346,10 @@ export function approvalCommand(item: Approval): string {
 // detail body: warning text, else pretty-printed
 // args/params truncated at 900 chars.
 export function approvalDetail(item: Approval): string {
+  // A coding agent's question: what it asks, not the gateway's answer notes.
+  const ask = harnessAskOf(item)
+  if (ask)
+    return ask.kind === 'url' ? [ask.message, ask.url].filter(Boolean).join('\n') : ask.message
   if (item.warning) return String(item.warning)
   const args = item.args ?? item.params ?? null
   if (!args) return ''
@@ -666,11 +671,15 @@ export class ApprovalMonitor {
    * result (`Denied by owner: "<reason>"`), never as a message. An approval
    * already answered elsewhere the other way (`approval.answer_conflict`: the
    * first answer stands) closes the prompt with a notice instead of an error.
+   *
+   * `payload` (an approval only) is answer data for the waiter: a coding
+   * agent's answered questions, `{content: {...}}` (services/harness-question).
    */
   async resolve(
     item: Approval,
     action: ApprovalAction,
     reason?: string,
+    payload?: Record<string, unknown>,
   ): Promise<UnlockStatus | null> {
     if (this.resolving.has(item.id)) return null
     this.resolving.add(item.id)
@@ -679,11 +688,17 @@ export class ApprovalMonitor {
       // Sending an answer is loaded on the first one: the initial bundle only
       // listens for approvals.
       const { sendAnswer } = await import('./approval-answer')
-      answer = await sendAnswer(item, action, reason, {
-        route: socketRoute,
-        rpc: () => socketRpc,
-        drop: (id) => this.dropLocal(id),
-      })
+      answer = await sendAnswer(
+        item,
+        action,
+        reason,
+        {
+          route: socketRoute,
+          rpc: () => socketRpc,
+          drop: (id) => this.dropLocal(id),
+        },
+        payload,
+      )
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       toast.error('Approval failed: ' + message, { id: 'approval-error', duration: 4000 })

@@ -1,6 +1,6 @@
 import './approval-dialog.css'
-import { ShieldAlert } from 'lucide-react'
-import { useState } from 'react'
+import { HelpCircle, ShieldAlert } from 'lucide-react'
+import { useId, useState } from 'react'
 import { ModalShell } from '@/components/ModalShell'
 import {
   gateWarningOf,
@@ -13,8 +13,16 @@ import {
   type Approval,
   type ApprovalAction,
 } from '@/services/approval-monitor'
+import {
+  harnessAnswerPayload,
+  harnessAnswerProblems,
+  harnessAskOf,
+  initialHarnessAnswers,
+  type HarnessAnswers,
+} from '@/services/harness-question'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
+import { HarnessQuestionFields } from './HarnessQuestionFields'
 
 /**
  * The desktop's approval prompt. Same queue, same resolve() as the console's
@@ -40,6 +48,9 @@ export function ApprovalDialog() {
   // "state derived from props with memory" pattern.
   const [item, setItem] = useState<Approval | null>(null)
   const [resolvedId, setResolvedId] = useState<string | null>(null)
+  // A coding agent's question (ACP elicitation): its answers, reset with the item.
+  const [answers, setAnswers] = useState<HarnessAnswers>({})
+  const formId = useId()
 
   if (resolvedId != null && !pending.some((p) => p.id === resolvedId)) {
     setResolvedId(null)
@@ -51,9 +62,87 @@ export function ApprovalDialog() {
     setItem(nextItem)
     setReasonOpen(false)
     setReason('')
+    const nextAsk = nextItem ? harnessAskOf(nextItem) : null
+    setAnswers(nextAsk?.kind === 'form' ? initialHarnessAnswers(nextAsk.questions) : {})
   }
 
   if (!item) return null
+
+  const ask = harnessAskOf(item)
+  if (ask) {
+    const problems = ask.kind === 'form' ? harnessAnswerProblems(ask.questions, answers) : {}
+    const ready = Object.keys(problems).length === 0
+    const pinned = item
+    const answer = async (approve: boolean): Promise<void> => {
+      if (busy || (approve && !ready)) return
+      setBusy(true)
+      try {
+        await (approve && ask.kind === 'form'
+          ? approvalMonitor.resolve(
+              pinned,
+              'once',
+              undefined,
+              harnessAnswerPayload(ask.questions, answers),
+            )
+          : approvalMonitor.resolve(pinned, approve ? 'once' : 'deny'))
+        setResolvedId(pinned.id)
+      } catch {
+        // resolve() already toasted; keep the item so the user can retry.
+      } finally {
+        setBusy(false)
+      }
+    }
+    return (
+      <ModalShell
+        role="alertdialog"
+        labelledBy="approval-dialog-title"
+        describedBy="approval-dialog-body"
+        onClose={() => undefined}
+        dismissible={false}
+        overlayClassName="approval-dialog__overlay"
+        className="approval-dialog"
+      >
+        <div className="approval-dialog__icon approval-dialog__icon--question" aria-hidden="true">
+          <HelpCircle size={28} strokeWidth={1.75} />
+        </div>
+        <h2 id="approval-dialog-title" className="approval-dialog__title">
+          {t('approval.question.title').replace(
+            '{agent}',
+            ask.agent || t('approval.question.agent'),
+          )}
+        </h2>
+        <div id="approval-dialog-body" className="approval-dialog__body">
+          <HarnessQuestionFields
+            formId={formId}
+            ask={ask}
+            answers={answers}
+            problems={problems}
+            disabled={busy}
+            onChange={setAnswers}
+            onSubmit={() => void answer(true)}
+          />
+          {item.sessionKey ? (
+            <p className="approval-dialog__meta">
+              {t('approval.session')} {item.sessionKey}
+            </p>
+          ) : null}
+        </div>
+        {/* Laid out reversed like the approval's row: the answer on the right. */}
+        <div className="approval-dialog__buttons">
+          <Button variant="primary" disabled={busy || !ready} onClick={() => void answer(true)}>
+            {ask.kind === 'url' ? t('approval.question.continue') : t('approval.question.send')}
+          </Button>
+          <Button
+            disabled={busy}
+            title={t('approval.question.decline.title')}
+            onClick={() => void answer(false)}
+          >
+            {t('approval.question.decline')}
+          </Button>
+        </div>
+      </ModalShell>
+    )
+  }
 
   const toolLabel = item.toolName || item.actionKind || t('approval.fallbackTool')
   const paths = targetPaths(item)

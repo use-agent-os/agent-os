@@ -29,6 +29,7 @@ import {
   type ElevatedMode,
   type RpcCall,
 } from './approval-monitor'
+import { HARNESS_QUESTION_NAMESPACE } from './harness-question'
 
 export interface AnswerHost {
   /** The RPC call to use instead of HTTP, or null when HTTP reaches the gateway. */
@@ -51,6 +52,7 @@ export async function sendAnswer(
   action: ApprovalAction,
   reason: string | undefined,
   host: AnswerHost,
+  payload?: Record<string, unknown>,
 ): Promise<Answer> {
   const approved =
     action === 'once' || action === 'always' || action === 'bypass' || action === 'unlock'
@@ -68,6 +70,8 @@ export async function sendAnswer(
     rememberIntent,
   }
   if (elevatedMode) body.elevatedMode = elevatedMode
+  // Answer data rides on a yes only: a coding agent's answered questions.
+  if (approved && payload) body.payload = payload
   const why = !approved ? denyReason(reason) : ''
   if (why && (item.namespace || 'exec') !== 'plugin') body.reason = why
   let unlocked: UnlockStatus | null = null
@@ -133,6 +137,7 @@ export async function sendAnswer(
   }
   if (elevatedMode) setBrowserElevated(elevatedMode)
   host.drop(item.id)
+  const question = (item.namespace || 'exec') === HARNESS_QUESTION_NAMESPACE
   // outcome toast. Legacy tone is
   // `approved ? 'info' : 'warn'`; a bypass sets approved=true → 'info', and
   // the port maps info→toast.success. So bypass toasts success, not warning.
@@ -148,6 +153,10 @@ export async function sendAnswer(
       id: 'approval-outcome',
       duration: 2500,
     })
+  } else if (question && approved) {
+    toast.success('Answer sent', { id: 'approval-outcome', duration: 2500 })
+  } else if (question) {
+    toast.info('Question declined', { id: 'approval-outcome', duration: 2500 })
   } else if (approved) {
     toast.success('Approval granted', { id: 'approval-outcome', duration: 2500 })
   } else {
