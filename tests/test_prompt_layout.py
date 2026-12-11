@@ -144,3 +144,45 @@ def test_passthrough_when_the_brand_style_is_unavailable(monkeypatch):
     fake = _FakeQuestionary()
 
     assert ui.styled_questionary(fake) is fake
+
+
+def test_confirm_waits_for_enter_after_y_or_n(styled):
+    fake = _FakeQuestionary()
+
+    styled(fake).confirm("Configure web search now?", default=False)
+
+    assert fake.calls[0][2]["auto_enter"] is False
+
+
+def test_confirm_caller_can_still_opt_into_auto_enter(styled):
+    fake = _FakeQuestionary()
+
+    styled(fake).confirm("Quick?", auto_enter=True)
+
+    assert fake.calls[0][2]["auto_enter"] is True
+
+
+def test_enter_after_y_does_not_answer_the_next_confirm():
+    """Regression: ``y`` + Enter used to submit on ``y`` and leak the Enter.
+
+    The leaked Enter accepted the next prompt's default (No), so in the setup
+    wizard a user who typed ``y`` then Enter at every question got "No" for
+    the following one. Drive real questionary prompts over one input stream,
+    as a terminal does, and check each question gets its own answer.
+    """
+
+    questionary = pytest.importorskip("questionary")
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    q = ui.styled_questionary(questionary)
+    assert q is not questionary, "brand style must be available for this test"
+
+    with create_pipe_input() as pipe:
+        pipe.send_text("y\ry\r\r")
+        answers = [
+            q.confirm(message, default=False, input=pipe, output=DummyOutput()).ask()
+            for message in ("Channel?", "Web search?", "Image generation?")
+        ]
+
+    assert answers == [True, True, False]
