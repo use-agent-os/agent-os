@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.11] - 2026-12-11
+
 ### Added
 - **Answer a coding agent's questions from the web console and the desktop
   app.** A question a harness (Claude Code, Codex, OpenCode) asks in the
@@ -25,6 +27,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Web console: the New session toolbar fits a phone.** Agent, project, model
   route and lock fold to icons, and a locked chat shows its lock in the accent
   colour.
+
+### Fixed
+- **Model choices take effect on the Claude Code and Codex subscription
+  providers.** `claude_cli` and `codex_cli` get a Pilot Router tier profile of
+  their own (Haiku → Opus, GPT-6 Luna → GPT-6.2 Sol), so the router, its
+  settings table and the chat bar's route picker work on them. Before, every
+  route ran `[llm] model`, a model picked in the chat bar was replaced by it,
+  and the picker named a model that never ran. An agent or session model
+  the CLI cannot run is skipped instead of failing the turn, and catalog
+  spellings such as `claude-haiku-5.5` are converted. The provider form
+  lists the CLI's models before the provider is applied, and the desktop
+  app shows the Anthropic and OpenAI marks for them (#4371).
+- **Setup wizard: y/n questions wait for Enter.** The Enter pressed after `y`
+  or `n` no longer lands in the next question and silently answers it No
+  (#4369).
 
 ## [2026.12.10] - 2026-12-10
 
@@ -56,16 +73,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   without the bordered pill or a hover fill around it.
 
 ### Fixed
-- **Model choices take effect on the Claude Code and Codex subscription
-  providers.** `claude_cli` and `codex_cli` get a Pilot Router tier profile of
-  their own (Haiku → Opus, GPT-6 Luna → GPT-6.2 Sol), so the router, its
-  settings table and the chat bar's route picker work on them. Before, every
-  route ran `[llm] model`, a model picked in the chat bar was replaced by it,
-  and the picker named a model that never ran. An agent or session model
-  the CLI cannot run is skipped instead of failing the turn, and catalog
-  spellings such as `claude-haiku-5.5` are converted. The provider form
-  lists the CLI's models before the provider is applied, and the desktop
-  app shows the Anthropic and OpenAI marks for them.
 - **Web console: "Copy path" in the Files tab shows the same link icon as the
   desktop app,** not the two-sheet copy glyph.
 
