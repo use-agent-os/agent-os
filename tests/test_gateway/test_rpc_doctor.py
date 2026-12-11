@@ -72,6 +72,19 @@ def _optional_image_generation(ctx: RpcContext) -> dict[str, Any]:
     }
 
 
+def _ready_router(ctx: RpcContext) -> dict[str, Any]:
+    return {
+        "enabled": True,
+        "rolloutPhase": "full",
+        "strategy": "pilot-v1",
+        "tierProfile": "custom",
+        "defaultTier": "c1",
+        "runtimeValid": True,
+        "runtimeInvalidReason": None,
+        "error": None,
+    }
+
+
 def _fresh_control_ui(ctx: RpcContext) -> dict[str, Any]:
     return {"stale": None, "sourceMtime": None, "bundleMtime": None, "wheelInstall": False}
 
@@ -81,6 +94,9 @@ def _patch_ready_support_surfaces(monkeypatch: pytest.MonkeyPatch, rpc_doctor: A
     monkeypatch.setattr(rpc_doctor, "_handle_channels_status", _ready_channels)
     monkeypatch.setattr(rpc_doctor, "_handle_search_status", _ready_search)
     monkeypatch.setattr(rpc_doctor, "_build_logs_status", _ready_logs)
+    # The real router probes its local model bundle (numpy and the pilot
+    # weights): without the `recommended` extra it reports itself degraded.
+    monkeypatch.setattr(rpc_doctor, "_router_payload", _ready_router)
     monkeypatch.setattr(
         rpc_doctor,
         "_image_generation_payload",
