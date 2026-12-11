@@ -16,6 +16,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   there is pinned on the new session before its first message.
 
 ### Changed
+- **`agentos cost savings --pdf` matches the Web UI's dark theme.** The report
+  is redrawn on the console's dark surfaces with the lime accent on the
+  figures that matter, and gains charts in the style of the Usage page: a
+  paid-vs-saved donut and mix bar under the headline saving, a stacked
+  paid/saved bar per day on a dollar grid, a savings-by-model donut, and a
+  share-of-savings bar on every route row. Pages are numbered.
 - **Web console: the New session toolbar fits a phone.** Agent, project, model
   route and lock fold to icons, and a locked chat shows its lock in the accent
   colour.

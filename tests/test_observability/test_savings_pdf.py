@@ -146,18 +146,20 @@ def _fits(text: str, font: str, size: float, width: float) -> bool:
 
 
 def test_stat_labels_fit_inside_their_column(tmp_path: Path) -> None:
-    """Six stats share the text column; a long label must not run into the next."""
+    """Six stats share the lead card; a long label must not run into the next."""
 
     from reportlab.lib.pagesizes import A4
 
     from agentos.observability.savings_pdf import (
+        _CARD_PAD,
         _PAGE_MARGIN,
         _STAT_LABEL_SIZE,
         _stat_cells,
     )
 
     cells = _stat_cells(_report())
-    column = (A4[0] - 2 * _PAGE_MARGIN) / len(cells)
+    # The stat row sits inside the lead card, so it shares the card's inner width.
+    column = (A4[0] - 2 * _PAGE_MARGIN - 2 * _CARD_PAD) / len(cells)
 
     for label, _value in cells:
         assert _fits(label, "Helvetica", _STAT_LABEL_SIZE, column - 6), label
@@ -187,3 +189,73 @@ def test_a_dozen_route_rows_still_fit_on_one_page(tmp_path: Path) -> None:
     render_savings_pdf(_report(by_route=rows), out)
 
     assert len(PdfReader(str(out)).pages) == 1
+
+
+def test_pdf_numbers_its_pages(tmp_path: Path) -> None:
+    many = [RouteRow("gpt-5.6-luna", f"model-{i:03d}", 3, 1.0, 20.0, 0.5) for i in range(60)]
+    out = tmp_path / "long.pdf"
+
+    render_savings_pdf(_report(by_route=many), out)
+    pages = PdfReader(str(out)).pages
+
+    assert "Page 1 of " + str(len(pages)) in (pages[0].extract_text() or "")
+    assert f"Page {len(pages)} of {len(pages)}" in (pages[-1].extract_text() or "")
+
+
+def test_pdf_shows_paid_saved_split_and_model_chart(tmp_path: Path) -> None:
+    out = tmp_path / "savings.pdf"
+
+    render_savings_pdf(_report(), out)
+    text = _flat(out)
+
+    assert "Saved per day" in text
+    assert "Savings by model" in text
+    # The mix-bar key spells out the top-tier bill as paid plus saved.
+    assert "$17.40" in text
+    assert "$52.10" in text
+
+
+def test_model_shares_fold_the_tail_into_other() -> None:
+    from agentos.observability.savings_pdf import _MODEL_SLICES, _model_shares
+
+    rows = [RouteRow("req", f"model-{i}", 1, float(10 - i), None, None) for i in range(8)]
+    rows.append(RouteRow("req", "free-model", 1, 0.0, None, None))
+
+    shares = _model_shares(rows)
+
+    assert len(shares) == _MODEL_SLICES
+    assert shares[0] == ("model-0", 10.0)
+    assert shares[-1][0] == "other"
+    assert sum(saved for _, saved in shares) == sum(float(10 - i) for i in range(8))
+    assert all(model != "free-model" for model, _ in shares)
+
+
+def test_model_shares_merge_routes_landing_on_one_model() -> None:
+    from agentos.observability.savings_pdf import _model_shares
+
+    rows = [
+        RouteRow("a", "glm-5.2", 1, 2.0, None, None),
+        RouteRow("b", "glm-5.2", 1, 3.0, None, None),
+        RouteRow("a", "deepseek", 1, 4.0, None, None),
+    ]
+
+    assert _model_shares(rows) == [("glm-5.2", 5.0), ("deepseek", 4.0)]
+
+
+def test_nice_step_picks_round_gridlines() -> None:
+    from agentos.observability.savings_pdf import _nice_step
+
+    assert _nice_step(0.0) == 1.0
+    assert _nice_step(36.59) == 20.0
+    assert _nice_step(9.0) == 5.0
+    assert _nice_step(0.12) == 0.05
+
+
+def test_long_model_names_are_clipped_to_their_column() -> None:
+    from agentos.observability.savings_pdf import _fit, _width
+
+    clipped = _fit("gpt-5.6-luna-with-a-very-long-model-name", "Helvetica", 8, 80)
+
+    assert clipped.endswith("…")
+    assert _width(clipped, "Helvetica", 8) <= 80
+    assert _fit("glm-5.2", "Helvetica", 8, 80) == "glm-5.2"
