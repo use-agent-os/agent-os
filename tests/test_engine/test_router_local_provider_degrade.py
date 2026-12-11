@@ -237,3 +237,145 @@ async def test_mixed_tier_table_degrades_only_mismatched_tiers(
 
     assert routed.model == expected_model
     assert routed.metadata.get("routing_degraded", False) is expect_degraded
+
+
+# ---------------------------------------------------------------------------
+# Subscription CLI providers: several models, a tier profile of their own
+# ---------------------------------------------------------------------------
+
+_SURPLUS_LEFTOVER_TIERS = {
+    "c0": {"provider": "surplus", "model": "gpt-6-luna"},
+    "c1": {"provider": "surplus", "model": "gpt-6-luna"},
+    "c2": {"provider": "surplus", "model": "gpt-6-luna"},
+    "c3": {"provider": "surplus", "model": "gpt-6.2-sol"},
+    "image_model": {
+        "provider": "surplus",
+        "model": "gpt-6-luna",
+        "supports_image": True,
+        "image_only": True,
+    },
+}
+
+
+def _claude_cli_config_with_leftover_tiers() -> GatewayConfig:
+    # The tiers a gateway switched from Surplus to claude_cli keeps behind.
+    return GatewayConfig(
+        llm={"provider": "claude_cli", "model": "sonnet", "api_key": ""},
+        agentos_router={"enabled": True, "tiers": dict(_SURPLUS_LEFTOVER_TIERS)},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tier", "expected"),
+    [("c0", "haiku"), ("c1", "sonnet"), ("c2", "sonnet"), ("c3", "opus")],
+)
+async def test_claude_cli_runs_its_own_model_for_a_leftover_tier(
+    monkeypatch: pytest.MonkeyPatch, tier: str, expected: str
+) -> None:
+    # Before: every route collapsed to llm.model, so the router did nothing.
+    _pin_strategy(monkeypatch, tier)
+    ctx = _make_context(_claude_cli_config_with_leftover_tiers())
+
+    routed = await apply_agentos_router(ctx)
+
+    assert routed.model == expected
+    assert routed.metadata["applied_model"] == expected
+    assert routed.metadata["routing_degraded"] is True
+    assert routed.metadata["routed_tier"] == tier
+
+
+@pytest.mark.asyncio
+async def test_codex_cli_runs_its_own_model_for_a_leftover_tier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = GatewayConfig(
+        llm={"provider": "codex_cli", "model": "gpt-6-luna", "api_key": ""},
+        agentos_router={
+            "enabled": True,
+            "tiers": {
+                "c1": {"provider": "openrouter", "model": "anthropic/claude-haiku-5.5"},
+                "c3": {"provider": "surplus", "model": "gpt-6.2-sol"},
+            },
+        },
+    )
+    _pin_strategy(monkeypatch, "c1")
+    routed = await apply_agentos_router(_make_context(config))
+    # Codex cannot run Claude: the Codex profile's c1 model runs.
+    assert routed.model == "gpt-6-luna"
+    assert routed.metadata["routing_degraded"] is True
+
+    _pin_strategy(monkeypatch, "c3")
+    routed = await apply_agentos_router(_make_context(config))
+    # An OpenAI model Codex can run is kept, whoever the tier names.
+    assert routed.model == "gpt-6.2-sol"
+    assert routed.metadata.get("routing_degraded") is not True
+
+
+@pytest.mark.asyncio
+async def test_claude_cli_respells_a_claude_tier_model_instead_of_dropping_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = GatewayConfig(
+        llm={"provider": "claude_cli", "model": "sonnet", "api_key": ""},
+        agentos_router={
+            "enabled": True,
+            "tiers": {"c3": {"provider": "openrouter", "model": "anthropic/claude-opus-5.5"}},
+        },
+    )
+    _pin_strategy(monkeypatch, "c3")
+
+    routed = await apply_agentos_router(_make_context(config))
+
+    assert routed.model == "claude-opus-5-5"
+    assert routed.metadata.get("routing_degraded") is not True
+
+
+@pytest.mark.asyncio
+async def test_claude_cli_keeps_a_model_pin_hosted_on_a_leftover_tier() -> None:
+    # The chat bar's model pick rides on the default tier; before, a leftover
+    # tier provider turned the pinned "opus" into llm.model.
+    from agentos.router_control import (
+        RouterControlHoldStore,
+        resolve_router_control_model_target,
+    )
+
+    config = _claude_cli_config_with_leftover_tiers()
+    ctx = _make_context(config)
+    store = RouterControlHoldStore()
+    target = resolve_router_control_model_target(config.agentos_router, "opus")
+    store.set_hold(ctx.session_key, target, evidence="user pinned model opus")
+    ctx.metadata["router_control_hold_store"] = store
+
+    routed = await apply_agentos_router(ctx)
+
+    assert routed.metadata["router_control_hold_applied"] is True
+    assert routed.model == "opus"
+    assert routed.metadata.get("routing_degraded") is not True
+
+
+@pytest.mark.asyncio
+async def test_claude_cli_image_route_runs_a_claude_model() -> None:
+    ctx = _make_context(_claude_cli_config_with_leftover_tiers())
+    ctx.attachments = [{"type": "image/png", "name": "shot.png"}]
+
+    routed = await apply_agentos_router(ctx)
+
+    assert routed.metadata["routed_tier"] == "image_model"
+    assert routed.model == "sonnet"
+
+
+@pytest.mark.asyncio
+async def test_router_decision_event_names_the_model_that_ran(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The picker painted the tier's model ("gpt-6-luna") while "haiku" ran.
+    from agentos.engine.router_decision import build_router_decision_event
+
+    _pin_strategy(monkeypatch, "c0")
+    routed = await apply_agentos_router(_make_context(_claude_cli_config_with_leftover_tiers()))
+
+    event = build_router_decision_event(routed)
+
+    assert event is not None
+    assert event.model == "haiku"

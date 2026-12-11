@@ -166,6 +166,10 @@ def _default_direct_model(provider_id: str) -> str:
 
 
 def _model_description(spec: ProviderSpec, *, router_supported: bool) -> str:
+    if spec.provider_id in _CLI_PROVIDER_LOGIN:
+        # A CLI has a Pilot Router profile, but no default endpoint model to
+        # fall back on: with the router off every turn runs this model.
+        return "Required model name, as the CLI's own --model flag takes it."
     if router_supported:
         return (
             "Optional direct fallback model. Leave blank to use the selected "
@@ -173,8 +177,6 @@ def _model_description(spec: ProviderSpec, *, router_supported: bool) -> str:
         )
     if spec.provider_id in _LOCAL_PROVIDER_IDS:
         return "Required local model id. Use a model available from your local model server."
-    if spec.provider_id in _CLI_PROVIDER_LOGIN:
-        return "Required model name, as the CLI's own --model flag takes it."
     return "Required model id for this provider."
 
 
@@ -185,7 +187,7 @@ def _fields_for(spec: ProviderSpec) -> tuple[ProviderSetupField, ...]:
             name="model",
             label="Model id",
             field_type="text",
-            required=not router_supported,
+            required=not router_supported or spec.provider_id in _CLI_PROVIDER_LOGIN,
             default=_default_direct_model(spec.provider_id),
             description=_model_description(spec, router_supported=router_supported),
         ),

@@ -601,7 +601,10 @@ failover circuit-breaker state (`closed`, `half_open`, or `open (42s)`); see
 
 `claude_cli` and `codex_cli` run turns on the Claude Code / Codex CLI you are
 logged in to, so they take a model and no key:
-`agentos configure provider --provider claude_cli --model sonnet`. For these,
+`agentos configure provider --provider claude_cli --model sonnet`. Each has a
+Pilot Router tier profile of its own (`agentos configure router --router
+recommended` picks Haiku → Opus for `claude_cli`, GPT-6 Luna → GPT-6.2 Sol for
+`codex_cli`). For these,
 `providers status --json` adds a `cli` object to the provider's row when it is
 the active provider or the one named on the command line: `command`, `found`,
 `path`, `version`, `loggedIn` (`null` when the check could not run) and

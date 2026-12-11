@@ -416,8 +416,9 @@ class PromptAssemblerStage:
 
         # 6. Effective runtime message + selector override / fallback wrap
         effective_runtime_message = getattr(turn, "message", inp.runtime_message)
-        if inp.model and inp.cloned_selector is not None:
-            inp.cloned_selector.override_model(inp.model)
+        explicit_model = _explicit_model_for_primary(inp.model, inp.cloned_selector)
+        if explicit_model and inp.cloned_selector is not None:
+            inp.cloned_selector.override_model(explicit_model)
             provider = inp.cloned_selector.resolve()
         elif (
             turn.model
@@ -472,7 +473,7 @@ class PromptAssemblerStage:
                 selector_model = getattr(inp.cloned_selector.current_config, "model", "") or ""
             except Exception:  # noqa: BLE001 - defensive
                 selector_model = ""
-        resolved_model = inp.model or turn.model or selector_model
+        resolved_model = explicit_model or turn.model or selector_model
         # An explicit model beats the routed one above. Tell the router
         # metadata so nothing downstream reports (or prices) a route the
         # provider call never used. Local import for the same reason as
@@ -500,3 +501,36 @@ class PromptAssemblerStage:
                 agentos_router_tier=turn.metadata.get("routed_tier"),
             )
         )
+
+
+def _explicit_model_for_primary(model: str | None, selector: object | None) -> str:
+    """The turn's explicit model as the primary provider runs it, or ``""``.
+
+    An agent's or session's model is a bare id with no provider of its own. On
+    a subscription CLI (``claude_cli`` / ``codex_cli``) one written for another
+    provider cannot run: ``claude-haiku-5.5`` is respelled ``claude-haiku-5-5``,
+    and ``gpt-6.2-sol`` on ``claude_cli`` is dropped (with a warning) so the
+    Pilot Router or ``llm.model`` picks the model instead of the turn failing.
+    """
+    explicit = str(model or "").strip()
+    if not explicit or selector is None:
+        return explicit
+    from agentos.provider.registry import is_cli_provider
+
+    provider = str(getattr(selector, "primary_provider_id", "") or "")
+    if not is_cli_provider(provider):
+        return explicit
+    from agentos.cli_provider_models import cli_model_for
+
+    runnable = cli_model_for(provider, explicit)
+    if runnable is None:
+        import structlog
+
+        structlog.get_logger(__name__).warning(
+            "turn_runner.explicit_model_not_runnable",
+            provider=provider,
+            model=explicit,
+            hint="set the agent's model to one this CLI accepts",
+        )
+        return ""
+    return runnable
