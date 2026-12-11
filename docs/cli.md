@@ -2465,7 +2465,7 @@ agentos cost savings --pdf ~/pilot-router-savings.pdf
 
 | Option | Purpose |
 | --- | --- |
-| `--pdf` | Write a branded, shareable PDF report to this path. |
+| `--pdf` | Write a branded, shareable PDF report to this path, in the Web UI's dark theme: the headline saving with a paid-vs-saved donut and mix bar, a stacked paid/saved bar per day, savings by routed model, and the per-route table. |
 | `--json` | Emit machine-readable JSON. |
 | `--csv` | Emit machine-readable CSV, one row per route pair. |
 | `--start-date` | Filter by start date (YYYY-MM-DD, UTC, inclusive). |
