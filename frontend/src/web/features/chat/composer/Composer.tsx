@@ -552,12 +552,12 @@ export function Composer(props: ComposerProps) {
             collapse
             onClick={() => fileInput.current?.click()}
           />
-          <RoutePicker sessionKey={sessionKey} />
           <CapabilityMenu
             sessionKey={sessionKey}
             visualEffects={visualEffects}
             setVisualEffects={(v) => setPreference('visualEffects', v)}
           />
+          <RoutePicker sessionKey={sessionKey} />
           <UnlockChip sessionKey={sessionKey} running={running} />
           <span className="min-w-0 flex-1" />
           <UsageReadout sessionKey={sessionKey} />

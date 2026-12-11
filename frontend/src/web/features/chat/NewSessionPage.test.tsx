@@ -49,6 +49,19 @@ describe('New session page', () => {
     })
   })
 
+  it('shows the bare AgentOS mark, not the avatar tile, on the agent chip', async () => {
+    renderShell(
+      '/new',
+      newRpc(() => ({ key: 'k' })),
+    )
+    const agent = await within(await screen.findByRole('main')).findByRole('button', {
+      name: /^Agent:/,
+    })
+    await waitFor(() => expect(agent).toBeEnabled())
+    expect(agent.querySelector('[data-slot="agent-mark"]')).not.toBeNull()
+    expect(agent.querySelector('[data-slot="agent-avatar"]')).toBeNull()
+  })
+
   it('keeps Start disabled with its reason while defaults load', async () => {
     const rpc = newRpc(() => ({ key: 'k' })).handle('agents.list', () => new Promise(() => {}))
     renderShell('/new', rpc)

@@ -52,7 +52,7 @@ import { useShell } from '@/web/shell/shell-store'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useMediaQuery } from '@/web/shell/use-media-query'
 import '@/web/styles/chat.css'
-import { AgentAvatar } from './AgentAvatar'
+import { AgentAvatar, AgentMark } from './AgentAvatar'
 import { StageBackdrop, StageHeading, StageMascot } from './ChatStage'
 import {
   isSignCancelled,
@@ -435,7 +435,7 @@ export function NewSessionPage() {
                       loading ? (
                         <Loader2 className="motion-status animate-spin" aria-hidden />
                       ) : (
-                        <AgentAvatar size={20} className="-ml-0.5" />
+                        <AgentMark size={18} />
                       )
                     }
                     label={
