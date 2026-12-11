@@ -50,11 +50,11 @@ function settingsRpc(patch?: (p: Record<string, unknown>) => unknown) {
 }
 
 // Advanced rows are named by their dotted path, the schema title after it.
-const HOOK = 'cron.failure_webhook Cron failure webhook'
+const HOOK = 'Cron failure webhook'
 
 async function openAdvanced(rpc = settingsRpc()) {
   const utils = renderShell('/settings/advanced', rpc)
-  await screen.findByRole('combobox', { name: 'mode' })
+  await screen.findByRole('combobox', { name: 'Mode' })
   return utils
 }
 
@@ -73,21 +73,23 @@ describe('settings hub', () => {
     expect(groups).toEqual([
       ['General', ['Appearance', 'Notifications']],
       ['Connections', ['Gateway', 'Channels']],
-      ['Agents', ['Agents', 'Providers & Routers', 'Search', 'Skills', 'MCP', 'Memory', 'Media']],
-      ['Security', ['Approvals', 'Environment']],
-      ['System', ['Health', 'Logs', 'Advanced', 'Debug', 'Updates', 'About']],
+      ['Agents', ['Agents', 'Approvals']],
+      ['Capabilities', ['Providers & Routers', 'Web search', 'Skills', 'MCP', 'Memory', 'Media']],
+      ['Security', ['Environment & secrets']],
+      ['System', ['Updates', 'Advanced', 'About']],
+      ['Diagnostics', ['Health', 'Logs', 'Debug']],
     ])
   })
 
   it('opens a section by deep link and marks it current', async () => {
     renderShell('/settings/environment', settingsRpc())
     const nav = await screen.findByRole('navigation', { name: 'Settings' })
-    expect(within(nav).getByRole('link', { name: 'Environment' })).toHaveAttribute(
+    expect(within(nav).getByRole('link', { name: 'Environment & secrets' })).toHaveAttribute(
       'aria-current',
       'page',
     )
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'Environment' }),
+      await screen.findByRole('heading', { level: 1, name: 'Environment & secrets' }),
     ).toBeInTheDocument()
   })
 
@@ -99,13 +101,13 @@ describe('settings hub', () => {
     expect(back).toHaveAttribute('href', '/settings')
     expect(back.className).toMatch(/md:hidden/)
     // The pane only scrolls on its own from md up; on phones the page scrolls.
-    const pane = screen.getByRole('region', { name: 'Environment settings' })
+    const pane = screen.getByRole('region', { name: 'Environment & secrets settings' })
     expect(pane.className).not.toMatch(/(^|\s)(scroll-contained|overflow-auto)(\s|$)/)
   })
 
   it('keeps the section pane keyboard-scrollable even with nothing to Tab to', async () => {
     renderShell('/settings/environment', settingsRpc())
-    const pane = await screen.findByRole('region', { name: 'Environment settings' })
+    const pane = await screen.findByRole('region', { name: 'Environment & secrets settings' })
     expect(pane).toHaveAttribute('tabindex', '0')
   })
 })
@@ -129,8 +131,49 @@ describe('settings summary', () => {
     expect(readiness).toHaveTextContent('Restart needed')
     expect(readiness).toHaveTextContent('Changes paused')
     model = 'z-ai/glm-5.3'
-    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(active).toHaveTextContent('z-ai/glm-5.3'))
+  })
+})
+
+describe('setup checklist', () => {
+  it('lists what needs attention first, each linking to the section that fixes it', async () => {
+    const rpc = settingsRpc().handle('config.snapshot', {
+      config: { llm: { provider: 'openai', model: 'gpt-x' } },
+      revision: 'rev-1',
+      readiness: {
+        sectionDetails: {
+          search: { label: 'Web search', status: 'ok', detail: 'no key required' },
+          audio: { label: 'Voice audio', status: 'optional' },
+          llm: { label: 'Provider', status: 'missing', required: true, blocking: true },
+        },
+      },
+    })
+    renderShell('/settings', rpc)
+    const list = await screen.findByTestId('settings-checklist')
+    const links = within(list).getAllByRole('link')
+    expect(links.map((l) => l.textContent)).toEqual([
+      'ProviderNeeds attention',
+      'Voice audioOptional',
+      'Web searchno key requiredReady',
+    ])
+    expect(links.map((l) => l.getAttribute('href'))).toEqual([
+      '/settings/models',
+      '/settings/media',
+      '/settings/search',
+    ])
+  })
+})
+
+describe('page actions', () => {
+  it("puts a section's own actions in the page header, top right", async () => {
+    await openAdvanced()
+    const header = screen.getByRole('heading', { level: 1, name: 'Advanced' }).closest('header')!
+    expect(
+      within(within(header).getByTestId('section-actions')).getByRole('button', {
+        name: 'Refresh',
+      }),
+    ).toBeInTheDocument()
   })
 })
 
@@ -168,7 +211,7 @@ describe('settings search', () => {
 describe('Advanced (schema form)', () => {
   it('shows an optional enum as Default plus exactly its values, with the description as help', async () => {
     await openAdvanced()
-    const select = screen.getByRole('combobox', { name: 'mode' })
+    const select = screen.getByRole('combobox', { name: 'Mode' })
     expect(
       within(select)
         .getAllByRole('option')
@@ -177,16 +220,22 @@ describe('Advanced (schema form)', () => {
     expect(select).toHaveAccessibleDescription('How the gateway runs')
   })
 
-  it('labels every row with its dotted path, the schema title as secondary text', async () => {
+  it('labels every row with its schema title or key as words, its dotted path beside it', async () => {
     await openAdvanced()
     expect(screen.getByRole('textbox', { name: HOOK })).toBeInTheDocument()
-    // A title that only repeats the last path segment adds nothing.
-    expect(screen.getByRole('switch', { name: 'agentos_router.enabled' })).toBeInTheDocument()
+    expect(screen.getByText('cron.failure_webhook')).toBeInTheDocument()
+    // No title: the last key as words.
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBeInTheDocument()
+    expect(screen.getByText('agentos_router.enabled')).toBeInTheDocument()
+    // Groups are named in words too, with their key beside them.
+    expect(
+      screen.getByRole('heading', { name: 'AgentOS router agentos_router' }),
+    ).toBeInTheDocument()
   })
 
   it('keeps a key the schema does not describe editable, typed from its value', async () => {
     await openAdvanced()
-    const field = screen.getByRole('spinbutton', { name: 'custom_unknown' })
+    const field = screen.getByRole('spinbutton', { name: 'Custom unknown' })
     expect(field).toHaveValue(7)
     expect(field).not.toBeDisabled()
   })
@@ -196,8 +245,8 @@ describe('save bar', () => {
   it('counts and reviews pending changes as path: old → new', async () => {
     const user = userEvent.setup()
     await openAdvanced()
-    await user.selectOptions(screen.getByRole('combobox', { name: 'mode' }), 'b')
-    await user.click(screen.getByRole('switch', { name: 'agentos_router.enabled' }))
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'b')
+    await user.click(screen.getByRole('switch', { name: 'Enabled' }))
     expect(screen.getByTestId('unsaved-count')).toHaveTextContent('2 unsaved changes')
     await user.click(screen.getByRole('button', { name: 'Review changes' }))
     const review = await screen.findByTestId('pending-review')
@@ -208,7 +257,7 @@ describe('save bar', () => {
   it('asks before leaving with unsaved edits; navigation waits for Discard', async () => {
     const user = userEvent.setup()
     const { router } = await openAdvanced()
-    await user.selectOptions(screen.getByRole('combobox', { name: 'mode' }), 'b')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'b')
     await act(() => router.navigate('/home'))
     const dialog = await screen.findByRole('alertdialog', { name: 'Leave with unsaved changes?' })
     expect(router.state.location.pathname).toBe('/settings/advanced')
@@ -230,15 +279,15 @@ describe('save bar', () => {
       return { ok: true, echo: p }
     })
     await openAdvanced(rpc)
-    await user.selectOptions(screen.getByRole('combobox', { name: 'mode' }), 'b')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'b')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(
       await screen.findByText('The configuration changed since you opened it'),
     ).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'mode' })).toHaveValue('b')
+    expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveValue('b')
     const conflict = screen.getByText('The configuration changed since you opened it')
       .parentElement!.parentElement as HTMLElement
-    expect(within(conflict).getByRole('button', { name: 'Reload' })).toBeInTheDocument()
+    expect(within(conflict).getByRole('button', { name: 'Load latest' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Overwrite' }))
     await waitFor(() => expect(rpc.callsTo('config.patch')).toHaveLength(2))
     expect(rpc.callsTo('config.patch')[1]).toMatchObject({
@@ -255,8 +304,8 @@ describe('save bar', () => {
       )
     })
     await openAdvanced(rpc)
-    await user.selectOptions(screen.getByRole('combobox', { name: 'mode' }), 'b')
-    await user.click(screen.getByRole('switch', { name: 'agentos_router.enabled' }))
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'b')
+    await user.click(screen.getByRole('switch', { name: 'Enabled' }))
     const hook = screen.getByRole('textbox', { name: HOOK })
     await user.clear(hook)
     await user.type(hook, 'x')
@@ -294,7 +343,7 @@ describe('restart-required changes', () => {
     const rpc = restartRpc()
     await openAdvanced(rpc)
     expect(screen.queryByText(/takes effect after/)).not.toBeInTheDocument()
-    await user.selectOptions(screen.getByRole('combobox', { name: 'mode' }), 'c')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'c')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     const notice = await screen.findByText(/A saved change takes effect after a restart: channels/)
     // Docked after the section, in the save bar's place: inserting it above
@@ -324,7 +373,7 @@ describe('restart-required changes', () => {
     await openAdvanced(restartRpc(true))
     await user.click(await screen.findByRole('button', { name: 'Later' }))
     expect(screen.queryByText(/takes effect after a restart/)).not.toBeInTheDocument()
-    await user.selectOptions(screen.getByRole('combobox', { name: 'mode' }), 'b')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'b')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(
       await screen.findByText(/A saved change takes effect after a restart: channels/),
@@ -335,7 +384,7 @@ describe('restart-required changes', () => {
     const user = userEvent.setup()
     const rpc = settingsRpc(() => ({ restartRequired: true }))
     await openAdvanced(rpc)
-    await user.selectOptions(screen.getByRole('combobox', { name: 'mode' }), 'b')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Mode' }), 'b')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(
       await screen.findByText('A saved change takes effect after the gateway restarts.'),

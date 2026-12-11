@@ -166,9 +166,16 @@ export const webSetup = defineNamespace('webSetup', {
 
   // Settings: [setup]
   autoApplyTitle: 'Setup requests from chat',
-  autoApplyLabel: 'Apply my own setup requests at once',
-  autoApplyHelp:
-    'operator (your own requests): when you ask an agent to set something up in your own chat and it runs with full access, the change applies at once and you can undo it. A change to an agent’s own access or persona, an overwrite of an existing agent’s persona files, or one that widens session access, still waits for one click. all: those apply at once too, from this console, the desktop app or the terminal (never from a chat). never: every change waits for your approval.',
+  autoApplyLabel:
+    'When you ask an agent in chat to set something up, which changes apply without asking first.',
+  autoApplyOperator: 'My own requests',
+  autoApplyOperatorDesc:
+    'In your own chat, with full access, the change applies at once and you can undo it. Changes to an agent’s access or persona, or that widen session access, still wait for one click.',
+  autoApplyAll: 'Everything I ask for',
+  autoApplyAllDesc:
+    'Access and persona changes apply at once too, when you ask from this console, the desktop app or the terminal. Never from a chat with the bot.',
+  autoApplyNever: 'Always ask',
+  autoApplyNeverDesc: 'Every change waits for your approval.',
   rememberDaysLabel: 'Remember an unlocked browser for (days)',
   rememberDaysHelp:
     'How long a browser you unlocked stays unlocked after its last use (1 to 90). Using it again starts the clock over, but a browser is locked again 90 days after you unlocked it, however often it is used.',

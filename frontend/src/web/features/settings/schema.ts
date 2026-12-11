@@ -136,6 +136,62 @@ function titleFor(path: string, node?: JsonSchema): string | undefined {
   return title.toLowerCase().replace(/[\s-]+/g, '_') === last.toLowerCase() ? undefined : title
 }
 
+/** Words a humanized config key keeps in capitals. */
+const ACRONYMS = new Set([
+  'acp',
+  'api',
+  'cli',
+  'cors',
+  'dm',
+  'fts',
+  'http',
+  'https',
+  'id',
+  'ids',
+  'ip',
+  'json',
+  'jwt',
+  'llm',
+  'mcp',
+  'mdns',
+  'oauth',
+  'pid',
+  'rpc',
+  'sdk',
+  'ssh',
+  'tls',
+  'ttl',
+  'tts',
+  'ui',
+  'uri',
+  'url',
+  'urls',
+  'ws',
+  'xai',
+  'yaml',
+])
+
+/** Words with their own spelling. */
+const SPELLED: Record<string, string> = { agentos: 'AgentOS', openai: 'OpenAI', github: 'GitHub' }
+
+/** A config key as words: `base_url` → "Base URL", `tls` → "TLS". */
+export function humanizeKey(key: string): string {
+  const words = key.split(/[_\-\s]+/).filter(Boolean)
+  return words
+    .map((w, i) => {
+      const lower = w.toLowerCase()
+      if (SPELLED[lower]) return SPELLED[lower]
+      if (ACRONYMS.has(lower)) return lower.toUpperCase()
+      return i === 0 ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower
+    })
+    .join(' ')
+}
+
+/** The readable name of an Advanced row: its schema title, else its last key as words. */
+export function fieldDisplayName(field: { path: string; title?: string }): string {
+  return field.title || humanizeKey(field.path.split('.').pop() ?? field.path)
+}
+
 /** Build the Advanced form's fields: every config leaf, typed from the schema when it can be. */
 export function fieldsFromSchema(config: ConfigData, schema: JsonSchema | null): SchemaField[] {
   return flattenEntries(Object.entries(config)).map(([path, value]) => {

@@ -125,6 +125,15 @@ function Workspace() {
     setDrawerOpen(false)
   }, [location.pathname, setDrawerOpen])
 
+  // Settings has its own section list: the list pane steps aside while it is
+  // open (the rail still reopens it) and comes back on the way out.
+  const inSettings = location.pathname.startsWith('/settings')
+  useEffect(() => {
+    if (!inSettings || !useShell.getState().paneOpen) return
+    useShell.setState({ paneOpen: false })
+    return () => useShell.setState({ paneOpen: true })
+  }, [inSettings])
+
   const openDrawer = useCallback(() => setDrawerOpen(true), [setDrawerOpen])
   useEdgeSwipe(phone, openDrawer)
 

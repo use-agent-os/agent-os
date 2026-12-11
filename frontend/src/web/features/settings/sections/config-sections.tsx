@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { KeyRound, Loader2 } from 'lucide-react'
+import { AtSign, AudioLines, Cpu, Globe, Image as ImageIcon, KeyRound, Loader2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
@@ -103,7 +103,8 @@ function ProviderForm({ snapshot }: { snapshot: SettingsSnapshot }) {
   const envKey = snapshot.config?.llm?.api_key_env || String(status.llmEnvKey ?? '')
   return (
     <SpecForm
-      title={t('webSetConfig.provider')}
+      title={t('webSetConfig.providerCard')}
+      icon={<Cpu />}
       adapter={providerAdapter}
       snapshot={snapshot}
       recovery="llm"
@@ -261,6 +262,7 @@ export function SearchSection() {
         <div className="flex flex-col gap-4">
           <SpecForm
             title={t('webSetConfig.webSearch')}
+            icon={<Globe />}
             adapter={searchAdapter}
             snapshot={snapshot}
             status={searchStatusText(snapshot.status ?? {}, snapshot.config ?? {})}
@@ -268,6 +270,7 @@ export function SearchSection() {
           />
           <SpecForm
             title={t('webSetConfig.xSearch')}
+            icon={<AtSign />}
             adapter={xSearchAdapter}
             snapshot={snapshot}
             buildParams={(_id, values, fields) => xSearchParams(values, fields)}
@@ -293,6 +296,7 @@ export function MediaSection() {
         <div className="flex flex-col gap-4">
           <SpecForm
             title={t('webSetConfig.image')}
+            icon={<ImageIcon />}
             adapter={imageAdapter}
             snapshot={snapshot}
             status={imageGenerationStatusText(snapshot.status ?? {})}
@@ -300,6 +304,7 @@ export function MediaSection() {
           />
           <SpecForm
             title={t('webSetConfig.audio')}
+            icon={<AudioLines />}
             adapter={audioAdapter}
             snapshot={snapshot}
             status={audioStatusText(snapshot.status ?? {})}

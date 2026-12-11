@@ -73,7 +73,7 @@ import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useConfigEditor } from '../config-editor'
 import { ConfigField, useRegisterFields } from '../fields'
 import { SaveBar } from '../SaveBar'
-import { Notice, SettingsCard } from '../ui'
+import { CardHeader, Notice, SettingsCard } from '../ui'
 
 // Settings › Memory (control-ui-settings "Memory"): curated MEMORY.md / USER.md
 // entries, the knowledge base, the raw indexed sources, search, reindexing,
@@ -508,32 +508,28 @@ function CuratedPanel({
 
   return (
     <section aria-label={title} className="set-card flex flex-col gap-3">
-      <div className="flex items-start gap-3">
-        <span
-          aria-hidden
-          className="grid size-8 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight [&_svg]:size-4"
-        >
-          {target === 'memory' ? <Brain /> : <User />}
-        </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="set-card-title">{title}</h2>
-          <p className="text-small text-text-muted">
-            {target === 'memory'
-              ? t('webSetCapabilities.memAgentBody')
-              : t('webSetCapabilities.memUserBody')}
-          </p>
-        </div>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={blocked.disabled}
-          aria-describedby={describedBy}
-          onClick={onAdd}
-        >
-          <Plus aria-hidden />
-          {t('webSetCapabilities.memAdd')}
-        </Button>
-      </div>
+      <CardHeader
+        className="mb-0"
+        icon={target === 'memory' ? <Brain /> : <User />}
+        title={title}
+        description={
+          target === 'memory'
+            ? t('webSetCapabilities.memAgentBody')
+            : t('webSetCapabilities.memUserBody')
+        }
+        actions={
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={blocked.disabled}
+            aria-describedby={describedBy}
+            onClick={onAdd}
+          >
+            <Plus aria-hidden />
+            {t('webSetCapabilities.memAdd')}
+          </Button>
+        }
+      />
       {data ? (
         <div className="flex flex-col gap-1.5">
           <p className="text-small text-text-muted tabular-nums">

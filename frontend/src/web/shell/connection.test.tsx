@@ -475,6 +475,15 @@ describe('update availability', () => {
     expect(await screen.findByRole('menuitem', { name: 'Update available' })).toBeInTheDocument()
   })
 
+  it('waits while the first-run setup bar shows: one bar at a time', async () => {
+    const user = userEvent.setup()
+    renderShell('/home', updateRpc().handle('onboarding.status', { needsOnboarding: true }))
+    expect(await screen.findByText('Finish setting up AgentOS')).toBeInTheDocument()
+    expect(screen.queryByText(/is available/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(await screen.findByText(/AgentOS 2026.11.9 is available/)).toBeInTheDocument()
+  })
+
   it('lists running sessions before updates.apply', async () => {
     const user = userEvent.setup()
     const rpc = updateRpc()
