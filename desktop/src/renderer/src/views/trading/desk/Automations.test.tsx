@@ -469,6 +469,41 @@ describe('Automations tab', () => {
     expect(within(mine).queryByTestId('auto-run')).toBeNull()
   })
 
+  // Live: a DCA card's Stop, armed, was pinned to the 24px icon width and
+  // wrapped "Stop — click again" onto three lines over the chevron.
+  it('spells an armed Stop out on one line, not squeezed into an icon slot', async () => {
+    const deskCss = readFileSync('src/renderer/src/views/trading/desk/desk.css', 'utf8')
+    const rules = [
+      ...deskCss.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g),
+    ].map(([, selector = '', body = '']) => ({ selector: selector.trim(), body }))
+    const pill = rules.find(
+      (r) => r.selector === ':is(.trd-mctl__row, .trd-auto__foot) .trd-mctl__confirm',
+    )?.body
+    expect(pill).toMatch(/width: auto;/)
+    expect(pill).toMatch(/white-space: nowrap;/)
+    // The square icon size never lands on the confirm.
+    const square = rules.find((r) => /\.trd-auto__foot \.trd-mctl__ctl button/.test(r.selector))!
+    expect(square.body).toMatch(/width: 24px;/)
+    expect(square.selector).toContain('button:not(.trd-mctl__confirm)')
+
+    renderDesk(
+      <Automations
+        missions={missions()}
+        sessionKey={SESSION}
+        pendingApprovals={0}
+        enabled
+        onOpenSession={vi.fn()}
+      />,
+    )
+    await waitFor(() => expect(screen.getAllByTestId('auto-item').length).toBe(6))
+    const mine = screen.getAllByTestId('auto-item').find((el) => el.dataset.id === 'dca_1a2b3c4d')!
+    fireEvent.click(within(mine).getByTestId('mandate-stop'))
+    const armed = within(mine).getByTestId('mandate-stop')
+    expect(armed).toHaveTextContent('Stop — click again')
+    expect(armed).toHaveClass('trd-mctl__confirm')
+    expect(armed.closest('.trd-auto__foot')).not.toBeNull()
+  })
+
   it('says so when nothing runs on its own', async () => {
     rpcCall.mockImplementation(async (method: string) => {
       if (method === 'cron.list') return []
