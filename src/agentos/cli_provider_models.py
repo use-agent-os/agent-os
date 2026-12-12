@@ -31,9 +31,9 @@ CLI_TIER_MODELS: dict[str, dict[str, str]] = {
     },
     CODEX_CLI: {
         "c0": "gpt-6-luna",
-        "c1": "gpt-6-luna",
-        "c2": "gpt-6.1-terra",
-        "c3": "gpt-6.2-sol",
+        "c1": "gpt-6.1-terra",
+        "c2": "gpt-6.2-sol",
+        "c3": "gpt-6.3-astra",
         "image_model": "gpt-6-luna",
     },
 }

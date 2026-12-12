@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Pilot Router: the `openai` and `codex_cli` tier profiles move up a
+  model.** `c0` `gpt-6-luna`, `c1` `gpt-6.1-terra`, `c2` `gpt-6.2-sol`, `c3`
+  `gpt-6.3-astra`, all at `medium` thinking. `gpt-6.2-sol` and `gpt-6.3-astra`
+  join the model registry at OpenRouter's rates, and the Codex CLI model list
+  gains `gpt-6.3-astra`.
+
 ## [2026.12.11] - 2026-12-11
 
 ### Added

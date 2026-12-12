@@ -302,7 +302,7 @@ async def test_codex_cli_runs_its_own_model_for_a_leftover_tier(
     _pin_strategy(monkeypatch, "c1")
     routed = await apply_agentos_router(_make_context(config))
     # Codex cannot run Claude: the Codex profile's c1 model runs.
-    assert routed.model == "gpt-6-luna"
+    assert routed.model == "gpt-6.1-terra"
     assert routed.metadata["routing_degraded"] is True
 
     _pin_strategy(monkeypatch, "c3")

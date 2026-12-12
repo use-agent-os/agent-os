@@ -180,9 +180,9 @@ What to know before relying on one:
   | Tier | `claude_cli` | `codex_cli` |
   |---|---|---|
   | `c0` | `haiku` | `gpt-6-luna` |
-  | `c1` | `sonnet` | `gpt-6-luna` |
-  | `c2` | `sonnet` (more reasoning) | `gpt-6.1-terra` |
-  | `c3` | `opus` | `gpt-6.2-sol` |
+  | `c1` | `sonnet` | `gpt-6.1-terra` |
+  | `c2` | `sonnet` (more reasoning) | `gpt-6.2-sol` |
+  | `c3` | `opus` | `gpt-6.3-astra` |
   | `image_model` | `sonnet` | `gpt-6-luna` |
 
   A tier left behind by a provider switch (it names another provider's
