@@ -71,13 +71,9 @@ HTTP_RPC_METHODS: frozenset[str] = frozenset(
         "chat.send",
         "chat.abort",
         "router.hold.get",
-        # Agents, projects, skills, tools, models
+        # Agents, skills, tools, models
         "agents.list",
         "agent.identity.get",
-        "projects.list",
-        "projects.get",
-        "projects.create",
-        "projects.update",
         "skills.list",
         "skills.get",
         "skills.status",

@@ -684,7 +684,6 @@ export const settings = {
   'settings.shortcuts.newline': 'New line',
   'settings.shortcuts.history': 'Previous or next message you sent',
   'settings.shortcuts.slash': 'Slash commands',
-  'settings.shortcuts.saveBrief': 'Save a project brief now',
   'settings.shortcuts.trade': 'Trade',
   'settings.shortcuts.tradeCommit':
     'Review, swap, bridge, send or approve in the focused ticket, sheet or card',
@@ -706,7 +705,7 @@ export const settings = {
     'Theme, gateway, behaviour: back to defaults. The gateway configuration is not touched.',
   'settings.advanced.resetConfirm.title': 'Reset all settings?',
   'settings.advanced.resetConfirm.body':
-    'Every preference in this app returns to its default. Sessions, projects and the gateway configuration are not touched.',
+    'Every preference in this app returns to its default. Sessions and the gateway configuration are not touched.',
   'settings.advanced.resetConfirm.confirm': 'Reset',
   'settings.advanced.resetConfirm.cancel': 'Cancel',
   'settings.advanced.resetDone': 'Settings reset',

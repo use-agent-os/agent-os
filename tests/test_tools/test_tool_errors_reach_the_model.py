@@ -3,10 +3,9 @@
 
 The failure envelope forwards a message only for ``SafeToolUserMessage``
 subclasses -- exception text may carry secrets, so anything else is replaced
-by a generic line. Four tools raised a plain ``ValueError`` whose text was
+by a generic line. Three tools raised a plain ``ValueError`` whose text was
 authored for the model to act on, and lost it: ``edit_file``'s closest-match
-hint and ambiguous line numbers, ``grep_search``'s regex diagnostic, the
-project-name reason from ``projects_create`` / ``projects_update``, and
+hint and ambiguous line numbers, ``grep_search``'s regex diagnostic, and
 ``web_fetch``'s "Cannot resolve hostname".
 
 Every test here drives the tool through the public dispatch path
@@ -21,15 +20,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import pytest_asyncio
 
 from agentos.sandbox.config import SandboxSettings
 from agentos.sandbox.integration import configure_runtime, reset_runtime
-from agentos.session.manager import SessionManager
-from agentos.session.storage import SessionStorage
 from agentos.tool_boundary import ToolCall
 from agentos.tools import get_default_registry
-from agentos.tools.builtin import projects as projects_tool
 from agentos.tools.dispatch import build_tool_handler
 from agentos.tools.types import CallerKind, ToolContext
 
@@ -148,74 +143,11 @@ async def test_grep_search_regex_diagnostic_reaches_the_model(tmp_path: Path) ->
     assert "invalid argument" not in envelope["user_message"]
 
 
-# ── projects_create / projects_update (#2889) ──────────────────────────────
-
-
-@pytest_asyncio.fixture
-async def manager():
-    store = SessionStorage(":memory:")
-    await store.connect()
-    mgr = SessionManager(store, inject_time_prefix=False)
-    original = projects_tool._session_manager
-    projects_tool.set_session_manager(mgr)
-    try:
-        yield mgr
-    finally:
-        projects_tool.set_session_manager(original)
-        await store.close()
+# ── web_fetch (#2891) ──────────────────────────────────────────────────────
 
 
 def _agent_ctx() -> ToolContext:
     return ToolContext(caller_kind=CallerKind.AGENT, session_key=SESSION_KEY, agent_id="main")
-
-
-@pytest.mark.asyncio
-async def test_projects_create_empty_name_reason_reaches_the_model(manager) -> None:
-    envelope = await _failure(_agent_ctx(), "projects_create", {"name": "   "})
-
-    assert envelope["user_message"] == "Project name cannot be empty"
-
-
-@pytest.mark.asyncio
-async def test_projects_create_duplicate_name_reason_reaches_the_model(manager) -> None:
-    await manager.create_project(agent_id="main", name="Research", knowledge="")
-
-    envelope = await _failure(_agent_ctx(), "projects_create", {"name": "research"})
-
-    assert envelope["user_message"] == "Project name already exists: research"
-
-
-@pytest.mark.asyncio
-async def test_projects_update_validation_reason_reaches_the_model(manager) -> None:
-    project = await manager.create_project(agent_id="main", name="Research", knowledge="v1")
-    await manager.create(SESSION_KEY, agent_id="main", project_id=project["project_id"])
-
-    envelope = await _failure(
-        _agent_ctx(),
-        "projects_update",
-        {"project_id": project["project_id"], "name": "x" * (manager.PROJECT_NAME_MAX_CHARS + 1)},
-    )
-
-    assert envelope["user_message"] == (
-        f"Project name exceeds {manager.PROJECT_NAME_MAX_CHARS} characters"
-    )
-
-
-@pytest.mark.asyncio
-async def test_projects_update_own_project_guard_is_unchanged(manager) -> None:
-    """The ToolError refusals in the same handlers keep their existing behaviour."""
-    project = await manager.create_project(agent_id="main", name="Other", knowledge="")
-
-    envelope = await _failure(
-        _agent_ctx(),
-        "projects_update",
-        {"project_id": project["project_id"], "knowledge": "injected"},
-    )
-
-    assert envelope["error_class"] == "ToolError"
-
-
-# ── web_fetch (#2891) ──────────────────────────────────────────────────────
 
 
 @pytest.mark.asyncio

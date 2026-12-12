@@ -257,11 +257,11 @@ from the error's category:
 
 Only an allowlist is reachable: reads (`health`, `status`, `config.get`,
 `sessions.list`/`get`/`preview`/`resolve`, `chat.history`, `models.list`,
-`usage.*`, `activity.inbox`, `agents.list`, `projects.list`/`get`, `skills.list`, `cron.list`,
+`usage.*`, `activity.inbox`, `agents.list`, `skills.list`, `cron.list`,
 `channels.status`, `doctor.status`, `acp.*` status, ...) and mutations that
 create, rename or send without deleting anything (`chat.send`,
 `sessions.send`, `sessions.create`, `sessions.rename`, `sessions.pin`,
-`projects.create`/`update`, `*.abort`). `chat.send` and
+`*.abort`). `chat.send` and
 `sessions.send` start an agent turn with the same options as over the
 WebSocket, including a permission mode the request asks for (`_source.permissionMode`: `ask`, `auto` or `bypass`; the older `_source.elevated` token still works), so the
 token must be treated as full owner access (everything you can do) either way. Configuration
@@ -321,7 +321,7 @@ that may write, send, spend or change state, every MCP tool, and anything
 registered later without the read-only flag — answers `404`. On top of that, a
 name floor holds even if a flag changes: shell, terminal and code execution,
 file writes, deletes and moves (including `memory`, memory and skill writes,
-document creation, `publish_artifact`, `env_set`, `http_request`), project and
+document creation, `publish_artifact`, `env_set`, `http_request`),
 session renames, `sessions_spawn`, `sessions_send`, `subagents`, `acp`,
 `message`, `cron` and scheduler tools, `gateway`, `browser`,
 `router_control`, the paid media generators (`image_generate`, `tts`,
@@ -633,7 +633,7 @@ side (a stale web console bundle).
 `NOT_FOUND`, `METHOD_NOT_FOUND`, `UNAVAILABLE`, `RATE_LIMITED`,
 `INTERNAL_ERROR`, a long-standing code kept for existing clients
 (`QUEUE_FULL`, `GATEWAY_RESTARTING`, ...), or a namespaced domain code
-(`project.conflict`, `trading.operator_required`). The specific reason of a
+(`trading.operator_required`). The specific reason of a
 new error is in `details.code` (`PROTOCOL_MISMATCH`, `AUTH_RATE_LIMITED`,
 `REQUEST_START_TIMEOUT`, `QUEUE_FULL`, ...). `retryable: true` says trying
 again later can succeed.
@@ -656,26 +656,11 @@ reading, periodic refreshes (`tick`, `presence`, `health`) are dropped and
 their `seq` still consumed, so the client sees a gap and resynchronizes;
 anything else closes the socket with `1008` `slow consumer`.
 
-Projects (session groups with shared knowledge) have no REST route of their
-own: `projects.create` / `projects.list` / `projects.get` / `projects.update`
-are RPC methods (WebSocket, or `POST /api/v1/rpc`), `projects.delete` is
-WebSocket-only (params use `projectId`, `agentId`, `name`, `knowledge`;
-delete responds with `sessionsCleared` — sessions are detached, not deleted).
-`projects.update` writes only the fields you pass and accepts an optional
-`expectedUpdatedAt` (the `updatedAt` you last read): when the row changed in
-between, the call fails with code `project.conflict` instead of silently
-overwriting the other writer's edit.
-`sessions.create` accepts an optional `projectId`, `sessions.patch` moves a
-session with `projectId` (explicit `null` detaches), and `sessions.list`
-accepts a `projectId` filter and emits `project_id`/`projectId` on every row.
-Its answer carries `count` (rows returned) and `total` (sessions matching the
-`projectId` filter regardless of `limit`; equal to `count` when the page is not
-full).
+`sessions.list` returns `count` (rows returned) and `total` (all sessions before the limit).
 `sessions.patch` and `sessions.rename` on an ephemeral WebChat key
 (`agent:<id>:webchat:<suffix>`) that has no row yet create it first — the WebUI
 mints that key client-side and only sends it on the first message; every other
 key shape still fails with `NOT_FOUND`.
-Project CRUD broadcasts a `projects.changed` event to connected clients.
 
 ### Run lifecycle
 

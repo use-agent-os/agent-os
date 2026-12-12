@@ -46,7 +46,6 @@ export const NAVIGATION_CHORDS: readonly Chord[] = [
   chord('h', '/home', 'webPalette.navHome'),
   chord('i', '/inbox', 'webPalette.navInbox'),
   chord('s', '/sessions', 'webPalette.navSessions'),
-  chord('p', '/projects', 'webPalette.navProjects'),
   chord('u', '/usage', 'webPalette.navUsage'),
   chord('r', '/automations', 'webPalette.navAutomations'),
   chord(',', '/settings', 'webPalette.navSettings'),

@@ -39,7 +39,7 @@ const controls = (root: HTMLElement) =>
   within(root).getByRole('group', { name: 'Chat session controls' })
 
 beforeEach(() => {
-  answers = { 'sessions.list': { sessions: [{ key: KEY }] }, 'projects.list': { projects: [] } }
+  answers = { 'sessions.list': { sessions: [{ key: KEY }] } }
   rpc.call.mockClear()
   useConnection.getState().setState('connected')
   useGateway.setState({ status: { state: 'running', pid: 1, url: 'http://x', error: null } })
@@ -59,9 +59,6 @@ describe('ChatView header', () => {
     for (const name of ['New chat', 'Reset session', 'Export as Markdown']) {
       expect(within(group).getByRole('button', { name })).toBeInTheDocument()
     }
-    // The project chip comes along once the gateway lists the session.
-    const chip = await within(group).findByRole('button', { name: 'Project' })
-    expect(chip).toHaveAttribute('title', 'Add to project')
     expect(container.querySelector('.chat-desktop-header')).toBeNull()
     // The sidebar names the chat: the view keeps only its landmark heading.
     expect(screen.getAllByRole('heading').map((h) => h.textContent)).toEqual(['Chat'])
@@ -79,12 +76,10 @@ describe('ChatView header', () => {
   })
 
   // Nothing in an open chat said which agent answers it: the home's agent
-  // chip goes away with the first send. It now sits beside the project chip.
-  it('names the chat’s agent beside the project chip', async () => {
+  it('names the chat’s agent', async () => {
     answers['agents.list'] = { agents: [{ id: 'main', name: 'Main' }] }
     mount(slot)
     const group = controls(slot)
-    const project = await within(group).findByRole('button', { name: 'Project' })
     await waitFor(() =>
       expect(within(group).getByTestId('chat-agent-chip')).toHaveTextContent('Main'),
     )
@@ -94,8 +89,6 @@ describe('ChatView header', () => {
     // It only reads: the session key fixes the agent, so there is no menu.
     expect(chip.tagName).toBe('SPAN')
     expect(within(chip).queryByRole('button')).toBeNull()
-    // Left of the project chip, so the two read "agent · project".
-    expect(chip.compareDocumentPosition(project) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('falls back to the agent id while the registry has no name for it', async () => {
@@ -110,15 +103,6 @@ describe('ChatView header', () => {
     mount(slot)
     await waitFor(() => expect(rpc.call).toHaveBeenCalledWith('sessions.list', expect.anything()))
     expect(within(controls(slot)).queryByTestId('chat-agent-chip')).toBeNull()
-  })
-
-  it("hangs the project menu from the chip's right edge, into the pane", async () => {
-    mount(slot)
-    fireEvent.click(await within(controls(slot)).findByRole('button', { name: 'Project' }))
-    // The chip sits at the right of the strip with only the buttons after it:
-    // a 200 px menu grown rightwards from a short chip (align start) ran past
-    // the window's edge and scrolled the pane sideways.
-    expect(within(slot).getByRole('menu', { name: 'Project' })).toHaveAttribute('data-align', 'end')
   })
 
   it('keeps a row of its own when the route gives no slot (the desk)', () => {

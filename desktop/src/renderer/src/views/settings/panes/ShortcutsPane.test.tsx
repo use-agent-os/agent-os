@@ -5,6 +5,7 @@ import { ShortcutsPane } from './ShortcutsPane'
 describe('Settings › Shortcuts', () => {
   it('lists the workspace panel, Files and Browser keys in the App group', () => {
     render(<ShortcutsPane />)
+    expect(screen.queryByText(/project brief/i)).not.toBeInTheDocument()
     const combo = (label: string) =>
       screen.getByText(label).closest('.stg-keys__row')!.querySelector('.stg-keys__combo')!
     expect(combo('Show or hide the workspace panel')).toHaveAttribute('aria-label', '⌘ \\')

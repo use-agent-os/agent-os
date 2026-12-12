@@ -1578,47 +1578,6 @@ export function composerPlaceholder(input: {
   )
 }
 
-/* ── Project knowledge for the desk session ──────────────────────────────── */
-
-export const TRADING_PROJECT_NAME = 'Trading desk'
-
-export function tradingProjectKnowledge(ctx: {
-  wallets: readonly Wallet[]
-  chains: readonly number[]
-  limits: { thresholdUsd: number; dailyCapUsd: number } | null
-}): string {
-  // The primary is the wallet orders come from; the others exist only so a
-  // wallet the user names by label can be resolved. Listing them as peers
-  // invited the agent to "check the other wallet too".
-  const primary = ctx.wallets.find((w) => w.primary) ?? ctx.wallets[0] ?? null
-  const others = ctx.wallets.filter((w) => w !== primary)
-  const wallets = primary
-    ? [
-        `Primary wallet: ${primary.label} (${primary.address}). Every order comes from it unless the user names another wallet in this chat; do not read or report any other wallet's balance for an order.`,
-        others.length
-          ? `Other wallets, only when the user names them: ${others.map((w) => `${w.label} (${w.address})`).join('; ')}.`
-          : '',
-      ]
-        .filter(Boolean)
-        .join(' ')
-    : 'Wallets: none yet.'
-  const chains = (ctx.chains.length ? ctx.chains : CHAINS.map((c) => c.id))
-    .map((c) => chainName(c))
-    .join(', ')
-  const limits = ctx.limits
-    ? `Orders above ${formatUsd(ctx.limits.thresholdUsd)} wait for the user's approval; ${formatUsd(ctx.limits.dailyCapUsd)} per wallet per day.`
-    : ''
-  return [
-    'You are at the trading desk of the AgentOS desktop app. The user can see wallets, holdings and orders beside this chat.',
-    `${wallets} Chains: ${chains}.`,
-    'Use the wallet-trading skill: `agentos wallet …` and `agentos trade … --json`. Prefer `--wait` on swaps and report the order id, status and explorer link. A bridge between the two chains goes through `agentos trade bridge create` and always waits for the user.',
-    limits,
-    'Never bypass an approval; if the user rejects an order they will say why in this chat.',
-  ]
-    .filter(Boolean)
-    .join('\n')
-}
-
 /**
  * Keep a scrolling tab strip honest: `data-labels="off"` when the tabs with
  * their words do not fit (the icons stay, the title carries the word), and

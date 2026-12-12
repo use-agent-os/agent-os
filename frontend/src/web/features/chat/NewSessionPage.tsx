@@ -1,11 +1,9 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   AlertCircle,
   Check,
   Code2,
   FileText,
-  Folder,
-  FolderOpen,
   Globe,
   ListChecks,
   Loader2,
@@ -34,7 +32,6 @@ import { newIdempotencyKey } from '@/lib/ws-rpc'
 import { usePreferences } from '@/stores/preferences'
 import { useAttachments } from '@/views/chat/Attachments'
 import { outgoingAttachment, readPromptFromUrl } from '@/views/chat/logic'
-import { projectId, type RawProject } from '@/views/projects/logic'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -42,11 +39,10 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/web/components/ui/dropdown-menu'
 import { ErrorState } from '@/web/components/ui/states'
-import { createSessionOptimistic, useAgents, useProjectNames } from '@/web/shell/session-data'
+import { createSessionOptimistic, useAgents } from '@/web/shell/session-data'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { useShell } from '@/web/shell/shell-store'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
@@ -88,25 +84,6 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** The agent each project belongs to: a chat in a project starts under it. */
-function useProjectOwners() {
-  const rpc = useRpc()
-  return useQuery({
-    queryKey: ['projects', 'list', 'owners'],
-    queryFn: async (): Promise<Map<string, string>> => {
-      await rpc.waitForConnection()
-      const data = await rpc.call<{ projects?: RawProject[] }>('projects.list', {})
-      const owners = new Map<string, string>()
-      for (const p of data?.projects ?? []) {
-        const owner = String(p.agent_id || p.agentId || '')
-        if (projectId(p) && owner) owners.set(projectId(p), owner)
-      }
-      return owners
-    },
-    staleTime: 30_000,
-  })
-}
-
 /** A choice in a chip's menu: a check on the right of the chosen one. */
 function PickItem({ children, className, ...props }: ComponentProps<typeof DropdownMenuRadioItem>) {
   return (
@@ -121,7 +98,7 @@ function PickItem({ children, className, ...props }: ComponentProps<typeof Dropd
 
 /**
  * `/new` (chat spec "New session page"): the front door. A greeting over one
- * large composer whose toolbar carries the agent, project and model route as
+ * large composer whose toolbar carries the agent and model route as
  * menu chips, starter suggestions and keyboard hints. Start creates the session, sends
  * the message and opens it; on failure the draft and attachments stay and
  * the error shows.
@@ -132,14 +109,11 @@ export function NewSessionPage() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const agents = useAgents()
-  const projects = useProjectNames()
-  const owners = useProjectOwners()
   const activeAgent = useShell((s) => s.activeAgent)
   const connection = useDisplayedConnection()
   const sendShortcut = usePreferences((s) => s.sendShortcut)
   const touch = useMediaQuery('(pointer: coarse)')
   const [agent, setAgent] = useState<string | null>(params.get('agent'))
-  const [project, setProject] = useState<string>(params.get('project') ?? '')
   // `?prompt=` (the Skills page's Use) prefills the message once.
   const [text, setText] = useState(() => readPromptFromUrl(params.toString()) ?? '')
   useEffect(() => {
@@ -157,7 +131,6 @@ export function NewSessionPage() {
   const [created, setCreated] = useState<{
     key: string
     agent: string
-    project: string
     route: RouteChoice
   } | null>(null)
   const [route, setRoute] = useState<RouteChoice>(AUTO_ROUTE)
@@ -169,8 +142,6 @@ export function NewSessionPage() {
   // A chip's name is "<label>: <value>": the visible value is part of it.
   const agentLabelId = useId()
   const agentValueId = useId()
-  const projectLabelId = useId()
-  const projectValueId = useId()
   const reasonId = useId()
 
   // Grow with the content up to a cap, then scroll inside.
@@ -183,21 +154,12 @@ export function NewSessionPage() {
     el.style.overflowY = needed > MAX_HEIGHT_PX ? 'auto' : 'hidden'
   }, [text])
 
-  const loading = agents.isPending || projects.isPending
-  // A preselected agent or project (from the address, the switcher, the
-  // project's owner) counts only if it is still there.
+  const loading = agents.isPending
   const isAgent = (id: string | null | undefined): id is string =>
     Boolean(id) && Boolean(agents.data?.some((a) => a.id === id))
-  const chosenProject = project && projects.data?.has(project) ? project : ''
-  const chosenAgent =
-    [agent, owners.data?.get(chosenProject), activeAgent].find(isAgent) ??
-    agents.data?.[0]?.id ??
-    null
+  const chosenAgent = [agent, activeAgent].find(isAgent) ?? agents.data?.[0]?.id ?? null
   const agentName = agents.data?.find((a) => a.id === chosenAgent)?.name ?? chosenAgent
-  const projectName = chosenProject
-    ? (projects.data?.get(chosenProject) ?? chosenProject)
-    : t('webChat.newProjectNone')
-  const listError = agents.isError ? agents.error : projects.isError ? projects.error : null
+  const listError = agents.error
   const uploading = attachments.attachments.some(
     (a) => a.kind === 'uploading' || a.kind === 'inline_pending',
   )
@@ -214,8 +176,7 @@ export function NewSessionPage() {
   const quietReason =
     startGate.reason === t('webChat.emptyDraft') || startGate.reason === t('webChat.newLoading')
 
-  const ahead =
-    created && created.agent === chosenAgent && created.project === chosenProject ? created : null
+  const ahead = created && created.agent === chosenAgent ? created : null
   const createdKey = ahead?.key ?? null
 
   // The choices change under a session made ahead: Start makes another, and
@@ -229,22 +190,16 @@ export function NewSessionPage() {
     if (value !== chosenAgent) leaveCreated()
     setAgent(value)
   }
-  const chooseProject = (value: string) => {
-    if (value !== chosenProject) leaveCreated()
-    setProject(value)
-  }
 
-  const sessionFor = async (agentId: string, projectChoice: string): Promise<string> => {
+  const sessionFor = async (agentId: string): Promise<string> => {
     const key =
       createdKey ??
       (await createSessionOptimistic(rpc, queryClient, {
         agentId,
-        projectId: projectChoice || null,
       }))
     setCreated({
       key,
       agent: agentId,
-      project: projectChoice,
       route: ahead?.route ?? AUTO_ROUTE,
     })
     return key
@@ -258,7 +213,7 @@ export function NewSessionPage() {
     setError(null)
     let key: string
     try {
-      key = await sessionFor(chosenAgent, chosenProject)
+      key = await sessionFor(chosenAgent)
     } catch (e) {
       setError(t('webChat.newFailed', { message: errorMessage(e) }))
       setUnlocking(false)
@@ -280,12 +235,12 @@ export function NewSessionPage() {
     setBusy(true)
     setError(null)
     try {
-      const key = await sessionFor(chosenAgent, chosenProject)
+      const key = await sessionFor(chosenAgent)
       // Before the message, or its turn would run on another model; a route
       // the gateway refuses stops here with the reason.
       if (route !== (ahead?.route ?? AUTO_ROUTE)) {
         await applyRoute(rpc, key, route)
-        setCreated({ key, agent: chosenAgent, project: chosenProject, route })
+        setCreated({ key, agent: chosenAgent, route })
       }
       const payload = await attachments.normalizeForSend(text, false)
       const message = payload?.text.trim() || t('webChat.attachmentsPrompt')
@@ -367,12 +322,11 @@ export function NewSessionPage() {
         <div className="flex w-full flex-col items-center gap-3">
           {listError ? (
             <ErrorState
-              title={agents.isError ? t('webChat.newAgentsFailed') : t('webChat.newProjectsFailed')}
+              title={t('webChat.newAgentsFailed')}
               message={errorMessage(listError)}
-              retrying={agents.isFetching || projects.isFetching}
+              retrying={agents.isFetching}
               onRetry={() => {
                 if (agents.isError) void agents.refetch()
-                if (projects.isError) void projects.refetch()
               }}
               className="w-full"
             />
@@ -462,42 +416,6 @@ export function NewSessionPage() {
                       <PickItem key={a.id} value={a.id}>
                         <AgentAvatar size={20} />
                         <span className="truncate">{a.name}</span>
-                      </PickItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild disabled={loading || unlocking}>
-                  <ToolbarChip
-                    aria-labelledby={`${projectLabelId} ${projectValueId}`}
-                    collapse
-                    icon={chosenProject ? <FolderOpen aria-hidden /> : <Folder aria-hidden />}
-                    label={
-                      <span>
-                        <span id={projectLabelId} className="sr-only">
-                          {`${t('webChat.newProject')}:`}
-                        </span>
-                        <span id={projectValueId}>{projectName}</span>
-                      </span>
-                    }
-                  />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  className="chat-menu max-h-80 min-w-56 overflow-y-auto"
-                >
-                  <DropdownMenuLabel>{t('webChat.newProject')}</DropdownMenuLabel>
-                  <DropdownMenuRadioGroup value={chosenProject} onValueChange={chooseProject}>
-                    <PickItem value="">
-                      <Folder aria-hidden />
-                      {t('webChat.newProjectNone')}
-                    </PickItem>
-                    {projects.data?.size ? <DropdownMenuSeparator /> : null}
-                    {[...(projects.data ?? new Map<string, string>())].map(([id, name]) => (
-                      <PickItem key={id} value={id}>
-                        <FolderOpen aria-hidden />
-                        <span className="truncate">{name}</span>
                       </PickItem>
                     ))}
                   </DropdownMenuRadioGroup>

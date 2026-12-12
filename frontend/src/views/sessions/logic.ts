@@ -27,8 +27,6 @@ export interface RawSession {
   display_name?: string
   displayName?: string
   subject?: string
-  project_id?: string | null
-  projectId?: string | null
   derived_title?: string
   derivedTitle?: string
   /** Pinned to the top of the session lists (stored on the gateway). */
@@ -56,7 +54,7 @@ export interface AgentEntry {
 export type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'dim'
 
 /** Page size the WebUI asks sessions.list for. Larger than the CLI default
- * (50) because the Sessions and Projects views render, filter and count the
+ * (50) because the Sessions view renders, filters and counts the
  * whole list client-side and share the ['sessions'] query cache, so both
  * callers must request the same window or the cache flips between two
  * different truncations depending on which view loaded first. */

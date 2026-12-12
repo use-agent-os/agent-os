@@ -1206,6 +1206,21 @@ class TradingService:
         result = repair()
         return str(result) if result else None
 
+    def agent_context(self) -> str:
+        """Current desk metadata only. Never query RPCs or unlock a wallet here."""
+        primary, wallets = self.vault.wallet_snapshot()
+        limits = self._limits_dict()
+        return json.dumps(
+            {
+                "primaryWallet": primary,
+                "wallets": [{"label": w.label, "address": w.address} for w in wallets],
+                "chains": [chain.name for chain in self.chains()],
+                "approvalThresholdUsd": limits["approvalThresholdUsd"],
+                "dailyCapUsd": limits["dailyCapUsd"],
+            },
+            ensure_ascii=False,
+        )
+
     def _limits_dict(self) -> dict[str, Any]:
         return {
             "approvalThresholdUsd": float(getattr(self.config, "approval_threshold_usd", 100.0)),

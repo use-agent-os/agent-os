@@ -3,7 +3,7 @@ import './acp.css'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useLocation, useNavigate, useParams } from 'react-router'
+import { useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { ArrowDown, Download, RotateCcw, SquarePen, Terminal, X } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -48,7 +48,6 @@ import { useQuickAskSend } from '~/lib/use-quick-ask'
 import { ease, spring } from '~/lib/motion'
 import { NEW_SESSION_DRAFT, useComposerDrafts } from '~/stores/composer-drafts'
 import { useGateway } from '~/stores/gateway'
-import { invalidateProjects } from '~/stores/projects'
 import { gatedCall } from '~/stores/trading'
 import { useTradingUi } from '~/stores/trading-ui'
 import { useLive } from '~/stores/live'
@@ -59,10 +58,9 @@ import { useWorkspacePanel } from '~/stores/workspace-panel'
 import { configuredProvider } from '@/views/setup/logic'
 import { useConfigSnapshot } from '~/views/settings/use-snapshot'
 import { AcpSessionBar } from './AcpSessionBar'
-import { DEFAULT_AGENT, freshSessionKey, homeProjectFromState } from './home-targets'
+import { DEFAULT_AGENT, freshSessionKey } from './home-targets'
 import { NewChatTargets } from './NewChatTargets'
 import { AgentChip } from './AgentChip'
-import { ProjectChip } from './ProjectChip'
 import { useToolRunFold } from './tool-run-fold'
 import { useAcpSession } from './useAcpSession'
 import { useDeskInstruments, type DeskProps } from '~/views/trading/desk/useDeskInstruments'
@@ -193,55 +191,18 @@ function ConnectedChat({
   // one the gateway creates lazily on the first chat.send. Landing back on the
   // keyless route (New session) must mint another fresh key, which is state
   // derived from the previous param: adjusted during render, not in an effect.
-  // A project's "New chat" lands here keyless, its project and that project's
-  // agent in the navigation's state (homeProjectState): the home opens on them.
-  const location = useLocation()
-  const [arrival] = useState(() => (paramKey ? null : homeProjectFromState(location.state)))
-  const [freshKey, setFreshKey] = useState(() =>
-    arrival ? freshSessionKey(arrival.agentId) : genSessionKey(DEFAULT_AGENT_KEY),
-  )
+  const [freshKey, setFreshKey] = useState(() => genSessionKey(DEFAULT_AGENT_KEY))
   const [prevParamKey, setPrevParamKey] = useState(paramKey)
-  const [prevLocationKey, setPrevLocationKey] = useState(location.key)
-  // What the home's chips chose for the chat about to start (NewChatTargets).
-  // The agent is the fresh key's own, so it carries over to the next new chat;
-  // the project is one chat's, and every return to the home starts unfiled.
-  const [agentPicked, setAgentPicked] = useState(false)
-  const [homeProject, setHomeProject] = useState<{ id: string; name: string } | null>(
-    () => arrival?.project ?? null,
-  )
   if (prevParamKey !== paramKey) {
     setPrevParamKey(paramKey)
     if (!paramKey) {
-      // An agent that only came with the last chat's project goes with it.
-      setFreshKey((prev) => genSessionKey(agentPicked ? prev : DEFAULT_AGENT_KEY))
-      setHomeProject(null)
-    }
-  }
-  // After the reset above, so a project's "New chat" from an open chat keeps
-  // its project. Also when the home is already on screen (same keyless route).
-  if (prevLocationKey !== location.key) {
-    setPrevLocationKey(location.key)
-    const asked = paramKey ? null : homeProjectFromState(location.state)
-    if (asked) {
-      setAgentPicked(false)
-      setHomeProject(asked.project)
-      setFreshKey(freshSessionKey(asked.agentId))
+      setFreshKey((prev) => genSessionKey(prev))
     }
   }
   const sessionKey = paramKey || freshKey
   const pickHomeAgent = useCallback((agent: string) => {
-    setAgentPicked(true)
     setFreshKey(freshSessionKey(agent))
   }, [])
-  // A project brings its own agent, unless the user already chose one.
-  const pickHomeProject = useCallback(
-    (project: { id: string; name: string } | null, owner: string) => {
-      setHomeProject(project)
-      if (agentPicked) return
-      setFreshKey((prev) => (agentIdFromSessionKey(prev) === owner ? prev : freshSessionKey(owner)))
-    },
-    [agentPicked],
-  )
   // The keyless home docks its composer on the first send, before the route
   // catches up; a keyed route is docked from the start.
   const [startedKey, setStartedKey] = useState('')
@@ -566,8 +527,7 @@ function ConnectedChat({
 
   const pendingIntentRef = useRef<string | null>(null)
   // `new_chat` belongs to the keyless home's fresh key. This view stays
-  // mounted across sessions, so landing on a keyed one (a sidebar session, the
-  // desk project's New chat, which creates its row first) must drop it, or
+  // mounted across sessions, so landing on a keyed session must drop it, or
   // the first send there is rejected as a session_key conflict (#3612). The
   // home's own first send consumes the intent before it gives the key a URL.
   useEffect(() => {
@@ -659,29 +619,6 @@ function ConnectedChat({
     onRouteHoldChange: route.reload,
   })
 
-  // The home's first send into a chosen project. The gateway creates a chat
-  // on its first message; filing it first (`sessions.patch` creates the row
-  // of a fresh webchat key) means that very turn already reads the project's
-  // brief. True when the row now exists: the send must not ask for a new one.
-  // A refusal does not hold the message back; it is sent unfiled, and says so.
-  const projectsClient = useQueryClient()
-  const fileHomeChat = useCallback(async (): Promise<boolean> => {
-    if (docked || desk || !homeProject) return false
-    try {
-      await rpc.call('sessions.patch', { key: sessionKey, projectId: homeProject.id })
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err)
-      toast.warning(`${t('chat.home.fileFailed')} ${homeProject.name}: ${reason}`, {
-        id: 'chat-home-file',
-      })
-      return false
-    }
-    // The new chat shows under its folder in the sidebar.
-    useUi.getState().setFolderOpen(homeProject.id, true)
-    invalidateProjects(projectsClient)
-    return true
-  }, [docked, desk, homeProject, rpc, sessionKey, projectsClient])
-
   const onComposerSend = useCallback(
     async (rawText: string) => {
       if (acpClosedReason) return
@@ -730,8 +667,7 @@ function ConnectedChat({
       }
 
       setComposerValue('')
-      const filed = await fileHomeChat()
-      const intent = filed ? null : pendingIntentRef.current
+      const intent = pendingIntentRef.current
       pendingIntentRef.current = null
       send(outText, normalized.attachments, intent)
       attachments.clear()
@@ -753,7 +689,6 @@ function ConnectedChat({
       docked,
       navigate,
       sessionKey,
-      fileHomeChat,
     ],
   )
 
@@ -817,7 +752,6 @@ function ConnectedChat({
         },
       })
       if (!normalized) return
-      await fileHomeChat()
       send(normalized.text, normalized.attachments, null)
       if (!docked) {
         // The draft left in the home's composer goes with the session.
@@ -833,7 +767,6 @@ function ConnectedChat({
       busy,
       docked,
       executeSlash,
-      fileHomeChat,
       isCompactInFlightForCurrentSession,
       navigate,
       pending,
@@ -847,20 +780,12 @@ function ConnectedChat({
     send: (text) => void sendQuickAsk(text),
   })
 
-  // The desk's own way in: a rejection reason, a mission prompt. The first
-  // send of each session files it into the "Trading desk" project; this view
-  // stays mounted across "Start fresh", so "first" is per key, not per mount.
-  const deskSentFor = useRef('')
   const deskSendText = useCallback(
     (text: string) => {
       send(text, [], pendingIntentRef.current)
       pendingIntentRef.current = null
-      if (desk && deskSentFor.current !== sessionKey) {
-        deskSentFor.current = sessionKey
-        desk.onFirstSend()
-      }
     },
-    [send, desk, sessionKey],
+    [send],
   )
   const deskSubmitText = useCallback((text: string) => void onComposerSend(text), [onComposerSend])
   // While a turn streams a direct send is dropped, so a message the agent
@@ -897,13 +822,6 @@ function ConnectedChat({
     setFocusOrderId,
     ownOrderIds,
   })
-  useEffect(() => {
-    // Any send from the desk's composer counts as its first send too. The
-    // history is per session and holds only this session's sends.
-    if (!desk || deskSentFor.current === sessionKey || history.length === 0) return
-    deskSentFor.current = sessionKey
-    desk.onFirstSend()
-  }, [history, desk, sessionKey])
 
   const onSlashKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean =>
@@ -1024,7 +942,6 @@ function ConnectedChat({
     <div className="chat-desktop-actions" role="group" aria-label={tw('chat.sessionControls')}>
       {/* At the desk the agent is always the desk's own (TRADING_AGENT_ID). */}
       {desk ? null : <AgentChip sessionKey={sessionKey} />}
-      <ProjectChip sessionKey={sessionKey} />
       {runState.status !== 'idle' ? (
         <span
           className="chat-desktop-actions__state"
@@ -1182,14 +1099,7 @@ function ConnectedChat({
               disabledReason={acpClosedReason}
               draftKey={paramKey || NEW_SESSION_DRAFT}
             />
-            {!docked && !desk ? (
-              <NewChatTargets
-                agentId={agentId}
-                project={homeProject?.id ?? ''}
-                onAgent={pickHomeAgent}
-                onProject={pickHomeProject}
-              />
-            ) : null}
+            {!docked && !desk ? <NewChatTargets agentId={agentId} onAgent={pickHomeAgent} /> : null}
           </motion.div>
         </motion.div>
       </div>

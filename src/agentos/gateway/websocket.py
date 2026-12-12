@@ -1738,7 +1738,6 @@ CONCURRENT_READ_METHODS: frozenset[str] = frozenset(
         "doctor.status",
         "health",
         "models.list",
-        "projects.list",
         "providers.status",
         "sessions.list",
         "sessions.preview",

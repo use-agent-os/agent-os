@@ -67,8 +67,6 @@ export interface DeskProps {
   limits: Limits | null
   /** The desk's missions, bound once by the frame (the strip reads them too). */
   missions: MissionsApi
-  /** After the first send: files the session into the desk project. */
-  onFirstSend: () => void
   /** Start over in a fresh desk chat. */
   onStartFresh: () => void
   onOpenBookTab: (tab: BookTab) => void

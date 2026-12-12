@@ -11,8 +11,8 @@ Data dependencies between the pre-provider stages of ``TurnRunner._run_turn``
 * proactive recall (``agentos.memory.active_recall``): runtime_message ->
   the ``Recalled Memory`` block. Index search, plus one bounded model call
   when the message asks about the past.
-* project knowledge: session_key -> the ``Project Knowledge`` block of
-  extra_prompt_context. One session + one project row read.
+* trading context: agent_id -> the ``Trading Context`` block of
+  extra_prompt_context. Read live wallet metadata for the trading agent.
 * ``hydrate_loaded_tools``: session_key -> the process-wide deferred-tool set
   that ``ProviderAndToolsStage`` reads, so it must finish before that stage.
 * ``ProviderAndToolsStage``: tool_context -> provider, selector, tool_defs.
@@ -29,7 +29,7 @@ Data dependencies between the pre-provider stages of ``TurnRunner._run_turn``
 * ``HistoryLoadStage``: agent -> history (transcript read).
 * ``AttachmentStage``: post-pipeline message, attachments -> extra messages.
 
-So recall, project knowledge, hydrate, the router-context read and the memory
+So recall, trading context, hydrate, the router-context read and the memory
 warm are mutually independent and can all start right after ``InputStage``;
 the warm only has to be done before the snapshot capture. (The one visible
 difference: a turn that fails before ``AgentBootstrapStage``, e.g. "no
@@ -56,7 +56,7 @@ T = TypeVar("T")
 
 MEMORY_CONTEXT_KEY = "Memory Context"
 RECALLED_MEMORY_KEY = "Recalled Memory"
-PROJECT_KNOWLEDGE_KEY = "Project Knowledge"
+TRADING_CONTEXT_KEY = "Trading Context"
 
 
 def merge_extra_context_block(
@@ -186,7 +186,7 @@ class PreProviderIO:
     them start immediately as tasks; in serial mode nothing starts until the
     accessor for it is awaited, which reproduces the old call order exactly.
     Results are always *applied* in the serial order (recall block, then
-    project knowledge), so the extra prompt context is byte-identical.
+    trading context), so the extra prompt context is byte-identical.
 
     Tasks whose turn ends before they are awaited (an early error return, a
     cancelled turn) are read-only or idempotent; they run to completion and
@@ -198,7 +198,7 @@ class PreProviderIO:
         *,
         concurrent: bool,
         recall: Callable[[], Coroutine[Any, Any, str]] | None,
-        project_knowledge: Callable[[], Coroutine[Any, Any, str | None]],
+        trading_context: Callable[[], Coroutine[Any, Any, str | None]],
         hydrate_tools: Callable[[], Coroutine[Any, Any, Any]],
         router_context: Callable[[], Coroutine[Any, Any, dict[str, Any]]] | None = None,
         memory_warm: Callable[[], Coroutine[Any, Any, None]] | None = None,
@@ -207,7 +207,7 @@ class PreProviderIO:
         self._concurrent = concurrent
         self._recall = recall
         self._active_recall = active_recall
-        self._project_knowledge = project_knowledge
+        self._trading_context = trading_context
         self._hydrate_tools = hydrate_tools
         self._router_context = router_context
         self._tasks: dict[str, asyncio.Task[Any]] = {}
@@ -216,7 +216,7 @@ class PreProviderIO:
                 self._start("recall", recall)
             if active_recall is not None:
                 self._start("active_recall", active_recall)
-            self._start("project_knowledge", project_knowledge)
+            self._start("trading_context", trading_context)
             self._start("hydrate_tools", hydrate_tools)
             if router_context is not None:
                 self._start("router_context", router_context)
@@ -244,15 +244,15 @@ class PreProviderIO:
         self,
         extra_context: dict[str, str] | None,
     ) -> dict[str, str] | None:
-        """Apply the provider recall, proactive recall, then project-knowledge blocks."""
+        """Apply the provider recall, proactive recall, then trading context blocks."""
         if self._recall is not None:
             block = await self._take("recall", self._recall)
             extra_context = merge_extra_context_block(extra_context, MEMORY_CONTEXT_KEY, block)
         if self._active_recall is not None:
             block = await self._take("active_recall", self._active_recall)
             extra_context = merge_extra_context_block(extra_context, RECALLED_MEMORY_KEY, block)
-        knowledge = await self._take("project_knowledge", self._project_knowledge)
-        return merge_extra_context_block(extra_context, PROJECT_KNOWLEDGE_KEY, knowledge)
+        snapshot = await self._take("trading_context", self._trading_context)
+        return merge_extra_context_block(extra_context, TRADING_CONTEXT_KEY, snapshot)
 
     async def hydrate_tools(self) -> None:
         await self._take("hydrate_tools", self._hydrate_tools)

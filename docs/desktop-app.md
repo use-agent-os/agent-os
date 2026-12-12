@@ -4,7 +4,7 @@ AgentOS App is the native desktop app for macOS 13 or newer, on Apple silicon
 and Intel. It installs the engine for you, starts and supervises the local
 gateway, and gives you chat and the Trading Desk in one window. It talks to
 the same gateway as the [Web UI](web-ui.md) and the [CLI](cli.md), so
-sessions, projects, approvals and scheduled jobs are shared between all
+sessions, approvals and scheduled jobs are shared between all
 three.
 
 ## Install
@@ -89,35 +89,20 @@ The mode pill at the top of the window reads **Chat | Trade** (⌘⇧T switches)
   history and allowances. See [Trading](features/trading.md).
 
 The pill enters Trade at your newest desk chat. Any chat with the trading
-agent, started from Trade or with the **+** on the Trading desk project folder,
-opens in Trade when you pick it in the sidebar; every other chat opens in Chat.
+agent opens in Trade when you pick it in the sidebar; every other chat opens in Chat.
 
 The strip next to the pill shows **AWAITING** while a decision is waiting
 for you and **RUNNING** while a mission is in flight.
 
-### Agent and project of a new chat
+### Choosing an agent
 
-On the Chat home, two chips sit under the composer until the first message:
+Before the first message, the Agent menu under the composer lists available
+agents and opens **Manage agents…** in Settings. The choice carries over to
+the next new chat. The chat header shows who answers the current session.
 
-- **Agent** is who answers the chat about to start. Its menu lists your
-  agents and ends with **Manage agents…**, which opens Settings › Agents.
-  The agent you pick stays for the next new chat.
-- **Project** is where the chat is filed: **No project**, one of your
-  projects, or **New project in sidebar**. Picking a project also switches to
-  that project's agent, unless you already picked an agent yourself. The chat
-  is filed before its first message is sent, so that first reply already
-  reads the project's brief. If the gateway refuses the filing, the message is
-  still sent and a notice says the chat was not filed.
-
-A project's **New chat** (the `+` on its sidebar folder, the folder's
-right-click menu, or the button on its page) opens this home with that project
-and its agent already chosen; either can still be changed. Nothing is created
-until the first message, so a New chat you leave unsent does not stay in the
-folder.
-
-Once the chat has started the chips are gone. The chat's header names its
-agent, and its project chip moves it to another project. The Trading desk's
-project is not offered here: its chats start from Trade.
+Trading chats start from Trade. At the start of each turn, the gateway reads
+the current primary wallet, wallet addresses and labels, supported chains and
+limits. Adding or removing wallets takes effect on the next turn in the same chat.
 
 ### Run modes
 
@@ -158,26 +143,17 @@ protocols are listed only. See [the liquidity book](lp-book.md).
 
 ## Sidebar
 
-The sidebar lists your sessions, grouped by Today, Yesterday and This week,
-with project folders above them.
+The sidebar groups sessions by date by default.
 
-- **Projects** are folders. Drag a session onto a folder to file it there
-  (onto the "Sessions" header to unfile it). The `+` just left of a folder's
-  chat count opens a new chat in that project with its agent, both still
-  changeable (see [Agent and project of a new chat](#agent-and-project-of-a-new-chat));
-  it appears on hover or keyboard focus. Click a folder to open its page, where the title
-  renames on click and the shared brief saves itself (⌘S saves now). See
-  [Projects](sessions.md#projects-group-sessions-and-share-knowledge).
 - **Session names** come from the first message, whether the chat started
   here, in the Web UI or in a channel such as Telegram. A name you set is
   never overwritten. See [Session titles](configuration.md#session-titles).
 - **Right-click a session** to rename, pin, mark as unread, export as
-  Markdown, move it to a project, archive or delete it.
+  Markdown, archive or delete it.
 - **Pinned** sessions sit in their own section at the top of the sidebar,
-  above Projects. Right-click a session and choose **Pin** (or **Unpin**), or
+  above the other conversations. Right-click a session and choose **Pin** (or **Unpin**), or
   ask the agent in chat ("pin this session"). Pins are stored on the gateway,
-  so the Web UI shows the same ones; a pinned session filed in a project
-  appears both on top and in its folder. See
+  so the Web UI shows the same ones. See
   [Pin a Session](sessions.md#pin-a-session).
 
 ### Subagents under their session
@@ -243,17 +219,13 @@ font and native scrollbars are not in them.
   session.
 - **Everything else works on a nested row as on any other**: the right-click
   menu, renaming (the field starts from the label the row shows; leaving it
-  as it is renames nothing), dragging onto a project folder, ⌘- and ⇧-click
+  as it is renames nothing), ⌘- and ⇧-click
   (a range runs over the rows as drawn, open subagents included; closing a
   session deselects the subagents it hides). Deleting a session deletes that
   session only, as before: its subagents become rows of their own.
-- **Where a family is listed** follows its top-level session: its date
-  section, its project folder (a folder counts conversations, not their
-  subagents). A subagent you pin, or file in a different project, is shown
-  there instead of under its session, and one whose session is not among the
-  200 the sidebar loads is a row of its own; each still shows its avatar, its
-  label and its state. Dragging a subagent that sits under its session onto
-  "Sessions" leaves it where it is.
+- **Where a family is listed** follows its top-level session. A pinned subagent
+  appears under Pinned. A subagent whose parent is outside the loaded list
+  appears as its own row.
 
   ![A pinned subagent under Pinned, with its avatar, label and state](assets/session-tree/desktop-session-tree-pinned-dark.png)
 
@@ -262,7 +234,7 @@ font and native scrollbars are not in them.
 | Action | Effect |
 | --- | --- |
 | ⌘-click | Add or remove one row from the selection. |
-| ⇧-click | Select the range from the last row clicked, in the order shown (chats inside open project folders and under open sessions included). |
+| ⇧-click | Select the range from the last row clicked, in the order shown (chats under open sessions included). |
 | ⌘A | Select every row shown. |
 | Escape | Clear the selection. |
 
@@ -295,7 +267,7 @@ types.
   click the edge to step through 340, 440 and 760 px, or focus it and use the
   arrow keys (⇧ for bigger steps, Home and End for the limits). The chat never
   gets narrower than 560 px: when the window is too narrow for both, at the
-  desk (Trading mode), on a Flows or project page, or when you press
+  desk (Trading mode), on a Flows page, or when you press
   **Expand over the window**, the panel is shown as a sheet over the window
   instead. **Dock beside the chat** puts it back, and so does Escape when
   you were the one who expanded it. A sheet that is there for lack of room
@@ -758,7 +730,6 @@ sheets (Skills, Scheduled jobs, the trading desk) keep keys of their own.
 | Return (or ⌘Return) | Send; the other key adds a new line (Settings › Behaviour) |
 | ↑ / ↓ | Previous or next message you sent |
 | / | Slash commands |
-| ⌘S | Save a project brief now |
 | ⌘Return (Trade) | Press the focused ticket's, sheet's or card's action: review, swap, bridge, send, approve (never a destructive button) |
 
 ## Troubleshooting

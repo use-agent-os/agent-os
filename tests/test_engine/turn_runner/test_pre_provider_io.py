@@ -5,7 +5,7 @@ in serial mode, and are applied in the same order either way. ``RecallBudget``
 turns a slow recall into "no recall this turn" without cancelling it.
 
 Turn level: a real ``TurnRunner`` + ``SessionManager`` drives three turns with
-project knowledge, an external memory provider, a memory sync manager and the
+trading context, an external memory provider, a memory sync manager and the
 router context read all active, once with ``concurrent_turn_setup`` on and once
 off, and the provider must receive byte-identical requests.
 
@@ -31,7 +31,7 @@ from agentos.engine.turn_runner.agent_bootstrap_stage import (
 )
 from agentos.engine.turn_runner.pre_provider_io import (
     MEMORY_CONTEXT_KEY,
-    PROJECT_KNOWLEDGE_KEY,
+    TRADING_CONTEXT_KEY,
     PreProviderIO,
     RecallBudget,
 )
@@ -201,7 +201,7 @@ def _recording_io(*, concurrent: bool, started: list[str], gate: asyncio.Event |
     return PreProviderIO(
         concurrent=concurrent,
         recall=lambda: piece("recall", "RECALL"),
-        project_knowledge=lambda: piece("project_knowledge", "KNOWLEDGE"),
+        trading_context=lambda: piece("trading_context", "KNOWLEDGE"),
         hydrate_tools=lambda: piece("hydrate_tools", ["t"]),
         router_context=lambda: piece("router_context", {"prev_assistant_text": "x"}),
         memory_warm=lambda: piece("memory_warm", None),
@@ -216,13 +216,13 @@ async def test_concurrent_mode_starts_every_read_before_any_is_awaited() -> None
     assert sorted(started) == [
         "hydrate_tools",
         "memory_warm",
-        "project_knowledge",
         "recall",
         "router_context",
+        "trading_context",
     ]
     gate.set()
     extra = await io.extra_prompt_context({"Base": "b"})
-    assert list(extra or {}) == ["Base", MEMORY_CONTEXT_KEY, PROJECT_KNOWLEDGE_KEY]
+    assert list(extra or {}) == ["Base", MEMORY_CONTEXT_KEY, TRADING_CONTEXT_KEY]
     await io.hydrate_tools()
     router = io.router_context()
     assert router is not None
@@ -236,7 +236,7 @@ async def test_serial_mode_keeps_the_old_order_and_fetches_router_context_in_sta
     assert started == []
     await io.extra_prompt_context(None)
     await io.hydrate_tools()
-    assert started == ["recall", "project_knowledge", "hydrate_tools"]
+    assert started == ["recall", "trading_context", "hydrate_tools"]
     assert io.router_context() is None
     assert io.memory_warm() is None
     assert "memory_warm" not in started
@@ -262,7 +262,7 @@ async def test_empty_blocks_leave_the_context_object_untouched() -> None:
         io = PreProviderIO(
             concurrent=concurrent,
             recall=empty,
-            project_knowledge=none,
+            trading_context=none,
             hydrate_tools=none,
         )
         base = {"Base": "b"}
@@ -462,17 +462,19 @@ async def _drive_three_turns(
         manager = SessionManager(
             storage, inject_time_prefix=False, checkpoint_workspace_dir=tmp_path
         )
-        project = await manager.create_project("main", "Research", knowledge="Alpha facts.")
-        await manager.create(KEY, agent_id="main", project_id=project["project_id"])
+        desk_key = "agent:trading:webchat:preprovider"
+        await manager.create(desk_key, agent_id="trading")
         provider = _RecordingProvider()
         memory_manager = MemoryProviderManager()
         assert memory_manager.add_provider(_RecallProvider())
         sync_manager = _SyncManager()
+        snapshots = iter(["Wallet A", "Wallet B", "No wallets"])
         runner = TurnRunner(
+            trading_context=lambda: next(snapshots),
             provider_selector=_Selector(provider),
             session_manager=manager,
-            memory_provider_managers={"main": memory_manager},
-            memory_sync_managers={"main": sync_manager},
+            memory_provider_managers={"trading": memory_manager},
+            memory_sync_managers={"trading": sync_manager},
             config=GatewayConfig(
                 workspace_dir=str(tmp_path),
                 attachments=AttachmentsConfig(media_root=str(tmp_path / "media")),
@@ -481,11 +483,11 @@ async def _drive_three_turns(
             ),
         )
         for text in ("first question", "second question", "third question"):
-            await manager.append_message(KEY, "user", text)
+            await manager.append_message(desk_key, "user", text)
             async for _ in runner.run(
                 text,
-                KEY,
-                agent_id="main",
+                desk_key,
+                agent_id="trading",
                 tool_context=ToolContext(caller_kind=CallerKind.WEB, workspace_dir=str(tmp_path)),
                 history_has_persisted_user=True,
                 no_memory_capture=True,
@@ -534,10 +536,13 @@ async def test_concurrent_setup_sends_byte_identical_requests(
     # The pieces that were overlapped really reached the prompt.
     last = json.dumps(concurrent.requests[-1])
     assert "recalled for: third question" in last
-    assert "Alpha facts." in last
     # One warm per turn either way (the second and later are no-ops in the
     # real manager); never a doubled call from the early start.
-    assert concurrent_sync.warmed == serial_sync.warmed == [KEY, KEY, KEY]
+    assert concurrent_sync.warmed == serial_sync.warmed == ["agent:trading:webchat:preprovider"] * 3
+    for request, expected in zip(
+        concurrent.requests, ("Wallet A", "Wallet B", "No wallets"), strict=True
+    ):
+        assert expected in json.dumps(request)
 
 
 async def test_slow_recall_does_not_hold_the_turn(tmp_path: Path) -> None:

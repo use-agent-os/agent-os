@@ -139,7 +139,7 @@ The console is chat-first. On screens wider than 768 px it has three columns:
   status menu (connection state, theme, keyboard shortcuts, Settings).
 - **List pane**: the Sessions list or the Pages catalog. The catalog is a
   compact list in two groups (Overview: Home, Usage, Trading, Inbox, Settings;
-  Work: Sessions, Projects, Scheduled jobs); Sessions shows the session count
+  Work: Sessions, Scheduled jobs); Sessions shows the session count
   (with a live dot while one runs) and Inbox how many items wait. Arrow
   keys, Home and End move between its links. Activate the selected
   view's button again, or press Ctrl+B (⌘B on macOS), to collapse it. Drag its
@@ -151,18 +151,16 @@ The console is chat-first. On screens wider than 768 px it has three columns:
 - **Main area**: the current route.
 
 The Sessions list shows every session from `sessions.list`, grouped **By date**
-(Pinned, Today, Yesterday, Previous 7 days, Older) or **By project** (Pinned,
-one section per project, No project). Each row is a link, so a middle-click or
+(Pinned, Today, Yesterday, Previous 7 days, Older). Each row is a link, so a middle-click or
 Ctrl/⌘-click opens the session in a new tab. A row shows the session's title
 (its name, else its derived title; an unnamed session reads "New conversation"
 with its short id beside the agent), its channel as an icon, its agent and when
 it was last updated, plus a running indicator while a task is queued or
 running. The filter box matches titles and keys (and a subagent's label); the
-filter menu narrows by agent, channel or project; **Clear filters** resets them
+filter menu narrows by agent or channel; **Clear filters** resets them
 all. A row's ⋯ menu
 (also right-click, or Shift+F10 on a focused row) holds Open in new tab, Rename,
-Pin/Unpin (and Move up/down for pinned rows, which can also be dragged), Move to
-project, Reset and Delete (both confirmed first), Export as Markdown and Copy
+Pin/Unpin (and Move up/down for pinned rows, which can also be dragged), Reset and Delete (both confirmed first), Export as Markdown and Copy
 session key. The list refreshes on `sessions.changed` and every 5 seconds while the
 tab is visible. Pins are stored on the gateway (`sessions.pin`), so the desktop
 app, `agentos sessions pin` and the agent's `session_pin` tool share one Pinned
@@ -196,7 +194,7 @@ entry carries neither a name nor a task keeps the title it had.
   to its sibling opens the parent again. What is open is not stored: a fresh
   load starts closed, apart from the open session's parents.
 - **Filters keep the tree.** A child that matches the filter box or the
-  filter menu (agent, channel, project) stays under its parent, which is kept
+  filter menu (agent, channel) stays under its parent, which is kept
   to carry it even when it does not match itself, and opened; children that
   do not match are left out, and the count is of what is shown. A parent
   closed by hand under a filter is closed for that filter: change the filter
@@ -207,7 +205,7 @@ entry carries neither a name nor a task keeps the title it had.
 - **What stays top-level.** A session without a parent link is an ordinary
   row, as before. A child whose parent is not among the loaded sessions (or
   was deleted) is a top-level row too, and still shows its avatar, its label
-  and its state. Sections, pins and project grouping place a family by its
+  and its state. Sections and pins place a family by its
   top-level session.
 - The avatar and badge are loaded the first time a subagent's row is drawn,
   as a rule when a parent is opened (the row shows the channel tile for that
@@ -248,8 +246,6 @@ deep links, through reload and browser history.
 | `/new` | New session. |
 | `/home` | Home: readiness, usage and live gateway activity. |
 | `/sessions` | Sessions: search, filter and manage every session. |
-| `/projects` | Projects. |
-| `/projects/<project>` | One project. |
 | `/usage` | Usage. |
 | `/trading` | Trading (read-only, except on a paired browser). |
 | `/automations` | Scheduled jobs (cron). |
@@ -275,7 +271,6 @@ skips them) and keep the query parameters that still apply:
 | --- | --- |
 | `/overview` | `/home` |
 | `/cron` | `/automations` |
-| `/projects?project=<id>` | `/projects/<id>` |
 | `/chat?session=<key>` | `/chat/<agent>/<rest of key>` |
 | `/chat?agent=<agent>` | `/chat/<agent>/webchat/default` |
 | `/health` | `/settings/health` |
@@ -302,8 +297,7 @@ Chat is the center of the console; everything else is a page in the rail's
 | --- | --- | --- |
 | Chat | `/chat/…` | Run and resume sessions, follow tool activity, read artifacts and cards, compact. |
 | Home | `/home` | A dashboard under a greeting and a readiness pill: readiness (checks passing as a ring; when not ready, the findings that need attention, each leading to Health), provider and route, uptime, usage (today's tokens and spend, plus how many sessions were active today) with a chart of tokens per session, sessions by channel and when they were last active over the past day, a countdown to the next scheduled job run, and a live event feed. Each figure loads on its own and links to its detail. |
-| Sessions | `/sessions` | Every session in one list: a summary line (the total, an open/completed/failed/aborted breakdown and how many are executing now), search and filter menus for agent, project and status, a lifecycle chip per row, inline rename, a row menu with Open chat and Open in new tab, bulk delete, move to a project, a new-session dialog that can create an agent, orphan flags. |
-| Projects | `/projects` | A gallery of projects; group sessions, edit each project's shared knowledge (injected into every member session), and start a new chat inside a project at once, under the project's agent. A project's page switches to another project from its breadcrumb. |
+| Sessions | `/sessions` | Every session in one list: a summary line (the total, an open/completed/failed/aborted breakdown and how many are executing now), search and filter menus for agent and status, a lifecycle chip per row, inline rename, a row menu with Open chat and Open in new tab, bulk delete, a new-session dialog that can create an agent, orphan flags. |
 | Usage | `/usage` | Spend in a range as the lead figure, with sessions, the average and the token mix (input, output, cache read, cache write) as one stacked bar; spend by day for a dated range; the top sessions charted beside spend by model (a ring and a ranked list); the sessions table; CSV export. The sessions table fits its card: a narrower one drops the cache columns, a phone-width one shows each session as a card of labelled values. |
 | Trading | `/trading` | The trading engine's wallets, read-only: an overview (total value, 24h change, unrealized and realized PnL, gas, the allocation across tokens and each wallet with its networks), holdings with a price chart, orders, automations, the ledger history with PnL, the markets a token trades in, and liquidity positions as a list. **Automations** lists the DCA plans, price triggers and brackets of the shown wallets, grouped as needing approval, running, paused and finished (with a filter): a plan's next buy, budget, buys and average price; a trigger's or bracket's price lines, how far the price is from them and what it would move or moved; and the history of runs with the engine's reason and the transaction. A **Hide amounts** switch masks balances, values and PnL (prices stay visible) and is remembered in this browser. It says why nothing shows when trading is off, no vault exists, the vault is locked or there is no wallet, and where to change that. For most connections it has no fund-moving or state-changing actions: swaps, sends, approvals, order changes and every wallet or vault action stay in the desktop app and the CLI. On a **paired browser** (a gateway with `[auth.devices] mode = "required"`, see [remote access](remote-access.md#signed-requests)) it adds these: **Approve** and **Reject** on an order, recurring buy, trigger or bracket that waits for you, an **Unlock** form on the locked-vault screen, **Lock vault**, a **Trade** view with four tickets (Swap, Send, Bridge, Automate), controls on recurring buys, triggers and brackets, an **Allowances** view, hiding or showing a token in Holdings, actions on liquidity positions, and a **Wallets** view. Approve and Unlock open the signing sheet and ask the passkey (an approval after its terms were read back from the gateway and shown; the vault password is sent beside the signature, never inside it); Reject and Lock need no signature. **Swap** sells a token one wallet holds for another on the same network: pick what to sell and how much (**Max** keeps back gas when it is the network's own coin), search the token to buy by symbol, name or address (its full address is shown, and a token off the verified list is flagged), optionally type a slippage limit, and read the live price (estimate, the least you receive, rate, price impact, network fee, route), which refreshes every 15 seconds. The swap carries the figures you saw, so the gateway refuses it if the price got worse (the form says so and prices it again), and it is signed with the passkey: the sheet shows the request by token address and smallest unit, exactly as sent. A swap the daily cap would block is not offered. **Send** moves one token from one wallet to up to 20 addresses, each with its amount: an address must be a full `0x` address (names are not resolved), one of your own wallets is named, and the total may not pass the balance. The form stops, before anything is signed, on the zero address, on the wallet you are sending from, and on an address listed twice (the gateway refuses all three); an address that is the token's own contract is warned about and still sent if you go on. The signing sheet lists every address whole. **Bridge** moves ETH or the USD stablecoin (USDC on Base, USDG on Robinhood Chain) to the other network, into the same wallet, with a live price (estimate, least that arrives, fees, time, route); the request names what leaves and the least that may arrive (the figures of the price on screen, which the signing sheet shows), and the gateway refuses the bridge if it can no longer keep to them when it sends (the form says so and prices it again). **Allowances** lists what the shown wallets let other contracts spend (unlimited ones marked, with what is at risk) and **Revoke** sets one to zero. In **Holdings**, a row's hide button takes a token out of the portfolio and **Show hidden tokens** lists the hidden ones with a way back. Send, Bridge, Revoke and hide/show are each signed with the passkey. **Automate** sets up a standing order, which starts at once with no second approval: a recurring buy (token, dollars per buy, how often, and an end: a total cap, a number of buys, or both; optionally only below a price), a price trigger (sell part of a position, buy a token for a dollar amount, or only notify, when the price falls to, rises to, or for a sell trails from its peak by a percentage), or a bracket on a position (a take-profit line and a stop that is either a price or trailing, and the share to sell). A price is typed in dollars or as a move from the price now (`-10%`, `+15%`). Each of these that trades also has what it pays with or sells for: one of the wallet's own holdings on that network (its coin, or a verified token), starting on the network's USD stable, with its address shown; the request names that address, so the signing sheet does too. Left on "Not chosen", the request names none and the gateway uses the network's USDC (and refuses on a network that has none). In **Automations**, where the page goes once one is set up, a running or paused standing order has **Pause** or **Resume**, **Buy now** (recurring buy) or **Fire now** (a trigger; a bracket has one button per leg), and **Stop**, which asks first; a recurring buy also has **Edit** for the dollars per buy, the total cap and the interval, and sends only what changed. Pause and Stop need no signature; setting up, resuming, acting now and editing are signed with the passkey. In **Liquidity**, a Uniswap v4 position has **Collect fees** (when it has fees), **Remove** (the whole position) and, when one of your wallets owns it and it is not closed, **Add** (a deposit in dollars, into the same pool and range); a **New position** form opens one from a token found by search, optionally the token it is paired with and a fee tier (left open, the gateway picks the pool), a deposit in dollars, and a range (a percentage either side of the price, only above it, only below it, or the full range). Positions on other protocols are listed only. Each of these is signed with the passkey and only creates an order: the page moves to Orders, and nothing is sent until you approve that order there (a second signature). **Wallets** lists the vault's wallets with their whole addresses and does what the desktop's wallet sheet does: **Rename**, **Make primary**, **Export** (a keystore, or the private key itself, after the vault password; what comes back is shown in a read-only box with **Copy** and **Hide**, is taken off the screen after two minutes or when you leave the page, and is not kept once hidden; **Copy** puts it on the clipboard, which other apps can read and which Apple devices on the same account share), **Remove** for the ticked wallets (they are listed by address and the vault password is asked; at most 20 in one removal, since the signing sheet names each one whole, and their recurring buys, triggers and brackets end with them), **Create wallets** (one, or up to 30 at once; a batch's keys and recovery phrases can be shown once for the vault password), **Import wallets** (private keys one per line, up to 100, or a keystore file with its password; a batch reports by line number what it took), **Change the password**, and the **Unlock mode** (automatic or manual). Where no vault exists the page offers **Create the vault** (a password of at least 8 characters, typed twice; with no unlock mode chosen the gateway's own `[trading] unlock_mode` applies, which is automatic unless set to manual, and the signing sheet says so), and where the vault is empty it offers Create and Import. Each of these is signed with the passkey. A password or a key typed in these forms is sent beside the signature, never inside it, is cleared from the form as it is sent, and is not written to the browser's storage. Closing the sheet sends nothing. |
 | Scheduled jobs | `/automations` | What runs next and the next 24 hours as lanes, then scheduled jobs and their run health; create (blank or from a template), edit, run now, pause, delete, run history. |
@@ -329,10 +323,9 @@ the sessions' lifetime totals. The page leads with the spend in range and
 where its cost comes from; the model rollup shows each model's share of spend
 as a ring and a ranked list.
 
-**Sessions**, **Home** and **Projects** load the newest 500 sessions. With more
+**Sessions** and **Home** load the newest 500 sessions. With more
 than that, they say so ("Showing the newest 500 of N"); counts, search and
-filters on the page cover only those, and a project whose session count is
-larger than what is loaded says so too.
+filters on the page cover only those.
 
 ## Gateway connection
 
@@ -401,7 +394,7 @@ When the gateway announces an in-place restart (`shutdown` with
 `restart_expected_ms`, for example after **Restart gateway** in Settings), the
 console shows **Restarting gateway…** instead of an error, reconnects on the
 gateway's timing, and refreshes the open view once the hello succeeds. Cached
-data (agents, projects, sessions, the update notice) is refreshed after every
+data (agents, sessions, the update notice) is refreshed after every
 reconnect, and dropped when the console connects to a different gateway.
 
 If an open tab's console is older than an upgraded gateway
@@ -689,7 +682,6 @@ Press `g`, then a destination key within **1.5 seconds**:
 | `g h` | Home |
 | `g i` | Inbox |
 | `g s` | Sessions |
-| `g p` | Projects |
 | `g u` | Usage |
 | `g r` | Scheduled jobs |
 | `g ,` | Settings |
@@ -1012,7 +1004,7 @@ then full-width prose. Tool calls and reasoning gather in an activity block
 that folds into one line (**Worked for …**) when the turn ends. Hover or focus
 a message to copy it as Markdown or see when it was sent. The header shows the session title (its
 name, else its first message, else **New conversation**; activate it to rename
-in place), the agent, channel and project, the session ID (activate it to copy
+in place), the agent and channel, the session ID (activate it to copy
 the full key), the workspace panel toggle and a ⋯ menu (Rename, Compact, Reset
 session (confirmed first), Export as Markdown, Copy session key). It stays visible while the transcript scrolls.
 
@@ -1404,8 +1396,8 @@ unlock (`unlock_idle_minutes = 0`); a chat still unlocked then keeps
 ### New session
 
 `/new` (rail **New session**, `Mod+Shift+O`) greets you with one large
-composer. Its toolbar holds the **Agent** chip (preset to the active one), the
-**Project** chip (optional) and the **Model route** picker (the chat composer's,
+composer. Its toolbar holds the **Agent** chip (preset to the active one) and
+the **Model route** picker (the chat composer's,
 preset to the automatic route); each opens a menu with a check on the current
 choice. **Start** pins the chosen route on the new session before it sends the
 message. In a narrow composer (a phone) every chip folds to its icon. Attach files with the paperclip, by pasting, or by dropping them
@@ -1418,15 +1410,14 @@ the toolbar also has the lock chip (here always its lock icon in the accent
 colour, with the minutes left while unlocked where there is room; its name
 says the state and action), so the first turn need not start locked:
 **Unlock** creates the session and opens the signing sheet for it, and
-**Start** then sends into that unlocked chat. Changing the agent or project
+**Start** then sends into that unlocked chat. Changing the agent
 afterwards locks the chat made ahead, and **Start** creates another.
 If creation fails, the page keeps your message and attachments and shows the
 error; if the first message fails, **Start** again sends into the same new
 session instead of creating another. A link may preset the choices:
-`/new?project=<id>` preselects the project and the agent that owns it,
-`?agent=<id>` an agent, and `?prompt=<text>` fills in the first message. An
-agent or project from the link that no longer exists is ignored, and agent or
-project lists that fail to load show an error with **Retry**. The Skills
+Use `?agent=<id>` to select an agent or `?prompt=<text>` to fill in the first
+message. Missing agents are ignored. If the agent list fails to load,
+choose **Retry**. The Skills
 **Use** button opens chat with the composer pre-filled the same way
 (`/chat?prompt=`).
 

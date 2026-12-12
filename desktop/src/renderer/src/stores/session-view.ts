@@ -20,12 +20,10 @@ function load(): SessionView {
     return {
       grouping: pick(raw.grouping, GROUPINGS, DEFAULT_VIEW.grouping),
       ordering: pick(raw.ordering, ORDERINGS, DEFAULT_VIEW.ordering),
-      folders: bool(raw.folders, DEFAULT_VIEW.folders),
       ages: bool(raw.ages, DEFAULT_VIEW.ages),
       inbox: bool(raw.inbox, DEFAULT_VIEW.inbox),
       status: pick(raw.status, STATUS_FILTERS, DEFAULT_VIEW.status),
       agent: str(raw.agent),
-      project: str(raw.project),
       archived: bool(raw.archived, DEFAULT_VIEW.archived),
     }
   } catch {

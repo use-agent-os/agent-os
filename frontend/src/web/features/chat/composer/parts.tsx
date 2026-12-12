@@ -80,7 +80,7 @@ export function AttachmentTray({
 }
 
 /**
- * A quiet chip in the composer toolbar that opens a menu (agent, project,
+ * A quiet chip in the composer toolbar that opens a menu (agent,
  * model route). Spread into a Radix `DropdownMenuTrigger asChild`. `collapse`
  * folds it to its icon on narrow composers; its accessible name must then not
  * depend on the label being shown (`aria-label` or `aria-labelledby`).

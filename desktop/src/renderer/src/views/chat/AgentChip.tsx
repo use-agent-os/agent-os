@@ -1,16 +1,12 @@
 import { Bot } from 'lucide-react'
 import { agentIdFromSessionKey } from '@/views/chat/logic'
 import { t } from '~/i18n'
-import { useAgents } from '~/stores/projects'
+import { useAgents } from '~/stores/agents'
 import { useSessions } from '~/stores/sessions'
 import { agentLabel } from './home-targets'
 
 /**
- * Who answers this chat, as a chip beside the project chip among the chat's
- * session actions. The agent is part of the session key, so it never changes
- * for a chat: the chip only reads, it has no menu. Like the project chip it is
- * there only for a session the gateway already knows; before the first send
- * the home's own agent chip (NewChatTargets) says who will answer.
+ * Show the session's agent after the first send. A new chat uses NewChatTargets.
  */
 export function AgentChip({ sessionKey }: { sessionKey: string }) {
   const agents = useAgents()
@@ -21,10 +17,14 @@ export function AgentChip({ sessionKey }: { sessionKey: string }) {
   const name = agentLabel(id, agents)
   const label = `${t('chat.home.agent')}: ${name}`
   return (
-    <span className="proj-chip agent-chip app-no-drag" data-testid="chat-agent-chip" title={label}>
+    <span
+      className="chat-target agent-chip app-no-drag"
+      data-testid="chat-agent-chip"
+      title={label}
+    >
       <Bot className="size-3.5" strokeWidth={1.75} aria-hidden />
       <span className="sr-only">{t('chat.home.agent')}: </span>
-      <span className="proj-chip__name">{name}</span>
+      <span className="chat-target__name">{name}</span>
     </span>
   )
 }

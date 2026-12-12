@@ -20,7 +20,7 @@ import {
 import { Button } from '~/components/ui/button'
 import { Switch } from '~/components/ui/switch'
 import { t, type MessageKey } from '~/i18n'
-import { useAgents } from '~/stores/projects'
+import { useAgents } from '~/stores/agents'
 import { useSessions } from '~/stores/sessions'
 import { DEFAULT_AGENT } from '~/views/chat/home-targets'
 import {

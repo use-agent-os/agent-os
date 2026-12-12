@@ -368,19 +368,10 @@ def desk_ctx(manager) -> RpcContext:
     return context
 
 
-async def _file_desk_session(ctx: RpcContext, **fields: str) -> str:
-    """Create the desk project and file the unsent desk key into it."""
-    dispatcher = get_dispatcher()
-    created = await dispatcher.dispatch(
-        "r1", "projects.create", {"agentId": "trading", "name": "Trading desk"}, ctx
+async def _create_desk_session(ctx: RpcContext, **fields: str) -> None:
+    await ctx.session_manager.create(
+        DESK_KEY, agent_id="trading", display_name=fields.get("displayName")
     )
-    assert created.ok is True, created.error
-    project_id = created.payload["project"]["project_id"]
-    patched = await dispatcher.dispatch(
-        "r2", "sessions.patch", {"key": DESK_KEY, "projectId": project_id, **fields}, ctx
-    )
-    assert patched.ok is True, patched.error
-    return project_id
 
 
 async def _send_and_title(ctx: RpcContext, message: str) -> None:
@@ -396,24 +387,22 @@ async def _listed_name(ctx: RpcContext) -> str | None:
 
 
 @pytest.mark.asyncio
-async def test_a_desk_chat_filed_with_the_project_label_is_titled(manager, desk_ctx, monkeypatch):
-    # Every unsent desk chat is filed at mint under the project's name, and
-    # that label must not read as a name someone chose.
+async def test_a_desk_chat_with_the_legacy_label_is_titled(manager, desk_ctx, monkeypatch):
     _stub_client(monkeypatch, "Mua ETH trên Base")
-    project_id = await _file_desk_session(desk_ctx, displayName="Trading desk")
+    await _create_desk_session(desk_ctx, displayName="Trading desk")
     assert await _listed_name(desk_ctx) == "Trading desk"
 
     await _send_and_title(desk_ctx, "mua 100 đô ETH trên Base")
 
     assert await _listed_name(desk_ctx) == "Mua ETH trên Base"
     node = await manager.get_session(DESK_KEY)
-    assert node is not None and node.project_id == project_id
+    assert node is not None and node.agent_id == "trading"
 
 
 @pytest.mark.asyncio
 async def test_a_titled_desk_chat_keeps_its_title_on_later_sends(desk_ctx, monkeypatch):
     calls = _stub_client(monkeypatch, "Mua ETH trên Base")
-    await _file_desk_session(desk_ctx, displayName="Trading desk")
+    await _create_desk_session(desk_ctx, displayName="Trading desk")
 
     await _send_and_title(desk_ctx, "mua 100 đô ETH trên Base")
     await _send_and_title(desk_ctx, "giờ bán hết đi")
@@ -423,22 +412,21 @@ async def test_a_titled_desk_chat_keeps_its_title_on_later_sends(desk_ctx, monke
 
 
 @pytest.mark.asyncio
-async def test_a_desk_chat_filed_without_a_label_is_titled(manager, desk_ctx, monkeypatch):
-    # The retry on the first send files the chat without touching its name.
+async def test_a_desk_chat_without_a_label_is_titled(manager, desk_ctx, monkeypatch):
     _stub_client(monkeypatch, "Mua ETH trên Base")
-    project_id = await _file_desk_session(desk_ctx)
+    await _create_desk_session(desk_ctx)
 
     await _send_and_title(desk_ctx, "mua 100 đô ETH trên Base")
 
     assert await _listed_name(desk_ctx) == "Mua ETH trên Base"
     node = await manager.get_session(DESK_KEY)
-    assert node is not None and node.project_id == project_id
+    assert node is not None and node.agent_id == "trading"
 
 
 @pytest.mark.asyncio
 async def test_a_desk_chat_a_person_renamed_stays_named(desk_ctx, monkeypatch):
     calls = _stub_client(monkeypatch, "Mua ETH trên Base")
-    await _file_desk_session(desk_ctx, displayName="Trading desk")
+    await _create_desk_session(desk_ctx, displayName="Trading desk")
     renamed = await get_dispatcher().dispatch(
         "r4", "sessions.rename", {"key": DESK_KEY, "name": "DCA tuần này"}, desk_ctx
     )

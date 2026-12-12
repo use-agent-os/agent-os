@@ -51,7 +51,6 @@ export const webPalette = defineNamespace('webPalette', {
   navHome: 'Go to Home',
   navInbox: 'Go to Inbox',
   navSessions: 'Go to Sessions',
-  navProjects: 'Go to Projects',
   navUsage: 'Go to Usage',
   navAutomations: 'Go to Scheduled jobs',
   navSettings: 'Go to Settings',

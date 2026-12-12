@@ -6,12 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Removed
+- **Projects** and their CLI commands, tools and RPC methods. Upgrading drops
+  shared project knowledge and grouping, keeping chats, pins and transcripts.
+  Update the desktop app and gateway together. Trading chats now read wallet
+  metadata, chains and limits from the gateway on each turn.
+
 ### Changed
 - **Pilot Router: the `openai` and `codex_cli` tier profiles move up a
   model.** `c0` `gpt-6-luna`, `c1` `gpt-6.1-terra`, `c2` `gpt-6.2-sol`, `c3`
   `gpt-6.3-astra`, all at `medium` thinking. `gpt-6.2-sol` and `gpt-6.3-astra`
   join the model registry at OpenRouter's rates, and the Codex CLI model list
   gains `gpt-6.3-astra`.
+- Deferred tool loading. The stock gateway now defers 31 rarely used builtins.
+  This reduces a request from 70 to 40 tool schemas.
 
 ## [2026.12.11] - 2026-12-11
 

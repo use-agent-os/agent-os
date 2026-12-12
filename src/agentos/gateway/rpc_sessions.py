@@ -991,6 +991,12 @@ async def _resolve_session_node(storage: Any, key: str) -> Any:
     raise KeyError(f"Session not found: {key}")
 
 
+def _reject_retired_grouping(params: dict | None) -> None:
+    """Do not widen filtered listings or acknowledge a move from a legacy client."""
+    if params and ("projectId" in params or "project_id" in params):
+        raise ValueError("Session projects are no longer supported")
+
+
 @_d.method("sessions.list")
 async def _handle_sessions_list(params: dict | None, ctx: RpcContext) -> dict:
     """List all sessions."""
@@ -1004,17 +1010,12 @@ async def _handle_sessions_list(params: dict | None, ctx: RpcContext) -> dict:
         return {"sessions": [], "count": 0, "total": 0, "ts": now_ms}
 
     limit = (params or {}).get("limit", 50)
-    project_filter = (params or {}).get("projectId") or (params or {}).get("project_id")
-    if project_filter:
-        sessions = await storage.list_sessions(limit=limit, project_id=str(project_filter))
-    else:
-        # No kwarg on the unfiltered path: storage stand-ins with a narrower
-        # list_sessions() signature keep working when no filter is requested.
-        sessions = await storage.list_sessions(limit=limit)
+    _reject_retired_grouping(params)
+    sessions = await storage.list_sessions(limit=limit)
     # Opt-in, so ``limit`` stays an exact ceiling for callers that page or
     # budget on it (the MCP bridge, ``agentos sessions list``).
     if (params or {}).get("includePinned") is True:
-        sessions = await _with_pinned_sessions(storage, sessions, project_filter)
+        sessions = await _with_pinned_sessions(storage, sessions)
     task_rows_by_session = await _list_task_rows_by_session(
         ctx,
         storage,
@@ -1067,8 +1068,6 @@ async def _handle_sessions_list(params: dict | None, ctx: RpcContext) -> dict:
             "group_id": getattr(s, "group_id", None),
             "groupId": getattr(s, "group_id", None),
             "subject": getattr(s, "subject", None),
-            "project_id": getattr(s, "project_id", None),
-            "projectId": getattr(s, "project_id", None),
             # open / archived / closed: whether it still takes messages,
             # apart from how its last run ended (``status``).
             "lifecycle": str(getattr(s, "lifecycle", None) or "open"),
@@ -1101,13 +1100,11 @@ async def _handle_sessions_list(params: dict | None, ctx: RpcContext) -> dict:
         row.update(_task_state_summary(task_rows))
         result.append(row)
 
-    total = await _sessions_total(storage, limit, len(result), project_filter)
+    total = await _sessions_total(storage, limit, len(result))
     return {"sessions": result, "count": len(result), "total": total, "ts": now_ms}
 
 
-async def _with_pinned_sessions(
-    storage: Any, sessions: list[Any], project_filter: Any
-) -> list[Any]:
+async def _with_pinned_sessions(storage: Any, sessions: list[Any]) -> list[Any]:
     """Append the pinned sessions the page left out (``includePinned``).
 
     The page is the newest ``limit`` rows, and a pin is exactly what a user
@@ -1119,10 +1116,7 @@ async def _with_pinned_sessions(
     if not callable(list_pinned):
         return sessions
     try:
-        if project_filter:
-            pinned = await list_pinned(project_id=str(project_filter))
-        else:
-            pinned = await list_pinned()
+        pinned = await list_pinned()
     except Exception:
         log.warning("sessions.list.pinned_failed", exc_info=True)
         return sessions
@@ -1130,7 +1124,7 @@ async def _with_pinned_sessions(
     return [*sessions, *(s for s in pinned if s.session_key not in listed)]
 
 
-async def _sessions_total(storage: Any, limit: Any, listed: int, project_filter: Any) -> int:
+async def _sessions_total(storage: Any, limit: Any, listed: int) -> int:
     """How many sessions match, ignoring ``limit``.
 
     ``count`` is only the size of the returned page; a client that lists the
@@ -1141,15 +1135,11 @@ async def _sessions_total(storage: Any, limit: Any, listed: int, project_filter:
     """
     if not isinstance(limit, int) or isinstance(limit, bool) or listed < limit:
         return listed
-    counter = (
-        getattr(storage, "count_sessions_in_project", None)
-        if project_filter
-        else getattr(storage, "count_sessions", None)
-    )
+    counter = getattr(storage, "count_sessions", None)
     if not callable(counter):
         return listed
     try:
-        counted = await (counter(str(project_filter)) if project_filter else counter())
+        counted = await counter()
     except Exception:
         log.warning("sessions.list.count_failed", exc_info=True)
         return listed
@@ -1176,11 +1166,9 @@ async def _sessions_create_impl(params: dict | None, ctx: RpcContext) -> dict:
     message = params.get("message")
     model = _model_value(params.get("model")) or _agent_registry_model(ctx, agent_id)
     kind = params.get("kind") or params.get("sessionKind")
-    project_id = params.get("projectId") or params.get("project_id")
+    _reject_retired_grouping(params)
     if message is not None and not isinstance(message, str):
         raise ValueError("params.message must be a string")
-    if project_id is not None and not isinstance(project_id, str):
-        raise ValueError("params.projectId must be a string")
 
     if not await _agent_registry_has(ctx, agent_id):
         raise RpcHandlerError(
@@ -1199,28 +1187,13 @@ async def _sessions_create_impl(params: dict | None, ctx: RpcContext) -> dict:
             "note": "session manager not available",
         }
 
-    create_kwargs: dict[str, Any] = {}
-    if project_id:
-        # Only pass the kwarg when set: session-manager stand-ins with a
-        # narrower create() signature keep working for project-less creates.
-        create_kwargs["project_id"] = project_id
-    try:
-        session = await ctx.session_manager.create(
-            session_key=_create_session_key(agent_id, kind),
-            agent_id=agent_id,
-            display_name=display_name,
-            model=model,
-            **create_kwargs,
-        )
-    except KeyError as exc:
-        raise RpcHandlerError(
-            "project.not_found",
-            f"Project '{project_id}' does not exist",
-            details={"projectId": project_id},
-        ) from exc
+    session = await ctx.session_manager.create(
+        session_key=_create_session_key(agent_id, kind),
+        agent_id=agent_id,
+        display_name=display_name,
+        model=model,
+    )
     result = {"key": session.session_key, "sessionId": session.session_id}
-    if project_id:
-        result["projectId"] = project_id
 
     if message:
         _persisted = await ctx.session_manager.append_message(
@@ -2101,30 +2074,16 @@ async def _handle_sessions_abort(params: dict | None, ctx: RpcContext) -> dict:
     return {"aborted": cancelled, "key": key}
 
 
-async def _create_unsent_webchat_draft(
-    ctx: RpcContext, storage: Any, key: str, params: dict[str, Any]
-) -> Any:
+async def _create_unsent_webchat_draft(ctx: RpcContext, key: str) -> Any:
     """Materialize the row for a WebUI draft session, or raise ``KeyError``.
 
     The WebUI mints a fresh ``agent:<id>:webchat:<suffix>`` key client-side
     (Cmd+Shift+O / ``/new``) and the row only appears on the first
-    ``chat.send``. The chip still offers "Move to project" on that draft, so
-    the patch must create the row the send would have — same agent, no
-    display name — instead of rejecting a session the user can see. Any other
-    key shape keeps the strict not-found so a typo never mints a phantom row.
+    ``chat.send``. Patching a draft creates the same row as the first send.
+    Other key shapes must already exist so a typo never creates a phantom row.
     """
     if not _is_ephemeral_webchat_session_key(key):
         raise KeyError(f"Session not found: {key}")
-    # Validate the target project first: a bad move must leave no row behind.
-    target = params.get("projectId", params.get("project_id"))
-    if isinstance(target, str):
-        get_project = getattr(storage, "get_project", None)
-        if get_project is not None and await get_project(target) is None:
-            raise RpcHandlerError(
-                "project.not_found",
-                f"Project '{target}' does not exist",
-                details={"projectId": target},
-            )
     get_or_create = getattr(ctx.session_manager, "get_or_create", None)
     if get_or_create is None:
         raise KeyError(f"Session not found: {key}")
@@ -2144,9 +2103,10 @@ async def _handle_sessions_patch(params: dict | None, ctx: RpcContext) -> dict:
         raise RpcUnavailableError("No session storage available")
 
     params = require_params_dict(params)
+    _reject_retired_grouping(params)
     session = await storage.get_session(key)
     if session is None:
-        session = await _create_unsent_webchat_draft(ctx, storage, key, params)
+        session = await _create_unsent_webchat_draft(ctx, key)
 
     update_values: dict[str, Any] = {}
     field_map = {
@@ -2177,42 +2137,6 @@ async def _handle_sessions_patch(params: dict | None, ctx: RpcContext) -> dict:
             upsert = getattr(storage, "upsert_session", None)
             if upsert is not None:
                 await upsert(session)
-
-    # Project moves route through the manager's validation choke point (the
-    # project must exist; membership is cross-agent). An explicit null
-    # detaches; an absent field is untouched. Runs after the generic field
-    # update: that path may upsert the ``session`` snapshot read before this
-    # handler ran, which would silently revert a project move applied first.
-    if "projectId" in params or "project_id" in params:
-        raw_project = params.get("projectId", params.get("project_id"))
-        if raw_project is not None and not isinstance(raw_project, str):
-            raise ValueError("params.projectId must be a string or null")
-        move = getattr(ctx.session_manager, "move_session_to_project", None)
-        if move is None:
-            raise RpcHandlerError(
-                "sessions.patch_unsupported",
-                "Session manager cannot move sessions between projects",
-            )
-        try:
-            await move(key, raw_project)
-        except KeyError as exc:
-            raise RpcHandlerError(
-                "project.not_found",
-                f"Project '{raw_project}' does not exist",
-                details={"projectId": raw_project},
-            ) from exc
-        updated_fields.append("projectId")
-        await _emit_to_subscribers(
-            ctx,
-            key,
-            "sessions.changed",
-            build_sessions_changed_payload(key, "project_moved", project_id=raw_project),
-        )
-        # Project lists show per-project session counts; a move changes them
-        # even though no projects.* CRUD ran.
-        from agentos.gateway.rpc_projects import _broadcast_projects_changed
-
-        await _broadcast_projects_changed("session_moved", raw_project)
 
     return {"key": key, "updated": updated_fields}
 
@@ -2245,7 +2169,7 @@ async def _handle_sessions_rename(params: dict | None, ctx: RpcContext) -> dict:
         if _is_ephemeral_webchat_session_key(key):
             # An unsent WebUI draft (see ``sessions.patch``): the chip offers
             # rename before the first send has created the row.
-            session = await _create_unsent_webchat_draft(ctx, storage, key, params)
+            session = await _create_unsent_webchat_draft(ctx, key)
         else:
             session = await _resolve_session_node(storage, key)
     resolved_key = str(getattr(session, "session_key", "") or key)
@@ -3371,8 +3295,6 @@ async def _handle_sessions_resolve(params: dict | None, ctx: RpcContext) -> dict
         "model": getattr(session, "model", None),
         "display_name": getattr(session, "display_name", None),
         "displayName": getattr(session, "display_name", None),
-        "project_id": getattr(session, "project_id", None),
-        "projectId": getattr(session, "project_id", None),
         "lifecycle": str(getattr(session, "lifecycle", None) or "open"),
         "pinned": getattr(session, "pinned_at", None) is not None,
         "router_hold_tier": _router_hold_tier_for_session(ctx, session.session_key),

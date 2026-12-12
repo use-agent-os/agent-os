@@ -35,7 +35,6 @@ const APP: readonly Shortcut[] = [
 const CHAT: readonly Shortcut[] = [
   { keys: ['⌘', '⇧', 'O'], label: 'settings.shortcuts.newChat' },
   { keys: ['esc'], label: 'settings.shortcuts.abort' },
-  { keys: ['⌘', 'S'], label: 'settings.shortcuts.saveBrief' },
 ]
 
 // ⌘↵ presses the action of whatever trade surface has focus (cmd-enter.ts).

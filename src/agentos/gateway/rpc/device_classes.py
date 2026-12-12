@@ -224,11 +224,6 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "plugin.approval.request",
         "plugin.approval.resolve",
         "plugin.approval.waitDecision",
-        "projects.create",
-        "projects.delete",
-        "projects.get",
-        "projects.list",
-        "projects.update",
         "providers.probe",
         "providers.status",
         "push.web.subscribe",
@@ -411,7 +406,7 @@ _DEVICE_REFUSED: frozenset[str] = frozenset({"devices.enroll.complete"})
 #: (``operator_via == "device_session"``). A browser is a weaker place than a
 #: desktop app: its session is a cookie, and a page that got a script into
 #: the console would ride it. So the session by itself reads (never a secret),
-#: chats, works in the operator's own workspace (sessions, projects, memory,
+#: chats, works in the operator's own workspace (sessions, memory,
 #: flows), and moves in the safe direction: reject, pause, stop, lock, revoke,
 #: disconnect.
 _BROWSER_SESSION: frozenset[str] = frozenset(
@@ -548,11 +543,6 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "operator.session.revoke_all",
         "plugin.approval.request",
         "plugin.approval.waitDecision",
-        "projects.create",
-        "projects.delete",
-        "projects.get",
-        "projects.list",
-        "projects.update",
         "providers.probe",
         "providers.status",
         "push.web.subscribe",
