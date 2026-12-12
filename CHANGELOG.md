@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.13] - 2026-12-13
+
+### Added
+- **Desktop: consecutive tool calls fold into one row.** Two or more in a
+  message show as a single collapsed "N tool calls" row, with the call still
+  running or how many failed; opening it shows them as before (#4380).
+
 ### Removed
 - **Projects** and their CLI commands, tools and RPC methods. Upgrading drops
   shared project knowledge and grouping, keeping chats, pins and transcripts.
@@ -13,6 +20,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   metadata, chains and limits from the gateway on each turn.
 
 ### Changed
+- **Web console: Settings pages share one layout** for headers, cards, actions
+  and saving. Apply is now Save, with "Unsaved changes" and Discard; the
+  sidebar is regrouped, and the overview's card grid is now a setup checklist
+  (#4374).
 - **Pilot Router: the `openai` and `codex_cli` tier profiles move up a
   model.** `c0` `gpt-6-luna`, `c1` `gpt-6.1-terra`, `c2` `gpt-6.2-sol`, `c3`
   `gpt-6.3-astra`, all at `medium` thinking. `gpt-6.2-sol` and `gpt-6.3-astra`
@@ -20,6 +31,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   gains `gpt-6.3-astra`.
 - Deferred tool loading. The stock gateway now defers 31 rarely used builtins.
   This reduces a request from 70 to 40 tool schemas.
+
+### Fixed
+- **Web console:** the agent chip shows the bare AgentOS mark, and the model
+  picker sits beside the unlock control (#4375).
+- **Desktop:** the "Stop — click again" confirm on an Automations card stays on
+  one line (#4377).
 
 ## [2026.12.11] - 2026-12-11
 
