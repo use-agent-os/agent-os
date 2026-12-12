@@ -34,7 +34,7 @@ function withChat<T extends ReturnType<typeof shellRpc>>(rpc: T): T {
 function sessionsRpc() {
   return shellRpc([
     sessionRow(A, { display_name: 'Alpha chat', message_count: 3 }),
-    sessionRow(B, { display_name: 'Beta chat', message_count: 4, project_id: 'p1' }),
+    sessionRow(B, { display_name: 'Beta chat', message_count: 4 }),
     sessionRow(GHOST, { display_name: 'Ghost chat' }),
   ])
 }
@@ -70,15 +70,10 @@ describe('Sessions page', () => {
     expect(within(main()).getByText('7 messages')).toBeInTheDocument()
   })
 
-  it('filters by agent and project from the filter menus', async () => {
+  it('filters by agent from the filter menus', async () => {
     const user = userEvent.setup()
     renderShell('/sessions', sessionsRpc())
     const rows = await table()
-    await pickFilter(user, 'Project', /^Alpha/)
-    expect(within(main()).getByRole('button', { name: 'Project: Alpha' })).toBeInTheDocument()
-    expect(rows.queryByRole('link', { name: 'Alpha chat' })).toBeNull()
-    expect(rows.getByRole('link', { name: 'Beta chat' })).toBeInTheDocument()
-    await pickFilter(user, 'Project', /^All projects/)
     await pickFilter(user, 'Agent', /^ghost/)
     expect(rows.getByRole('link', { name: 'Ghost chat' })).toBeInTheDocument()
     expect(rows.queryByRole('link', { name: 'Beta chat' })).toBeNull()
@@ -169,21 +164,6 @@ describe('Sessions page', () => {
     )
   })
 
-  it('moves a session to a project', async () => {
-    const user = userEvent.setup()
-    const rpc = sessionsRpc().handle('sessions.patch', { ok: true })
-    renderShell('/sessions', rpc)
-    const rows = await table()
-    await user.click(rows.getByRole('button', { name: 'Actions for Alpha chat' }))
-    await user.click(await screen.findByRole('menuitem', { name: 'Move to project…' }))
-    const dialog = await screen.findByRole('dialog')
-    await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Project' }), 'p1')
-    await user.click(within(dialog).getByRole('button', { name: 'Move' }))
-    await waitFor(() =>
-      expect(rpc.callsTo('sessions.patch')).toEqual([{ key: A, projectId: 'p1' }]),
-    )
-  })
-
   it('creates an agent from the new-session dialog, then opens the session', async () => {
     const user = userEvent.setup()
     const rpc = withChat(sessionsRpc())
@@ -193,6 +173,8 @@ describe('Sessions page', () => {
     await table()
     await user.click(within(main()).getByRole('button', { name: 'New session' }))
     const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByRole('combobox', { name: /project/i })).toBeNull()
+    expect(rpc.callsTo('projects.list')).toEqual([])
     await user.selectOptions(
       within(dialog).getByRole('combobox', { name: 'Agent' }),
       'Create a new agent…',
@@ -212,6 +194,8 @@ describe('Sessions page', () => {
     await table()
     await user.click(within(main()).getByRole('button', { name: 'New session' }))
     const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByRole('combobox', { name: /project/i })).toBeNull()
+    expect(rpc.callsTo('projects.list')).toEqual([])
     await user.selectOptions(
       within(dialog).getByRole('combobox', { name: 'Agent' }),
       'Create a new agent…',
@@ -232,166 +216,6 @@ describe('Sessions page', () => {
     expect(within(main()).getAllByRole('button', { name: 'New session' }).length).toBe(2)
   })
 })
-
-// ── Projects ────────────────────────────────────────────────────────────────
-
-interface ServerProject {
-  project_id: string
-  name: string
-  knowledge: string
-  updated_at: number
-  agent_id: string
-}
-
-function projectsRpc(server: { project: ServerProject }) {
-  return shellRpc([sessionRow(B, { display_name: 'Beta chat', project_id: 'p1' })]).handle(
-    'projects.list',
-    () => ({ projects: [structuredClone(server.project)] }),
-  )
-}
-
-async function editKnowledge(user: User, text: string) {
-  const field = await within(main()).findByRole('textbox', { name: 'Knowledge' })
-  await user.type(field, text)
-  await user.click(within(main()).getByRole('button', { name: 'Save knowledge' }))
-}
-
-describe('Projects page', () => {
-  const base = (): ServerProject => ({
-    project_id: 'p1',
-    name: 'Alpha',
-    knowledge: 'old',
-    updated_at: 100,
-    agent_id: 'main',
-  })
-
-  it('shows the newer text on a knowledge conflict and can overwrite it', async () => {
-    const user = userEvent.setup()
-    const server = { project: base() }
-    let first = true
-    const rpc = projectsRpc(server).handle('projects.update', (p: Record<string, unknown>) => {
-      if (first) {
-        // Another client saved in between: the CAS fails.
-        first = false
-        server.project = { ...server.project, knowledge: 'theirs', updated_at: 200 }
-        throw Object.assign(new Error('project changed'), { code: 'project.conflict' })
-      }
-      server.project = { ...server.project, knowledge: String(p.knowledge), updated_at: 300 }
-      return { project: server.project }
-    })
-    renderShell('/projects/p1', rpc)
-    await editKnowledge(user, ' mine')
-
-    const notice = await within(main()).findByRole('alert')
-    expect(notice).toHaveTextContent('Someone else saved this knowledge first')
-    expect(within(notice).getByLabelText('Newer saved version')).toHaveTextContent('theirs')
-    // The draft survives the conflict.
-    expect(within(main()).getByRole('textbox', { name: 'Knowledge' })).toHaveValue('old mine')
-    expect(rpc.callsTo('projects.update')[0]).toEqual({
-      projectId: 'p1',
-      knowledge: 'old mine',
-      expectedUpdatedAt: 100,
-    })
-
-    await user.click(within(notice).getByRole('button', { name: 'Overwrite with my draft' }))
-    await waitFor(() => expect(rpc.callsTo('projects.update')).toHaveLength(2))
-    expect(rpc.callsTo('projects.update')[1]).toEqual({
-      projectId: 'p1',
-      knowledge: 'old mine',
-      expectedUpdatedAt: 200,
-    })
-    await waitFor(() => expect(within(main()).queryByRole('alert')).toBeNull())
-  })
-
-  it('can take the newer version after a conflict instead', async () => {
-    const user = userEvent.setup()
-    const server = { project: base() }
-    const rpc = projectsRpc(server).handle('projects.update', () => {
-      server.project = { ...server.project, knowledge: 'theirs', updated_at: 200 }
-      throw Object.assign(new Error('project changed'), { code: 'project.conflict' })
-    })
-    renderShell('/projects/p1', rpc)
-    await editKnowledge(user, ' mine')
-    const notice = await within(main()).findByRole('alert')
-    await user.click(within(notice).getByRole('button', { name: 'Use the newer version' }))
-    expect(within(main()).getByRole('textbox', { name: 'Knowledge' })).toHaveValue('theirs')
-    expect(rpc.callsTo('projects.update')).toHaveLength(1)
-  })
-
-  it('starts a new chat in the project and lists its sessions', async () => {
-    const user = userEvent.setup()
-    const rpc = projectsRpc({ project: { ...base(), agent_id: 'research' } }).handle(
-      'sessions.create',
-      { key: 'agent:research:webchat:fresh' },
-    )
-    const { router } = renderShell('/projects/p1', rpc)
-    const sessions = await within(main()).findByRole('region', {
-      name: 'Sessions in this project',
-    })
-    await waitFor(() =>
-      expect(within(sessions).getByRole('link', { name: /Beta chat/ })).toHaveAttribute(
-        'href',
-        '/chat/main/webchat/b',
-      ),
-    )
-    await user.click(within(sessions).getByRole('button', { name: 'New chat in project' }))
-    // Created at once under the project's owner, then opened: no first message needed.
-    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/research/webchat/fresh'))
-    expect(rpc.callsTo('sessions.create')).toEqual([{ agentId: 'research', projectId: 'p1' }])
-  })
-
-  it('sends a new chat in a project without an owner through the agent picker', async () => {
-    const user = userEvent.setup()
-    const rpc = projectsRpc({ project: { ...base(), agent_id: '' } })
-    const { router } = renderShell('/projects/p1', rpc)
-    const sessions = await within(main()).findByRole('region', {
-      name: 'Sessions in this project',
-    })
-    await user.click(within(sessions).getByRole('button', { name: 'New chat in project' }))
-    await waitFor(() => expect(router.state.location.pathname).toBe('/new'))
-    expect(router.state.location.search).toBe('?project=p1')
-    expect(rpc.callsTo('sessions.create')).toEqual([])
-  })
-
-  it('says why a new chat in the project could not start', async () => {
-    const user = userEvent.setup()
-    const rpc = projectsRpc({ project: base() }).handle('sessions.create', () => {
-      throw new Error('agent busy')
-    })
-    const { router } = renderShell('/projects/p1', rpc)
-    const sessions = await within(main()).findByRole('region', {
-      name: 'Sessions in this project',
-    })
-    await user.click(within(sessions).getByRole('button', { name: 'New chat in project' }))
-    expect(await within(main()).findByText(/Couldn’t create the session: agent busy/)).toBeVisible()
-    expect(router.state.location.pathname).toBe('/projects/p1')
-  })
-
-  it('follows projects.changed live', async () => {
-    const server = { project: base() }
-    const rpc = projectsRpc(server)
-    renderShell('/projects', rpc)
-    const list = await within(main()).findByRole('list', { name: 'Projects' })
-    await within(list).findByText('Alpha')
-    server.project = { ...server.project, name: 'Renamed elsewhere' }
-    rpc.emit('projects.changed', {})
-    expect(await within(list).findByText('Renamed elsewhere')).toBeInTheDocument()
-  })
-
-  it('deletes a project after confirming', async () => {
-    const user = userEvent.setup()
-    const rpc = projectsRpc({ project: base() }).handle('projects.delete', { ok: true })
-    const { router } = renderShell('/projects/p1', rpc)
-    await user.click(await within(main()).findByRole('button', { name: 'Delete project' }))
-    const dialog = await screen.findByRole('alertdialog')
-    expect(rpc.callsTo('projects.delete')).toEqual([])
-    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
-    await waitFor(() => expect(router.state.location.pathname).toBe('/projects'))
-    expect(rpc.callsTo('projects.delete')).toEqual([{ projectId: 'p1' }])
-  })
-})
-
-// ── Review fixes (2026-11-10) ───────────────────────────────────────────────
 
 describe('Sessions page: status, totals and failures', () => {
   it('shows each row’s lifecycle, the open/done/aborted breakdown and what is executing', async () => {
@@ -513,97 +337,6 @@ describe('Sessions page: status, totals and failures', () => {
     expect(rows.getByRole('textbox', { name: 'Session name' })).toHaveAttribute(
       'aria-invalid',
       'true',
-    )
-  })
-})
-
-describe('Projects page: rename then knowledge save', () => {
-  it('saves the knowledge draft after a rename without a false conflict', async () => {
-    const user = userEvent.setup()
-    const server = {
-      project: {
-        project_id: 'p1',
-        name: 'Alpha',
-        knowledge: 'old',
-        updated_at: 100,
-        agent_id: 'main',
-      },
-    }
-    const rpc = projectsRpc(server).handle('projects.update', (p: Record<string, unknown>) => {
-      if (p.expectedUpdatedAt !== server.project.updated_at)
-        throw Object.assign(new Error('project changed'), { code: 'project.conflict' })
-      const next = server.project.updated_at + 100
-      server.project = {
-        ...server.project,
-        ...(p.name !== undefined ? { name: String(p.name) } : {}),
-        ...(p.knowledge !== undefined ? { knowledge: String(p.knowledge) } : {}),
-        updated_at: next,
-      }
-      return { project: server.project }
-    })
-    renderShell('/projects/p1', rpc)
-    const field = await within(main()).findByRole('textbox', { name: 'Knowledge' })
-    await user.type(field, ' mine')
-    const name = within(main()).getByRole('textbox', { name: 'Name' })
-    await user.clear(name)
-    await user.type(name, 'Beta')
-    await user.click(within(main()).getByRole('button', { name: 'Save name' }))
-    await waitFor(() => expect(rpc.callsTo('projects.update')).toHaveLength(1))
-    await user.click(within(main()).getByRole('button', { name: 'Save knowledge' }))
-    await waitFor(() => expect(rpc.callsTo('projects.update')).toHaveLength(2))
-    expect(rpc.callsTo('projects.update')[1]).toEqual({
-      projectId: 'p1',
-      knowledge: 'old mine',
-      expectedUpdatedAt: 200,
-    })
-    expect(within(main()).queryByText('Someone else saved this knowledge first')).toBeNull()
-    await waitFor(() => expect(server.project.knowledge).toBe('old mine'))
-  })
-
-  it('Enter in the name field saves the name', async () => {
-    const user = userEvent.setup()
-    const server = {
-      project: {
-        project_id: 'p1',
-        name: 'Alpha',
-        knowledge: '',
-        updated_at: 100,
-        agent_id: 'main',
-      },
-    }
-    const rpc = projectsRpc(server).handle('projects.update', (p: Record<string, unknown>) => {
-      server.project = { ...server.project, name: String(p.name), updated_at: 200 }
-      return { project: server.project }
-    })
-    renderShell('/projects/p1', rpc)
-    const name = await within(main()).findByRole('textbox', { name: 'Name' })
-    // Unchanged: Enter does nothing.
-    await user.type(name, '{Enter}')
-    expect(rpc.callsTo('projects.update')).toEqual([])
-    await user.clear(name)
-    await user.type(name, 'Gamma{Enter}')
-    await waitFor(() =>
-      expect(rpc.callsTo('projects.update')).toEqual([
-        { projectId: 'p1', name: 'Gamma', expectedUpdatedAt: 100 },
-      ]),
-    )
-  })
-
-  it('notes when the project has more sessions than are loaded', async () => {
-    const rpc = shellRpc([sessionRow(B, { display_name: 'Beta chat', project_id: 'p1' })]).handle(
-      'projects.list',
-      {
-        projects: [
-          { project_id: 'p1', name: 'Alpha', knowledge: '', updated_at: 1, session_count: 7 },
-        ],
-      },
-    )
-    renderShell('/projects/p1', rpc)
-    const sessions = await within(main()).findByRole('region', {
-      name: 'Sessions in this project',
-    })
-    expect(await within(sessions).findByRole('note')).toHaveTextContent(
-      'Showing 1 of the project’s 7 sessions',
     )
   })
 })

@@ -1,7 +1,6 @@
 import {
   Copy,
   Download,
-  FolderOpen,
   MoreHorizontal,
   PanelBottom,
   PanelRight,
@@ -33,13 +32,8 @@ import {
 import { ChannelIcon } from '@/web/shell/channel-icon'
 import { ResetSessionDialog } from '@/web/shell/ResetSessionDialog'
 import { exportSessionMarkdown } from '@/web/shell/session-actions'
-import { SESSIONS_QUERY_KEY, useProjectNames } from '@/web/shell/session-data'
-import {
-  sessionAgent,
-  sessionChannel,
-  sessionProject,
-  type SessionRow,
-} from '@/web/shell/session-list'
+import { SESSIONS_QUERY_KEY } from '@/web/shell/session-data'
+import { sessionAgent, sessionChannel, type SessionRow } from '@/web/shell/session-list'
 import '@/web/styles/chat-stage.css'
 import { AgentAvatar } from './AgentAvatar'
 import { PANEL_ID, PANEL_TOGGLE_ID, type PanelDock } from './panels/panel-store'
@@ -90,14 +84,12 @@ export function ChatHeader(props: ChatHeaderProps) {
   const { sessionKey, row, phone } = props
   const rpc = useRpc()
   const queryClient = useQueryClient()
-  const projects = useProjectNames()
   const title = headerTitle(row, props.firstMessage)
   const shortId = sessionKey.split(':').at(-1) || sessionKey
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState(title)
   const [error, setError] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
-  const project = row ? sessionProject(row) : null
   const panelLabel = props.panelOpen ? t('webPanel.hide') : t('webPanel.show')
 
   const submit = async (e: FormEvent) => {
@@ -169,17 +161,6 @@ export function ChatHeader(props: ChatHeaderProps) {
                   <AgentAvatar size={16} />
                   <span className="truncate">{sessionAgent(row)}</span>
                 </span>
-                {project ? (
-                  <span
-                    className="chat-meta-chip"
-                    aria-label={t('webChat.chipProject', {
-                      value: projects.data?.get(project) ?? project,
-                    })}
-                  >
-                    <FolderOpen aria-hidden className="ml-1" />
-                    <span className="truncate">{projects.data?.get(project) ?? project}</span>
-                  </span>
-                ) : null}
                 <span className="chat-meta-chip" data-plain>
                   <ChannelIcon channel={sessionChannel(row)} className="inline-flex" />
                 </span>

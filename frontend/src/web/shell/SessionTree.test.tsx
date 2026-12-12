@@ -376,10 +376,7 @@ describe('renaming a subagent', () => {
 
 describe('the filter menu’s facets', () => {
   const C_OTHER_AGENT = 'agent:research:subagent:5c2e11d9'
-  const rows = () => [
-    ...family().map((r) => (r.key === C_DONE ? { ...r, project_id: 'p1' } : r)),
-    sub(C_OTHER_AGENT, P, 'Survey the field', 'succeeded', 8 * MIN),
-  ]
+  const rows = () => [...family(), sub(C_OTHER_AGENT, P, 'Survey the field', 'succeeded', 8 * MIN)]
   const nestedUnder = (parent: string) =>
     [...item(parent)!.querySelectorAll(':scope > ul > li')].map((li) =>
       li.getAttribute('data-session-key'),
@@ -395,20 +392,6 @@ describe('the filter menu’s facets', () => {
     expect(within(rowLink(C_OTHER_AGENT)).getByText('Survey the field')).toBeInTheDocument()
     expect(item(OTHER)).toBeNull()
     expect(document.querySelectorAll('li[data-session-key]')).toHaveLength(2)
-  })
-
-  it('a project filter keeps the subagent filed there under its parent', async () => {
-    renderShell('/home', shellRpc(rows()))
-    await screen.findByRole('link', { name: /Launch plan review/ })
-    act(() => useShell.getState().setFilters({ project: 'p1' }))
-    await waitFor(() => expect(item(C_DONE)).not.toBeNull())
-    expect(nestedUnder(P)).toEqual([C_DONE])
-    expect(item(OTHER)).toBeNull()
-    // With the words of a search on top, both must hold.
-    act(() => useShell.getState().setFilters({ text: 'guide' }))
-    await waitFor(() => expect(item(P)).toBeNull())
-    act(() => useShell.getState().setFilters({ text: 'pricing' }))
-    await waitFor(() => expect(item(C_DONE)).not.toBeNull())
   })
 })
 

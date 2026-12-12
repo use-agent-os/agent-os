@@ -446,7 +446,7 @@ class TaskRuntimeConfig(BaseModel):
     # ``stream_relay_coalesce_ms`` to enable batching.
     stream_relay_coalesce_chars: int = Field(default=0, ge=0)
     # Run the independent reads before a turn's first model request (provider
-    # recall, project knowledge, deferred-tool hydrate, router context, the
+    # recall, trading context, deferred-tool hydrate, router context, the
     # first-turn memory index warm) concurrently instead of one after another.
     # The assembled prompt is the same either way; ``false`` restores the
     # serial order.

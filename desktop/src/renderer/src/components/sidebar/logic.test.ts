@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import type { RawProject } from '@/views/projects/logic'
 import type { SessionRow } from '~/stores/sessions'
 import {
   agentIds,
@@ -36,7 +35,6 @@ const labels: SectionLabels = {
   today: 'Today',
   yesterday: 'Yesterday',
   week: 'This week',
-  noProject: 'No project',
   agent: (id) => id,
 }
 
@@ -101,14 +99,10 @@ describe('filterRows', () => {
     expect(filterRows(rows, { ...DEFAULT_VIEW, archived: true }, marks)).toHaveLength(3)
   })
 
-  it('narrows by agent and by project, including "no project"', () => {
+  it('narrows by agent', () => {
     expect(filterRows(rows, { ...DEFAULT_VIEW, agent: 'ops' }, none).map((r) => r.key)).toEqual([
       'agent:ops:webchat:b',
     ])
-    expect(filterRows(rows, { ...DEFAULT_VIEW, project: 'p1' }, none).map((r) => r.key)).toEqual([
-      'agent:main:webchat:a',
-    ])
-    expect(filterRows(rows, { ...DEFAULT_VIEW, project: '' }, none)).toHaveLength(2)
   })
 })
 
@@ -141,7 +135,7 @@ describe('sectionRows', () => {
   const lastMonth = row('m', { updatedAt: NOW - 40 * DAY })
 
   it('groups by date with an unlabelled Today section on top', () => {
-    const s = sectionRows([today, yesterday, lastMonth], { grouping: 'date' }, labels, [], NOW)
+    const s = sectionRows([today, yesterday, lastMonth], { grouping: 'date' }, labels, NOW)
     expect(s.map((x) => [x.label, x.items.length])).toEqual([
       ['', 1],
       ['Yesterday', 1],
@@ -152,60 +146,27 @@ describe('sectionRows', () => {
   it('groups by agent alphabetically and flat with "none"', () => {
     const rows = [row('agent:zed:x:1'), row('agent:amy:x:2'), row('agent:zed:x:3')]
     expect(
-      sectionRows(rows, { grouping: 'agent' }, labels, [], NOW).map((x) => [
-        x.label,
-        x.items.length,
-      ]),
+      sectionRows(rows, { grouping: 'agent' }, labels, NOW).map((x) => [x.label, x.items.length]),
     ).toEqual([
       ['amy', 1],
       ['zed', 2],
     ])
-    const flat = sectionRows(rows, { grouping: 'none' }, labels, [], NOW)
+    const flat = sectionRows(rows, { grouping: 'none' }, labels, NOW)
     expect(flat).toHaveLength(1)
     expect(flat[0]!.label).toBe('')
-  })
-
-  it('groups by project in sidebar order, loose rows last, unknown projects loose', () => {
-    const projects: RawProject[] = [
-      { project_id: 'p2', name: 'Two' },
-      { project_id: 'p1', name: 'One' },
-    ]
-    const rows = [
-      row('a', { raw: { project_id: 'p1' } }),
-      row('b'),
-      row('c', { raw: { project_id: 'p2' } }),
-      row('d', { raw: { project_id: 'gone' } }),
-    ]
-    const s = sectionRows(rows, { grouping: 'project' }, labels, projects, NOW)
-    expect(s.map((x) => [x.label, x.items.map((r) => r.key)])).toEqual([
-      ['Two', ['c']],
-      ['One', ['a']],
-      ['No project', ['b', 'd']],
-    ])
   })
 })
 
 describe('visibleSlots', () => {
-  const slots = (out: ReturnType<typeof visibleSlots>) =>
-    out.map((s) => `${s.nested ? 'folder' : 'list'}:${s.row.key}`)
+  const slots = (out: ReturnType<typeof visibleSlots>) => out.map((s) => s.key)
 
-  it('runs top to bottom: open folders first, then each section in turn', () => {
-    const out = visibleSlots(
-      [[row('f1'), row('f2')], [row('g1')]],
-      [{ items: [row('a'), row('b')] }, { items: [row('c')] }],
-    )
-    expect(slots(out)).toEqual([
-      'folder:f1',
-      'folder:f2',
-      'folder:g1',
-      'list:a',
-      'list:b',
-      'list:c',
-    ])
+  it('runs top to bottom: each section in turn', () => {
+    const out = visibleSlots([{ items: [row('a'), row('b')] }, { items: [row('c')] }])
+    expect(slots(out)).toEqual(['a', 'b', 'c'])
   })
 
-  it('lists the pinned block first, and both copies of a pinned filed chat', () => {
-    const out = visibleSlots([[row('p'), row('f')]], [{ items: [row('a')] }], [row('p')])
-    expect(slots(out)).toEqual(['list:p', 'folder:p', 'folder:f', 'list:a'])
+  it('lists the pinned block first, and then the other chats', () => {
+    const out = visibleSlots([{ items: [row('a')] }], [row('p')])
+    expect(slots(out)).toEqual(['p', 'a'])
   })
 })

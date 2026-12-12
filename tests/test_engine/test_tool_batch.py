@@ -50,7 +50,6 @@ _FORMER_ALLOWLIST = frozenset(
         "memory_get",
         "memory_search",
         "pdf",
-        "projects_list",
         "read_file",
         "read_spreadsheet",
         "session_search",

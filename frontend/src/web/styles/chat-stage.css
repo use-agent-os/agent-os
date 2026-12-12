@@ -644,7 +644,7 @@
     animation: agentos-fade-in var(--duration-fast) var(--ease-out) both;
   }
 
-  /* ---- Toolbar chips (agent, project, model route) --------------------- */
+  /* ---- Toolbar chips (agent, model route) --------------------- */
 
   /* The pills follow the text-size preference with the prompt they sit
    * under (--text-scale; the floor stays 12px). */

@@ -7,6 +7,11 @@ import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
+from agentos.session.manager import SessionManager
+from agentos.session.storage import SessionStorage
+
 
 def _load_migration():
     migration_path = Path(__file__).resolve().parents[2] / "migrations" / "V011__projects.py"
@@ -95,3 +100,51 @@ def test_v011_rollback_drops_projects_but_keeps_session_column() -> None:
         assert "project_id" in columns
     finally:
         conn.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_yoyo", [True, False])
+async def test_retire_projects_preserves_chat_and_pin(tmp_path, use_yoyo):
+    path = tmp_path / "sessions.db"
+    key = "agent:trading:webchat:legacy"
+    store = SessionStorage(str(path))
+    await store.connect()
+    try:
+        manager = SessionManager(store, inject_time_prefix=False)
+        node = await manager.create(key, agent_id="trading")
+        await manager.append_message(key, "user", "Keep this chat")
+        await manager.set_session_pinned(key, True)
+    finally:
+        await store.close()
+
+    with sqlite3.connect(path) as db:
+        _load_migration().apply_step(db)
+        db.execute(
+            "INSERT INTO projects(project_id,name,knowledge,created_at,updated_at) "
+            "VALUES('old','Trading desk','stale',0,0)"
+        )
+        db.execute("UPDATE sessions SET project_id='old'")
+        if use_yoyo:
+            import runpy
+
+            file = Path(__file__).parents[2] / "migrations" / "V029__retire_projects.py"
+            with patch("yoyo.step", lambda apply: apply):
+                retire = runpy.run_path(str(file))["apply_step"]
+            retire(db)
+            retire(db)
+            assert "project_id" not in {r[1] for r in db.execute("PRAGMA table_info(sessions)")}
+    db.close()
+    await store.connect()
+    try:
+        assert [s.session_key for s in await store.list_pinned_sessions()] == [key]
+        assert [e.content for e in await store.get_transcript(node.session_id)] == [
+            "Keep this chat"
+        ]
+        async with store.conn.execute("PRAGMA table_info(sessions)") as cur:
+            assert "project_id" not in {r[1] for r in await cur.fetchall()}
+        async with store.conn.execute(
+            "SELECT name FROM sqlite_master WHERE name='projects'"
+        ) as cur:
+            assert await cur.fetchone() is None
+    finally:
+        await store.close()

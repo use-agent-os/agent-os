@@ -85,7 +85,7 @@ class ErrorCode(StrEnum):
     in ``details.code`` (:class:`ErrorDetailCode`). The remaining members are
     long-standing codes still sent on the wire; they stay so existing clients
     keep matching them. Domain handlers may also send a namespaced code
-    (``project.conflict``, ``trading.invalid``); :func:`error_category` maps
+    (``trading.invalid``); :func:`error_category` maps
     every code the gateway emits to one of the first eight.
     """
 

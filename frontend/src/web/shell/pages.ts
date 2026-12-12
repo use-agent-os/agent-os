@@ -3,7 +3,6 @@ import {
   CalendarClock,
   CandlestickChart,
   ChartColumn,
-  FolderKanban,
   House,
   MessagesSquare,
 } from 'lucide-react'
@@ -36,14 +35,6 @@ export const PAGES: readonly PageEntry[] = [
     titleKey: 'webShell.pageSessions',
     descriptionKey: 'webShell.pageSessionsDescription',
     icon: MessagesSquare,
-    group: 'work',
-  },
-  {
-    id: 'projects',
-    path: '/projects',
-    titleKey: 'webShell.pageProjects',
-    descriptionKey: 'webShell.pageProjectsDescription',
-    icon: FolderKanban,
     group: 'work',
   },
   {

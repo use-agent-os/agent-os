@@ -459,7 +459,7 @@ class TurnHarness:
     ) -> tuple[Any, dict[str, str] | None]:
         """Start the pre-provider reads; apply recall/knowledge and the tool hydrate.
 
-        Recall, project knowledge, the deferred-tool hydrate and the
+        Recall, trading context, the deferred-tool hydrate and the
         router-context read start together; each is applied at its point.
         """
         req = run.request

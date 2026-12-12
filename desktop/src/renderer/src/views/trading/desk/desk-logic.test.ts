@@ -41,53 +41,9 @@ import {
   riskStamp,
   runSaysComplete,
   statusWord,
-  tradingProjectKnowledge,
   validateMission,
   withoutDryRun,
 } from './desk-logic'
-
-describe('tradingProjectKnowledge', () => {
-  const second = {
-    ...WALLET,
-    address: '0x2222222222222222222222222222222222222222',
-    label: '10k',
-    primary: false,
-  }
-
-  it('names the primary as the order wallet and the others as name-only', () => {
-    const text = tradingProjectKnowledge({
-      wallets: [WALLET, second],
-      chains: [8453],
-      limits: null,
-    })
-    expect(text).toContain(`Primary wallet: Main (${WALLET.address}). Every order comes from it`)
-    expect(text).toMatch(/do not read or report any other wallet's balance/)
-    expect(text).toContain(`Other wallets, only when the user names them: 10k (${second.address}).`)
-    expect(text).toContain('Chains: Base.')
-    // The primary is not listed twice, and never as a peer of the others.
-    expect(text.indexOf(WALLET.address)).toBe(text.lastIndexOf(WALLET.address))
-  })
-
-  it('falls back to the first wallet when none is marked primary, and says so when there are none', () => {
-    const alone = tradingProjectKnowledge({ wallets: [second], chains: [], limits: null })
-    expect(alone).toContain(`Primary wallet: 10k (${second.address})`)
-    expect(alone).not.toContain('Other wallets')
-    expect(tradingProjectKnowledge({ wallets: [], chains: [], limits: null })).toContain(
-      'Wallets: none yet.',
-    )
-  })
-
-  it('carries the engine limits', () => {
-    const text = tradingProjectKnowledge({
-      wallets: [WALLET],
-      chains: [8453],
-      limits: { thresholdUsd: 100, dailyCapUsd: 1000 },
-    })
-    expect(text).toContain(
-      "Orders above $100.00 wait for the user's approval; $1,000.00 per wallet per day.",
-    )
-  })
-})
 
 describe('statusWord', () => {
   it('ranks awaiting over running over idle', () => {

@@ -4,7 +4,6 @@ import { create } from 'zustand'
 import { useRpc } from '@/app/providers'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import type { WsRpcClient } from '@/lib/ws-rpc'
-import { projectId, projectName, type RawProject } from '@/views/projects/logic'
 import { SESSIONS_LIST_LIMIT } from '@/views/sessions/logic'
 import type { SessionRow } from './session-list'
 
@@ -132,7 +131,6 @@ export function useSessionsList() {
 
 export interface CreateSessionParams {
   agentId: string
-  projectId?: string | null
   displayName?: string
 }
 
@@ -152,7 +150,6 @@ export async function createSessionOptimistic(
   store.add({
     key: provisionalKey,
     agent_id: params.agentId,
-    project_id: params.projectId ?? null,
     display_name: params.displayName,
     updated_at: Date.now(),
     provisional: true,
@@ -160,7 +157,6 @@ export async function createSessionOptimistic(
   try {
     const result = await rpc.call<{ key?: string }>('sessions.create', {
       agentId: params.agentId,
-      ...(params.projectId ? { projectId: params.projectId } : {}),
       ...(params.displayName ? { displayName: params.displayName } : {}),
     })
     if (!result?.key) throw new Error('sessions.create returned no key')
@@ -194,25 +190,6 @@ export function useAgents() {
       return (data?.agents ?? [])
         .filter((a): a is { id: string; name?: string } => typeof a?.id === 'string' && !!a.id)
         .map((a) => ({ id: a.id, name: a.name || a.id }))
-    },
-    staleTime: 30_000,
-  })
-}
-
-export const PROJECTS_QUERY_KEY = ['projects', 'list'] as const
-
-export function useProjectNames() {
-  const rpc = useRpc()
-  return useQuery({
-    queryKey: PROJECTS_QUERY_KEY,
-    queryFn: async (): Promise<Map<string, string>> => {
-      await rpc.waitForConnection()
-      const data = await rpc.call<{ projects?: RawProject[] }>('projects.list', {})
-      return new Map(
-        (data?.projects ?? [])
-          .filter((p) => projectId(p))
-          .map((p) => [projectId(p), projectName(p)]),
-      )
     },
     staleTime: 30_000,
   })

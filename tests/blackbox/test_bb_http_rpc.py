@@ -18,7 +18,6 @@ PARITY_METHODS = (
     "sessions.list",
     "models.list",
     "agents.list",
-    "projects.list",
     "skills.list",
     "cron.list",
     "channels.status",
@@ -36,7 +35,6 @@ VOLATILE: dict[str, frozenset[str]] = {
     "health": frozenset({"uptime_ms"}),
     "status": frozenset({"uptime_ms"}),
     "sessions.list": frozenset({"ts"}),
-    "projects.list": frozenset({"ts"}),
     "activity.inbox": frozenset({"now"}),
 }
 

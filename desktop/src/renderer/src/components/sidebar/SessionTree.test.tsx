@@ -84,9 +84,6 @@ function mount(sessions: Raw[] = family(), path = '/sessions') {
     defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } },
   })
   listed = (next) => act(() => void client.setQueryData(['sessions'], { sessions: next }))
-  client.setQueryData(['projects'], {
-    projects: [{ project_id: 'p1', name: 'Roadmap', agent_id: 'main' }],
-  })
   client.setQueryData(['sessions'], { sessions })
   return render(
     <MemoryRouter initialEntries={[path]}>
@@ -125,7 +122,7 @@ beforeEach(() => {
   localStorage.clear()
   reloadSessionTree()
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
-  useUi.setState({ openFolders: new Set(['p1']), sessionQuery: '', creatingProject: false })
+  useUi.setState({ sessionQuery: '' })
   useSessionView.setState({ view: { ...DEFAULT_VIEW } })
   useSessionMarks.setState({ pinned: new Set(), archived: new Set(), unread: new Set() })
   rpcCall.mockClear()
@@ -461,7 +458,6 @@ describe('what is open', () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } },
     })
-    client.setQueryData(['projects'], { projects: [] })
     client.setQueryData(['sessions'], { sessions: family() })
     render(
       <MemoryRouter initialEntries={[sessionPath(P)]}>
@@ -667,12 +663,7 @@ describe('keyboard', () => {
     expect(Number(rule.match(/\bheight: (\d+)px;/)?.[1])).toBeGreaterThanOrEqual(24)
     expect(rule).toMatch(/position: absolute;/)
     expect(rule).toMatch(/z-index: 1;/)
-    // In a project folder the gutter is told from the row, not from a sibling
-    // that now comes after the button.
     expect(css).not.toMatch(/~ \.mac-session-twist/)
-    mount(family().map((r) => (r.key === P ? { ...r, project_id: 'p1' } : r)))
-    expect(twist('Launch plan review').closest('.mac-session-item')).toHaveAttribute('data-filed')
-    expect(twist('Launch plan review').closest('.proj-folder')).not.toBeNull()
   })
 })
 
@@ -922,132 +913,5 @@ describe('a parent that goes away', () => {
     fireEvent.click(twist('Draft the migration guide'))
     expect(drawn()).toContain('  Check the samples in the guide')
     rpcCall.mockImplementation(async () => ({}))
-  })
-})
-
-describe('dragging onto "Sessions"', () => {
-  const moves = () => rpcCall.mock.calls.filter(([m]) => m === 'sessions.patch')
-  function dropOnSessions(key: string) {
-    const header = document.querySelector('.proj-unfiled')!
-    const dataTransfer = {
-      types: ['application/x-agentos-session'],
-      getData: (type: string) => (type === 'application/x-agentos-session' ? key : ''),
-      dropEffect: 'none',
-    }
-    fireEvent.dragOver(header, { dataTransfer })
-    fireEvent.drop(header, { dataTransfer })
-  }
-  const filed = () =>
-    family().map((r) => (r.key === P || r.key === C_DONE ? { ...r, project_id: 'p1' } : r))
-
-  it('sends nothing for a subagent nested under its session: it would stay where it is', async () => {
-    mount(filed())
-    fireEvent.click(twist('Launch plan review'))
-    // One with no project of its own, and one that carries its parent's.
-    dropOnSessions(C_STOP)
-    dropOnSessions(C_DONE)
-    await Promise.resolve()
-    expect(moves()).toEqual([])
-    expect(drawn()).toContain('  Compare pricing tiers')
-  })
-
-  it('still unfiles a session of the folder, and a subagent filed there by itself', async () => {
-    mount(
-      family().map((r) => (r.key === OTHER || r.key === C_DONE ? { ...r, project_id: 'p1' } : r)),
-    )
-    dropOnSessions(OTHER)
-    dropOnSessions(C_DONE)
-    await waitFor(() => expect(moves()).toHaveLength(2))
-    expect(moves().map(([, p]) => (p as { key: string }).key)).toEqual([OTHER, C_DONE])
-  })
-
-  it('sends nothing for a session that is not in a project, as before', async () => {
-    mount()
-    dropOnSessions(OTHER)
-    await Promise.resolve()
-    expect(moves()).toEqual([])
-  })
-})
-
-describe('project folders', () => {
-  const filed = () =>
-    family().map((r) => (r.key === P || r.key === C_DONE ? { ...r, project_id: 'p1' } : r))
-
-  it('nests the subagents under their session inside its folder, one step in from it', () => {
-    mount(filed())
-    const folder = document.querySelector('.proj-folder')!
-    // The folder counts conversations, not their subagents.
-    expect(folder.querySelector('.proj-folder__count')).toHaveTextContent('1')
-    expect(within(folder as HTMLElement).queryByText('Compare pricing tiers')).toBeNull()
-    fireEvent.click(twist('Launch plan review'))
-    const inFolder = [...folder.querySelectorAll('.mac-session-item')].map(
-      (item) => item.querySelector('.mac-session-title')!.firstChild!.textContent,
-    )
-    expect(inFolder).toEqual([
-      'Launch plan review',
-      'Draft the migration guide',
-      'Collect screenshots',
-      'Benchmark cold start',
-      'Translate the notes',
-      'Compare pricing tiers',
-    ])
-    // Folder rows keep their own inset, the tree's step on top of it.
-    expect(link('Compare pricing tiers')).toHaveAttribute('data-nested', 'true')
-    expect(drawn()).toContain('  Compare pricing tiers')
-    // Nothing of the family is left in the loose list.
-    expect(drawn().filter((t) => t.trim() === 'Launch plan review')).toHaveLength(1)
-  })
-
-  it('shows a subagent filed in another project in that folder, not under its parent', () => {
-    mount(family().map((r) => (r.key === C_DONE ? { ...r, project_id: 'p1' } : r)))
-    const folder = document.querySelector('.proj-folder') as HTMLElement
-    expect(folder.querySelector('.proj-folder__count')).toHaveTextContent('1')
-    // Still a subagent's row there: its label, its avatar, its state.
-    const row = within(folder).getByTitle(/^Compare pricing tiers\s+Done/)
-    expect(row.querySelector('.sv-avatar')).toHaveAttribute(
-      'data-avatar',
-      avatarId(avatarFor(C_DONE)),
-    )
-    expect(shapeOf(row.querySelector('.mac-session-status svg')?.getAttribute('class'))).toBe(
-      'check',
-    )
-    expect(within(link('Launch plan review')).getByText('5 subagents, running')).toBeTruthy()
-  })
-
-  it('leaves a closed folder closed for the open subagent inside it, ready when it is opened', () => {
-    useUi.setState({ openFolders: new Set() })
-    mount(filed(), sessionPath(C_STOP))
-    // A closed folder is the user's: the open chat does not open it, as for
-    // any session filed there. Nothing of the family is drawn anywhere else.
-    expect(document.querySelector('.proj-folder')).toHaveAttribute('data-open', 'false')
-    expect(drawn()).toEqual(['Weekly digest'])
-    // The parents above it are open all the same, so opening the folder shows it.
-    expect(useSessionTree.getState().open.has(P)).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Show chats' }))
-    expect(link('Translate the notes')).toHaveAttribute('aria-current', 'page')
-    expect(link('Translate the notes')).toHaveAttribute('data-nested', 'true')
-  })
-
-  it('ranges a Shift-click from a nested row in a folder into the loose list', () => {
-    mount(filed())
-    fireEvent.click(twist('Launch plan review'))
-    fireEvent.click(link('Translate the notes'), { metaKey: true })
-    fireEvent.click(link('Weekly digest'), { shiftKey: true })
-    expect(selected()).toEqual([C_STOP, C_DONE, OTHER].sort())
-  })
-
-  it('"Move to project" on a nested row asks for that row alone', async () => {
-    mount()
-    fireEvent.click(twist('Launch plan review'))
-    fireEvent.contextMenu(link('Compare pricing tiers'))
-    fireEvent.click(screen.getByRole('menuitem', { name: /Move to project|Add to project/ }))
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Roadmap' }))
-    await waitFor(() =>
-      expect(
-        rpcCall.mock.calls.some(
-          ([m, p]) => m === 'sessions.patch' && (p as { key: string }).key === C_DONE,
-        ),
-      ).toBe(true),
-    )
   })
 })

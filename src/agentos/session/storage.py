@@ -20,7 +20,6 @@ from agentos.session.models import (
     AgentTaskRecord,
     AgentTaskStatus,
     MemoryDurableReceipt,
-    ProjectNode,
     SessionContextState,
     SessionNode,
     SessionStatus,
@@ -67,7 +66,8 @@ CHILD_REPORT_KEY = "parent_report"
 # Version 8 added the projects table and sessions.project_id.
 # Version 9 added sessions.pinned_at.
 # Version 10 added sessions.lifecycle.
-SCHEMA_VERSION = 10
+# Version 11 retires session projects.
+SCHEMA_VERSION = 11
 
 # SQLite CREATE statements derived from SQLModel metadata
 _CREATE_SESSIONS = """
@@ -123,7 +123,6 @@ CREATE TABLE IF NOT EXISTS sessions (
     channel TEXT,
     group_id TEXT,
     subject TEXT,
-    project_id TEXT,
     pinned_at INTEGER,
     origin TEXT,
     agent_id TEXT NOT NULL DEFAULT 'main',
@@ -150,30 +149,6 @@ _BACKFILL_ACP_SESSION_LIFECYCLE = (
     "AND (COALESCE(json_extract(origin, '$.closed_reason'), '') != '' "
     "OR COALESCE(json_extract(origin, '$.mode'), '') != 'oneshot' "
     "OR status = 'killed')"
-)
-
-_CREATE_PROJECTS = """
-CREATE TABLE IF NOT EXISTS projects (
-    project_id TEXT PRIMARY KEY,
-    agent_id TEXT NOT NULL DEFAULT 'main',
-    name TEXT NOT NULL,
-    knowledge TEXT NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
-    schema_version INTEGER NOT NULL DEFAULT 1
-)
-"""
-
-_CREATE_IDX_PROJECTS_AGENT = "CREATE INDEX IF NOT EXISTS idx_projects_agent ON projects(agent_id)"
-
-# Backstop for the advisory Python-side name check (closes the concurrent
-# create race). NOCASE folds ASCII only; the casefold check stays primary.
-_CREATE_UNIQUE_IDX_PROJECTS_NAME = (
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_name_nocase ON projects(name COLLATE NOCASE)"
-)
-
-_CREATE_IDX_SESSIONS_PROJECT = (
-    "CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id)"
 )
 
 # ``sessions.children``: one parent's children in spawn order. Same DDL as
@@ -842,8 +817,6 @@ class SessionStorage:
     async def _initialize_schema(self) -> None:
         assert self._conn is not None
         await self._conn.execute(_CREATE_SESSIONS)
-        await self._conn.execute(_CREATE_PROJECTS)
-        await self._conn.execute(_CREATE_IDX_PROJECTS_AGENT)
         await self._conn.execute(_CREATE_TRANSCRIPT)
         await self._conn.execute(_CREATE_IDX_TRANSCRIPT_SESSION)
         await self._conn.execute(_CREATE_IDX_TRANSCRIPT_KEY)
@@ -890,19 +863,17 @@ class SessionStorage:
         await self._migrate_transcript_provenance_envelope_column()
         await self._migrate_summary_metadata_columns()
         await self._migrate_memory_durable_receipt_coverage_columns()
-        await self._migrate_session_project_id_column()
+        await self._retire_projects()
         await self._migrate_session_pinned_at_column()
         await self._migrate_session_lifecycle_column()
         await self._migrate_setup_proposals_requires_console_column()
         await self._migrate_setup_proposals_revert_columns()
-        await self._conn.execute(_CREATE_IDX_SESSIONS_PROJECT)
         async with self._conn.execute("PRAGMA table_info(sessions)") as cur:
             session_columns = {row[1] for row in await cur.fetchall()}
         if {"spawned_by", "created_at"} <= session_columns:
             await self._conn.execute(_CREATE_IDX_SESSIONS_SPAWNED_BY)
         await self._conn.execute(_CREATE_IDX_MEMORY_DURABLE_RECEIPTS_COVERAGE)
         await self._conn.commit()
-        await self._ensure_projects_name_index()
         await self.mark_abandoned_agent_tasks()
         await self.finish_reported_running_children()
 
@@ -1091,14 +1062,17 @@ class SessionStorage:
         if changed:
             await self._conn.commit()
 
-    async def _migrate_session_project_id_column(self) -> None:
-        """Idempotently add the project grouping column to sessions."""
+    async def _retire_projects(self) -> None:
+        """Retire legacy projects on databases opened without yoyo."""
         assert self._conn is not None
         async with self._conn.execute("PRAGMA table_info(sessions)") as cur:
             columns = [row[1] for row in await cur.fetchall()]
-        if "project_id" not in columns:
-            await self._conn.execute("ALTER TABLE sessions ADD COLUMN project_id TEXT")
-            await self._conn.commit()
+        if "project_id" in columns:
+            await self._conn.execute("DROP INDEX IF EXISTS idx_sessions_project")
+            await self._conn.execute("DROP INDEX IF EXISTS ix_sessions_project_id")
+            await self._conn.execute("ALTER TABLE sessions DROP COLUMN project_id")
+        await self._conn.execute("DROP TABLE IF EXISTS projects")
+        await self._conn.commit()
 
     async def _migrate_setup_proposals_requires_console_column(self) -> None:
         """Idempotently add ``requires_console`` to a table V019 created without it."""
@@ -1212,21 +1186,6 @@ class SessionStorage:
             await self._conn.commit()
             log.info("Ended %d reported subagent session(s) left running", ended)
         return ended
-
-    async def _ensure_projects_name_index(self) -> None:
-        """Create the unique project-name index; legacy duplicates skip it.
-
-        Mirrors migration V012: a database that already carries
-        case-insensitive duplicate names keeps working with uniqueness
-        enforced only by the Python-side check.
-        """
-        assert self._conn is not None
-        try:
-            await self._conn.execute(_CREATE_UNIQUE_IDX_PROJECTS_NAME)
-            await self._conn.commit()
-        except aiosqlite.IntegrityError:
-            await self._conn.rollback()
-            log.warning("projects name index skipped: duplicate names already exist")
 
     @property
     def conn(self) -> Any:
@@ -1402,7 +1361,6 @@ class SessionStorage:
         limit: int = 100,
         offset: int = 0,
         spawned_by: str | None = None,
-        project_id: str | None = None,
     ) -> list[SessionNode]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -1415,9 +1373,6 @@ class SessionStorage:
         if spawned_by is not None:
             clauses.append("spawned_by = ?")
             params.append(canonicalize_session_key(spawned_by))
-        if project_id is not None:
-            clauses.append("project_id = ?")
-            params.append(project_id)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params += [limit, offset]
         sql = f"SELECT * FROM sessions {where} ORDER BY updated_at DESC LIMIT ? OFFSET ?"
@@ -1504,18 +1459,13 @@ class SessionStorage:
             row = await cur.fetchone()
         return int(row[0]) if row else 0
 
-    async def list_pinned_sessions(self, project_id: str | None = None) -> list[SessionNode]:
+    async def list_pinned_sessions(self) -> list[SessionNode]:
         """Every pinned session, oldest pin first (the order they were pinned)."""
-        clauses = ["pinned_at IS NOT NULL"]
-        params: list[Any] = []
-        if project_id is not None:
-            clauses.append("project_id = ?")
-            params.append(project_id)
         sql = (
-            f"SELECT * FROM sessions WHERE {' AND '.join(clauses)} "
+            "SELECT * FROM sessions WHERE pinned_at IS NOT NULL "
             "ORDER BY pinned_at ASC, session_key ASC"
         )
-        async with self.conn.execute(sql, params) as cur:
+        async with self.conn.execute(sql) as cur:
             rows = await cur.fetchall()
         return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
@@ -1643,123 +1593,6 @@ class SessionStorage:
         ) as cur:
             row = await cur.fetchone()
         return int(row[0]) if row is not None else 0
-
-    # ── Project CRUD ────────────────────────────────────────────────────────
-
-    @_serialized_write
-    async def upsert_project(self, project: ProjectNode) -> None:
-        project.agent_id = normalize_agent_id(project.agent_id)
-        data = project.model_dump()
-        cols = list(data.keys())
-        placeholders = ", ".join("?" for _ in cols)
-        updates = ", ".join(f"{c}=excluded.{c}" for c in cols if c != "project_id")
-        values = [_serialize(data[c]) for c in cols]
-        sql = (
-            f"INSERT INTO projects ({', '.join(cols)}) VALUES ({placeholders}) "
-            f"ON CONFLICT(project_id) DO UPDATE SET {updates}"
-        )
-        await self.conn.execute(sql, values)
-        await self.conn.commit()
-
-    @_serialized_write
-    async def update_project_fields(
-        self,
-        project_id: str,
-        *,
-        updated_at: int,
-        name: str | None = None,
-        knowledge: str | None = None,
-        expected_updated_at: int | None = None,
-    ) -> bool:
-        """Partial, optionally compare-and-swap project update.
-
-        Only the provided columns are written, so a concurrent rename can
-        never clobber another writer's knowledge (and vice versa). With
-        ``expected_updated_at`` the UPDATE matches only if the row still
-        carries that timestamp — the caller distinguishes "row gone" from
-        "row changed" on a ``False`` return.
-        """
-        # MAX(..) keeps the timestamp strictly increasing even when two
-        # writes land in the same millisecond — same-ms writes would
-        # otherwise share updated_at and blind the compare-and-swap.
-        sets = ["updated_at = MAX(?, updated_at + 1)"]
-        values: list[Any] = [updated_at]
-        if name is not None:
-            sets.append("name = ?")
-            values.append(name)
-        if knowledge is not None:
-            sets.append("knowledge = ?")
-            values.append(knowledge)
-        sql = f"UPDATE projects SET {', '.join(sets)} WHERE project_id = ?"
-        values.append(project_id)
-        if expected_updated_at is not None:
-            sql += " AND updated_at = ?"
-            values.append(expected_updated_at)
-        cur = await self.conn.execute(sql, values)
-        await self.conn.commit()
-        return int(cur.rowcount or 0) > 0
-
-    async def get_project(self, project_id: str) -> ProjectNode | None:
-        async with self.conn.execute(
-            "SELECT * FROM projects WHERE project_id = ?", (project_id,)
-        ) as cur:
-            row = await cur.fetchone()
-        if row is None:
-            return None
-        return ProjectNode(**dict(row))
-
-    async def list_projects(self, agent_id: str | None = None) -> list[ProjectNode]:
-        if agent_id is not None:
-            sql = "SELECT * FROM projects WHERE agent_id = ? ORDER BY updated_at DESC"
-            params: list[Any] = [normalize_agent_id(agent_id)]
-        else:
-            sql = "SELECT * FROM projects ORDER BY updated_at DESC"
-            params = []
-        async with self.conn.execute(sql, params) as cur:
-            rows = await cur.fetchall()
-        return [ProjectNode(**dict(r)) for r in rows]
-
-    @_serialized_write
-    async def delete_project(self, project_id: str) -> int:
-        """Delete a project, detaching its sessions (they survive project-less).
-
-        Returns the number of sessions detached. Both writes run in one
-        transaction: no foreign keys exist, so a partial failure would leave
-        sessions pointing at a deleted project.
-        """
-        await self.conn.execute("BEGIN IMMEDIATE")
-        try:
-            async with self.conn.execute(
-                "SELECT COUNT(*) FROM sessions WHERE project_id = ?", (project_id,)
-            ) as cur:
-                row = await cur.fetchone()
-            detached = int(row[0]) if row else 0
-            await self.conn.execute(
-                "UPDATE sessions SET project_id = NULL WHERE project_id = ?",
-                (project_id,),
-            )
-            await self.conn.execute("DELETE FROM projects WHERE project_id = ?", (project_id,))
-            await self.conn.commit()
-        except Exception:
-            await self.conn.rollback()
-            raise
-        return detached
-
-    async def count_sessions_in_project(self, project_id: str) -> int:
-        async with self.conn.execute(
-            "SELECT COUNT(*) FROM sessions WHERE project_id = ?", (project_id,)
-        ) as cur:
-            row = await cur.fetchone()
-        return int(row[0]) if row else 0
-
-    async def count_sessions_by_project(self) -> dict[str, int]:
-        """Return {project_id: session_count} for every project referenced."""
-        async with self.conn.execute(
-            "SELECT project_id, COUNT(*) FROM sessions "
-            "WHERE project_id IS NOT NULL GROUP BY project_id"
-        ) as cur:
-            rows = await cur.fetchall()
-        return {str(r[0]): int(r[1]) for r in rows}
 
     # ── AgentTask ledger CRUD ───────────────────────────────────────────────
 
@@ -3531,15 +3364,13 @@ class SessionStorage:
         query: str,
         session_id: str | None = None,
         limit: int = 20,
-        project_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Full-text search across transcript entries.
 
         ``session_id`` accepts either the internal session UUID or the
         public ``session_key`` -- agents only ever see the key (it is what
         the results carry), so filtering on the UUID column alone would make
-        every key-scoped search come back empty. ``project_id`` restricts
-        hits to transcripts of sessions in that project. Returns dicts with:
+        every key-scoped search come back empty. Returns dicts with:
         id, session_key, role, snippet, created_at.
 
         Terms the index can answer go through FTS5, ranked by ``bm25``. A
@@ -3558,7 +3389,6 @@ class SessionStorage:
             return []
 
         params: list[Any] = []
-        joins = ""
         clauses: list[str] = []
         if indexed:
             source = "FROM transcript_fts f JOIN transcript_entries t ON f.rowid = t.id "
@@ -3577,14 +3407,9 @@ class SessionStorage:
         if session_id:
             clauses.append("(t.session_id = ? OR t.session_key = ?)")
             params.extend([session_id, canonicalize_session_key(session_id)])
-        if project_id:
-            joins = "JOIN sessions s ON s.session_id = t.session_id "
-            clauses.append("s.project_id = ?")
-            params.append(project_id)
         sql = (
             "SELECT t.id, t.session_key, t.role, t.created_at, t.content "
             f"{source}"
-            f"{joins}"
             f"WHERE {' AND '.join(clauses)} "
             f"{order} LIMIT ?"
         )
@@ -3654,5 +3479,3 @@ def _turn_delivery_row(row: Any) -> dict[str, Any]:
         payload = {}
     data["payload"] = payload if isinstance(payload, dict) else {}
     return data
-
-

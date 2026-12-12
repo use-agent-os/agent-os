@@ -128,7 +128,7 @@ describe('the sidebar as a tree', () => {
     expect(tree.shown[1]!.childCount).toBe(1)
   })
 
-  it('shows a subagent filed in another project there; one with no project stays with its parent', () => {
+  it('keeps children with their parent regardless of legacy grouping', () => {
     const tree = build(
       [
         row('p', { project_id: 'p1' }),
@@ -138,7 +138,7 @@ describe('the sidebar as a tree', () => {
       ],
       { view: { ordering: 'name' } },
     )
-    expect(shape(tree.shown)).toBe('moved p[none same]')
+    expect(shape(tree.shown)).toBe('p[moved none same]')
   })
 
   it('takes an archived session out with everything under it', () => {

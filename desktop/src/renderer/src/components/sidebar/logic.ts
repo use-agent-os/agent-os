@@ -1,16 +1,15 @@
 // Pure helpers for the sidebar's session list: how the view menu's choices
 // (grouping, ordering, filters) and the local marks (archived, unread) turn
 // the gateway's rows into the sections on screen. Pinned rows are not
-// sectioned here: they have their own block above the project folders.
+// sectioned here: pinned rows have their own block.
 
-import { projectId, projectName, sessionProjectId, type RawProject } from '@/views/projects/logic'
 import { agentIdFromKey, sessionRunStatus } from '@/views/sessions/logic'
 import { dateGroup, groupKey } from '~/lib/relative-time'
 import type { SessionMarks } from '~/stores/session-marks'
-import type { ListSlot } from '~/stores/session-selection'
+
 import type { SessionRow } from '~/stores/sessions'
 
-export type Grouping = 'date' | 'agent' | 'project' | 'none'
+export type Grouping = 'date' | 'agent' | 'none'
 export type Ordering = 'recent' | 'oldest' | 'name'
 /** `attention`: the last run failed, timed out or was cut short. */
 export type StatusFilter = 'all' | 'running' | 'attention' | 'idle'
@@ -18,8 +17,6 @@ export type StatusFilter = 'all' | 'running' | 'attention' | 'idle'
 export interface SessionView {
   grouping: Grouping
   ordering: Ordering
-  /** Project folders above the list (only meaningful when grouping is not by project). */
-  folders: boolean
   /** The age column on each row. */
   ages: boolean
   /** Mail-style: unread rows first in every section. */
@@ -27,8 +24,6 @@ export interface SessionView {
   status: StatusFilter
   /** An agent id, or null for every agent. */
   agent: string | null
-  /** A project id, '' for "not in a project", or null for every project. */
-  project: string | null
   /** Show archived sessions too. */
   archived: boolean
 }
@@ -36,16 +31,14 @@ export interface SessionView {
 export const DEFAULT_VIEW: SessionView = {
   grouping: 'date',
   ordering: 'recent',
-  folders: true,
   ages: true,
   inbox: false,
   status: 'all',
   agent: null,
-  project: null,
   archived: false,
 }
 
-export const GROUPINGS: readonly Grouping[] = ['date', 'agent', 'project', 'none']
+export const GROUPINGS: readonly Grouping[] = ['date', 'agent', 'none']
 export const ORDERINGS: readonly Ordering[] = ['recent', 'oldest', 'name']
 export const STATUS_FILTERS: readonly StatusFilter[] = ['all', 'running', 'attention', 'idle']
 
@@ -55,7 +48,7 @@ export function isDefaultView(v: SessionView): boolean {
 
 /** A filter is narrowing the list (as opposed to only arranging it). */
 export function hasActiveFilter(v: SessionView): boolean {
-  return v.status !== 'all' || v.agent !== null || v.project !== null || v.archived
+  return v.status !== 'all' || v.agent !== null || v.archived
 }
 
 /** The agent a row belongs to: the record's field, else the key's prefix, else main. */
@@ -79,17 +72,16 @@ export function matchesStatus(row: SessionRow, status: StatusFilter, liveLocally
   }
 }
 
-/** The status, agent and project filters, for one row (archived rows are the caller's). */
+/** The status, agent filters, for one row (archived rows are the caller's). */
 export function matchesView(row: SessionRow, view: SessionView, liveLocally = false): boolean {
   if (!matchesStatus(row, view.status, liveLocally)) return false
   if (view.agent !== null && rowAgentId(row) !== view.agent) return false
-  if (view.project !== null && sessionProjectId(row.raw) !== view.project) return false
   return true
 }
 
 /**
  * The rows the view lets through. Archived rows are out unless asked for;
- * the status, agent and project filters each narrow further.
+ * the status, agent filters each narrow further.
  */
 export function filterRows(
   rows: SessionRow[],
@@ -141,7 +133,6 @@ export interface SectionLabels {
   today: string
   yesterday: string
   week: string
-  noProject: string
   agent: (id: string) => string
 }
 
@@ -154,7 +145,6 @@ export function sectionRows(
   rows: SessionRow[],
   view: Pick<SessionView, 'grouping'>,
   labels: SectionLabels,
-  projects: RawProject[] = [],
   now = Date.now(),
 ): Section[] {
   const rest = rows
@@ -186,29 +176,11 @@ export function sectionRows(
     if (list[0]?.key === 'today') list[0] = { ...list[0], label: '' }
     return list
   }
-  if (view.grouping === 'agent') {
-    for (const row of rest) {
-      const id = rowAgentId(row)
-      push(`agent:${id}`, labels.agent(id), row)
-    }
-    return [...sections.values()].sort((a, b) => a.label.localeCompare(b.label))
-  }
-  // By project: known projects in their sidebar order, then the loose rows.
-  const names = new Map(projects.map((p) => [projectId(p), projectName(p)]))
   for (const row of rest) {
-    const pid = sessionProjectId(row.raw)
-    const name = pid ? names.get(pid) : undefined
-    if (pid && name !== undefined) push(`project:${pid}`, name, row)
-    else push('project:', labels.noProject, row)
+    const id = rowAgentId(row)
+    push(`agent:${id}`, labels.agent(id), row)
   }
-  const ordered: Section[] = []
-  for (const p of projects) {
-    const s = sections.get(`project:${projectId(p)}`)
-    if (s) ordered.push(s)
-  }
-  const loose = sections.get('project:')
-  if (loose) ordered.push(loose)
-  return ordered
+  return [...sections.values()].sort((a, b) => a.label.localeCompare(b.label))
 }
 
 /** Distinct agent ids across the rows, alphabetical, for the Agent filter. */
@@ -223,18 +195,11 @@ export function hiddenCount(all: SessionRow[], shown: SessionRow[]): number {
 
 /**
  * The session rows as the sidebar draws them, top to bottom: the pinned
- * block, the chats in each open folder, then the sections. A pinned chat
- * filed in a project is drawn twice (on top and in its folder), and both
- * copies are listed.
+ * block followed by the sections.
  */
 export function visibleSlots(
-  folders: ReadonlyArray<readonly SessionRow[]>,
   sections: ReadonlyArray<{ items: readonly SessionRow[] }>,
   pinned: readonly SessionRow[] = [],
-): ListSlot[] {
-  return [
-    ...pinned.map((row) => ({ row, nested: false })),
-    ...folders.flat().map((row) => ({ row, nested: true })),
-    ...sections.flatMap((s) => s.items).map((row) => ({ row, nested: false })),
-  ]
+): SessionRow[] {
+  return [...pinned, ...sections.flatMap((s) => s.items)]
 }

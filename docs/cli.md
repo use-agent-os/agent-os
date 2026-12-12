@@ -33,7 +33,6 @@ available without `uv tool list` or `pip show`.
 | `agentos agent` | Run a single automation-friendly agent turn. |
 | `agentos sessions` | List, inspect, rename, pin, resume, abort, delete, or export sessions. |
 | `agentos acp` | Drive external coding harnesses (Claude Code, Codex, Gemini CLI, ...) over ACP: `list`, `doctor`, `run`, `sessions`, `cancel`, `close`. |
-| `agentos projects` | Group sessions into projects with shared knowledge injected into every member session. |
 | `agentos wallet` | Create, import, export and unlock wallets in the engine's vault; show balances. |
 | `agentos trade` | Quote and swap tokens on Base / Robinhood Chain through the AgentOS DEX (default) or Uniswap; orders, approvals, history, PnL; Uniswap V4 liquidity; DCA mandates; price triggers (stop-loss, take-profit, trailing stop, buy-the-dip, alerts); brackets (take-profit + stop-loss on one position, one cancels the other). |
 | `agentos skills` | List, search, view, install, update, publish, inspect, and tap skills. |
@@ -69,7 +68,7 @@ answer is not read: the command exits 2 at once and names the flag. With
 "CONFIRMATION_REQUIRED", ...}}`, except `agents team create`: with `--json` it
 does not ask and creates the team, as with `--non-interactive`. On Windows, Git Bash and other mintty
 terminals count as a terminal. The commands: `sessions delete`, `agents
-delete`, `agents team create`, `projects delete`, `checkpoints restore`, `env
+delete`, `agents team create`, `checkpoints restore`, `env
 get --reveal`, `env unset`, `wallet remove`, `cron run|remove`, `channels
 start|restart|logout`, `trade approve`, `trade dca|trigger|bracket approve`.
 
@@ -1205,40 +1204,6 @@ resumable), and `--discard` also deletes the resume record. Every command
 takes `--config <path>` except `cancel`/`close`.
 
 Read: [`acp-agents.md`](acp-agents.md)
-
-## Projects
-
-```sh
-agentos projects list
-agentos projects create "Token research" --knowledge "Shared context here"
-agentos projects create "Token research" --knowledge-file notes.md
-agentos projects show <project-id>
-agentos projects update <project-id> --name "New name" --knowledge-file notes.md
-agentos projects move <session-key> <project-id>   # 'none' detaches
-agentos projects delete <project-id> -y --json     # sessions survive, detached
-agentos projects list --agent main --json
-```
-
-A project groups chat sessions across agents and carries a free-form
-**knowledge** text (capped at 24,000 characters — the same ceiling the
-per-turn injection applies, so everything that saves reaches the prompt in
-full). Every session in the project
-gets that knowledge injected into its system prompt as a `Project Knowledge`
-block — edit it and the next turn of every member session picks it up.
-Sessions of any agent can join the same project (the `--agent` on `create`
-only sets the default agent for new chats in the project). New sessions can
-start inside a project (`agentos chat` sessions join via `projects move`, the
-Web UI's project page starts a new chat in the project), and deleting a project never
-deletes sessions: they just detach and stop receiving the knowledge. Agents can manage projects from prompting through the
-`projects_create` / `projects_list` / `projects_update` /
-`projects_move_session` tools, and `session_search scope=project` searches
-only sibling sessions of the calling session's project. The tools are scoped
-to the calling session: `projects_update` edits only the session's own
-project, `projects_list` returns knowledge text only for that project, and
-`projects_move_session` moves only the calling session — everything else
-stays on the CLI/Web UI surface.
-
-Read: [`sessions.md`](sessions.md)
 
 ## Image Flows
 

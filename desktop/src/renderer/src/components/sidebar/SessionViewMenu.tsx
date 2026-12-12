@@ -1,6 +1,5 @@
 import { SlidersHorizontal } from 'lucide-react'
 import { useCallback, useRef, useState } from 'react'
-import { projectId, projectName, type RawProject } from '@/views/projects/logic'
 import {
   MenuHeading,
   MenuItem,
@@ -39,11 +38,9 @@ export function statusLabel(s: StatusFilter): string {
  */
 export function SessionViewMenu({
   agents,
-  projects,
 }: {
   /** Agent ids seen across the list, for the Agent filter. */
   agents: string[]
-  projects: RawProject[]
 }) {
   const view = useSessionView((s) => s.view)
   const setView = useSessionView((s) => s.set)
@@ -54,16 +51,6 @@ export function SessionViewMenu({
   const [place, setPlace] = useState<MenuPlace | null>(null)
   const close = useCallback(() => setPlace(null), [])
   const custom = !isDefaultView(view)
-
-  const filteredProject = projects.find((p) => projectId(p) === view.project)
-  const projectValue =
-    view.project === null
-      ? undefined
-      : view.project === ''
-        ? t('view.project.none')
-        : filteredProject
-          ? projectName(filteredProject)
-          : view.project
 
   return (
     <>
@@ -112,11 +99,6 @@ export function SessionViewMenu({
           </MenuSub>
           <MenuSub label={t('view.show')}>
             <MenuItem
-              checked={view.folders}
-              label={t('view.show.folders')}
-              onSelect={() => setView({ folders: !view.folders })}
-            />
-            <MenuItem
               checked={view.ages}
               label={t('view.show.ages')}
               onSelect={() => setView({ ages: !view.ages })}
@@ -160,33 +142,6 @@ export function SessionViewMenu({
                 onSelect={() => setView({ agent: id })}
               />
             ))}
-          </MenuSub>
-          <MenuSub label={t('view.project')} value={projectValue}>
-            <MenuItem
-              role="menuitemradio"
-              checked={view.project === null}
-              label={t('view.project.all')}
-              onSelect={() => setView({ project: null })}
-            />
-            <MenuItem
-              role="menuitemradio"
-              checked={view.project === ''}
-              label={t('view.project.none')}
-              onSelect={() => setView({ project: '' })}
-            />
-            {projects.length > 0 ? <MenuSep /> : null}
-            {projects.map((p) => {
-              const id = projectId(p)
-              return (
-                <MenuItem
-                  key={id}
-                  role="menuitemradio"
-                  checked={view.project === id}
-                  label={projectName(p)}
-                  onSelect={() => setView({ project: id })}
-                />
-              )
-            })}
           </MenuSub>
           <MenuItem
             checked={view.archived}
