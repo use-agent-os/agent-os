@@ -1133,6 +1133,84 @@
   border-radius: var(--radius-compact);
   background: var(--background);
 }
+/* Tool runs (tool-run-fold.ts): two or more consecutive rows fold into one
+   collapsed row that reads like a tool row; opened, the rows sit inside it. */
+.chat-tool-run {
+  margin: 4px 0;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  box-shadow: 0 0 0 1px var(--hairline);
+  font-size: 12.5px;
+}
+.chat-tool-run__summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: var(--radius-control);
+  cursor: default;
+  list-style: none;
+}
+.chat-tool-run__summary::-webkit-details-marker {
+  display: none;
+}
+.chat-tool-run__summary:hover {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.chat-tool-run__summary::after {
+  content: '';
+  margin-left: auto;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 4px 0 4px 5px;
+  border-color: transparent transparent transparent var(--dim);
+  transition: transform 120ms ease;
+}
+.chat-tool-run[open] > .chat-tool-run__summary::after {
+  transform: rotate(90deg);
+}
+/* The glyphs overlap a little, like a stack of the rows inside. */
+.chat-tool-run__icons {
+  display: inline-flex;
+}
+.chat-tool-run__icons > .chat-tools-icon + .chat-tools-icon {
+  margin-left: -4px;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.chat-tool-run--running .chat-tool-run__icons > .chat-tools-icon {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+}
+.chat-tool-run__title {
+  color: var(--foreground);
+}
+.chat-tool-run__status {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted-foreground);
+}
+.chat-tool-run__status[data-status='running'] {
+  color: var(--warn);
+}
+.chat-tool-run__status[data-status='error'] {
+  font-family: inherit;
+  color: var(--danger);
+}
+.chat-tool-run[open] {
+  padding-bottom: 4px;
+}
+.chat-tool-run > .chat-tools-collapse,
+.chat-tool-run > .thinking-block,
+.chat-tool-run > .chat-tool-actions {
+  margin-right: 8px;
+  margin-left: 8px;
+}
 .chat-tool-input,
 .chat-tool-result {
   margin: 0;

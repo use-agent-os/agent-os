@@ -63,6 +63,9 @@ export const shell = {
   'chat.home.project.none': 'No project',
   'chat.home.project.title': 'The project this chat is filed in',
   'chat.home.fileFailed': 'Sent, but the chat could not be filed in',
+  'chat.toolRun.count': '{count} tool calls',
+  'chat.toolRun.failed': '{count} failed',
+  'chat.toolRun.running': 'Running',
 
   'gateway.state.stopped': 'Gateway off',
   'gateway.state.starting': 'Starting gateway',

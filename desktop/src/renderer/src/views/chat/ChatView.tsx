@@ -63,6 +63,7 @@ import { DEFAULT_AGENT, freshSessionKey, homeProjectFromState } from './home-tar
 import { NewChatTargets } from './NewChatTargets'
 import { AgentChip } from './AgentChip'
 import { ProjectChip } from './ProjectChip'
+import { useToolRunFold } from './tool-run-fold'
 import { useAcpSession } from './useAcpSession'
 import { useDeskInstruments, type DeskProps } from '~/views/trading/desk/useDeskInstruments'
 import { useTradeLedger } from '~/views/trading/desk/useTradeLedger'
@@ -512,6 +513,13 @@ function ConnectedChat({
   useEffect(() => {
     if (desk) ledger.bind(containerRef.current)
     else ledger.unbind()
+  })
+  // Consecutive tool rows fold into one "N tool calls" row. The desk folds
+  // its own ledger rows instead, so it is left to that.
+  const toolRuns = useToolRunFold()
+  useEffect(() => {
+    if (desk) toolRuns.unbind()
+    else toolRuns.bind(containerRef.current)
   })
 
   // The router animation strip is a console-only flourish; the desktop shows
