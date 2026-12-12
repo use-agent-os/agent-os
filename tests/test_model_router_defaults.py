@@ -350,14 +350,14 @@ def test_openai_profile_uses_streaming_compatible_models() -> None:
     cfg = agentos_router_config_cls(tier_profile="openai")
 
     assert cfg.tiers["c0"]["model"] == "gpt-6-luna"
-    assert cfg.tiers["c0"]["thinking_level"] == "low"
-    assert cfg.tiers["c1"]["model"] == "gpt-6-luna"
+    assert cfg.tiers["c0"]["thinking_level"] == "medium"
+    assert cfg.tiers["c1"]["model"] == "gpt-6.1-terra"
     assert cfg.tiers["c1"]["thinking_level"] == "medium"
-    assert cfg.tiers["c2"]["model"] == "gpt-6.1-terra"
+    assert cfg.tiers["c2"]["model"] == "gpt-6.2-sol"
     assert cfg.tiers["c2"]["thinking_level"] == "medium"
-    assert cfg.tiers["c3"]["model"] == "gpt-6.1-sol"
-    assert cfg.tiers["c3"]["thinking_level"] == "high"
-    assert all(cfg.tiers[tier]["model"] != "gpt-5.6-sol-pro" for tier in ("c0", "c1", "c2", "c3"))
+    assert cfg.tiers["c3"]["model"] == "gpt-6.3-astra"
+    assert cfg.tiers["c3"]["thinking_level"] == "medium"
+    assert all(not cfg.tiers[tier]["model"].endswith("-pro") for tier in ("c0", "c1", "c2", "c3"))
 
 
 def test_zhipu_profile_uses_glm_5_2_for_strong_tiers() -> None:

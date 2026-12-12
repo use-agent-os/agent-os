@@ -1330,10 +1330,10 @@ _CLI_TIER_ROLES: dict[str, dict[str, tuple[str, str]]] = {
         ),
     },
     "codex_cli": {
-        "c0": ("Codex fast route: GPT-6 Luna for trivial chat and simple Q&A", "low"),
-        "c1": ("Codex balanced route: GPT-6 Luna for normal agent work", "medium"),
-        "c2": ("Codex strong route: GPT-6.1 Terra for complex text and coding tasks", "medium"),
-        "c3": ("Codex highest route: GPT-6.2 Sol with high reasoning", "high"),
+        "c0": ("Codex fast route: GPT-6 Luna for trivial chat and simple Q&A", "medium"),
+        "c1": ("Codex balanced route: GPT-6.1 Terra for normal agent work", "medium"),
+        "c2": ("Codex strong route: GPT-6.2 Sol for complex text and coding tasks", "medium"),
+        "c3": ("Codex highest route: GPT-6.3 Astra for the hardest tasks", "medium"),
         "image_model": (
             "Codex image route: GPT-6 Luna for attached images and screenshots",
             "medium",
@@ -1427,28 +1427,28 @@ def _router_tier_profile_defaults(profile: str | None) -> dict:
                 description=(
                     "OpenAI fast route: GPT-6 Luna for fast, high-throughput simple work."
                 ),
-                thinking_level="low",
+                thinking_level="medium",
             ),
             "c1": _tier(
                 provider="openai",
-                model="gpt-6-luna",
-                description="OpenAI balanced route: GPT-6 Luna for normal agent work.",
+                model="gpt-6.1-terra",
+                description="OpenAI balanced route: GPT-6.1 Terra for normal agent work.",
                 thinking_level="medium",
             ),
             "c2": _tier(
                 provider="openai",
-                model="gpt-6.1-terra",
-                description="OpenAI strong route: GPT-6.1 Terra for complex text tasks.",
+                model="gpt-6.2-sol",
+                description="OpenAI strong route: GPT-6.2 Sol for complex text tasks.",
                 thinking_level="medium",
             ),
             "c3": _tier(
                 provider="openai",
-                model="gpt-6.1-sol",
+                model="gpt-6.3-astra",
                 description=(
-                    "OpenAI highest route: GPT-6.1 Sol with high reasoning; the Pro variant is "
-                    "excluded because it is not streaming-compatible."
+                    "OpenAI highest route: GPT-6.3 Astra for the hardest tasks; the Pro "
+                    "variants are excluded because they are not streaming-compatible."
                 ),
-                thinking_level="high",
+                thinking_level="medium",
             ),
             "image_model": _tier(
                 provider="openai",

@@ -81,7 +81,7 @@ def test_cli_tier_model_falls_back_to_llm_model_for_an_unknown_tier() -> None:
 
 @pytest.mark.parametrize(
     ("provider", "c0", "c3"),
-    [("claude_cli", "haiku", "opus"), ("codex_cli", "gpt-6-luna", "gpt-6.2-sol")],
+    [("claude_cli", "haiku", "opus"), ("codex_cli", "gpt-6-luna", "gpt-6.3-astra")],
 )
 def test_cli_providers_have_a_router_tier_profile(provider: str, c0: str, c3: str) -> None:
     tiers = _router_tier_profile_defaults(provider)

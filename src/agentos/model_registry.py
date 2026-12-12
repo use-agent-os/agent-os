@@ -638,6 +638,18 @@ MODEL_FACTS: tuple[ModelFacts, ...] = (
         note="Reasoning cannot be turned off: the API takes low and up, not none.",
     ),
     ModelFacts(
+        "gpt-6.2-sol",
+        max_output_tokens=128_000,
+        context_window=1_050_000,
+        price=PriceFacts(2.0, 10.0, cached_input_per_m=0.1),
+    ),
+    ModelFacts(
+        "gpt-6.3-astra",
+        max_output_tokens=128_000,
+        context_window=1_050_000,
+        price=PriceFacts(8.0, 40.0, cached_input_per_m=0.4),
+    ),
+    ModelFacts(
         "gpt-5.6-terra",
         max_output_tokens=128_000,
         context_window=1_050_000,
