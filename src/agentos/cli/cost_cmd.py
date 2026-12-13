@@ -354,14 +354,17 @@ def _render_savings_table(report: SavingsReport) -> None:
     )
     console.print(
         f"[bold]Pilot Router savings[/bold] [dim]({window})[/dim]\n"
-        f"  saved       [bold]${report.routing_savings_usd:,.2f}[/bold] "
-        f"({report.savings_pct:.1f}% of the top-tier bill)\n"
-        f"  actual      ${report.actual_cost_usd:,.2f}\n"
-        f"  top tier    ${report.top_tier_cost_usd:,.2f}\n"
-        f"  turns       {report.turns_routed:,} routed of {report.turns_total:,} logged "
+        f"  saved                      ≈ [bold]${report.routing_savings_usd:,.2f}[/bold] "
+        f"({report.savings_pct:.1f}% of the estimated top-tier total)\n"
+        f"  actual (whole turns)       ${report.actual_cost_usd:,.2f}\n"
+        f"  top tier (actual + saved)  ${report.top_tier_cost_usd:,.2f}\n"
+        f"  turns                      {report.turns_routed:,} routed of "
+        f"{report.turns_total:,} logged "
         f"({report.turns_rerouted:,} moved off the request, {report.turns_kept:,} kept, "
         f"{report.turns_at_top_tier:,} on the top tier)\n"
-        f"[dim]  Baseline is the priciest model in \\[router.tiers]; input tokens only.[/dim]"
+        f"[dim]  Estimate at list prices vs. sending every routed turn to the\n"
+        f'  priciest model in \\[router.tiers]. "saved" counts input tokens\n'
+        f'  only; "actual" is the whole turn (input + output).[/dim]'
     )
 
     if not report.by_route:

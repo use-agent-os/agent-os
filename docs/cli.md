@@ -2443,10 +2443,14 @@ agentos cost savings --pdf ~/pilot-router-savings.pdf
 **Read the number correctly.** The baseline is *the most expensive model
 configured in `[router.tiers]`* — what every routed turn would have cost had it
 gone to your top tier — and not the model the request arrived with. Only input
-tokens are priced, at list rates, so the figure is a floor rather than a
-full-turn saving. The report covers routing alone: tool-result projection,
-short-reply enforcement, prompt-cache hits and thinking mode are excluded, even
-though the decision log carries them too. The `Requested` column names the
+tokens are priced, at list rates, so the dollar `saved` figure is a floor
+rather than a full-turn saving (the percentage is not a floor). Treat it as an
+estimate at list prices, not a real bill: `actual` is the whole turn
+(input + output), `top tier = actual + saved`, and the percentage is `saved`
+over that estimated top-tier total, not a percentage of anything you were
+charged — so phrase it as "routing saved an estimated…", never "I saved…".
+The report covers routing alone: tool-result projection, short-reply
+enforcement, prompt-cache hits and thinking mode are excluded, even though the decision log carries them too. The `Requested` column names the
 model the turn asked for, which is *not* the price comparison — a turn can be
 routed back onto the requested model and still show a saving, because the top
 tier is dearer than both.

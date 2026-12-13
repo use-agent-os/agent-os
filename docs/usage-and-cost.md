@@ -132,9 +132,12 @@ decision log instead of the gateway, so it works with the gateway stopped, and
 
 The baseline is the most expensive model configured in `[router.tiers]` — what
 every routed turn would have cost on your top tier — priced on input tokens
-only at list rates. That makes the figure a floor, not a full-turn saving, and
-it covers routing alone: tool-result projection, short-reply enforcement,
-prompt-cache hits and thinking mode are excluded. See
+only at list rates. That makes the dollar `saved` figure a floor, not a
+full-turn saving. It is a list-price estimate: `actual` is the whole turn,
+`top tier = actual + saved`, and the percentage is `saved` over that estimated
+total, not a percentage of a real bill (it is not a floor). It covers routing
+alone: tool-result projection, short-reply enforcement, prompt-cache hits and
+thinking mode are excluded. See
 [`cli.md`](cli.md#agentos-cost-savings) for the full option list.
 
 ## What to Check First

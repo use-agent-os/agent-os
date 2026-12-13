@@ -210,7 +210,7 @@ def test_pdf_shows_paid_saved_split_and_model_chart(tmp_path: Path) -> None:
 
     assert "Saved per day" in text
     assert "Savings by model" in text
-    # The mix-bar key spells out the top-tier bill as paid plus saved.
+    # The mix-bar key spells out the estimated top-tier total as paid plus saved.
     assert "$17.40" in text
     assert "$52.10" in text
 
