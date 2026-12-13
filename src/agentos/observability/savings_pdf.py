@@ -510,9 +510,9 @@ def _draw_lead(c: Any, width: float, top: float, report: SavingsReport) -> float
             top - 80,
             [
                 (f"{report.savings_pct:.1f}%", bold, 9.5, _TEXT),
-                (" of a ", plain, 9.5, _MUTED),
+                (" of an estimated ", plain, 9.5, _MUTED),
                 (_money(report.top_tier_cost_usd), bold, 9.5, _TEXT),
-                (" top-tier bill over ", plain, 9.5, _MUTED),
+                (" top-tier total over ", plain, 9.5, _MUTED),
                 (f"{report.turns_routed:,}", bold, 9.5, _TEXT),
                 (" routed turns", plain, 9.5, _MUTED),
             ],
@@ -522,7 +522,7 @@ def _draw_lead(c: Any, width: float, top: float, report: SavingsReport) -> float
         c.setFont("Helvetica", 9.5)
         c.drawString(left, top - 80, "No routed turns in this window")
 
-    # Paid vs saved, as a share of the top-tier bill.
+    # Paid vs saved, as a share of the estimated top-tier total.
     bill = report.top_tier_cost_usd
     saved_share = report.routing_savings_usd / bill if bill > 0 else 0.0
     paid_share = report.actual_cost_usd / bill if bill > 0 else 0.0
@@ -535,7 +535,7 @@ def _draw_lead(c: Any, width: float, top: float, report: SavingsReport) -> float
     c.setFont("Helvetica", 6.8)
     c.drawCentredString(cx, cy - 11, "avoided")
 
-    # Mix bar: the top-tier bill split into what routing saved and what was paid.
+    # Mix bar: the estimated top-tier total split into what routing saved and what was paid.
     bar_y = top - 108
     bar_h = 9.0
     bar_w = right - left
@@ -571,7 +571,7 @@ def _draw_lead(c: Any, width: float, top: float, report: SavingsReport) -> float
         right,
         key_y,
         [
-            ("Top-tier bill ", "Helvetica", 8, _MUTED),
+            ("Top-tier total (est.) ", "Helvetica", 8, _MUTED),
             (_money(report.top_tier_cost_usd), "Helvetica-Bold", 8, _TEXT),
         ],
     )
@@ -623,12 +623,14 @@ def _draw_chart_row(c: Any, width: float, top: float, report: SavingsReport) -> 
 def _draw_daily_chart(
     c: Any, x: float, top: float, w: float, h: float, report: SavingsReport
 ) -> None:
-    """Stacked bars per day: the top-tier bill split into paid and saved."""
+    """Stacked bars per day: the estimated top-tier total split into paid and saved."""
 
     _card(c, x, top, w, h)
     left = x + _CARD_PAD
     right = x + w - _CARD_PAD
-    _section_title(c, left, top - 24, "Saved per day", "Top-tier bill per day, paid vs saved")
+    _section_title(
+        c, left, top - 24, "Saved per day", "Estimated top-tier total per day, paid vs saved"
+    )
 
     if not report.by_day:
         c.setFillColorRGB(*_MUTED)

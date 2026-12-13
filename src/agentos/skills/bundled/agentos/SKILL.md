@@ -1270,8 +1270,9 @@ agentos cost                   # usage + estimated spend
 agentos cost savings           # what the Pilot Router saved, from the local decision log
 # agentos cost savings [--json] [--csv] [--start-date …] [--end-date …] [--log-dir …]
 # agentos cost savings --pdf /path/to/report.pdf   # branded, shareable PDF
-# Baseline = the priciest model in [router.tiers], input tokens only, routing
-# mechanism only. Reads ~/.agentos/logs/decisions-*.jsonl; no gateway needed.
+# saved = list-price input-token difference vs. the priciest tier (estimate);
+# actual = whole turn. Routing only. Reads ~/.agentos/logs/decisions-*.jsonl,
+# no gateway needed.
 agentos diagnostics on         # runtime diagnostics logging
 agentos sandbox status         # inspect current sandbox posture
 agentos sandbox on             # restore sandboxed posture (clears permissions.mode)
