@@ -159,6 +159,20 @@ describe('keyboard (A3)', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/chat/research/webchat/r2'))
   })
 
+  it('shows the open state on the trigger while the popover is open', async () => {
+    const user = userEvent.setup()
+    await openChat(rpcWith())
+    const button = await trigger()
+    expect(button).toHaveAttribute('aria-haspopup', 'dialog')
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    await user.click(button)
+    await screen.findByRole('combobox', { name: 'Switch agent' })
+    // The tooltip owns data-state on this button, so the styling keys on aria-expanded.
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    expect(button).toHaveClass('aria-expanded:bg-surface-2', 'aria-expanded:border-border-strong')
+    expect(button.querySelector('svg')).toHaveClass('group-aria-expanded/trigger:rotate-180')
+  })
+
   it('closes on a second Ctrl+J and keeps the browser from opening Downloads', async () => {
     const user = userEvent.setup()
     await openChat(rpcWith())

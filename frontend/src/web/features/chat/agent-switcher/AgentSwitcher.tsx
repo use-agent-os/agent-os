@@ -4,6 +4,7 @@ import { Check, ChevronDown, Loader2, Plus, Search, Settings2 } from 'lucide-rea
 import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { formatCombo, useKeyboardShortcut } from '@/components/KeyboardShortcuts'
+import { isMac } from '@/components/shortcut-combo'
 import { overlayDepth } from '@/components/overlay-layer'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
@@ -119,7 +120,7 @@ export function AgentSwitcher({
         className={cn(
           'chat-meta-chip target group/trigger cursor-pointer transition-colors duration-[var(--duration-fast)]',
           'hover:border-border-strong hover:bg-surface-2 hover:text-text',
-          'data-[state=open]:border-border-strong data-[state=open]:bg-surface-2 data-[state=open]:text-text',
+          'aria-expanded:border-border-strong aria-expanded:bg-surface-2 aria-expanded:text-text',
           className,
         )}
       >
@@ -129,7 +130,7 @@ export function AgentSwitcher({
         <span className="hidden max-w-36 truncate @lg/chat:inline">{name}</span>
         <ChevronDown
           aria-hidden
-          className="transition-transform duration-[var(--duration-fast)] group-data-[state=open]/trigger:rotate-180 motion-reduce:transition-none"
+          className="transition-transform duration-[var(--duration-fast)] group-aria-expanded/trigger:rotate-180 motion-reduce:transition-none"
         />
       </button>
     ) : (
@@ -147,8 +148,8 @@ export function AgentSwitcher({
       </button>
     )
 
-  // The tooltip wraps the popup's trigger (not the other way round) so the
-  // trigger's own props reach the button.
+  // The tooltip wraps the popup's trigger, so its data-state wins on the button:
+  // the open styling keys on aria-expanded, which only the popup trigger sets.
   const withTip = (node: ReactElement) =>
     variant === 'header' ? (
       <SimpleTooltip
@@ -365,8 +366,9 @@ function SwitcherPanel({
     <Command
       label={t('webChat.switchTitle')}
       loop
-      // cmdk's vim keys claim Ctrl+J (next item); that key closes the switcher.
-      vimBindings={false}
+      // Off Mac, Mod is Ctrl and cmdk's vim keys would claim Ctrl+J (next item):
+      // that key closes the switcher.
+      vimBindings={isMac()}
       value={active}
       onValueChange={setActive}
       filter={(_value, search, keywords) =>
