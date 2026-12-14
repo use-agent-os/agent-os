@@ -1001,7 +1001,8 @@ state, session state, and user-visible errors.
 The chat workspace is one centered column. Your messages are right-aligned
 bubbles; each reply opens with the agent's name (and the model, when known),
 then full-width prose. Tool calls and reasoning gather in an activity block
-that folds into one line (**Worked for …**) when the turn ends. Hover or focus
+that stays folded into one line while the turn runs (**Working… · N tools**,
+once it has run two or more) and reads **Worked for …** when the turn ends. Hover or focus
 a message to copy it as Markdown or see when it was sent. The header shows the session title (its
 name, else its first message, else **New conversation**; activate it to rename
 in place), the agent and channel, the session ID (activate it to copy
@@ -1029,8 +1030,11 @@ to be added to the running turn) are listed below the conversation.
 
 Once a turn finishes with an answer, the reasoning, commentary and tool calls
 before the answer fold into one **Worked for 42s · 3 tools** disclosure; the
-answer stays fully visible. A turn still running, or one that ended without an
-answer, stays expanded, and a failed tool call after the answer stays visible
+answer stays fully visible. While a turn runs, its tool calls and reasoning
+fold into one **Working… · 4 tools** disclosure as soon as it has made two
+calls; the summary names the call in progress, opening it shows every row,
+and the agent's text stays visible below it. A turn with a single call so far,
+or one that ended without an answer, stays expanded, and a failed tool call after the answer stays visible
 below it. Folding only changes the display; history is untouched. A turn looks
 the same after a reload as it did live.
 

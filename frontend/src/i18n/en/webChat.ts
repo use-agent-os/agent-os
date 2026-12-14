@@ -16,6 +16,8 @@ export const webChat = defineNamespace('webChat', {
   workedFor: 'Worked for {duration}',
   workedForTools_one: 'Worked for {duration} · {count} tool',
   workedForTools_other: 'Worked for {duration} · {count} tools',
+  workingTools_one: 'Working… · {count} tool',
+  workingTools_other: 'Working… · {count} tools',
   thinking: 'Thinking',
   thinkingLoading: 'Loading reasoning…',
   thinkingFailed: "Couldn't load the reasoning: {message}",

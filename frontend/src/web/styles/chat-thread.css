@@ -481,6 +481,19 @@
   .chat-fold-icons > .chat-node + .chat-node {
     margin-left: -5px;
   }
+  /* A live fold names the call it is waiting on: "Working… · 4 tools  ⟳ bash". */
+  .chat-fold-running {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 28ch;
+    color: var(--text-muted);
+    font-weight: 400;
+  }
+  .chat-fold[data-live] .chat-fold-summary {
+    max-width: 100%;
+  }
 
   /* ---- Failed turn: a calm card ------------------------------------------ */
 
