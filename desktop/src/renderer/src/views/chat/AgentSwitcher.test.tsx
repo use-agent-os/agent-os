@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KeyboardShortcutProvider } from '@/components/KeyboardShortcuts'
 import { useConnection } from '@/stores/connection'
@@ -8,6 +8,14 @@ import { useOperatorStanding } from '@/lib/operator-standing'
 import { useGateway } from '~/stores/gateway'
 import { useUi } from '~/stores/ui'
 import { ChatView } from './ChatView'
+
+// The catalog's copy can be swapped per test, to tell a label read from it
+// from one written into the component.
+const copy = vi.hoisted(() => ({ swap: {} as Record<string, string> }))
+vi.mock('~/i18n', async (orig) => {
+  const real = await orig<typeof import('~/i18n')>()
+  return { ...real, t: (key: Parameters<typeof real.t>[0]) => copy.swap[key] ?? real.t(key) }
+})
 
 const KEY = 'agent:main:webchat:current'
 const NOW = Date.now()
@@ -24,9 +32,15 @@ const AGENTS = [
   { id: 'trading', name: 'Trading desk' },
 ]
 let answers: Record<string, unknown>
+// What `sessions.list {agentId}` answers; unset, the gateway ignores the param (the old behaviour).
+let forAgent: ((params: { agentId: string; limit: number }) => Promise<unknown>) | undefined
 const rpc = {
   waitForConnection: vi.fn(async () => {}),
-  call: vi.fn(async (method: string) => answers[method] ?? {}),
+  call: vi.fn(async (method: string, params?: { agentId?: string; limit: number }) =>
+    method === 'sessions.list' && params?.agentId && forAgent
+      ? forAgent(params as { agentId: string; limit: number })
+      : (answers[method] ?? {}),
+  ),
   on: vi.fn(() => () => {}),
 }
 vi.mock('@/app/providers', () => ({ useRpc: () => rpc }))
@@ -34,7 +48,17 @@ vi.mock('@/views/chat/RoutePicker', () => ({ RoutePicker: () => null }))
 
 function Where() {
   const { pathname } = useLocation()
-  return <output data-testid="where">{decodeURIComponent(pathname)}</output>
+  const navigate = useNavigate()
+  return (
+    <>
+      <output data-testid="where">{decodeURIComponent(pathname)}</output>
+      <button
+        type="button"
+        data-testid="elsewhere"
+        onClick={() => navigate('/sessions/agent:research:webchat:old')}
+      />
+    </>
+  )
 }
 
 let slot: HTMLDivElement
@@ -90,6 +114,8 @@ beforeEach(() => {
       ],
     },
   }
+  forAgent = undefined
+  copy.swap = {}
   rpc.call.mockClear()
   useConnection.getState().setState('connected')
   useGateway.setState({ status: { state: 'running', pid: 1, url: 'http://x', error: null } })
@@ -309,10 +335,197 @@ describe('agent switcher', () => {
     await waitFor(() => expect(popover()).toBeTruthy())
   })
 
+  // A8
   it('names a chat age through the locale', async () => {
+    // Swapped copy must show: a label written into the component would not follow.
+    copy.swap = {
+      'chat.agentSwitcher.ago': 'vor {age}',
+      'chat.agentSwitcher.justNow': 'gerade eben',
+      'chat.agentSwitcher.noChats': 'keine Chats',
+    }
     mount()
     await openSwitcher()
-    expect(options()[1]).toHaveTextContent('1m ago')
+    expect(options()[0]).toHaveTextContent('gerade eben')
+    expect(options()[1]).toHaveTextContent('vor 1m')
+    expect(options()[2]).toHaveTextContent('keine Chats')
+    expect(popover()).not.toHaveTextContent(/ago|just now|No chats/)
+  })
+
+  // A7
+  it('opens on a click with no press behind it after a press that ended elsewhere', async () => {
+    mount()
+    const trigger = await chip()
+    for (const end of [
+      () => fireEvent.pointerLeave(trigger),
+      () => fireEvent.pointerCancel(trigger),
+      () => fireEvent.lostPointerCapture(trigger),
+    ]) {
+      await openSwitcher()
+      // Press on the chip while open (Floating closes on it), then let go off the button.
+      fireEvent.pointerDown(trigger)
+      fireEvent.mouseDown(trigger)
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull())
+      end()
+      // A click that no press led to (voice control, assistive tech): detail 0 and detail > 0.
+      fireEvent.click(trigger, { detail: 1 })
+      await waitFor(() => expect(popover()).toBeTruthy())
+      fireEvent.keyDown(document, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull())
+      fireEvent.click(trigger, { detail: 0 })
+      await waitFor(() => expect(popover()).toBeTruthy())
+      fireEvent.keyDown(document, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull())
+    }
+  })
+
+  it('lets go of a press once it is released on the chip, and keeps it for that click', async () => {
+    mount()
+    const trigger = await chip()
+    await openSwitcher()
+    fireEvent.pointerDown(trigger)
+    fireEvent.mouseDown(trigger)
+    fireEvent.pointerUp(trigger)
+    // The click of that press comes in the same task: still swallowed.
+    fireEvent.click(trigger, { detail: 1 })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull())
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    // Released and a tick later, a click that no press led to opens it.
+    await act(() => new Promise((r) => setTimeout(r, 5)))
+    fireEvent.click(trigger, { detail: 1 })
+    await waitFor(() => expect(popover()).toBeTruthy())
+  })
+})
+
+describe('agent switcher: an agent with no chat in the loaded rows', () => {
+  const writerRows = [
+    row('agent:writer:webchat:older', { updated_at: NOW - 9_000_000 }),
+    row('agent:writer:webchat:oldest', { updated_at: NOW - 99_000_000 }),
+    // None of these count: a child, a closed chat, another agent's.
+    row('agent:writer:subagent:kid', {
+      updated_at: NOW,
+      parentSessionKey: 'agent:writer:webchat:older',
+    }),
+    row('agent:writer:webchat:done', { updated_at: NOW, lifecycle: 'archived' }),
+    row('agent:research:webchat:newer', { updated_at: NOW }),
+  ]
+  const pickWriter = () => fireEvent.click(options()[2]!)
+  const writerRow = () => options()[2]!
+  const deferred = () => {
+    let resolve!: (v: unknown) => void
+    let reject!: (e: unknown) => void
+    const promise = new Promise((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    return { promise, resolve, reject }
+  }
+
+  // A4
+  it('asks the gateway for that agent’s own sessions and opens its newest', async () => {
+    forAgent = async () => ({ sessions: writerRows })
+    mount()
+    await openSwitcher()
+    pickWriter()
+    await waitFor(() => expect(where()).toBe('/sessions/agent:writer:webchat:older'))
+    expect(callsTo('sessions.list').at(-1)![1]).toEqual({ agentId: 'writer', limit: 50 })
+    expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull()
+  })
+
+  it('does not ask for an agent that has a chat in the loaded rows', async () => {
+    forAgent = async () => ({ sessions: writerRows })
+    mount()
+    await openSwitcher()
+    fireEvent.click(options()[1]!)
+    expect(where()).toBe('/sessions/agent:research:webchat:newest')
+    expect(callsTo('sessions.list').filter(([, p]) => p?.agentId)).toEqual([])
+  })
+
+  it('shows the row as pending, and ignores a second activation', async () => {
+    const wait = deferred()
+    forAgent = () => wait.promise
+    mount()
+    await openSwitcher()
+    pickWriter()
+    await waitFor(() => expect(writerRow()).toHaveAttribute('aria-busy', 'true'))
+    expect(writerRow()).toHaveClass('is-pending')
+    pickWriter()
+    fireEvent.keyDown(search(), { key: 'ArrowDown' })
+    fireEvent.keyDown(search(), { key: 'ArrowDown' })
+    fireEvent.keyDown(search(), { key: 'Enter' })
+    expect(callsTo('sessions.list').filter(([, p]) => p?.agentId)).toHaveLength(1)
+    expect(popover()).toBeTruthy()
+    await act(async () => wait.resolve({ sessions: writerRows }))
+    await waitFor(() => expect(where()).toBe('/sessions/agent:writer:webchat:older'))
+  })
+
+  it('starts a new chat when the lookup fails or finds nothing', async () => {
+    forAgent = async () => {
+      throw new Error('boom')
+    }
+    mount()
+    await openSwitcher()
+    pickWriter()
+    await waitFor(() => expect(where()).toBe('/sessions'))
+    expect(await screen.findByRole('button', { name: 'Agent: Writer' })).toBeTruthy()
+  })
+
+  it('starts a new chat when nothing of that agent is open', async () => {
+    forAgent = async () => ({ sessions: writerRows.slice(2) })
+    mount()
+    await openSwitcher()
+    pickWriter()
+    await waitFor(() => expect(where()).toBe('/sessions'))
+    expect(await screen.findByRole('button', { name: 'Agent: Writer' })).toBeTruthy()
+  })
+
+  it('degrades to a new chat on a gateway that ignores the agentId filter', async () => {
+    // forAgent unset: the gateway answers with the unfiltered list, none of it Writer's.
+    mount()
+    await openSwitcher()
+    pickWriter()
+    await waitFor(() => expect(where()).toBe('/sessions'))
+    expect(callsTo('sessions.list').at(-1)![1]).toEqual({ agentId: 'writer', limit: 50 })
+  })
+
+  it('drops a result that comes back after the panel closed', async () => {
+    const wait = deferred()
+    forAgent = () => wait.promise
+    mount()
+    await openSwitcher()
+    pickWriter()
+    await waitFor(() => expect(writerRow()).toHaveAttribute('aria-busy', 'true'))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull())
+    await act(async () => wait.resolve({ sessions: writerRows }))
+    expect(where()).toBe(`/sessions/${KEY}`)
+  })
+
+  it('drops a result that comes back after the chat changed', async () => {
+    const wait = deferred()
+    forAgent = () => wait.promise
+    mount()
+    await openSwitcher()
+    pickWriter()
+    await waitFor(() => expect(writerRow()).toHaveAttribute('aria-busy', 'true'))
+    // The chat moves on under the open panel (a link, history).
+    act(() => screen.getByTestId('elsewhere').click())
+    await waitFor(() => expect(where()).toBe('/sessions/agent:research:webchat:old'))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull())
+    await act(async () => wait.resolve({ sessions: writerRows }))
+    expect(where()).toBe('/sessions/agent:research:webchat:old')
+  })
+
+  it('still starts a new chat on ⌘Enter, without looking', async () => {
+    forAgent = async () => ({ sessions: writerRows })
+    mount()
+    await openSwitcher()
+    fireEvent.keyDown(search(), { key: 'ArrowDown' })
+    fireEvent.keyDown(search(), { key: 'ArrowDown' })
+    await act(async () => {
+      fireEvent.keyDown(search(), { key: 'Enter', metaKey: true })
+    })
+    await waitFor(() => expect(where()).toBe('/sessions'))
+    expect(callsTo('sessions.list').filter(([, p]) => p?.agentId)).toEqual([])
   })
 })
 

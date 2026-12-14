@@ -1,12 +1,13 @@
 import { ChevronDown } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useRpc } from '@/app/providers'
 import { agentIdFromSessionKey } from '@/views/chat/logic'
 import { t } from '~/i18n'
 import { useAgents } from '~/stores/agents'
 import { useSessions } from '~/stores/sessions'
 import type { Box } from '~/views/flows/Floating'
 import { AgentFace, AgentSwitcher, type SwitchMode } from './AgentSwitcher'
-import type { RegistryAgent, SwitcherAgent } from './agent-switcher-logic'
+import { findAgentSession, type RegistryAgent, type SwitcherAgent } from './agent-switcher-logic'
 import { agentLabel } from './home-targets'
 
 /**
@@ -26,12 +27,20 @@ export function AgentChip({
   onSwitch: (agent: SwitcherAgent, mode: SwitchMode) => void
 }) {
   const agents = useAgents()
+  const rpc = useRpc()
   const { rows } = useSessions()
   const trigger = useRef<HTMLButtonElement>(null)
   const [anchor, setAnchor] = useState<Box | null>(null)
   // Floating closes on any press outside it, the trigger's included: the click
-  // that follows must not open it again.
+  // that follows must not open it again. The flag lives only from the press to
+  // its click: a press that ends elsewhere (drag-off, cancel) lets go of it.
   const pressedOpen = useRef(false)
+  const release = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const letGo = () => {
+    clearTimeout(release.current)
+    pressedOpen.current = false
+  }
+  useEffect(() => () => clearTimeout(release.current), [])
   const listed = rows.some((r) => r.key === sessionKey)
 
   // The panel hangs on the button where it is when it opens.
@@ -39,6 +48,18 @@ export function AgentChip({
     const r = open ? trigger.current?.getBoundingClientRect() : null
     setAnchor(r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null)
   }, [open])
+
+  // A fresh panel starts without a press behind it.
+  useEffect(() => {
+    if (open) letGo()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+
+  // The panel belongs to the chat it was opened on.
+  useEffect(() => {
+    onOpenChange(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionKey])
 
   // A switcher asked for before the chat is listed would pop up once it is.
   useEffect(() => {
@@ -62,8 +83,18 @@ export function AgentChip({
         aria-label={label}
         title={label}
         onPointerDown={() => {
+          clearTimeout(release.current)
           pressedOpen.current = open
         }}
+        // The click of a press that ends on the button follows its pointerup
+        // in the same task; anything still held after that is not its click.
+        onPointerUp={() => {
+          clearTimeout(release.current)
+          release.current = setTimeout(letGo, 0)
+        }}
+        onPointerCancel={letGo}
+        onPointerLeave={letGo}
+        onLostPointerCapture={letGo}
         onClick={(e) => {
           // A keyboard click (detail 0) has no press before it.
           const closedByPress = e.detail > 0 && pressedOpen.current
@@ -85,6 +116,7 @@ export function AgentChip({
           currentId={id}
           registry={agents as RegistryAgent[]}
           rows={rows}
+          lookup={(agentId) => findAgentSession(rpc, agentId)}
           onSwitch={onSwitch}
           onClose={(restoreFocus) => {
             onOpenChange(false)
