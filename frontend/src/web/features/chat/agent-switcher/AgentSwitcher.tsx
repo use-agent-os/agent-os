@@ -1,11 +1,21 @@
 import * as PopoverPrimitive from '@radix-ui/react-popover'
 import { Command } from 'cmdk'
 import { Check, ChevronDown, Loader2, Plus, Search, Settings2 } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import { useNavigate } from 'react-router'
 import { formatCombo, useKeyboardShortcut } from '@/components/KeyboardShortcuts'
 import { isMac } from '@/components/shortcut-combo'
 import { overlayDepth } from '@/components/overlay-layer'
+import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
 import '@/i18n/en/webPalette'
@@ -33,6 +43,7 @@ import { AgentAvatar, AgentMark } from '../AgentAvatar'
 import {
   agentLastActive,
   agentMatches,
+  fetchNewestSessionFor,
   groupAgents,
   isOff,
   newestSessionFor,
@@ -78,7 +89,27 @@ export function AgentSwitcher({
   const phone = useMediaQuery('(max-width: 767px)')
   const coarse = useMediaQuery('(pointer: coarse)')
   const [open, setOpen] = useState(false)
+  // Opened from the keyboard: the search takes focus even on a coarse pointer.
+  const [byKeyboard, setByKeyboard] = useState(false)
+  // Bumped whenever the switcher closes (or goes away, or the agent changes):
+  // a lookup started under an older value never navigates, even while the
+  // sheet's exit animation keeps the panel mounted.
+  const session = useRef(0)
   const disabled = disabledProp || !current
+  const changeOpen = (next: boolean) => {
+    if (!next) session.current += 1
+    setOpen(next)
+  }
+  const openBy = (keyboard: boolean) => {
+    setByKeyboard(keyboard)
+    setOpen(true)
+  }
+  useEffect(() => {
+    session.current += 1
+    return () => {
+      session.current += 1
+    }
+  }, [current])
   const name =
     agents.data?.find((a) => a.id === current)?.name ??
     current ??
@@ -95,18 +126,24 @@ export function AgentSwitcher({
     },
     (e) => {
       e.preventDefault()
-      if (open) setOpen(false)
-      else if (!disabled && overlayDepth() === 0) setOpen(true)
+      if (open) changeOpen(false)
+      else if (!disabled && overlayDepth() === 0) openBy(true)
     },
   )
 
   useEffect(
     () =>
       useAgentSwitcherRequest.subscribe(() => {
-        if (!disabled) setOpen(true)
+        if (!disabled) openBy(true)
       }),
     [disabled],
   )
+
+  // How the chip was operated tells how the switcher was opened.
+  const triggerInput = {
+    // Keyboard and assistive-tech activations report detail 0, a real click 1+.
+    onClick: (e: MouseEvent<HTMLButtonElement>) => setByKeyboard(e.detail === 0),
+  }
 
   const face = current ? <AgentFace id={current} size={18} bare={variant === 'composer'} /> : null
   const label = current ? t('webChat.switchTrigger', { name }) : `${t('webChat.newAgent')}: ${name}`
@@ -117,6 +154,7 @@ export function AgentSwitcher({
         disabled={disabled}
         aria-label={label}
         data-slot="agent-switcher-trigger"
+        {...triggerInput}
         className={cn(
           'chat-meta-chip target group/trigger cursor-pointer transition-colors duration-[var(--duration-fast)]',
           'hover:border-border-strong hover:bg-surface-2 hover:text-text',
@@ -140,6 +178,7 @@ export function AgentSwitcher({
         aria-label={label}
         data-collapse
         data-slot="agent-switcher-trigger"
+        {...triggerInput}
         className={cn('chat-tool-chip target', className)}
       >
         {loading ? <Loader2 className="motion-status animate-spin" aria-hidden /> : face}
@@ -166,21 +205,23 @@ export function AgentSwitcher({
     <SwitcherPanel
       current={current}
       onPick={onPick}
-      close={() => setOpen(false)}
-      autoFocusSearch={!(phone && coarse)}
+      close={() => changeOpen(false)}
+      session={session}
+      autoFocusSearch={!coarse || byKeyboard}
     />
   )
 
   if (phone) {
     return (
-      <Sheet open={open} onOpenChange={setOpen}>
+      <Sheet open={open} onOpenChange={changeOpen}>
         {withTip(<SheetTrigger asChild>{trigger}</SheetTrigger>)}
         <SheetContent
           side="bottom"
           className="h-[min(85dvh,36rem)]"
           onOpenAutoFocus={(e) => {
-            // The soft keyboard would cover half the sheet: focus the sheet, not the search.
-            if (!coarse) return
+            // The soft keyboard would cover half the sheet: focus the sheet, not the
+            // search (unless a keyboard opened it).
+            if (!coarse || byKeyboard) return
             e.preventDefault()
             ;(e.currentTarget as HTMLElement | null)?.focus()
           }}
@@ -193,7 +234,7 @@ export function AgentSwitcher({
     )
   }
   return (
-    <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
+    <PopoverPrimitive.Root open={open} onOpenChange={changeOpen}>
       {withTip(<PopoverPrimitive.Trigger asChild>{trigger}</PopoverPrimitive.Trigger>)}
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Content
@@ -201,6 +242,12 @@ export function AgentSwitcher({
           sideOffset={6}
           collisionPadding={8}
           aria-label={t('webChat.switchTitle')}
+          onOpenAutoFocus={(e) => {
+            // Same as the sheet: a touch screen's keyboard would cover the list.
+            if (!coarse || byKeyboard) return
+            e.preventDefault()
+            ;(e.currentTarget as HTMLElement | null)?.focus()
+          }}
           className={cn(
             menuContentClass,
             'flex w-[360px] max-w-[calc(100vw-1rem)] flex-col p-0 outline-none',
@@ -220,11 +267,13 @@ function Row({
   current,
   lastActive,
   now,
+  pending,
   onSelect,
   onNewChat,
 }: {
   agent: AgentOption
   current: boolean
+  pending: boolean
   lastActive: number | null
   now: number
   onSelect(): void
@@ -243,6 +292,7 @@ function Row({
       disabled={off}
       onSelect={onSelect}
       aria-current={current ? 'true' : undefined}
+      data-pending={pending || undefined}
       title={agent.description}
       className={cn(
         'group/row relative flex min-h-11 cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 outline-none select-none',
@@ -264,13 +314,18 @@ function Row({
         </span>
         <span className="truncate text-small text-text-muted">{detail.join(' · ')}</span>
       </span>
-      {current ? (
+      {pending ? (
+        <Loader2
+          className="motion-status size-4 shrink-0 animate-spin text-text-muted"
+          aria-hidden
+        />
+      ) : current ? (
         <>
           <Check className="size-4 shrink-0 text-accent" aria-hidden />
           <span className="sr-only">{t('webChat.switchCurrent')}</span>
         </>
       ) : null}
-      {off ? null : (
+      {off || pending ? null : (
         <button
           type="button"
           tabIndex={-1}
@@ -310,16 +365,20 @@ function SwitcherPanel({
   current,
   onPick,
   close,
+  session,
   autoFocusSearch,
 }: {
   current: string | null
   onPick?(agentId: string): void
   close(): void
+  /** The switcher's open-state counter; see AgentSwitcher. */
+  session: RefObject<number>
   autoFocusSearch: boolean
 }) {
   const agents = useAgents()
   const sessions = useSessionsList()
   const navigate = useNavigate()
+  const rpc = useRpc()
   const write = useWriteGate()
   const hintId = useId()
   const reasonId = useId()
@@ -327,6 +386,18 @@ function SwitcherPanel({
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(current ?? '')
   const list = useRef<HTMLDivElement>(null)
+  // The fallback lookup is asynchronous: a result may only navigate while this
+  // panel is mounted and still open (the chat page is keyed by session, so
+  // another chat replaces the panel).
+  const [pendingId, setPendingId] = useState<string | null>(null)
+  const lookingUp = useRef(false)
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
 
   const options = agents.data ?? []
   const lastActive = (id: string) => agentLastActive(sessions.rows, id)
@@ -339,12 +410,39 @@ function SwitcherPanel({
 
   const choose = (id: string, fresh: boolean) => {
     const agent = options.find((a) => a.id === id)
-    if (!agent || isOff(agent)) return
-    close()
-    if (onPick) return onPick(id)
-    if (id === current && !fresh) return
-    const open = fresh ? undefined : newestSessionFor(sessions.rows, id)
-    navigate(open ? sessionKeyToPath(open.key) : `/new?agent=${encodeURIComponent(id)}`)
+    if (!agent || isOff(agent) || (lookingUp.current && !fresh)) return
+    const newChat = `/new?agent=${encodeURIComponent(id)}`
+    if (onPick) {
+      close()
+      return onPick(id)
+    }
+    if (id === current && !fresh) return close()
+    if (fresh) {
+      // Also while a lookup is pending: closing bumps the ticket, so its late
+      // answer never navigates.
+      close()
+      lookingUp.current = false
+      setPendingId(null)
+      return navigate(newChat)
+    }
+    const known = newestSessionFor(sessions.rows, id)
+    if (known) {
+      close()
+      return navigate(sessionKeyToPath(known.key))
+    }
+    // Not in the loaded window: ask the gateway for this agent's own sessions.
+    const ticket = session.current
+    lookingUp.current = true
+    setPendingId(id)
+    fetchNewestSessionFor(rpc, id)
+      .catch(() => undefined)
+      .then((found) => {
+        lookingUp.current = false
+        // Closed (or gone, or another agent) meanwhile: leave the user where they are.
+        if (!alive.current || session.current !== ticket) return
+        close()
+        navigate(found ? sessionKeyToPath(found.key) : newChat)
+      })
   }
 
   const rows = (items: AgentOption[]) =>
@@ -355,6 +453,7 @@ function SwitcherPanel({
         current={agent.id === current}
         lastActive={lastActive(agent.id)}
         now={now}
+        pending={agent.id === pendingId}
         onSelect={() => choose(agent.id, false)}
         onNewChat={() => choose(agent.id, true)}
       />
@@ -367,7 +466,8 @@ function SwitcherPanel({
       label={t('webChat.switchTitle')}
       loop
       // Off Mac, Mod is Ctrl and cmdk's vim keys would claim Ctrl+J (next item):
-      // that key closes the switcher.
+      // that key closes the switcher. On Mac Mod is ⌘, so Ctrl+N/P/K move the
+      // list and onKeyDown below keeps Ctrl+J as a close.
       vimBindings={isMac()}
       value={active}
       onValueChange={setActive}
@@ -386,6 +486,13 @@ function SwitcherPanel({
       }
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return
+        if (isMac() && e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'j') {
+          // Ctrl is Mod here too, but vim keys are on and would take Ctrl+J as
+          // "next item" before the shortcut sees it: close, as ⌘J does.
+          e.preventDefault()
+          close()
+          return
+        }
         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
           // cmdk would run the plain Enter action; this one starts a new chat.
           e.preventDefault()
@@ -415,6 +522,9 @@ function SwitcherPanel({
       </div>
       <span id={hintId} className="sr-only">
         {`${formatCombo('mod+enter')}: ${t('webChat.switchHintNew')}`}
+      </span>
+      <span role="status" className="sr-only">
+        {pendingId ? t('webChat.switchOpening') : ''}
       </span>
       <Command.List
         ref={list}

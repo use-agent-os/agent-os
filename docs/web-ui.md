@@ -1020,13 +1020,24 @@ Search matches name, id, description and model. With five or more agents a
 **Recent** group lists the three used last; an agent that is switched off is
 greyed and cannot be chosen. The current agent has a check. Arrow keys move,
 `Enter` opens, `Mod+Enter` starts a new chat, `Escape` closes and returns focus
-to the chip. Under 768 px the list opens as a bottom sheet.
+to the chip. Under 768 px the list opens as a bottom sheet. On a touch screen
+(coarse pointer) a tap opens it without focusing the search, so the keyboard
+stays down; opened from the keyboard (`Mod+J`, `Enter` or `Space` on the chip,
+or the command palette's **Switch agent**) the search is focused whatever the
+pointer.
 
 Choosing another agent opens that agent's newest session (top-level, open, any
-channel, among the sessions the console loaded), or a new chat on it when it has
-none; **New chat** on a row (or `Mod+Enter`) always starts a fresh session. The
-current session is left as it is. On `/new` choosing an agent re-aims the page
-and keeps the draft. The switcher does not change the rail's agent filter.
+channel). When the loaded sessions hold none for that agent, the console asks
+the gateway for the agent's own newest 50 (`sessions.list` with `agentId`) while
+the row shows a spinner, and opens a new chat on it if there is none, the
+request fails or the gateway does not answer within 8 seconds. The server-side
+filter needs a gateway that has the `agentId` parameter; an older gateway
+ignores it and returns everyone's newest 50, which the console sorts through
+like the loaded list, so an older session may still be missed. Closing the
+switcher while it waits cancels the move. **New chat** on a row (or `Mod+Enter`)
+always starts a fresh session, also while a lookup waits (the lookup is
+dropped). The current session is left as it is. On `/new` choosing an agent
+re-aims the page and keeps the draft. The switcher does not change the rail's agent filter.
 **New agent…** opens Settings › Agents with the new-agent form (`?new=1`); on a
 console that has not proved the operator it is disabled with the reason and
 makes no request. **Manage agents** opens Settings › Agents. With only `main`
