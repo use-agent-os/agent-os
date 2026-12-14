@@ -112,11 +112,32 @@ describe('Worked for fold', () => {
     expect(within(log()).getAllByText('web_search')).toHaveLength(3)
   })
 
-  it('keeps a live turn expanded', () => {
+  it('keeps a live turn with a single tool call expanded', () => {
     const f = foldTurn(
       base({ status: 'live', items: [tool('a'), { kind: 'text', id: 'x', text: 'partial' }] }),
     )
     expect(f.folded).toBe(false)
+  })
+
+  it("folds a live turn's tool calls and reasoning while leaving its text visible", () => {
+    const f = foldTurn(
+      base({
+        status: 'live',
+        endedAt: null,
+        items: [
+          tool('a'),
+          { kind: 'text', id: 'x', text: 'reading the SOP' },
+          { kind: 'thinkingRef', id: 'th', messageId: null },
+          tool('b'),
+          tool('c', 'running'),
+        ],
+      }),
+    )
+    expect(f.folded).toBe(true)
+    expect(f.live).toBe(true)
+    expect(f.toolCount).toBe(3)
+    expect(f.work.map((i) => i.id)).toEqual(['a', 'th', 'b', 'c'])
+    expect(f.visible.map((i) => i.id)).toEqual(['x'])
   })
 
   it('leaves a trailing failed tool row outside the fold', () => {
@@ -130,6 +151,21 @@ describe('Worked for fold', () => {
 
   it('stays expanded for a turn with no answer', () => {
     expect(foldTurn(base({ items: [tool('a')] })).folded).toBe(false)
+  })
+
+  it('folds a running turn\'s tool calls behind "Working… · 2 tools" with the current call', async () => {
+    const user = userEvent.setup()
+    const rpc = chatRpc([userRow('u1', 'go')])
+    await openChat(rpc)
+    emit(rpc, 'tool_use_start', { tool_use_id: 'w1', tool_name: 'web_search' })
+    emit(rpc, 'tool_result', { tool_use_id: 'w1', tool_name: 'web_search', result: 'r' })
+    emit(rpc, 'tool_use_start', { tool_use_id: 'b1', tool_name: 'bash' })
+    const fold = await within(log()).findByRole('button', { name: /Working… · 2 tools/ })
+    expect(fold).toHaveAttribute('aria-expanded', 'false')
+    expect(fold).toHaveTextContent('bash')
+    expect(within(log()).queryByRole('button', { name: /web_search/ })).not.toBeInTheDocument()
+    await user.click(fold)
+    expect(within(log()).getByRole('button', { name: /web_search/ })).toBeInTheDocument()
   })
 })
 
