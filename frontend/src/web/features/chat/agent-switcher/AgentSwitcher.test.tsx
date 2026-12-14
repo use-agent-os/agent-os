@@ -1,5 +1,5 @@
 import '@/test/web'
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { isMac } from '@/components/shortcut-combo'
@@ -450,6 +450,30 @@ describe('newest session beyond the loaded window (follow-up A4)', () => {
     await waitFor(() => expect(router.state.location.search).toBe('?agent=writer'))
   })
 
+  it('starts a new chat during a pending lookup and ignores its late answer', async () => {
+    const user = userEvent.setup()
+    let release!: () => void
+    const rpc = lookupRpc(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ sessions: [old('agent:writer:webchat:w1', 5_000)] })
+        }),
+    )
+    const { router } = await openChat(rpc)
+    const search = await openSwitcher(user)
+    await user.click(screen.getByRole('option', { name: /^Writer/ }))
+    await waitFor(() => expect(release).toBeDefined())
+    await user.type(search, 'research')
+    await user.keyboard('{Control>}{Enter}{/Control}')
+    await waitFor(() => expect(router.state.location.search).toBe('?agent=research'))
+    await act(async () => {
+      release()
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(router.state.location.pathname).toBe('/new')
+    expect(router.state.location.search).toBe('?agent=research')
+  })
+
   it('opens a new chat with Ctrl+Enter without asking', async () => {
     const user = userEvent.setup()
     const rpc = lookupRpc(() => ({ sessions: [old('agent:writer:webchat:w1', 5_000)] }))
@@ -728,6 +752,24 @@ describe('opened by keyboard on a coarse pointer (follow-up A5)', () => {
       await user.click(chip)
       const again = await screen.findByRole('combobox', { name: 'Switch agent' })
       expect(again).not.toHaveFocus()
+    } finally {
+      stubMatchMedia(() => false)
+    }
+  })
+
+  it('focuses the search for an assistive-tech click (detail 0), even after a tap', async () => {
+    stubMatchMedia((q) => q.includes('pointer: coarse'))
+    try {
+      const user = userEvent.setup()
+      await openChat(rpcWith())
+      const chip = await trigger()
+      await user.click(chip)
+      await screen.findByRole('combobox', { name: 'Switch agent' })
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('combobox')).toBeNull())
+      fireEvent.click(chip, { detail: 0 })
+      const search = await screen.findByRole('combobox', { name: 'Switch agent' })
+      await waitFor(() => expect(search).toHaveFocus())
     } finally {
       stubMatchMedia(() => false)
     }

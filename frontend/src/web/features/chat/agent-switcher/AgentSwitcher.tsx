@@ -6,7 +6,7 @@ import {
   useId,
   useRef,
   useState,
-  type KeyboardEvent,
+  type MouseEvent,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -141,10 +141,8 @@ export function AgentSwitcher({
 
   // How the chip was operated tells how the switcher was opened.
   const triggerInput = {
-    onPointerDown: () => setByKeyboard(false),
-    onKeyDown: (e: KeyboardEvent<HTMLButtonElement>) => {
-      if (e.key === 'Enter' || e.key === ' ') setByKeyboard(true)
-    },
+    // Keyboard and assistive-tech activations report detail 0, a real click 1+.
+    onClick: (e: MouseEvent<HTMLButtonElement>) => setByKeyboard(e.detail === 0),
   }
 
   const face = current ? <AgentFace id={current} size={18} bare={variant === 'composer'} /> : null
@@ -412,7 +410,7 @@ function SwitcherPanel({
 
   const choose = (id: string, fresh: boolean) => {
     const agent = options.find((a) => a.id === id)
-    if (!agent || isOff(agent) || lookingUp.current) return
+    if (!agent || isOff(agent) || (lookingUp.current && !fresh)) return
     const newChat = `/new?agent=${encodeURIComponent(id)}`
     if (onPick) {
       close()
@@ -420,7 +418,11 @@ function SwitcherPanel({
     }
     if (id === current && !fresh) return close()
     if (fresh) {
+      // Also while a lookup is pending: closing bumps the ticket, so its late
+      // answer never navigates.
       close()
+      lookingUp.current = false
+      setPendingId(null)
       return navigate(newChat)
     }
     const known = newestSessionFor(sessions.rows, id)
