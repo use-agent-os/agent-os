@@ -41,20 +41,28 @@ export function newestSessionFor(
 /** How many of the agent's newest sessions the fallback lookup asks for. */
 export const AGENT_LOOKUP_LIMIT = 50
 
+/** How long the lookup may take before it counts as "found nothing". */
+export const AGENT_LOOKUP_TIMEOUT_MS = 8_000
+
 /**
  * The fallback lookup: `sessions.list` filtered to the agent by the gateway, then
  * the same rule as `newestSessionFor`. A gateway that predates the `agentId`
  * param returns everyone's newest rows, which the client-side rule still sorts
- * out (it may then find nothing). Rejects when the call fails.
+ * out (it may then find nothing). Rejects when the call fails; resolves to
+ * nothing when the gateway does not answer within `AGENT_LOOKUP_TIMEOUT_MS`.
  */
 export async function fetchNewestSessionFor(
   rpc: WsRpcClient,
   agentId: string,
 ): Promise<SessionRow | undefined> {
-  const data = await rpc.call<{ sessions?: SessionRow[] }>('sessions.list', {
-    agentId,
-    limit: AGENT_LOOKUP_LIMIT,
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const silence = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), AGENT_LOOKUP_TIMEOUT_MS)
   })
+  const data = await Promise.race([
+    rpc.call<{ sessions?: SessionRow[] }>('sessions.list', { agentId, limit: AGENT_LOOKUP_LIMIT }),
+    silence,
+  ]).finally(() => clearTimeout(timer))
   const rows = (data?.sessions ?? []).filter(
     (row): row is SessionRow => typeof row?.key === 'string',
   )

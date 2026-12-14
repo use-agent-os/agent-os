@@ -1,13 +1,14 @@
 import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { isMac } from '@/components/shortcut-combo'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import type { FakeRpc } from '@/test/fake-rpc'
 import { stubMatchMedia } from '@/test/web'
 import { chatRpc, CHAT_PATH, KEY, openChat, resetChatState } from '@/test/web-chat'
 import { NOW, renderShell, sessionRow } from '@/test/web-shell'
+import { AGENT_LOOKUP_TIMEOUT_MS } from './logic'
 
 vi.mock('@/components/shortcut-combo', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/components/shortcut-combo')>()),
@@ -359,8 +360,15 @@ describe('newest session beyond the loaded window (follow-up A4)', () => {
     await openSwitcher(user)
     const row = screen.getByRole('option', { name: /^Writer/ })
     await user.click(row)
-    await waitFor(() => expect(row).toHaveAttribute('aria-busy', 'true'))
-    expect(within(row).getByText('Opening…')).toBeInTheDocument()
+    // A polite live region outside the list announces it; the row itself is not busy.
+    await waitFor(() =>
+      expect(within(screen.getByRole('dialog')).getByRole('status')).toHaveTextContent('Opening…'),
+    )
+    expect(row).toHaveAttribute('data-pending', 'true')
+    expect(row).not.toHaveAttribute('aria-busy')
+    expect(screen.getByRole('listbox')).not.toContainElement(
+      within(screen.getByRole('dialog')).getByRole('status'),
+    )
     await user.click(row)
     await user.click(screen.getByRole('option', { name: /^Research/ }))
     expect(rpc.callsTo('sessions.list').filter((p) => p.agentId)).toHaveLength(1)
@@ -391,7 +399,7 @@ describe('newest session beyond the loaded window (follow-up A4)', () => {
     expect(router.state.location.pathname).toBe(CHAT_PATH)
   })
 
-  it('does not navigate when the route changed before the result came', async () => {
+  it('does not navigate when the open chat was replaced by another before the result came', async () => {
     const user = userEvent.setup()
     let release!: () => void
     const rpc = lookupRpc(
@@ -404,16 +412,42 @@ describe('newest session beyond the loaded window (follow-up A4)', () => {
     await openSwitcher(user)
     await user.click(screen.getByRole('option', { name: /^Writer/ }))
     await waitFor(() => expect(release).toBeDefined())
+    // Another chat: the page is keyed by session, so the header and switcher are replaced.
     await act(async () => {
-      await router.navigate('/settings/agents')
+      await router.navigate('/chat/main/webchat/other')
     })
-    // Let the page render the new route before the answer arrives.
-    await waitFor(() => expect(screen.queryByRole('button', { name: /Switch agent/ })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Switch agent' })).toBeNull())
     await act(async () => {
       release()
       await new Promise((r) => setTimeout(r, 20))
     })
-    expect(router.state.location.pathname).toBe('/settings/agents')
+    expect(router.state.location.pathname).toBe('/chat/main/webchat/other')
+  })
+
+  it('starts a new chat when the gateway never answers', async () => {
+    const user = userEvent.setup()
+    const rpc = lookupRpc(() => new Promise(() => {}))
+    const { router } = await openChat(rpc)
+    await openSwitcher(user)
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await user.click(screen.getByRole('option', { name: /^Writer/ }))
+      await waitFor(() =>
+        expect(within(screen.getByRole('dialog')).getByRole('status')).toHaveTextContent(
+          'Opening…',
+        ),
+      )
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_LOOKUP_TIMEOUT_MS - 1_000)
+      })
+      expect(router.state.location.pathname).toBe(CHAT_PATH)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_500)
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+    await waitFor(() => expect(router.state.location.search).toBe('?agent=writer'))
   })
 
   it('opens a new chat with Ctrl+Enter without asking', async () => {
@@ -602,6 +636,112 @@ describe('phone sheet', () => {
       expect(screen.getByRole('dialog')).toContainElement(search)
       expect(search).not.toHaveFocus()
       expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement)
+    } finally {
+      stubMatchMedia(() => false)
+    }
+  })
+})
+
+describe('phone sheet lookup (follow-up A4)', () => {
+  it('does not navigate when the sheet is dismissed and the answer comes while it slides out', async () => {
+    stubMatchMedia((q) => q.includes('max-width: 767px'))
+    let style: MockInstance | undefined
+    try {
+      const user = userEvent.setup()
+      let release!: () => void
+      const base = rpcWith()
+      const loaded = base.handlers.get('sessions.list')!
+      const rpc = base.handle('sessions.list', (params: Record<string, unknown>) =>
+        params.agentId
+          ? new Promise((resolve) => {
+              release = () =>
+                resolve({
+                  sessions: [
+                    sessionRow('agent:writer:webchat:w1', { agent_id: 'writer', updated_at: NOW }),
+                  ],
+                })
+            })
+          : loaded(params),
+      )
+      // jsdom has no exit animation: give the closing sheet one, so it stays mounted
+      // (Radix Presence waits for animationend) while the answer comes in.
+      const real = window.getComputedStyle.bind(window)
+      style = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+        const css = real(el, pseudo)
+        // Radix keeps the style object: read the state when it asks, not when it got it.
+        const closed = () => el instanceof HTMLElement && el.dataset.state === 'closed'
+        return new Proxy(css, {
+          get: (target, prop) =>
+            prop === 'animationName'
+              ? closed()
+                ? 'slide-out'
+                : 'none'
+              : Reflect.get(target, prop),
+        })
+      })
+      const { router } = await openChat(rpc)
+      await openSwitcher(user)
+      await user.click(screen.getByRole('option', { name: /^Writer/ }))
+      await waitFor(() => expect(release).toBeDefined())
+      await user.keyboard('{Escape}')
+      const dialog = await screen.findByRole('dialog', { hidden: true })
+      expect(dialog).toHaveAttribute('data-state', 'closed')
+      await act(async () => {
+        release()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      expect(router.state.location.pathname).toBe(CHAT_PATH)
+    } finally {
+      style?.mockRestore()
+      stubMatchMedia(() => false)
+    }
+  })
+})
+
+describe('opened by keyboard on a coarse pointer (follow-up A5)', () => {
+  it('focuses the search when opened with Ctrl+J', async () => {
+    stubMatchMedia((q) => q.includes('pointer: coarse'))
+    try {
+      const user = userEvent.setup()
+      await openChat(rpcWith())
+      await trigger()
+      await user.keyboard('{Control>}j{/Control}')
+      const search = await screen.findByRole('combobox', { name: 'Switch agent' })
+      await waitFor(() => expect(search).toHaveFocus())
+    } finally {
+      stubMatchMedia(() => false)
+    }
+  })
+
+  it('focuses the search when the chip is activated with Enter, and not when it is tapped', async () => {
+    stubMatchMedia((q) => q.includes('pointer: coarse'))
+    try {
+      const user = userEvent.setup()
+      await openChat(rpcWith())
+      const chip = await trigger()
+      chip.focus()
+      await user.keyboard('{Enter}')
+      const search = await screen.findByRole('combobox', { name: 'Switch agent' })
+      await waitFor(() => expect(search).toHaveFocus())
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('combobox')).toBeNull())
+      await user.click(chip)
+      const again = await screen.findByRole('combobox', { name: 'Switch agent' })
+      expect(again).not.toHaveFocus()
+    } finally {
+      stubMatchMedia(() => false)
+    }
+  })
+
+  it('focuses the search in the phone sheet when opened with Ctrl+J', async () => {
+    stubMatchMedia((q) => q.includes('max-width: 767px') || q.includes('pointer: coarse'))
+    try {
+      const user = userEvent.setup()
+      await openChat(rpcWith())
+      await trigger()
+      await user.keyboard('{Control>}j{/Control}')
+      const search = await screen.findByRole('combobox', { name: 'Switch agent' })
+      await waitFor(() => expect(search).toHaveFocus())
     } finally {
       stubMatchMedia(() => false)
     }
