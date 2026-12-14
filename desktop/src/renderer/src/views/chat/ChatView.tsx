@@ -60,7 +60,9 @@ import { useConfigSnapshot } from '~/views/settings/use-snapshot'
 import { AcpSessionBar } from './AcpSessionBar'
 import { DEFAULT_AGENT, freshSessionKey } from './home-targets'
 import { NewChatTargets } from './NewChatTargets'
-import { AgentChip } from './AgentChip'
+import { AgentChip, HomeAgentSwitcher } from './AgentChip'
+import type { SwitcherAgent } from './agent-switcher-logic'
+import type { SwitchMode } from './AgentSwitcher'
 import { useToolRunFold } from './tool-run-fold'
 import { useAcpSession } from './useAcpSession'
 import { useDeskInstruments, type DeskProps } from '~/views/trading/desk/useDeskInstruments'
@@ -70,6 +72,7 @@ import { coalesceByKey } from '~/views/workspace/coalesce'
 import { WorkspacePanelToggle } from '~/views/workspace/WorkspacePanel'
 
 const NEW_CHAT_COMBO = 'mod+shift+o'
+const SWITCH_AGENT_COMBO = 'mod+j'
 /** A burst of the agent's writes refreshes Files once per this long. */
 const WORKSPACE_WRITE_MS = 500
 const DEFAULT_AGENT_KEY = webchatSessionKey(DEFAULT_AGENT)
@@ -595,6 +598,24 @@ function ConnectedChat({
     useUi.getState().requestComposerFocus()
   }, [desk, navigate])
 
+  // The agent switcher (header chip, or ⌘J on the keyless home). A chat the
+  // agent already has is opened; otherwise, or with ⌘Enter, a new chat starts
+  // under it. The keyless home only re-targets: its draft stays where it is.
+  const [switcherOpen, setSwitcherOpen] = useState(false)
+  const switchAgent = useCallback(
+    (agent: SwitcherAgent, mode: SwitchMode) => {
+      if (mode === 'open' && agent.newestKey) {
+        void navigate(sessionPath(agent.newestKey))
+        return
+      }
+      setFreshKey(freshSessionKey(agent.id))
+      pendingIntentRef.current = 'new_chat'
+      void navigate('/sessions')
+      useUi.getState().requestComposerFocus()
+    },
+    [navigate],
+  )
+
   const onSessionAction = useCallback(
     (action: string) => {
       if (action === 'new_chat') startNewChat()
@@ -915,6 +936,19 @@ function ConnectedChat({
   )
   useKeyboardShortcut(
     {
+      combo: SWITCH_AGENT_COMBO,
+      description: t('chat.agentSwitcher.title'),
+      category: tw('shell.shortcutCategoryChat'),
+      allowInInputs: true,
+    },
+    (e) => {
+      if (desk) return
+      e.preventDefault()
+      setSwitcherOpen((open) => !open)
+    },
+  )
+  useKeyboardShortcut(
+    {
       combo: 'escape',
       description: tw('shell.shortcutAbortTurn'),
       category: tw('shell.shortcutCategoryChat'),
@@ -941,7 +975,14 @@ function ConnectedChat({
   const actions = docked ? (
     <div className="chat-desktop-actions" role="group" aria-label={tw('chat.sessionControls')}>
       {/* At the desk the agent is always the desk's own (TRADING_AGENT_ID). */}
-      {desk ? null : <AgentChip sessionKey={sessionKey} />}
+      {desk ? null : (
+        <AgentChip
+          sessionKey={sessionKey}
+          open={switcherOpen}
+          onOpenChange={setSwitcherOpen}
+          onSwitch={switchAgent}
+        />
+      )}
       {runState.status !== 'idle' ? (
         <span
           className="chat-desktop-actions__state"
@@ -1100,6 +1141,13 @@ function ConnectedChat({
               draftKey={paramKey || NEW_SESSION_DRAFT}
             />
             {!docked && !desk ? <NewChatTargets agentId={agentId} onAgent={pickHomeAgent} /> : null}
+            {!docked && !desk && switcherOpen ? (
+              <HomeAgentSwitcher
+                agentId={agentId}
+                onClose={() => setSwitcherOpen(false)}
+                onPick={pickHomeAgent}
+              />
+            ) : null}
           </motion.div>
         </motion.div>
       </div>

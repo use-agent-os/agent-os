@@ -76,7 +76,7 @@ describe('ChatView header', () => {
   })
 
   // Nothing in an open chat said which agent answers it: the home's agent
-  it('names the chat’s agent', async () => {
+  it('names the chat’s agent, on the button that switches it', async () => {
     answers['agents.list'] = { agents: [{ id: 'main', name: 'Main' }] }
     mount(slot)
     const group = controls(slot)
@@ -84,18 +84,19 @@ describe('ChatView header', () => {
       expect(within(group).getByTestId('chat-agent-chip')).toHaveTextContent('Main'),
     )
     const chip = within(group).getByTestId('chat-agent-chip')
-    expect(chip).toHaveAttribute('title', 'Agent: Main')
-    expect(within(chip).getByText('Agent:', { exact: false })).toHaveClass('sr-only')
-    // It only reads: the session key fixes the agent, so there is no menu.
-    expect(chip.tagName).toBe('SPAN')
-    expect(within(chip).queryByRole('button')).toBeNull()
+    // It names the agent and is the way to another one: the chip is the switcher's
+    // trigger (it was a read-only span before the agent switcher, #4387).
+    expect(chip.tagName).toBe('BUTTON')
+    expect(chip).toHaveAttribute('aria-haspopup', 'dialog')
+    expect(chip).toHaveAttribute('aria-expanded', 'false')
+    expect(chip).toHaveAccessibleName('Agent: Main. Switch agent')
   })
 
   it('falls back to the agent id while the registry has no name for it', async () => {
     mount(slot)
     const chip = await within(controls(slot)).findByTestId('chat-agent-chip')
     expect(chip).toHaveTextContent('main')
-    expect(chip).toHaveAttribute('title', 'Agent: main')
+    expect(chip).toHaveAccessibleName('Agent: main. Switch agent')
   })
 
   it('shows no agent chip for a chat the gateway does not list yet', async () => {

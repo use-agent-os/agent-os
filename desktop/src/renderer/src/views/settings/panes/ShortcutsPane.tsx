@@ -34,6 +34,7 @@ const APP: readonly Shortcut[] = [
 
 const CHAT: readonly Shortcut[] = [
   { keys: ['⌘', '⇧', 'O'], label: 'settings.shortcuts.newChat' },
+  { keys: ['⌘', 'J'], label: 'settings.shortcuts.switchAgent' },
   { keys: ['esc'], label: 'settings.shortcuts.abort' },
 ]
 

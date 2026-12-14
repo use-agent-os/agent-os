@@ -14,4 +14,13 @@ describe('Settings › Shortcuts', () => {
     const app = screen.getByText('Show or hide the workspace panel').closest('.stg-keys')!
     expect(app).toContainElement(screen.getByText('Open the browser view'))
   })
+
+  it('lists ⌘J, the agent switcher, in the Chat group', () => {
+    render(<ShortcutsPane />)
+    const combo = screen.getByText('Switch agent').closest('.stg-keys__row')!
+    expect(combo.querySelector('.stg-keys__combo')).toHaveAttribute('aria-label', '⌘ J')
+    expect(screen.getByText('Stop the current reply').closest('.stg-keys')).toContainElement(
+      screen.getByText('Switch agent'),
+    )
+  })
 })

@@ -679,6 +679,7 @@ export const settings = {
   'settings.shortcuts.zoomOut': 'Smaller UI',
   'settings.shortcuts.zoomReset': 'Actual size',
   'settings.shortcuts.newChat': 'New chat in this agent',
+  'settings.shortcuts.switchAgent': 'Switch agent',
   'settings.shortcuts.abort': 'Stop the current reply',
   'settings.shortcuts.send': 'Send',
   'settings.shortcuts.newline': 'New line',
