@@ -1,9 +1,10 @@
 import * as PopoverPrimitive from '@radix-ui/react-popover'
 import { Command } from 'cmdk'
 import { Check, ChevronDown, Loader2, Plus, Search, Settings2 } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { formatCombo, useKeyboardShortcut } from '@/components/KeyboardShortcuts'
+import { overlayDepth } from '@/components/overlay-layer'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
 import '@/i18n/en/webPalette'
@@ -20,6 +21,7 @@ import {
   SheetTrigger,
 } from '@/web/components/ui/sheet'
 import { Skeleton } from '@/web/components/ui/states'
+import { SimpleTooltip } from '@/web/components/ui/tooltip'
 import { AGENT_SWITCH_KEY } from '@/web/features/palette/bindings'
 import { useWriteGate } from '@/web/features/settings/sections/agents-gate'
 import { useAgents, useSessionsList, type AgentOption } from '@/web/shell/session-data'
@@ -73,6 +75,7 @@ export function AgentSwitcher({
 }: AgentSwitcherProps) {
   const agents = useAgents()
   const phone = useMediaQuery('(max-width: 767px)')
+  const coarse = useMediaQuery('(pointer: coarse)')
   const [open, setOpen] = useState(false)
   const disabled = disabledProp || !current
   const name =
@@ -86,10 +89,13 @@ export function AgentSwitcher({
       description: t('webPalette.bindAgent'),
       category: t('webPalette.categoryChat'),
       allowInInputs: true,
+      // The open switcher is itself an overlay: the second press has to reach us.
+      allowWithOverlays: true,
     },
     (e) => {
       e.preventDefault()
-      if (!disabled) setOpen((o) => !o)
+      if (open) setOpen(false)
+      else if (!disabled && overlayDepth() === 0) setOpen(true)
     },
   )
 
@@ -141,13 +147,43 @@ export function AgentSwitcher({
       </button>
     )
 
-  const panel = <SwitcherPanel current={current} onPick={onPick} close={() => setOpen(false)} />
+  // The tooltip wraps the popup's trigger (not the other way round) so the
+  // trigger's own props reach the button.
+  const withTip = (node: ReactElement) =>
+    variant === 'header' ? (
+      <SimpleTooltip
+        side="bottom"
+        label={`${t('webChat.switchTitle')} · ${formatCombo(AGENT_SWITCH_KEY)}`}
+      >
+        {node}
+      </SimpleTooltip>
+    ) : (
+      node
+    )
+
+  const panel = (
+    <SwitcherPanel
+      current={current}
+      onPick={onPick}
+      close={() => setOpen(false)}
+      autoFocusSearch={!(phone && coarse)}
+    />
+  )
 
   if (phone) {
     return (
       <Sheet open={open} onOpenChange={setOpen}>
-        <SheetTrigger asChild>{trigger}</SheetTrigger>
-        <SheetContent side="bottom" className="h-[min(85dvh,36rem)]">
+        {withTip(<SheetTrigger asChild>{trigger}</SheetTrigger>)}
+        <SheetContent
+          side="bottom"
+          className="h-[min(85dvh,36rem)]"
+          onOpenAutoFocus={(e) => {
+            // The soft keyboard would cover half the sheet: focus the sheet, not the search.
+            if (!coarse) return
+            e.preventDefault()
+            ;(e.currentTarget as HTMLElement | null)?.focus()
+          }}
+        >
           <SheetTitle className="sr-only">{t('webChat.switchTitle')}</SheetTitle>
           <SheetDescription className="sr-only">{t('webChat.switchSearch')}</SheetDescription>
           {panel}
@@ -157,7 +193,7 @@ export function AgentSwitcher({
   }
   return (
     <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
-      <PopoverPrimitive.Trigger asChild>{trigger}</PopoverPrimitive.Trigger>
+      {withTip(<PopoverPrimitive.Trigger asChild>{trigger}</PopoverPrimitive.Trigger>)}
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Content
           align="start"
@@ -273,10 +309,12 @@ function SwitcherPanel({
   current,
   onPick,
   close,
+  autoFocusSearch,
 }: {
   current: string | null
   onPick?(agentId: string): void
   close(): void
+  autoFocusSearch: boolean
 }) {
   const agents = useAgents()
   const sessions = useSessionsList()
@@ -327,6 +365,8 @@ function SwitcherPanel({
     <Command
       label={t('webChat.switchTitle')}
       loop
+      // cmdk's vim keys claim Ctrl+J (next item); that key closes the switcher.
+      vimBindings={false}
       value={active}
       onValueChange={setActive}
       filter={(_value, search, keywords) =>
@@ -358,7 +398,7 @@ function SwitcherPanel({
           aria-hidden
         />
         <Command.Input
-          autoFocus
+          autoFocus={autoFocusSearch}
           value={query}
           onValueChange={setQuery}
           placeholder={t('webChat.switchSearch')}
@@ -397,9 +437,11 @@ function SwitcherPanel({
           </div>
         ) : (
           <>
-            <Command.Empty className="px-2.5 py-8 text-center text-text-muted">
-              {t('webChat.switchEmpty', { query: query.trim() })}
-            </Command.Empty>
+            {query.trim() ? (
+              <Command.Empty className="px-2.5 py-8 text-center text-text-muted">
+                {t('webChat.switchEmpty', { query: query.trim() })}
+              </Command.Empty>
+            ) : null}
             {recent.length > 0 ? (
               <Group label={t('webChat.switchRecent')}>{rows(recent)}</Group>
             ) : null}

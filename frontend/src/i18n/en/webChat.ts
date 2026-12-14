@@ -64,7 +64,6 @@ export const webChat = defineNamespace('webChat', {
   headerMenu: 'Session actions',
   headerCompact: 'Compact',
   headerReset: 'Reset session',
-  chipAgent: 'Agent: {value}',
 
   // Agent switcher (chat header and /new)
   switchTrigger: 'Agent: {name}. Switch agent',

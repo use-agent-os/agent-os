@@ -1,3 +1,4 @@
+import { getLocale } from '@/i18n'
 import {
   sessionAgent,
   sessionParent,
@@ -90,7 +91,7 @@ export function agentMatches(agent: AgentOption, query: string): boolean {
 /** "2 hr. ago", "now": the agent's last activity at a glance. */
 export function relativeAge(ms: number, now: number): string {
   const seconds = Math.round((ms - now) / 1000)
-  const format = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' })
+  const format = new Intl.RelativeTimeFormat(getLocale(), { numeric: 'auto', style: 'short' })
   if (Math.abs(seconds) < 60) return format.format(0, 'second')
   const minutes = Math.round(seconds / 60)
   if (Math.abs(minutes) < 60) return format.format(minutes, 'minute')

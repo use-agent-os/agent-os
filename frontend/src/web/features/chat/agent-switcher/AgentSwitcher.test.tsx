@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import type { FakeRpc } from '@/test/fake-rpc'
+import { stubMatchMedia } from '@/test/web'
 import { chatRpc, CHAT_PATH, KEY, openChat, resetChatState } from '@/test/web-chat'
 import { NOW, renderShell, sessionRow } from '@/test/web-shell'
 
@@ -134,7 +135,7 @@ describe('list (A2)', () => {
 describe('keyboard (A3)', () => {
   it('opens with Ctrl+J, moves with the arrows, opens with Enter and closes on Escape back to the trigger', async () => {
     const user = userEvent.setup()
-    await openChat(rpcWith())
+    const { router } = await openChat(rpcWith())
     const button = await trigger()
     await user.keyboard('{Control>}j{/Control}')
     const search = await screen.findByRole('combobox', { name: 'Switch agent' })
@@ -154,6 +155,24 @@ describe('keyboard (A3)', () => {
     await user.keyboard('{Control>}j{/Control}')
     await screen.findByRole('combobox', { name: 'Switch agent' })
     await user.keyboard('{ArrowDown}{Enter}')
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Switch agent' })).toBeNull())
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/research/webchat/r2'))
+  })
+
+  it('closes on a second Ctrl+J and keeps the browser from opening Downloads', async () => {
+    const user = userEvent.setup()
+    await openChat(rpcWith())
+    await user.keyboard('{Control>}j{/Control}')
+    await screen.findByRole('combobox', { name: 'Switch agent' })
+    let prevented = false
+    const spy = (e: KeyboardEvent) => {
+      // Runs after the shortcut handler (registered on document first).
+      prevented = e.defaultPrevented
+    }
+    document.addEventListener('keydown', spy)
+    await user.keyboard('{Control>}j{/Control}')
+    document.removeEventListener('keydown', spy)
+    expect(prevented).toBe(true)
     await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Switch agent' })).toBeNull())
   })
 
@@ -298,9 +317,10 @@ describe('New agent… (A6)', () => {
   it('does not open the form from a ?new=1 link on an unproved console', async () => {
     useOperatorStanding.setState({ known: true, proved: false, via: 'unbound', presented: false })
     const rpc = rpcWith()
-    renderShell('/settings/agents?new=1', rpc)
+    const { router } = renderShell('/settings/agents?new=1', rpc)
     expect(await screen.findByRole('button', { name: 'New agent' })).toBeDisabled()
     expect(screen.queryByRole('dialog', { name: /new agent/i })).toBeNull()
+    await waitFor(() => expect(router.state.location.search).toBe(''))
     expect(rpc.callsTo('agents.create')).toEqual([])
   })
 })
@@ -333,5 +353,32 @@ describe('states', () => {
       await user.click(screen.getByRole('button', { name: 'Retry' }))
     })
     expect(await screen.findAllByRole('option')).toHaveLength(4)
+  })
+
+  it('shows a loading state while the list is on its way', async () => {
+    const user = userEvent.setup()
+    const rpc = rpcWith().handle('agents.list', () => new Promise(() => {}))
+    await openChat(rpc)
+    await user.click(await trigger(/^Agent: main\. Switch agent$/))
+    expect(await screen.findByRole('status', { name: 'Loading agents…' })).toBeInTheDocument()
+    expect(screen.queryAllByRole('option')).toHaveLength(0)
+    expect(screen.queryByText(/No agents match/)).toBeNull()
+  })
+})
+
+describe('phone sheet', () => {
+  it('opens as a sheet and leaves the search unfocused on a coarse pointer', async () => {
+    stubMatchMedia((q) => q.includes('max-width: 767px') || q.includes('pointer: coarse'))
+    try {
+      const user = userEvent.setup()
+      await openChat(rpcWith())
+      await user.click(await trigger())
+      const search = await screen.findByRole('combobox', { name: 'Switch agent' })
+      expect(screen.getByRole('dialog')).toContainElement(search)
+      expect(search).not.toHaveFocus()
+      expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement)
+    } finally {
+      stubMatchMedia(() => false)
+    }
   })
 })

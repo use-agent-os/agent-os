@@ -156,11 +156,9 @@ export function ChatHeader(props: ChatHeaderProps) {
         {!phone && !editing ? (
           <div className="hidden min-w-0 shrink items-center gap-1.5 @xl/chat:flex">
             {row ? (
-              <>
-                <span className="chat-meta-chip" data-plain>
-                  <ChannelIcon channel={sessionChannel(row)} className="inline-flex" />
-                </span>
-              </>
+              <span className="chat-meta-chip" data-plain>
+                <ChannelIcon channel={sessionChannel(row)} className="inline-flex" />
+              </span>
             ) : null}
             <SimpleTooltip side="bottom" label={t('webChat.headerCopyId')}>
               <button

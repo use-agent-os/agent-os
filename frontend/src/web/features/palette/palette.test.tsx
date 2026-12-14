@@ -183,6 +183,15 @@ describe('actions registry', () => {
     ])
   })
 
+  it('disables Switch agent with a reason when no chat is open', () => {
+    const action = buildActions(ctx({ canSwitchAgent: false })).find(
+      (a) => a.id === 'switch-agent',
+    )!
+    expect(action.gate.disabled).toBe(true)
+    expect(action.gate.reason).toBe('Open a chat first.')
+    expect(buildActions(ctx()).find((a) => a.id === 'switch-agent')!.gate.disabled).toBe(false)
+  })
+
   it('opens the workspace panel only with a session open', () => {
     const noSession = buildActions(ctx({ sessionKey: null }))
     for (const id of ['toggle-panel', 'open-files', 'open-browser', 'open-session']) {

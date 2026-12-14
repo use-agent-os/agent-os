@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bot, CircleAlert, Copy, Lock, MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
@@ -490,7 +490,7 @@ export function AgentsSection() {
   const [dialog, setDialog] = useState<DialogState>({ kind: 'none' })
   const [deleting, setDeleting] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
-  const { state: unlock } = useUnlock()
+  const { state: unlock, standing } = useUnlock()
   useWantUnlock(unlock !== 'proved' && unlock !== 'unknown')
 
   // "Edit" on a setup request lands here with ?proposal=<id>: the new-agent
@@ -519,6 +519,21 @@ export function AgentsSection() {
       : null
   const fresh: DialogState | null =
     wantsNew && !write.disabled ? { kind: 'create', seed: { ...EMPTY_FORM } } : null
+  // An unproved console cannot create: spend the link now so unlocking later
+  // does not pop the form open unasked.
+  const lockedOut = standing.known && !standing.proved
+  useEffect(() => {
+    if (wantsNew && lockedOut) {
+      setParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.delete('new')
+          return next
+        },
+        { replace: true },
+      )
+    }
+  }, [wantsNew, lockedOut, setParams])
   const active: DialogState = dialog.kind !== 'none' ? dialog : (prefill ?? fresh ?? dialog)
   const closeDialog = () => {
     setDialog({ kind: 'none' })
