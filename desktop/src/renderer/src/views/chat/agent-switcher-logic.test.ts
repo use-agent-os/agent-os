@@ -59,6 +59,16 @@ describe('groupSwitcherAgents', () => {
     expect(ids('papers')).toEqual([['all', ['beta']]])
   })
 
+  it('does not read a chat stamped 0 as "no chats yet"', () => {
+    const [main] = buildSwitcherAgents(
+      [{ id: 'main', name: 'Main' }],
+      [row('agent:main:webchat:z', 0)],
+      'main',
+    )
+    expect(main?.newestKey).toBe('agent:main:webchat:z')
+    expect(main?.lastActive).toBe(0)
+  })
+
   it('keeps the chat’s own agent listed when the registry does not know it', () => {
     const agents = buildSwitcherAgents([{ id: 'main', name: 'Main' }], [], 'ghost')
     expect(agents.map((a) => a.id)).toEqual(['ghost', 'main'])

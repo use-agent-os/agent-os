@@ -62,7 +62,7 @@ export function buildSwitcherAgents(
       description: a.description || '',
       model: a.model || '',
       enabled: a.enabled !== false,
-      lastActive: newest ? newest.updatedAt || null : null,
+      lastActive: newest ? newest.updatedAt : null,
       newestKey: newest ? newest.key : null,
     }
   })

@@ -35,7 +35,9 @@ export function AgentFace({ id, size }: { id: string; size: number }) {
 function ageLabel(at: number | null, now: number): string {
   if (at === null) return t('chat.agentSwitcher.noChats')
   const age = shortAge(at, now)
-  return age === 'now' ? 'just now' : `${age} ago`
+  return age === 'now'
+    ? t('chat.agentSwitcher.justNow')
+    : t('chat.agentSwitcher.ago').replace('{age}', age)
 }
 
 /**
@@ -113,7 +115,8 @@ export function AgentSwitcher({
   }
 
   const searching = query.trim().length > 0
-  const single = agents.length === 1 && !searching
+  // An empty registry is a list that has not arrived (or failed): say nothing.
+  const single = registry.length > 0 && agents.length === 1 && !searching
   const heading = (key: 'recent' | 'all') =>
     key === 'recent' ? t('chat.agentSwitcher.recent') : t('chat.agentSwitcher.all')
 
@@ -133,6 +136,7 @@ export function AgentSwitcher({
           aria-controls={listId}
           aria-activedescendant={activeAgent ? optionId(activeAgent.id) : undefined}
           aria-autocomplete="list"
+          aria-describedby={`${listId}-hint`}
           value={query}
           placeholder={t('chat.agentSwitcher.search')}
           aria-label={t('chat.agentSwitcher.search')}
@@ -247,6 +251,9 @@ export function AgentSwitcher({
       <div className="asw-hint" aria-hidden>
         {t('chat.agentSwitcher.hint')}
       </div>
+      <span id={`${listId}-hint`} className="sr-only">
+        {t('chat.agentSwitcher.hintSr')}
+      </span>
     </Floating>
   )
 }

@@ -275,6 +275,45 @@ describe('agent switcher', () => {
     expect(within(popover()).getByText('Add an agent to work with more than one.')).toBeTruthy()
     expect(within(popover()).getByRole('button', { name: 'New agent…' })).toBeTruthy()
   })
+
+  // The store has no loading or error state: an empty list says nothing, not "add an agent".
+  it('does not claim a single agent while the registry has not answered', async () => {
+    answers['agents.list'] = { agents: [] }
+    mount()
+    await openSwitcher()
+    expect(names()).toEqual(['main'])
+    expect(within(popover()).queryByText(/Add an agent/)).toBeNull()
+    expect(within(popover()).getByRole('button', { name: 'New agent…' })).toBeTruthy()
+  })
+
+  it('tells a screen reader what Enter and ⌘Enter do', async () => {
+    mount()
+    await openSwitcher()
+    expect(search()).toHaveAccessibleDescription(/newest chat.*starts a new chat/)
+  })
+
+  it('closes with a press on the chip while open, and does not reopen', async () => {
+    mount()
+    const trigger = await chip()
+    await openSwitcher()
+    // What a mouse does: press (Floating closes on it), release, click.
+    fireEvent.pointerDown(trigger)
+    fireEvent.mouseDown(trigger)
+    fireEvent.click(trigger, { detail: 1 })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull())
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    // The next click opens it again.
+    fireEvent.pointerDown(trigger)
+    fireEvent.mouseDown(trigger)
+    fireEvent.click(trigger, { detail: 1 })
+    await waitFor(() => expect(popover()).toBeTruthy())
+  })
+
+  it('names a chat age through the locale', async () => {
+    mount()
+    await openSwitcher()
+    expect(options()[1]).toHaveTextContent('1m ago')
+  })
 })
 
 describe('agent switcher on the keyless home', () => {

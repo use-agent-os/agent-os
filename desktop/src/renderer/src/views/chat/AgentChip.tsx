@@ -29,6 +29,9 @@ export function AgentChip({
   const { rows } = useSessions()
   const trigger = useRef<HTMLButtonElement>(null)
   const [anchor, setAnchor] = useState<Box | null>(null)
+  // Floating closes on any press outside it, the trigger's included: the click
+  // that follows must not open it again.
+  const pressedOpen = useRef(false)
   const listed = rows.some((r) => r.key === sessionKey)
 
   // The panel hangs on the button where it is when it opens.
@@ -58,7 +61,15 @@ export function AgentChip({
         aria-expanded={open}
         aria-label={label}
         title={label}
-        onClick={() => onOpenChange(!open)}
+        onPointerDown={() => {
+          pressedOpen.current = open
+        }}
+        onClick={(e) => {
+          // A keyboard click (detail 0) has no press before it.
+          const closedByPress = e.detail > 0 && pressedOpen.current
+          pressedOpen.current = false
+          onOpenChange(closedByPress ? false : !open)
+        }}
       >
         <AgentFace id={id} size={16} />
         <span className="chat-target__name">{name}</span>

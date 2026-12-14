@@ -25,7 +25,7 @@ import {
   OWNER_REQUIRED,
   SEARCH_FROM,
 } from '../agents-logic'
-import { jumpTo, registerJump, takeFocus } from '../overview/jumps'
+import { clearFocus, jumpTo, registerJump, takeFocus } from '../overview/jumps'
 import { Card, Empty, Head, Notice, Pill, Stat, Stats } from '../parts'
 import { AgentSheet } from './AgentSheet'
 import { useAgentsLock } from './agents-lock'
@@ -72,10 +72,15 @@ export function AgentsPane() {
   const [sheet, setSheet] = useState<Sheet | null>(() =>
     takeFocus('agents') === 'new' && !readOnly ? { mode: 'create', seed: { ...EMPTY_FORM } } : null,
   )
+  // The wish is spent once the pane has seen it: a later visit within the
+  // jump's 2 s must not open the sheet again.
+  useEffect(() => clearFocus('agents'), [])
   useEffect(
     () =>
       registerJump('agents', (focus) => {
-        if (focus === 'new' && !readOnly) setSheet({ mode: 'create', seed: { ...EMPTY_FORM } })
+        if (focus !== 'new') return
+        clearFocus('agents')
+        if (!readOnly) setSheet({ mode: 'create', seed: { ...EMPTY_FORM } })
       }),
     [readOnly],
   )
