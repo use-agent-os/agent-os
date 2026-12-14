@@ -715,6 +715,22 @@ def inherited_elevation(ctx: ToolContext | None) -> str | None:
     return cap_elevated(mode if mode in _ELEVATION_RANK else None, ceiling)
 
 
+def queued_browser_elevation(ceiling: ToolAuthority | None) -> str | None:
+    """The elevation of a turn the runtime queues on a bare system route under *ceiling*.
+
+    Such a turn (a wake that finds its session idle, so its cached route is gone;
+    a turn sent to an idle session) has no elevation of its own: routing gives
+    a ``SYSTEM`` route none. Under a browser chat's ceiling (:func:`_browser_ceiling`)
+    that made it nobody's turn, where commands run unasked, edits outside the
+    workspace are refused and reads stay in the workspace. Work a browser chat
+    started runs at the chat's cap instead: Ask, and none when the ceiling is
+    sandboxed or gives none (:func:`cap_elevated`). ``None`` for every other ceiling.
+    """
+    if ceiling is None or not _browser_ceiling(ceiling):
+        return None
+    return cap_elevated("on", ceiling)
+
+
 def approval_reaches_owner(ctx: ToolContext | None) -> bool:
     """Whether an action unattended *ctx* must ask about is asked of you, not refused.
 

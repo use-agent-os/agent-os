@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Gateway: a browser chat's woken turn runs at Ask.** A wake that came after
+  the chat's turn ended (its children reporting back) ran as nobody's turn:
+  commands ran unasked, edits outside the workspace were refused and reads
+  stayed in the workspace, and so did every subagent it spawned. It now runs
+  at the chat's Ask, as the docs say (#4402).
+
 ## [2026.12.15] - 2026-12-14
 
 ### Added

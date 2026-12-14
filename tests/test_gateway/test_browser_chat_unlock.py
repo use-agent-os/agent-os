@@ -26,7 +26,7 @@ import pytest
 from gateway_turn_rig import wait_for
 from pydantic import ValidationError
 
-from agentos import goals
+from agentos import goals, run_kinds
 from agentos.application.approval_events import approval_display_item
 from agentos.gateway import chat_unlock, websocket
 from agentos.gateway.agent_tasks import get_agent_task_registry
@@ -35,12 +35,15 @@ from agentos.gateway.chat_unlock import ChatUnlocks, get_chat_unlocks
 from agentos.gateway.config import DevicesConfig, GatewayConfig, PermissionsConfig
 from agentos.gateway.devices import session_digest
 from agentos.gateway.routing import (
+    RouteEnvelope,
+    SourceKind,
     build_subagent_route_envelope,
     build_web_route_envelope,
     tool_context_from_envelope,
 )
 from agentos.gateway.rpc import RpcContext, get_dispatcher
 from agentos.gateway.rpc.device_classes import device_method_class
+from agentos.gateway.task_runtime import TaskRuntime
 from agentos.permission_judge import owner_turn
 from agentos.permission_modes import PermissionMode
 from agentos.tools.authority import (
@@ -58,7 +61,13 @@ from agentos.tools.authority import (
 )
 from agentos.tools.builtin import control, filesystem, shell
 from agentos.tools.builtin.acp_spawn import harness_mode_cap
-from agentos.tools.types import ToolContext, ToolError, current_tool_context
+from agentos.tools.types import (
+    CallerKind,
+    ToolAuthority,
+    ToolContext,
+    ToolError,
+    current_tool_context,
+)
 from tests.test_gateway.test_browser_session_turn import (
     _auto_applies,
     _d1_stands,  # noqa: F401 - the stand-in device ``d1`` stands
@@ -313,6 +322,124 @@ async def test_work_a_locked_browser_turn_starts_is_capped_the_same(owner: Brows
 
     # A goal it sets.
     assert context_elevated(await _goal(ctx)) == "on"
+
+
+#: The provenance of a subagent's completion wake (``subagent_announce``).
+_WAKE = {"kind": "internal_system", "source_tool": "subagent_completion"}
+
+
+class _Chat:
+    """The real task runtime the browser chat's turns and their wakes run through.
+
+    It caches a session's route only while the session has work, so a wake
+    that comes after the chat's turn ended runs on a bare ``SYSTEM`` route:
+    the path a real subagent's completion takes.
+    """
+
+    def __init__(self) -> None:
+        self.seen: list[RouteEnvelope] = []
+        self.runtime = TaskRuntime(storage=_storage(), turn_handler=self._handler)
+
+    async def _handler(self, run: Any) -> None:
+        self.seen.append(run.envelope)
+
+    async def ran(self, envelope: RouteEnvelope, *, run_kind: str = "default") -> str:
+        """Run *envelope*'s turn to its end; its task id."""
+        handle = await self.runtime.enqueue(envelope, "do the work", run_kind=run_kind)
+        await self.runtime.wait(handle.task_id, timeout=2.0)
+        return handle.task_id
+
+    async def woken(self, key: str, origin: str) -> RouteEnvelope:
+        """The route of the wake *origin*'s children send *key* once it ended."""
+        handle = await self.runtime.send(
+            key, "children done", provenance=_WAKE, origin_task_id=origin
+        )
+        await self.runtime.wait(handle.task_id, timeout=2.0)
+        return self.seen[-1]
+
+
+def _browser_route(turn: ToolContext) -> RouteEnvelope:
+    """The route of the browser's own turn *turn*, its ceiling included."""
+    route = build_web_route_envelope(session_key=CHAT, conn_id="c")
+    assert turn.authority_ceiling is not None
+    route.metadata[AUTHORITY_METADATA_KEY] = authority_to_metadata(turn.authority_ceiling)
+    return route
+
+
+def _woken_ctx(envelope: RouteEnvelope, ws: Path) -> ToolContext:
+    """The tool context of *envelope* on a gateway set to Bypass, reads left to the default."""
+    return tool_context_from_envelope(
+        envelope, workspace_dir=str(ws), workspace_strict=None, default_elevated="full"
+    )
+
+
+@posix_shell
+async def test_a_wake_on_the_idle_chat_runs_at_ask_and_not_as_nobodys_turn(
+    owner: Browser,
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    """The chat's route left with its last turn: the wake still runs at the chat's Ask.
+
+    It used to run on the bare route as nobody's turn: commands ran unasked,
+    reads stayed in the workspace, and so did every subagent the wake spawned.
+    """
+    ws = layout["workspace"]
+    turn = await _turn(_conn(owner, _RecordingTurnRunner(), _session(owner)))
+    chat = _Chat()
+    origin = await chat.ran(_browser_route(turn))
+
+    wake = await chat.woken(CHAT, origin)
+
+    assert wake.source_kind is SourceKind.SYSTEM
+    woken = _woken_ctx(wake, ws)
+    assert woken.caller_kind is CallerKind.AGENT
+    assert context_elevated(woken) == "on"
+    assert _mode(woken) is PermissionMode.ASK
+    assert woken.workspace_strict is False
+    assert await _runs(woken, ws, "ls")
+    assert not await _runs(woken, ws, "touch made.txt")
+    assert not await _writes(woken, ws / "written.txt")
+    assert not (ws / "made.txt").exists() and not (ws / "written.txt").exists()
+    # What the wake spawns asks too (and, with nobody to answer, is refused).
+    child = _spawned(woken, "child")
+    assert _mode(child) is PermissionMode.ASK
+    assert not approval_reaches_owner(child)
+
+
+async def test_a_coordinators_wake_after_its_run_ended_keeps_the_chats_ask(
+    owner: Browser,
+) -> None:
+    """A subagent that yielded to children of its own is resumed on its spawn route."""
+    turn = await _turn(_conn(owner, _RecordingTurnRunner(), _session(owner)))
+    coordinator = build_subagent_route_envelope(
+        session_key="agent:main:subagent:coord",
+        parent_session_key=CHAT,
+        parent_task_id="chat-turn",
+        authority=authority_from_context(turn),
+    )
+    chat = _Chat()
+    origin = await chat.ran(coordinator, run_kind=run_kinds.SUBAGENT)
+
+    wake = await chat.woken("agent:main:subagent:coord", origin)
+
+    assert wake.source_kind is SourceKind.SUBAGENT
+    assert _mode(_route(wake)) is PermissionMode.ASK
+
+
+async def test_a_bare_route_under_any_other_ceiling_keeps_no_mode(owner: Browser) -> None:
+    """Only a browser chat's work is held at Ask; a sandboxed chain stays sandboxed."""
+    channel = ToolAuthority(caller_kind="channel", agent_id="writer", session_key=OTHER_CHAT)
+    turn = await _turn(_conn(owner, _RecordingTurnRunner(), _session(owner)))
+    sandboxed = replace(authority_from_context(turn), sandboxed=True)
+    for ceiling in (channel, sandboxed):
+        bare = RouteEnvelope(
+            source_kind=SourceKind.SYSTEM,
+            source_name="task_runtime",
+            agent_id="main",
+            session_key=CHAT,
+            metadata={AUTHORITY_METADATA_KEY: authority_to_metadata(ceiling)},
+        )
+        assert context_elevated(_route(bare)) is None
 
 
 # ── Unlocking ────────────────────────────────────────────────────────────────

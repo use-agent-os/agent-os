@@ -30,6 +30,7 @@ from agentos.tools.authority import (
     authority_from_metadata,
     authority_to_metadata,
     inherited_elevation,
+    queued_browser_elevation,
     rooted_subagent,
 )
 from agentos.tools.job_grants import ACP_RUN_GRANT_KEY, JOB_RUN_KEY, live_grant, live_job_run
@@ -665,6 +666,11 @@ def tool_context_from_envelope(
         or envelope.runtime_state.agent_connection
     ):
         elevated = None
+    if elevated is None and caller_kind is CallerKind.AGENT:
+        # A turn the runtime queued on a bare system route (a wake that found
+        # its session idle, a turn sent to an idle session) under a browser
+        # chat's ceiling runs at that chat's Ask, never as nobody's turn.
+        elevated = queued_browser_elevation(authority_from_metadata(envelope.metadata))
     ctx = ToolContext(
         caller_kind=caller_kind,
         interaction_mode=interaction_mode,
