@@ -1,5 +1,6 @@
+import type { WsRpcClient } from '@/lib/ws-rpc'
 import { rowAgentId } from '~/components/sidebar/logic'
-import type { SessionRow } from '~/stores/sessions'
+import { toSessionRow, type SessionRow, type SessionsList } from '~/stores/sessions'
 import type { AgentEntry } from '@/views/sessions/logic'
 
 /** What `agents.list` sends beyond the id and name the shared type declares. */
@@ -24,10 +25,13 @@ export interface SwitcherAgent {
 export const RECENT_FROM = 5
 export const RECENT_MAX = 3
 
+/** How many of an agent's own sessions the fallback lookup asks for. */
+export const AGENT_LOOKUP_LIMIT = 50
+
 /**
  * The session a switch to `agentId` opens: its newest top-level, open one on
- * any channel. Only the rows the sidebar loaded are looked at, so an agent
- * whose newest session is older than that window gets a new chat instead.
+ * any channel. Only the rows given are looked at: the sidebar's window first,
+ * and `findAgentSession` for an agent whose newest session is older than it.
  */
 export function newestSessionFor(rows: readonly SessionRow[], agentId: string): SessionRow | null {
   let best: SessionRow | null = null
@@ -39,6 +43,27 @@ export function newestSessionFor(rows: readonly SessionRow[], agentId: string): 
     if (!best || row.updatedAt > best.updatedAt) best = row
   }
   return best
+}
+
+/**
+ * The fallback for an agent with no session in the sidebar's window: ask the
+ * gateway for that agent's own newest sessions and apply the same rule. A
+ * gateway that predates the `agentId` filter returns every agent's rows, which
+ * the rule narrows again. An error or nothing found is null (a new chat).
+ */
+export async function findAgentSession(
+  rpc: Pick<WsRpcClient, 'call'>,
+  agentId: string,
+): Promise<SessionRow | null> {
+  try {
+    const res = await rpc.call<SessionsList>('sessions.list', {
+      agentId,
+      limit: AGENT_LOOKUP_LIMIT,
+    })
+    return newestSessionFor((res?.sessions ?? []).map(toSessionRow), agentId)
+  } catch {
+    return null
+  }
 }
 
 /**

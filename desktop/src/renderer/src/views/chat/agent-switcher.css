@@ -28,6 +28,9 @@
   .asw-pop {
     animation: none;
   }
+  .asw-spin {
+    animation: none;
+  }
 }
 
 .asw-search {
@@ -89,6 +92,17 @@
 .asw-row.is-off {
   cursor: default;
   opacity: 0.5;
+}
+.asw-row.is-pending .asw-row__new {
+  display: none;
+}
+.asw-spin {
+  animation: asw-spin 0.9s linear infinite;
+}
+@keyframes asw-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .asw-face {
   display: grid;
