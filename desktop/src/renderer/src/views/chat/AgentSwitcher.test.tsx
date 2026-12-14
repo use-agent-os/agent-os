@@ -276,3 +276,21 @@ describe('agent switcher', () => {
     expect(within(popover()).getByRole('button', { name: 'New agent…' })).toBeTruthy()
   })
 })
+
+describe('agent switcher on the keyless home', () => {
+  // A4
+  it('re-targets the new chat with ⌘J and keeps what was typed', async () => {
+    mount('/sessions')
+    const typed = await screen.findByRole('textbox')
+    fireEvent.change(typed, { target: { value: 'half a thought' } })
+    await screen.findByRole('button', { name: 'Agent: Main' })
+    key({ key: 'j', metaKey: true })
+    await waitFor(() => expect(popover()).toBeTruthy())
+    // On the home every pick re-targets, and ⌘Enter has nothing more to start.
+    fireEvent.click(options()[1]!)
+    expect(await screen.findByRole('button', { name: 'Agent: Research' })).toBeTruthy()
+    expect(screen.getByRole('textbox')).toHaveValue('half a thought')
+    expect(where()).toBe('/sessions')
+    expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull()
+  })
+})
