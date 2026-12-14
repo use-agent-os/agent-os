@@ -1,7 +1,7 @@
 import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useActivityInbox, type ActivityItem } from '@/lib/activity-inbox'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import { normalizeDoctor, useRuntimeSignals } from '@/lib/runtime-signals'
@@ -796,6 +796,12 @@ describe('Inbox triage', () => {
 })
 
 describe('Inbox: finished work and scheduled runs (activity.inbox)', () => {
+  // Opening a session lands on the lazily loaded chat route; pay for its cold
+  // import here, not inside the 1 s waitFor of the test that navigates to it.
+  beforeAll(async () => {
+    await import('@/web/features/chat/ChatPage')
+  }, 60_000)
+
   const child: ActivityItem = {
     id: 'child:agent:main:subagent:c1:200',
     kind: 'child',
