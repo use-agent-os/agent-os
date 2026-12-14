@@ -1011,11 +1011,17 @@ async def _handle_sessions_list(params: dict | None, ctx: RpcContext) -> dict:
 
     limit = (params or {}).get("limit", 50)
     _reject_retired_grouping(params)
-    sessions = await storage.list_sessions(limit=limit)
+    agent_id = _sessions_list_agent_filter(params)
+    if agent_id is None:
+        sessions = await storage.list_sessions(limit=limit)
+    else:
+        # The filter runs in SQL before ``limit``, so the page is the newest
+        # ``limit`` rows of that agent, not that agent's share of a wider page.
+        sessions = await storage.list_sessions(agent_id=agent_id, limit=limit)
     # Opt-in, so ``limit`` stays an exact ceiling for callers that page or
     # budget on it (the MCP bridge, ``agentos sessions list``).
     if (params or {}).get("includePinned") is True:
-        sessions = await _with_pinned_sessions(storage, sessions)
+        sessions = await _with_pinned_sessions(storage, sessions, agent_id)
     task_rows_by_session = await _list_task_rows_by_session(
         ctx,
         storage,
@@ -1100,11 +1106,27 @@ async def _handle_sessions_list(params: dict | None, ctx: RpcContext) -> dict:
         row.update(_task_state_summary(task_rows))
         result.append(row)
 
-    total = await _sessions_total(storage, limit, len(result))
+    total = await _sessions_total(storage, limit, len(result), agent_id)
     return {"sessions": result, "count": len(result), "total": total, "ts": now_ms}
 
 
-async def _with_pinned_sessions(storage: Any, sessions: list[Any]) -> list[Any]:
+def _sessions_list_agent_filter(params: dict | None) -> str | None:
+    """The normalized ``agentId`` / ``agent_id`` filter, or None when absent."""
+    raw = None
+    for name in ("agentId", "agent_id"):
+        if params and params.get(name) is not None:
+            raw = params[name]
+            break
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("agentId must be a non-empty string")
+    return normalize_agent_id(raw)
+
+
+async def _with_pinned_sessions(
+    storage: Any, sessions: list[Any], agent_id: str | None = None
+) -> list[Any]:
     """Append the pinned sessions the page left out (``includePinned``).
 
     The page is the newest ``limit`` rows, and a pin is exactly what a user
@@ -1116,15 +1138,20 @@ async def _with_pinned_sessions(storage: Any, sessions: list[Any]) -> list[Any]:
     if not callable(list_pinned):
         return sessions
     try:
-        pinned = await list_pinned()
+        pinned = await (list_pinned() if agent_id is None else list_pinned(agent_id=agent_id))
     except Exception:
         log.warning("sessions.list.pinned_failed", exc_info=True)
         return sessions
+    if agent_id is not None:
+        # A storage double that ignores the filter must not widen the page.
+        pinned = [s for s in pinned if normalize_agent_id(getattr(s, "agent_id", None)) == agent_id]
     listed = {s.session_key for s in sessions}
     return [*sessions, *(s for s in pinned if s.session_key not in listed)]
 
 
-async def _sessions_total(storage: Any, limit: Any, listed: int) -> int:
+async def _sessions_total(
+    storage: Any, limit: Any, listed: int, agent_id: str | None = None
+) -> int:
     """How many sessions match, ignoring ``limit``.
 
     ``count`` is only the size of the returned page; a client that lists the
@@ -1139,7 +1166,7 @@ async def _sessions_total(storage: Any, limit: Any, listed: int) -> int:
     if not callable(counter):
         return listed
     try:
-        counted = await counter()
+        counted = await (counter() if agent_id is None else counter(agent_id=agent_id))
     except Exception:
         log.warning("sessions.list.count_failed", exc_info=True)
         return listed
