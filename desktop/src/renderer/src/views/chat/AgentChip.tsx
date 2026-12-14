@@ -32,27 +32,45 @@ export function AgentChip({
   const trigger = useRef<HTMLButtonElement>(null)
   const [anchor, setAnchor] = useState<Box | null>(null)
   // Floating closes on any press outside it, the trigger's included: the click
-  // that follows must not open it again. The flag lives only from the press to
-  // its click: a press that ends elsewhere (drag-off, cancel) lets go of it.
+  // that follows must not open it again. The flag lives from the press to the
+  // end of the press, wherever that is (a window listener sees a release off
+  // the button too), and survives a drag off and back on the button.
   const pressedOpen = useRef(false)
   const release = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const stopWatching = useRef<(() => void) | undefined>(undefined)
   const letGo = () => {
     clearTimeout(release.current)
     pressedOpen.current = false
   }
-  useEffect(() => () => clearTimeout(release.current), [])
+  const watchPress = () => {
+    stopWatching.current?.()
+    // The click of a press that ends on the button follows its pointerup in
+    // the same task; anything still held after that is not its click.
+    const end = () => {
+      stopWatching.current?.()
+      release.current = setTimeout(letGo, 0)
+    }
+    stopWatching.current = () => {
+      window.removeEventListener('pointerup', end, true)
+      window.removeEventListener('pointercancel', end, true)
+      stopWatching.current = undefined
+    }
+    window.addEventListener('pointerup', end, true)
+    window.addEventListener('pointercancel', end, true)
+  }
+  useEffect(
+    () => () => {
+      stopWatching.current?.()
+      clearTimeout(release.current)
+    },
+    [],
+  )
   const listed = rows.some((r) => r.key === sessionKey)
 
   // The panel hangs on the button where it is when it opens.
   useLayoutEffect(() => {
     const r = open ? trigger.current?.getBoundingClientRect() : null
     setAnchor(r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null)
-  }, [open])
-
-  // A fresh panel starts without a press behind it.
-  useEffect(() => {
-    if (open) letGo()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   // The panel belongs to the chat it was opened on.
@@ -85,16 +103,8 @@ export function AgentChip({
         onPointerDown={() => {
           clearTimeout(release.current)
           pressedOpen.current = open
+          watchPress()
         }}
-        // The click of a press that ends on the button follows its pointerup
-        // in the same task; anything still held after that is not its click.
-        onPointerUp={() => {
-          clearTimeout(release.current)
-          release.current = setTimeout(letGo, 0)
-        }}
-        onPointerCancel={letGo}
-        onPointerLeave={letGo}
-        onLostPointerCapture={letGo}
         onClick={(e) => {
           // A keyboard click (detail 0) has no press before it.
           const closedByPress = e.detail > 0 && pressedOpen.current

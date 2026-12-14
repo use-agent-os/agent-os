@@ -57,6 +57,11 @@ function Where() {
         data-testid="elsewhere"
         onClick={() => navigate('/sessions/agent:research:webchat:old')}
       />
+      <button
+        type="button"
+        data-testid="elsewhere-main"
+        onClick={() => navigate('/sessions/agent:main:webchat:other')}
+      />
     </>
   )
 }
@@ -106,6 +111,7 @@ beforeEach(() => {
     'sessions.list': {
       sessions: [
         row(KEY),
+        row('agent:main:webchat:other', { updated_at: NOW - 5_000 }),
         row('agent:research:webchat:old', { updated_at: NOW - 3_600_000 }),
         row('agent:research:webchat:newest', { updated_at: NOW - 60_000 }),
         // A child, an archived chat and a newer chat of an agent that does not exist: none counts.
@@ -351,46 +357,77 @@ describe('agent switcher', () => {
     expect(popover()).not.toHaveTextContent(/ago|just now|No chats/)
   })
 
+  const gone = () => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull()
+  const tick = () => act(() => new Promise<void>((r) => setTimeout(r, 5)))
+
   // A7
   it('opens on a click with no press behind it after a press that ended elsewhere', async () => {
     mount()
     const trigger = await chip()
-    for (const end of [
-      () => fireEvent.pointerLeave(trigger),
-      () => fireEvent.pointerCancel(trigger),
-      () => fireEvent.lostPointerCapture(trigger),
-    ]) {
+    for (const end of ['pointerup', 'pointercancel'] as const) {
       await openSwitcher()
       // Press on the chip while open (Floating closes on it), then let go off the button.
       fireEvent.pointerDown(trigger)
       fireEvent.mouseDown(trigger)
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull())
-      end()
-      // A click that no press led to (voice control, assistive tech): detail 0 and detail > 0.
+      await waitFor(gone)
+      fireEvent(document.body, new Event(end, { bubbles: true }))
+      await tick()
+      // A click that no press led to (voice control, assistive tech): detail > 0 and detail 0.
       fireEvent.click(trigger, { detail: 1 })
       await waitFor(() => expect(popover()).toBeTruthy())
       fireEvent.keyDown(document, { key: 'Escape' })
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull())
+      await waitFor(gone)
       fireEvent.click(trigger, { detail: 0 })
       await waitFor(() => expect(popover()).toBeTruthy())
       fireEvent.keyDown(document, { key: 'Escape' })
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull())
+      await waitFor(gone)
     }
   })
 
-  it('lets go of a press once it is released on the chip, and keeps it for that click', async () => {
+  it('keeps a press closed when it is dragged off the chip and released back on it', async () => {
+    mount()
+    const trigger = await chip()
+    await openSwitcher()
+    fireEvent.pointerDown(trigger)
+    fireEvent.mouseDown(trigger)
+    await waitFor(gone)
+    // Out and back: leaving the button does not end the press.
+    fireEvent.pointerLeave(trigger)
+    fireEvent.pointerEnter(trigger)
+    fireEvent.pointerUp(trigger)
+    fireEvent.click(trigger, { detail: 1 })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await tick()
+    expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull()
+  })
+
+  it('keeps a touch tap on the open chip closed', async () => {
+    mount()
+    const trigger = await chip()
+    await openSwitcher()
+    // pointerdown, pointerup, then the capture and the pointer let go before the click.
+    fireEvent.pointerDown(trigger, { pointerType: 'touch' })
+    fireEvent.pointerUp(trigger, { pointerType: 'touch' })
+    fireEvent.lostPointerCapture(trigger, { pointerType: 'touch' })
+    fireEvent.pointerLeave(trigger, { pointerType: 'touch' })
+    fireEvent.mouseDown(trigger)
+    fireEvent.mouseUp(trigger)
+    fireEvent.click(trigger, { detail: 1 })
+    await waitFor(gone)
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await tick()
+    expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull()
+  })
+
+  it('lets go of a press a tick after its release, so the next click opens', async () => {
     mount()
     const trigger = await chip()
     await openSwitcher()
     fireEvent.pointerDown(trigger)
     fireEvent.mouseDown(trigger)
     fireEvent.pointerUp(trigger)
-    // The click of that press comes in the same task: still swallowed.
-    fireEvent.click(trigger, { detail: 1 })
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull())
-    expect(trigger).toHaveAttribute('aria-expanded', 'false')
-    // Released and a tick later, a click that no press led to opens it.
-    await act(() => new Promise((r) => setTimeout(r, 5)))
+    await tick()
+    // The click of the press never came (it was on something else): this one is its own.
     fireEvent.click(trigger, { detail: 1 })
     await waitFor(() => expect(popover()).toBeTruthy())
   })
@@ -448,6 +485,10 @@ describe('agent switcher: an agent with no chat in the loaded rows', () => {
     pickWriter()
     await waitFor(() => expect(writerRow()).toHaveAttribute('aria-busy', 'true'))
     expect(writerRow()).toHaveClass('is-pending')
+    // Announced politely, outside the busy row.
+    const status = within(popover()).getByRole('status')
+    expect(status).toHaveTextContent('Opening…')
+    expect(writerRow()).not.toContainElement(status)
     pickWriter()
     fireEvent.keyDown(search(), { key: 'ArrowDown' })
     fireEvent.keyDown(search(), { key: 'ArrowDown' })
@@ -526,6 +567,51 @@ describe('agent switcher: an agent with no chat in the loaded rows', () => {
     })
     await waitFor(() => expect(where()).toBe('/sessions'))
     expect(callsTo('sessions.list').filter(([, p]) => p?.agentId)).toEqual([])
+  })
+
+  it('drops a result that comes back after a move to another chat of the same agent', async () => {
+    const wait = deferred()
+    forAgent = () => wait.promise
+    mount()
+    await openSwitcher()
+    pickWriter()
+    await waitFor(() => expect(writerRow()).toHaveAttribute('aria-busy', 'true'))
+    // The agent stays main: only the chat changes.
+    act(() => screen.getByTestId('elsewhere-main').click())
+    await waitFor(() => expect(where()).toBe('/sessions/agent:main:webchat:other'))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull())
+    await act(async () => wait.resolve({ sessions: writerRows }))
+    expect(where()).toBe('/sessions/agent:main:webchat:other')
+  })
+
+  it('starts a new chat when the lookup never answers', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      forAgent = () => new Promise(() => {})
+      mount()
+      await openSwitcher()
+      pickWriter()
+      await waitFor(() => expect(writerRow()).toHaveAttribute('aria-busy', 'true'))
+      await act(async () => void vi.advanceTimersByTime(7_000))
+      expect(writerRow()).toHaveAttribute('aria-busy', 'true')
+      await act(async () => void vi.advanceTimersByTime(1_500))
+      await waitFor(() => expect(where()).toBe('/sessions'))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('starts a new chat from ⌘Enter while a lookup is pending', async () => {
+    const wait = deferred()
+    forAgent = () => wait.promise
+    mount()
+    await openSwitcher()
+    pickWriter()
+    await waitFor(() => expect(writerRow()).toHaveAttribute('aria-busy', 'true'))
+    fireEvent.keyDown(search(), { key: 'Enter', metaKey: true })
+    await waitFor(() => expect(where()).toBe('/sessions'))
+    await act(async () => wait.resolve({ sessions: writerRows }))
+    expect(where()).toBe('/sessions')
   })
 })
 

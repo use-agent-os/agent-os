@@ -18,6 +18,9 @@ import {
 } from './agent-switcher-logic'
 import { DEFAULT_AGENT } from './home-targets'
 
+/** How long a lookup of an agent's newest chat may take before it is a new chat. */
+const LOOKUP_TIMEOUT_MS = 8000
+
 export type SwitchMode = 'open' | 'new'
 
 /** The agent's face: the AgentOS mark for `main`, a seeded tile for the rest. */
@@ -110,7 +113,8 @@ export function AgentSwitcher({
   }, [currentId])
 
   const choose = (agent: SwitcherAgent, mode: SwitchMode) => {
-    if (!agent.enabled || pending) return
+    // One lookup at a time; a new chat never waits for one (it looks at nothing).
+    if (!agent.enabled || (pending && mode === 'open')) return
     // Picking the agent you are already in is a no-op; ⌘Enter still starts a fresh chat there.
     if (mode === 'open' && agent.id === currentId) {
       onClose(true)
@@ -119,7 +123,13 @@ export function AgentSwitcher({
     if (mode === 'open' && !agent.newestKey && lookup) {
       const token = ++lookupToken.current
       setPending(agent.id)
-      void lookup(agent.id).then((found) => {
+      // A gateway that never answers must not hold the panel: after a while it is a new chat.
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const gone = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), LOOKUP_TIMEOUT_MS)
+      })
+      void Promise.race([lookup(agent.id), gone]).then((found) => {
+        clearTimeout(timer)
         if (token !== lookupToken.current) return
         onSwitch(
           found ? { ...agent, newestKey: found.key, lastActive: found.updatedAt } : agent,
@@ -291,6 +301,9 @@ export function AgentSwitcher({
       <div className="asw-hint" aria-hidden>
         {t('chat.agentSwitcher.hint')}
       </div>
+      <span role="status" className="sr-only">
+        {pending ? t('chat.agentSwitcher.opening') : ''}
+      </span>
       <span id={`${listId}-hint`} className="sr-only">
         {t('chat.agentSwitcher.hintSr')}
       </span>
