@@ -657,6 +657,7 @@ their `seq` still consumed, so the client sees a gap and resynchronizes;
 anything else closes the socket with `1008` `slow consumer`.
 
 `sessions.list` returns `count` (rows returned) and `total` (all sessions before the limit).
+`sessions.list` also takes an optional `agentId` (alias `agent_id`, a non-empty string; `default` means `main`): only that agent's sessions, newest first, filtered before `limit`, with `total` counting that agent only and `includePinned` adding only that agent's pins. Without it nothing changes; a non-string or empty value is `INVALID_REQUEST`. A gateway older than this ignores the param and returns every agent's rows, so a client should still check each row's `agentId`.
 `sessions.patch` and `sessions.rename` on an ephemeral WebChat key
 (`agent:<id>:webchat:<suffix>`) that has no row yet create it first — the WebUI
 mints that key client-side and only sends it on the first message; every other
