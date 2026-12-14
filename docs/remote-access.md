@@ -861,7 +861,8 @@ sandbox off, **Always allow**: the gateway would take both and change nothing
 (the prompt carries `noModeSwitch` and `noAlwaysAllow`). The
 work the turn starts carries the same cap: its subagents at every depth
 (which have nobody to ask while the chat is locked, so what they would ask
-about is refused), a turn it sends to another
+about is refused), the wake its children send back to the chat (also once
+the chat's turn has ended), a turn it sends to another
 session, a goal, a scheduled job.
 
 **Unlocking a chat.** `chat.unlock`, signed with the passkey, unlocks one
