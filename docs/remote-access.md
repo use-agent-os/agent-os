@@ -899,16 +899,20 @@ locked. It ends, and the chat is locked again, when:
 The gateway decides at each tool call, not when the turn starts: a turn
 already running asks again at its next tool call after any of these (a
 command already running is not stopped; Stop does that). Work that outlives
-the sitting runs locked: a turn queued or woken on the chat, a turn sent to
+the sitting runs locked: a turn queued on the chat, a turn sent to
 another session, a goal and a scheduled job run at Ask even while the chat
 is unlocked, and nothing the gateway stores keeps an unlock. Only the turns
-the browser itself starts in the chat, and their subagents at every depth,
-follow it, while they run, as a chain you start at the desktop or the CLI
-does: such a subagent follows the chat's unlock as it is at each tool call,
-whether or not the chat was unlocked when it started. While it does, what it
-asks about (under Auto, a command that cannot be undone or a secret file)
-comes to you as a prompt the browser answers, and the subagent waits for it;
-locked, it runs at Ask and what it would ask about is refused.
+the browser itself starts in the chat, their subagents at every depth, and
+the wake their subagents send back to the turn that spawned them (and the
+subagents and wakes of that wake, down the chain) follow it, while they run,
+as a chain you start at the desktop or the CLI does: such a subagent or wake
+follows the chat's unlock as it is at each tool call, whether or not the chat
+was unlocked when it started, and runs at Auto at most even when your mode is
+Bypass. A wake never keeps the unlock alive (only a turn from the browser
+does), and after a gateway restart every wake runs locked. While it does,
+what it asks about (under Auto, a command that cannot be undone or a secret
+file) comes to you as a prompt the browser answers, and the subagent waits
+for it; locked, it runs at Ask and what it would ask about is refused.
 
 A background process keeps the standing of the turn that started it. Input to
 it (`process` write, submit or end of input) is decided like a new command at
@@ -930,12 +934,13 @@ chat's work starts or drives runs under the `[acp]` mode `ask`, whatever
 `[acp] permission_mode` or an `agent_permission_modes` entry says: its edits
 and commands come back to you as prompts (with nobody to answer, an
 unattended spawn is refused). That work is the browser's own turn, its
-subagents at every depth, and everything that outlives or leaves the turn: a
-goal it sets, a turn it sends to another session, a queued or woken turn, and
-their subagents. A scheduled job the chat creates is held by the scheduled-job
-rules instead: it drives no harness without a grant from you. The only
-exception is the browser's own turn and its subagents at every depth while the
-chat is unlocked: their harness runs under the `[acp]` mode you set. Goals, sent turns and the rest ask even while the
+subagents at every depth, the wakes they send back, and everything that
+outlives or leaves the turn: a goal it sets, a turn it sends to another
+session, a queued turn, and their subagents. A scheduled job the chat creates
+is held by the scheduled-job rules instead: it drives no harness without a
+grant from you. The only exception is the browser's own turn, its subagents at
+every depth and their wakes while the chat is unlocked: their harness runs
+under the `[acp]` mode you set. Goals, sent turns and the rest ask even while the
 chat is unlocked. This is read at every turn of the harness, never stored:
 once the chat is unlocked the harness's next turn from the browser's own turn
 runs under your mode, and after it locks the next one asks again.

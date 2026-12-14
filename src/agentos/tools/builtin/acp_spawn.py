@@ -182,8 +182,8 @@ def harness_mode_cap(ctx: Any) -> PermissionMode | None:
     ``ask`` for any turn of a browser chat's chain (``authority.browser_chain``:
     the browser's own turn, a subagent at any depth, a goal, a wake, a turn sent
     to another session, a scheduled job) unless it follows that chat's live
-    unlock now (``authority.follows_live_unlock``: only the browser's own turn
-    and its subagents, while the chat is unlocked). The harness then asks before
+    unlock now (``authority.follows_live_unlock``: only the browser's own turn,
+    its subagents and their wakes, while the chat is unlocked). The harness then asks before
     an edit or a command, whatever ``[acp].permission_mode`` or an
     ``agent_permission_modes`` entry says. Work that outlives or leaves the
     browser's turn is capped whatever the chat's state. Read at every route into

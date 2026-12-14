@@ -32,6 +32,7 @@ from agentos.tools.authority import (
     inherited_elevation,
     queued_browser_elevation,
     rooted_subagent,
+    wake_unlock,
 )
 from agentos.tools.job_grants import ACP_RUN_GRANT_KEY, JOB_RUN_KEY, live_grant, live_job_run
 from agentos.tools.policy import apply_tool_policy_layer
@@ -102,8 +103,10 @@ class RouteRuntimeState:
     #: (``authority.operator_root``). Like ``operator_origin``, never persisted.
     agent_connection: bool = False
     #: Set by ``rpc_sessions`` for a turn a browser's passkey session started in its
-    #: chat: that chat's unlock may lift it (``authority.unlocked_elevation``). Like
-    #: ``operator_origin``, never persisted nor carried to a derived turn.
+    #: chat, and by the task runtime for the wake its children send back
+    #: (``authority.wake_unlock``): that chat's unlock may lift it
+    #: (``authority.unlocked_elevation``). Like ``operator_origin``, never persisted
+    #: nor carried to a derived turn.
     unlock: UnlockRef | None = None
 
     def clear_channel_admission(self) -> None:
@@ -475,6 +478,20 @@ def build_subagent_route_envelope(
     )
 
 
+def route_wake_unlock(envelope: RouteEnvelope) -> UnlockRef | None:
+    """The unlock the completion wake of a turn on *envelope* follows (``authority.wake_unlock``).
+
+    Read from the route exactly as :func:`tool_context_from_envelope` reads it: the
+    caller its source makes, the unlock ref only a ``WEB`` or ``AGENT`` route carries,
+    and the ceiling in its metadata. ``None`` when the wake stays locked.
+    """
+    caller_kind = _caller_kind(envelope.source_kind)
+    ref = (
+        envelope.runtime_state.unlock if caller_kind in {CallerKind.WEB, CallerKind.AGENT} else None
+    )
+    return wake_unlock(caller_kind, ref, authority_from_metadata(envelope.metadata))
+
+
 def delivery_fields_from_envelope(envelope: RouteEnvelope) -> dict[str, Any]:
     """Translate a channel-capable route into SessionNode delivery fields."""
     target = envelope.reply_target
@@ -707,7 +724,13 @@ def tool_context_from_envelope(
             else False
         ),
         owner_dm=owner_dm,
-        unlock=envelope.runtime_state.unlock if caller_kind is CallerKind.WEB else None,
+        # The browser's own turn, and a wake the task runtime queued on a bare
+        # route (``authority.wake_unlock``): nothing else sets it on a route.
+        unlock=(
+            envelope.runtime_state.unlock
+            if caller_kind in {CallerKind.WEB, CallerKind.AGENT}
+            else None
+        ),
         # A child of a scheduled run carries the marker on its route, and
         # passes it on to its own children, however deep.
         scheduled_run=(
