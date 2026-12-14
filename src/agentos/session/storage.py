@@ -984,9 +984,7 @@ class SessionStorage:
             async with self._conn.execute(f"PRAGMA table_info({table})") as cur:
                 columns = [row[1] for row in await cur.fetchall()]
             if "provenance_envelope" not in columns:
-                await self._conn.execute(
-                    f"ALTER TABLE {table} ADD COLUMN provenance_envelope TEXT"
-                )
+                await self._conn.execute(f"ALTER TABLE {table} ADD COLUMN provenance_envelope TEXT")
                 await self._conn.commit()
 
     async def _migrate_summary_metadata_columns(self) -> None:
@@ -1459,13 +1457,21 @@ class SessionStorage:
             row = await cur.fetchone()
         return int(row[0]) if row else 0
 
-    async def list_pinned_sessions(self) -> list[SessionNode]:
-        """Every pinned session, oldest pin first (the order they were pinned)."""
+    async def list_pinned_sessions(self, agent_id: str | None = None) -> list[SessionNode]:
+        """Every pinned session, oldest pin first (the order they were pinned).
+
+        *agent_id* narrows it to that agent's pins.
+        """
+        clause = ""
+        params: list[Any] = []
+        if agent_id is not None:
+            clause = " AND agent_id = ?"
+            params.append(normalize_agent_id(agent_id))
         sql = (
-            "SELECT * FROM sessions WHERE pinned_at IS NOT NULL "
+            f"SELECT * FROM sessions WHERE pinned_at IS NOT NULL{clause} "
             "ORDER BY pinned_at ASC, session_key ASC"
         )
-        async with self.conn.execute(sql) as cur:
+        async with self.conn.execute(sql, params) as cur:
             rows = await cur.fetchall()
         return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
@@ -1560,8 +1566,14 @@ class SessionStorage:
             await self.delete_session(session_key)
         return len(session_keys)
 
-    async def count_sessions(self) -> int:
-        async with self.conn.execute("SELECT COUNT(*) FROM sessions") as cur:
+    async def count_sessions(self, agent_id: str | None = None) -> int:
+        """Session rows, or just *agent_id*'s when given."""
+        sql = "SELECT COUNT(*) FROM sessions"
+        params: list[Any] = []
+        if agent_id is not None:
+            sql += " WHERE agent_id = ?"
+            params.append(normalize_agent_id(agent_id))
+        async with self.conn.execute(sql, params) as cur:
             row = await cur.fetchone()
         return row[0] if row else 0
 
