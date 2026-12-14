@@ -1,6 +1,6 @@
 import './agent-switcher.css'
-import { Bot, Check, Plus, Search, Settings2 } from 'lucide-react'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { Bot, Check, LoaderCircle, Plus, Search, Settings2 } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Floating, moveActive, type Box } from '~/views/flows/Floating'
 import { t } from '~/i18n'
 import { shortAge } from '~/lib/relative-time'
@@ -17,6 +17,9 @@ import {
   type SwitcherAgent,
 } from './agent-switcher-logic'
 import { DEFAULT_AGENT } from './home-targets'
+
+/** How long a lookup of an agent's newest chat may take before it is a new chat. */
+const LOOKUP_TIMEOUT_MS = 8000
 
 export type SwitchMode = 'open' | 'new'
 
@@ -52,6 +55,7 @@ export function AgentSwitcher({
   currentId,
   registry,
   rows,
+  lookup,
   onSwitch,
   onClose,
 }: {
@@ -59,6 +63,11 @@ export function AgentSwitcher({
   currentId: string
   registry: readonly RegistryAgent[]
   rows: readonly SessionRow[]
+  /**
+   * Looks for an agent's newest session beyond the loaded rows. Without it a
+   * switch to an agent with none loaded is a new chat at once.
+   */
+  lookup?: (agentId: string) => Promise<SessionRow | null>
   onSwitch: (agent: SwitcherAgent, mode: SwitchMode) => void
   /** `restoreFocus`: put the keyboard back on the trigger (not when leaving for Settings). */
   onClose: (restoreFocus: boolean) => void
@@ -92,11 +101,42 @@ export function AgentSwitcher({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeAgent?.id])
 
+  // The agent whose lookup is in flight, and which lookup is the live one: a
+  // result that comes back after the panel closed or the chat changed is dropped.
+  const [pending, setPending] = useState<string | null>(null)
+  const lookupToken = useRef(0)
+  useEffect(() => {
+    const token = lookupToken
+    return () => {
+      token.current += 1
+    }
+  }, [currentId])
+
   const choose = (agent: SwitcherAgent, mode: SwitchMode) => {
-    if (!agent.enabled) return
+    // One lookup at a time; a new chat never waits for one (it looks at nothing).
+    if (!agent.enabled || (pending && mode === 'open')) return
     // Picking the agent you are already in is a no-op; ⌘Enter still starts a fresh chat there.
     if (mode === 'open' && agent.id === currentId) {
       onClose(true)
+      return
+    }
+    if (mode === 'open' && !agent.newestKey && lookup) {
+      const token = ++lookupToken.current
+      setPending(agent.id)
+      // A gateway that never answers must not hold the panel: after a while it is a new chat.
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const gone = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), LOOKUP_TIMEOUT_MS)
+      })
+      void Promise.race([lookup(agent.id), gone]).then((found) => {
+        clearTimeout(timer)
+        if (token !== lookupToken.current) return
+        onSwitch(
+          found ? { ...agent, newestKey: found.key, lastActive: found.updatedAt } : agent,
+          'open',
+        )
+        onClose(true)
+      })
       return
     }
     onSwitch(agent, mode)
@@ -183,8 +223,14 @@ export function AgentSwitcher({
                   aria-selected={isActive}
                   aria-current={isCurrent ? 'true' : undefined}
                   aria-disabled={a.enabled ? undefined : true}
+                  aria-busy={pending === a.id || undefined}
                   title={a.description || undefined}
-                  className={cn('asw-row', isActive && 'is-active', !a.enabled && 'is-off')}
+                  className={cn(
+                    'asw-row',
+                    isActive && 'is-active',
+                    !a.enabled && 'is-off',
+                    pending === a.id && 'is-pending',
+                  )}
                   onMouseEnter={() => {
                     const at = navigable.findIndex((n) => n.id === a.id)
                     if (at >= 0) setActive(at)
@@ -216,7 +262,11 @@ export function AgentSwitcher({
                         {t('chat.agentSwitcher.newChat')} <kbd className="asw-kbd">⌘↵</kbd>
                       </span>
                       <span className="asw-row__check" aria-hidden>
-                        {isCurrent ? <Check className="size-3.5" strokeWidth={2.25} /> : null}
+                        {pending === a.id ? (
+                          <LoaderCircle className="asw-spin size-3.5" strokeWidth={2} />
+                        ) : isCurrent ? (
+                          <Check className="size-3.5" strokeWidth={2.25} />
+                        ) : null}
                       </span>
                     </>
                   )}
@@ -251,6 +301,9 @@ export function AgentSwitcher({
       <div className="asw-hint" aria-hidden>
         {t('chat.agentSwitcher.hint')}
       </div>
+      <span role="status" className="sr-only">
+        {pending ? t('chat.agentSwitcher.opening') : ''}
+      </span>
       <span id={`${listId}-hint`} className="sr-only">
         {t('chat.agentSwitcher.hintSr')}
       </span>

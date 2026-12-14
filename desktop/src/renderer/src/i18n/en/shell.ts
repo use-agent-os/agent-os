@@ -72,6 +72,7 @@ export const shell = {
   'chat.agentSwitcher.ago': '{age} ago',
   'chat.agentSwitcher.empty': 'No agents match “{query}”',
   'chat.agentSwitcher.single': 'Add an agent to work with more than one.',
+  'chat.agentSwitcher.opening': 'Opening…',
   'chat.agentSwitcher.newChat': 'New chat',
   'chat.agentSwitcher.newChatWith': 'New chat with {name}',
   'chat.agentSwitcher.new': 'New agent…',
