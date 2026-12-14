@@ -41,6 +41,7 @@ from agentos.gateway.routing import (
     SourceKind,
     build_api_route_envelope,
     build_subagent_route_envelope,
+    route_wake_unlock,
     without_operator_origin,
 )
 from agentos.gateway.session_lifecycle import TaskLifecycleEvent, TaskLifecycleListener
@@ -78,6 +79,7 @@ from agentos.tools.types import (
     InteractionMode,
     ToolAuthority,
     TurnInputWatch,
+    UnlockRef,
     current_tool_context,
 )
 from agentos.util.bounded_registry import BoundedRegistry
@@ -177,6 +179,8 @@ PENDING_INPUT_TEXT_MAX_CHARS = 4000
 _IDEMPOTENCY_SCAN_LIMIT = 50
 #: Console turns remembered for their wakes (``TaskRuntime._note_owner_spawn``).
 _OWNER_SPAWNS_MAX = 4096
+#: Turns remembered for the unlock their wakes follow (``TaskRuntime._note_wake_unlock``).
+_WAKE_UNLOCKS_MAX = 4096
 
 
 @dataclass(frozen=True)
@@ -258,9 +262,7 @@ def peer_may_steer(turn: RouteEnvelope, sender: ToolAuthority | None) -> bool:
     the operator's own and can do nothing the sender could not
     (``authority.authority_covers``).
     """
-    return not owner_turn(turn) and authority_covers(
-        sender, authority_from_metadata(turn.metadata)
-    )
+    return not owner_turn(turn) and authority_covers(sender, authority_from_metadata(turn.metadata))
 
 
 def _sender_session_key(task_envelope: RouteEnvelope) -> str | None:
@@ -804,6 +806,10 @@ class TaskRuntime:
         #: the subagents it spawned carry (:meth:`_note_owner_spawn`), or the one
         #: work it started would have carried (:meth:`_note_owner_turn_end`).
         self._owner_spawns: OrderedDict[str, tuple[RouteEnvelope, ToolAuthority]] = OrderedDict()
+        #: task id of a turn that follows a browser chat's unlock -> the unlock the
+        #: wake its children send back follows (:meth:`_note_wake_unlock`). In
+        #: memory only: after a restart every wake runs locked.
+        self._wake_unlocks: OrderedDict[str, UnlockRef] = OrderedDict()
         self._owner_standing: OwnerStanding | None = None
         self._state_lock = asyncio.Lock()
         # In-flight counters track tasks that have actually acquired a slot.
@@ -1031,6 +1037,7 @@ class TaskRuntime:
         if run_kind in _CHILD_RUN_KINDS:
             # A subagent or a coding harness: either one's result wakes its parent.
             self._note_owner_spawn(envelope)
+        self._note_wake_unlock(record.task_id, envelope)
         async with self._state_lock:
             # A message arriving behind a turn that waits or runs may correct it
             # ("wait, no, keep dist"): what started that turn no longer speaks for
@@ -1528,8 +1535,11 @@ class TaskRuntime:
         child_route: RouteEnvelope | None = None
         owner_route: RouteEnvelope | None = None
         exchange = await self._task_exchange(origin_task_id) if origin_task_id else None
+        wake_unlock: UnlockRef | None = None
         if authority is None and origin_task_id:
             authority = await self._task_ceiling(origin_task_id)
+            # A wake of a turn that followed a browser chat's unlock follows it too.
+            authority, wake_unlock = self._wake_follows(origin_task_id, authority)
             child_route = await self._continued_child_route(
                 session_key, origin_task_id, authority=authority
             )
@@ -1556,6 +1566,7 @@ class TaskRuntime:
                 mode=mode,
                 expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
+                wake_unlock=wake_unlock,
             )
         async with self._idempotent_send_lock:
             existing = await self._task_with_idempotency_key(session_key, idempotency_key)
@@ -1582,7 +1593,39 @@ class TaskRuntime:
                 mode=mode,
                 expected_running_task_id=expected_running_task_id,
                 deferred_input=deferred_input,
+                wake_unlock=wake_unlock,
             )
+
+    def _note_wake_unlock(self, task_id: str, envelope: RouteEnvelope) -> None:
+        """Remember the unlock the wake of task *task_id* follows, when it follows one.
+
+        A turn that follows a browser chat's unlock (the browser's own turn, its
+        subagents, a wake that follows) has the wake its children send back follow
+        it too (``authority.wake_unlock``). Its token is never stored, so the wake,
+        queued once the turn ended and its ceiling is read from the ledger, would
+        otherwise run locked. Any other turn records nothing.
+        """
+        ref = route_wake_unlock(envelope)
+        if ref is None:
+            return
+        self._wake_unlocks[task_id] = ref
+        self._wake_unlocks.move_to_end(task_id)
+        while len(self._wake_unlocks) > _WAKE_UNLOCKS_MAX:
+            self._wake_unlocks.popitem(last=False)
+
+    def _wake_follows(
+        self, origin_task_id: str, authority: ToolAuthority | None
+    ) -> tuple[ToolAuthority | None, UnlockRef | None]:
+        """*authority* for the wake of *origin_task_id*, with the unlock it follows.
+
+        The token goes back in the ceiling, held to the bound :meth:`_note_wake_unlock`
+        recorded, and the ref is what the wake's route carries. ``(authority, None)``
+        unchanged when the turn followed no unlock or had no ceiling.
+        """
+        ref = self._wake_unlocks.get(origin_task_id)
+        if ref is None or authority is None:
+            return authority, None
+        return replace(authority, unlock=ref.token, unlock_elevated=ref.elevated), ref
 
     def _note_owner_spawn(self, child: RouteEnvelope) -> None:
         """Remember the console turn that spawned child route *child*, when it is yours.
@@ -1945,6 +1988,7 @@ class TaskRuntime:
         mode: str = "followup",
         deferred_input: DeferredUserInput | None = None,
         expected_running_task_id: str | None = None,
+        wake_unlock: UnlockRef | None = None,
     ) -> TaskHandle:
         cached = self._last_envelope_by_session.get(session_key)
         if cached is not None:
@@ -1988,6 +2032,12 @@ class TaskRuntime:
                 metadata=metadata,
                 input_provenance=provenance or base.input_provenance or {"kind": "runtime_send"},
             )
+            if wake_unlock is not None:
+                # A wake of a turn that followed a browser chat's unlock: its route
+                # carries the ref (``authority.wake_unlock``) on a copy of the state.
+                bound = replace(
+                    bound, runtime_state=replace(bound.runtime_state, unlock=wake_unlock)
+                )
             bound = _in_exchange(bound, exchange)
             return await self.enqueue(
                 bound,

@@ -62,7 +62,7 @@ from typing import Any
 
 import structlog
 
-from agentos.tools.types import CallerKind, InteractionMode, ToolAuthority, ToolContext
+from agentos.tools.types import CallerKind, InteractionMode, ToolAuthority, ToolContext, UnlockRef
 
 log = structlog.get_logger(__name__)
 
@@ -144,14 +144,16 @@ def _browser_ceiling(ceiling: ToolAuthority) -> bool:
 def _unlock_scope(ctx: ToolContext) -> tuple[str, str | None] | None:
     """The unlock *ctx* may follow and the most it lifts to, or ``None``.
 
-    Only two kinds of turn follow a browser chat's unlock: the turn that
-    browser's own request started in that chat (``ctx.unlock``, set by the route
-    and never carried to a derived turn), and its subagents at every depth, while
-    they run in memory, as in a chain you started at the desktop. A turn queued,
-    woken or resumed on the chat, a turn sent to another session, a goal and a
-    scheduled job run locked, and so do their subagents: the token is never
-    handed on from them (:func:`authority_from_context`). A subagent gets
-    ``bypass`` at most, as in a chain you started yourself.
+    Three kinds of turn follow a browser chat's unlock, while they run in memory,
+    as in a chain you started at the desktop: the turn that browser's own request
+    started in that chat (``ctx.unlock``, set by the route and never carried to a
+    derived turn), its subagents at every depth, and the wake their completion
+    sends back to the turn that spawned them (``ctx.unlock`` again, set by the
+    task runtime on that wake alone: :func:`wake_unlock`), and so on down the
+    chain. A turn queued or resumed on the chat, a turn sent to another session,
+    a goal and a scheduled job run locked, and so do their subagents and their
+    wakes: the token is never handed on from them (:func:`authority_from_context`).
+    A subagent or a wake gets ``bypass`` at most, as in a chain you started yourself.
     """
     ceiling = ctx.authority_ceiling
     if ceiling is None or not ceiling.unlock or not _browser_ceiling(ceiling):
@@ -160,9 +162,42 @@ def _unlock_scope(ctx: ToolContext) -> tuple[str, str | None] | None:
         bound = ceiling.unlock_elevated
         return ceiling.unlock, "bypass" if bound == "full" else bound
     ref = ctx.unlock
-    if ctx.caller_kind is CallerKind.WEB and ref is not None and ref.token == ceiling.unlock:
+    if ctx.caller_kind in _UNLOCK_REF_CALLERS and ref is not None and ref.token == ceiling.unlock:
         return ceiling.unlock, _lower(ref.elevated or "full", ceiling.unlock_elevated)
     return None
+
+
+#: The callers whose route may carry an unlock ref: the browser's own turn (``WEB``)
+#: and a wake the task runtime queued on a bare route (``AGENT``, :func:`wake_unlock`).
+_UNLOCK_REF_CALLERS: frozenset[CallerKind] = frozenset({CallerKind.WEB, CallerKind.AGENT})
+
+
+def wake_unlock(
+    caller_kind: CallerKind, ref: UnlockRef | None, ceiling: ToolAuthority | None
+) -> UnlockRef | None:
+    """The unlock the completion wake of a turn on this route follows, or ``None``.
+
+    *caller_kind*, *ref* and *ceiling* are the turn's route as the task runtime
+    queued it. A turn that follows a browser chat's unlock itself
+    (:func:`_unlock_scope`: the browser's own turn, a subagent of it, a wake that
+    follows) has the wake its children send back follow it too, held to
+    ``bypass`` like a subagent: the task runtime puts the returned ref on that
+    wake's route and the token back in its ceiling, which the task ledger never
+    keeps. Like the rest of the chain it is looked up at each tool call: a lock,
+    an expiry or a revocation bites at once, and a wake never slides the unlock's
+    idle time (only a turn from the browser does). ``None`` for every other turn,
+    so a wake of work that left or outlived the browser's turn stays locked.
+    """
+    scope = _unlock_scope(
+        ToolContext(caller_kind=caller_kind, authority_ceiling=ceiling, unlock=ref)
+    )
+    if scope is None:
+        return None
+    token, bound = scope
+    bound = "bypass" if bound == "full" else bound
+    if _rank(bound) <= _rank("on"):
+        return None
+    return UnlockRef(token=token, elevated=bound)
 
 
 def browser_chain(ctx: ToolContext | None) -> bool:

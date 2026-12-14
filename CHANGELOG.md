@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Gateway: a browser chat's wakes follow its unlock.** When the subagents of
+  an unlocked chat's turn report back, the turn they wake runs at your mode
+  (Auto at most), and so do the subagents it spawns, down the chain, like the
+  chat's own turn and its subagents do. Each tool call still checks the unlock
+  as it is then, a wake never keeps it alive, and after a gateway restart a
+  wake runs locked. Goals, queued turns, turns sent to another session and
+  scheduled jobs stay locked (#4402).
+
 ### Fixed
 - **Gateway: a browser chat's woken turn runs at Ask.** A wake that came after
   the chat's turn ended (its children reporting back) ran as nobody's turn:
