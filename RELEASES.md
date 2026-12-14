@@ -2,6 +2,7 @@
 
 | Version | Tag | Date | Notes |
 |---|---|---|---|
+| 2026.12.15 | v2026.12.15 | 2026-12-14 | Switch agents from the chat header on the web console and desktop (#4388, #4389); `sessions.list` filters by agent (#4392); a running turn's tool calls fold into one live disclosure (#4385); agent switcher follow-ups (#4393, #4395); see CHANGELOG. |
 | 2026.12.13 | v2026.12.13 | 2026-12-13 | Breaking: Projects are removed, and upgrading drops shared project knowledge and grouping (#4382). Desktop folds runs of tool calls into one row (#4380); web Settings pages share one layout and saving model (#4374); openai and codex_cli router tiers move up a model (#4379). Fixes: agent chip mark and model picker placement (#4375); Automations Stop confirm (#4377); see CHANGELOG. |
 | 2026.12.11 | v2026.12.11 | 2026-12-11 | Answer a coding agent's questions from the web console and desktop app (#4368); the model route picker on New session and a phone-sized toolbar (#4366); `agentos cost savings --pdf` redrawn in the dark theme with charts (#4370). Fixes: model choices take effect on the Claude Code and Codex subscription providers (#4371); setup wizard y/n questions wait for Enter (#4369); see CHANGELOG. |
 | 2026.12.10 | v2026.12.10 | 2026-12-10 | Coding-agent (ACP) harnesses get the files you attach (#4360). Web console: search the model lists in chat and settings (#4361); a Trading Automations view (#4363); Settings moves into the Overview group (#4364); harness brand marks on ACP cards (#4359); copy icon fixes (#4354, #4356); see CHANGELOG. |
