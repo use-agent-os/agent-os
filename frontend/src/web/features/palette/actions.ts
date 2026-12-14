@@ -23,6 +23,9 @@ export interface ActionContext {
   sessionKey: string | null
   sessionRunning: boolean
   newSession(): void
+  /** A chat or the new-session page is open, so its agent switcher is mounted. */
+  canSwitchAgent: boolean
+  switchAgent(): void
   toggleSidebar(): void
   setTheme(preference: ThemePreference): void
   openShortcuts(): void
@@ -55,6 +58,13 @@ export function buildActions(ctx: ActionContext): PaletteAction[] {
       keywords: ['create', 'chat'],
       gate: OPEN,
       run: ctx.newSession,
+    },
+    {
+      id: 'switch-agent',
+      labelKey: 'webPalette.actionSwitchAgent',
+      keywords: ['agent', 'change', 'chat'],
+      gate: gate(ctx.canSwitchAgent ? null : blockedBecause(t('webPalette.reasonNoChat'))),
+      run: ctx.switchAgent,
     },
     {
       id: 'toggle-sidebar',

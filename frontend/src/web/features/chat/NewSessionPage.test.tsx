@@ -29,7 +29,7 @@ describe('New session page', () => {
     expect(screen.queryByRole('button', { name: /^Project:/ })).toBeNull()
     expect(rpc.callsTo('projects.list')).toEqual([])
     await user.click(agent)
-    await user.click(await screen.findByRole('menuitemradio', { name: 'main' }))
+    await user.click(await screen.findByRole('option', { name: /^main/ }))
     await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Plan a BTC DCA')
     await user.click(screen.getByRole('button', { name: 'Start' }))
     await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))

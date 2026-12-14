@@ -149,6 +149,8 @@ describe('actions registry', () => {
     sessionKey: 'agent:main:webchat:a',
     sessionRunning: false,
     newSession: vi.fn(),
+    canSwitchAgent: true,
+    switchAgent: vi.fn(),
     toggleSidebar: vi.fn(),
     setTheme: vi.fn(),
     openShortcuts: vi.fn(),
@@ -164,6 +166,7 @@ describe('actions registry', () => {
   it('includes every required action', () => {
     expect(buildActions(ctx()).map((a) => a.id)).toEqual([
       'new-session',
+      'switch-agent',
       'toggle-sidebar',
       'theme-system',
       'theme-light',

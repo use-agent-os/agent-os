@@ -1,0 +1,472 @@
+import * as PopoverPrimitive from '@radix-ui/react-popover'
+import { Command } from 'cmdk'
+import { Check, ChevronDown, Loader2, Plus, Search, Settings2 } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useNavigate } from 'react-router'
+import { formatCombo, useKeyboardShortcut } from '@/components/KeyboardShortcuts'
+import { t } from '@/i18n'
+import '@/i18n/en/webChat'
+import '@/i18n/en/webPalette'
+import '@/i18n/en/webShell'
+import { cn } from '@/lib/utils'
+import { Kbd } from '@/web/components/ui/kbd'
+import { menuContentClass, menuLabelClass } from '@/web/components/ui/menu-styles'
+import { OverlayLayer } from '@/web/components/ui/overlay-layer'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+  SheetTrigger,
+} from '@/web/components/ui/sheet'
+import { Skeleton } from '@/web/components/ui/states'
+import { AGENT_SWITCH_KEY } from '@/web/features/palette/bindings'
+import { useWriteGate } from '@/web/features/settings/sections/agents-gate'
+import { useAgents, useSessionsList, type AgentOption } from '@/web/shell/session-data'
+import { sessionKeyToPath } from '@/web/shell/session-url'
+import { useMediaQuery } from '@/web/shell/use-media-query'
+import { SubagentAvatar } from '../panels/session/SubagentAvatar'
+import { AgentAvatar, AgentMark } from '../AgentAvatar'
+import {
+  agentLastActive,
+  agentMatches,
+  groupAgents,
+  isOff,
+  newestSessionFor,
+  relativeAge,
+} from './logic'
+import { useAgentSwitcherRequest } from './store'
+
+/** The agent's face: the AgentOS mark for `main`, else a mark seeded by its id. */
+function AgentFace({ id, size, bare }: { id: string; size: number; bare?: boolean }) {
+  if (id !== 'main') return <SubagentAvatar seed={`agent:${id}`} size={size} />
+  return bare ? <AgentMark size={size} /> : <AgentAvatar size={size} />
+}
+
+export interface AgentSwitcherProps {
+  /** The agent of the open chat, or the one the new chat is aimed at. */
+  current: string | null
+  /**
+   * `/new`: choosing re-aims the page's draft at that agent. Without it
+   * (an open session) choosing opens that agent's newest session, or a new chat.
+   */
+  onPick?(agentId: string): void
+  /** `header`: a chip in the chat header. `composer`: a chip in the /new toolbar. */
+  variant: 'header' | 'composer'
+  /** The agent list is still loading: the chip waits, disabled. */
+  loading?: boolean
+  disabled?: boolean
+  className?: string
+}
+
+/**
+ * The chat's agent switcher: a trigger that opens a searchable list of agents
+ * (a popover; a bottom sheet on phones). `Mod+J` and the palette open it too.
+ */
+export function AgentSwitcher({
+  current,
+  onPick,
+  variant,
+  loading,
+  disabled: disabledProp,
+  className,
+}: AgentSwitcherProps) {
+  const agents = useAgents()
+  const phone = useMediaQuery('(max-width: 767px)')
+  const [open, setOpen] = useState(false)
+  const disabled = disabledProp || !current
+  const name =
+    agents.data?.find((a) => a.id === current)?.name ??
+    current ??
+    (loading ? t('webChat.newAgentLoading') : t('webChat.newAgent'))
+
+  useKeyboardShortcut(
+    {
+      combo: AGENT_SWITCH_KEY,
+      description: t('webPalette.bindAgent'),
+      category: t('webPalette.categoryChat'),
+      allowInInputs: true,
+    },
+    (e) => {
+      e.preventDefault()
+      if (!disabled) setOpen((o) => !o)
+    },
+  )
+
+  useEffect(
+    () =>
+      useAgentSwitcherRequest.subscribe(() => {
+        if (!disabled) setOpen(true)
+      }),
+    [disabled],
+  )
+
+  const face = current ? <AgentFace id={current} size={18} bare={variant === 'composer'} /> : null
+  const label = current ? t('webChat.switchTrigger', { name }) : `${t('webChat.newAgent')}: ${name}`
+  const trigger =
+    variant === 'header' ? (
+      <button
+        type="button"
+        disabled={disabled}
+        aria-label={label}
+        data-slot="agent-switcher-trigger"
+        className={cn(
+          'chat-meta-chip target group/trigger cursor-pointer transition-colors duration-[var(--duration-fast)]',
+          'hover:border-border-strong hover:bg-surface-2 hover:text-text',
+          'data-[state=open]:border-border-strong data-[state=open]:bg-surface-2 data-[state=open]:text-text',
+          className,
+        )}
+      >
+        <span aria-hidden className="inline-flex shrink-0">
+          {face}
+        </span>
+        <span className="hidden max-w-36 truncate @lg/chat:inline">{name}</span>
+        <ChevronDown
+          aria-hidden
+          className="transition-transform duration-[var(--duration-fast)] group-data-[state=open]/trigger:rotate-180 motion-reduce:transition-none"
+        />
+      </button>
+    ) : (
+      <button
+        type="button"
+        disabled={disabled}
+        aria-label={label}
+        data-collapse
+        data-slot="agent-switcher-trigger"
+        className={cn('chat-tool-chip target', className)}
+      >
+        {loading ? <Loader2 className="motion-status animate-spin" aria-hidden /> : face}
+        <span className="chat-tool-chip-label">{name}</span>
+        <ChevronDown className="chat-tool-chip-chevron" aria-hidden />
+      </button>
+    )
+
+  const panel = <SwitcherPanel current={current} onPick={onPick} close={() => setOpen(false)} />
+
+  if (phone) {
+    return (
+      <Sheet open={open} onOpenChange={setOpen}>
+        <SheetTrigger asChild>{trigger}</SheetTrigger>
+        <SheetContent side="bottom" className="h-[min(85dvh,36rem)]">
+          <SheetTitle className="sr-only">{t('webChat.switchTitle')}</SheetTitle>
+          <SheetDescription className="sr-only">{t('webChat.switchSearch')}</SheetDescription>
+          {panel}
+        </SheetContent>
+      </Sheet>
+    )
+  }
+  return (
+    <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
+      <PopoverPrimitive.Trigger asChild>{trigger}</PopoverPrimitive.Trigger>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content
+          align="start"
+          sideOffset={6}
+          collisionPadding={8}
+          aria-label={t('webChat.switchTitle')}
+          className={cn(
+            menuContentClass,
+            'flex w-[360px] max-w-[calc(100vw-1rem)] flex-col p-0 outline-none',
+            'max-h-[min(30rem,var(--radix-popover-content-available-height,30rem))]',
+          )}
+        >
+          <OverlayLayer />
+          {panel}
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
+  )
+}
+
+function Row({
+  agent,
+  current,
+  lastActive,
+  now,
+  onSelect,
+  onNewChat,
+}: {
+  agent: AgentOption
+  current: boolean
+  lastActive: number | null
+  now: number
+  onSelect(): void
+  onNewChat(): void
+}) {
+  const off = isOff(agent)
+  const detail = [
+    agent.id,
+    agent.model,
+    lastActive === null ? t('webChat.switchNoChats') : relativeAge(lastActive, now),
+  ].filter(Boolean)
+  return (
+    <Command.Item
+      value={agent.id}
+      keywords={[agent.name, agent.id, agent.description ?? '', agent.model ?? '']}
+      disabled={off}
+      onSelect={onSelect}
+      aria-current={current ? 'true' : undefined}
+      title={agent.description}
+      className={cn(
+        'group/row relative flex min-h-11 cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 outline-none select-none',
+        'transition-colors duration-[var(--duration-fast)]',
+        'data-[selected=true]:bg-accent-tint data-[selected=true]:shadow-[inset_3px_0_0_var(--ring)]',
+        'data-[disabled=true]:cursor-default data-[disabled=true]:opacity-50',
+        'touch:min-h-12',
+      )}
+    >
+      <span aria-hidden className="inline-flex shrink-0">
+        <AgentFace id={agent.id} size={28} />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex items-baseline gap-2">
+          <span className="truncate text-[13.5px] font-medium">{agent.name}</span>
+          {off ? (
+            <span className="text-small text-text-muted">{t('webChat.switchOff')}</span>
+          ) : null}
+        </span>
+        <span className="truncate text-small text-text-muted">{detail.join(' · ')}</span>
+      </span>
+      {current ? (
+        <>
+          <Check className="size-4 shrink-0 text-accent" aria-hidden />
+          <span className="sr-only">{t('webChat.switchCurrent')}</span>
+        </>
+      ) : null}
+      {off ? null : (
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-hidden
+          // Keep focus (and the arrow keys) in the search field.
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => {
+            e.stopPropagation()
+            onNewChat()
+          }}
+          className={cn(
+            'hidden shrink-0 items-center gap-1.5 rounded-[6px] border border-border bg-surface-2 px-1.5 py-0.5 text-small text-text-muted',
+            'hover:border-border-strong hover:text-text',
+            'group-data-[selected=true]/row:inline-flex group-hover/row:inline-flex touch:inline-flex',
+          )}
+        >
+          {t('webChat.switchNewChat')}
+          <Kbd className="max-sm:hidden">{formatCombo('mod+enter')}</Kbd>
+        </button>
+      )}
+    </Command.Item>
+  )
+}
+
+function Group({ label, children }: { label?: string; children: ReactNode }) {
+  return (
+    <Command.Group
+      heading={label}
+      className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-label [&_[cmdk-group-heading]]:text-text-muted"
+    >
+      {children}
+    </Command.Group>
+  )
+}
+
+function SwitcherPanel({
+  current,
+  onPick,
+  close,
+}: {
+  current: string | null
+  onPick?(agentId: string): void
+  close(): void
+}) {
+  const agents = useAgents()
+  const sessions = useSessionsList()
+  const navigate = useNavigate()
+  const write = useWriteGate()
+  const hintId = useId()
+  const reasonId = useId()
+  const [now] = useState(() => Date.now())
+  const [query, setQuery] = useState('')
+  const [active, setActive] = useState(current ?? '')
+  const list = useRef<HTMLDivElement>(null)
+
+  const options = agents.data ?? []
+  const lastActive = (id: string) => agentLastActive(sessions.rows, id)
+  const { recent, all } = groupAgents(options, lastActive)
+
+  // A new query selects the first result (cmdk); show it.
+  useEffect(() => {
+    if (list.current) list.current.scrollTop = 0
+  }, [query])
+
+  const choose = (id: string, fresh: boolean) => {
+    const agent = options.find((a) => a.id === id)
+    if (!agent || isOff(agent)) return
+    close()
+    if (onPick) return onPick(id)
+    if (id === current && !fresh) return
+    const open = fresh ? undefined : newestSessionFor(sessions.rows, id)
+    navigate(open ? sessionKeyToPath(open.key) : `/new?agent=${encodeURIComponent(id)}`)
+  }
+
+  const rows = (items: AgentOption[]) =>
+    items.map((agent) => (
+      <Row
+        key={agent.id}
+        agent={agent}
+        current={agent.id === current}
+        lastActive={lastActive(agent.id)}
+        now={now}
+        onSelect={() => choose(agent.id, false)}
+        onNewChat={() => choose(agent.id, true)}
+      />
+    ))
+
+  const onlyOne = agents.isSuccess && options.length <= 1
+
+  return (
+    <Command
+      label={t('webChat.switchTitle')}
+      loop
+      value={active}
+      onValueChange={setActive}
+      filter={(_value, search, keywords) =>
+        agentMatches(
+          {
+            id: keywords?.[1] ?? '',
+            name: keywords?.[0] ?? '',
+            description: keywords?.[2],
+            model: keywords?.[3],
+          },
+          search,
+        )
+          ? 1
+          : 0
+      }
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          // cmdk would run the plain Enter action; this one starts a new chat.
+          e.preventDefault()
+          if (active) choose(active, true)
+        }
+      }}
+      className="flex min-h-0 flex-1 flex-col"
+    >
+      <div className="relative shrink-0">
+        <Search
+          className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-text-muted"
+          aria-hidden
+        />
+        <Command.Input
+          autoFocus
+          value={query}
+          onValueChange={setQuery}
+          placeholder={t('webChat.switchSearch')}
+          aria-describedby={hintId}
+          autoComplete="off"
+          spellCheck={false}
+          className="h-11 w-full border-b border-border bg-transparent pr-14 pl-10 text-[14px] outline-none placeholder:text-text-muted focus:border-ring max-md:text-base"
+        />
+        <Kbd className="absolute top-1/2 right-3 -translate-y-1/2 max-sm:hidden">
+          {formatCombo(AGENT_SWITCH_KEY)}
+        </Kbd>
+      </div>
+      <span id={hintId} className="sr-only">
+        {`${formatCombo('mod+enter')}: ${t('webChat.switchHintNew')}`}
+      </span>
+      <Command.List
+        ref={list}
+        className="scroll-contained min-h-0 flex-1 overflow-y-auto overscroll-contain p-1"
+      >
+        {agents.isPending ? (
+          <div role="status" aria-label={t('webShell.agentsLoading')} className="grid gap-1 p-1">
+            {[0, 1, 2].map((i) => (
+              <Skeleton key={i} className="h-11 rounded-[8px]" />
+            ))}
+          </div>
+        ) : agents.isError ? (
+          <div role="alert" className="flex items-center justify-between gap-2 px-2.5 py-3">
+            <span className="text-text-muted">{t('webShell.agentsFailed')}</span>
+            <button
+              type="button"
+              className="target rounded-[6px] border border-border px-2 py-1 text-small hover:bg-surface-3"
+              onClick={() => void agents.refetch()}
+            >
+              {t('webChat.switchRetry')}
+            </button>
+          </div>
+        ) : (
+          <>
+            <Command.Empty className="px-2.5 py-8 text-center text-text-muted">
+              {t('webChat.switchEmpty', { query: query.trim() })}
+            </Command.Empty>
+            {recent.length > 0 ? (
+              <Group label={t('webChat.switchRecent')}>{rows(recent)}</Group>
+            ) : null}
+            <Group label={recent.length > 0 ? t('webChat.switchAll') : undefined}>
+              {rows(all)}
+            </Group>
+            {onlyOne ? (
+              <p className="px-2.5 py-2 text-small text-text-muted">{t('webChat.switchOnly')}</p>
+            ) : null}
+          </>
+        )}
+      </Command.List>
+      <div className="shrink-0 border-t border-border p-1">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-disabled={write.disabled || undefined}
+            aria-describedby={write.reason ? reasonId : undefined}
+            className="target flex min-h-8 flex-1 cursor-pointer items-center gap-2 rounded-[8px] px-2.5 text-[13.5px] hover:bg-surface-3 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent touch:min-h-11 [&_svg]:size-4 [&_svg]:text-text-muted"
+            onClick={() => {
+              if (write.disabled) return
+              close()
+              navigate('/settings/agents?new=1')
+            }}
+          >
+            <Plus aria-hidden />
+            {t('webChat.switchNewAgent')}
+          </button>
+          <button
+            type="button"
+            className="target flex min-h-8 cursor-pointer items-center gap-2 rounded-[8px] px-2.5 text-[13.5px] hover:bg-surface-3 touch:min-h-11 [&_svg]:size-4 [&_svg]:text-text-muted"
+            onClick={() => {
+              close()
+              navigate('/settings/agents')
+            }}
+          >
+            <Settings2 aria-hidden />
+            {t('webShell.agentManage')}
+          </button>
+        </div>
+        {write.reason ? (
+          <p id={reasonId} className="px-2.5 pb-1 text-small text-text-muted">
+            {write.reason}
+          </p>
+        ) : null}
+        <div
+          aria-hidden
+          className={cn(
+            menuLabelClass,
+            'flex items-center gap-3 pt-1.5 max-sm:hidden touch:hidden',
+          )}
+        >
+          <span className="inline-flex items-center gap-1">
+            <Kbd>↑</Kbd>
+            <Kbd>↓</Kbd> {t('webChat.switchHintMove')}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Kbd>↵</Kbd> {t('webChat.switchHintOpen')}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Kbd>{formatCombo('mod+enter')}</Kbd> {t('webChat.switchHintNew')}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Kbd>{t('webChat.switchHintClose')}</Kbd>
+          </span>
+        </div>
+      </div>
+    </Command>
+  )
+}

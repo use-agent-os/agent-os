@@ -133,7 +133,7 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
 
 The console is chat-first. On screens wider than 768 px it has three columns:
 
-- **Rail** (left edge): the agent switcher, **New session**, the **Sessions**
+- **Rail** (left edge): the agent filter, **New session**, the **Sessions**
   and **Pages** view buttons and **Search**; at the bottom **Home**, **Inbox**
   (with a badge counting approvals, agent questions and runtime issues) and the
   status menu (connection state, theme, keyboard shortcuts, Settings).
@@ -213,7 +213,7 @@ entry carries neither a name nor a task keeps the title it had.
   The nesting rule is one module shared with the desktop app
   (`frontend/src/lib/session-tree.ts`).
 
-Picking an agent in the rail's switcher makes it the default for New session
+Picking an agent in the rail's **Filter by agent** menu makes it the default for New session
 and filters the Sessions list to it until the filter is cleared.
 
 At 768 px and below the rail and list pane become a drawer, opened from the
@@ -653,7 +653,7 @@ shortcut overview, which shows the keys for your platform.
 
 `Mod+K`, or the rail's **Search** button, opens the command palette. Type to
 search, in labelled groups, across **Sessions** (titles and keys), **Pages**,
-**Settings** sections and **Actions**: New session, Toggle sidebar, Switch to
+**Settings** sections and **Actions**: New session, Switch agent…, Toggle sidebar, Switch to
 system / light / dark theme, Open keyboard shortcuts, Retry connection, Open Inbox, Compact current session, Export current session, Toggle workspace panel, and Open Files, Open Browser or Open Session in the workspace panel. An
 action that cannot run right now is listed as disabled with its reason (for
 example, Compact while a turn is running). Arrow keys move, `Enter` runs,
@@ -700,6 +700,7 @@ Press `g`, then a destination key within **1.5 seconds**:
 | Keys | Action |
 | --- | --- |
 | `Mod+\` | Show or hide the workspace panel |
+| `Mod+J` | Switch agent (chat and New session) |
 
 ### Composer
 
@@ -715,7 +716,7 @@ Press `g`, then a destination key within **1.5 seconds**:
 > [!NOTE]
 > Single-key shortcuts and chords are ignored while focus is in a text field
 > and while a dialog is open. `Mod+` shortcuts (the palette, the sidebar, the
-> overview, New session, the workspace panel) also work from the composer.
+> overview, New session, the workspace panel, Switch agent) also work from the composer.
 
 ## Settings
 
@@ -1005,9 +1006,31 @@ that stays folded into one line while the turn runs (**Working… · N tools**,
 once it has run two or more) and reads **Worked for …** when the turn ends. Hover or focus
 a message to copy it as Markdown or see when it was sent. The header shows the session title (its
 name, else its first message, else **New conversation**; activate it to rename
-in place), the agent and channel, the session ID (activate it to copy
+in place), the agent switcher chip, the channel, the session ID (activate it to copy
 the full key), the workspace panel toggle and a ⋯ menu (Rename, Compact, Reset
 session (confirmed first), Export as Markdown, Copy session key). It stays visible while the transcript scrolls.
+
+### Agent switcher
+
+The agent chip at the left of the chat header (its avatar and a chevron on
+narrow headers and phones) opens the agent switcher, as does `Mod+J` and the
+palette action **Switch agent…**. It is a searchable list of the agents from
+`agents.list`, each with its avatar, name, id, model and when it was last used.
+Search matches name, id, description and model. With five or more agents a
+**Recent** group lists the three used last; an agent that is switched off is
+greyed and cannot be chosen. The current agent has a check. Arrow keys move,
+`Enter` opens, `Mod+Enter` starts a new chat, `Escape` closes and returns focus
+to the chip. Under 768 px the list opens as a bottom sheet.
+
+Choosing another agent opens that agent's newest session (top-level, open, any
+channel, among the sessions the console loaded), or a new chat on it when it has
+none; **New chat** on a row (or `Mod+Enter`) always starts a fresh session. The
+current session is left as it is. On `/new` choosing an agent re-aims the page
+and keeps the draft. The switcher does not change the rail's agent filter.
+**New agent…** opens Settings › Agents with the new-agent form (`?new=1`); on a
+console that has not proved the operator it is disabled with the reason and
+makes no request. **Manage agents** opens Settings › Agents. With only `main`
+registered the chip still shows and offers **New agent…**.
 
 Opening, reloading or switching to a session lands on its latest message.
 While you are at the end of the transcript, new content keeps the latest in
@@ -1400,9 +1423,10 @@ unlock (`unlock_idle_minutes = 0`); a chat still unlocked then keeps
 ### New session
 
 `/new` (rail **New session**, `Mod+Shift+O`) greets you with one large
-composer. Its toolbar holds the **Agent** chip (preset to the active one) and
+composer. Its toolbar holds the **Agent** chip (preset to the active one;
+the [agent switcher](#agent-switcher), which keeps your text and attachments) and
 the **Model route** picker (the chat composer's,
-preset to the automatic route); each opens a menu with a check on the current
+preset to the automatic route); each opens a list with a check on the current
 choice. **Start** pins the chosen route on the new session before it sends the
 message. In a narrow composer (a phone) every chip folds to its icon. Attach files with the paperclip, by pasting, or by dropping them
 anywhere on the page. The starter suggestions under the composer fill it in

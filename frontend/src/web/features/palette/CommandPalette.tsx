@@ -24,6 +24,7 @@ import { usePhone } from '@/web/shell/use-media-query'
 import { useShell } from '@/web/shell/shell-store'
 import { buildActions } from './actions'
 import { PANEL_TOGGLE_ID, usePanels } from '@/web/features/chat/panels/panel-store'
+import { useAgentSwitcherRequest } from '@/web/features/chat/agent-switcher/store'
 
 const MAX_SESSIONS = 50
 
@@ -117,6 +118,9 @@ export function CommandPalette({
         viewTransition: true,
       })
     },
+    canSwitchAgent: pathname.startsWith('/chat/') || pathname === '/new',
+    // After the palette has closed and handed focus back, so the switcher keeps it.
+    switchAgent: () => requestAnimationFrame(() => useAgentSwitcherRequest.getState().request()),
     toggleSidebar: () => {
       const shell = useShell.getState()
       if (phone) shell.setDrawerOpen(!shell.drawerOpen)

@@ -43,7 +43,7 @@ export const webShell = defineNamespace('webShell', {
   railInboxCount: 'Inbox, {count} items need attention',
   railStatus: 'Status and account',
   agentSwitcher: 'Agent: {agent}',
-  agentSwitcherLabel: 'Switch agent',
+  agentSwitcherLabel: 'Filter by agent',
   agentManage: 'Manage agents',
   agentFilterAll: 'All agents',
   agentsLoading: 'Loading agents…',

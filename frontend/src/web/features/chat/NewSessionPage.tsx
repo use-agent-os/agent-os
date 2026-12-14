@@ -1,12 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query'
 import {
   AlertCircle,
-  Check,
   Code2,
   FileText,
   Globe,
   ListChecks,
-  Loader2,
   Paperclip,
   Sparkles,
   type LucideIcon,
@@ -17,7 +15,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type ComponentProps,
   type DragEvent,
   type KeyboardEvent,
 } from 'react'
@@ -27,20 +24,10 @@ import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
 import { blockedBecause, gate, requireConnection } from '@/lib/disabled-reason'
-import { cn } from '@/lib/utils'
 import { newIdempotencyKey } from '@/lib/ws-rpc'
 import { usePreferences } from '@/stores/preferences'
 import { useAttachments } from '@/views/chat/Attachments'
 import { outgoingAttachment, readPromptFromUrl } from '@/views/chat/logic'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItemIndicator,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from '@/web/components/ui/dropdown-menu'
 import { ErrorState } from '@/web/components/ui/states'
 import { createSessionOptimistic, useAgents } from '@/web/shell/session-data'
 import { sessionKeyToPath } from '@/web/shell/session-url'
@@ -48,7 +35,7 @@ import { useShell } from '@/web/shell/shell-store'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useMediaQuery } from '@/web/shell/use-media-query'
 import '@/web/styles/chat.css'
-import { AgentAvatar, AgentMark } from './AgentAvatar'
+import { AgentSwitcher } from './agent-switcher/AgentSwitcher'
 import { StageBackdrop, StageHeading, StageMascot } from './ChatStage'
 import {
   isSignCancelled,
@@ -60,7 +47,7 @@ import {
 } from './chat-unlock'
 import { NewSessionUnlock } from './composer/NewSessionUnlock'
 import { composerEnterAction } from './composer/keys'
-import { AttachmentTray, SendButton, ToolbarButton, ToolbarChip } from './composer/parts'
+import { AttachmentTray, SendButton, ToolbarButton } from './composer/parts'
 import { applyRoute, AUTO_ROUTE, NewSessionRoute, type RouteChoice } from './composer/RoutePicker'
 
 const MAX_HEIGHT_PX = 320
@@ -82,18 +69,6 @@ const SUGGESTIONS: ReadonlyArray<{
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-/** A choice in a chip's menu: a check on the right of the chosen one. */
-function PickItem({ children, className, ...props }: ComponentProps<typeof DropdownMenuRadioItem>) {
-  return (
-    <DropdownMenuRadioItem {...props} className={cn('chat-menu-item chat-pick-item', className)}>
-      {children}
-      <DropdownMenuItemIndicator className="absolute right-2 inline-flex">
-        <Check className="text-accent!" aria-hidden />
-      </DropdownMenuItemIndicator>
-    </DropdownMenuRadioItem>
-  )
 }
 
 /**
@@ -139,9 +114,6 @@ export function NewSessionPage() {
   const attachments = useAttachments()
   const fileInput = useRef<HTMLInputElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
-  // A chip's name is "<label>: <value>": the visible value is part of it.
-  const agentLabelId = useId()
-  const agentValueId = useId()
   const reasonId = useId()
 
   // Grow with the content up to a cap, then scroll inside.
@@ -158,7 +130,6 @@ export function NewSessionPage() {
   const isAgent = (id: string | null | undefined): id is string =>
     Boolean(id) && Boolean(agents.data?.some((a) => a.id === id))
   const chosenAgent = [agent, activeAgent].find(isAgent) ?? agents.data?.[0]?.id ?? null
-  const agentName = agents.data?.find((a) => a.id === chosenAgent)?.name ?? chosenAgent
   const listError = agents.error
   const uploading = attachments.attachments.some(
     (a) => a.kind === 'uploading' || a.kind === 'inline_pending',
@@ -380,47 +351,13 @@ export function NewSessionPage() {
                 collapse
                 onClick={() => fileInput.current?.click()}
               />
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild disabled={loading || unlocking}>
-                  <ToolbarChip
-                    aria-labelledby={`${agentLabelId} ${agentValueId}`}
-                    collapse
-                    icon={
-                      loading ? (
-                        <Loader2 className="motion-status animate-spin" aria-hidden />
-                      ) : (
-                        <AgentMark size={18} />
-                      )
-                    }
-                    label={
-                      <span>
-                        <span id={agentLabelId} className="sr-only">
-                          {`${t('webChat.newAgent')}:`}
-                        </span>
-                        <span id={agentValueId}>
-                          {loading
-                            ? t('webChat.newAgentLoading')
-                            : (agentName ?? t('webChat.newAgent'))}
-                        </span>
-                      </span>
-                    }
-                  />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  className="chat-menu max-h-80 min-w-56 overflow-y-auto"
-                >
-                  <DropdownMenuLabel>{t('webChat.newAgent')}</DropdownMenuLabel>
-                  <DropdownMenuRadioGroup value={chosenAgent ?? ''} onValueChange={chooseAgent}>
-                    {(agents.data ?? []).map((a) => (
-                      <PickItem key={a.id} value={a.id}>
-                        <AgentAvatar size={20} />
-                        <span className="truncate">{a.name}</span>
-                      </PickItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
+              <AgentSwitcher
+                variant="composer"
+                current={chosenAgent}
+                loading={loading}
+                onPick={chooseAgent}
+                disabled={unlocking}
+              />
               <NewSessionRoute value={route} disabled={loading || busy} onChange={setRoute} />
               <NewSessionUnlock
                 agentId={loading ? null : chosenAgent}

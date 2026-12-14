@@ -63,8 +63,12 @@ export const NAVIGATION_CHORDS: readonly Chord[] = [
 /** Shows or hides the chat's workspace panel (registered by the chat page). */
 export const PANEL_TOGGLE_KEY = 'mod+\\'
 
+/** Opens the agent switcher (registered by it, on the chat and /new pages). */
+export const AGENT_SWITCH_KEY = 'mod+j'
+
 export const CHAT_BINDINGS: readonly Binding[] = [
   { combo: PANEL_TOGGLE_KEY, descriptionKey: 'webPalette.bindPanel', category: 'chat' },
+  { combo: AGENT_SWITCH_KEY, descriptionKey: 'webPalette.bindAgent', category: 'chat' },
 ]
 
 export const COMPOSER_BINDINGS: readonly Binding[] = [
