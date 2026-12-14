@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.15] - 2026-12-14
+
+### Added
+- **Web console and desktop: switch agents from the chat header.** Pick another
+  agent for the current chat without starting a new session (#4388, #4389).
+- **Gateway: `sessions.list` can filter by agent** (#4392).
+
+### Changed
+- **Web console: a running turn's tool calls fold into one live disclosure**
+  while the turn runs, the same as the finished-turn view (#4385).
+
+### Fixed
+- **Web console and desktop: agent switcher follow-ups** (#4393, #4395).
+- **Docs:** clearer wording for the output of `agentos cost savings` (#4384).
+
 ## [2026.12.13] - 2026-12-13
 
 ### Added
