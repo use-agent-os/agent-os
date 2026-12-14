@@ -1,30 +1,135 @@
-import { Bot } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { agentIdFromSessionKey } from '@/views/chat/logic'
 import { t } from '~/i18n'
 import { useAgents } from '~/stores/agents'
 import { useSessions } from '~/stores/sessions'
+import type { Box } from '~/views/flows/Floating'
+import { AgentFace, AgentSwitcher, type SwitchMode } from './AgentSwitcher'
+import type { RegistryAgent, SwitcherAgent } from './agent-switcher-logic'
 import { agentLabel } from './home-targets'
 
 /**
- * Show the session's agent after the first send. A new chat uses NewChatTargets.
+ * The session's agent in the header, and the way to another one: a button
+ * that opens the agent switcher. A new chat uses NewChatTargets. `open` is
+ * the parent's, so the ⌘J shortcut can open it too.
  */
-export function AgentChip({ sessionKey }: { sessionKey: string }) {
+export function AgentChip({
+  sessionKey,
+  open,
+  onOpenChange,
+  onSwitch,
+}: {
+  sessionKey: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onSwitch: (agent: SwitcherAgent, mode: SwitchMode) => void
+}) {
   const agents = useAgents()
   const { rows } = useSessions()
-  if (!rows.some((r) => r.key === sessionKey)) return null
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [anchor, setAnchor] = useState<Box | null>(null)
+  // Floating closes on any press outside it, the trigger's included: the click
+  // that follows must not open it again.
+  const pressedOpen = useRef(false)
+  const listed = rows.some((r) => r.key === sessionKey)
+
+  // The panel hangs on the button where it is when it opens.
+  useLayoutEffect(() => {
+    const r = open ? trigger.current?.getBoundingClientRect() : null
+    setAnchor(r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null)
+  }, [open])
+
+  // A switcher asked for before the chat is listed would pop up once it is.
+  useEffect(() => {
+    if (open && !listed) onOpenChange(false)
+  }, [open, listed, onOpenChange])
+
+  if (!listed) return null
 
   const id = agentIdFromSessionKey(sessionKey) || 'main'
   const name = agentLabel(id, agents)
-  const label = `${t('chat.home.agent')}: ${name}`
+  const label = t('chat.agentSwitcher.trigger').replace('{name}', name)
   return (
-    <span
-      className="chat-target agent-chip app-no-drag"
-      data-testid="chat-agent-chip"
-      title={label}
-    >
-      <Bot className="size-3.5" strokeWidth={1.75} aria-hidden />
-      <span className="sr-only">{t('chat.home.agent')}: </span>
-      <span className="chat-target__name">{name}</span>
-    </span>
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        className="chat-target agent-chip app-no-drag"
+        data-testid="chat-agent-chip"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={label}
+        title={label}
+        onPointerDown={() => {
+          pressedOpen.current = open
+        }}
+        onClick={(e) => {
+          // A keyboard click (detail 0) has no press before it.
+          const closedByPress = e.detail > 0 && pressedOpen.current
+          pressedOpen.current = false
+          onOpenChange(closedByPress ? false : !open)
+        }}
+      >
+        <AgentFace id={id} size={16} />
+        <span className="chat-target__name">{name}</span>
+        <ChevronDown
+          className="agent-chip__chevron size-3 opacity-60"
+          strokeWidth={2}
+          aria-hidden
+        />
+      </button>
+      {open && anchor ? (
+        <AgentSwitcher
+          anchor={anchor}
+          currentId={id}
+          registry={agents as RegistryAgent[]}
+          rows={rows}
+          onSwitch={onSwitch}
+          onClose={(restoreFocus) => {
+            onOpenChange(false)
+            if (restoreFocus) trigger.current?.focus()
+          }}
+        />
+      ) : null}
+    </>
+  )
+}
+
+/**
+ * ⌘J on the keyless home: there is no header chip, so the switcher hangs on
+ * the home's own agent button (NewChatTargets, unchanged) and picks the
+ * agent the first send goes to.
+ */
+export function HomeAgentSwitcher({
+  agentId,
+  onClose,
+  onPick,
+}: {
+  agentId: string
+  onClose: () => void
+  onPick: (agentId: string) => void
+}) {
+  const agents = useAgents()
+  const { rows } = useSessions()
+  const [anchor] = useState<Box | null>(() => {
+    const el = document.querySelector('.chat-home-targets .chat-target')
+    const r = el?.getBoundingClientRect()
+    return r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null
+  })
+  if (!anchor) return null
+  return (
+    <AgentSwitcher
+      anchor={anchor}
+      currentId={agentId}
+      registry={agents as RegistryAgent[]}
+      rows={rows}
+      onSwitch={(agent) => onPick(agent.id)}
+      onClose={(restoreFocus) => {
+        onClose()
+        if (restoreFocus)
+          document.querySelector<HTMLElement>('.chat-home-targets .chat-target')?.focus()
+      }}
+    />
   )
 }
