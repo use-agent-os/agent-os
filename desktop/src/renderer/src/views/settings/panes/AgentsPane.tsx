@@ -1,12 +1,11 @@
 import '../agents.css'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bot, Copy, Lock, MessageSquare, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { ModalShell } from '@/components/ModalShell'
-import { useOperatorStanding } from '@/lib/operator-standing'
 import { useConnection } from '@/stores/connection'
 import { agentDisplay, agentToForm, type AgentForm, type RawAgent } from '@/views/agents/logic'
 import { sessionPath } from '~/components/sidebar/SessionRow'
@@ -26,9 +25,10 @@ import {
   OWNER_REQUIRED,
   SEARCH_FROM,
 } from '../agents-logic'
-import { jumpTo } from '../overview/jumps'
+import { jumpTo, registerJump, takeFocus } from '../overview/jumps'
 import { Card, Empty, Head, Notice, Pill, Stat, Stats } from '../parts'
 import { AgentSheet } from './AgentSheet'
+import { useAgentsLock } from './agents-lock'
 import { clearOnEscape, keepFocus, useArrivalFocus } from './focus'
 import { readOnlyAdvice } from './trading-access'
 
@@ -59,16 +59,26 @@ export function AgentsPane() {
   const connected = useConnection((s) => s.state === 'connected')
   const closeSettings = useUi((s) => s.closeSettings)
   const gateway = useSettings((s) => s.settings.gateway)
-  const unproved = useOperatorStanding((s) => s.known && !s.proved)
   // A gateway that predates the standing only says so by refusing a write.
   const [refused, setRefused] = useState(false)
-  // A connection waiting to be paired is refused everything; say why up front.
+  const locked = useAgentsLock()
+  // The pane's own copy tells a pairing wait apart from an unproved window.
   const pairing = useDeviceAccess((s) => s.enroll)
-  const readOnly = unproved || refused || pairing
+  const readOnly = locked || refused
   const lockReason = readOnly ? t('settings.agents.readOnly.reason') : null
 
   const [query, setQuery] = useState('')
-  const [sheet, setSheet] = useState<Sheet | null>(null)
+  // The chat's agent switcher jumps here for "New agent…": open the create sheet.
+  const [sheet, setSheet] = useState<Sheet | null>(() =>
+    takeFocus('agents') === 'new' && !readOnly ? { mode: 'create', seed: { ...EMPTY_FORM } } : null,
+  )
+  useEffect(
+    () =>
+      registerJump('agents', (focus) => {
+        if (focus === 'new' && !readOnly) setSheet({ mode: 'create', seed: { ...EMPTY_FORM } })
+      }),
+    [readOnly],
+  )
   const [deleting, setDeleting] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)

@@ -168,11 +168,19 @@
 .chat-desktop-actions .chat-target.agent-chip {
   max-width: min(160px, 100%);
   flex-shrink: 2;
-  cursor: default;
+  cursor: pointer;
 }
-.chat-target.agent-chip:hover {
-  color: var(--muted-foreground);
-  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+/* The chevron turns over while the switcher is open. */
+.agent-chip__chevron {
+  transition: transform 120ms ease-out;
+}
+.agent-chip[aria-expanded='true'] .agent-chip__chevron {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-chip__chevron {
+    transition: none;
+  }
 }
 /* The buttons keep the toolbar's rhythm (28 px on a 30 px pitch): on the
    strip they sit right under the toolbar's own, flush right with them, and
