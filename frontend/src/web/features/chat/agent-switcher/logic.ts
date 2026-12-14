@@ -6,6 +6,7 @@ import {
   type SessionRow,
 } from '@/web/shell/session-list'
 import type { AgentOption } from '@/web/shell/session-data'
+import type { WsRpcClient } from '@/lib/ws-rpc'
 
 // Pure rules of the agent switcher: which session "switching to B" opens, how
 // the list is grouped and what the search matches. Rendering is in AgentSwitcher.tsx.
@@ -21,8 +22,8 @@ function isTopLevel(row: SessionRow): boolean {
 
 /**
  * The session "switch to B" opens: B's newest top-level open session, any
- * channel. Only the rows the console loaded are seen, so an older one is
- * missed and the caller starts a new chat instead.
+ * channel. Only the rows given are seen: when the console's window holds none,
+ * the caller asks the gateway for that agent's own list (`fetchNewestSessionFor`).
  */
 export function newestSessionFor(
   rows: readonly SessionRow[],
@@ -35,6 +36,29 @@ export function newestSessionFor(
     if (!best || sessionUpdatedMs(row) > sessionUpdatedMs(best)) best = row
   }
   return best
+}
+
+/** How many of the agent's newest sessions the fallback lookup asks for. */
+export const AGENT_LOOKUP_LIMIT = 50
+
+/**
+ * The fallback lookup: `sessions.list` filtered to the agent by the gateway, then
+ * the same rule as `newestSessionFor`. A gateway that predates the `agentId`
+ * param returns everyone's newest rows, which the client-side rule still sorts
+ * out (it may then find nothing). Rejects when the call fails.
+ */
+export async function fetchNewestSessionFor(
+  rpc: WsRpcClient,
+  agentId: string,
+): Promise<SessionRow | undefined> {
+  const data = await rpc.call<{ sessions?: SessionRow[] }>('sessions.list', {
+    agentId,
+    limit: AGENT_LOOKUP_LIMIT,
+  })
+  const rows = (data?.sessions ?? []).filter(
+    (row): row is SessionRow => typeof row?.key === 'string',
+  )
+  return newestSessionFor(rows, agentId)
 }
 
 /** When the agent was last used (epoch ms) by any top-level session, else null. */

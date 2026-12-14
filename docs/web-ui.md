@@ -1020,11 +1020,14 @@ Search matches name, id, description and model. With five or more agents a
 **Recent** group lists the three used last; an agent that is switched off is
 greyed and cannot be chosen. The current agent has a check. Arrow keys move,
 `Enter` opens, `Mod+Enter` starts a new chat, `Escape` closes and returns focus
-to the chip. Under 768 px the list opens as a bottom sheet.
+to the chip. Under 768 px the list opens as a bottom sheet. On a touch screen
+(coarse pointer) the search is not focused on open, so the keyboard stays down.
 
 Choosing another agent opens that agent's newest session (top-level, open, any
-channel, among the sessions the console loaded), or a new chat on it when it has
-none; **New chat** on a row (or `Mod+Enter`) always starts a fresh session. The
+channel). When the loaded sessions hold none for that agent, the console asks
+the gateway for the agent's own newest 50 (`sessions.list` with `agentId`) while
+the row shows a spinner, and opens a new chat on it if there is none or the
+request fails; **New chat** on a row (or `Mod+Enter`) always starts a fresh session. The
 current session is left as it is. On `/new` choosing an agent re-aims the page
 and keeps the draft. The switcher does not change the rail's agent filter.
 **New agent…** opens Settings › Agents with the new-agent form (`?new=1`); on a

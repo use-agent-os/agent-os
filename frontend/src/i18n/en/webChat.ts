@@ -74,6 +74,7 @@ export const webChat = defineNamespace('webChat', {
   switchAll: 'All agents',
   switchOff: 'Switched off',
   switchNoChats: 'no chats yet',
+  switchOpening: 'Opening…',
   switchCurrent: 'Current agent',
   switchNewChat: 'New chat',
   switchNewChatWith: 'New chat with {name}',

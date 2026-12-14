@@ -1,14 +1,21 @@
 import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { isMac } from '@/components/shortcut-combo'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import type { FakeRpc } from '@/test/fake-rpc'
 import { stubMatchMedia } from '@/test/web'
 import { chatRpc, CHAT_PATH, KEY, openChat, resetChatState } from '@/test/web-chat'
 import { NOW, renderShell, sessionRow } from '@/test/web-shell'
 
+vi.mock('@/components/shortcut-combo', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/shortcut-combo')>()),
+  isMac: vi.fn(() => false),
+}))
+
 beforeEach(() => {
+  vi.mocked(isMac).mockReturnValue(false)
   resetChatState()
   useOperatorStanding.setState({ known: false })
 })
@@ -264,6 +271,163 @@ describe('choosing an agent in a session (A5)', () => {
   })
 })
 
+describe('newest session beyond the loaded window (follow-up A4)', () => {
+  /** Writer has no row in the loaded list; the agent-filtered call finds old ones. */
+  function lookupRpc(answer: (params: Record<string, unknown>) => unknown) {
+    const base = rpcWith()
+    const loaded = base.handlers.get('sessions.list')!
+    return base.handle('sessions.list', (params: Record<string, unknown>) =>
+      params.agentId ? answer(params) : loaded(params),
+    )
+  }
+  const old = (key: string, ago: number, extra: Record<string, unknown> = {}) =>
+    sessionRow(key, { agent_id: 'writer', updated_at: NOW - ago, ...extra })
+
+  it('asks sessions.list for the agent and opens its newest open top-level session', async () => {
+    const user = userEvent.setup()
+    const rpc = lookupRpc(() => ({
+      sessions: [
+        old('agent:writer:webchat:kid', 1_000, { parent_session_key: 'agent:writer:webchat:w1' }),
+        old('agent:writer:webchat:closed', 2_000, { lifecycle: 'closed' }),
+        old('agent:writer:webchat:w2', 3_000_000),
+        old('agent:writer:webchat:w1', 9_000_000),
+        sessionRow('agent:main:webchat:other', { agent_id: 'main', updated_at: NOW }),
+      ],
+    }))
+    const { router } = await openChat(rpc)
+    await openSwitcher(user)
+    await user.click(screen.getByRole('option', { name: /^Writer/ }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/writer/webchat/w2'))
+    expect(rpc.callsTo('sessions.list').filter((p) => p.agentId)).toEqual([
+      { agentId: 'writer', limit: 50 },
+    ])
+  })
+
+  it('does not ask when the loaded list already has one', async () => {
+    const user = userEvent.setup()
+    const rpc = lookupRpc(() => ({ sessions: [] }))
+    await openChat(rpc)
+    await openSwitcher(user)
+    await user.click(screen.getByRole('option', { name: /^Research/ }))
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Switch agent' })).toBeNull())
+    expect(rpc.callsTo('sessions.list').filter((p) => p.agentId)).toEqual([])
+  })
+
+  it('starts a new chat when the lookup finds nothing', async () => {
+    const user = userEvent.setup()
+    const { router } = await openChat(lookupRpc(() => ({ sessions: [] })))
+    await openSwitcher(user)
+    await user.click(screen.getByRole('option', { name: /^Writer/ }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/new'))
+    expect(router.state.location.search).toBe('?agent=writer')
+  })
+
+  it('starts a new chat when the lookup fails', async () => {
+    const user = userEvent.setup()
+    const { router } = await openChat(
+      lookupRpc(() => {
+        throw new Error('down')
+      }),
+    )
+    await openSwitcher(user)
+    await user.click(screen.getByRole('option', { name: /^Writer/ }))
+    await waitFor(() => expect(router.state.location.search).toBe('?agent=writer'))
+  })
+
+  it('still sorts out rows from a gateway that ignores agentId', async () => {
+    const user = userEvent.setup()
+    const { router } = await openChat(
+      lookupRpc(() => ({
+        sessions: [sessionRow('agent:main:webchat:other', { agent_id: 'main', updated_at: NOW })],
+      })),
+    )
+    await openSwitcher(user)
+    await user.click(screen.getByRole('option', { name: /^Writer/ }))
+    await waitFor(() => expect(router.state.location.search).toBe('?agent=writer'))
+  })
+
+  it('shows the row as pending and ignores a second activation while waiting', async () => {
+    const user = userEvent.setup()
+    let release!: () => void
+    const rpc = lookupRpc(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ sessions: [old('agent:writer:webchat:w1', 5_000)] })
+        }),
+    )
+    const { router } = await openChat(rpc)
+    await openSwitcher(user)
+    const row = screen.getByRole('option', { name: /^Writer/ })
+    await user.click(row)
+    await waitFor(() => expect(row).toHaveAttribute('aria-busy', 'true'))
+    expect(within(row).getByText('Opening…')).toBeInTheDocument()
+    await user.click(row)
+    await user.click(screen.getByRole('option', { name: /^Research/ }))
+    expect(rpc.callsTo('sessions.list').filter((p) => p.agentId)).toHaveLength(1)
+    expect(router.state.location.pathname).toBe(CHAT_PATH)
+    release()
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/writer/webchat/w1'))
+  })
+
+  it('does not navigate when the switcher was closed before the result came', async () => {
+    const user = userEvent.setup()
+    let release!: () => void
+    const rpc = lookupRpc(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ sessions: [old('agent:writer:webchat:w1', 5_000)] })
+        }),
+    )
+    const { router } = await openChat(rpc)
+    await openSwitcher(user)
+    await user.click(screen.getByRole('option', { name: /^Writer/ }))
+    await waitFor(() => expect(release).toBeDefined())
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Switch agent' })).toBeNull())
+    await act(async () => {
+      release()
+      await Promise.resolve()
+    })
+    expect(router.state.location.pathname).toBe(CHAT_PATH)
+  })
+
+  it('does not navigate when the route changed before the result came', async () => {
+    const user = userEvent.setup()
+    let release!: () => void
+    const rpc = lookupRpc(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ sessions: [old('agent:writer:webchat:w1', 5_000)] })
+        }),
+    )
+    const { router } = await openChat(rpc)
+    await openSwitcher(user)
+    await user.click(screen.getByRole('option', { name: /^Writer/ }))
+    await waitFor(() => expect(release).toBeDefined())
+    await act(async () => {
+      await router.navigate('/settings/agents')
+    })
+    // Let the page render the new route before the answer arrives.
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Switch agent/ })).toBeNull())
+    await act(async () => {
+      release()
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(router.state.location.pathname).toBe('/settings/agents')
+  })
+
+  it('opens a new chat with Ctrl+Enter without asking', async () => {
+    const user = userEvent.setup()
+    const rpc = lookupRpc(() => ({ sessions: [old('agent:writer:webchat:w1', 5_000)] }))
+    const { router } = await openChat(rpc)
+    const search = await openSwitcher(user)
+    await user.type(search, 'writer')
+    await user.keyboard('{Control>}{Enter}{/Control}')
+    await waitFor(() => expect(router.state.location.search).toBe('?agent=writer'))
+    expect(rpc.callsTo('sessions.list').filter((p) => p.agentId)).toEqual([])
+  })
+})
+
 describe('on /new (A4)', () => {
   it('re-aims the chat and keeps the typed message', async () => {
     const user = userEvent.setup()
@@ -380,6 +544,53 @@ describe('states', () => {
   })
 })
 
+describe('macOS keys (follow-up A6)', () => {
+  it('closes on a second physical Ctrl+J, and ⌘J still toggles', async () => {
+    vi.mocked(isMac).mockReturnValue(true)
+    const user = userEvent.setup()
+    await openChat(rpcWith())
+    await user.keyboard('{Control>}j{/Control}')
+    await screen.findByRole('combobox', { name: 'Switch agent' })
+    await user.keyboard('{Control>}j{/Control}')
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Switch agent' })).toBeNull())
+    await user.keyboard('{Meta>}j{/Meta}')
+    await screen.findByRole('combobox', { name: 'Switch agent' })
+    await user.keyboard('{Meta>}j{/Meta}')
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Switch agent' })).toBeNull())
+  })
+
+  it('keeps Ctrl+N and Ctrl+P moving the list', async () => {
+    vi.mocked(isMac).mockReturnValue(true)
+    const user = userEvent.setup()
+    await openChat(rpcWith())
+    await openSwitcher(user)
+    await user.keyboard('{Control>}n{/Control}')
+    await waitFor(() =>
+      expect(screen.getByRole('option', { name: /^Research/ })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    )
+    await user.keyboard('{Control>}p{/Control}')
+    await waitFor(() =>
+      expect(screen.getByRole('option', { name: /^Main/ })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    )
+  })
+
+  it('off Mac, Ctrl+N does not move the list and Ctrl+J closes', async () => {
+    const user = userEvent.setup()
+    await openChat(rpcWith())
+    await openSwitcher(user)
+    await user.keyboard('{Control>}n{/Control}')
+    expect(screen.getByRole('option', { name: /^Main/ })).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{Control>}j{/Control}')
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Switch agent' })).toBeNull())
+  })
+})
+
 describe('phone sheet', () => {
   it('opens as a sheet and leaves the search unfocused on a coarse pointer', async () => {
     stubMatchMedia((q) => q.includes('max-width: 767px') || q.includes('pointer: coarse'))
@@ -394,5 +605,28 @@ describe('phone sheet', () => {
     } finally {
       stubMatchMedia(() => false)
     }
+  })
+})
+
+describe('tablet popover (follow-up A5)', () => {
+  it('leaves the search unfocused on a coarse pointer wider than a phone', async () => {
+    stubMatchMedia((q) => q.includes('pointer: coarse'))
+    try {
+      const user = userEvent.setup()
+      await openChat(rpcWith())
+      await user.click(await trigger())
+      const search = await screen.findByRole('combobox', { name: 'Switch agent' })
+      expect(screen.getByRole('dialog', { name: 'Switch agent' })).toContainElement(search)
+      expect(search).not.toHaveFocus()
+    } finally {
+      stubMatchMedia(() => false)
+    }
+  })
+
+  it('focuses the search on a fine pointer', async () => {
+    const user = userEvent.setup()
+    await openChat(rpcWith())
+    const search = await openSwitcher(user)
+    await waitFor(() => expect(search).toHaveFocus())
   })
 })
