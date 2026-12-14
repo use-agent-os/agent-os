@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bot, CircleAlert, Copy, Lock, MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
@@ -8,7 +8,7 @@ import { t } from '@/i18n'
 import '@/i18n/en/webCommon'
 import '@/i18n/en/webSetAccess'
 import '@/i18n/en/webSetup'
-import { blockedBecause, gate, requireConnection, type Gate } from '@/lib/disabled-reason'
+import type { Gate } from '@/lib/disabled-reason'
 import { editTarget } from '@/lib/setup-proposals'
 import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-store'
 import { useWantUnlock } from '@/lib/useWantUnlock'
@@ -50,10 +50,10 @@ import {
 import { Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { Switch } from '@/web/components/ui/switch'
-import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useUnlock } from '@/web/features/setup/UnlockApprovals'
 import { useRegisterFields } from '../fields'
 import { Notice, SectionActions } from '../ui'
+import { useWriteGate } from './agents-gate'
 
 // Settings › Agents (overhaul-control-ui 7.5, Appendix A "Agents"): cards,
 // create, edit with a dirty-discard prompt, Customize (clone a built-in) and
@@ -69,21 +69,6 @@ interface RpcError {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-/**
- * Writing agents needs the connection and, on a gateway that reports it, a
- * console that proved the operator: an unproved one may read them and is
- * refused the write (a setup proposal is how an agent asks).
- */
-function useWriteGate(): Gate {
-  const connection = gate(requireConnection(useDisplayedConnection()))
-  const { standing } = useUnlock()
-  if (connection.disabled) return connection
-  if (standing.known && !standing.proved) {
-    return gate(blockedBecause(t('webSetup.editLockedAgents')))
-  }
-  return connection
 }
 
 function GateReason({ gate: g, className }: { gate: Gate; className?: string }) {
@@ -505,7 +490,7 @@ export function AgentsSection() {
   const [dialog, setDialog] = useState<DialogState>({ kind: 'none' })
   const [deleting, setDeleting] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
-  const { state: unlock } = useUnlock()
+  const { state: unlock, standing } = useUnlock()
   useWantUnlock(unlock !== 'proved' && unlock !== 'unknown')
 
   // "Edit" on a setup request lands here with ?proposal=<id>: the new-agent
@@ -513,6 +498,9 @@ export function AgentsSection() {
   // spends the link.
   const [params, setParams] = useSearchParams()
   const proposalId = params.get('proposal')
+  // The chat's agent switcher sends "New agent…" here as ?new=1: the form
+  // opens once the write gate lets it, and the link is spent.
+  const wantsNew = params.get('new') === '1'
   const proposal = useSetupProposals((s) => (proposalId ? s.items[proposalId] : undefined))
   const target = proposal ? editTarget(proposal) : null
   const prefill: DialogState | null =
@@ -529,14 +517,32 @@ export function AgentsSection() {
           },
         }
       : null
-  const active: DialogState = dialog.kind !== 'none' ? dialog : (prefill ?? dialog)
+  const fresh: DialogState | null =
+    wantsNew && !write.disabled ? { kind: 'create', seed: { ...EMPTY_FORM } } : null
+  // An unproved console cannot create: spend the link now so unlocking later
+  // does not pop the form open unasked.
+  const lockedOut = standing.known && !standing.proved
+  useEffect(() => {
+    if (wantsNew && lockedOut) {
+      setParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.delete('new')
+          return next
+        },
+        { replace: true },
+      )
+    }
+  }, [wantsNew, lockedOut, setParams])
+  const active: DialogState = dialog.kind !== 'none' ? dialog : (prefill ?? fresh ?? dialog)
   const closeDialog = () => {
     setDialog({ kind: 'none' })
-    if (proposalId) {
+    if (proposalId || wantsNew) {
       setParams(
         (prev) => {
           const next = new URLSearchParams(prev)
           next.delete('proposal')
+          next.delete('new')
           return next
         },
         { replace: true },

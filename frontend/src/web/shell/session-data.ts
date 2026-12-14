@@ -168,7 +168,14 @@ export async function createSessionOptimistic(
 }
 
 interface AgentsListResponse {
-  agents?: { id?: string; name?: string; isBuiltin?: boolean }[]
+  agents?: {
+    id?: string
+    name?: string
+    description?: string | null
+    model?: string | null
+    enabled?: boolean
+    isBuiltin?: boolean
+  }[]
   default?: string
   defaultAgent?: string
 }
@@ -176,6 +183,10 @@ interface AgentsListResponse {
 export interface AgentOption {
   id: string
   name: string
+  description?: string
+  model?: string
+  /** False for an agent switched off in the registry. */
+  enabled?: boolean
 }
 
 export const AGENTS_QUERY_KEY = ['agents', 'list'] as const
@@ -188,8 +199,17 @@ export function useAgents() {
       await rpc.waitForConnection()
       const data = await rpc.call<AgentsListResponse>('agents.list', {})
       return (data?.agents ?? [])
-        .filter((a): a is { id: string; name?: string } => typeof a?.id === 'string' && !!a.id)
-        .map((a) => ({ id: a.id, name: a.name || a.id }))
+        .filter(
+          (a): a is NonNullable<AgentsListResponse['agents']>[number] & { id: string } =>
+            typeof a?.id === 'string' && !!a.id,
+        )
+        .map((a) => ({
+          id: a.id,
+          name: a.name || a.id,
+          ...(a.description ? { description: a.description } : {}),
+          ...(a.model ? { model: a.model } : {}),
+          ...(typeof a.enabled === 'boolean' ? { enabled: a.enabled } : {}),
+        }))
     },
     staleTime: 30_000,
   })

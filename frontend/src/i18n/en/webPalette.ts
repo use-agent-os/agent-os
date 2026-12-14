@@ -17,6 +17,7 @@ export const webPalette = defineNamespace('webPalette', {
   keyEscape: 'esc',
 
   actionNewSession: 'New session',
+  actionSwitchAgent: 'Switch agent…',
   actionToggleSidebar: 'Toggle sidebar',
   actionThemeSystem: 'Switch to system theme',
   actionThemeLight: 'Switch to light theme',
@@ -31,6 +32,7 @@ export const webPalette = defineNamespace('webPalette', {
   actionOpenBrowser: 'Open Browser in the workspace panel',
   actionOpenSession: 'Open Session in the workspace panel',
   reasonNoSession: 'Open a session first.',
+  reasonNoChat: 'Open a chat first.',
   reasonTurnRunning: 'A turn is running in this session.',
   compactStarted: 'Compacting the session…',
   compactFailed: "Couldn't compact: {message}",
@@ -46,6 +48,7 @@ export const webPalette = defineNamespace('webPalette', {
   bindOverview: 'Show keyboard shortcuts',
   bindNewSession: 'New session',
   bindPanel: 'Show or hide the workspace panel',
+  bindAgent: 'Switch agent',
   bindEscape: 'In chat: stop the running turn, or recover queued messages',
   navChat: 'Go to Chat',
   navHome: 'Go to Home',
