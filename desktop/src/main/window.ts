@@ -134,6 +134,9 @@ export function rendererWebPreferences(): Electron.WebPreferences {
     contextIsolation: true,
     nodeIntegration: false,
     sandbox: true,
+    // No <webview>: the renderer has none, and one would be a second page
+    // inside the window with its own preferences.
+    webviewTag: false,
   }
 }
 
@@ -159,6 +162,9 @@ export function loadRenderer(win: BrowserWindow, hash?: string): void {
   win.webContents.on('will-navigate', (event, url) => {
     if (!isAppNavigation(url, appOrigin)) event.preventDefault()
   })
+
+  // Belt and braces with `webviewTag: false`: a <webview> never attaches.
+  win.webContents.on('will-attach-webview', (event) => event.preventDefault())
 
   // Electron has no right-click menu of its own: give selections, links and
   // text fields the native Copy / Paste menu.

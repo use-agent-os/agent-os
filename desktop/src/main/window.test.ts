@@ -6,7 +6,13 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('electron', () => ({ BrowserWindow: class {}, nativeTheme: {}, shell: {} }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 
-import { appOriginFor, isAllowedExternalUrl, isAppNavigation } from './window'
+import {
+  appOriginFor,
+  isAllowedExternalUrl,
+  isAppNavigation,
+  loadRenderer,
+  rendererWebPreferences,
+} from './window'
 
 describe('isAllowedExternalUrl', () => {
   it('lets web and mail links out to the OS', () => {
@@ -87,5 +93,30 @@ describe('isAppNavigation', () => {
     ]) {
       expect(isAppNavigation(url, packaged), url).toBe(false)
     }
+  })
+})
+
+describe('webviews', () => {
+  it('are off in every app window', () => {
+    expect(rendererWebPreferences().webviewTag).toBe(false)
+  })
+
+  it('never attach to an app window', () => {
+    const listeners = new Map<string, (event: { preventDefault: () => void }) => void>()
+    const win = {
+      webContents: {
+        setWindowOpenHandler: () => {},
+        on: (name: string, listener: (event: { preventDefault: () => void }) => void) =>
+          listeners.set(name, listener),
+      },
+      loadFile: async () => {},
+      loadURL: async () => {},
+    }
+    loadRenderer(win as unknown as Electron.BrowserWindow)
+    const attach = listeners.get('will-attach-webview')
+    expect(attach).toBeTypeOf('function')
+    const event = { preventDefault: vi.fn() }
+    attach!(event)
+    expect(event.preventDefault).toHaveBeenCalled()
   })
 })
