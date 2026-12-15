@@ -2025,9 +2025,12 @@ def _check_assignment(word: _Word, cmd: _Command, depth: int, reading: _Reading)
     ``GIT_EXTERNAL_DIFF``, ``LESSOPEN`` after its ``|``) is read as a command
     line, and one a shell sources as a script (``BASH_ENV``, ``ENV``) is read
     as ``source`` reads its operand.
-    Any other value that holds a ``$(`` or backtick as text, not as a
-    substitution run now, is code a later expansion may run (``$((x))``
-    evaluates ``a[$(…)]`` in x's value), so it cannot be read.
+    Any other assignment word whose value holds a ``$(`` or backtick as
+    literal text, not as a substitution run now, may be code a later
+    arithmetic expansion runs (``$((x))`` evaluates ``a[$(…)]`` in x's value),
+    so it cannot be read. This covers literal assignment values only: a value
+    built when the command runs, or set by ``read``, ``printf -v``, ``for`` or
+    ``select``, and a subscript in a quoted operand are not read.
     """
     name, _, value = word.text.partition("=")
     name = name.removesuffix("+")

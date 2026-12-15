@@ -135,9 +135,14 @@ the command line:
   runs`):
   - the program is a variable or another command's output (`$X …`,
     `"$(…)" …`, a glob such as `/bin/r?`);
-  - a `bash -c`, `eval`, `trap` or `alias` is handed text the shell fills in
-    when it runs (`bash -c "$CMD"`, `eval "$(…)"`), or text that leaves a quote
-    open;
+  - a `bash -c`, `eval`, `trap`, `alias`, `mapfile`/`readarray -C` or
+    `compgen`/`complete -C`/`-F` is handed text the shell fills in when it
+    runs (`bash -c "$CMD"`, `eval "$(…)"`), or text that leaves a quote open;
+    otherwise that text is read as a command line;
+  - a bash builtin rebinds a name or replays a line: `hash -p`, `enable -f` or
+    `-n`, `bind -x`, `history -s`, `fc` other than `fc -l`, and a
+    `compgen`/`complete -W` word list holding `$` or a backtick; options to
+    these that cannot be read in full (`mapfile $OPTS a`) ask too;
   - a shell, `source` or interpreter reads its program from stdin that is not
     its own heredoc: a pipe (`… | sh`, also behind a wrapper the reading does
     not know), a `<`, `<&` or `<>` redirect (`bash < x.sh`), another
@@ -206,8 +211,13 @@ no pattern for or does not read into:
   `lua`);
 - a glob matched against file names (`--har[d]` where a file `--hard`
   exists), an alias, function or variable defined in an earlier command or
-  the environment (arithmetic such as `$((x))` evaluates a value set
-  elsewhere), and a program fed by a redirect on a group or loop around it;
+  the environment, and a program fed by a redirect on a group or loop around it;
+- bash arithmetic run again on a value: `$((x))`, `((x))`, `let`, `[[ x -eq
+  … ]]`, `declare -i` and an array subscript evaluate a variable's value, and
+  a `a[$(…)]` in it runs. Only a value set with a literal `$(` or backtick on
+  the same line asks; one built when the command runs (`y='$'`, `read`,
+  `printf -v`, `for`/`select`) or a subscript in a quoted operand
+  (`test -v 'a[$(…)]'`, `printf -v 'a[$(…)]'`, `read 'a[$(…)]'`) is not read;
 - deletions with no pattern: `rmdir`, `truncate`, `tar --remove-files`,
   `sed -i`, `mv` or `cp` over an existing file, `git checkout -f`,
   abbreviated long options (`git reset --ha`), and a redirect that
