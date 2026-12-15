@@ -104,6 +104,26 @@ Trading chats start from Trade. At the start of each turn, the gateway reads
 the current primary wallet, wallet addresses and labels, supported chains and
 limits. Adding or removing wallets takes effect on the next turn in the same chat.
 
+### Voice input
+
+The microphone button at the right of the composer turns speech into text. It
+is switched on when the gateway has an AgentOS Connect API key: create one at
+[connect.useagentos.dev/api-keys](https://connect.useagentos.dev/api-keys),
+and add it as `AGENTOS_API_KEY` in **Settings > Environment**. The button
+turns on the next time a chat opens. A key written to `~/.agentos/.env` by
+hand is read when the gateway starts. Without the key the button stays greyed
+out.
+
+Click the microphone to start. The text field becomes a live waveform that
+moves as you speak, with the time recorded so far. The check button stops and
+transcribes; the cross, or Escape, discards the take. The text is added after
+whatever is already in the composer, so you can read it over before sending.
+A take ends by itself after five minutes.
+
+macOS asks for microphone access the first time. Recordings are sent through
+your gateway to the AgentOS speech service and are paid from the key's
+balance; the key itself never leaves the gateway.
+
 ### Run modes
 
 The sliders button right of the paperclip in the composer opens **Run modes**

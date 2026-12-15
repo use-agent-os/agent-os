@@ -1,4 +1,9 @@
-"""HTTP route for WebUI microphone transcription."""
+"""HTTP routes for microphone transcription.
+
+Two providers can serve it. The AgentOS speech service is used whenever
+``AGENTOS_API_KEY`` is set; otherwise the configured audio provider is, when
+``audio.enabled`` is on.
+"""
 
 from __future__ import annotations
 
@@ -20,6 +25,12 @@ from agentos.gateway.uploads import (
     bounded_request,
     declared_content_length,
 )
+from agentos.provider.agentos_speech import (
+    AGENTOS_SPEECH_PROVIDER_ID,
+    AgentOSSpeechError,
+    AgentOSSpeechProvider,
+    agentos_api_key,
+)
 from agentos.provider.audio import (
     ElevenLabsAudioProductionProvider,
     ElevenLabsSpeechToTextRequest,
@@ -39,6 +50,19 @@ def _default_provider_factory(config: GatewayConfig) -> ElevenLabsAudioProductio
         api_key_env=getattr(provider_cfg, "api_key_env", "ELEVENLABS_API_KEY"),
         base_url=getattr(provider_cfg, "base_url", "https://api.elevenlabs.io"),
     )
+
+
+def _default_agentos_provider_factory(api_key: str) -> AgentOSSpeechProvider:
+    return AgentOSSpeechProvider(api_key=api_key)
+
+
+def transcription_provider_id(config: GatewayConfig) -> str | None:
+    """Which provider a transcription would use right now, or None for neither."""
+    if agentos_api_key():
+        return AGENTOS_SPEECH_PROVIDER_ID
+    if getattr(config.audio, "enabled", False):
+        return ElevenLabsAudioProductionProvider.provider_id
+    return None
 
 
 async def transcribe_audio_bytes(
@@ -89,21 +113,33 @@ def register_audio_transcription_routes(
     *,
     config: GatewayConfig,
     provider_factory: Callable[[GatewayConfig], Any] = _default_provider_factory,
+    agentos_provider_factory: Callable[[str], Any] = _default_agentos_provider_factory,
 ) -> None:
-    """Register POST /api/audio/transcribe for browser-recorded audio."""
+    """Register /api/audio/transcribe: GET says who would transcribe, POST does it."""
+
+    def _unauthorized() -> JSONResponse:
+        return JSONResponse(
+            {
+                "error": "Authorization header (Bearer ...) required for /api/audio/transcribe",
+                "code": "UNAUTHORIZED",
+            },
+            status_code=401,
+        )
+
+    async def status_handler(request: Request) -> JSONResponse:
+        if resolve_http_auth(config, request) is None:
+            return _unauthorized()
+        provider = transcription_provider_id(config)
+        return JSONResponse({"available": provider is not None, "provider": provider})
 
     async def transcribe_handler(request: Request) -> JSONResponse:
         # Shared admission in every auth mode (see uploads.upload_handler).
         if resolve_http_auth(config, request) is None:
-            return JSONResponse(
-                {
-                    "error": "Authorization header (Bearer ...) required for /api/audio/transcribe",
-                    "code": "UNAUTHORIZED",
-                },
-                status_code=401,
-            )
+            return _unauthorized()
 
-        if not getattr(config.audio, "enabled", False):
+        # Read once: the key decides the provider for the whole request.
+        agentos_key = agentos_api_key()
+        if not agentos_key and not getattr(config.audio, "enabled", False):
             return JSONResponse(
                 {"error": "audio transcription is disabled", "code": "UNAVAILABLE"},
                 status_code=503,
@@ -166,14 +202,33 @@ def register_audio_transcription_routes(
             language_code = language_code_value if isinstance(language_code_value, str) else None
 
             try:
-                result = await transcribe_audio_bytes(
-                    config=config,
-                    payload=payload,
-                    filename=str(filename),
-                    mime_type=mime_type,
-                    model_id=model_id,
-                    language_code=language_code,
-                    provider_factory=provider_factory,
+                if agentos_key:
+                    result = await agentos_provider_factory(agentos_key).transcribe_audio(
+                        ElevenLabsSpeechToTextRequest(
+                            audio_bytes=payload,
+                            filename=str(filename),
+                            mime_type=mime_type,
+                            language_code=language_code or None,
+                        )
+                    )
+                else:
+                    result = await transcribe_audio_bytes(
+                        config=config,
+                        payload=payload,
+                        filename=str(filename),
+                        mime_type=mime_type,
+                        model_id=model_id,
+                        language_code=language_code,
+                        provider_factory=provider_factory,
+                    )
+            except AgentOSSpeechError as exc:
+                # The key or the balance is the caller's to fix, so say which.
+                # The message is one of ours and carries nothing from the key.
+                log.warning("audio.transcription_refused", code=exc.code, status=exc.status_code)
+                refused = exc.status_code in (401, 402, 413)
+                return JSONResponse(
+                    {"error": str(exc), "code": (exc.code or "PROVIDER_ERROR").upper()},
+                    status_code=exc.status_code if refused else 502,
                 )
             except Exception as exc:
                 error_id = secrets.token_hex(6)
@@ -216,4 +271,5 @@ def register_audio_transcription_routes(
         finally:
             await form.close()
 
+    app.router.routes.append(Route("/api/audio/transcribe", status_handler, methods=["GET"]))
     app.router.routes.append(Route("/api/audio/transcribe", transcribe_handler, methods=["POST"]))

@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
   <!-- Hardened Runtime exceptions Electron needs: V8's JIT and the
-       Chromium sandbox helpers. Nothing here widens what the app can reach;
-       it only lets the bundled runtime execute. Required for notarization. -->
+       Chromium sandbox helpers. They only let the bundled runtime execute.
+       Required for notarization. -->
   <key>com.apple.security.cs.allow-jit</key>
   <true/>
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
@@ -12,6 +12,10 @@
   <key>com.apple.security.cs.allow-dyld-environment-variables</key>
   <true/>
   <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+  <!-- The composer's voice input records the microphone. Under the Hardened
+       Runtime the app gets no audio without this, whatever the user allows. -->
+  <key>com.apple.security.device.audio-input</key>
   <true/>
 </dict>
 </plist>

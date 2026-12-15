@@ -1,4 +1,13 @@
-import { ArrowUp, Paperclip, SlidersHorizontal, Square, X } from 'lucide-react'
+import {
+  ArrowUp,
+  Check,
+  LoaderCircle,
+  Mic,
+  Paperclip,
+  SlidersHorizontal,
+  Square,
+  X,
+} from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   useCallback,
@@ -17,6 +26,8 @@ import { MAX_PENDING, sendButtonState } from '@/views/chat/logic'
 import { t } from '~/i18n'
 import { quick } from '~/lib/motion'
 import { readDraft, useComposerDrafts } from '~/stores/composer-drafts'
+import { useVoiceInput } from './use-voice-input'
+import { VoiceWave } from './VoiceWave'
 
 export type { ComposerHandle }
 
@@ -271,6 +282,21 @@ export function Composer({
     [history, setProgrammatic, value],
   )
 
+  // Voice input: what was said goes after whatever is already typed, so a
+  // take can continue a sentence, and the field takes focus back for edits.
+  const voice = useVoiceInput(
+    useCallback(
+      (spoken: string) => {
+        const current = textareaRef.current?.value ?? ''
+        const joined = current.trim() ? `${current.replace(/\s+$/, '')} ${spoken}` : spoken
+        setProgrammatic(joined)
+        textareaRef.current?.focus({ preventScroll: true })
+      },
+      [setProgrammatic],
+    ),
+  )
+  const recording = voice.state === 'recording' ? voice.recording : null
+
   const doSend = useCallback(() => {
     if (disabled) return
     const text = value.trim()
@@ -508,6 +534,8 @@ export function Composer({
             onKeyDown={onKeyDown}
             onFocus={() => onFocusChange?.(true)}
             onBlur={() => onFocusChange?.(false)}
+            // Kept mounted under the waveform so its value and draft survive a take.
+            hidden={Boolean(recording)}
             disabled={disabled}
             title={disabledReason ?? undefined}
             // The reason is said once, on its own line above; the field
@@ -525,7 +553,10 @@ export function Composer({
             aria-controls={slashActiveDescendant ? slashListboxId : undefined}
             aria-activedescendant={slashActiveDescendant}
           />
-          {showSuggestion ? (
+          {recording ? (
+            <VoiceWave analyser={recording.analyser} startedAt={recording.startedAt} />
+          ) : null}
+          {showSuggestion && !recording ? (
             <kbd
               className="composer-suggestion-key"
               data-testid="composer-suggestion-key"
@@ -535,6 +566,53 @@ export function Composer({
               {t('composer.suggestionKey')}
             </kbd>
           ) : null}
+          {recording ? (
+            <>
+              <button
+                type="button"
+                className="composer-chip"
+                aria-label={t('composer.voiceCancel')}
+                title={t('composer.voiceCancel')}
+                onClick={voice.cancel}
+              >
+                <X className="size-4" strokeWidth={1.75} aria-hidden />
+              </button>
+              <button
+                type="button"
+                className="composer-chip"
+                data-recording="true"
+                aria-label={t('composer.voiceStop')}
+                title={t('composer.voiceStop')}
+                onClick={() => void voice.stop()}
+              >
+                <Check className="size-4" strokeWidth={2} aria-hidden />
+              </button>
+            </>
+          ) : voice.state === 'transcribing' ? (
+            <button
+              type="button"
+              className="composer-chip"
+              disabled
+              aria-label={t('composer.voiceTranscribing')}
+              title={t('composer.voiceTranscribing')}
+            >
+              <LoaderCircle className="size-4 animate-spin" strokeWidth={1.75} aria-hidden />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="composer-chip"
+              // Off until the gateway has an AgentOS Connect key to transcribe with.
+              disabled={voice.state !== 'idle'}
+              aria-label={t('composer.voiceStart')}
+              title={t(
+                voice.state === 'unavailable' ? 'composer.voiceUnavailable' : 'composer.voiceStart',
+              )}
+              onClick={() => void voice.start()}
+            >
+              <Mic className="size-4" strokeWidth={1.75} aria-hidden />
+            </button>
+          )}
           {routePicker}
           {busy ? (
             <button

@@ -181,6 +181,15 @@ class TestCatalog:
         assert entry.required is False
         assert entry.url
 
+    def test_agentos_api_key_is_listed_as_a_secret_audio_credential(self) -> None:
+        # The transcription route reads AGENTOS_API_KEY straight from
+        # os.environ; it is what switches the desktop microphone on.
+        entry = env_catalog.build_catalog()["AGENTOS_API_KEY"]
+        assert entry.category == "audio"
+        assert entry.secret is True
+        assert entry.required is False
+        assert entry.url
+
     def test_typesafe_key_is_listed_for_the_jev_router_strategy(self) -> None:
         # The Jev strategy reads TYPESAFE_API_KEY straight from os.environ
         # (jev.api_key_env); no provider spec derives it.

@@ -36,6 +36,12 @@ const rpc = {
 }
 vi.mock('@/app/providers', () => ({ useRpc: () => rpc }))
 vi.mock('@/views/chat/RoutePicker', () => ({ RoutePicker: () => null }))
+// The composer asks the gateway whether voice input is on; this file counts
+// the Run modes' own HTTP calls, so that question is answered here.
+vi.mock('~/lib/voice-input', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~/lib/voice-input')>()),
+  fetchVoiceAvailable: async () => false,
+}))
 
 vi.mock('@/views/chat/useTranscript', () => ({
   useTranscript: () => ({

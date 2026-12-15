@@ -192,7 +192,8 @@ catch up on what happened while the socket was down.
 | `GET`, `HEAD` | `/api/v1/artifacts/download/{conn_id}/{ticket}` | Fetch an artifact or attachment through a ticket minted with the `artifacts.download` RPC, or a workspace image or PDF through one minted with `workspace.files.download`. No `Authorization` header. |
 | `GET` | `/api/v1/attachments/{sha256}?sessionKey=` | Deprecated: fetch an attachment by content hash. |
 | `GET` | `/api/v1/artifacts/{artifact_id}?sessionKey=` | Deprecated: fetch a generated artifact. |
-| `POST` | `/api/audio/transcribe` | Transcribe audio to text. |
+| `GET` | `/api/audio/transcribe` | Say who would transcribe: `{"available", "provider"}`, where `provider` is `agentos`, `elevenlabs` or `null`. |
+| `POST` | `/api/audio/transcribe` | Transcribe audio to text. Multipart, field `file`. Uses the AgentOS speech service when `AGENTOS_API_KEY` is set, otherwise the configured audio provider when `audio.enabled` is on. |
 
 ### Ticketed downloads
 

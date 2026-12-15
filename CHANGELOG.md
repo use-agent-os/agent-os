@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Desktop: voice input in the composer.** A microphone button records what
+  you say, shows a live waveform while you speak, and puts the transcript in
+  the composer. It is on when `AGENTOS_API_KEY` (an AgentOS Connect API key)
+  is set for the gateway; recordings go through the gateway to the AgentOS
+  speech service and are paid from the key's balance. `GET
+  /api/audio/transcribe` reports which provider would transcribe.
+
 ### Changed
 - **Gateway: a browser chat's wakes follow its unlock.** When the subagents of
   an unlocked chat's turn report back, the turn they wake runs at your mode
