@@ -28,9 +28,9 @@ from __future__ import annotations
 import bisect
 import re
 import shlex
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
-from collections.abc import Callable
 from typing import Any, NoReturn
 
 
