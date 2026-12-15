@@ -104,6 +104,20 @@ describe('isAppNavigation', () => {
     }
   })
 
+  it('matches a renderer on a network share only on that share host', () => {
+    // What pathToFileURL gives on Windows for an install under \\srv\share.
+    const unc = 'file://srv/share/AgentOS/out/renderer/'
+    expect(isAppNavigation('file://srv/share/AgentOS/out/renderer/index.html', unc)).toBe(true)
+    expect(isAppNavigation('file://SRV/share/AgentOS/out/renderer/index.html#/x', unc)).toBe(true)
+    for (const url of [
+      'file://other/share/AgentOS/out/renderer/index.html',
+      'file:///share/AgentOS/out/renderer/index.html',
+      'file://srv/share/AgentOS/out/other.html',
+    ]) {
+      expect(isAppNavigation(url, unc), url).toBe(false)
+    }
+  })
+
   it('matches a renderer directory whose name has spaces or a percent sign', () => {
     const dir = '/Users/me/My Apps/50% off/out/renderer'
     const origin = appOriginFor(undefined, dir)
@@ -129,6 +143,10 @@ describe('isAppNavigation', () => {
       'file:///app/out/renderer/%2e%2e%2F%2e%2e%2Fetc/passwd',
       'file:///app/out/renderer/..%5C..%5Cetc/passwd',
       'file:///app/out/renderer/%00index.html',
+      // An encoded separator is refused even where it would resolve back inside.
+      'file:///app/out/evil%2F..%2Frenderer/index.html',
+      'file:///app/out/renderer%2Findex.html',
+      'file:///app/out/renderer/sub%5cindex.html',
     ]) {
       expect(isAppNavigation(url, packaged), url).toBe(false)
     }

@@ -136,6 +136,25 @@ describe('allowPermission on an unusual install', () => {
     ).toBe(false)
   })
 
+  it('grants the microphone to a network-share install, on its own host only', () => {
+    const unc = 'file://srv/share/AgentOS/out/renderer/'
+    const own = 'file://srv/share/AgentOS/out/renderer/index.html'
+    const other = 'file://other/share/AgentOS/out/renderer/index.html'
+    expect(allowPermission(ask('media', { requestingUrl: own, mediaTypes: ['audio'] }), unc)).toBe(
+      true,
+    )
+    expect(
+      allowPermission(ask('media', { requestingUrl: other, mediaTypes: ['audio'] }), unc),
+    ).toBe(false)
+  })
+
+  it('refuses a page whose path carries an encoded separator', () => {
+    const page = PACKAGED.replace('/out/renderer/', '/out/evil%2F..%2Frenderer/') + 'index.html'
+    expect(
+      allowPermission(ask('media', { requestingUrl: page, mediaTypes: ['audio'] }), PACKAGED),
+    ).toBe(false)
+  })
+
   it('still grants the microphone when the install path has spaces or a percent sign', () => {
     const origin = appOriginFor(undefined, '/Users/me/My Apps/50% off/out/renderer')
     const loaded = 'file:///Users/me/My%20Apps/50%%20off/out/renderer/index.html'

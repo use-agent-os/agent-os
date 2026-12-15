@@ -41,10 +41,12 @@ export function appOriginFor(rendererUrl: string | undefined, rendererDir: strin
  * `.`/`..` segments resolved, so two spellings of one directory compare
  * equal: Node escapes a `%` in a directory name as `%25`, while the URL
  * Electron loads may keep it raw. A lone `%` that starts no escape is taken
- * literally. `null` for a path no real renderer file has (a backslash or NUL,
- * which could hide a `..` from the comparison).
+ * literally. `null` for a path no real renderer file has: an encoded `/` or
+ * `\` (Chromium will not load such a file URL either), or a backslash or NUL
+ * after decoding, any of which could hide a `..` from the comparison.
  */
 export function decodedFilePath(pathname: string): string | null {
+  if (/%2f|%5c/i.test(pathname)) return null
   let decoded: string
   try {
     decoded = decodeURIComponent(pathname.replace(/%(?![0-9a-fA-F]{2})/g, '%25'))
@@ -58,9 +60,11 @@ export function decodedFilePath(pathname: string): string | null {
 /**
  * Is this navigation still inside the app? For a dev-server origin the
  * origin must match exactly; for a packaged renderer the URL must be a
- * `file:` URL with no host, under the renderer directory (both paths
- * decoded before they are compared). Anything else — another site, another
- * local file, a `file://host/` share, `javascript:`/`data:` — is not the app.
+ * `file:` URL on the renderer's own host (none for a local install, the
+ * server for one on a `\\server\share` path), under the renderer directory
+ * (both paths decoded before they are compared). Anything else — another
+ * site, another local file, another `file://host/` share, `javascript:`/
+ * `data:` — is not the app.
  */
 export function isAppNavigation(url: string, appOrigin: string): boolean {
   let target: URL
@@ -70,9 +74,10 @@ export function isAppNavigation(url: string, appOrigin: string): boolean {
     return false
   }
   if (appOrigin.startsWith('file:')) {
-    if (target.protocol !== 'file:' || target.host !== '') return false
+    const app = new URL(appOrigin)
+    if (target.protocol !== 'file:' || target.host !== app.host) return false
     const targetPath = decodedFilePath(target.pathname)
-    const appDir = decodedFilePath(new URL(appOrigin).pathname)
+    const appDir = decodedFilePath(app.pathname)
     return targetPath !== null && appDir !== null && targetPath.startsWith(appDir)
   }
   return target.origin === appOrigin
