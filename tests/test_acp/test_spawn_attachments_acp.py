@@ -547,10 +547,10 @@ async def test_slow_attachment_io_does_not_hold_up_the_gateway(tmp_path, monkeyp
         assert max(b - a for a, b in zip(beats, beats[1:], strict=False)) < 0.4
 
 
-async def _until(condition, timeout: float = 5.0) -> None:
+async def _until(condition, state, timeout: float = 5.0) -> None:
     deadline = time.monotonic() + timeout
     while not condition():
-        assert time.monotonic() < deadline, "timed out"
+        assert time.monotonic() < deadline, f"timed out: {state()}"
         await asyncio.sleep(0.01)
 
 
@@ -559,13 +559,16 @@ async def test_a_spawn_cancelled_while_staging_leaves_no_snapshot(tmp_path, monk
 
     from agentos.acp import attachments as acp_att
 
-    writing, finish = threading.Event(), threading.Event()
+    writing, finish, written = threading.Event(), threading.Event(), threading.Event()
     real_write = acp_att.write_snapshot
 
     def _held_write(*args, **kwargs):
         writing.set()
         finish.wait(5)
-        return real_write(*args, **kwargs)
+        try:
+            return real_write(*args, **kwargs)
+        finally:
+            written.set()
 
     monkeypatch.setattr(acp_att, "write_snapshot", _held_write)
     async with acp_rig(tmp_path) as rig:
@@ -580,11 +583,16 @@ async def test_a_spawn_cancelled_while_staging_leaves_no_snapshot(tmp_path, monk
             await spawn
         # The staging thread finishes its write after the spawn is gone.
         finish.set()
+        await asyncio.to_thread(written.wait, 5)
         copies = media_root_from_config(rig.config) / "acp-attachments"
         await _until(
             lambda: (
                 acp_att.held_snapshot_bytes() == held_before and not list(copies.rglob("spawn/*"))
-            )
+            ),
+            lambda: (
+                f"held {acp_att.held_snapshot_bytes() - held_before} more bytes, "
+                f"{len(list(copies.rglob('spawn/*')))} snapshot files"
+            ),
         )
         assert rig.runtime.turn_attachments == []
 
