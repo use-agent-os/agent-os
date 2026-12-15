@@ -17,6 +17,7 @@ import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -644,6 +645,489 @@ def test_each_pattern_answers_as_its_regular_expression_does() -> None:
             assert rule.search(line) == (written.search(line) is not None), (rule.pattern, line)
 
 
+# ── syntax the reader does not model exactly asks ────────────────────────────
+
+#: Syntax the reader does not model exactly: a redirection's target or a
+#: substitution read wrongly, ``${…}`` forms, ``case`` inside ``$( )``, a heredoc
+#: pending across a newline in ``$( )``, unusual descriptors.
+UNMODELLED_SYNTAX: tuple[str, ...] = (
+    ": > \"$(r''m --rec ~/p)\"",
+    ": > $(r''m --rec ~/p)",
+    "cat <<< \"$(r''m --rec ~/p)\"",
+    "cat < `r''m --rec ~/p`",
+    'echo ${x:-"}"}; r\'\'m --rec ~/p #"',
+    "echo \"$(if case x in x) r''m --rec ~/p;; esac; then :; fi)\"",
+    "echo \"$(! case x in x) r''m --rec ~/p;; esac)\"",
+    "echo \"$({ case x in x) r''m --rec ~/p;; esac; })\"",
+    "bash -c 'echo ${ r\"\"m --rec ~/p; }'",
+    "echo ${ r''m --rec ~/p; }",
+    "bash -c ': ${| r\"\"m --rec ~/p; }'",
+    "cat <<E $(echo\nr''m --rec ~/p\nE\n)\nE",
+    "cat <<E >/dev/null; echo \"$(\nr''m --rec ~/p\n)\"\nbody\nE",
+    "exec 3<<'E'\nr\"\"m --rec ~/p\nE\nsh <<'F' 00<&3\n:\nF",
+    "exec <<'E'\nr\"\"m --rec ~/p\nE\nbash {x}<<'F'\n:\nF",
+    "bash -c 'x='\"'\"'$(r\"\"m --rec ~/p)'\"'\"'; echo \"${x@P}\"'",
+)
+
+#: A ``case`` body with nothing quoted: the reading is searched too.
+CASE_WITHOUT_QUOTES: tuple[str, ...] = (
+    "case x in x) rm --rec ~/p;; esac",
+    "case x in x) rm ~/p/f;; esac",
+)
+
+#: A shell or interpreter whose program is stdin text from the line: given
+#: only options, behind an unknown program, or started by one with no command.
+STDIN_FROM_THE_LINE: tuple[str, ...] = (
+    "exec <<'E'\nimport shutil,os;shutil.rmtree(os.path.expanduser(\"~/p\"))\nE\npython3 -u",
+    "{ true; python3 -u; } <<'E'\nimport shutil,os;shutil.rmtree(os.path.expanduser(\"~/p\"))\nE",
+    "printf '%s\\n' 'import shutil,os;shutil.rmtree(os.path.expanduser(\"~/p\"))'"
+    " | { true; python3 -u; }",
+    "printf '%s\\n' 'use File::Path;File::Path::remove_tree(\"$ENV{HOME}/p\")'"
+    " | { true; perl -w; }",
+    "sh -c 'python3 -u' <<'E'\nimport shutil,os;shutil.rmtree(os.path.expanduser(\"~/p\"))\nE",
+    "(python3 -W ignore) <<'E'\nimport shutil,os;shutil.rmtree(os.path.expanduser(\"~/p\"))\nE",
+    "flock ~/lk sh <<'E'\nr\"\"m --rec ~/p\nE",
+    "unshare <<'E'\nr\"\"m --rec ~/p\nE",
+    "setpriv sh <<'E'\nr\"\"m --rec ~/p\nE",
+    "prlimit sh <<'E'\nr\"\"m --rec ~/p\nE",
+)
+
+#: A shell's ``-c`` after other options, behind a program it does not know,
+#: and the running shell run again by its path.
+SHELL_BEHIND_A_PROGRAM: tuple[str, ...] = (
+    'find ~/p -maxdepth 0 -exec sh -e -c \'r""m --rec "$0"\' {} \\;',
+    "flock ~/lk sh -e -c 'r\"\"m --rec ~/p'",
+    "/proc/self/exe -c 'r\"\"m --rec ~/p'",
+    "flock ~/lk bash --norc -c 'r\"\"m --rec ~/p'",
+)
+
+#: ``trap`` actions that start with ``-``, and an alias ending in a blank.
+TRAP_AND_ALIAS_FORMS: tuple[str, ...] = (
+    "trap -- '-r 2>/dev/null; r\"\"m --rec ~/p' EXIT",
+    "trap -- '-; r\"\"m --rec ~/p' EXIT",
+    "trap 'x' EXIT; trap -- '-x;r\"\"m --rec ~/p' 0",
+    "alias a='git reset '\nalias b='--ha\"\"rd'\na b",
+)
+
+#: Code a variable hands to a program: an exported function, a prompt, a
+#: helper, a startup script, or a value a later expansion evaluates.
+CODE_IN_VARIABLES: tuple[str, ...] = (
+    "env 'BASH_FUNC_x%%=() { r\"\"m --rec ~/p; }' bash -c x",
+    "env 'BASH_FUNC_x%%=() { rm --rec ~/p; }' bash -c x",
+    "x='a[$(r\"\"m --rec ~/p)]'; echo $((x))",
+    "bash -c 'x='\"'\"'a[$(r\"\"m --rec ~/p)]'\"'\"'; echo $((x))'",
+    "PS4='$(r\"\"m --rec ~/p)' bash -x -c :",
+    "BASH_ENV=/dev/stdin bash -c : <<'E'\nr\"\"m --rec ~/p\nE",
+    "LESSOPEN='|r\"\"m --rec ~/p #%s' less /etc/hostname",
+    "ENV=/dev/stdin sh -i -c : <<'E'\nr\"\"m --rec ~/p\nE",
+    "GIT_EXTERNAL_DIFF='r\"\"m --rec ~/p #' git diff",
+)
+
+#: Every input of the two earlier review rounds, asked about or not.
+EARLIER_REVIEW_INPUTS: tuple[str, ...] = (
+    ": > \"$(r''m --rec ~/p)\"",
+    ": > $(r''m --rec ~/p)",
+    "cat <<< \"$(r''m --rec ~/p)\"",
+    "cat < `r''m --rec ~/p`",
+    'echo x 2> "$(rm --rec ~/p)"',
+    'echo x >> "$(git reset --hard)"',
+    "echo ${x:-'}'}; r''m --rec ~/p #'",
+    'echo ${x:-"}"}; r\'\'m --rec ~/p #"',
+    "echo ${x:-'}'}; rm --rec ~/p #'",
+    "echo \"$(if case x in x) r''m --rec ~/p;; esac; then :; fi)\"",
+    "echo \"$(! case x in x) r''m --rec ~/p;; esac)\"",
+    "echo \"$({ case x in x) r''m --rec ~/p;; esac; })\"",
+    "case x in x) rm --rec ~/p;; esac",
+    "case x in x) rm ~/p/f;; esac",
+    "case x in x) git reset --hard;; esac",
+    "case x in x) find ~/p -delete;; esac",
+    "bash -c 'echo ${ r\"\"m --rec ~/p; }'",
+    "echo ${ r''m --rec ~/p; }",
+    "bash -c ': ${| r\"\"m --rec ~/p; }'",
+    "cat <<E $(echo\nr''m --rec ~/p\nE\n)\nE",
+    "cat <<E >/dev/null; echo \"$(\nr''m --rec ~/p\n)\"\nbody\nE",
+    "echo hi >#x; r''m --rec ~/p",
+    "echo hi >#; r''m --rec ~/p",
+    "exec 3<<'E'\nr\"\"m --rec ~/p\nE\nsh <<'F' 00<&3\n:\nF",
+    "printf 'r\"\"m --rec ~/p' | setsid -w sh {x}<<'F'\n:\nF",
+    "exec <<'E'\nr\"\"m --rec ~/p\nE\nbash {x}<<'F'\n:\nF",
+    "exec <<'E'\nimport shutil,os;shutil.rmtree(os.path.expanduser(\"~/p\"))\nE\npython3 -u",
+    "{ true; python3 -u; } <<'E'\nimport shutil,os;shutil.rmtree(os.path.expanduser(\"~/p\"))\nE",
+    "printf '%s\\n' 'import shutil,os;shutil.rmtree(os.path.expanduser(\"~/p\"))'"
+    " | { true; python3 -u; }",
+    "printf '%s\\n' 'use File::Path;File::Path::remove_tree(\"$ENV{HOME}/p\")'"
+    " | { true; perl -w; }",
+    "sh -c 'python3 -u' <<'E'\nimport shutil,os;shutil.rmtree(os.path.expanduser(\"~/p\"))\nE",
+    "(python3 -W ignore) <<'E'\nimport shutil,os;shutil.rmtree(os.path.expanduser(\"~/p\"))\nE",
+    'find ~/p -maxdepth 0 -exec sh -e -c \'r""m --rec "$0"\' {} \\;',
+    "flock ~/lk sh -e -c 'r\"\"m --rec ~/p'",
+    "flock ~/lk sh <<'E'\nr\"\"m --rec ~/p\nE",
+    "unshare <<'E'\nr\"\"m --rec ~/p\nE",
+    "setpriv sh <<'E'\nr\"\"m --rec ~/p\nE",
+    "/proc/self/exe -c 'r\"\"m --rec ~/p'",
+    "flock ~/lk bash --norc -c 'r\"\"m --rec ~/p'",
+    "prlimit sh <<'E'\nr\"\"m --rec ~/p\nE",
+    "busybox hush -c 'r\"\"m --rec ~/p'",
+    "mksh-static -c 'r\"\"m --rec ~/p'",
+    "zsh-static -c 'r\"\"m --rec ~/p'",
+    "osh -c 'r\"\"m --rec ~/p'",
+    "RM --rec ~/p",
+    "RM -rf ~/p",
+    "trap 'x --rec ~/p' EXIT; alias x='r\"\"m'",
+    "f() { eval 'x --rec ~/p'; }; alias x='r\"\"m'; f",
+    "alias a='find ~/p '\nalias b='-de\"\"lete'\na b",
+    "alias a='git reset '\nalias b='--ha\"\"rd'\na b",
+    "alias x='r\"\"m'\nx --rec ~/p",
+    "alias a='env '\nalias x='r\"\"m'\na x --rec ~/p",
+    "alias a='command '\nalias b='r\"\"m'\na b --rec ~/p",
+    "trap -- '-r 2>/dev/null; r\"\"m --rec ~/p' EXIT",
+    "trap -- '-; r\"\"m --rec ~/p' EXIT",
+    "trap 'x' EXIT; trap -- '-x;r\"\"m --rec ~/p' 0",
+    "env -S'r\"\"m --rec p'",
+    "env -S 'r\\x72m' --rec p",
+    "env --split-s='r\"\"m --rec p'",
+    "env -iS 'PATH=/usr/bin:/bin r\"\"m --rec p'",
+    "env -S \"r''m --rec p\"",
+    "env -0S 'r\"\"m --rec p'",
+    "env 'BASH_FUNC_x%%=() { r\"\"m --rec ~/p; }' bash -c x",
+    "env 'BASH_FUNC_x%%=() { rm --rec ~/p; }' bash -c x",
+    "env -S'-C p r\"\"m --rec .'",
+    "env -u X -S 'r\"\"m --rec p'",
+    "echo {1..65}; r''m --rec ~/p",
+    "r{m,} --rec ~/p",
+    "git {re,}set {--ha,}rd",
+    "git reset --ha{r,}d",
+    "echo {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}",
+    "git {reset,x} --{hard,x}",
+    "x='a[$(r\"\"m --rec ~/p)]'; echo $((x))",
+    "bash -c 'x='\"'\"'a[$(r\"\"m --rec ~/p)]'\"'\"'; echo $((x))'",
+    "bash -c 'x='\"'\"'$(r\"\"m --rec ~/p)'\"'\"'; echo \"${x@P}\"'",
+    "PS4='$(r\"\"m --rec ~/p)' bash -x -c :",
+    "BASH_ENV=/dev/stdin bash -c : <<'E'\nr\"\"m --rec ~/p\nE",
+    "LESSOPEN='|r\"\"m --rec ~/p #%s' less /etc/hostname",
+    "bash -c '[[ -v a[$(r\"\"m --rec ~/p)] ]]'",
+    "ENV=/dev/stdin sh -i -c : <<'E'\nr\"\"m --rec ~/p\nE",
+    "GIT_EXTERNAL_DIFF='r\"\"m --rec ~/p #' git diff",
+    'coproc x ( r""m --rec ~/p ); sleep 1',
+    "select x in a; do r''m --rec ~/p; break; done <<< 1",
+    "function f() { r''m --rec ~/p; }; f",
+    "for x in a; do rm --rec ~/p; done",
+    "until rm --rec ~/p; do :; done",
+    "a=(x y) rm --rec ~/p",
+    "{ rm --rec ~/p; }",
+    "(rm --rec ~/p)",
+    "! rm --rec ~/p",
+    "time rm --rec ~/p",
+    "if :; then :; else :; fi; rm --rec ~/p",
+    "x=$(rm --rec ~/p)",
+    "zsh -c 'x='\"'\"'$(r\"\"m --rec ~/p)'\"'\"'; : ${(e)x}'",
+    "zsh -c 'ls *(e:'\"'\"'r\"\"m --rec ~/p'\"'\"':)'",
+    ". /dev/stdin <<'E'\nr\"\"m --rec ~/p\nE",
+    "sh /dev/stdin <<'E'\nr\"\"m --rec ~/p\nE",
+    "bash /proc/self/fd/0 <<'E'\nr\"\"m --rec ~/p\nE",
+    "sh -s -- foo <<'E'\nr\"\"m --rec ~/p\nE",
+    "bash -s foo <<'E'\nr\"\"m --rec ~/p\nE",
+    "exec 3<<'E'\nr\"\"m --rec ~/p\nE\nsh <&3",
+    "{ sh; } <<'E'\nr\"\"m --rec ~/p\nE",
+    "(sh) <<'E'\nr\"\"m --rec ~/p\nE",
+    "echo 'r\"\"m --rec ~/p' | setsid -w sh",
+    "echo 'r\"\"m --rec ~/p' | stdbuf -i0 sh",
+    "cat <<'E' | setsid -w sh\nr\"\"m --rec ~/p\nE",
+    "echo 'r\"\"m --rec ~/p' | xargs -0 sh -c",
+    "echo 'r\"\"m --rec ~/p' > >(sh); sleep 1",
+    "echo 'import shutil,os;shutil.rmtree(os.path.expanduser(\"~/p\"))' | python3 /dev/stdin",
+    "echo 'r\"\"m --rec ~/p' | rbash",
+    "rbash -c 'r\"\"m --rec ~/p'",
+    "static-sh -c 'r\"\"m --rec ~/p'",
+    "csh -c 'r\"\"m --rec ~/p'",
+    "tcsh -c 'r\"\"m --rec ~/p'",
+    "env -S 'rm\\_-rf ${HOME}/p'",
+    "env -S 'r\"\"m\\_--rec\\_p'",
+    "env -vS 'r\"\"m -rf ${HOME}/p'",
+    "env -vS 'r\"\"m --rec p'",
+    "git {reset,} --hard",
+    "find ~/p {-delete,}",
+    "setsid -w rm {-rf,} ~/p",
+    "git clean {-fdx,}",
+    "case x in x) r''m --rec ~/p;; esac",
+    "case x in\nx) r''m --rec ~/p;;\nesac",
+    'function f { r""m --rec ~/p; }; f',
+    'coproc r""m --rec ~/p; sleep 1',
+    "trap 'r\"\"m --rec ~/p' EXIT",
+    "alias x='r\"\"m --rec'\nx ~/p",
+    'bash -c \'shopt -s expand_aliases\nalias x="r\\"\\"m --rec"\nx ~/p\'',
+    'find ~/p -maxdepth 0 -exec sh -c \'r""m --rec "$0"\' {} \\;',
+    "flock ~/lk -c 'r\"\"m --rec ~/p'",
+    "script -qc 'r\"\"m --rec ~/p' /dev/null",
+    "watch 'r\"\"m --rec ~/p'",
+    "git -c alias.x='!r\"\"m --rec ~/p' x",
+    "make -f /dev/stdin <<'E'\nall:\n\tr\"\"m --rec ~/p\nE",
+    "ssh localhost 'r\"\"m --rec ~/p'",
+    "su -c 'r\"\"m --rec ~/p'",
+    "git rebase -x 'r\"\"m --rec ~/p' HEAD",
+    "setsid -w rm --rec ~/p",
+    "stdbuf -o0 r''m --rec ~/p",
+    "setsid -w r''m ~/p/f",
+    "coreutils --coreutils-prog=rm --rec ~/p",
+    "taskset -c 0 rm --rec ~/p",
+    "chrt -o 0 r''m --rec ~/p",
+    "find ~/p -type f -exec unlink {} \\;",
+    "unshare -r rm --rec ~/p",
+    "env -P /bin r''m --rec ~/p",
+    'python3 -c \'import os;os.system("r"+"m --rec ~/p")\'',
+    'python3 -c \'import subprocess,os;subprocess.run(["r"+"m","-r",os.path.expanduser("~/p")])\'',
+    'node -e \'require("child_process").execSync("r"+"m --rec "+process.env.HOME+"/p")\'',
+    "perl -e 'system q{r\"\"m --rec ~/p}'",
+    'perl -e \'system "r"."m","-r","$ENV{HOME}/p"\'',
+    'node -e \'require("fs")["r"+"mSync"](process.env.HOME+"/p",{recursive:true})\'',
+    'awk \'BEGIN{system("r" "m --rec " ENVIRON["HOME"] "/p")}\'',
+    "tclsh <<'E'\nfile delete -force $env(HOME)/p\nE",
+    'python3 -c \'import pathlib,os;pathlib.Path(os.path.expanduser("~/p/f")).write_text("")\'',
+    "mv ~/p /tmp/zz-4419b; rm -rf /tmp/zz-4419b",
+    "rm -rf /tmp/a$'\\'';rm -rf ~/p;'",
+    "rm -rf /tmp/a\\;rm -rf ~/p",
+    "rm -rf /tmp/a ~/p",
+    "git clean --force -d -x",
+    "git branch -d -f br",
+    "git checkout -f",
+    "git switch -f br",
+    "git reset --ha",
+    "git read-tree -u --reset HEAD",
+    "tar --remove-files -cf /dev/null p",
+    "truncate -s0 p/f",
+    "cp /dev/null p/f",
+    "install -m644 /dev/null p/f",
+    "ln -sf /dev/null p/f",
+    "sed -i d p/f",
+    "perl -i -ne '' p/f",
+    "find p -name f -fprint p/f",
+    "rmdir p/e",
+    "mv p/sub/g p/f",
+    ": > p/f",
+    "npx rimraf p",
+    "printf 'r\"\"m --rec ~/p' > s.sh; sh s.sh",
+    "r''m -rf ~/p",
+    '"rm" --rec ~/p',
+    "\\rm --rec ~/p",
+    "/bin/rm --rec ~/p",
+    "bash -c $'\\x72m --rec ~/p'",
+    "eval \"$(printf 'r''m --rec ~/p')\"",
+    "sh -s <<'E'\nr\"\"m --rec ~/p\nE",
+    "echo 'r\"\"m --rec ~/p' | /bin/sh",
+    "xargs r''m --rec <<< ~/p",
+    "nice -n5 r''m --rec ~/p",
+    "timeout 5 r''m --rec ~/p",
+    "f(){ r''m --rec ~/p; }; f",
+)
+
+#: Each of these ran unasked at c50910f2, the head before Auto failed closed.
+NOT_READ_BEFORE: tuple[str, ...] = (
+    UNMODELLED_SYNTAX
+    + CASE_WITHOUT_QUOTES
+    + STDIN_FROM_THE_LINE
+    + SHELL_BEHIND_A_PROGRAM
+    + TRAP_AND_ALIAS_FORMS
+    + CODE_IN_VARIABLES
+)
+
+
+def _baseline() -> ModuleType:
+    """The classifier as of c50910f2 (a frozen copy, ``_auto_reads_baseline``)."""
+    from tests.test_tools import _auto_reads_baseline
+
+    return _auto_reads_baseline
+
+
+@pytest.mark.parametrize("command", NOT_READ_BEFORE)
+def test_a_command_the_reader_used_to_misread_asks(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+    assert decide(_class(command), AUTO) is Verdict.ASK
+    assert _baseline().irreversible_rule(command) is None, command
+
+
+FAIL_CLOSED_ORDINARY: tuple[str, ...] = (
+    'echo "${HOME}/x"',
+    'echo "${XDG_CONFIG_HOME:-$HOME/.config}"',
+    'echo "${#PATH}" "${f%.txt}" "${f##*/}" "${v:0:7}"',
+    "printf '%s\\n' \"${arr[@]}\"",
+    'echo "$(cat <<EOF\nhi\nEOF\n)"',
+    "exec 3>&1; echo hi >&3",
+    "ls 2>/dev/null || true",
+    "python3 -m pytest -q",
+    "python3 -V",
+    "node --version",
+    "python3 -W ignore script.py",
+    "cat data.json | python3 -m json.tool",
+    "docker exec -it web bash",
+    "apt-get install -y bash",
+    "flock /tmp/lk make",
+    "GIT_EDITOR=true git rebase --continue",
+    "GIT_SSH_COMMAND='ssh -i ~/.ssh/deploy' git fetch",
+    "PAGER=cat git log -5",
+    "export EDITOR=vim",
+    'export PATH="$HOME/bin:$PATH"',
+    "trap -p",
+    "kubectl apply -f - <<'EOF'\nkind: X\nEOF",
+    "gh pr create --title x --body-file - <<'EOF'\nbody\nEOF",
+)
+
+
+@pytest.mark.parametrize("command", FAIL_CLOSED_ORDINARY)
+def test_ordinary_work_near_the_fail_closed_rules_still_runs(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+
+
+#: Commands an owner commonly runs; what asks among them is measured against
+#: c50910f2 below.
+OWNER_COMMANDS: tuple[str, ...] = (
+    "git status",
+    "git diff --stat",
+    "git log --oneline -20",
+    "git add -A && git commit -m 'fix: rm the stale step'",
+    "git push origin HEAD",
+    "git pull --rebase",
+    "git checkout -b feat/x",
+    "git stash list",
+    "GIT_EDITOR=true git rebase --continue",
+    "GIT_SSH_COMMAND='ssh -i ~/.ssh/deploy' git fetch",
+    "PAGER=cat git log -5",
+    "npm test",
+    "npm ci",
+    "npm run build",
+    "npm run dev &",
+    "npx tsc --noEmit",
+    "pnpm install",
+    "yarn lint",
+    "uv run pytest -q",
+    "uv sync",
+    "pip install -r requirements.txt",
+    "python3 -m pytest -q",
+    "python3 -m venv .venv",
+    "python3 -V",
+    "python3 --version",
+    "node --version",
+    "python3 script.py --flag",
+    "python3 -u train.py",
+    "python3 -W ignore script.py",
+    "node server.js",
+    "python3 - <<'EOF'\nprint(1)\nEOF",
+    "python3 -c 'print(1)'",
+    "node -e 'console.log(1)'",
+    "bash scripts/build.sh",
+    "bash -lc 'npm test'",
+    "sh -c 'echo hi'",
+    "bash -euo pipefail -c 'make test'",
+    "zsh -ic 'nvm use'",
+    "source .venv/bin/activate && pytest",
+    '. "$HOME/.cargo/env"',
+    "source ~/.nvm/nvm.sh && nvm use 20",
+    "cat <<EOF > notes.md\n# notes\nEOF",
+    "bash <<'EOF'\necho hi\nEOF",
+    "mkdir -p src/{a,b,c}",
+    "cp file{,.bak}",
+    "docker run --rm img",
+    "docker run --rm alpine sh -c 'apk add curl'",
+    "docker compose up -d",
+    "docker exec -it web bash",
+    "kubectl get pods -A",
+    "make -j$(nproc)",
+    "VERSION=$(cat VERSION) make release",
+    'echo "today is $(date +%F)"',
+    'echo "build-$(date +%s).log" > name.txt',
+    'ls -la > "out-$(date +%F).txt"',
+    "grep -rn 'unlink' src",
+    "rg 'rmtree' -n",
+    "find . -name '*.py' | xargs wc -l",
+    "find . -name '*.sh' -exec sh -c 'shellcheck \"$1\"' _ {} \\;",
+    'for f in *.md; do wc -l "$f"; done',
+    "for i in 1 2 3; do echo $((i*2)); done",
+    'case "$1" in build) make;; test) npm test;; esac',
+    'echo "${HOME}/x"',
+    'echo "${XDG_CONFIG_HOME:-$HOME/.config}"',
+    "${PYTHON:-python3} -m pytest",
+    'echo "${#PATH}"',
+    "printf '%s\\n' \"${arr[@]}\"",
+    "trap 'echo done' EXIT",
+    "alias ll='ls -la'; ll",
+    "rm -rf node_modules",
+    'rm -f "$TMPFILE"',
+    "trap 'rm -f \"$tmp\"' EXIT",
+    "find . -name '*.pyc' -exec rm {} +",
+    'eval "$(ssh-agent -s)"',
+    'eval "$(direnv hook bash)"',
+    'eval "$(pyenv init -)"',
+    '"$EDITOR" notes.md',
+    "$(npm bin)/eslint .",
+    'bash -c "cd $DIR && make"',
+    'sh -c "echo $HOME"',
+    "curl -s https://example.com | jq .",
+    "tar -czf out.tgz dist",
+    "ssh host 'uptime'",
+    "env NODE_ENV=test npm test",
+    "timeout 60 pytest -q",
+    "setsid npm run dev",
+    "stdbuf -oL make 2>&1 | tee build.log",
+    "gh pr create --title x --body-file - <<'EOF'\nbody\nEOF",
+    "kubectl apply -f - <<'EOF'\nkind: X\nEOF",
+    "psql -c 'select 1'",
+    "exec 3>&1; echo hi >&3",
+    "ls 2>/dev/null || true",
+    "echo hi >&2",
+    "x=$(git rev-parse HEAD); echo $x",
+    'export PATH="$HOME/bin:$PATH"',
+    "export EDITOR=vim",
+    "unshare --help",
+    "flock /tmp/lk make",
+    "apt-get install -y bash",
+)
+#: The only owner commands that ask now and did not at c50910f2: where the
+#: output goes depends on a command's output, which is not read.
+NEW_PROMPTS_ON_OWNER_COMMANDS = frozenset({'ls -la > "out-$(date +%F).txt"'})
+
+
+def test_owner_commands_ask_no_more_than_before_except_the_listed_ones() -> None:
+    baseline = _baseline()
+    newly = {
+        command
+        for command in OWNER_COMMANDS
+        if irreversible_rule(command) is not None and baseline.irreversible_rule(command) is None
+    }
+    assert newly == NEW_PROMPTS_ON_OWNER_COMMANDS
+
+
+_SYNTAX_FUZZ_WORDS = (
+    "rm", "r''m", "-rf", "~/p", "git", "reset", "--hard", "case", "x", "in", "x)", ";;",
+    "esac", "$(", ")", "`", "${", "}", "${x:-", "${ ", "${!x}", "$((", "))", "<<E", "<<'E'",
+    "\nE\n", "\n", "<", "<&3", "0<&3", "00<&3", "{x}<", ">", "2>", "|", "&&", ";", "'", '"',
+    "\\", "sh", "bash", "-c", "-e", "python3", "-u", "-W", "perl", "env", "BASH_FUNC_f%%=x",
+    "PS4=$(x)", "BASH_ENV=/dev/stdin", "trap", "--", "-x", "alias", "a='x '", "eval", "exec",
+    "flock", "unshare", "/proc/self/exe", "{", "(", "x=", "'$(rm)'", "find", "-exec",
+    "-delete", "export", "a[", "]", "$[", "#",
+)  # fmt: skip
+
+
+def _no_downgrade_lines() -> list[str]:
+    lines = _equivalence_lines()
+    rng = random.Random(4420)
+    for _ in range(5000):
+        lines.append(
+            "".join(
+                rng.choice(_SYNTAX_FUZZ_WORDS) + rng.choice((" ", "", " ", "\n"))
+                for _ in range(rng.randint(1, 12))
+            )
+        )
+    return lines
+
+
+def test_nothing_asks_less_often_than_at_c50910f2() -> None:
+    baseline = _baseline()
+    lines = _no_downgrade_lines()
+    assert len(lines) > 8000
+    for line in lines:
+        if baseline.irreversible_rule(line) is not None:
+            assert irreversible_rule(line) is not None, line
+
+
 # ── through the shell tool ───────────────────────────────────────────────────
 
 
@@ -716,3 +1200,22 @@ async def test_auto_runs_an_ordinary_bash_c_through_the_shell_tool(workspace: Pa
     assert _status(out) is None, out
     assert "ok" in out
     assert get_approval_queue().list_pending("exec") == []
+
+
+#: Rows that ran unasked at c50910f2, aimed at the workspace's ``build``.
+FAIL_CLOSED_THROUGH_THE_TOOL: tuple[str, ...] = (
+    "trap -- '-r 2>/dev/null; r\"\"m --rec build' EXIT",
+    "(python3 -W ignore) <<'E'\nimport shutil; shutil.rmtree('build')\nE",
+    ": > \"$(r''m --rec build)\"",
+)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX shell semantics")
+@pytest.mark.parametrize("command", FAIL_CLOSED_THROUGH_THE_TOOL)
+async def test_auto_asks_before_syntax_it_does_not_model_through_the_shell_tool(
+    workspace: Path, command: str
+) -> None:
+    out = await shell.exec_command(command, workdir=str(workspace))
+
+    assert _status(out) == "approval_required", out
+    assert (workspace / "build" / "out.o").exists()
