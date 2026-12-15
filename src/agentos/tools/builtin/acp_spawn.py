@@ -26,6 +26,7 @@ from typing import Any
 import structlog
 
 from agentos import run_kinds
+from agentos.acp.attachments import discard_snapshots, names_snapshots
 from agentos.acp.policy import (
     JOB_GRANT_ORIGIN_KEY,
     MANAGED_WORKTREE_ORIGIN_KEY,
@@ -871,7 +872,7 @@ def stage_spawn_attachments(
     import base64
     import binascii
 
-    from agentos.acp.attachments import SNAPSHOT_KEY, write_snapshot
+    from agentos.acp.attachments import SNAPSHOT_KEY, SnapshotsFullError, write_snapshot
 
     out: list[dict[str, Any]] = []
     for att in items:
@@ -887,6 +888,10 @@ def stage_spawn_attachments(
                 else base64.b64decode(data, validate=True)
             )
             snapshot = write_snapshot(media_root, session_id, payload)
+        except SnapshotsFullError:
+            log.warning("acp.spawn.attachment_snapshots_full", name=name)
+            out.append({"type": "text", "text": f"[attachment not sent: {name}]"})
+            continue
         except (binascii.Error, ValueError, OSError):
             log.warning("acp.spawn.attachment_snapshot_failed", name=name, exc_info=True)
             out.append({"type": "text", "text": f"[attachment unavailable: {name}]"})
@@ -896,6 +901,24 @@ def stage_spawn_attachments(
         staged["size"] = len(payload)
         out.append(staged)
     return out
+
+
+def _check_snapshot_room(items: list[dict[str, Any]]) -> None:
+    """Refuse a spawn whose image bytes would take the waiting snapshots past their cap.
+
+    Checked before anything is made for the spawn. Staging checks again as it
+    writes (``acp.attachments.write_snapshot``), so spawns made at the same
+    moment cannot go past it either.
+    """
+    from agentos.acp.attachments import MAX_HELD_SNAPSHOT_BYTES, snapshot_room
+
+    wanted = sum(_attachment_bytes(att) for att in items if "data" in att)
+    if wanted > snapshot_room():
+        raise ToolError(
+            "attachments: spawns waiting to start already hold "
+            f"{MAX_HELD_SNAPSHOT_BYTES} bytes of attachments; wait for them to start "
+            "or send fewer or smaller files"
+        )
 
 
 def _check_spawn_bytes(total: int) -> None:
@@ -962,6 +985,7 @@ async def spawn_acp_session(
     task_attachments = await asyncio.to_thread(
         spawn_attachments, ctx, attachments, forward=forward_attachments
     )
+    _check_snapshot_room(task_attachments)
     try:
         current_session = await mgr.get_current_session()
         if current_session is not None:
@@ -1267,7 +1291,12 @@ async def spawn_acp_session(
         enqueue_kwargs["persisted_user_message_id"] = message_id
     if task_attachments:
         enqueue_kwargs["attachments"] = task_attachments
-    handle = await runtime.enqueue(envelope, task, **enqueue_kwargs)
+    try:
+        handle = await runtime.enqueue(envelope, task, **enqueue_kwargs)
+    except BaseException:
+        if names_snapshots(task_attachments):
+            await asyncio.to_thread(discard_snapshots, task_attachments)
+        raise
     log.info(
         "acp.spawn.queued",
         session_key=session_key,

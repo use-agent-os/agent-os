@@ -376,11 +376,18 @@ async def test_queued_spawn_holds_references_not_bytes(tmp_path, monkeypatch) ->
     async with acp_rig(tmp_path) as rig:
         (rig.workspace / "diagram.png").write_bytes(PNG)
         queued: list[dict] = []
+        waiting: list[Path] = []
+        waiting_bytes: dict[Path, tuple[bytes, int]] = {}
         real_enqueue = rig.task_runtime.enqueue
 
-        async def _enqueue(*args, **kwargs):
+        async def _enqueue(envelope, *args, **kwargs):
             queued.append(kwargs)
-            return await real_enqueue(*args, **kwargs)
+            child = await rig.sessions.get_session(envelope.session_key)
+            waiting.extend(_spawn_dir(rig, child.session_id).iterdir())
+            waiting_bytes.update(
+                {p: (p.read_bytes(), stat.S_IMODE(p.stat().st_mode)) for p in waiting}
+            )
+            return await real_enqueue(envelope, *args, **kwargs)
 
         monkeypatch.setattr(rig.task_runtime, "enqueue", _enqueue)
         forwarded = {"type": "application/pdf", "name": "spec.pdf", "data": _b64(PDF)}
@@ -396,14 +403,145 @@ async def test_queued_spawn_holds_references_not_bytes(tmp_path, monkeypatch) ->
         assert len(items) == 2 and all("data" not in item for item in items)
         dumped = json.dumps(items, default=repr)
         assert _b64(PNG) not in dumped and _b64(PDF) not in dumped
-        # The bytes sit in private files under the child session's own directory.
-        child = await rig.sessions.get_session(out["session_key"])
-        spawn_dir = media_root_from_config(rig.config) / "acp-attachments" / child.session_id
-        snapshots = sorted((spawn_dir / "spawn").iterdir())
-        assert sorted(p.read_bytes() for p in snapshots) == sorted([PNG, PDF])
+        # Until the turn, the bytes sit in private files under the child
+        # session's own directory.
+        assert sorted(raw for raw, _mode in waiting_bytes.values()) == sorted([PNG, PDF])
         if os.name == "posix":
-            assert {stat.S_IMODE(p.stat().st_mode) for p in snapshots} == {0o600}
+            assert {mode for _raw, mode in waiting_bytes.values()} == {0o600}
         # ...and the harness still gets them.
         [[pdf, image]] = rig.runtime.turn_attachments
         assert pdf["type"] == "file" and Path(pdf["path"]).read_bytes() == PDF
         assert image["type"] == "image" and base64.b64decode(image["data"]) == PNG
+
+
+# ── A spawn's snapshot is read once, and the waiting ones are capped ─────────
+
+
+def _spawn_dir(rig, session_id: str) -> Path:
+    return media_root_from_config(rig.config) / "acp-attachments" / session_id / "spawn"
+
+
+def _hold_turns_before_reading(monkeypatch) -> asyncio.Event:
+    """Keep every harness turn from reading its attachments until the event is set."""
+    from agentos.gateway import acp_dispatch
+
+    gate = asyncio.Event()
+    real_setup = acp_dispatch.run_pending_worktree_setup
+
+    async def _setup(*args, **kwargs):
+        await gate.wait()
+        return await real_setup(*args, **kwargs)
+
+    monkeypatch.setattr(acp_dispatch, "run_pending_worktree_setup", _setup)
+    return gate
+
+
+async def test_a_snapshot_is_gone_once_the_harness_turn_has_read_it(tmp_path, monkeypatch) -> None:
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "diagram.png").write_bytes(PNG)
+        waiting: list[list[Path]] = []
+        real_enqueue = rig.task_runtime.enqueue
+
+        async def _enqueue(envelope, *args, **kwargs):
+            child = await rig.sessions.get_session(envelope.session_key)
+            waiting.append(list(_spawn_dir(rig, child.session_id).iterdir()))
+            return await real_enqueue(envelope, *args, **kwargs)
+
+        monkeypatch.setattr(rig.task_runtime, "enqueue", _enqueue)
+        out = await _spawn(task="look", acp_agent="claude", attachments=["diagram.png"])
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+
+        [[image]] = rig.runtime.turn_attachments
+        assert base64.b64decode(image["data"]) == PNG
+        [[snapshot]] = waiting
+        assert not snapshot.exists()
+
+
+async def test_a_spawn_cancelled_before_its_turn_leaves_no_snapshot(tmp_path, monkeypatch) -> None:
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "diagram.png").write_bytes(PNG)
+        gate = _hold_turns_before_reading(monkeypatch)
+        out = await _spawn(task="look", acp_agent="claude", attachments=["diagram.png"])
+        child = await rig.sessions.get_session(out["session_key"])
+        assert len(list(_spawn_dir(rig, child.session_id).iterdir())) == 1
+
+        await rig.task_runtime.cancel(session_key=out["session_key"], source="test")
+        gate.set()
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+        assert rig.runtime.turn_attachments == []
+        assert list(_spawn_dir(rig, child.session_id).iterdir()) == []
+
+
+async def test_spawns_past_the_snapshot_cap_are_refused_without_writing(
+    tmp_path, monkeypatch
+) -> None:
+    from agentos.acp import attachments as acp_att
+
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "diagram.png").write_bytes(PNG)
+        held_before = acp_att.held_snapshot_bytes()
+        monkeypatch.setattr(acp_att, "MAX_HELD_SNAPSHOT_BYTES", held_before + 2 * len(PNG))
+        gate = _hold_turns_before_reading(monkeypatch)
+        queued = [
+            await _spawn(task="look", acp_agent="claude", attachments=["diagram.png"])
+            for _ in range(2)
+        ]
+        children_before = await rig.sessions.list_sessions()
+        for _ in range(3):
+            with pytest.raises(ToolError, match="spawns waiting to start already hold"):
+                await _spawn(task="look", acp_agent="claude", attachments=["diagram.png"])
+        # Nothing was made for the refused spawns, and nothing written.
+        assert len(await rig.sessions.list_sessions()) == len(children_before)
+        written = list((media_root_from_config(rig.config) / "acp-attachments").rglob("spawn/*"))
+        assert len(written) == 2
+        assert acp_att.held_snapshot_bytes() == held_before + 2 * len(PNG)
+        # A spawn without image bytes still goes.
+        (rig.workspace / "notes.md").write_text("# notes\n")
+        await _spawn(task="read", acp_agent="claude", attachments=["notes.md"])
+
+        gate.set()
+        for out in queued:
+            await rig.task_runtime.wait(out["task_id"], timeout=5)
+        assert acp_att.held_snapshot_bytes() == held_before
+        # Room again once the waiting spawns have run.
+        out = await _spawn(task="look", acp_agent="claude", attachments=["diagram.png"])
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+
+
+@pytest.mark.parametrize("slow", ["staging", "conversion"])
+async def test_slow_attachment_io_does_not_hold_up_the_gateway(tmp_path, monkeypatch, slow) -> None:
+    from agentos.acp import attachments as acp_att
+
+    real_write, real_read = acp_att.write_snapshot, acp_att.read_regular_file
+
+    def _slow_write(*args, **kwargs):
+        time.sleep(0.6)
+        return real_write(*args, **kwargs)
+
+    def _slow_read(path, limit):
+        if Path(path).parent.name == "spawn":
+            time.sleep(0.6)
+        return real_read(path, limit)
+
+    if slow == "staging":
+        monkeypatch.setattr(acp_att, "write_snapshot", _slow_write)
+    else:
+        monkeypatch.setattr(acp_att, "read_regular_file", _slow_read)
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "diagram.png").write_bytes(PNG)
+        beats: list[float] = []
+
+        async def _heartbeat() -> None:
+            while True:
+                beats.append(time.monotonic())
+                await asyncio.sleep(0.01)
+
+        ticker = asyncio.create_task(_heartbeat())
+        try:
+            out = await _spawn(task="look", acp_agent="claude", attachments=["diagram.png"])
+            await rig.task_runtime.wait(out["task_id"], timeout=5)
+        finally:
+            ticker.cancel()
+        [[image]] = rig.runtime.turn_attachments
+        assert base64.b64decode(image["data"]) == PNG
+        assert max(b - a for a, b in zip(beats, beats[1:], strict=False)) < 0.4

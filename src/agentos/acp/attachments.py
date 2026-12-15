@@ -24,7 +24,11 @@ harness opens with its own permissions.
 A spawn does not queue those bytes: it writes them to a snapshot file under
 the child session's own directory (:func:`write_snapshot`) and the queued item
 names only that file (``_snapshot``), which is read back here from inside that
-directory and nowhere else. Every file is opened through
+directory and nowhere else. A snapshot is read once: the turn that reads it
+deletes it, and a queued turn that ends without reading it (cancelled,
+refused) deletes it then (:func:`discard_snapshots`). The bytes all snapshots
+waiting for their turn hold across the gateway are capped
+(:data:`MAX_HELD_SNAPSHOT_BYTES`). Every file is opened through
 :func:`read_regular_file`, and the conversion runs off the event loop.
 """
 
@@ -32,12 +36,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import hashlib
 import mimetypes
 import os
 import re
 import shutil
 import stat
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -71,6 +77,9 @@ _SNAPSHOT_DIR = "spawn"
 #: ``validate_attachments`` drops ``_``-prefixed keys from client items).
 SNAPSHOT_KEY = "_snapshot"
 _SNAPSHOT_NAME = re.compile(r"^[0-9a-f]{32}$")
+#: Most bytes the snapshots of spawns that have not run yet may hold on disk,
+#: across the whole gateway. A spawn that would go past it is refused.
+MAX_HELD_SNAPSHOT_BYTES = 256 * 1024 * 1024
 _ACP_KINDS = frozenset({"image", "text", "file", "resource_link", "link"})
 _MAX_NAME = 120
 _UNSAFE_NAME = re.compile(r"[^\w.\- ()\[\]+@,]")
@@ -140,26 +149,111 @@ def remove_session_copies(media_root: Path, session_id: str | None) -> None:
     shutil.rmtree(session_copy_dir(media_root, session_id), ignore_errors=True)
 
 
+class SnapshotsFullError(Exception):
+    """The snapshots waiting for their turn already hold :data:`MAX_HELD_SNAPSHOT_BYTES`."""
+
+
+class _HeldSnapshots:
+    """The snapshot files written and not yet read or discarded, and their bytes."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._files: dict[str, tuple[Path, int]] = {}
+        self.bytes = 0
+
+    def reserve(self, size: int) -> bool:
+        with self._lock:
+            if self.bytes + size > MAX_HELD_SNAPSHOT_BYTES:
+                return False
+            self.bytes += size
+            return True
+
+    def unreserve(self, size: int) -> None:
+        with self._lock:
+            self.bytes -= size
+
+    def add(self, name: str, path: Path, size: int) -> None:
+        with self._lock:
+            self._files[name] = (path, size)
+
+    def pop(self, name: str, path: Path | None = None) -> Path | None:
+        """Forget *name* (only if it is the file at *path*, when given)."""
+        with self._lock:
+            held = self._files.get(name)
+            if held is None or (path is not None and held[0] != path):
+                return None
+            del self._files[name]
+            self.bytes -= held[1]
+            return held[0]
+
+
+_held = _HeldSnapshots()
+
+
+def held_snapshot_bytes() -> int:
+    """The bytes spawn snapshots hold on disk now, waiting for their turn."""
+    return _held.bytes
+
+
+def snapshot_room() -> int:
+    """How many more bytes spawn snapshots may hold (:data:`MAX_HELD_SNAPSHOT_BYTES`)."""
+    return max(0, MAX_HELD_SNAPSHOT_BYTES - _held.bytes)
+
+
 def write_snapshot(media_root: Path, session_id: str | None, payload: bytes) -> str:
     """Write *payload* under *session_id*'s copy directory; return its name.
 
     The name is the gateway's own (a random hex token), the file is created
-    new and private (``0600``), and it goes with the session.
+    new and private (``0600``), and it goes with the session. Raises
+    :class:`SnapshotsFullError`, writing nothing, when the snapshots not yet
+    read would hold more than :data:`MAX_HELD_SNAPSHOT_BYTES`.
     """
-    folder = session_copy_dir(media_root, session_id) / _SNAPSHOT_DIR
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    name = uuid.uuid4().hex
-    flags = (
-        os.O_WRONLY
-        | os.O_CREAT
-        | os.O_EXCL
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_BINARY", 0)
-    )
-    fd = os.open(folder / name, flags, 0o600)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(payload)
+    if not _held.reserve(len(payload)):
+        raise SnapshotsFullError
+    try:
+        folder = session_copy_dir(media_root, session_id) / _SNAPSHOT_DIR
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        name = uuid.uuid4().hex
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
+        path = folder / name
+        fd = os.open(path, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+    except BaseException:
+        _held.unreserve(len(payload))
+        raise
+    _held.add(name, path, len(payload))
     return name
+
+
+def discard_snapshots(items: list[Any] | None) -> None:
+    """Delete the snapshots *items* name that no turn has read yet.
+
+    For a queued spawn that ends before its turn reads them (cancelled,
+    refused, never queued). Only files :func:`write_snapshot` wrote and
+    nothing has read are touched. Blocking file IO: call it off the event loop.
+    """
+    for att in items or []:
+        name = att.get(SNAPSHOT_KEY) if isinstance(att, dict) else None
+        path = _held.pop(name) if isinstance(name, str) else None
+        if path is not None:
+            with contextlib.suppress(OSError):
+                path.unlink()
+
+
+def names_snapshots(items: list[Any] | None) -> bool:
+    """Whether any of *items* names a spawn snapshot."""
+    return any(isinstance(att, dict) and SNAPSHOT_KEY in att for att in items or [])
 
 
 def _snapshot_bytes(att: dict[str, Any], copy_dir: Path | None, limit: int) -> bytes | None:
@@ -171,7 +265,13 @@ def _snapshot_bytes(att: dict[str, Any], copy_dir: Path | None, limit: int) -> b
     path = folder / name
     if not path.resolve().is_relative_to(folder.resolve()):
         return None
-    return read_regular_file(path, limit)
+    try:
+        return read_regular_file(path, limit)
+    finally:
+        # Read once: the bytes now go to the harness (or a note does).
+        _held.pop(name, path)
+        with contextlib.suppress(OSError):
+            path.unlink()
 
 
 def _named_copy(copy_dir: Path, payload: bytes, name: str) -> Path:

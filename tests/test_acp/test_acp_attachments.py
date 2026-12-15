@@ -255,3 +255,49 @@ def test_inline_data_past_the_turn_budget_becomes_a_note(tmp_path: Path, monkeyp
         {"type": "text", "text": "[attachment unavailable: b.png]"},
         {"type": "text", "text": "[attachment unavailable: c.png]"},
     ]
+
+
+def test_a_snapshot_is_read_once(tmp_path: Path) -> None:
+    held_before = acp_att.held_snapshot_bytes()
+    name = write_snapshot(tmp_path, "sid-1", PNG)
+    assert acp_att.held_snapshot_bytes() == held_before + len(PNG)
+    item = {"type": "image/png", "name": "a.png", SNAPSHOT_KEY: name}
+    [image] = acp_attachments([item], media_root=tmp_path, session_id="sid-1")
+    assert image["type"] == "image"
+    assert list((tmp_path / "acp-attachments" / "sid-1" / "spawn").iterdir()) == []
+    assert acp_att.held_snapshot_bytes() == held_before
+    [note] = acp_attachments([item], media_root=tmp_path, session_id="sid-1")
+    assert note == {"type": "text", "text": "[attachment unavailable: a.png]"}
+
+
+def test_discarding_removes_only_unread_snapshots_the_gateway_wrote(tmp_path: Path) -> None:
+    held_before = acp_att.held_snapshot_bytes()
+    folder = tmp_path / "acp-attachments" / "sid-1" / "spawn"
+    name = write_snapshot(tmp_path, "sid-1", PNG)
+    other = folder / ("0" * 32)
+    other.write_bytes(PNG)
+    acp_att.discard_snapshots([{SNAPSHOT_KEY: name}, {SNAPSHOT_KEY: other.name}, "x", None])
+    assert list(folder.iterdir()) == [other]
+    assert acp_att.held_snapshot_bytes() == held_before
+
+
+def test_snapshots_past_the_gateway_cap_are_not_written(tmp_path: Path, monkeypatch) -> None:
+    held_before = acp_att.held_snapshot_bytes()
+    monkeypatch.setattr(acp_att, "MAX_HELD_SNAPSHOT_BYTES", held_before + len(PNG) + 1)
+    first = write_snapshot(tmp_path, "sid-1", PNG)
+    with pytest.raises(acp_att.SnapshotsFullError):
+        write_snapshot(tmp_path, "sid-2", PNG)
+    assert not (tmp_path / "acp-attachments" / "sid-2").exists()
+    # Reading the first makes room again.
+    acp_attachments(
+        [{"type": "image/png", "name": "a.png", SNAPSHOT_KEY: first}],
+        media_root=tmp_path,
+        session_id="sid-1",
+    )
+    write_snapshot(tmp_path, "sid-2", PNG)
+    acp_att.discard_snapshots(
+        [
+            {SNAPSHOT_KEY: p.name}
+            for p in (tmp_path / "acp-attachments" / "sid-2" / "spawn").iterdir()
+        ]
+    )
