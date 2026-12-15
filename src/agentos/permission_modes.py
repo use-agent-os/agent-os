@@ -665,6 +665,8 @@ _ZSH_EQUALS = re.compile(r"(?:^|[\s;&|(])=")
 _SHELL_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
     {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}
 )
+#: A shell option cluster that hands it its program inline (``-c``, ``-lc``).
+_SHELL_C_CLUSTER = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
 #: A file name that is a program's standard input, and any open descriptor.
 _STDIN_PATH = re.compile(r"/dev/stdin|/dev/fd/0|/proc/[^/]+/fd/0")
 _DESCRIPTOR_PATH = re.compile(r"/dev/std(?:in|out|err)|/dev/fd/\d+|/proc/[^/]+/fd/\d+")
@@ -1671,7 +1673,7 @@ def _interpreter_script(name: str, rest: list[_Word]) -> tuple[_Word | None, boo
     """The operand interpreter *name* takes as its script, and whether an option names what runs.
 
     Claim: options come first; those in :data:`_INTERPRETER_OPTIONS_WITH_VALUE`
-    take the next word, ``--`` ends them, and the first other word (or ``-``),
+    take the next word, and the first word that is not an option (or ``-``),
     or the value of an option in :data:`_INTERPRETER_SCRIPT_OPTIONS`, is the
     script. An option in :data:`_INTERPRETER_NAMED_RUNS` means it runs
     or prints something named, not its standard input.
@@ -1684,8 +1686,6 @@ def _interpreter_script(name: str, rest: list[_Word]) -> tuple[_Word | None, boo
     while i < len(rest):
         text = rest[i].text
         if text in script_options:
-            return (rest[i + 1] if i + 1 < len(rest) else None), False
-        if text == "--":
             return (rest[i + 1] if i + 1 < len(rest) else None), False
         if text == "-" or not text.startswith("-"):
             return rest[i], False
@@ -1880,12 +1880,15 @@ def _check_shell_in_arguments(
                 reading.ask(_CANNOT_READ)
             continue
         inline = _shell_options(words[index:])[1]
-        if cmd.stdin_unknown and not inline:
+        following = words[index + 1].text if index + 1 < len(words) else ""
+        if cmd.stdin_unknown and not _SHELL_C_CLUSTER.fullmatch(following):
+            # Only a plain ``-c`` cluster right after the shell surely means
+            # its program is not that input.
             reading.ask(_CANNOT_READ)
         if inline or cmd.inputs:
             _check_shell(words[index:], cmd, depth, reading)
-        if inline or cmd.inputs or cmd.stdin_unknown:
-            return
+        if inline or cmd.stdin_unknown:
+            return  # a heredoc read, later shell names are still looked at
 
 
 def _check_assignment(word: _Word, cmd: _Command, depth: int, reading: _Reading) -> None:
