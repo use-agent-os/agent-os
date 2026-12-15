@@ -1651,11 +1651,17 @@ _INTERPRETER_OPTIONS_WITH_VALUE: dict[str, frozenset[str]] = {
 #: Interpreter options that name what runs, or only print, so standard input
 #: is not the program (``python3 -m pytest``, ``php -S host:port``).
 _INTERPRETER_NAMED_RUNS: dict[str, frozenset[str]] = {
-    "python": frozenset({"-m", "-V", "--version", "-h", "--help"}),
+    "python": frozenset({"-V", "--version", "-h", "--help"}),
     "node": frozenset({"-v", "--version", "-h", "--help", "--test", "--run"}),
     "perl": frozenset({"-v", "-V", "-h"}),
     "ruby": frozenset({"-v", "--version", "-h", "--help"}),
-    "php": frozenset({"-v", "--version", "-h", "--help", "-m", "-i", "-f", "-S", "-l"}),
+    "php": frozenset({"-v", "--version", "-h", "--help", "-m", "-i", "-S", "-l"}),
+}
+#: Interpreter options whose value is the script it runs, as an operand would
+#: be (``python3 -m json.tool``, ``php -f x.php``).
+_INTERPRETER_SCRIPT_OPTIONS: dict[str, frozenset[str]] = {
+    "python": frozenset({"-m"}),
+    "php": frozenset({"-f"}),
 }
 #: Names :data:`_INTERPRETER` matches that take another's options.
 _INTERPRETER_FAMILY: dict[str, str] = {"pypy": "python", "nodejs": "node"}
@@ -1665,16 +1671,20 @@ def _interpreter_script(name: str, rest: list[_Word]) -> tuple[_Word | None, boo
     """The operand interpreter *name* takes as its script, and whether an option names what runs.
 
     Claim: options come first; those in :data:`_INTERPRETER_OPTIONS_WITH_VALUE`
-    take the next word, ``--`` ends them, and the first other word (or ``-``)
-    is the script. An option in :data:`_INTERPRETER_NAMED_RUNS` means it runs
+    take the next word, ``--`` ends them, and the first other word (or ``-``),
+    or the value of an option in :data:`_INTERPRETER_SCRIPT_OPTIONS`, is the
+    script. An option in :data:`_INTERPRETER_NAMED_RUNS` means it runs
     or prints something named, not its standard input.
     """
     family = _INTERPRETER_FAMILY.get(name, name)
     with_value = _INTERPRETER_OPTIONS_WITH_VALUE.get(family, frozenset())
     named_runs = _INTERPRETER_NAMED_RUNS.get(family, frozenset())
+    script_options = _INTERPRETER_SCRIPT_OPTIONS.get(family, frozenset())
     i = 0
     while i < len(rest):
         text = rest[i].text
+        if text in script_options:
+            return (rest[i + 1] if i + 1 < len(rest) else None), False
         if text == "--":
             return (rest[i + 1] if i + 1 < len(rest) else None), False
         if text == "-" or not text.startswith("-"):
