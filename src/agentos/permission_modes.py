@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import re
 import shlex
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
@@ -466,24 +467,752 @@ def _without_scratch_rm(command: str) -> str:
     return "".join(pieces)
 
 
+# --- reading the command the shell will run ----------------------------------
+#
+# The patterns above are searched in the text as written, and the shell does
+# not run the text as written: it takes quotes and escapes out of a word
+# (``r''m``, ``"rm"`` and ``\rm`` are all ``rm``), decodes ``$'\x72m'``, runs
+# the program a wrapper names (``env rm``, ``timeout 5 rm``) and the text
+# ``bash -c`` or ``eval`` is handed. So the line is also read the way the shell
+# reads it, one simple command at a time, and the patterns are searched in that
+# reading too. This is a reader for the words and quotes a command line is
+# made of, not a full shell parser: what it cannot read with certainty is
+# asked about (:data:`_CANNOT_READ`), never assumed harmless.
+
+#: The rule a command gets when the text alone does not say what it runs: a
+#: program named by a variable or another command's output, a ``bash -c`` or
+#: ``eval`` given one, a shell reading its program from a file or a process
+#: substitution, or quoting nested past what is read here.
+_CANNOT_READ = "cannot read what runs"
+#: The rule for ``python3 -c``, ``node -e`` and the like calling a file API that
+#: deletes (:data:`_INLINE_DELETES`).
+_INLINE_PROGRAM_DELETES = "inline program deletes files"
+
+#: How many ``bash -c`` / ``eval`` layers are read; one more cannot be read.
+_MAX_PAYLOAD_DEPTH = 3
+#: How deeply ``$(…)``, backticks and ``<(…)`` may nest inside each other.
+_MAX_SUBSTITUTION_NESTING = 8
+
+_SHELLS: frozenset[str] = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish"})
+#: Shell options that take the next word as their value (``bash -o pipefail -c``).
+_SHELL_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
+    {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}
+)
+_XARGS_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
+    {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter",
+     "--max-args", "--max-procs", "--max-lines", "--max-chars"}
+)  # fmt: skip
+#: Programs that run the command named after them, and those of their options
+#: that take the next word as a value (``sudo -u root rm``, ``timeout -s KILL 5
+#: rm``, ``xargs -I {} rm``).
+_WRAPPERS: dict[str, frozenset[str]] = {
+    "command": frozenset(),
+    "builtin": frozenset(),
+    "exec": frozenset({"-a"}),
+    "nohup": frozenset(),
+    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+    "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "-R"}),
+    "doas": frozenset({"-u", "-C"}),
+    "time": frozenset({"-f", "-o"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "ionice": frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata"}),
+    "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
+    "xargs": _XARGS_OPTIONS_WITH_VALUE,
+    "busybox": frozenset(),
+}
+#: Wrappers the patterns name, kept in front of the command they run, as the
+#: name the patterns know: running as root is ``sudo`` (``doas`` too), and
+#: ``xargs`` hands the command arguments the line does not show.
+_SHOWN_WRAPPERS: dict[str, str] = {"sudo": "sudo", "doas": "sudo", "xargs": "xargs"}
+#: Reserved words that come before a command without being one.
+_KEYWORDS: frozenset[str] = frozenset(
+    {"!", "{", "}", "if", "then", "else", "elif", "do", "while", "until"}
+)
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+
+#: Interpreters, and the short options that hand them their program inline
+#: (``python3 -c``, ``node -e``/``-p``, ``perl -e``/``-E``, ``ruby -e``,
+#: ``php -r``). ``--eval``/``--print`` and ``deno eval`` are checked by name.
+_INTERPRETER = re.compile(r"(python|pypy|node|nodejs|deno|bun|perl|ruby|php)(?:\d+(?:\.\d+)*)?")
+_INLINE_PROGRAM_LETTERS: dict[str, str] = {
+    "python": "c", "pypy": "c", "node": "ep", "nodejs": "ep", "bun": "ep",
+    "perl": "eE", "ruby": "e", "php": "r", "deno": "",
+}  # fmt: skip
+#: File APIs that delete, as an inline program spells them: Python's
+#: ``shutil.rmtree``, ``os.remove``/``unlink``/``rmdir``/``removedirs`` and
+#: ``Path.unlink``/``rmdir``; Node's ``fs.rm``/``rmSync``/``unlink(Sync)``/
+#: ``rmdir(Sync)``; Deno's ``Deno.remove(Sync)``; Ruby's ``FileUtils.rm*``/
+#: ``remove*`` and ``File.delete``; Perl's and PHP's ``unlink``/``rmdir`` and
+#: ``File::Path``'s ``rmtree``; and ``"rm"`` handed to a subprocess as a word
+#: of its own.
+_INLINE_DELETES = re.compile(
+    r"\b(?:rmtree|remove_tree|removedirs|rmSync|rmdirSync|unlinkSync|unlink|rmdir)\b"
+    r"|\bos\s*\.\s*remove\b"
+    r"|\.\s*rm\s*\("
+    r"|\bFileUtils\s*\.\s*(?:rm|remove)"
+    r"|\b(?:File|Dir)\s*\.\s*delete\b"
+    r"|\bDeno\s*\.\s*remove"
+    r"|[\"'](?:/bin/|/usr/bin/)?(?:rm|shred)[\"'\s]"
+)
+
+#: What makes the scratch-``rm`` exemption's simple split of a line differ from
+#: the shell's: an expansion or substitution (``$``, a backtick, which also
+#: covers ``$'…'``), a heredoc, a process substitution, or ``eval``. A shell's
+#: ``-c`` is found by reading (:attr:`_Reading.runs_inline_shell`).
+_SCRATCH_BLIND_SPOTS = re.compile(r"[$`]|<<|[<>]\(|\beval\b")
+
+_PLAIN_RUN = re.compile(r"[^ \t\n;&|()<>\\'\"$`*?\[{]+")
+_DOUBLE_QUOTED_RUN = re.compile(r"[^\"\\$`]+")
+_HEREDOC_RUN = re.compile(r"[^\\$`]+")
+_ANSI_C_RUN = re.compile(r"[^'\\]+")
+_PARAMETER_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-]")
+_REDIRECT_OPERATOR = re.compile(r"&>>|&>|<<<|<<-|<<|<>|<&|>&|>>|>\||[<>]\(|<|>")
+_CONTROL_OPERATOR = re.compile(r";;&|;;|;&|&&|\|\||\|&|[;&|]")
+_ANSI_C_SIMPLE: dict[str, str] = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
+    "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
+}  # fmt: skip
+_ANSI_C_NUMBER = {
+    "x": re.compile(r"[0-9A-Fa-f]{1,2}"),
+    "u": re.compile(r"[0-9A-Fa-f]{1,4}"),
+    "U": re.compile(r"[0-9A-Fa-f]{1,8}"),
+}
+_OCTAL = re.compile(r"[0-7]{1,3}")
+
+
+class _UnreadableError(Exception):
+    """The line hides what it runs from this reader (:data:`_CANNOT_READ`)."""
+
+
+@dataclass
+class _Word:
+    """One word of a command as the shell will pass it."""
+
+    text: str = ""
+    #: A quote or an escape was taken out: the word is not spelled as written.
+    quoted: bool = False
+    #: Part of it is filled in when the command runs (``$VAR``, ``$(…)``).
+    unknown: bool = False
+    #: Part of it is another command's output (``$(…)``, backticks, ``<(…)``).
+    runs: bool = False
+    #: An unquoted ``*``, ``?``, ``[`` or ``{``: the shell may expand it.
+    globs: bool = False
+    #: ``<(…)`` or ``>(…)``: a file name standing for a command's output.
+    process: bool = False
+    #: The redirection operator this word is, or is the target of; ``""`` if neither.
+    redirect: str = ""
+    parts: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _Command:
+    """One simple command: its words, where it stands, and what follows it."""
+
+    words: list[_Word] = field(default_factory=list)
+    start: int = -1
+    end: int = -1
+    #: The control operator after it (``;``, ``&&``, ``|``, a newline, ``)``).
+    sep: str = ""
+    #: Its standard input is a file (``< x``).
+    stdin_file: bool = False
+    #: Heredoc bodies and here-strings: text its program reads on stdin.
+    inputs: list[_Word] = field(default_factory=list)
+
+
+class _Lexer:
+    """Splits a command line into :class:`_Command` objects, the way the shell does.
+
+    One pass over the text, each character looked at a bounded number of
+    times. It takes out quotes and escapes, decodes ``$'…'``, reads the
+    commands inside ``$(…)``, backticks and ``<(…)`` as commands of their own,
+    keeps heredoc bodies out of the command stream, and skips comments.
+    Anything nested deeper than :data:`_MAX_SUBSTITUTION_NESTING`, and the
+    escapes inside backticks, raise :class:`_UnreadableError`.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.i = 0
+        self.commands: list[_Command] = []
+        self._target = ""
+        self._heredocs: list[tuple[_Command, str, bool, bool]] = []
+        self._backticks = 0
+
+    def read(self, nesting: int = 0, closer: str = "") -> None:
+        if nesting > _MAX_SUBSTITUTION_NESTING:
+            raise _UnreadableError
+        text, n = self.text, len(self.text)
+        cmd = _Command()
+        word: _Word | None = None
+        parens = 0
+        while self.i < n:
+            ch = text[self.i]
+            if closer and ch == closer and (closer == "`" or parens == 0):
+                self.i += 1
+                break
+            if word is None and ch == "#":
+                newline = text.find("\n", self.i)
+                self.i = n if newline < 0 else newline
+            elif ch in "<>" or (ch == "&" and text.startswith(">", self.i + 1)):
+                self._redirect(cmd, word, nesting)
+                word = None
+            elif ch in " \t\n;&|()":
+                self._finish(cmd, word)
+                word = None
+                cmd = self._operator(cmd, nesting)
+                if ch == "(" and closer == ")":
+                    parens += 1
+                elif ch == ")" and closer == ")":
+                    parens -= 1
+            else:
+                if word is None:
+                    word = _Word()
+                    if cmd.start < 0:
+                        cmd.start = self.i
+                self._word_char(word, nesting)
+            if closer and cmd.words and cmd.words[0].text == "case" and not cmd.words[0].quoted:
+                # ``case x in a) …`` closes a parenthesis it never opened.
+                raise _UnreadableError
+        self._finish(cmd, word)
+        self._next(cmd, "\n" if closer else "")
+
+    def _operator(self, cmd: _Command, nesting: int) -> _Command:
+        """Step over a blank or a control operator; an operator ends *cmd*."""
+        text = self.text
+        ch = text[self.i]
+        if ch in " \t":
+            self.i += 1
+            return cmd
+        if ch == "\n":
+            self.i += 1
+            cmd = self._next(cmd, "\n")
+            self._read_heredoc_bodies(nesting)
+            return cmd
+        if ch in "()":
+            self.i += 1
+            return self._next(cmd, ch)
+        match = _CONTROL_OPERATOR.match(text, self.i)
+        assert match is not None
+        self.i = match.end()
+        return self._next(cmd, match.group())
+
+    def _next(self, cmd: _Command, sep: str) -> _Command:
+        if cmd.words or cmd.inputs:
+            cmd.sep = sep
+            self.commands.append(cmd)
+        return _Command()
+
+    def _finish(self, cmd: _Command, word: _Word | None) -> None:
+        if word is None:
+            return
+        word.text = "".join(word.parts)
+        word.parts = []
+        if self._target:
+            word.redirect = self._target
+            if self._target in ("<<", "<<-"):
+                self._heredocs.append((cmd, word.text, self._target == "<<-", not word.quoted))
+            elif self._target == "<<<":
+                cmd.inputs.append(word)
+            elif self._target == "<":
+                cmd.stdin_file = True
+            self._target = ""
+        cmd.words.append(word)
+        cmd.end = self.i
+
+    def _word_char(self, word: _Word, nesting: int) -> None:
+        text, ch = self.text, self.text[self.i]
+        if ch == "\\":
+            word.quoted = True
+            escaped = text[self.i + 1 : self.i + 2]
+            if self._backticks and escaped in ("`", "$", "\\"):
+                raise _UnreadableError
+            if escaped != "\n":
+                word.parts.append(escaped)
+            self.i += 2
+        elif ch == "'":
+            word.quoted = True
+            end = text.find("'", self.i + 1)
+            end = len(text) if end < 0 else end
+            word.parts.append(text[self.i + 1 : end])
+            self.i = end + 1
+        elif ch == '"':
+            word.quoted = True
+            self.i += 1
+            self._double_quoted(word, nesting, '"')
+        elif ch == "$":
+            self._dollar(word, nesting, in_quotes=False)
+        elif ch == "`":
+            self._backtick(word, nesting)
+        else:
+            match = _PLAIN_RUN.match(text, self.i)
+            if match is None:
+                # ``*``, ``?``, ``[`` or ``{``, outside quotes.
+                word.globs = True
+                word.parts.append(ch)
+                self.i += 1
+            else:
+                word.parts.append(match.group())
+                self.i = match.end()
+
+    def _double_quoted(self, word: _Word, nesting: int, terminator: str) -> None:
+        """Inside ``"…"`` (or a heredoc body, with no *terminator*): only ``$``,
+        backticks and ``\\`` mean anything."""
+        text, n = self.text, len(self.text)
+        while self.i < n:
+            ch = text[self.i]
+            if terminator and ch == terminator:
+                self.i += 1
+                return
+            if ch == "\\":
+                escaped = text[self.i + 1 : self.i + 2]
+                if self._backticks and escaped in ("`", "$", "\\"):
+                    raise _UnreadableError
+                if escaped in ("$", "`", "\\") or (terminator and escaped == terminator):
+                    word.parts.append(escaped)
+                    self.i += 2
+                elif escaped == "\n":
+                    self.i += 2
+                else:
+                    word.parts.append("\\")
+                    self.i += 1
+            elif ch == "$":
+                self._dollar(word, nesting, in_quotes=True)
+            elif ch == "`":
+                self._backtick(word, nesting)
+            else:
+                run = (_DOUBLE_QUOTED_RUN if terminator else _HEREDOC_RUN).match(text, self.i)
+                assert run is not None
+                word.parts.append(run.group())
+                self.i = run.end()
+
+    def _dollar(self, word: _Word, nesting: int, *, in_quotes: bool) -> None:
+        text, i = self.text, self.i
+        after = text[i + 1 : i + 2]
+        if after == "(":
+            word.unknown = word.runs = True
+            word.parts.append("$(…)")
+            self.i = i + 2
+            self.read(nesting + 1, ")")
+        elif after == "{":
+            word.unknown = True
+            end = text.find("}", i + 2)
+            end = len(text) if end < 0 else end
+            if "$(" in text[i:end] or "`" in text[i:end]:
+                raise _UnreadableError
+            word.parts.append(text[i : end + 1])
+            self.i = end + 1
+        elif after == "'" and not in_quotes:
+            word.quoted = True
+            self.i = i + 2
+            self._ansi_c(word)
+        elif after == '"' and not in_quotes:
+            word.quoted = True
+            self.i = i + 2
+            self._double_quoted(word, nesting, '"')
+        elif match := _PARAMETER_NAME.match(text, i + 1):
+            word.unknown = True
+            word.parts.append("$" + match.group())
+            self.i = match.end()
+        else:
+            word.parts.append("$")
+            self.i = i + 1
+
+    def _backtick(self, word: _Word, nesting: int) -> None:
+        word.unknown = word.runs = True
+        word.parts.append("`…`")
+        self.i += 1
+        self._backticks += 1
+        try:
+            self.read(nesting + 1, "`")
+        finally:
+            self._backticks -= 1
+
+    def _ansi_c(self, word: _Word) -> None:
+        """``$'…'``, decoded as bash does. A NUL (bash cuts the word there) or
+        a code point that is not one cannot be read."""
+        text, n = self.text, len(self.text)
+        while self.i < n:
+            ch = text[self.i]
+            if ch == "'":
+                self.i += 1
+                return
+            if ch != "\\":
+                match = _ANSI_C_RUN.match(text, self.i)
+                assert match is not None
+                word.parts.append(match.group())
+                self.i = match.end()
+                continue
+            escape = text[self.i + 1 : self.i + 2]
+            value: int | None = None
+            if escape in _ANSI_C_SIMPLE:
+                word.parts.append(_ANSI_C_SIMPLE[escape])
+                self.i += 2
+            elif escape and escape in "01234567":
+                digits = _OCTAL.match(text, self.i + 1)
+                assert digits is not None
+                value = int(digits.group(), 8)
+                self.i = digits.end()
+            elif escape in _ANSI_C_NUMBER and (
+                digits := _ANSI_C_NUMBER[escape].match(text, self.i + 2)
+            ):
+                value = int(digits.group(), 16)
+                self.i = digits.end()
+            elif escape == "c" and self.i + 2 < n:
+                value = ord(text[self.i + 2]) & 0x1F
+                self.i += 3
+            else:
+                word.parts.append("\\" + escape)
+                self.i += 2
+            if value is not None:
+                if value == 0 or value > 0x10FFFF or 0xD800 <= value <= 0xDFFF:
+                    raise _UnreadableError
+                word.parts.append(chr(value))
+
+    def _redirect(self, cmd: _Command, word: _Word | None, nesting: int) -> None:
+        if word is not None and not word.quoted and "".join(word.parts).isdigit():
+            word = None  # ``2>``: the descriptor belongs to the operator
+        self._finish(cmd, word)
+        match = _REDIRECT_OPERATOR.match(self.text, self.i)
+        assert match is not None
+        operator = match.group()
+        self.i = match.end()
+        if cmd.start < 0:
+            cmd.start = match.start()
+        if operator in ("<(", ">("):
+            process = _Word(unknown=True, runs=True, process=True, parts=[operator + "…)"])
+            self.read(nesting + 1, ")")
+            self._finish(cmd, process)
+            return
+        cmd.words.append(_Word(text=operator, redirect=operator))
+        self._target = operator
+
+    def _read_heredoc_bodies(self, nesting: int) -> None:
+        """The heredocs started on the line just ended: their bodies are input, not commands.
+
+        An unquoted delimiter means the body is expanded like ``"…"``, so the
+        commands of its ``$(…)`` and backticks are read.
+        """
+        text, n = self.text, len(self.text)
+        for cmd, delimiter, strip_tabs, expands in self._heredocs:
+            lines: list[str] = []
+            while self.i < n:
+                newline = text.find("\n", self.i)
+                line_end = n if newline < 0 else newline
+                line = text[self.i : line_end]
+                self.i = line_end + 1
+                if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                    break
+                lines.append(line)
+            body = _Word(text="\n".join(lines))
+            if expands:
+                inner = _Lexer(body.text)
+                inner._double_quoted(body, nesting, "")
+                body.text = "".join(body.parts)
+                body.parts = []
+                self.commands.extend(inner.commands)
+            cmd.inputs.append(body)
+        self._heredocs.clear()
+
+
+def _program_name(word: _Word) -> str:
+    """The program *word* names, without its directory (``/bin/rm`` is ``rm``)."""
+    return word.text.rsplit("/", 1)[-1]
+
+
+def _skip_wrappers(words: list[_Word]) -> tuple[list[_Word], list[str], list[_Word]]:
+    """The command a wrapper runs, the wrappers to show with it, and ``env -S`` text.
+
+    Claim: ``VAR=x``, a reserved word (``if``, ``!``) and the wrappers of
+    :data:`_WRAPPERS` with their options come before the program that runs, so
+    ``env -i A=1 nice -n 5 rm x`` runs ``rm x``. The wrappers in
+    :data:`_SHOWN_WRAPPERS` are kept so the reading still says ``sudo`` or
+    ``xargs``. ``command -v rm`` only looks ``rm`` up, so it runs nothing.
+    """
+    shown: list[str] = []
+    split: list[_Word] = []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if (not word.quoted and word.text in _KEYWORDS) or _ASSIGNMENT.match(word.text):
+            i += 1
+            continue
+        name = _program_name(word)
+        options = _WRAPPERS.get(name)
+        if options is None:
+            return words[i:], shown, split
+        if name == "command" and i + 1 < len(words) and words[i + 1].text in ("-v", "-V"):
+            return [], shown, split
+        if name in _SHOWN_WRAPPERS and _SHOWN_WRAPPERS[name] not in shown:
+            shown.append(_SHOWN_WRAPPERS[name])
+        i += 1
+        while i < len(words) and words[i].text.startswith("-") and words[i].text != "-":
+            option = words[i].text
+            i += 1
+            if option == "--":
+                break
+            if name == "env" and option.startswith(("-S", "--split-string")):
+                value = option.partition("=")[2] if option.startswith("--") else option[2:]
+                if value:
+                    split.append(_Word(text=value, unknown=words[i - 1].unknown))
+                elif i < len(words):
+                    split.append(words[i])
+                    i += 1
+            elif option in options and i < len(words):
+                i += 1
+        if name == "timeout" and i < len(words):
+            i += 1  # the duration
+    return [], shown, split
+
+
+def _shell_program(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bool]:
+    """The program text a shell runs (``bash -c TEXT``, a heredoc), and whether it is unreadable.
+
+    Claim: ``sh|bash|zsh|dash|ksh|fish -c TEXT`` runs TEXT, and so does a shell
+    with no script that reads a heredoc or here-string. A shell reading its
+    program from a file (``bash < x``) or a process substitution
+    (``bash <(curl …)``) runs text that is not in the command.
+    """
+    i = 1
+    inline = False
+    while i < len(words):
+        option = words[i].text
+        if option in ("--", "-"):
+            i += 1
+            break
+        if not option.startswith(("-", "+")):
+            break
+        i += 1
+        if option.startswith("--command"):
+            inline = True
+            if "=" in option:
+                return [_Word(text=option.partition("=")[2], unknown=words[i - 1].unknown)], False
+        elif not option.startswith("--") and "c" in option[1:]:
+            inline = True
+        elif option in _SHELL_OPTIONS_WITH_VALUE:
+            i += 1
+    operand = words[i] if i < len(words) else None
+    if inline:
+        return ([operand] if operand is not None else []), False
+    if operand is not None:
+        return [], operand.process
+    return list(cmd.inputs), cmd.stdin_file
+
+
+def _inline_programs(words: list[_Word], cmd: _Command) -> list[_Word]:
+    """The program text an interpreter named in *words* is handed in the command.
+
+    Claim: ``python3 -c``, ``node -e``/``-p``/``--eval``, ``deno eval``,
+    ``perl -e``/``-E``, ``ruby -e`` and ``php -r`` run the text that follows,
+    and an interpreter given a heredoc or here-string runs that. Every word
+    after the inline-program option is returned (it may be clustered, as in
+    ``perl -ne``): a word that is only an argument is read along with it.
+    """
+    for index, word in enumerate(words):
+        match = _INTERPRETER.fullmatch(_program_name(word))
+        if match is None:
+            continue
+        letters = _INLINE_PROGRAM_LETTERS[match.group(1)]
+        rest = words[index + 1 :]
+        inline = any(
+            arg.text.partition("=")[0] in ("--eval", "--print")
+            if arg.text.startswith("--")
+            else arg.text.startswith("-") and any(ch in letters for ch in arg.text[1:])
+            for arg in rest
+        ) or (match.group(1) == "deno" and bool(rest) and rest[0].text == "eval")
+        return list(cmd.inputs) + (rest if inline else [])
+    return []
+
+
+@dataclass
+class _Reading:
+    """What :func:`_read_line` found: the commands as the shell runs them, and any rule."""
+
+    parts: list[str] = field(default_factory=list)
+    rule: str | None = None
+    #: The reading says something the text as written does not.
+    changed: bool = False
+    #: A ``bash -c``, ``eval`` or ``env -S`` was read into.
+    runs_inline_shell: bool = False
+
+    def ask(self, rule: str) -> None:
+        if self.rule is None:
+            self.rule = rule
+
+    @property
+    def text(self) -> str:
+        return "".join(self.parts)
+
+
+_SHOWN_SEPARATOR: dict[str, str] = {"\n": ";\n", "|&": "|", "": ""}
+
+
+def _read_payload(word: _Word, depth: int, reading: _Reading) -> None:
+    """Read the text a ``bash -c``, ``eval`` or ``env -S`` runs, as a command line of its own.
+
+    Claim: the text the shell is handed is known only if no part of it is
+    filled in when the command runs, and it is read at most
+    :data:`_MAX_PAYLOAD_DEPTH` layers deep; otherwise the command cannot be read.
+    """
+    reading.runs_inline_shell = True
+    reading.changed = True
+    if word.unknown or depth >= _MAX_PAYLOAD_DEPTH:
+        reading.ask(_CANNOT_READ)
+        return
+    _read_line(word.text, depth + 1, reading, scratch_cleanup=False)
+
+
+def _check_inline_programs(words: list[_Word], cmd: _Command, reading: _Reading) -> None:
+    """Ask about an interpreter one-liner that deletes files (:data:`_INLINE_DELETES`).
+
+    Claim: the text of ``python3 -c`` and its kind is a program, and its file
+    APIs that delete are a deletion like ``rm``. A program that is another
+    command's output (``python3 -c "$(curl …)"``) cannot be read.
+    """
+    for program in _inline_programs(words, cmd):
+        if program.runs:
+            reading.ask(_CANNOT_READ)
+        elif _INLINE_DELETES.search(program.text):
+            reading.ask(_INLINE_PROGRAM_DELETES)
+
+
+def _shown(text: str) -> str:
+    """*text* as one word on a command line: bare when that is safe, else quoted.
+
+    Only the reading's patterns see this, so it needs to keep a word with a
+    space in it apart from a flag, not to round-trip: a ``'`` inside is put
+    in ``"…"`` as it is, which keeps the shown line no longer than the words.
+    """
+    return shlex.quote(text) if "'" not in text else f'"{text}"'
+
+
+def _read_command(
+    cmd: _Command, line: str, depth: int, reading: _Reading, *, scratch_cleanup: bool
+) -> str:
+    """One simple command as the shell runs it, checked and shown for the patterns.
+
+    Claim: the program is the first word after wrappers (:func:`_skip_wrappers`)
+    with its quotes, escapes and directory taken out, and a program the text
+    does not spell (``$X``, ``$(…)``, a glob) cannot be read. The command is
+    shown as ``program args…`` with every word quoted the way ``shlex`` would,
+    redirections kept, so the patterns read it like a command typed plainly.
+    """
+    args = [word for word in cmd.words if not word.redirect]
+    redirects = [word for word in cmd.words if word.redirect]
+    core, wrappers, split = _skip_wrappers(args)
+    for payload in split:
+        _read_payload(payload, depth, reading)
+    if len(core) != len(args) or any(word.quoted for word in cmd.words):
+        reading.changed = True
+    if not core:
+        return ""
+    program = core[0]
+    name = _program_name(program)
+    if program.unknown or (program.globs and program.text not in ("[", "[[")):
+        reading.ask(_CANNOT_READ)
+    if name != program.text:
+        reading.changed = True
+    if name in _SHELLS:
+        programs, unreadable = _shell_program(core, cmd)
+        if unreadable:
+            reading.ask(_CANNOT_READ)
+        for payload in programs:
+            _read_payload(payload, depth, reading)
+    elif name == "eval" and len(core) > 1:
+        payload = _Word(
+            text=" ".join(word.text for word in core[1:]),
+            unknown=any(word.unknown for word in core[1:]),
+        )
+        _read_payload(payload, depth, reading)
+    elif name in ("source", ".") and any(word.process for word in core[1:]):
+        reading.ask(_CANNOT_READ)
+    _check_inline_programs(core, cmd, reading)
+    if scratch_cleanup and _is_scratch_rm(line[cmd.start : cmd.end].strip()):
+        return ":"
+    shown = list(wrappers)
+    shown.append(_shown(name))
+    shown.extend(_shown(word.text) for word in core[1:])
+    shown.extend(
+        word.text if word.text == word.redirect else _shown(word.text) for word in redirects
+    )
+    return " ".join(shown)
+
+
+def _read_line(line: str, depth: int, reading: _Reading, *, scratch_cleanup: bool) -> None:
+    """Add every simple command of *line* to *reading*, joined as the line joins them."""
+    lexer = _Lexer(line)
+    lexer.read()
+    if "\n" in line.strip():
+        # The patterns' "a command of its own" does not start after a newline.
+        reading.changed = True
+    for cmd in lexer.commands:
+        shown = _read_command(cmd, line, depth, reading, scratch_cleanup=scratch_cleanup)
+        reading.parts.append(shown)
+        reading.parts.append(_SHOWN_SEPARATOR.get(cmd.sep, cmd.sep))
+    reading.parts.append("\n")
+
+
+def _scratch_cleanup_is_readable(command: str, reading: _Reading) -> bool:
+    """Whether the scratch-``rm`` exemption may be applied to *command* at all.
+
+    Claim: :func:`_simple_command_spans` splits a line the way the shell does
+    only when nothing in it is decoded or run at run time: no ``$`` (which also
+    covers ``$'…'``), backtick, heredoc, ``<(…)``, ``eval`` or shell ``-c``.
+    On any other line an ``rm`` it calls scratch cleanup may be quoted data
+    the shell hands on to something that decodes it, so no ``rm`` is exempt.
+    """
+    return not _SCRATCH_BLIND_SPOTS.search(command) and not reading.runs_inline_shell
+
+
+def _read(command: str) -> tuple[_Reading, bool]:
+    """*command* read as the shell runs it, and whether its scratch cleanup is exempt."""
+    scratch_cleanup = not _SCRATCH_BLIND_SPOTS.search(command)
+    reading = _Reading()
+    _read_line(command, 0, reading, scratch_cleanup=scratch_cleanup)
+    if scratch_cleanup and not _scratch_cleanup_is_readable(command, reading):
+        scratch_cleanup = False
+        reading = _Reading()
+        _read_line(command, 0, reading, scratch_cleanup=False)
+    return reading, scratch_cleanup
+
+
+def _pattern_rule(text: str) -> str | None:
+    """The first of :func:`_sql_removes_data` and :data:`_IRREVERSIBLE_PATTERNS` *text* matches."""
+    if _sql_removes_data(text):
+        return "sql removes data"
+    for pattern in _IRREVERSIBLE_PATTERNS:
+        if pattern.search(text):
+            return pattern.pattern
+    return None
+
+
 def irreversible_rule(command: str) -> str | None:
     """Why Auto asks about *command*, or ``None`` when it does not.
 
     The matched :data:`_IRREVERSIBLE_PATTERNS` entry, ``"sql removes data"``
-    (:func:`_sql_removes_data`), or ``"too long to classify"``
-    (:data:`MAX_CLASSIFIED_COMMAND_CHARS`). An ``rm`` whose every target is a
-    scratch file (:func:`_without_scratch_rm`) counts for nothing; the rest
-    of the line is read as before.
+    (:func:`_sql_removes_data`), ``"too long to classify"``
+    (:data:`MAX_CLASSIFIED_COMMAND_CHARS`), :data:`_CANNOT_READ` or
+    :data:`_INLINE_PROGRAM_DELETES`. The patterns are searched twice: in the
+    text as written, and in the commands as the shell will run them
+    (:func:`_read_command`); either one matching is enough. An ``rm`` whose
+    every target is a scratch file (:func:`_without_scratch_rm`) counts for
+    nothing, on a line where the split it rests on can be trusted
+    (:func:`_scratch_cleanup_is_readable`); the rest of the line is read as before.
     """
     if len(command) > MAX_CLASSIFIED_COMMAND_CHARS:
         return "too long to classify"
-    checked = _without_scratch_rm(command)
-    if _sql_removes_data(checked):
-        return "sql removes data"
-    for pattern in _IRREVERSIBLE_PATTERNS:
-        if pattern.search(checked):
-            return pattern.pattern
-    return None
+    try:
+        reading, scratch_cleanup = _read(command)
+    except _UnreadableError:
+        return _CANNOT_READ
+    rule = _pattern_rule(_without_scratch_rm(command) if scratch_cleanup else command)
+    if rule is not None or reading.rule is not None:
+        return rule or reading.rule
+    if not reading.changed:
+        return None
+    shown = reading.text.rstrip()
+    if len(shown) > MAX_CLASSIFIED_COMMAND_CHARS:
+        return "too long to classify"
+    return _pattern_rule(shown)
 
 
 def is_irreversible_command(command: str) -> bool:

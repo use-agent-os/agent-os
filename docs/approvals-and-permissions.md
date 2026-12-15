@@ -59,8 +59,16 @@ agent from using one of them, take it out of the agent's tools
 
 ### What Auto asks about
 
-Auto asks before a command that matches one of these, wherever it appears in
-the command line:
+Auto reads the command text twice: as written, and the way the shell will run
+it. The second reading takes quotes and escapes out of each word (`r''m`,
+`"rm"` and `\rm` are all `rm`), drops a program's directory (`/bin/rm`),
+decodes `$'…'`, and looks past what comes before the program: `VAR=x`,
+`env`, `command`, `exec`, `nohup`, `time`, `nice`, `ionice`, `timeout`,
+`xargs`, `busybox`, `sudo` and `doas` (the last two still count as running as
+root). It reads the commands inside `$(…)`, backticks and `<(…)`, and the
+text that `sh|bash|zsh|dash|ksh|fish -c`, `eval`, `env -S` or a heredoc hands
+a shell, up to three layers deep. Auto asks before a command that matches one
+of these in either reading, wherever it appears in the command line:
 
 - **Deleting files:** any `rm` or `unlink`, `find -delete`, `xargs rm`,
   `shred`, `rsync --delete`. One exception: an `rm` whose every target is a
@@ -68,7 +76,16 @@ the command line:
   `/tmp/build-123`, `/tmp/out_*.json`; not `/tmp` itself, not `/tmp/sub/x` or
   `/tmp/l/../x`, no trailing `/`, no `$VAR`, not `$TMPDIR` or another temp
   directory, a glob only after literal text) is a command cleaning up its own
-  scratch files, and runs. The rest of the line is still checked.
+  scratch files, and runs. The rest of the line is still checked. The
+  exception applies only to a line the shell runs as written: none of `$`
+  (which includes `$'…'`), a backtick, a heredoc, `<(…)`, `eval` or a shell's
+  `-c`. On any other line every `rm` asks.
+- **Deleting files from an inline program:** `python3 -c`, `node -e` /
+  `--eval`, `bun -e`, `deno eval`, `perl -e`, `ruby -e`, `php -r`, or an
+  interpreter fed a heredoc, whose program calls a file API that deletes
+  (`shutil.rmtree`, `os.remove`, `Path.unlink`, `fs.rmSync`, `fs.rm`,
+  `FileUtils.rm_rf`, `File.delete`, `unlink`, `rmdir`, or `"rm"` handed to a
+  subprocess). `python -c 'print(1)'` runs unasked.
 - **Throwing away work in git:** `git reset --hard`, `git clean -f`,
   `git checkout -- …` / `git restore`, `git stash drop|clear`, `git branch -D`,
   `git push --force`, deleting a remote branch.
@@ -94,6 +111,13 @@ the command line:
   `bitcoin-cli send…`.
 - **A command too long to read:** over 16,000 characters. It is asked about
   without being checked against the list.
+- **A command whose program it cannot read:** the program is a variable or
+  another command's output (`$X …`, `"$(…)" …`, a glob such as `/bin/r?`), a
+  `bash -c` or `eval` is handed text the shell fills in when it runs
+  (`bash -c "$CMD"`, `eval "$(…)"`), a shell reads its program from a file or
+  another command (`bash < x.sh`, `bash <(curl …)`, `source <(…)`), the
+  `bash -c` layers go deeper than three, or a `$'…'` cannot be decoded. So
+  `eval "$(ssh-agent -s)"` and `"$EDITOR" notes.md` ask in Auto.
 - **Anything on a warnlist you wrote** (`AGENTOS_SAFE_BIN_WARN`). The built-in
   warnlist does not add to this list for your own turns: the entries above
   cover what it names, without its false alarms (`docker run --rm`, a commit
@@ -110,11 +134,14 @@ a command with nothing to remember leaves **Always allow** out, rather than
 offer an answer that is taken and then asked for again.
 
 The list is a set of patterns over the command text, not an understanding of
-what the command does. It will miss a destructive command it has no pattern
-for (a script that deletes, a tool with its own delete verb), and it asks
-about a harmless command that mentions one of these words. A plain `git push`
-and a redirect that overwrites a file (`> file`) are not on it. If a miss
-would be costly, use `ask`.
+what the command does, and the reading above is of words and quotes, not a
+full shell parser. It is a safety net, not a sandbox. It will miss a
+destructive command it has no pattern for (a script that deletes, a tool with
+its own delete verb, a program run by one it does not know as a wrapper),
+and it asks about a harmless command that mentions one of these words. A
+plain `git push` and a redirect that overwrites a file (`> file`) are not on
+it. If a miss would be costly, use `ask`, or keep the
+[sandbox](#sandbox-posture) on.
 
 Under Bypass none of these ask, and a command-line transfer is an ordinary
 command there: only a skill command that signs with a wallet key counts as
