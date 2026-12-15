@@ -170,6 +170,10 @@ class FakeRuntime:
         return {"agent_id": agent_id, "probe": "ok", "version": "fake-1"}
 
 
+#: Not a test's patched ``os.open``.
+_REAL_OPEN = os.open
+
+
 def unblock_fifo_after(path: Path, seconds: float) -> threading.Event:
     """Open *path* for writing after *seconds*, so a reader stuck on the FIFO
     returns and the test fails instead of hanging. Set the event to cancel."""
@@ -179,7 +183,7 @@ def unblock_fifo_after(path: Path, seconds: float) -> threading.Event:
         if done.wait(seconds):
             return
         try:
-            os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+            os.close(_REAL_OPEN(path, os.O_WRONLY | os.O_NONBLOCK))
         except OSError:
             pass
 

@@ -321,9 +321,11 @@ async def test_a_fifo_swapped_in_is_refused_while_the_gateway_keeps_running(
         pic.write_bytes(PNG)
         target = str(pic.resolve())
         real_open = os.open
+        swapped: list[bool] = []
 
         def _open(path, flags, *args, **kwargs):
-            if str(path) == target and not flags & os.O_CREAT:
+            if str(path) == target and not swapped:
+                swapped.append(True)
                 # The file changes between the checks and the read, and the
                 # disk is slow: neither may hold up the event loop.
                 pic.unlink()
