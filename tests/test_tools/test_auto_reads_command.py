@@ -782,6 +782,39 @@ CALLBACKS_WORD_LISTS_AND_HISTORY: tuple[str, ...] = (
     _A_HISTORY_FILE + "history -r ~/h; builtin fc -ls",
 )
 
+_A_MULTI_LINE_RECORD = "printf 'a\\nr\"\"m --rec ~/p\\n#' | "
+_AN_ALIAS_FILE = "printf 'z=%s\\n' 'r\"\"m --rec ~/p' > ~/l; shopt -s expand_aliases; "
+_HISTORY_AND_A_DASH_FILE = "set -o history\nxm --rec ~/p\n: > ./-; "
+#: A callback that holds a ``#`` (a newline in the words bash appends ends
+#: the comment), an ``fc -e`` value that may expand to ``-``, and ``alias``
+#: words filled in when the command runs.
+COMMENTS_GLOBS_AND_RUNTIME_ALIASES: tuple[str, ...] = (
+    _A_MULTI_LINE_RECORD + "mapfile -d X -C ': #' -c 1 a",
+    "mapfile -d X -C ': #' -c 1 a <<< $'a\\nr\"\"m --rec ~/p\\n#'",
+    "compgen -C ': #' $'x\\nr\"\"m --rec ~/p\\n#'",
+    _A_MULTI_LINE_RECORD + "mapfile -d '' -C 'echo #' -c 1 a",
+    _A_MULTI_LINE_RECORD + "readarray -d X -C ':;#' -c 1 a",
+    "printf 'a\\nr\"\"m --rec ~/p\\n#' > ~/l; mapfile -d '' -C 'printf %s #' -c 1 a < ~/l",
+    "complete -F 'f #' x",
+    _HISTORY_AND_A_DASH_FILE + 'fc -l -e [-] xm=r""m',
+    _HISTORY_AND_A_DASH_FILE + 'fc -l -e ? xm=r""m',
+    ": > ./-; fc -l -e [-]",
+    "fc -l -e '[-]'",
+    "fc -l -e *",
+    "fc -l -e{-,}",
+    "fc -l -e ~",
+    "fc -l -e ''",
+    _AN_ALIAS_FILE + 'x=$(cat ~/l); alias "$x"\nz',
+    "shopt -s expand_aliases; mapfile -C alias -c 1 a <<< 'z=r\"\"m --rec ~/p'\nz",
+    _AN_ALIAS_FILE + "mapfile -C alias -c 1 a < ~/l\nz",
+    'alias "$x"',
+    "alias $(cat f)",
+    "alias <(:)",
+    "alias *",
+    "alias {a,b}",
+    "mapfile -C 'alias --' -c 1 a < f",
+)
+
 #: Code a variable hands to a program: an exported function, a prompt, a
 #: helper, a startup script, or a value a later expansion evaluates.
 CODE_IN_VARIABLES: tuple[str, ...] = (
@@ -1002,6 +1035,7 @@ NOT_READ_BEFORE: tuple[str, ...] = (
     + TRAP_AND_ALIAS_FORMS
     + BUILTINS_THAT_RUN_GIVEN_TEXT
     + CALLBACKS_WORD_LISTS_AND_HISTORY
+    + COMMENTS_GLOBS_AND_RUNTIME_ALIASES
     + CODE_IN_VARIABLES
 )
 
@@ -1056,6 +1090,14 @@ FAIL_CLOSED_ORDINARY: tuple[str, ...] = (
     "fc -ln 1 5",
     "fc -lr",
     "fc -l -e vi",
+    "fc -l -e /usr/bin/vim",
+    "fc -l -e 'vi'",
+    "alias",
+    "alias -p",
+    "alias ll",
+    "alias ll gs",
+    "alias ll='ls -l'",
+    "alias ll='ls -l'; ll",
     "mapfile -C 'printf %s' -c 1 a <<< x",
     "complete -F _git git",
     "compgen -C 'my-completer' x",

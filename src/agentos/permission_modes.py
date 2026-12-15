@@ -1821,9 +1821,14 @@ def _read_aliases(args: list[_Word], depth: int, reading: _Reading) -> None:
     :func:`_read_command`). VALUE is also read on its own, which covers a NAME
     used in a later command line of the same shell. A VALUE that ends in a
     blank makes the shell expand the next word as an alias too, which is not
-    read here, so it cannot be read.
+    read here, so it cannot be read. A word filled in when the command runs
+    (``$``, a substitution, a glob, braces) may be any ``NAME=VALUE``, so it
+    cannot be read; a plain word without ``=`` only prints that alias.
     """
     for word in args:
+        if word.unknown or word.runs or word.process or word.globs or word.braces:
+            reading.ask(_CANNOT_READ)
+            continue
         name, equals, value = word.text.partition("=")
         if not equals:
             continue
@@ -1901,8 +1906,13 @@ def _read_callback(value: _Word, depth: int, reading: _Reading) -> None:
     runs (an index and a line, or a command and words), into one command line.
     A process substitution, text the line does not show, stands in for those
     words, so a callback that runs its arguments as code or as a script
-    (``eval``, ``source``, ``.``, ``sh -c``) cannot be read.
+    (``eval``, ``source``, ``.``, ``sh -c``) cannot be read. A ``#`` may start
+    a comment that a newline in those words ends, so a callback holding one
+    cannot be read either.
     """
+    if "#" in value.text:
+        reading.ask(_CANNOT_READ)
+        return
     text = value.text + " <(:)"
     _read_payload(_Word(text=text, unknown=value.unknown), depth, reading, whole=True)
 
@@ -1936,12 +1946,18 @@ def _read_completion(args: list[_Word], depth: int, reading: _Reading) -> None:
             reading.ask(_CANNOT_READ)
 
 
+#: An ``fc -e`` value read as written: no glob, brace, quote, ``$`` or ``~``.
+_PLAIN_EDITOR = re.compile(r"[\w./+:=@%,-]+")
+
+
 def _read_fc(args: list[_Word], depth: int, reading: _Reading) -> None:
     """``fc`` runs lines from history (``-s``, or what an editor, ``-e`` or
     ``$FCEDIT``, leaves) unless it lists them (``-l``), so it cannot be read.
 
-    Claim: bash checks ``-s`` and ``-e -`` before ``-l``, so either one (or an
-    ``-e`` value filled in when the command runs) runs history even with ``-l``.
+    Claim: bash checks ``-s`` and ``-e -`` before ``-l``, so either one runs
+    history even with ``-l``. An ``-e`` value that is not a plain word (a
+    glob, braces, a quoted special character, a value filled in when the
+    command runs) may expand to ``-``, so it cannot be read.
     """
     options = _builtin_options(args, "e", "lnrs")
     if options is None or not any(letter == "l" for letter, _ in options):
@@ -1949,7 +1965,15 @@ def _read_fc(args: list[_Word], depth: int, reading: _Reading) -> None:
         return
     for letter, value in options:
         if letter == "s" or (
-            letter == "e" and value is not None and (value.unknown or value.text == "-")
+            letter == "e"
+            and value is not None
+            and (
+                value.unknown
+                or value.globs
+                or value.braces
+                or value.text == "-"
+                or not _PLAIN_EDITOR.fullmatch(value.text)
+            )
         ):
             reading.ask(_CANNOT_READ)
 
