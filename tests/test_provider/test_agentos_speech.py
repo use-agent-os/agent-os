@@ -71,6 +71,7 @@ async def test_transcribe_without_a_language_sends_no_query() -> None:
     [
         (401, "invalid_api_key", "unknown or revoked"),
         (402, "insufficient_balance", "balance is too low"),
+        (403, "service_disabled", "switched off for this"),
         (413, "audio_too_large", "too large"),
     ],
 )

@@ -1117,6 +1117,22 @@ mode** choice (Default, Ask, Auto, Bypass permissions) sets the mode for chats
 from this browser; Default follows `permissions.mode`. Send is disabled, with the reason, while an attachment is still
 uploading.
 
+**Voice input.** The microphone button left of Send turns speech into text. It
+is switched on when the gateway has an AgentOS Connect API key: create one at
+[connect.useagentos.dev/api-keys](https://connect.useagentos.dev/api-keys) and
+add it as `AGENTOS_API_KEY` in Settings › Environment; the button turns on the
+next time a chat opens. Click it to start: the text field becomes a live
+waveform that moves as you speak, with the time recorded so far. The check
+button, or Ctrl/⌘+Enter, stops and transcribes; the cross, or Escape, discards
+the take. The text is added after whatever is already in the composer, so you
+can read it over before sending. A take ends by itself after five minutes, and
+switching sessions discards it. The browser asks for microphone access the
+first time, and only offers it on HTTPS or localhost: on a console reached
+over plain HTTP by address the button says so instead of recording. Recordings
+go through your gateway to the AgentOS speech service and are paid from the
+key's balance; if the balance is too low, the key was revoked, or Speech is
+switched off for that key in Connect, the console says which.
+
 Type `/` at the start for the slash command menu (arrow keys, Enter, Escape).
 Only commands the gateway lists run; any other text starting with `/` (a file
 path, say) is sent as a message. Start a message with `//` to send a leading

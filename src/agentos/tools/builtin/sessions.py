@@ -1164,15 +1164,19 @@ async def _yield_inline(ctx: ToolContext, timeout_seconds: int) -> str:
             "items": {"type": "string"},
             "description": (
                 "runtime=acp: paths of files to hand the harness with the task (relative paths "
-                "are read from the agent workspace). Images go inline, other files as links "
-                "to a named copy the harness can read."
+                "are read from the agent workspace). Images are read when you spawn and go "
+                "inline (up to 10 MB each, larger ones as links); other files go as links the "
+                "harness opens itself. At most 10 files and 60 MB per spawn."
             ),
         },
         "forward_attachments": {
             "type": "boolean",
             "description": (
                 "runtime=acp: also hand the harness the files attached to the message this "
-                "turn answers (images, documents the user sent). Default true."
+                "turn answers (images, documents the user sent). Default true in a chain the "
+                "owner started (console, CLI, own direct message); false, and true refused, "
+                "for a message from anyone else (channel contact, API, hook, agent "
+                "connection, scheduled job): name the files in attachments instead."
             ),
         },
         "output_schema": {
@@ -1216,7 +1220,7 @@ async def sessions_spawn(
     retry_of: str | None = None,
     peers: bool = False,
     attachments: list[str] | None = None,
-    forward_attachments: bool = True,
+    forward_attachments: bool | None = None,
 ) -> str:
     if retry_of is not None and retry_of.strip():
         return await _spawn_retry(
@@ -1282,7 +1286,7 @@ async def _spawn_retry(
     setup_approval_id: str | None,
     peers: bool,
     attachments: list[str] | None = None,
-    forward_attachments: bool = True,
+    forward_attachments: bool | None = None,
 ) -> str:
     """``sessions_spawn(retry_of=...)``: the next attempt of a child (``spawn_retry``)."""
     from agentos.tools.builtin import spawn_retry
@@ -1400,7 +1404,7 @@ async def _spawn(
     reuse_worktree: dict[str, Any] | None = None,
     peers: bool = False,
     attachments: list[str] | None = None,
-    forward_attachments: bool = True,
+    forward_attachments: bool | None = None,
 ) -> str:
     if not task:
         raise ToolError("Task must not be empty")

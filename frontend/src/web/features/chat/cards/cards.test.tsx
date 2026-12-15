@@ -29,6 +29,14 @@ vi.mock('lightweight-charts', () => {
   }
 })
 
+// The composer asks the gateway whether voice input is on; this file counts
+// the artifact requests and their credentials, so that question is answered
+// here.
+vi.mock('@/lib/voice-input', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/voice-input')>()),
+  fetchVoiceAvailable: async () => false,
+}))
+
 const FIXTURES = 'src/views/chat/transcript/__fixtures__'
 const fixture = (path: string) => JSON.parse(readFileSync(`${FIXTURES}/${path}`, 'utf8')) as unknown
 

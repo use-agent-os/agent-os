@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  canRecord,
   fetchVoiceAvailable,
   formatElapsed,
   frameLevel,
@@ -144,5 +145,18 @@ describe('voice input · helpers', () => {
     expect(formatElapsed(0)).toBe('0:00')
     expect(formatElapsed(7_900)).toBe('0:07')
     expect(formatElapsed(83_000)).toBe('1:23')
+  })
+})
+
+describe('voice input · can this page record', () => {
+  it('is false where the browser hides the microphone API or has no recorder', () => {
+    // jsdom has neither, like a browser on plain HTTP off localhost.
+    expect(canRecord()).toBe(false)
+
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => {} } })
+    expect(canRecord()).toBe(false)
+
+    vi.stubGlobal('MediaRecorder', class {})
+    expect(canRecord()).toBe(true)
   })
 })

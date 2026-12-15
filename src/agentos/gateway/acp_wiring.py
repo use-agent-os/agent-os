@@ -10,6 +10,7 @@ always boots.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import os
@@ -248,6 +249,7 @@ async def start_acp(config: Any, *, session_manager: Any) -> AcpSessionManager |
         reaped = await reap_stale_leases(config)
         if reaped:
             log.info("acp.wiring.reaped", count=reaped)
+        await _sweep_spawn_snapshots(config)
         manager = build_acp_manager(config, session_manager=session_manager)
     except Exception:  # noqa: BLE001 - ACP must never block gateway boot
         log.warning("acp.wiring.start_failed", exc_info=True)
@@ -267,6 +269,23 @@ async def start_acp(config: Any, *, session_manager: Any) -> AcpSessionManager |
         reason=manager.unavailable_reason,
     )
     return manager
+
+
+async def _sweep_spawn_snapshots(config: Any) -> None:
+    """Delete the image copies of spawns a crashed gateway had queued.
+
+    Before the manager is published, so no spawn of this process is staging.
+    """
+    from agentos.acp.attachments import sweep_spawn_snapshots
+    from agentos.paths import media_root_from_config
+
+    try:
+        swept = await asyncio.to_thread(sweep_spawn_snapshots, media_root_from_config(config))
+    except Exception:  # noqa: BLE001 - a failed sweep must not take ACP down
+        log.warning("acp.wiring.snapshot_sweep_failed", exc_info=True)
+        return
+    if swept:
+        log.info("acp.wiring.snapshots_swept", count=swept)
 
 
 async def stop_acp(manager: AcpSessionManager | None = None) -> None:
