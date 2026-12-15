@@ -138,10 +138,13 @@ the command line:
   - a `bash -c`, `eval`, `trap`, `alias`, `mapfile`/`readarray -C` or
     `compgen`/`complete -C`/`-F` is handed text the shell fills in when it
     runs (`bash -c "$CMD"`, `eval "$(…)"`), or text that leaves a quote open;
-    otherwise that text is read as a command line;
+    otherwise that text is read as a command line; a `-C`/`-F` callback is
+    read with the words bash appends to it, so a callback that runs its
+    arguments (`-C eval`, `-C source`) asks;
   - a bash builtin rebinds a name or replays a line: `hash -p`, `enable -f` or
-    `-n`, `bind -x`, `history -s`, `fc` other than `fc -l`, and a
-    `compgen`/`complete -W` word list holding `$` or a backtick; options to
+    `-n`, `bind -x`, `history -s`, `-r` or `-n`, `fc` other than `fc -l`, `fc`
+    with `-s` or `-e -` even beside `-l`, and a `compgen`/`complete -W` word
+    list holding `$`, a backtick, `<(` or `>(`; options to
     these that cannot be read in full (`mapfile $OPTS a`) ask too;
   - a shell, `source` or interpreter reads its program from stdin that is not
     its own heredoc: a pipe (`… | sh`, also behind a wrapper the reading does

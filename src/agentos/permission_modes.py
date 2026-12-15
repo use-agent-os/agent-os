@@ -1891,7 +1891,20 @@ def _read_builtin_text(
         if letter in asks:
             reading.ask(_CANNOT_READ)
         elif letter in read and value is not None:
-            _read_payload(value, depth, reading, whole=True)
+            _read_callback(value, depth, reading)
+
+
+def _read_callback(value: _Word, depth: int, reading: _Reading) -> None:
+    """Read a callback bash runs as a command line with words of its own appended.
+
+    Claim: bash pastes the callback, a blank and words known only when it
+    runs (an index and a line, or a command and words), into one command line.
+    A process substitution, text the line does not show, stands in for those
+    words, so a callback that runs its arguments as code or as a script
+    (``eval``, ``source``, ``.``, ``sh -c``) cannot be read.
+    """
+    text = value.text + " <(:)"
+    _read_payload(_Word(text=text, unknown=value.unknown), depth, reading, whole=True)
 
 
 def _read_mapfile(args: list[_Word], depth: int, reading: _Reading) -> None:
@@ -1903,8 +1916,9 @@ def _read_completion(args: list[_Word], depth: int, reading: _Reading) -> None:
     """Read what ``compgen``/``complete`` run to make completions.
 
     Claim: ``-C COMMAND`` runs COMMAND, with words added, as a command line,
-    and ``-F NAME`` calls NAME; both are read. ``-W WORDLIST`` is expanded
-    again, so a ``$`` or backtick in it (or a value filled in when the command
+    and ``-F NAME`` calls NAME with words added; both are read
+    (:func:`_read_callback`). ``-W WORDLIST`` is expanded again, so a ``$``,
+    backtick, ``<(`` or ``>(`` in it (or a value filled in when the command
     runs) may be a substitution, and it cannot be read.
     """
     options = _builtin_options(args, "oAGWFCXPSV", "abcdefgjksuvprDEI")
@@ -1915,24 +1929,36 @@ def _read_completion(args: list[_Word], depth: int, reading: _Reading) -> None:
         if value is None:
             continue
         if letter in "CF":
-            _read_payload(value, depth, reading, whole=True)
-        elif letter == "W" and (value.unknown or "$" in value.text or "`" in value.text):
+            _read_callback(value, depth, reading)
+        elif letter == "W" and (
+            value.unknown or any(mark in value.text for mark in ("$", "`", "<(", ">("))
+        ):
             reading.ask(_CANNOT_READ)
 
 
 def _read_fc(args: list[_Word], depth: int, reading: _Reading) -> None:
     """``fc`` runs lines from history (``-s``, or what an editor, ``-e`` or
-    ``$FCEDIT``, leaves) unless it lists them (``-l``), so it cannot be read."""
+    ``$FCEDIT``, leaves) unless it lists them (``-l``), so it cannot be read.
+
+    Claim: bash checks ``-s`` and ``-e -`` before ``-l``, so either one (or an
+    ``-e`` value filled in when the command runs) runs history even with ``-l``.
+    """
     options = _builtin_options(args, "e", "lnrs")
-    if options is None or "l" not in {letter for letter, _ in options}:
+    if options is None or not any(letter == "l" for letter, _ in options):
         reading.ask(_CANNOT_READ)
+        return
+    for letter, value in options:
+        if letter == "s" or (
+            letter == "e" and value is not None and (value.unknown or value.text == "-")
+        ):
+            reading.ask(_CANNOT_READ)
 
 
 #: bash builtins that run, or bind a name to, text or a program given to them:
 #: name -> reader of their arguments. ``hash -p`` binds a name to any program,
 #: like an alias; ``enable -f``/``-n`` loads a builtin or hands its name to a
 #: program on ``PATH``; ``bind -x`` binds a key to a command; ``history -s``
-#: stores a line ``fc`` may run.
+#: stores, and ``-r``/``-n`` read from a file, lines ``fc`` may run.
 _RUNS_GIVEN_TEXT: dict[str, Callable[[list[_Word], int, _Reading], None]] = {
     "trap": _read_trap,
     "alias": _read_aliases,
@@ -1951,7 +1977,7 @@ _RUNS_GIVEN_TEXT: dict[str, Callable[[list[_Word], int, _Reading], None]] = {
         args, reading, depth, takes_value="mqufrx", flags="lpPsSvVX", asks="x"
     ),
     "history": lambda args, depth, reading: _read_builtin_text(
-        args, reading, depth, takes_value="d", flags="canrwps", asks="s"
+        args, reading, depth, takes_value="d", flags="canrwps", asks="snr"
     ),
 }
 

@@ -734,6 +734,54 @@ BUILTINS_THAT_RUN_GIVEN_TEXT: tuple[str, ...] = (
     "mapfile $OPTS a",
 )
 
+_A_HISTORY_FILE = "printf '%s\\n' 'r\"\"m --rec ~/p' > ~/h; "
+#: A callback bash runs with words of its own appended, a completion word
+#: list with a process substitution, and ``fc``/``history`` forms that run
+#: history even beside ``-l``.
+CALLBACKS_WORD_LISTS_AND_HISTORY: tuple[str, ...] = (
+    "mapfile -C eval -c 1 a <<< ';r\"\"m --rec ~/p'",
+    "readarray -t -C eval -c1 a <<< ';r\"\"m --rec ~/p'",
+    "mapfile -tCeval -c1 a <<< ';r\"\"m --rec ~/p'",
+    "compgen -C eval ';r\"\"m --rec ~/p'",
+    "compgen -C 'eval :' ';r\"\"m --rec ~/p'",
+    "printf '%s\\n' ';r\"\"m --rec ~/p' > ~/l; mapfile -C eval -c 1 a < ~/l",
+    "builtin mapfile -C eval -c 1 a <<< ';r\"\"m --rec ~/p'",
+    "command readarray -C eval -c 1 a <<< ';r\"\"m --rec ~/p'",
+    'bash -c "mapfile -C eval -c 1 a <<< \';r\\"\\"m --rec ~/p\'"',
+    "mapfile -C 'command eval' -c 1 a <<< ';r\"\"m --rec ~/p'",
+    "mapfile -C 'builtin eval' -c 1 a <<< ';r\"\"m --rec ~/p'",
+    "compgen -A function -C eval ';r\"\"m --rec ~/p'",
+    "mapfile -C source -c 1 a <<< x",
+    "mapfile -C 'sh -c' -c 1 a <<< x",
+    "complete -C . x",
+    "complete -F eval x",
+    "compgen -W '<(r\"\"m --rec ~/p)' x",
+    "compgen -W '>(r\"\"m --rec ~/p)' x",
+    'compgen -W "<(r\\"\\"m --rec ~/p)" x',
+    "fc -ls",
+    "fc -l -s",
+    "fc -sl",
+    "fc -l -e -",
+    "fc -le -",
+    "fc -l -e-",
+    "fc -lne - -1",
+    'fc -l -e "$E"',
+    "builtin fc -ls",
+    "history -r ~/h; fc -l",
+    "history -n ~/h",
+    "HISTFILE=~/h; history -r",
+    "history -rw",
+    _A_HISTORY_FILE + "history -r ~/h; fc -ls",
+    _A_HISTORY_FILE + "history -r ~/h; fc -l -s",
+    _A_HISTORY_FILE + "history -r ~/h; fc -sl",
+    _A_HISTORY_FILE + "history -r ~/h; fc -l -e -",
+    _A_HISTORY_FILE + "history -r ~/h; fc -le -",
+    _A_HISTORY_FILE + "set -o history; history -r ~/h; fc -ls",
+    _A_HISTORY_FILE + "history -n ~/h; fc -l -s",
+    _A_HISTORY_FILE + "HISTFILE=~/h; history -r; fc -ls",
+    _A_HISTORY_FILE + "history -r ~/h; builtin fc -ls",
+)
+
 #: Code a variable hands to a program: an exported function, a prompt, a
 #: helper, a startup script, or a value a later expansion evaluates.
 CODE_IN_VARIABLES: tuple[str, ...] = (
@@ -953,6 +1001,7 @@ NOT_READ_BEFORE: tuple[str, ...] = (
     + SHELL_BEHIND_A_PROGRAM
     + TRAP_AND_ALIAS_FORMS
     + BUILTINS_THAT_RUN_GIVEN_TEXT
+    + CALLBACKS_WORD_LISTS_AND_HISTORY
     + CODE_IN_VARIABLES
 )
 
@@ -1004,6 +1053,16 @@ FAIL_CLOSED_ORDINARY: tuple[str, ...] = (
     "bind -p",
     "history 20",
     "fc -l -10",
+    "fc -ln 1 5",
+    "fc -lr",
+    "fc -l -e vi",
+    "mapfile -C 'printf %s' -c 1 a <<< x",
+    "complete -F _git git",
+    "compgen -C 'my-completer' x",
+    "compgen -W 'a b (c)' x",
+    "history -c",
+    "history -a",
+    "history -w",
     "kubectl apply -f - <<'EOF'\nkind: X\nEOF",
     "gh pr create --title x --body-file - <<'EOF'\nbody\nEOF",
 )
@@ -1254,6 +1313,7 @@ FAIL_CLOSED_THROUGH_THE_TOOL: tuple[str, ...] = (
     "(python3 -W ignore) <<'E'\nimport shutil; shutil.rmtree('build')\nE",
     ": > \"$(r''m --rec build)\"",
     "mapfile -C 'r\"\"m --rec build;:' -c 1 a <<< x",
+    "mapfile -C eval -c 1 a <<< ';r\"\"m --rec build'",
 )
 
 
