@@ -565,24 +565,28 @@ def test_a_read_only_command_is_still_a_read(command: str) -> None:
 
 # ── cost ─────────────────────────────────────────────────────────────────────
 
-#: Longest a line built against the classifier may take, best of three runs.
-#: One bound for every cost test. CI runners are about twice as slow as a
-#: developer machine and can be busy, so the bound leaves room for that; a
-#: reading that went back to retrying from every word is far slower still.
-#: Windows runners are slower again: there the best runs measured 0.350 s
-#: (repeated pipes) and 0.301 s (variables a program runs), while main took
-#: 0.8-1.6 s on such lines, so Windows gets a looser bound.
-MAX_CLASSIFY_SECONDS = 0.75 if sys.platform == "win32" else 0.25
-_RUNS = 3
+#: Most CPU time a line built against the classifier may take, best of five
+#: runs. One bound for every cost test. The clock is the CPU time of this
+#: thread (of the process where a thread clock is missing), not wall time:
+#: on a shared CI runner wall time also counts the time other jobs hold the
+#: CPU, and lines that take 0.05-0.08 s locally measured 0.28-0.30 s there.
+#: CPU time ignores that contention, so the bound can stay well under what
+#: the super-linear readings this guards against cost: 0.8-1.6 s on fast
+#: hosts for the lines below, and no end at all for the first kubectl rule.
+#: Windows clocks tick coarsely and its runners are slower, so it gets a
+#: looser bound.
+MAX_CLASSIFY_SECONDS = 1.5 if sys.platform == "win32" else 0.5
+_RUNS = 5
+_cpu_clock: Callable[[], float] = getattr(time, "thread_time", time.process_time)
 
 
 def _timings(read: Callable[[], object]) -> list[float]:
-    """Seconds *read* took on each of a few runs, fastest first."""
+    """CPU seconds *read* took on each of a few runs, fastest first."""
     took = []
     for _ in range(_RUNS):
-        started = time.perf_counter()
+        started = _cpu_clock()
         read()
-        took.append(time.perf_counter() - started)
+        took.append(_cpu_clock() - started)
     return sorted(took)
 
 
