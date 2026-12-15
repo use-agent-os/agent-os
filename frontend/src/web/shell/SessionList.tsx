@@ -1,6 +1,5 @@
 import {
   ChevronRight,
-  Filter,
   GripVertical,
   MessagesSquare,
   MoreHorizontal,
@@ -64,9 +63,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/web/components/ui/dropdown-menu'
@@ -77,7 +73,6 @@ import { exportSessionMarkdown } from './session-actions'
 import { SESSIONS_QUERY_KEY, useSessionsList } from './session-data'
 import {
   PINS_KEY,
-  filterOptions,
   groupSessions,
   hasActiveFilters,
   matchesFilters,
@@ -260,7 +255,6 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
   const rows = sessions.rows
   useAdoptLocalPins(rows, sessions.isSuccess, pinOrder)
   const pins = useMemo(() => orderPins(rows, pinOrder), [rows, pinOrder])
-  const options = useMemo(() => filterOptions(rows), [rows])
   const active = hasActiveFilters(filters)
   const tree = useMemo(() => nestSessions(rows), [rows])
   // A match stays under its parent: the parent is kept to carry it, and opened.
@@ -297,8 +291,6 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
               {rows.length}
             </span>
           ) : null}
-          <span className="flex-1" />
-          <FilterMenu filters={filters} options={options} onChange={setFilters} />
         </div>
         <label className="block">
           <span className="sr-only">{t('webShell.sessionsFilter')}</span>
@@ -406,11 +398,6 @@ function filterChips(filters: SessionFilters) {
       key: 'agent',
       label: t('webShell.sessionsFilterChipAgent', { value: filters.agent }),
     })
-  if (filters.channel)
-    chips.push({
-      key: 'channel',
-      label: t('webShell.sessionsFilterChipChannel', { value: filters.channel }),
-    })
   return chips
 }
 
@@ -437,57 +424,6 @@ function ActiveFilters({ filters, onClear }: { filters: SessionFilters; onClear:
         {t('webShell.sessionsClearFilters')}
       </Button>
     </div>
-  )
-}
-
-function FilterMenu({
-  filters,
-  options,
-  onChange,
-}: {
-  filters: SessionFilters
-  options: { agents: string[]; channels: string[] }
-  onChange: (patch: Partial<SessionFilters>) => void
-}) {
-  const group = (
-    key: 'agent' | 'channel',
-    label: string,
-    values: string[],
-    name: (v: string) => string = (v) => v,
-  ) => (
-    <>
-      <DropdownMenuLabel>{label}</DropdownMenuLabel>
-      <DropdownMenuRadioGroup
-        value={filters[key] ?? ''}
-        onValueChange={(v) => onChange({ [key]: v || null })}
-      >
-        <DropdownMenuRadioItem value="">{t('webShell.sessionsFilterAny')}</DropdownMenuRadioItem>
-        {values.map((v) => (
-          <DropdownMenuRadioItem key={v} value={v}>
-            {name(v)}
-          </DropdownMenuRadioItem>
-        ))}
-      </DropdownMenuRadioGroup>
-    </>
-  )
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label={t('webShell.sessionsFilterMenu')}
-          className="pane-action"
-        >
-          <Filter />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="chat-menu max-h-96 overflow-y-auto">
-        {group('agent', t('webShell.sessionsFilterAgent'), options.agents)}
-        <DropdownMenuSeparator />
-        {group('channel', t('webShell.sessionsFilterChannel'), options.channels)}
-      </DropdownMenuContent>
-    </DropdownMenu>
   )
 }
 

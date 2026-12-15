@@ -59,13 +59,15 @@ export function matchesFilters(row: SessionRow, filters: SessionFilters): boolea
       sessionTitle(row),
       String(row.derived_title || row.derivedTitle || ''),
       row.key,
+      // The row shows both, and neither has to be in its key.
+      sessionAgent(row),
+      sessionChannel(row),
       // A nested row is shown by its label, so the label is searchable too.
       (sessionParent(row) && sessionRowLabel(row)) || '',
     ]
     if (!haystack.some((value) => value.toLowerCase().includes(q))) return false
   }
   if (filters.agent && sessionAgent(row) !== filters.agent) return false
-  if (filters.channel && sessionChannel(row) !== filters.channel) return false
   return true
 }
 
@@ -199,20 +201,4 @@ export function groupSessions(
     sections.push({ id, nodes: buckets[id]! })
   }
   return sections.filter((s) => s.nodes.length > 0)
-}
-
-/** Distinct values for the filter menu, from the loaded rows. */
-export function filterOptions(rows: readonly SessionRow[]): {
-  agents: string[]
-  channels: string[]
-} {
-  const agents = new Set<string>()
-  const channels = new Set<string>()
-  for (const row of rows) {
-    const agent = sessionAgent(row)
-    if (agent) agents.add(agent)
-    channels.add(sessionChannel(row))
-  }
-  const sorted = (s: Set<string>) => [...s].sort()
-  return { agents: sorted(agents), channels: sorted(channels) }
 }

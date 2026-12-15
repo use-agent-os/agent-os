@@ -2,11 +2,10 @@
 export interface SessionFilters {
   text: string
   agent: string | null
-  channel: string | null
 }
 
-export const NO_FILTERS: SessionFilters = { text: '', agent: null, channel: null }
+export const NO_FILTERS: SessionFilters = { text: '', agent: null }
 
 export function hasActiveFilters(filters: SessionFilters): boolean {
-  return Boolean(filters.text.trim() || filters.agent || filters.channel)
+  return Boolean(filters.text.trim() || filters.agent)
 }
