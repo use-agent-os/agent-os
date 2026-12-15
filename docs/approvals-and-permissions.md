@@ -83,7 +83,10 @@ that reads its program from stdin (`bash <<EOF`, `sh -s`, `python3 -`,
 code a variable hands to a program (`PS4`, `PROMPT_COMMAND`, `EDITOR`,
 `PAGER`, `GIT_EXTERNAL_DIFF`, `GIT_SSH_COMMAND`, `LESSOPEN` and the like are
 read as commands; `BASH_ENV` and `ENV` as the script a shell sources). It
-goes up to three layers deep. The reading fails closed: where it meets shell
+goes up to three layers deep. A `~` the shell replaces with a directory
+(`~`, `~/x`, `~+`, `~-`, `~user`, `~2`, or after `=` or `:` in an assignment)
+is filled in at run time like `$HOME`: in the text one of these runs, or as a
+program with no `/` after it, the command asks. The reading fails closed: where it meets shell
 syntax it does not model exactly, the command asks (below). Auto asks before
 a command that matches one of these in either reading, wherever it appears in
 the command line:
