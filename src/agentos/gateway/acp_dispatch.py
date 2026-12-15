@@ -715,12 +715,14 @@ async def _projected_turn_stream(
             queue.put_nowait(projected)
 
     started = time.monotonic()
+    # Reading and copying the files is blocking IO: never on the event loop.
+    turn_attachments = await asyncio.to_thread(_turn_attachments, run, config, session)
     task = asyncio.create_task(
         manager.run_turn(
             session_key,
             peer_envelope.render_for_model(peer, run.message) if peer is not None else run.message,
             spec=spec,
-            attachments=_turn_attachments(run, config, session),
+            attachments=turn_attachments,
             on_event=_on_event,
         )
     )

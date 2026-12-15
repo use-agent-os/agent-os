@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import os
+import threading
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from agentos.acp.types import (
@@ -165,3 +168,20 @@ class FakeRuntime:
 
     async def doctor(self, agent_id: str) -> dict[str, Any]:
         return {"agent_id": agent_id, "probe": "ok", "version": "fake-1"}
+
+
+def unblock_fifo_after(path: Path, seconds: float) -> threading.Event:
+    """Open *path* for writing after *seconds*, so a reader stuck on the FIFO
+    returns and the test fails instead of hanging. Set the event to cancel."""
+    done = threading.Event()
+
+    def _writer() -> None:
+        if done.wait(seconds):
+            return
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+
+    threading.Thread(target=_writer, daemon=True).start()
+    return done

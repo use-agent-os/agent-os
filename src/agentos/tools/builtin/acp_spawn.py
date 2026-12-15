@@ -14,6 +14,7 @@ resume a harness session the requester (or one of its children) owns.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
@@ -37,6 +38,7 @@ from agentos.acp.types import AcpAgentNotAllowedError, AcpError
 from agentos.gateway.acp_wiring import acp_config_of, acp_state_dir
 from agentos.gateway.approval_custody import note_child_requester
 from agentos.gateway.routing import PARENT_COLLECTS_METADATA_KEY
+from agentos.paths import media_root_from_config
 from agentos.permission_modes import Verdict, public_mode_name
 from agentos.session.attempts import ATTEMPT_ORIGIN_KEY
 from agentos.session.keys import build_acp_session_key, is_acp_key, parse_agent_id
@@ -739,10 +741,11 @@ MAX_SPAWN_ATTACHMENT_BYTES = 60 * 1024 * 1024
 def _snapshot_image(path: Path, raw: str) -> bytes | None:
     """The bytes of the checked image at *path*, read now; ``None`` if too big.
 
-    Read here, right after the checks, and carried to the harness turn: the
-    turn never opens the path again, so a file swapped in later is not what
-    the harness gets. A link at *path* is refused, never followed; an image
-    over the inline cap is not read at all and goes as a file link.
+    Read here, right after the checks, and carried to the harness turn as a
+    snapshot file (:func:`stage_spawn_attachments`): the turn never opens the
+    path again, so a file swapped in later is not what the harness gets. A
+    link, FIFO or device at *path* is refused, never followed or waited on; an
+    image over the inline cap is not read at all and goes as a file link.
     """
     from agentos.acp.attachments import MAX_INLINE_IMAGE_BYTES, read_regular_file
 
@@ -763,10 +766,10 @@ def _snapshot_image(path: Path, raw: str) -> bytes | None:
 def _attachment_from_path(raw: str) -> dict[str, Any]:
     """A file the caller named, checked as ``read_file`` checks it.
 
-    An image the harness takes inline is read here and carried as bytes; any
-    other file goes as a path the harness opens with its own permissions.
+    An image the harness takes inline is read here (its bytes go to a snapshot
+    file once the child exists); any other file goes as a path the harness
+    opens with its own permissions.
     """
-    import base64
     import mimetypes
 
     from agentos.acp.attachments import INLINE_IMAGE_TYPES
@@ -785,11 +788,7 @@ def _attachment_from_path(raw: str) -> dict[str, Any]:
     if mime in INLINE_IMAGE_TYPES:
         payload = _snapshot_image(path, raw)
         if payload is not None:
-            return {
-                "type": mime,
-                "data": base64.b64encode(payload).decode("ascii"),
-                "name": path.name,
-            }
+            return {"type": mime, "data": payload, "name": path.name}
     kind = "image" if mime is not None and mime.startswith("image/") else "file"
     item: dict[str, Any] = {"type": kind, "path": str(path), "name": path.name}
     if mime:
@@ -836,7 +835,8 @@ def spawn_attachments(
     The files attached to the message the spawning turn answers (when
     :func:`forwards_turn_attachments`), then the files the caller named in
     *paths*. The gateway turns them into ACP prompt blocks when the child's
-    turn runs (``agentos.acp.attachments``).
+    turn runs (``agentos.acp.attachments``). Blocking file IO: call it off the
+    event loop.
     """
     if paths is not None and not isinstance(paths, list):
         raise ToolError("attachments must be a list of file paths")
@@ -854,6 +854,47 @@ def spawn_attachments(
         out.append(_attachment_from_path(raw))
         total += _attachment_bytes(out[-1])
         _check_spawn_bytes(total)
+    return out
+
+
+def stage_spawn_attachments(
+    items: list[dict[str, Any]], media_root: Path, session_id: str | None
+) -> list[dict[str, Any]]:
+    """*items* with every byte payload moved to a snapshot file.
+
+    The bytes go under the child session's own copy directory
+    (``acp.attachments.write_snapshot``) and the item keeps only the file's
+    name, so a queued spawn holds no attachment bytes. An item whose bytes
+    cannot be decoded or written becomes a short note for the harness.
+    Blocking file IO: call it off the event loop.
+    """
+    import base64
+    import binascii
+
+    from agentos.acp.attachments import SNAPSHOT_KEY, write_snapshot
+
+    out: list[dict[str, Any]] = []
+    for att in items:
+        data = att.get("data")
+        if not isinstance(data, (str, bytes, bytearray)):
+            out.append(att)
+            continue
+        name = str(att.get("name") or att.get("filename") or "attachment")
+        try:
+            payload = (
+                bytes(data)
+                if isinstance(data, (bytes, bytearray))
+                else base64.b64decode(data, validate=True)
+            )
+            snapshot = write_snapshot(media_root, session_id, payload)
+        except (binascii.Error, ValueError, OSError):
+            log.warning("acp.spawn.attachment_snapshot_failed", name=name, exc_info=True)
+            out.append({"type": "text", "text": f"[attachment unavailable: {name}]"})
+            continue
+        staged = {key: value for key, value in att.items() if key != "data"}
+        staged[SNAPSHOT_KEY] = snapshot
+        staged["size"] = len(payload)
+        out.append(staged)
     return out
 
 
@@ -917,7 +958,10 @@ async def spawn_acp_session(
     parent_session_key = ctx.session_key if ctx is not None else None
     parent_task_id = ctx.task_id if ctx is not None else None
     current_depth = (ctx.subagent_depth if ctx is not None else 0) or 0
-    task_attachments = spawn_attachments(ctx, attachments, forward=forward_attachments)
+    # The checks open files the agent names: blocking IO, never on the event loop.
+    task_attachments = await asyncio.to_thread(
+        spawn_attachments, ctx, attachments, forward=forward_attachments
+    )
     try:
         current_session = await mgr.get_current_session()
         if current_session is not None:
@@ -1159,7 +1203,7 @@ async def spawn_acp_session(
                         f"'{parent_session_key}'"
                     )
             create = getattr(mgr, "create", None) or getattr(mgr, "create_session")
-            await create(
+            child_row = await create(
                 session_key=session_key,
                 agent_id=owner_agent_id,
                 model=model,
@@ -1201,6 +1245,17 @@ async def spawn_acp_session(
         attempt_id=attempt.get("id") if attempt is not None else None,
         peer_exchange=peer_turn_of(ctx, sessions_tool._task_runtime),
     )
+    if task_attachments:
+        child_session_id = getattr(child_row, "session_id", None)
+        if child_session_id is None:
+            child_row = await mgr.get_session(session_key)
+            child_session_id = getattr(child_row, "session_id", None)
+        task_attachments = await asyncio.to_thread(
+            stage_spawn_attachments,
+            task_attachments,
+            media_root_from_config(gateway_config),
+            child_session_id,
+        )
     message_id = getattr(entry, "message_id", None)
     # Never the session's cached route: a later turn must not inherit this sender.
     enqueue_kwargs: dict[str, Any] = {

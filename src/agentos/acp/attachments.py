@@ -20,6 +20,12 @@ through. An image named only by ``path`` is never read here: the bytes a
 harness gets inline are the ones checked and read when the item was made
 (``acp_spawn._attachment_from_path``), so such an item goes as a file link the
 harness opens with its own permissions.
+
+A spawn does not queue those bytes: it writes them to a snapshot file under
+the child session's own directory (:func:`write_snapshot`) and the queued item
+names only that file (``_snapshot``), which is read back here from inside that
+directory and nowhere else. Every file is opened through
+:func:`read_regular_file`, and the conversion runs off the event loop.
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ import os
 import re
 import shutil
 import stat
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +65,12 @@ MAX_TURN_ATTACHMENT_BYTES = 60 * 1024 * 1024
 #: Copies made without a session to charge them to.
 _UNSCOPED_DIR = "_unscoped"
 _SAFE_SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+#: Subdirectory of a session's copy directory that holds spawn snapshots.
+_SNAPSHOT_DIR = "spawn"
+#: Key of a queued item naming its snapshot file (only the gateway writes it:
+#: ``validate_attachments`` drops ``_``-prefixed keys from client items).
+SNAPSHOT_KEY = "_snapshot"
+_SNAPSHOT_NAME = re.compile(r"^[0-9a-f]{32}$")
 _ACP_KINDS = frozenset({"image", "text", "file", "resource_link", "link"})
 _MAX_NAME = 120
 _UNSAFE_NAME = re.compile(r"[^\w.\- ()\[\]+@,]")
@@ -83,11 +96,18 @@ def _safe_name(name: Any, mime: str | None) -> str:
 def read_regular_file(path: str | os.PathLike[str], limit: int) -> bytes | None:
     """The bytes of the regular file at *path*, or ``None``.
 
-    A link in the last place is not followed, and the size is read from the
-    open file before any byte is: a file over *limit* (or one that grows past
-    it) is never read in.
+    A link in the last place is not followed, and the open does not wait (a
+    FIFO or device opens at once and is then refused, never read). The type
+    and size are read from the open file before any byte is: anything but a
+    regular file, or a file over *limit* (or one that grows past it), is never
+    read in. Blocking file IO: call it off the event loop.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     try:
         fd = os.open(path, flags)
     except OSError:
@@ -118,6 +138,40 @@ def remove_session_copies(media_root: Path, session_id: str | None) -> None:
     if not isinstance(session_id, str) or not _SAFE_SESSION_ID.match(session_id):
         return
     shutil.rmtree(session_copy_dir(media_root, session_id), ignore_errors=True)
+
+
+def write_snapshot(media_root: Path, session_id: str | None, payload: bytes) -> str:
+    """Write *payload* under *session_id*'s copy directory; return its name.
+
+    The name is the gateway's own (a random hex token), the file is created
+    new and private (``0600``), and it goes with the session.
+    """
+    folder = session_copy_dir(media_root, session_id) / _SNAPSHOT_DIR
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    name = uuid.uuid4().hex
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    fd = os.open(folder / name, flags, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(payload)
+    return name
+
+
+def _snapshot_bytes(att: dict[str, Any], copy_dir: Path | None, limit: int) -> bytes | None:
+    """The bytes of the spawn snapshot *att* names, read only from *copy_dir*."""
+    name = att.get(SNAPSHOT_KEY)
+    if copy_dir is None or not isinstance(name, str) or not _SNAPSHOT_NAME.match(name):
+        return None
+    folder = copy_dir / _SNAPSHOT_DIR
+    path = folder / name
+    if not path.resolve().is_relative_to(folder.resolve()):
+        return None
+    return read_regular_file(path, limit)
 
 
 def _named_copy(copy_dir: Path, payload: bytes, name: str) -> Path:
@@ -170,7 +224,11 @@ def _unavailable(name: str) -> dict[str, Any]:
 
 
 class _Budget:
-    """What is left of one turn's :data:`MAX_TURN_ATTACHMENT_BYTES`."""
+    """What is left of one turn's :data:`MAX_TURN_ATTACHMENT_BYTES`.
+
+    A file is read with what is left as its limit; inline data the turn
+    already holds is checked against it here.
+    """
 
     def __init__(self) -> None:
         self.left = MAX_TURN_ATTACHMENT_BYTES
@@ -188,6 +246,13 @@ def _convert(
     mime = _mime_of(att)
     name = _safe_name(att.get("name") or att.get("filename"), mime)
     kind = str(att.get("type") or "").lower()
+
+    if SNAPSHOT_KEY in att:
+        payload = _snapshot_bytes(att, copy_dir, budget.left)
+        if payload is None or not budget.take(len(payload)):
+            _log.warning("acp.attachments.snapshot_missing", name=name)
+            return _unavailable(name)
+        return _from_bytes(payload, mime, name, copy_dir) or _unavailable(name)
 
     if is_attachment_ref(att):
         payload = _material_bytes(att, media_root, budget.left)
@@ -240,7 +305,7 @@ def acp_attachments(
     (:func:`session_copy_dir`). An item that cannot be read, or that would take
     the turn past :data:`MAX_TURN_ATTACHMENT_BYTES`, becomes a short text note,
     so the harness learns a file was meant for it instead of the attachment
-    vanishing.
+    vanishing. Blocking file IO: call it off the event loop.
     """
     copy_dir = session_copy_dir(media_root, session_id) if media_root is not None else None
     budget = _Budget()

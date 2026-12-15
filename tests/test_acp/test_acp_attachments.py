@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import base64
 import os
+import stat
+import time
 from pathlib import Path
 
 import pytest
+from acp_s_fakes import unblock_fifo_after
 
 from agentos.acp import attachments as acp_att
 from agentos.acp.attachments import (
     MAX_INLINE_IMAGE_BYTES,
+    SNAPSHOT_KEY,
     acp_attachments,
     read_regular_file,
     remove_session_copies,
+    write_snapshot,
 )
 from agentos.acp.runtime import _attachment_blocks
 from agentos.attachment_refs import make_attachment_ref, write_transcript_material
@@ -184,3 +189,69 @@ def test_copies_live_under_their_session_and_go_with_it(tmp_path: Path) -> None:
     remove_session_copies(tmp_path, "..")
     remove_session_copies(tmp_path, "../acp-attachments")
     assert Path(other["path"]).exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs on this platform")
+def test_a_fifo_is_refused_without_waiting_for_a_writer(tmp_path: Path) -> None:
+    fifo = tmp_path / "pic.png"
+    os.mkfifo(fifo)
+    done = unblock_fifo_after(fifo, 3)
+    started = time.monotonic()
+    try:
+        assert read_regular_file(fifo, MAX_INLINE_IMAGE_BYTES) is None
+    finally:
+        done.set()
+    assert time.monotonic() - started < 1
+
+
+@pytest.mark.skipif(not Path("/dev/zero").exists(), reason="no /dev/zero on this platform")
+def test_a_device_is_refused() -> None:
+    started = time.monotonic()
+    assert read_regular_file("/dev/zero", MAX_INLINE_IMAGE_BYTES) is None
+    assert time.monotonic() - started < 1
+
+
+def test_a_snapshot_is_private_and_read_back_from_its_session(tmp_path: Path) -> None:
+    name = write_snapshot(tmp_path, "sid-1", PNG)
+    path = tmp_path / "acp-attachments" / "sid-1" / "spawn" / name
+    assert path.read_bytes() == PNG
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    item = {"type": "image/png", "name": "a.png", SNAPSHOT_KEY: name}
+    [image] = acp_attachments([item], media_root=tmp_path, session_id="sid-1")
+    assert image["type"] == "image" and base64.b64decode(image["data"]) == PNG
+    # Another session's turn does not find it.
+    [note] = acp_attachments([item], media_root=tmp_path, session_id="sid-2")
+    assert note == {"type": "text", "text": "[attachment unavailable: a.png]"}
+
+
+@pytest.mark.parametrize(
+    "ref",
+    ["../../../outside.png", "/etc/passwd", "linked"],
+    ids=["relative escape", "absolute path", "link out of the directory"],
+)
+def test_a_snapshot_reference_outside_the_copy_dir_is_refused(tmp_path: Path, ref: str) -> None:
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(PNG)
+    folder = tmp_path / "acp-attachments" / "sid-1" / "spawn"
+    folder.mkdir(parents=True)
+    if ref == "linked":
+        ref = "0" * 32
+        (folder / ref).symlink_to(outside)
+    item = {"type": "image/png", "name": "a.png", SNAPSHOT_KEY: ref}
+    assert acp_attachments([item], media_root=tmp_path, session_id="sid-1") == [
+        {"type": "text", "text": "[attachment unavailable: a.png]"}
+    ]
+
+
+def test_inline_data_past_the_turn_budget_becomes_a_note(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(acp_att, "MAX_TURN_ATTACHMENT_BYTES", len(PNG) + 10)
+    first = {"type": "image/png", "name": "a.png", "data": _b64(PNG)}
+    second = {"type": "image", "name": "b.png", "data": _b64(PNG), "mime_type": "image/png"}
+    third = {"type": "image/png", "name": "c.png", "data": _b64(PNG)}
+    out = acp_attachments([first, second, third], media_root=tmp_path)
+    assert out[0]["type"] == "image"
+    assert out[1:] == [
+        {"type": "text", "text": "[attachment unavailable: b.png]"},
+        {"type": "text", "text": "[attachment unavailable: c.png]"},
+    ]

@@ -3,14 +3,18 @@ the files it names (#attachments over ACP)."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import dataclasses
 import hashlib
 import json
 import os
+import stat
+import time
 from pathlib import Path
 
 import pytest
+from acp_s_fakes import unblock_fifo_after
 from acp_s_harness import acp_rig
 
 from agentos.attachment_refs import make_attachment_ref, write_transcript_material
@@ -20,6 +24,10 @@ from agentos.tools.types import CallerKind, InteractionMode, ToolError, current_
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 PDF = b"%PDF-1.7\n" + b"x" * 32
+
+
+def _b64(raw: bytes) -> str:
+    return base64.b64encode(raw).decode()
 
 
 async def _spawn(**kwargs) -> dict:
@@ -299,3 +307,101 @@ async def test_a_stranger_turn_can_still_name_workspace_files(tmp_path) -> None:
         finally:
             current_tool_context.reset(token)
         assert out["attachments"] == 1
+
+
+# ── Checking a file never stalls the gateway ─────────────────────────────────
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs on this platform")
+async def test_a_fifo_swapped_in_is_refused_while_the_gateway_keeps_running(
+    tmp_path, monkeypatch
+) -> None:
+    async with acp_rig(tmp_path) as rig:
+        pic = rig.workspace / "pic.png"
+        pic.write_bytes(PNG)
+        target = str(pic.resolve())
+        real_open = os.open
+
+        def _open(path, flags, *args, **kwargs):
+            if str(path) == target and not flags & os.O_CREAT:
+                # The file changes between the checks and the read, and the
+                # disk is slow: neither may hold up the event loop.
+                pic.unlink()
+                os.mkfifo(pic)
+                time.sleep(0.3)
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", _open)
+        # Unsticks a reader that waits on the FIFO, so a regression fails, not hangs.
+        unblock = unblock_fifo_after(pic, 3)
+        ticks = 0
+
+        async def _other_work() -> None:
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        ticker = asyncio.create_task(_other_work())
+        started = time.monotonic()
+        try:
+            with pytest.raises(ToolError, match="changed while it was read"):
+                await _spawn(task="look", acp_agent="claude", attachments=["pic.png"])
+            elapsed, ticks_meanwhile = time.monotonic() - started, ticks
+        finally:
+            unblock.set()
+            ticker.cancel()
+        assert elapsed < 2
+        assert ticks_meanwhile >= 5
+        assert rig.runtime.calls == []
+
+
+async def test_a_device_is_not_attached(tmp_path) -> None:
+    if not Path("/dev/zero").exists():
+        pytest.skip("no /dev/zero on this platform")
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "zero.png").symlink_to("/dev/zero")
+        for name in ("zero.png", "/dev/zero"):
+            with pytest.raises(ToolError):
+                await _spawn(task="look", acp_agent="claude", attachments=[name])
+        assert rig.runtime.calls == []
+
+
+# ── A queued spawn holds no attachment bytes ─────────────────────────────────
+
+
+async def test_queued_spawn_holds_references_not_bytes(tmp_path, monkeypatch) -> None:
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "diagram.png").write_bytes(PNG)
+        queued: list[dict] = []
+        real_enqueue = rig.task_runtime.enqueue
+
+        async def _enqueue(*args, **kwargs):
+            queued.append(kwargs)
+            return await real_enqueue(*args, **kwargs)
+
+        monkeypatch.setattr(rig.task_runtime, "enqueue", _enqueue)
+        forwarded = {"type": "application/pdf", "name": "spec.pdf", "data": _b64(PDF)}
+        token = _with_turn_attachments(rig, [forwarded], **OWNER_TURN)
+        try:
+            out = await _spawn(task="look", acp_agent="claude", attachments=["diagram.png"])
+        finally:
+            current_tool_context.reset(token)
+        await rig.task_runtime.wait(out["task_id"], timeout=5)
+
+        [kwargs] = queued
+        items = kwargs["attachments"]
+        assert len(items) == 2 and all("data" not in item for item in items)
+        dumped = json.dumps(items, default=repr)
+        assert _b64(PNG) not in dumped and _b64(PDF) not in dumped
+        # The bytes sit in private files under the child session's own directory.
+        child = await rig.sessions.get_session(out["session_key"])
+        spawn_dir = media_root_from_config(rig.config) / "acp-attachments" / child.session_id
+        snapshots = sorted((spawn_dir / "spawn").iterdir())
+        assert sorted(p.read_bytes() for p in snapshots) == sorted([PNG, PDF])
+        if os.name == "posix":
+            assert {stat.S_IMODE(p.stat().st_mode) for p in snapshots} == {0o600}
+        # ...and the harness still gets them.
+        [[pdf, image]] = rig.runtime.turn_attachments
+        assert pdf["type"] == "file" and Path(pdf["path"]).read_bytes() == PDF
+        assert image["type"] == "image" and base64.b64decode(image["data"]) == PNG
