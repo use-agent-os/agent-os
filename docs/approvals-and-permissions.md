@@ -79,9 +79,14 @@ program's arguments, as in `find -exec sh -c`), `eval`, `trap`'s action, an
 `alias` value (and a command named after an alias defined on the same line),
 and the heredoc or here-string written on a shell, `source` or interpreter
 that reads its program from stdin (`bash <<EOF`, `sh -s`, `python3 -`,
-`/dev/stdin` as the script). It goes up to three layers deep. Auto asks
-before a command that matches one of these in either reading, wherever it
-appears in the command line:
+`/dev/stdin` as the script, an interpreter given only options), and the
+code a variable hands to a program (`PS4`, `PROMPT_COMMAND`, `EDITOR`,
+`PAGER`, `GIT_EXTERNAL_DIFF`, `GIT_SSH_COMMAND`, `LESSOPEN` and the like are
+read as commands; `BASH_ENV` and `ENV` as the script a shell sources). It
+goes up to three layers deep. The reading fails closed: where it meets shell
+syntax it does not model exactly, the command asks (below). Auto asks before
+a command that matches one of these in either reading, wherever it appears in
+the command line:
 
 - **Deleting files:** `rm` with `-r`, `-f`, `--recursive` or `--force`;
   `rm`, `unlink` or `srm` as a command of its own (at the start, or after
@@ -142,12 +147,28 @@ appears in the command line:
   - a shell with a language of its own (`csh`, `tcsh`, `fish`, `nu`,
     `xonsh`, `elvish`, `pwsh`/`powershell`) runs anything but a script file,
     or a zsh `-c` text has a word starting with `=`;
+  - an interpreter given only options (`python3 -u`) or a shell named among
+    another program's arguments reads stdin the line does not spell out, or a
+    program that starts a shell when given no command (`unshare`, `doas -s`,
+    `su`, `script`) is handed input;
+  - the program is run from `/proc` or `/dev` (`/proc/self/exe` is the
+    running shell);
+  - `env` sets a name the shell cannot (an exported function,
+    `BASH_FUNC_name%%`), an `alias` value ends in a blank, or a variable is
+    set to text holding `$(` or a backtick that a later expansion may run;
   - `env -S` text holds `$`, `\c` or an escape GNU `env` does not know;
   - a word expands into more than 64 words;
-  - the layers go deeper than three, or a `$'…'` cannot be decoded.
+  - the layers go deeper than three, or a `$'…'` cannot be decoded;
+  - shell syntax the reading does not model exactly: a `${…}` beyond a name,
+    `[@]`/`[N]`, `#` and a plain operator word (`${!x}`, `${x@P}`,
+    `${ cmd; }`, a quoted word inside), `$[…]`, `case` inside `$(…)`, a
+    heredoc whose body would start inside `$(…)`, a `{NAME}` or unusual
+    descriptor, a redirection with no word after it, a redirection target or
+    heredoc delimiter that holds a substitution, and a `$(` never closed.
 
   So `eval "$(ssh-agent -s)"`, `"$EDITOR" notes.md`, `bash -c "cd $DIR && make"`
-  (any `$` in a double-quoted `-c` text) and `fish -c '…'` ask in Auto.
+  (any `$` in a double-quoted `-c` text), `ls > "out-$(date +%F).txt"` and
+  `fish -c '…'` ask in Auto.
   `bash <<'EOF'` with its program in the heredoc, `bash script.sh`,
   `python3 - <<'EOF'` and `mkdir -p src/{a,b}` run unasked.
 - **Anything on a warnlist you wrote** (`AGENTOS_SAFE_BIN_WARN`). The built-in
@@ -184,8 +205,9 @@ no pattern for or does not read into:
   computed name, and interpreters not named above (`awk`'s `system`, `tclsh`,
   `lua`);
 - a glob matched against file names (`--har[d]` where a file `--hard`
-  exists), an alias or function defined in an earlier command, and a
-  program fed by a redirect on a group or loop around it;
+  exists), an alias, function or variable defined in an earlier command or
+  the environment (arithmetic such as `$((x))` evaluates a value set
+  elsewhere), and a program fed by a redirect on a group or loop around it;
 - deletions with no pattern: `rmdir`, `truncate`, `tar --remove-files`,
   `sed -i`, `mv` or `cp` over an existing file, `git checkout -f`,
   abbreviated long options (`git reset --ha`), and a redirect that
