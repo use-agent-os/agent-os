@@ -30,7 +30,7 @@ import re
 import shlex
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, NoReturn
 
 
 class PermissionMode(StrEnum):
@@ -787,6 +787,25 @@ class _UnreadableError(Exception):
     """The line hides what it runs from this reader (:data:`_CANNOT_READ`)."""
 
 
+#: The ``${…}`` forms read exactly: a name, special parameter, positional
+#: parameter or ``[@]``/``[*]``/``[N]`` element, with ``#`` for its length, and
+#: an operator from POSIX or bash's case and pattern forms whose word has no
+#: quote, escape, brace or substitution, only plain ``$NAME``/``${NAME}``.
+#: Its first ``}`` closes it. Any other form (``${!x}``, ``${x@P}``,
+#: ``${ cmd; }``, a quoted word) runs or decides more than this reader models.
+_PARAMETER_EXPANSION = re.compile(
+    r"\$\{#?(?:[A-Za-z_][A-Za-z0-9_]*(?:\[(?:[@*]|[0-9]+)\])?|[0-9]+|[@*#?$!-])"
+    r"(?:(?::?[-=+?]|##?|%%?|/[/#%]?|\^\^?|,,?)"
+    r"(?:[^{}'\"\\$`]|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}))*"
+    r"|:[0-9]+(?::[0-9]+)?)?\}"
+)
+#: ``{NAME}`` in front of a redirection: the shell picks the descriptor and
+#: stores it in NAME (as the lexer keeps it, with :data:`_BRACE_OPEN` marks).
+_NAMED_DESCRIPTOR = re.compile("\ue000[A-Za-z_][A-Za-z0-9_]*\ue002")
+#: Redirections that open a descriptor for reading or as a copy of another.
+_INPUT_REDIRECTS: frozenset[str] = frozenset({"<", "<&", "<>"})
+
+
 def _brace_group(raw: str) -> tuple[int, int, list[int]] | None:
     """The first ``{…}`` in *raw* that brace expansion expands: its open, close and commas.
 
@@ -909,8 +928,9 @@ class _Lexer:
     times. It takes out quotes and escapes, decodes ``$'…'``, reads the
     commands inside ``$(…)``, backticks and ``<(…)`` as commands of their own,
     keeps heredoc bodies out of the command stream, and skips comments.
-    Anything nested deeper than :data:`_MAX_SUBSTITUTION_NESTING`, and the
-    escapes inside backticks, raise :class:`_UnreadableError`.
+
+    It fails closed: syntax it does not model exactly goes through
+    :meth:`_unmodelled`, and the line cannot be read.
     """
 
     def __init__(self, text: str) -> None:
@@ -923,15 +943,43 @@ class _Lexer:
         self._target = ""
         #: The descriptor the pending redirection is for (``3<<E``); ``""`` if none.
         self._target_fd = ""
-        #: (command, delimiter, strip tabs, expands, feeds standard input)
-        self._heredocs: list[tuple[_Command, str, bool, bool, bool]] = []
+        #: (command, delimiter, strip tabs, expands, feeds standard input, nesting)
+        self._heredocs: list[tuple[_Command, str, bool, bool, bool, int]] = []
         self._backticks = 0
+        self._nesting = 0
         #: A quote left open or a ``\\`` at the very end: text the shell refuses.
         self.unterminated = False
 
+    @staticmethod
+    def _unmodelled() -> NoReturn:
+        """The one way out for syntax this reader does not model exactly.
+
+        Claim: what the shell runs is then not known here, so the line asks
+        (:data:`_CANNOT_READ`). That covers: nesting deeper than
+        :data:`_MAX_SUBSTITUTION_NESTING`; escapes inside backticks; ``${…}``
+        beyond :data:`_PARAMETER_EXPANSION` (``${ cmd; }``, ``${x@P}``,
+        ``${!x}``, a quoted word); ``$[…]``; ``case`` inside a substitution,
+        whose ``)`` closes nothing it opened; a heredoc still waiting for its
+        body when a substitution reaches a newline, or started inside one and
+        left open; a ``{NAME}`` descriptor; an undecodable ``$'…'``.
+        """
+        raise _UnreadableError
+
     def read(self, nesting: int = 0, closer: str = "") -> None:
         if nesting > _MAX_SUBSTITUTION_NESTING:
-            raise _UnreadableError
+            self._unmodelled()
+        outer_nesting, self._nesting = self._nesting, nesting
+        # A substitution is a command line of its own: a redirection waiting
+        # for its target outside it does not take a word from inside it.
+        target, target_fd = self._target, self._target_fd
+        self._target = self._target_fd = ""
+        self._read(nesting, closer)
+        if closer and any(heredoc[-1] >= nesting for heredoc in self._heredocs):
+            self._unmodelled()
+        self._target, self._target_fd = target, target_fd
+        self._nesting = outer_nesting
+
+    def _read(self, nesting: int, closer: str) -> None:
         text, n = self.text, len(self.text)
         cmd = _Command()
         word: _Word | None = None
@@ -961,9 +1009,6 @@ class _Lexer:
                     if cmd.start < 0:
                         cmd.start = self.i
                 self._word_char(word, nesting)
-            if closer and cmd.words and cmd.words[0].text == "case" and not cmd.words[0].quoted:
-                # ``case x in a) …`` closes a parenthesis it never opened.
-                raise _UnreadableError
         self._finish(cmd, word)
         self._next(cmd, "\n" if closer else "")
 
@@ -975,6 +1020,9 @@ class _Lexer:
             self.i += 1
             return cmd
         if ch == "\n":
+            if any(heredoc[-1] < nesting for heredoc in self._heredocs):
+                # The heredoc's body is the next line of the outer text.
+                self._unmodelled()
             self.i += 1
             cmd = self._next(cmd, "\n")
             self._read_heredoc_bodies(nesting)
@@ -1004,6 +1052,8 @@ class _Lexer:
             return
         raw = "".join(word.parts)
         word.parts = []
+        if self._nesting and raw == "case" and not word.quoted:
+            self._unmodelled()
         expanded: list[str] = []
         if self._target or _BRACE_OPEN not in raw:
             word.text = raw.translate(_BRACE_LITERAL)
@@ -1012,14 +1062,16 @@ class _Lexer:
             word.braces = True
         if self._target:
             word.redirect = self._target
-            stdin = self._target_fd in ("", "0")
+            stdin = self._target_fd == "0" or (not self._target_fd and self._target.startswith("<"))
             if self._target in ("<<", "<<-"):
                 self._heredocs.append(
-                    (cmd, word.text, self._target == "<<-", not word.quoted, stdin)
+                    (cmd, word.text, self._target == "<<-", not word.quoted, stdin, self._nesting)
                 )
             elif self._target == "<<<" and stdin:
                 cmd.inputs.append(word)
-            elif self._target in ("<", "<&", "<>") and stdin:
+            elif stdin:
+                # ``< x``, ``<&3``, ``<> x``, and ``0>&3``, which makes
+                # descriptor 3 standard input as well.
                 cmd.stdin_redirect = True
             self._target = self._target_fd = ""
         cmd.words.append(word)
@@ -1032,7 +1084,7 @@ class _Lexer:
             word.quoted = True
             escaped = text[self.i + 1 : self.i + 2]
             if self._backticks and escaped in ("`", "$", "\\"):
-                raise _UnreadableError
+                self._unmodelled()
             if not escaped:
                 self.unterminated = True
             if escaped != "\n":
@@ -1080,7 +1132,7 @@ class _Lexer:
             if ch == "\\":
                 escaped = text[self.i + 1 : self.i + 2]
                 if self._backticks and escaped in ("`", "$", "\\"):
-                    raise _UnreadableError
+                    self._unmodelled()
                 if escaped in ("$", "`", "\\") or (terminator and escaped == terminator):
                     word.parts.append(escaped)
                     self.i += 2
@@ -1111,12 +1163,13 @@ class _Lexer:
             self.read(nesting + 1, ")")
         elif after == "{":
             word.unknown = True
-            end = text.find("}", i + 2)
-            end = len(text) if end < 0 else end
-            if "$(" in text[i:end] or "`" in text[i:end]:
-                raise _UnreadableError
-            word.parts.append(text[i : end + 1])
-            self.i = end + 1
+            match = _PARAMETER_EXPANSION.match(text, i)
+            if match is None:
+                self._unmodelled()
+            word.parts.append(match.group())
+            self.i = match.end()
+        elif after == "[":
+            self._unmodelled()  # ``$[…]``: old arithmetic, which evaluates names
         elif after == "'" and not in_quotes:
             word.quoted = True
             self.i = i + 2
@@ -1181,15 +1234,18 @@ class _Lexer:
                 self.i += 2
             if value is not None:
                 if value == 0 or value > 0x10FFFF or 0xD800 <= value <= 0xDFFF:
-                    raise _UnreadableError
+                    self._unmodelled()
                 word.parts.append(chr(value))
         self.unterminated = True
 
     def _redirect(self, cmd: _Command, word: _Word | None, nesting: int) -> None:
         descriptor = ""
-        if word is not None and not word.quoted and "".join(word.parts).isdigit():
-            descriptor = "".join(word.parts)
+        raw = "" if word is None or word.quoted else "".join(word.parts)
+        if raw.isascii() and raw.isdigit():
+            descriptor = str(int(raw))  # ``00<&3`` is descriptor 0
             word = None  # ``2>``: the descriptor belongs to the operator
+        elif _NAMED_DESCRIPTOR.fullmatch(raw):
+            self._unmodelled()
         self._finish(cmd, word)
         self._target_fd = descriptor
         match = _REDIRECT_OPERATOR.match(self.text, self.i)
@@ -1200,10 +1256,7 @@ class _Lexer:
             cmd.start = match.start()
         if operator in ("<(", ">("):
             process = _Word(unknown=True, runs=True, process=True, parts=[operator + "…)"])
-            target, target_fd = self._target, self._target_fd
-            self._target = self._target_fd = ""
             self.read(nesting + 1, ")")
-            self._target, self._target_fd = target, target_fd
             self._finish(cmd, process)
             return
         cmd.words.append(_Word(text=operator, redirect=operator))
@@ -1216,9 +1269,15 @@ class _Lexer:
         commands of its ``$(…)`` and backticks are read.
         """
         text, n = self.text, len(self.text)
-        for cmd, delimiter, strip_tabs, expands, stdin in self._heredocs:
+        for cmd, delimiter, strip_tabs, expands, stdin, _ in self._heredocs:
             lines: list[str] = []
-            while self.i < n:
+            while True:
+                if self.i >= n:
+                    if nesting:
+                        # Inside ``$(…)`` the shell may end the body at
+                        # ``E)``; where it ends is not known here.
+                        self._unmodelled()
+                    break
                 newline = text.find("\n", self.i)
                 line_end = n if newline < 0 else newline
                 line = text[self.i : line_end]
