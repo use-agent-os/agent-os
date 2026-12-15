@@ -665,8 +665,6 @@ _ZSH_EQUALS = re.compile(r"(?:^|[\s;&|(])=")
 _SHELL_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
     {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}
 )
-#: A shell option cluster that hands it its program inline (``-c``, ``-lc``).
-_SHELL_C_CLUSTER = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
 #: A file name that is a program's standard input, and any open descriptor.
 _STDIN_PATH = re.compile(r"/dev/stdin|/dev/fd/0|/proc/[^/]+/fd/0")
 _DESCRIPTOR_PATH = re.compile(r"/dev/std(?:in|out|err)|/dev/fd/\d+|/proc/[^/]+/fd/\d+")
@@ -718,6 +716,18 @@ _KEYWORDS: frozenset[str] = frozenset(
     {"!", "{", "}", "if", "then", "else", "elif", "do", "while", "until"}
 )
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+#: Programs that start a shell when no command is named (``unshare``,
+#: ``doas -s``, ``script``): its program is whatever standard input holds.
+_STARTS_A_SHELL: frozenset[str] = frozenset(
+    {
+        "unshare", "nsenter", "chroot", "script", "su", "runuser", "sudo", "doas",
+        "newgrp", "sg", "firejail", "systemd-nspawn", "machinectl", "nix-shell",
+        "toolbox", "distrobox",
+    }
+)  # fmt: skip
+#: A program run from these is the running shell itself (``/proc/self/exe``)
+#: or a descriptor, not a program named in the text.
+_SELF_EXEC_PATHS = ("/proc/", "/dev/")
 
 #: Interpreters, and the short options that hand them their program inline
 #: (``python3 -c``, ``node -e``/``-p``, ``perl -e``/``-E``, ``ruby -e``,
@@ -1528,15 +1538,13 @@ def _program_from_operand(word: _Word, cmd: _Command) -> tuple[list[_Word], bool
     return [], True
 
 
-def _shell_program(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bool]:
-    """The program text a shell runs (``bash -c TEXT``, a heredoc), and whether it is unreadable.
+def _shell_options(words: list[_Word]) -> tuple[int, bool, bool, _Word | None]:
+    """Where the shell *words* start with has its first operand, and what its options say.
 
-    Claim: ``bash -c TEXT`` runs TEXT, and ``-c`` with no TEXT runs what the
-    shell is handed at run time (``xargs sh -c``). Without ``-c``, a shell runs
-    the script file its first operand names, or, with ``-s`` or no operand, its
-    standard input (:func:`_stdin_program`). ``/dev/stdin``, another
-    descriptor and ``<(…)`` as the script are read as :func:`_program_from_operand` says.
-    An option cluster with ``o``/``O`` takes the next word (``bash -euo pipefail``).
+    Returns that index, whether it runs inline text (``-c``, ``-ec``,
+    ``--command``), whether it reads its program from stdin (``-s``), and the
+    text ``--command=TEXT`` hands it, if that is how it got it. An option
+    cluster with ``o``/``O`` takes the next word (``bash -euo pipefail``).
     """
     i = 1
     inline = stdin = False
@@ -1553,7 +1561,7 @@ def _shell_program(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bool
                 inline = True
                 if "=" in option:
                     value = _Word(text=option.partition("=")[2], unknown=words[i - 1].unknown)
-                    return [value], False
+                    return i, True, stdin, value
             elif option in _SHELL_OPTIONS_WITH_VALUE:
                 i += 1
             continue
@@ -1563,6 +1571,22 @@ def _shell_program(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bool
         if "s" in letters and option.startswith("-"):
             stdin = True
         i += letters.count("o") + letters.count("O")
+    return i, inline, stdin, None
+
+
+def _shell_program(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bool]:
+    """The program text a shell runs (``bash -c TEXT``, a heredoc), and whether it is unreadable.
+
+    Claim: ``bash -c TEXT`` runs TEXT, and ``-c`` with no TEXT runs what the
+    shell is handed at run time (``xargs sh -c``). Without ``-c``, a shell runs
+    the script file its first operand names, or, with ``-s`` or no operand, its
+    standard input (:func:`_stdin_program`). ``/dev/stdin``, another
+    descriptor and ``<(…)`` as the script are read as :func:`_program_from_operand` says.
+    Its options are read by :func:`_shell_options`.
+    """
+    i, inline, stdin, value = _shell_options(words)
+    if value is not None:
+        return [value], False
     operand = words[i] if i < len(words) else None
     if inline:
         if operand is None:
@@ -1571,6 +1595,53 @@ def _shell_program(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bool
     if operand is None or stdin:
         return _stdin_program(cmd)
     return _program_from_operand(operand, cmd)
+
+
+#: Interpreter options that take the next word as their value
+#: (``python3 -W ignore``, ``node -r ts-node/register``, ``ruby -I lib``).
+_INTERPRETER_OPTIONS_WITH_VALUE: dict[str, frozenset[str]] = {
+    "python": frozenset({"-W", "-X", "--check-hash-based-pycs"}),
+    "node": frozenset({"-r", "--require", "--import", "--loader", "--experimental-loader",
+                       "-C", "--conditions", "--input-type", "--title"}),
+    "perl": frozenset({"-I", "-M", "-m"}),
+    "ruby": frozenset({"-I", "-r", "-C", "-E"}),
+    "php": frozenset({"-c", "-d", "-z", "-t"}),
+}  # fmt: skip
+#: Interpreter options that name what runs, or only print, so standard input
+#: is not the program (``python3 -m pytest``, ``php -S host:port``).
+_INTERPRETER_NAMED_RUNS: dict[str, frozenset[str]] = {
+    "python": frozenset({"-m", "-V", "--version", "-h", "--help"}),
+    "node": frozenset({"-v", "--version", "-h", "--help", "--test", "--run"}),
+    "perl": frozenset({"-v", "-V", "-h"}),
+    "ruby": frozenset({"-v", "--version", "-h", "--help"}),
+    "php": frozenset({"-v", "--version", "-h", "--help", "-m", "-i", "-f", "-S", "-l"}),
+}
+#: Names :data:`_INTERPRETER` matches that take another's options.
+_INTERPRETER_FAMILY: dict[str, str] = {"pypy": "python", "nodejs": "node"}
+
+
+def _interpreter_script(name: str, rest: list[_Word]) -> tuple[_Word | None, bool]:
+    """The operand interpreter *name* takes as its script, and whether an option names what runs.
+
+    Claim: options come first; those in :data:`_INTERPRETER_OPTIONS_WITH_VALUE`
+    take the next word, ``--`` ends them, and the first other word (or ``-``)
+    is the script. An option in :data:`_INTERPRETER_NAMED_RUNS` means it runs
+    or prints something named, not its standard input.
+    """
+    family = _INTERPRETER_FAMILY.get(name, name)
+    with_value = _INTERPRETER_OPTIONS_WITH_VALUE.get(family, frozenset())
+    named_runs = _INTERPRETER_NAMED_RUNS.get(family, frozenset())
+    i = 0
+    while i < len(rest):
+        text = rest[i].text
+        if text == "--":
+            return (rest[i + 1] if i + 1 < len(rest) else None), False
+        if text == "-" or not text.startswith("-"):
+            return rest[i], False
+        if text in named_runs:
+            return None, True
+        i += 2 if text in with_value else 1
+    return None, False
 
 
 def _inline_programs(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bool]:
@@ -1584,8 +1655,10 @@ def _inline_programs(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bo
 
     An interpreter that is the program run (or follows ``run``, as in ``uv
     run python``) reads its code from standard input when its first operand
-    is ``-`` or ``/dev/stdin``, or when it is given no words at all or only
-    options on a pipe or redirect (:func:`_stdin_program`); a descriptor or
+    (:func:`_interpreter_script`) is ``-`` or ``/dev/stdin``, or when it has
+    no operand and no option that names what it runs instead
+    (:func:`_stdin_program`): its standard input may be text the line hands
+    it from a group, a ``bash -c`` or an earlier ``exec <<E``. A descriptor or
     ``<(…)`` as its script is not read (:func:`_program_from_operand`).
     """
     for index, word in enumerate(words):
@@ -1603,13 +1676,11 @@ def _inline_programs(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bo
         if inline:
             return list(cmd.inputs) + rest, False
         if index == 0 or words[index - 1].text == "run":
-            operand = next(
-                (arg for arg in rest if not arg.text.startswith("-") or arg.text == "-"), None
-            )
+            operand, named = _interpreter_script(match.group(1), rest)
             if operand is not None:
                 programs, unreadable = _program_from_operand(operand, cmd)
                 return list(cmd.inputs) + programs, unreadable
-            if not rest or cmd.stdin_unknown:
+            if not named or cmd.stdin_unknown:
                 return _stdin_program(cmd)
         return list(cmd.inputs), False
     return [], False
@@ -1735,10 +1806,11 @@ def _check_shell_in_arguments(
 
     Claim: a program that runs another (``find -exec``, ``setsid``-like tools
     not in :data:`_WRAPPERS`) may run a shell named in its arguments. So a
-    shell name followed by a ``-c`` cluster is read as that shell
-    (``find . -exec sh -c TEXT``), and a shell or interpreter name in a
-    command whose standard input is a pipe or redirect cannot be read: its
-    program may be that input. A program that only filters text
+    shell name whose options include ``-c`` (``find . -exec sh -e -c TEXT``),
+    or one in a command with a heredoc or here-string (``flock x sh <<E``), is
+    read as that shell, and a shell or interpreter name in a command whose
+    standard input is a pipe or redirect cannot be read: its program may be
+    that input. A program that only filters text
     (:data:`_TEXT_FILTERS`: ``ps aux | grep bash``) runs nothing it names.
     """
     if _program_name(words[0]) in _TEXT_FILTERS:
@@ -1748,8 +1820,7 @@ def _check_shell_in_arguments(
             if cmd.stdin_unknown and _INTERPRETER.fullmatch(_program_name(words[index])):
                 reading.ask(_CANNOT_READ)
             continue
-        following = words[index + 1] if index + 1 < len(words) else None
-        if following is not None and _SHELL_C_CLUSTER.fullmatch(following.text):
+        if cmd.inputs or _shell_options(words[index:])[1]:
             _check_shell(words[index:], cmd, depth, reading)
             return
         if cmd.stdin_unknown:
@@ -1800,11 +1871,23 @@ def _read_command(
     core, wrappers, split = _skip_wrappers(args)
     if split:
         reading.runs_inline_shell = True
+    starter = next((word for word in args if not _ASSIGNMENT.match(word.text)), None)
+    if (
+        starter is not None
+        and _program_name(starter) in _STARTS_A_SHELL
+        and (cmd.inputs or cmd.stdin_unknown)
+    ):
+        # ``unshare <<E``, ``doas -s <<E``: a shell of its choosing reads that input.
+        reading.ask(_CANNOT_READ)
     if not core:
         return ""
     program = core[0]
     name = _program_name(program)
-    if program.unknown or (program.globs and program.text not in ("[", "[[")):
+    if (
+        program.unknown
+        or (program.globs and program.text not in ("[", "[["))
+        or program.text.startswith(_SELF_EXEC_PATHS)
+    ):
         reading.ask(_CANNOT_READ)
     if not program.quoted and program.text in reading.aliases:
         # The alias's text stands where its name was, the arguments after it.
