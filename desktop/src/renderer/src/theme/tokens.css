@@ -1206,6 +1206,43 @@
     outline: 2px solid var(--ring);
     outline-offset: 1px;
   }
+  .composer-chip:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .composer-chip:disabled:hover {
+    background: transparent;
+    color: var(--muted-foreground);
+  }
+  /* Ends a voice take: the one coloured chip, so it reads as "recording". */
+  .composer-chip[data-recording='true'] {
+    background: color-mix(in srgb, var(--danger) 14%, transparent);
+    color: var(--danger);
+  }
+  /* The live waveform that stands in for the text field during a take. The
+     bars are drawn in the element's colour (VoiceWave.tsx). */
+  .composer-voice {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    height: 32px;
+    padding: 0 6px;
+    color: var(--primary);
+  }
+  .composer-voice canvas {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+    height: 24px;
+  }
+  .composer-voice__time {
+    flex-shrink: 0;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-foreground);
+  }
 
   /* NSTextField / NSPopUpButton / NSSwitch. Shared by every form in the app
      so a field looks the same in Settings and in a sheet. */

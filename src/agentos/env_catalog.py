@@ -191,6 +191,19 @@ def _builtin_tool_specs() -> list[EnvVarSpec]:
             agent_settable=env_policy.agent_may_own("FIRECRAWL_API_KEY"),
         ),
         EnvVarSpec(
+            name="AGENTOS_API_KEY",
+            description=(
+                "AgentOS Connect API key. Turns on voice input in the desktop app: "
+                "recordings are transcribed by the AgentOS speech service and paid "
+                "from the key's balance."
+            ),
+            url="https://connect.useagentos.dev/api-keys",
+            secret=True,
+            category=CATEGORY_AUDIO,
+            owner="audio_transcribe",
+            required=False,
+        ),
+        EnvVarSpec(
             name="TYPESAFE_API_KEY",
             description=(
                 'API key for typesafe.ai Jev (Pilot Router strategy "jev", experimental). '
