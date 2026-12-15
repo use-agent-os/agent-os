@@ -1618,7 +1618,9 @@ def _shell_options(words: list[_Word]) -> tuple[int, bool, bool, _Word | None]:
     return i, inline, stdin, None
 
 
-def _shell_program(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bool]:
+def _shell_program(
+    words: list[_Word], cmd: _Command, *, alone: bool = False
+) -> tuple[list[_Word], bool]:
     """The program text a shell runs (``bash -c TEXT``, a heredoc), and whether it is unreadable.
 
     Claim: ``bash -c TEXT`` runs TEXT, and ``-c`` with no TEXT runs what the
@@ -1627,6 +1629,11 @@ def _shell_program(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bool
     standard input (:func:`_stdin_program`). ``/dev/stdin``, another
     descriptor and ``<(…)`` as the script are read as :func:`_program_from_operand` says.
     Its options are read by :func:`_shell_options`.
+
+    *alone*: the shell is the whole command line, with nothing on it feeding
+    its standard input (``sh``, ``bash -i``). It then reads only what is
+    written to it later, each line of which is decided as a command of its
+    own when it is (``process`` input), so there is no program here to read.
     """
     i, inline, stdin, value = _shell_options(words)
     if value is not None:
@@ -1637,6 +1644,8 @@ def _shell_program(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bool
             return [], True
         return [operand], False
     if operand is None or stdin:
+        if alone and not cmd.inputs and not cmd.stdin_unknown:
+            return [], False
         return _stdin_program(cmd)
     return _program_from_operand(operand, cmd)
 
@@ -1750,6 +1759,8 @@ class _Reading:
     runs_inline_shell: bool = False
     #: ``alias NAME=VALUE`` defined on the line: NAME -> VALUE.
     aliases: dict[str, str] = field(default_factory=dict)
+    #: The top-level line's command when it is its only one (``sh``), else ``None``.
+    lone_command: _Command | None = None
 
     def ask(self, rule: str) -> None:
         if self.rule is None:
@@ -2023,7 +2034,10 @@ def _check_shell(words: list[_Word], cmd: _Command, depth: int, reading: _Readin
         ):
             reading.ask(_CANNOT_READ)
         return
-    programs, unreadable = _shell_program(words, cmd)
+    # Only the line's one command, started by the shell itself: no wrapper,
+    # group, loop, pipe or substitution around it can feed it input.
+    alone = cmd is reading.lone_command and words[0] is cmd.words[0]
+    programs, unreadable = _shell_program(words, cmd, alone=alone)
     if unreadable:
         reading.ask(_CANNOT_READ)
     for payload in programs:
@@ -2217,6 +2231,8 @@ def _read_line(
     lexer.read()
     if whole and lexer.unterminated:
         raise _UnreadableError
+    if depth == 0:
+        reading.lone_command = lexer.commands[0] if len(lexer.commands) == 1 else None
     own: list[str] = []
     for cmd in lexer.commands:
         shown = _read_command(cmd, line, depth, reading, scratch_cleanup=scratch_cleanup)

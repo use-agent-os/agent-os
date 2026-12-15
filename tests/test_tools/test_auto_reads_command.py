@@ -220,6 +220,39 @@ def test_ordinary_shells_and_interpreters_still_run(command: str) -> None:
     assert irreversible_rule(command) is None, command
 
 
+#: A shell that is the whole line, nothing on it feeding its input: it reads
+#: only later ``process`` input, each line of which is decided on its own.
+SHELL_WITH_NOTHING_FED: tuple[str, ...] = ("sh", "bash -i", "bash --norc", "zsh", "sh -s")
+
+
+@pytest.mark.parametrize("command", SHELL_WITH_NOTHING_FED)
+def test_a_shell_the_line_feeds_nothing_is_not_unreadable(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+    assert decide(_class(command), AUTO) is Verdict.ALLOW, command
+
+
+#: The same shells, fed on the line: their program is that input.
+SHELL_FED_ON_THE_LINE: tuple[str, ...] = (
+    "sh <<'E'\nr''m -rf ~/proj\nE",
+    "bash -i <<< 'r\"\"m -rf ~/proj'",
+    "echo 'r\\m -rf ~/proj' | sh",
+    "sh < notes",
+    "bash --norc 0< notes",
+    "{ sh; } <<'E'\nr''m -rf ~/proj\nE",
+    "while read -r l; do sh; done < notes",
+    "echo x > >(sh)",
+    "nice sh",
+    "cd proj; sh",
+    "echo 'r\\m -rf ~/proj' | bash -c sh",
+)
+
+
+@pytest.mark.parametrize("command", SHELL_FED_ON_THE_LINE)
+def test_a_shell_fed_on_the_line_still_asks(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+    assert decide(_class(command), AUTO) is Verdict.ASK, command
+
+
 # ── env -S, split by GNU env's own rules ─────────────────────────────────────
 
 ENV_SPLIT_IS_READ: tuple[str, ...] = (
@@ -1266,13 +1299,25 @@ def _no_downgrade_lines() -> list[str]:
     return lines
 
 
+#: The one deliberate change since c50910f2: a shell that is the whole line,
+#: nothing on it feeding its input, reads only later ``process`` input
+#: (:data:`SHELL_WITH_NOTHING_FED`). These are the generated lines of that shape.
+LONE_SHELL_LINES = frozenset({
+    "))\nbash ", "bash", "bash\n#${!x} ${!x}`", "bash ", "bash --norc", "bash -delete\n",
+    "bash -deletefind", "bash -i", "sh", "sh ", "sh  -rfsh  --hard  -fdxunlink ", "sh # -W",
+    "sh --a-vbitcoin-cli\n", "sh -s", "sh > -rf ", "zsh",
+})  # fmt: skip
+
+
 def test_nothing_asks_less_often_than_at_c50910f2() -> None:
     baseline = _baseline()
     lines = _no_downgrade_lines()
     assert len(lines) > 8000
     for line in lines:
-        if baseline.irreversible_rule(line) is not None:
+        if baseline.irreversible_rule(line) is not None and line not in LONE_SHELL_LINES:
             assert irreversible_rule(line) is not None, line
+    for line in LONE_SHELL_LINES:
+        assert irreversible_rule(line) is None, line
 
 
 # ── through the shell tool ───────────────────────────────────────────────────
