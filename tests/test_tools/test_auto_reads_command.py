@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import json
 import os
+import random
+import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from agentos import permission_modes
 from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
 from agentos.permission_modes import (
     MAX_CLASSIFIED_COMMAND_CHARS,
@@ -555,6 +558,90 @@ def test_reading_a_line_built_against_the_reader_stays_cheap(name: str) -> None:
     started = time.perf_counter()
     irreversible_rule(command)
     assert time.perf_counter() - started < 0.1
+
+
+def _repeated(unit: str, tail: str = "") -> str:
+    """*unit* repeated to a line of the classifier's longest length, ending in *tail*."""
+    line = unit * (MAX_CLASSIFIED_COMMAND_CHARS // len(unit) + 1)
+    return line[: MAX_CLASSIFIED_COMMAND_CHARS - len(tail)] + tail
+
+
+#: Lines built against the patterns, where ``re`` used to retry a pattern from
+#: every occurrence of its first word. A quote at the end (``''``) makes the
+#: line read differently from the text, so the patterns are searched twice.
+ADVERSARIAL_FOR_THE_PATTERNS: dict[str, str] = {
+    "repeated rm, quoted": "x " + _repeated("rm ", "''")[2:],
+    "repeated git push, quoted": "x " + _repeated("git push ", "''")[2:],
+    "repeated curl and a separator, quoted": _repeated("curl x; ", "''"),
+    "repeated xargs, quoted": _repeated("xargs ", "''"),
+    "repeated aws, quoted": _repeated("aws x ", "''"),
+    "repeated quoted rm": _repeated("r''m "),
+    "repeated quoted git push": _repeated("g''it push "),
+    "repeated -exec, quoted": _repeated(" -exec", "''"),
+    "repeated quoted curl": _repeated("c''url x; "),
+    "repeated pipes": _repeated("a|"),
+    "kubectl flags": "kubectl " + _repeated("--a ")[8:],
+    "assignments with parentheses": _repeated("a=( "),
+    "assignments with separators": _repeated("a=; "),
+    "docker compose down": "docker compose " + _repeated("down ")[15:],
+    "git push lines": _repeated("git push\n"),
+    "terraform apply, quoted": _repeated("terraform apply ", "''"),
+    "brace groups": _repeated("{a,b} "),
+    "trap actions": _repeated("trap 'a' x;"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(ADVERSARIAL_FOR_THE_PATTERNS))
+def test_a_line_built_against_the_patterns_classifies_in_time(name: str) -> None:
+    command = ADVERSARIAL_FOR_THE_PATTERNS[name]
+    assert len(command) == MAX_CLASSIFIED_COMMAND_CHARS
+    took = []
+    for _ in range(2):
+        started = time.perf_counter()
+        classify_command(command, warned=False, mode=AUTO)
+        took.append(time.perf_counter() - started)
+    assert min(took) < 0.25, (name, took)
+
+
+#: The kubectl rule as first written: ``-{1,2}`` before the flag name let one
+#: flag be read two ways, which ``re`` tried in every combination.
+_KUBECTL_AS_WRITTEN = r"\bkubectl\s+(?:-{1,2}[\w-]+(?:=\S+|\s+[^-\s]\S*)?\s+)*delete(?:\s|$)"
+_FUZZ_WORDS = (
+    "rm", "-rf", "--force", "git", "push", "reset", "--hard", "clean", "-fdx", "branch",
+    "-D", "find", "-delete", "checkout", "--", ".", "xargs", "-exec", "chmod", "-R",
+    "curl", ";", "&&", "|", "sh", "python3", "-c", "node", "-e", "<<", "-", "dd",
+    "of=x", "docker", "compose", "down", "-v", "prune", "aws", "delete", "terraform",
+    "apply", "-destroy", "kubectl", "-n", "--a", "rsync", "--del", "bitcoin-cli",
+    "sendto", "+x", ":x", "a=(", "x/rm", "unlink", "env", "then", "do", "(", "a;rm",
+    "sudo", "\n", "x",
+)  # fmt: skip
+
+
+def _equivalence_lines() -> list[str]:
+    from tests.test_tools import test_auto_mode_corpus as corpus
+
+    lines = [*corpus.AUTO_RUNS, *corpus.AUTO_ASKS]
+    for value in list(globals().values()):
+        if isinstance(value, tuple) and all(isinstance(item, str) for item in value):
+            lines.extend(value)
+    rng = random.Random(4419)
+    for _ in range(3000):
+        lines.append(
+            "".join(
+                rng.choice(_FUZZ_WORDS) + rng.choice((" ", "", "\n", "  "))
+                for _ in range(rng.randint(1, 14))
+            )
+        )
+    return lines
+
+
+def test_each_pattern_answers_as_its_regular_expression_does() -> None:
+    lines = _equivalence_lines()
+    assert len(lines) > 3000
+    for rule in permission_modes._IRREVERSIBLE_PATTERNS:
+        written = re.compile(_KUBECTL_AS_WRITTEN if "kubectl" in rule.pattern else rule.pattern)
+        for line in lines:
+            assert rule.search(line) == (written.search(line) is not None), (rule.pattern, line)
 
 
 # ── through the shell tool ───────────────────────────────────────────────────

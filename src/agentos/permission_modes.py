@@ -25,6 +25,7 @@ CLI and the tools layer can all use it.
 
 from __future__ import annotations
 
+import bisect
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -233,10 +234,9 @@ _SQL_REMOVES_DATA = re.compile(
 )
 
 #: A command longer than this is asked about without being read. The patterns
-#: below are searched on the gateway's event loop, and several of them take time
-#: that grows with the square of a line's length on text built to make them (one
-#: line that repeats ``rm`` or ``git push`` thousands of times): about half a
-#: second at this length, where an ordinary command of this size takes a few
+#: below are searched on the gateway's event loop, twice when the reading
+#: differs from the text; each is searched in time linear in the line
+#: (:class:`_Rule`), so a line of this length built against them takes tens of
 #: milliseconds. Well above anything typed, or a heredoc that writes a source file.
 MAX_CLASSIFIED_COMMAND_CHARS = 16_000
 
@@ -261,85 +261,244 @@ def _sql_removes_data(command: str) -> bool:
     return False
 
 
-_IRREVERSIBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(pattern)
-    for pattern in (
-        # rm with a recursive or force flag, short (-rf, -fR) or long.
-        r"\brm\b(?:\s+\S+)*?\s+(?:-[A-Za-z]*[rRf][A-Za-z]*|--recursive|--force)\b",
-        r"\bgit\s+push\b.*(?:--force\b|--force-with-lease\b|\s-f\b|\s\+\S+)",
-        r"\bgit\s+reset\b.*--hard\b",
-        r"\bgit\s+clean\b.*\s-[A-Za-z]*f",
-        r"\bgit\s+branch\b.*\s-D\b",
-        r"\bsudo\b",
-        r"\bfind\b.*\s-delete\b",
-        r"\bshred\b",
-        # Throwing away uncommitted work, or a remote branch.
-        r"\bgit\s+(?:checkout|restore)\b.*(?:\s--\s|\s\.(?:\s|$))",
-        r"\bgit\s+restore\b",
-        r"\bgit\s+stash\s+(?:clear|drop)\b",
-        r"\bgit\s+push\b.*(?:--delete\b|\s-d\b|\s:\S+)",
-        # Deleting through another program.
-        r"(?:\bxargs\b|\s-exec(?:dir)?\b).*\brm\b",
-        r"\b(?:chmod|chown|chgrp)\b.*\s-[A-Za-z]*R",
-        r"\bcrontab\s+-r\b",
-        # Running whatever a download or a pipe hands over.
-        r"\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b",
-        # ``curl x | python3``: an interpreter reading its program from the pipe.
-        # Nothing after it, or ``-`` (stdin as the program, arguments or not);
-        # ``cat data | python3 report.py`` names its own script and is not this.
-        r"\|\s*(?:sudo\s+)?(?:python3?|node|perl|ruby|php)(?:\s+-(?:\s|$)|\s*(?:$|[;&|]))",
-        # ``curl -o x.sh URL; sh x.sh``: a download, then an interpreter that may
-        # be running it: handed a script file, or reading its program from
-        # stdin. An interpreter whose program is written in the command itself
-        # (``python3 -c '…'``, ``bash -lc '…'``, ``node -e``, ``perl -ne``,
-        # ``ruby -e``, a heredoc) is running that text, not the download:
-        # ``curl -o a.json URL; python3 -c 'json.load(open("a.json"))'`` reads
-        # the file as data. Each interpreter is followed by one fixed-shape
-        # lookahead, so the search costs what it did before.
-        r"\b(?:curl|wget)\b.*(?:&&|;)\s*(?:sudo\s+)?"
+class _Rule:
+    """One entry of :data:`_IRREVERSIBLE_PATTERNS`, searched in time linear in the text.
+
+    :attr:`pattern` is the rule as a regular expression, and :meth:`search`
+    answers what ``re.search(pattern, text)`` would. A pattern ``A.*B`` is
+    given as its parts ``A`` and ``B`` (*chains*), because ``re`` tries it from
+    every ``A`` and each try runs to the end of the line: on one line of
+    thousands of ``A`` that costs the square of the line's length. ``.*``
+    never crosses a newline, so ``A.*B`` matches when ``B`` starts at or after
+    the end of an ``A`` and on the same line; the first ``A`` to end on a line
+    is the only one worth trying (:func:`_search_chain`). A rule may be several
+    such chains, any of which matching is a match.
+    """
+
+    __slots__ = ("_chains", "_whole", "pattern")
+
+    def __init__(self, pattern: str, chains: tuple[tuple[str, ...], ...] = ()) -> None:
+        self.pattern = pattern
+        self._whole = None if chains else re.compile(pattern)
+        self._chains = tuple(tuple(re.compile(part) for part in chain) for chain in chains)
+
+    def search(self, text: str) -> bool:
+        if self._whole is not None:
+            return self._whole.search(text) is not None
+        return any(_search_chain(text, chain) for chain in self._chains)
+
+
+def _line_end(text: str, position: int) -> int:
+    """Where the line *position* is on ends: its newline, or the end of *text*."""
+    newline = text.find("\n", position)
+    return len(text) if newline < 0 else newline
+
+
+def _search_chain(text: str, parts: tuple[re.Pattern[str], ...]) -> bool:
+    """Whether ``parts[0].*parts[1].*…`` matches somewhere in *text* (:class:`_Rule`).
+
+    Claim: for each line on which a head match ends, only the first one is
+    tried, and each later part is searched from the end of the one before,
+    in the same line. A part's search is reused while its match still lies
+    ahead of where the next search would start, so each part scans the text
+    about once.
+    """
+    head, tails = parts[0], parts[1:]
+    found: list[tuple[int, re.Match[str] | None]] = [(-1, None)] * len(tails)
+    tried_line = -1
+    for match in head.finditer(text):
+        position = match.end()
+        line_end = _line_end(text, position)
+        if line_end == tried_line:
+            continue
+        tried_line = line_end
+        for index, tail in enumerate(tails):
+            since, ahead = found[index]
+            if not (0 <= since <= position and (ahead is None or ahead.start() >= position)):
+                ahead = tail.search(text, position)
+                found[index] = (position, ahead)
+            if ahead is None or ahead.start() > line_end:
+                break
+            position = ahead.end()
+            line_end = _line_end(text, position)
+        else:
+            return True
+    return False
+
+
+class _RmFlagRule(_Rule):
+    """``rm`` with a recursive or force flag anywhere after it.
+
+    The pattern is tried from every ``rm`` with a lazy loop over the words
+    after it. Read as written, it matches when an ``rm`` is followed by a
+    blank and, at any later point, a blank and then the flag: so the first
+    such ``rm`` and one search for the flag after it give the same answer.
+    """
+
+    _RM = re.compile(r"\brm\b(?=\s)")
+    _FLAG = re.compile(r"\s(?:-[A-Za-z]*[rRf][A-Za-z]*|--recursive|--force)\b")
+
+    def search(self, text: str) -> bool:
+        first = self._RM.search(text)
+        return first is not None and self._FLAG.search(text, first.end()) is not None
+
+
+class _RmCommandRule(_Rule):
+    """``rm``, ``unlink`` or ``srm`` as a command of its own (the pattern below).
+
+    ``re`` tries the pattern from every separator, and the run of ``VAR=x``
+    and wrapper words after one may hold more separators (``a=(b`` is one
+    word), so a line of them costs the square of its length. Read as
+    written, from where a separator and the blanks after it end, the pattern
+    matches a run of words, each ``env``/``time``/``nohup``/``nice``/
+    ``command``/``exec`` or ``NAME=…``, and then ``rm`` (or ``…/rm``) with a
+    word after it. Whether that holds from the start of each word is worked
+    out once, from the last word back; from inside a word it depends only on
+    the rest of that word and on the word after it.
+    """
+
+    _WORD = re.compile(r"\S+")
+    _START = re.compile(r"[;&|(]|\bthen\b|\bdo\b")
+    _BLANKS = re.compile(r"\s*")
+    _ASSIGNS = re.compile(r"\w+=")
+    _WRAPS = frozenset({"env", "time", "nohup", "nice", "command", "exec"})
+    _NAMES = ("rm", "unlink", "srm")
+
+    def search(self, text: str) -> bool:
+        words = [(word.start(), word.end()) for word in self._WORD.finditer(text)]
+        if not words:
+            return False
+        starts = {start: index for index, (start, _) in enumerate(words)}
+        ends = [end for _, end in words]
+        # runs[i]: the pattern matches from the start of word i.
+        runs = [False] * (len(words) + 1)
+        for index in range(len(words) - 1, -1, -1):
+            runs[index] = self._runs_from(text, words[index][0], index, ends, runs)
+        positions = [0] + [found.end() for found in self._START.finditer(text)]
+        for position in positions:
+            at = self._BLANKS.match(text, position).end()  # type: ignore[union-attr]
+            if at >= len(text):
+                continue
+            index = starts.get(at)
+            if index is None:
+                index = bisect.bisect_right(ends, at)  # ``at`` is inside this word
+            if self._runs_from(text, at, index, ends, runs):
+                return True
+        return False
+
+    def _runs_from(self, text: str, at: int, index: int, ends: list[int], runs: list[bool]) -> bool:
+        """Whether the pattern matches from *at*, inside word *index* (:meth:`search`)."""
+        end = ends[index]
+        has_next = index + 1 < len(ends)
+        if not has_next:
+            return False
+        rest = text[at:end] if end - at <= 7 else ""
+        for name in self._NAMES:
+            if text.endswith(name, at, end) and (
+                end - at == len(name) or text[end - len(name) - 1] == "/"
+            ):
+                return True
+        if rest in self._WRAPS:
+            return runs[index + 1]
+        assign = self._ASSIGNS.match(text, at, end)
+        return assign is not None and runs[index + 1]
+
+
+def _chain(*parts: str) -> _Rule:
+    """The rule ``parts[0].*parts[1].*…``, searched part by part (:class:`_Rule`)."""
+    return _Rule(".*".join(parts), (parts,))
+
+
+_IRREVERSIBLE_PATTERNS: tuple[_Rule, ...] = (
+    # rm with a recursive or force flag, short (-rf, -fR) or long.
+    _RmFlagRule(r"\brm\b(?:\s+\S+)*?\s+(?:-[A-Za-z]*[rRf][A-Za-z]*|--recursive|--force)\b"),
+    _chain(r"\bgit\s+push\b", r"(?:--force\b|--force-with-lease\b|\s-f\b|\s\+\S+)"),
+    _chain(r"\bgit\s+reset\b", r"--hard\b"),
+    _chain(r"\bgit\s+clean\b", r"\s-[A-Za-z]*f"),
+    _chain(r"\bgit\s+branch\b", r"\s-D\b"),
+    _Rule(r"\bsudo\b"),
+    _chain(r"\bfind\b", r"\s-delete\b"),
+    _Rule(r"\bshred\b"),
+    # Throwing away uncommitted work, or a remote branch.
+    _chain(r"\bgit\s+(?:checkout|restore)\b", r"(?:\s--\s|\s\.(?:\s|$))"),
+    _Rule(r"\bgit\s+restore\b"),
+    _Rule(r"\bgit\s+stash\s+(?:clear|drop)\b"),
+    _chain(r"\bgit\s+push\b", r"(?:--delete\b|\s-d\b|\s:\S+)"),
+    # Deleting through another program.
+    _chain(r"(?:\bxargs\b|\s-exec(?:dir)?\b)", r"\brm\b"),
+    _chain(r"\b(?:chmod|chown|chgrp)\b", r"\s-[A-Za-z]*R"),
+    _Rule(r"\bcrontab\s+-r\b"),
+    # Running whatever a download or a pipe hands over.
+    _Rule(r"\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b"),
+    # ``curl x | python3``: an interpreter reading its program from the pipe.
+    # Nothing after it, or ``-`` (stdin as the program, arguments or not);
+    # ``cat data | python3 report.py`` names its own script and is not this.
+    _Rule(r"\|\s*(?:sudo\s+)?(?:python3?|node|perl|ruby|php)(?:\s+-(?:\s|$)|\s*(?:$|[;&|]))"),
+    # ``curl -o x.sh URL; sh x.sh``: a download, then an interpreter that may
+    # be running it: handed a script file, or reading its program from
+    # stdin. An interpreter whose program is written in the command itself
+    # (``python3 -c '…'``, ``bash -lc '…'``, ``node -e``, ``perl -ne``,
+    # ``ruby -e``, a heredoc) is running that text, not the download:
+    # ``curl -o a.json URL; python3 -c 'json.load(open("a.json"))'`` reads
+    # the file as data. Each interpreter is followed by one fixed-shape
+    # lookahead, so the search costs what it did before.
+    _chain(
+        r"\b(?:curl|wget)\b",
+        r"(?:&&|;)\s*(?:sudo\s+)?"
         r"(?:(?:(?:ba|z|da|k)?sh|python3?)\b(?!\s+-[A-Za-z]*c\s)"
         r"|node\b(?!\s+(?:-[ep]|--eval|--print)[\s=])"
         r"|perl\b(?!\s+-[A-Za-z]*[eE]\s)"
         r"|ruby\b(?!\s+-[A-Za-z]*e\s))"
         r"(?!\s*(?:-\s*)?<<)",
-        # Deleting a file at all: ``rm x`` as a command of its own (not ``git
-        # rm``, ``docker run --rm``, ``npm run rm-cache``).
+    ),
+    # Deleting a file at all: ``rm x`` as a command of its own (not ``git
+    # rm``, ``docker run --rm``, ``npm run rm-cache``).
+    _RmCommandRule(
         r"(?:^|[;&|(]|\bthen\b|\bdo\b)\s*"
         r"(?:(?:env|time|nohup|nice|command|exec)\s+|\w+=\S*\s+)*"
-        r"(?:\S*/)?(?:rm|unlink|srm)\s+\S",
-        # Disks and filesystems.
-        r"\bdd\b.*\bof=",
-        r"\bmkfs(?:\.\w+)?\b",
-        r"\bwipefs\b",
-        r"\bdiskutil\s+(?:erase\w*|reformat|partitionDisk|secureErase|apfs\s+delete\w*)\b",
-        # Infrastructure, containers and clusters.
-        # ``terraform plan -destroy`` only plans; ``apply -destroy`` destroys.
+        r"(?:\S*/)?(?:rm|unlink|srm)\s+\S"
+    ),
+    # Disks and filesystems.
+    _chain(r"\bdd\b", r"\bof="),
+    _Rule(r"\bmkfs(?:\.\w+)?\b"),
+    _Rule(r"\bwipefs\b"),
+    _Rule(r"\bdiskutil\s+(?:erase\w*|reformat|partitionDisk|secureErase|apfs\s+delete\w*)\b"),
+    # Infrastructure, containers and clusters.
+    # ``terraform plan -destroy`` only plans; ``apply -destroy`` destroys.
+    _Rule(
         r"\b(?:terraform|tofu)\s+(?:-chdir=\S+\s+)?(?:destroy\b|apply\b.*\s-destroy\b)",
-        r"\bpulumi\s+(?:destroy|stack\s+rm)\b",
-        r"\bcdk\s+destroy\b",
-        # ``delete`` as kubectl's verb, after any flags (``-n prod delete``); not
-        # a resource that is merely named ``delete-me``.
-        r"\bkubectl\s+(?:-{1,2}[\w-]+(?:=\S+|\s+[^-\s]\S*)?\s+)*delete(?:\s|$)",
-        r"\bhelm\s+(?:uninstall|delete)\b",
-        r"\bdocker\b.*\bprune\b",
-        r"\bdocker\s+volume\s+rm\b",
-        r"\bdocker(?:\s+compose|-compose)\b.*\bdown\b.*(?:\s-v\b|--volumes\b)",
-        r"\b(?:aws|gcloud|az|doctl|flyctl|fly|heroku|vercel|supabase)\b.*\s"
-        r"(?:delete(?:-[a-z-]+)?|destroy|rm|rb|remove(?:-[a-z-]+)?|terminate(?:-[a-z-]+)?|purge)"
+        (
+            (r"\b(?:terraform|tofu)\s+(?:-chdir=\S+\s+)?destroy\b",),
+            (r"\b(?:terraform|tofu)\s+(?:-chdir=\S+\s+)?apply\b", r"\s-destroy\b"),
+        ),
+    ),
+    _Rule(r"\bpulumi\s+(?:destroy|stack\s+rm)\b"),
+    _Rule(r"\bcdk\s+destroy\b"),
+    # ``delete`` as kubectl's verb, after any flags (``-n prod delete``); not
+    # a resource that is merely named ``delete-me``. A flag is ``-`` and then
+    # name characters, written so that each flag can be read only one way.
+    _Rule(r"\bkubectl\s+(?:-[\w-]+(?:=\S+|\s+[^-\s]\S*)?\s+)*delete(?:\s|$)"),
+    _Rule(r"\bhelm\s+(?:uninstall|delete)\b"),
+    _chain(r"\bdocker\b", r"\bprune\b"),
+    _Rule(r"\bdocker\s+volume\s+rm\b"),
+    _chain(r"\bdocker(?:\s+compose|-compose)\b", r"\bdown\b", r"(?:\s-v\b|--volumes\b)"),
+    _chain(
+        r"\b(?:aws|gcloud|az|doctl|flyctl|fly|heroku|vercel|supabase)\b",
+        r"\s(?:delete(?:-[a-z-]+)?|destroy|rm|rb|remove(?:-[a-z-]+)?|terminate(?:-[a-z-]+)?|purge)"
         r"(?:\s|$)",
-        r"\bheroku\s+\S*:(?:destroy|delete|remove)\b",
-        r"\bgh\s+(?:repo|release)\s+delete\b",
-        # A copy that deletes what the source does not have.
-        r"\brsync\b.*\s--(?:del\b|delete|remove-source-files)",
-        # Publishing: a released version cannot be taken back.
-        r"\b(?:npm|pnpm|yarn|bun|cargo|uv|poetry|flit|hatch)\s+publish\b",
-        r"\btwine\s+upload\b",
-        r"\bgem\s+push\b",
-        # Sending funds from a command line.
-        r"\bcast\s+(?:send|publish)\b",
-        r"\b(?:solana|spl-token)\s+transfer\b",
-        r"\bbitcoin-cli\b.*\bsend\w*",
-    )
+    ),
+    _Rule(r"\bheroku\s+\S*:(?:destroy|delete|remove)\b"),
+    _Rule(r"\bgh\s+(?:repo|release)\s+delete\b"),
+    # A copy that deletes what the source does not have.
+    _chain(r"\brsync\b", r"\s--(?:del\b|delete|remove-source-files)"),
+    # Publishing: a released version cannot be taken back.
+    _Rule(r"\b(?:npm|pnpm|yarn|bun|cargo|uv|poetry|flit|hatch)\s+publish\b"),
+    _Rule(r"\btwine\s+upload\b"),
+    _Rule(r"\bgem\s+push\b"),
+    # Sending funds from a command line.
+    _Rule(r"\bcast\s+(?:send|publish)\b"),
+    _Rule(r"\b(?:solana|spl-token)\s+transfer\b"),
+    _chain(r"\bbitcoin-cli\b", r"\bsend\w*"),
 )
 
 
@@ -1678,9 +1837,9 @@ def _pattern_rule(text: str) -> str | None:
     """The first of :func:`_sql_removes_data` and :data:`_IRREVERSIBLE_PATTERNS` *text* matches."""
     if _sql_removes_data(text):
         return "sql removes data"
-    for pattern in _IRREVERSIBLE_PATTERNS:
-        if pattern.search(text):
-            return pattern.pattern
+    for rule in _IRREVERSIBLE_PATTERNS:
+        if rule.search(text):
+            return rule.pattern
     return None
 
 
