@@ -14,6 +14,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   as it is then, a wake never keeps it alive, and after a gateway restart a
   wake runs locked. Goals, queued turns, turns sent to another session and
   scheduled jobs stay locked (#4402).
+- **Web console: the agent chip is a full round avatar on phones.** In the chat
+  header and on `/new`, the agent's avatar now fills the round chip instead of
+  sitting in it as a small square; `main` keeps the AgentOS mark.
 
 ### Fixed
 - **Gateway: a browser chat's woken turn runs at Ask.** A wake that came after

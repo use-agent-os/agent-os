@@ -145,7 +145,10 @@ export function AgentSwitcher({
     onClick: (e: MouseEvent<HTMLButtonElement>) => setByKeyboard(e.detail === 0),
   }
 
-  const face = current ? <AgentFace id={current} size={18} bare={variant === 'composer'} /> : null
+  // The chip is the frame: the mark goes in bare. Where the chip folds to a
+  // circle, an agent's own avatar fills it (`data-face`, chat-stage.css).
+  const face = current ? <AgentFace id={current} size={18} bare /> : null
+  const faceKind = !current || loading ? undefined : current === 'main' ? 'mark' : 'avatar'
   const label = current ? t('webChat.switchTrigger', { name }) : `${t('webChat.newAgent')}: ${name}`
   const trigger =
     variant === 'header' ? (
@@ -153,6 +156,8 @@ export function AgentSwitcher({
         type="button"
         disabled={disabled}
         aria-label={label}
+        data-collapse
+        data-face={faceKind}
         data-slot="agent-switcher-trigger"
         {...triggerInput}
         className={cn(
@@ -177,6 +182,7 @@ export function AgentSwitcher({
         disabled={disabled}
         aria-label={label}
         data-collapse
+        data-face={faceKind}
         data-slot="agent-switcher-trigger"
         {...triggerInput}
         className={cn('chat-tool-chip target', className)}
