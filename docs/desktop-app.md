@@ -115,14 +115,16 @@ hand is read when the gateway starts. Without the key the button stays greyed
 out.
 
 Click the microphone to start. The text field becomes a live waveform that
-moves as you speak, with the time recorded so far. The check button stops and
-transcribes; the cross, or Escape, discards the take. The text is added after
+moves as you speak, with the time recorded so far. The check button, or
+⌘Enter, stops and transcribes; the cross, or Escape, discards the take. The text is added after
 whatever is already in the composer, so you can read it over before sending.
 A take ends by itself after five minutes.
 
 macOS asks for microphone access the first time. Recordings are sent through
 your gateway to the AgentOS speech service and are paid from the key's
-balance; the key itself never leaves the gateway.
+balance; the key itself never leaves the gateway. If the balance is too low,
+the key was revoked, or Speech is switched off for that key in Connect, the
+app says which.
 
 ### Run modes
 

@@ -91,6 +91,42 @@ describe('Composer · voice input', () => {
     expect(screen.queryByTestId('composer-voice-wave')).toBeNull()
   })
 
+  it('keeps the take on Cmd+Enter, like the check button', async () => {
+    const take = fakeRecording()
+    voice.startRecording.mockResolvedValue(take)
+    voice.transcribeRecording.mockResolvedValue('by keyboard')
+    await renderWithVoice()
+    fireEvent.click(mic())
+    await screen.findByTestId('composer-voice-wave')
+
+    // A bare Enter is not the shortcut: nothing to send while recording.
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(take.stop).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(window, { key: 'Enter', metaKey: true })
+
+    await waitFor(() => expect(textbox().value).toBe('by keyboard'))
+    expect(take.stop).toHaveBeenCalledOnce()
+    expect(take.cancel).not.toHaveBeenCalled()
+  })
+
+  it('says so when Speech is switched off for the key', async () => {
+    voice.startRecording.mockResolvedValue(fakeRecording())
+    const { TranscriptionError } = await import('~/lib/voice-input')
+    voice.transcribeRecording.mockRejectedValue(new TranscriptionError('SERVICE_DISABLED'))
+    const { toast } = await import('sonner')
+    await renderWithVoice()
+
+    fireEvent.click(mic())
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop and transcribe' }))
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Speech is switched off for this API key. Switch it on at connect.useagentos.dev/api-keys.',
+      ),
+    )
+  })
+
   it('throws the take away on discard and on Escape, sending nothing', async () => {
     const first = fakeRecording()
     const second = fakeRecording()

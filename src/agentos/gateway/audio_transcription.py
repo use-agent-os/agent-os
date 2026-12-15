@@ -225,7 +225,7 @@ def register_audio_transcription_routes(
                 # The key or the balance is the caller's to fix, so say which.
                 # The message is one of ours and carries nothing from the key.
                 log.warning("audio.transcription_refused", code=exc.code, status=exc.status_code)
-                refused = exc.status_code in (401, 402, 413)
+                refused = exc.status_code in (401, 402, 403, 413)
                 return JSONResponse(
                     {"error": str(exc), "code": (exc.code or "PROVIDER_ERROR").upper()},
                     status_code=exc.status_code if refused else 502,

@@ -20,6 +20,7 @@ export type VoiceState = 'unavailable' | 'idle' | 'starting' | 'recording' | 'tr
 const ERROR_KEYS: Record<string, MessageKey> = {
   INSUFFICIENT_BALANCE: 'composer.voiceNoBalance',
   INVALID_API_KEY: 'composer.voiceBadKey',
+  SERVICE_DISABLED: 'composer.voiceSwitchedOff',
   AUDIO_TOO_LARGE: 'composer.voiceTooLong',
   TOO_LARGE: 'composer.voiceTooLong',
 }
@@ -102,13 +103,18 @@ export function useVoiceInput(onTranscript: (text: string) => void) {
     }
   }, [move])
 
-  // While recording: Escape throws the take away, and a long take ends itself.
+  // While recording: Escape throws the take away, Cmd/Ctrl+Enter keeps it
+  // (the check button), and a long take ends itself.
   useEffect(() => {
     if (state !== 'recording') return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      cancel()
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        cancel()
+      } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.repeat) {
+        event.preventDefault()
+        void stop()
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     const limit = window.setTimeout(() => void stop(), MAX_RECORDING_MS)

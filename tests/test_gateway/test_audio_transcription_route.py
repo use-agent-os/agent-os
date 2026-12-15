@@ -275,3 +275,31 @@ def test_transcription_hides_an_upstream_failure_behind_502(monkeypatch) -> None
 
     assert response.status_code == 502
     assert response.json()["code"] == "PROVIDER_ERROR"
+
+
+def test_transcription_says_when_speech_is_switched_off_for_the_key(monkeypatch) -> None:
+    # The owner of the key can fix this in Connect, so it must not turn into
+    # an anonymous 502.
+    from agentos.provider.agentos_speech import AgentOSSpeechError
+
+    monkeypatch.setenv("AGENTOS_API_KEY", "aos_test")
+    agentos = _FakeAgentOSProvider(
+        AgentOSSpeechError(
+            "Speech is switched off for this AgentOS Connect API key",
+            status_code=403,
+            code="service_disabled",
+        )
+    )
+    client = _agentos_client(agentos, _FakeProvider())
+
+    response = client.post(
+        "/api/audio/transcribe",
+        headers=_AUTH,
+        files={"file": ("voice.webm", b"spoken", "audio/webm")},
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "error": "Speech is switched off for this AgentOS Connect API key",
+        "code": "SERVICE_DISABLED",
+    }

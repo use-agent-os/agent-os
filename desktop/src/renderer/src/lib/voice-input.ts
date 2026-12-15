@@ -133,6 +133,9 @@ export interface Recording {
 export async function startRecording(): Promise<Recording> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
   const context = new AudioContext()
+  // A context that starts suspended hands the analyser silence, and the
+  // waveform would sit flat through the whole take.
+  if (context.state === 'suspended') void context.resume().catch(() => {})
   const analyser = context.createAnalyser()
   analyser.fftSize = 1024
   context.createMediaStreamSource(stream).connect(analyser)
