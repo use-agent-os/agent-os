@@ -1621,8 +1621,6 @@ class _Reading:
 
     parts: list[str] = field(default_factory=list)
     rule: str | None = None
-    #: The reading says something the text as written does not.
-    changed: bool = False
     #: A ``bash -c``, ``eval`` or ``env -S`` was read into.
     runs_inline_shell: bool = False
     #: ``alias NAME=VALUE`` defined on the line: NAME -> VALUE.
@@ -1654,7 +1652,6 @@ def _read_payload(word: _Word, depth: int, reading: _Reading, *, whole: bool = F
     join it to what follows.
     """
     reading.runs_inline_shell = True
-    reading.changed = True
     if word.unknown or depth >= _MAX_PAYLOAD_DEPTH:
         reading.ask(_CANNOT_READ)
         return
@@ -1665,15 +1662,24 @@ def _read_trap(args: list[_Word], depth: int, reading: _Reading) -> None:
     """Read the action ``trap ACTION SIGNAL…`` runs later, like ``eval`` would.
 
     Claim: the first operand is the action, unless it is ``-`` or a number
-    (both reset the signals named) or empty (ignore them); ``-l``/``-p`` list.
+    (both reset the signals named) or empty (ignore them). ``-l``, ``-p`` and
+    ``-P`` before any ``--`` list. Any other word, even one that starts with
+    ``-`` (``trap -- '-x; …' EXIT``, or a shell that takes ``-x`` as text), is
+    read as the action.
     """
+    options = True
     if args and args[0].text == "--":
-        args = args[1:]
-    if not args or args[0].text.startswith("-") or args[0].text.isdigit() or not args[0].text:
-        if args and args[0].unknown:
+        args, options = args[1:], False
+    if not args:
+        return
+    action = args[0]
+    if action.text == "-" or action.text.isdigit() or not action.text:
+        if action.unknown:
             reading.ask(_CANNOT_READ)
         return
-    _read_payload(args[0], depth, reading, whole=True)
+    if options and action.text in ("-l", "-p", "-P") and not action.unknown:
+        return
+    _read_payload(action, depth, reading, whole=True)
 
 
 def _read_aliases(args: list[_Word], depth: int, reading: _Reading) -> None:
@@ -1682,12 +1688,16 @@ def _read_aliases(args: list[_Word], depth: int, reading: _Reading) -> None:
     Claim: dash expands aliases in a script too, so a command named NAME
     later on the line runs VALUE followed by its arguments (read by
     :func:`_read_command`). VALUE is also read on its own, which covers a NAME
-    used in a later command line of the same shell.
+    used in a later command line of the same shell. A VALUE that ends in a
+    blank makes the shell expand the next word as an alias too, which is not
+    read here, so it cannot be read.
     """
     for word in args:
         name, equals, value = word.text.partition("=")
         if not equals:
             continue
+        if value[-1:].isspace():
+            reading.ask(_CANNOT_READ)
         reading.aliases[name] = value
         _read_payload(_Word(text=value, unknown=word.unknown), depth, reading, whole=True)
 
@@ -1789,17 +1799,13 @@ def _read_command(
     redirects = [word for word in cmd.words if word.redirect]
     core, wrappers, split = _skip_wrappers(args)
     if split:
-        reading.runs_inline_shell = reading.changed = True
-    if len(core) != len(args) or any(word.quoted or word.braces for word in cmd.words):
-        reading.changed = True
+        reading.runs_inline_shell = True
     if not core:
         return ""
     program = core[0]
     name = _program_name(program)
     if program.unknown or (program.globs and program.text not in ("[", "[[")):
         reading.ask(_CANNOT_READ)
-    if name != program.text:
-        reading.changed = True
     if not program.quoted and program.text in reading.aliases:
         # The alias's text stands where its name was, the arguments after it.
         # As in bash, an alias is not expanded again inside its own text.
@@ -1852,9 +1858,6 @@ def _read_line(
     lexer.read()
     if whole and lexer.unterminated:
         raise _UnreadableError
-    if "\n" in line.strip():
-        # The patterns' "a command of its own" does not start after a newline.
-        reading.changed = True
     for cmd in lexer.commands:
         shown = _read_command(cmd, line, depth, reading, scratch_cleanup=scratch_cleanup)
         reading.parts.append(shown)
@@ -1903,8 +1906,10 @@ def irreversible_rule(command: str) -> str | None:
     (:func:`_sql_removes_data`), ``"too long to classify"``
     (:data:`MAX_CLASSIFIED_COMMAND_CHARS`), :data:`_CANNOT_READ` or
     :data:`_INLINE_PROGRAM_DELETES`. The patterns are searched twice: in the
-    text as written, and in the commands as the shell will run them
-    (:func:`_read_command`); either one matching is enough. An ``rm`` whose
+    text as written, and always in the commands as the shell will run them
+    (:func:`_read_command`), even where the two look alike, since a separator
+    the shell reads (a ``case`` pattern's ``)``, a newline) is one the text
+    search may not; either one matching is enough. An ``rm`` whose
     every target is a scratch file (:func:`_without_scratch_rm`) counts for
     nothing, on a line where the split it rests on can be trusted
     (:func:`_scratch_cleanup_is_readable`); the rest of the line is read as before.
@@ -1918,8 +1923,6 @@ def irreversible_rule(command: str) -> str | None:
     rule = _pattern_rule(_without_scratch_rm(command) if scratch_cleanup else command)
     if rule is not None or reading.rule is not None:
         return rule or reading.rule
-    if not reading.changed:
-        return None
     shown = reading.text.rstrip()
     if len(shown) > MAX_CLASSIFIED_COMMAND_CHARS:
         return "too long to classify"
