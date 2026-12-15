@@ -48,6 +48,7 @@ import {
 import { NewSessionUnlock } from './composer/NewSessionUnlock'
 import { composerEnterAction } from './composer/keys'
 import { AttachmentTray, SendButton, ToolbarButton } from './composer/parts'
+import { useComposerVoice, VoiceControls, VoiceWave } from './composer/voice'
 import { applyRoute, AUTO_ROUTE, NewSessionRoute, type RouteChoice } from './composer/RoutePicker'
 
 const MAX_HEIGHT_PX = 320
@@ -114,6 +115,9 @@ export function NewSessionPage() {
   const attachments = useAttachments()
   const fileInput = useRef<HTMLInputElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
+  // Voice input: the take replaces the prompt field with its waveform.
+  const field = useRef<HTMLDivElement>(null)
+  const { voice, take, height: waveHeight } = useComposerVoice(field, textarea, setText)
   const reasonId = useId()
 
   // Grow with the content up to a cap, then scroll inside.
@@ -318,7 +322,10 @@ export function NewSessionPage() {
               rejection={attachments.rejection}
               onRemove={attachments.remove}
             />
-            <div className="chat-composer-field">
+            {take ? (
+              <VoiceWave analyser={take.analyser} startedAt={take.startedAt} height={waveHeight} />
+            ) : null}
+            <div ref={field} className="chat-composer-field" hidden={Boolean(take)}>
               <Sparkles className="chat-composer-glyph" aria-hidden />
               <textarea
                 ref={textarea}
@@ -366,6 +373,7 @@ export function NewSessionPage() {
                 onUnlock={() => void unlockFirst()}
               />
               <span className="min-w-0 flex-1" />
+              <VoiceControls voice={voice} />
               <SendButton
                 mode="send"
                 size="lg"

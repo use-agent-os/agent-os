@@ -553,6 +553,46 @@
   .chat-composer-input::placeholder {
     color: var(--text-muted);
   }
+  /* A voice take stands in for the field; `display: block` above would
+     otherwise beat the attribute. */
+  .chat-composer-input[hidden] {
+    display: none;
+  }
+  /* The live waveform of a voice take, in the field's place. Its height is
+     set to the field's (voice.tsx); one row is the fallback. The bars are
+     drawn in this element's colour. */
+  .chat-voice {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    height: calc(var(--text-prose) * 1.6 + 20px);
+    padding: 14px 18px 6px;
+    color: var(--accent);
+  }
+  .chat-voice > canvas {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+    height: 100%;
+  }
+  /* The new-session card has a taller field: a bigger wave, not a stretched one. */
+  .chat-composer[data-size='hero'] .chat-voice {
+    padding: 20px 22px 8px;
+  }
+  .chat-composer[data-size='hero'] .chat-voice > canvas {
+    height: 40px;
+  }
+  /* A field grown to several lines keeps its height; the wave does not grow with it. */
+  .chat-voice > canvas {
+    max-height: 40px;
+  }
+  .chat-voice-time {
+    flex-shrink: 0;
+    font-size: var(--text-small);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+  }
   /* The prompt field with a small leading glyph (the new-session card). */
   .chat-composer-field {
     position: relative;
@@ -879,6 +919,17 @@
   }
   .chat-tool-icon:active {
     scale: 0.95;
+  }
+  .chat-tool-icon:disabled {
+    opacity: 0.45;
+    cursor: default;
+    pointer-events: none;
+  }
+  /* Keeps a voice take: the one coloured control, so it reads as "recording". */
+  .chat-tool-icon[data-voice='keep'] {
+    border-color: color-mix(in oklab, var(--danger), transparent 55%);
+    background: color-mix(in oklab, var(--danger), transparent 86%);
+    color: var(--danger);
   }
   .chat-tool-icon[data-state='open'] {
     border-color: color-mix(in oklab, var(--accent), transparent 55%);
