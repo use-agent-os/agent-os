@@ -157,7 +157,10 @@ the command line:
     not know), a `<`, `<&` or `<>` redirect (`bash < x.sh`), another
     descriptor (`/dev/fd/3`), `<(…)` (`bash <(curl …)`, `source <(…)`), or
     nothing written in the command, as for a shell inside `{ …; }`, `( … )` or
-    `>(…)`; and `sh -c` with no text after it (`xargs sh -c`);
+    `>(…)`; and `sh -c` with no text after it (`xargs sh -c`). A shell that is
+    the whole command, with nothing on it feeding its input (`sh`,
+    `bash -i`, started with `background_process`), does not ask: it reads only
+    `process` input, and each line of that is decided as a command of its own;
   - a shell with a language of its own (`csh`, `tcsh`, `fish`, `nu`,
     `xonsh`, `elvish`, `pwsh`/`powershell`) runs anything but a script file,
     or a zsh `-c` text has a word starting with `=`;

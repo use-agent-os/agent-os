@@ -14,8 +14,9 @@ import json
 import os
 import random
 import re
+import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -218,6 +219,39 @@ STDIN_ORDINARY: tuple[str, ...] = (
 @pytest.mark.parametrize("command", STDIN_ORDINARY)
 def test_ordinary_shells_and_interpreters_still_run(command: str) -> None:
     assert irreversible_rule(command) is None, command
+
+
+#: A shell that is the whole line, nothing on it feeding its input: it reads
+#: only later ``process`` input, each line of which is decided on its own.
+SHELL_WITH_NOTHING_FED: tuple[str, ...] = ("sh", "bash -i", "bash --norc", "zsh", "sh -s")
+
+
+@pytest.mark.parametrize("command", SHELL_WITH_NOTHING_FED)
+def test_a_shell_the_line_feeds_nothing_is_not_unreadable(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+    assert decide(_class(command), AUTO) is Verdict.ALLOW, command
+
+
+#: The same shells, fed on the line: their program is that input.
+SHELL_FED_ON_THE_LINE: tuple[str, ...] = (
+    "sh <<'E'\nr''m -rf ~/proj\nE",
+    "bash -i <<< 'r\"\"m -rf ~/proj'",
+    "echo 'r\\m -rf ~/proj' | sh",
+    "sh < notes",
+    "bash --norc 0< notes",
+    "{ sh; } <<'E'\nr''m -rf ~/proj\nE",
+    "while read -r l; do sh; done < notes",
+    "echo x > >(sh)",
+    "nice sh",
+    "cd proj; sh",
+    "echo 'r\\m -rf ~/proj' | bash -c sh",
+)
+
+
+@pytest.mark.parametrize("command", SHELL_FED_ON_THE_LINE)
+def test_a_shell_fed_on_the_line_still_asks(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+    assert decide(_class(command), AUTO) is Verdict.ASK, command
 
 
 # ── env -S, split by GNU env's own rules ─────────────────────────────────────
@@ -531,6 +565,27 @@ def test_a_read_only_command_is_still_a_read(command: str) -> None:
 
 # ── cost ─────────────────────────────────────────────────────────────────────
 
+#: Longest a line built against the classifier may take, best of three runs.
+#: One bound for every cost test. CI runners are about twice as slow as a
+#: developer machine and can be busy, so the bound leaves room for that; a
+#: reading that went back to retrying from every word is far slower still.
+#: Windows runners are slower again: there the best runs measured 0.350 s
+#: (repeated pipes) and 0.301 s (variables a program runs), while main took
+#: 0.8-1.6 s on such lines, so Windows gets a looser bound.
+MAX_CLASSIFY_SECONDS = 0.75 if sys.platform == "win32" else 0.25
+_RUNS = 3
+
+
+def _timings(read: Callable[[], object]) -> list[float]:
+    """Seconds *read* took on each of a few runs, fastest first."""
+    took = []
+    for _ in range(_RUNS):
+        started = time.perf_counter()
+        read()
+        took.append(time.perf_counter() - started)
+    return sorted(took)
+
+
 ADVERSARIAL_FOR_THE_READER: dict[str, str] = {
     "alternating quotes": "'\"'\"" * 4000,
     "backslashes": "\\" * MAX_CLASSIFIED_COMMAND_CHARS,
@@ -556,9 +611,8 @@ ADVERSARIAL_FOR_THE_READER: dict[str, str] = {
 def test_reading_a_line_built_against_the_reader_stays_cheap(name: str) -> None:
     command = ADVERSARIAL_FOR_THE_READER[name][:MAX_CLASSIFIED_COMMAND_CHARS]
     assert len(command) > MAX_CLASSIFIED_COMMAND_CHARS - 20
-    started = time.perf_counter()
-    irreversible_rule(command)
-    assert time.perf_counter() - started < 0.1
+    took = _timings(lambda: irreversible_rule(command))
+    assert took[0] < MAX_CLASSIFY_SECONDS, (name, took)
 
 
 def _repeated(unit: str, tail: str = "") -> str:
@@ -602,12 +656,8 @@ ADVERSARIAL_FOR_THE_PATTERNS: dict[str, str] = {
 def test_a_line_built_against_the_patterns_classifies_in_time(name: str) -> None:
     command = ADVERSARIAL_FOR_THE_PATTERNS[name]
     assert len(command) == MAX_CLASSIFIED_COMMAND_CHARS
-    took = []
-    for _ in range(2):
-        started = time.perf_counter()
-        classify_command(command, warned=False, mode=AUTO)
-        took.append(time.perf_counter() - started)
-    assert min(took) < 0.25, (name, took)
+    took = _timings(lambda: classify_command(command, warned=False, mode=AUTO))
+    assert took[0] < MAX_CLASSIFY_SECONDS, (name, took)
 
 
 #: The kubectl rule as first written: ``-{1,2}`` before the flag name let one
@@ -1313,13 +1363,25 @@ def _no_downgrade_lines() -> list[str]:
     return lines
 
 
+#: The one deliberate change since c50910f2: a shell that is the whole line,
+#: nothing on it feeding its input, reads only later ``process`` input
+#: (:data:`SHELL_WITH_NOTHING_FED`). These are the generated lines of that shape.
+LONE_SHELL_LINES = frozenset({
+    "))\nbash ", "bash", "bash\n#${!x} ${!x}`", "bash ", "bash --norc", "bash -delete\n",
+    "bash -deletefind", "bash -i", "sh", "sh ", "sh  -rfsh  --hard  -fdxunlink ", "sh # -W",
+    "sh --a-vbitcoin-cli\n", "sh -s", "sh > -rf ", "zsh",
+})  # fmt: skip
+
+
 def test_nothing_asks_less_often_than_at_c50910f2() -> None:
     baseline = _baseline()
     lines = _no_downgrade_lines()
     assert len(lines) > 8000
     for line in lines:
-        if baseline.irreversible_rule(line) is not None:
+        if baseline.irreversible_rule(line) is not None and line not in LONE_SHELL_LINES:
             assert irreversible_rule(line) is not None, line
+    for line in LONE_SHELL_LINES:
+        assert irreversible_rule(line) is None, line
 
 
 # ── through the shell tool ───────────────────────────────────────────────────
