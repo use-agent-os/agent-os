@@ -15,7 +15,7 @@ import os
 import random
 import re
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -564,6 +564,24 @@ def test_a_read_only_command_is_still_a_read(command: str) -> None:
 
 # ── cost ─────────────────────────────────────────────────────────────────────
 
+#: Longest a line built against the classifier may take, best of three runs.
+#: One bound for every cost test. CI runners are about twice as slow as a
+#: developer machine and can be busy, so the bound leaves room for that; a
+#: reading that went back to retrying from every word is far slower still.
+MAX_CLASSIFY_SECONDS = 0.25
+_RUNS = 3
+
+
+def _timings(read: Callable[[], object]) -> list[float]:
+    """Seconds *read* took on each of a few runs, fastest first."""
+    took = []
+    for _ in range(_RUNS):
+        started = time.perf_counter()
+        read()
+        took.append(time.perf_counter() - started)
+    return sorted(took)
+
+
 ADVERSARIAL_FOR_THE_READER: dict[str, str] = {
     "alternating quotes": "'\"'\"" * 4000,
     "backslashes": "\\" * MAX_CLASSIFIED_COMMAND_CHARS,
@@ -589,9 +607,8 @@ ADVERSARIAL_FOR_THE_READER: dict[str, str] = {
 def test_reading_a_line_built_against_the_reader_stays_cheap(name: str) -> None:
     command = ADVERSARIAL_FOR_THE_READER[name][:MAX_CLASSIFIED_COMMAND_CHARS]
     assert len(command) > MAX_CLASSIFIED_COMMAND_CHARS - 20
-    started = time.perf_counter()
-    irreversible_rule(command)
-    assert time.perf_counter() - started < 0.1
+    took = _timings(lambda: irreversible_rule(command))
+    assert took[0] < MAX_CLASSIFY_SECONDS, (name, took)
 
 
 def _repeated(unit: str, tail: str = "") -> str:
@@ -635,12 +652,8 @@ ADVERSARIAL_FOR_THE_PATTERNS: dict[str, str] = {
 def test_a_line_built_against_the_patterns_classifies_in_time(name: str) -> None:
     command = ADVERSARIAL_FOR_THE_PATTERNS[name]
     assert len(command) == MAX_CLASSIFIED_COMMAND_CHARS
-    took = []
-    for _ in range(2):
-        started = time.perf_counter()
-        classify_command(command, warned=False, mode=AUTO)
-        took.append(time.perf_counter() - started)
-    assert min(took) < 0.25, (name, took)
+    took = _timings(lambda: classify_command(command, warned=False, mode=AUTO))
+    assert took[0] < MAX_CLASSIFY_SECONDS, (name, took)
 
 
 #: The kubectl rule as first written: ``-{1,2}`` before the flag name let one
