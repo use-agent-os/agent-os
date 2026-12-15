@@ -11,10 +11,15 @@ blocks from a smaller vocabulary (:func:`agentos.acp.runtime._attachment_blocks`
 - ``{"type": "text", "text": ...}`` -> a text block.
 
 Images every harness takes inline. Any other file is written out under
-``<media_root>/acp-attachments/<sha256>/<name>`` -- its own name and
-extension, so the harness's file tools know what it is (a material ref is
-stored under its hash alone) -- and linked. An item already in the ACP
-vocabulary passes through; an image named by ``path`` is read in.
+``<media_root>/acp-attachments/<session_id>/<sha256>/<name>`` -- its own name
+and extension, so the harness's file tools know what it is (a material ref is
+stored under its hash alone) -- and linked. The copies belong to the harness
+session: ``sessions.delete`` removes them with it
+(:func:`remove_session_copies`). An item already in the ACP vocabulary passes
+through. An image named only by ``path`` is never read here: the bytes a
+harness gets inline are the ones checked and read when the item was made
+(``acp_spawn._attachment_from_path``), so such an item goes as a file link the
+harness opens with its own permissions.
 """
 
 from __future__ import annotations
@@ -23,7 +28,10 @@ import base64
 import binascii
 import hashlib
 import mimetypes
+import os
 import re
+import shutil
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +51,13 @@ INLINE_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/w
 MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
 #: Directory under the media root that holds the named copies.
 ACP_ATTACHMENT_DIR = "acp-attachments"
+#: Most bytes one turn's attachments are read and copied for; past it an item
+#: becomes a note (the gateway's per-message cap,
+#: ``agentos.contracts.attachments.MAX_TOTAL_ATTACHMENT_BYTES``).
+MAX_TURN_ATTACHMENT_BYTES = 60 * 1024 * 1024
+#: Copies made without a session to charge them to.
+_UNSCOPED_DIR = "_unscoped"
+_SAFE_SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _ACP_KINDS = frozenset({"image", "text", "file", "resource_link", "link"})
 _MAX_NAME = 120
 _UNSAFE_NAME = re.compile(r"[^\w.\- ()\[\]+@,]")
@@ -65,9 +80,49 @@ def _safe_name(name: Any, mime: str | None) -> str:
     return truncate_filename(cleaned, _MAX_NAME)
 
 
-def _named_copy(media_root: Path, payload: bytes, name: str) -> Path:
+def read_regular_file(path: str | os.PathLike[str], limit: int) -> bytes | None:
+    """The bytes of the regular file at *path*, or ``None``.
+
+    A link in the last place is not followed, and the size is read from the
+    open file before any byte is: a file over *limit* (or one that grows past
+    it) is never read in.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+    except OSError:
+        os.close(fd)
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+        os.close(fd)
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        payload = handle.read(limit + 1)
+    return payload if len(payload) <= limit else None
+
+
+def session_copy_dir(media_root: Path, session_id: str | None) -> Path:
+    """Where the named copies for the harness session *session_id* live."""
+    scope = session_id if isinstance(session_id, str) else ""
+    if not _SAFE_SESSION_ID.match(scope):
+        scope = _UNSCOPED_DIR
+    return Path(media_root) / ACP_ATTACHMENT_DIR / scope
+
+
+def remove_session_copies(media_root: Path, session_id: str | None) -> None:
+    """Delete the named copies made for *session_id* (with its session)."""
+    if not isinstance(session_id, str) or not _SAFE_SESSION_ID.match(session_id):
+        return
+    shutil.rmtree(session_copy_dir(media_root, session_id), ignore_errors=True)
+
+
+def _named_copy(copy_dir: Path, payload: bytes, name: str) -> Path:
     sha = hashlib.sha256(payload).hexdigest()
-    target = media_root / ACP_ATTACHMENT_DIR / sha / name
+    target = copy_dir / sha / name
     if not target.is_file():
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(f".{target.name}.tmp")
@@ -86,17 +141,17 @@ def _image(payload: bytes, mime: str, name: str) -> dict[str, Any]:
 
 
 def _from_bytes(
-    payload: bytes, mime: str | None, name: str, media_root: Path | None
+    payload: bytes, mime: str | None, name: str, copy_dir: Path | None
 ) -> dict[str, Any] | None:
     if mime in INLINE_IMAGE_TYPES and len(payload) <= MAX_INLINE_IMAGE_BYTES:
         return _image(payload, mime, name)
-    if media_root is None:
+    if copy_dir is None:
         return None
-    path = _named_copy(media_root, payload, name)
+    path = _named_copy(copy_dir, payload, name)
     return {"type": "file", "path": str(path), "name": name, "mime_type": mime}
 
 
-def _material_bytes(att: dict[str, Any], media_root: Path | None) -> bytes | None:
+def _material_bytes(att: dict[str, Any], media_root: Path | None, limit: int) -> bytes | None:
     path = att.get("_material_path")
     if not (isinstance(path, str) and path):
         scope = att.get("scope")
@@ -107,39 +162,51 @@ def _material_bytes(att: dict[str, Any], media_root: Path | None) -> bytes | Non
             path = str(transcript_material_path(media_root, scope, sha))
         except ValueError:
             return None
-    try:
-        return Path(path).read_bytes()
-    except OSError:
-        return None
+    return read_regular_file(path, limit)
 
 
 def _unavailable(name: str) -> dict[str, Any]:
     return {"type": "text", "text": f"[attachment unavailable: {name}]"}
 
 
-def _convert(att: dict[str, Any], media_root: Path | None) -> dict[str, Any] | None:
+class _Budget:
+    """What is left of one turn's :data:`MAX_TURN_ATTACHMENT_BYTES`."""
+
+    def __init__(self) -> None:
+        self.left = MAX_TURN_ATTACHMENT_BYTES
+
+    def take(self, size: int) -> bool:
+        if size > self.left:
+            return False
+        self.left -= size
+        return True
+
+
+def _convert(
+    att: dict[str, Any], media_root: Path | None, copy_dir: Path | None, budget: _Budget
+) -> dict[str, Any] | None:
     mime = _mime_of(att)
     name = _safe_name(att.get("name") or att.get("filename"), mime)
     kind = str(att.get("type") or "").lower()
 
     if is_attachment_ref(att):
-        payload = _material_bytes(att, media_root)
-        if payload is None:
+        payload = _material_bytes(att, media_root, budget.left)
+        if payload is None or not budget.take(len(payload)):
             _log.warning("acp.attachments.material_missing", name=name)
             return _unavailable(name)
-        return _from_bytes(payload, mime, name, media_root) or _unavailable(name)
+        return _from_bytes(payload, mime, name, copy_dir) or _unavailable(name)
 
     if kind in _ACP_KINDS:
         if kind == "image" and not att.get("data") and att.get("path"):
+            # Never read: nothing here re-checks a path, and the file may not be
+            # the one checked when the item was made. The harness opens the link
+            # with its own permissions, as it does any other file link.
             path = Path(str(att["path"])).expanduser()
-            try:
-                payload = path.read_bytes()
-            except OSError:
-                return _unavailable(name)
             image_mime = mime or mimetypes.guess_type(path.name)[0]
-            if image_mime in INLINE_IMAGE_TYPES and len(payload) <= MAX_INLINE_IMAGE_BYTES:
-                return _image(payload, image_mime, path.name)
             return {"type": "file", "path": str(path), "name": path.name, "mime_type": image_mime}
+        if kind == "image" and isinstance(att.get("data"), str):
+            if not budget.take(len(att["data"]) * 3 // 4):
+                return _unavailable(name)
         return att
 
     data = att.get("data")
@@ -156,23 +223,33 @@ def _convert(att: dict[str, Any], media_root: Path | None) -> dict[str, Any] | N
         if isinstance(file_path, str) and file_path:
             return {"type": "file", "path": file_path, "name": name, "mime_type": mime}
         return None
-    return _from_bytes(payload, mime, name, media_root) or _unavailable(name)
+    if not budget.take(len(payload)):
+        return _unavailable(name)
+    return _from_bytes(payload, mime, name, copy_dir) or _unavailable(name)
 
 
 def acp_attachments(
-    attachments: list[dict[str, Any]] | None, *, media_root: Path | None
+    attachments: list[dict[str, Any]] | None,
+    *,
+    media_root: Path | None,
+    session_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return *attachments* in the ACP runtime's vocabulary (see the module doc).
 
-    An item that cannot be read becomes a short text note, so the harness
-    learns a file was meant for it instead of the attachment vanishing.
+    Named copies go under the harness session *session_id*'s own directory
+    (:func:`session_copy_dir`). An item that cannot be read, or that would take
+    the turn past :data:`MAX_TURN_ATTACHMENT_BYTES`, becomes a short text note,
+    so the harness learns a file was meant for it instead of the attachment
+    vanishing.
     """
+    copy_dir = session_copy_dir(media_root, session_id) if media_root is not None else None
+    budget = _Budget()
     out: list[dict[str, Any]] = []
     for att in attachments or []:
         if not isinstance(att, dict):
             continue
         try:
-            converted = _convert(att, media_root)
+            converted = _convert(att, media_root, copy_dir, budget)
         except OSError:
             _log.warning("acp.attachments.write_failed", exc_info=True)
             converted = _unavailable(_safe_name(att.get("name"), _mime_of(att)))

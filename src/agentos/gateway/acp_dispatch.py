@@ -601,12 +601,23 @@ async def acp_turn_stream(
         await stream.aclose()
 
 
-def _turn_attachments(run: Any, config: Any) -> list[dict[str, Any]] | None:
-    """The run's attachments as ACP prompt items (material refs read from disk)."""
+def _turn_attachments(run: Any, config: Any, session: Any) -> list[dict[str, Any]] | None:
+    """The run's attachments as ACP prompt items (material refs read from disk).
+
+    Named copies are made under *session*'s own directory, which
+    ``sessions.delete`` removes with it.
+    """
     raw = list(getattr(run, "attachments", None) or [])
     if not raw:
         return None
-    return acp_attachments(raw, media_root=media_root_from_config(config)) or None
+    return (
+        acp_attachments(
+            raw,
+            media_root=media_root_from_config(config),
+            session_id=getattr(session, "session_id", None),
+        )
+        or None
+    )
 
 
 async def _projected_turn_stream(
@@ -709,7 +720,7 @@ async def _projected_turn_stream(
             session_key,
             peer_envelope.render_for_model(peer, run.message) if peer is not None else run.message,
             spec=spec,
-            attachments=_turn_attachments(run, config),
+            attachments=_turn_attachments(run, config, session),
             on_event=_on_event,
         )
     )
