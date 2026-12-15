@@ -802,6 +802,16 @@
     .chat-tool-chip[data-collapse] > :is(.chat-tool-chip-label, .chat-tool-chip-chevron) {
       display: none;
     }
+    /* An agent's own avatar is the whole circle, not a tile inside it. The
+     * circle lies within the drawing's rounded square, so it clips no face. */
+    .chat-tool-chip[data-collapse][data-face='avatar'] {
+      border-width: 0;
+    }
+    .chat-tool-chip[data-collapse][data-face='avatar'] > [data-slot='subagent-avatar'] {
+      width: 100%;
+      height: auto;
+      border-radius: 9999px;
+    }
   }
   @media (pointer: coarse) {
     .chat-tool-chip[data-collapse] {
@@ -1056,6 +1066,30 @@
     width: 28px;
     justify-content: center;
     padding-inline: 0;
+  }
+  /* The agent chip folds to a circle where its name is hidden (the name shows
+   * from `@lg/chat`), with the avatar as the whole circle, as in the composer. */
+  @container chat (width < 32rem) {
+    .chat-meta-chip[data-collapse] {
+      width: 28px;
+      flex-shrink: 0;
+      justify-content: center;
+      padding-inline: 0;
+    }
+    .chat-meta-chip[data-collapse] > svg {
+      display: none;
+    }
+    .chat-meta-chip[data-collapse][data-face='avatar'] {
+      border-width: 0;
+    }
+    .chat-meta-chip[data-collapse][data-face='avatar'] > span:first-child {
+      width: 100%;
+    }
+    .chat-meta-chip[data-collapse][data-face='avatar'] [data-slot='subagent-avatar'] {
+      width: 100%;
+      height: auto;
+      border-radius: 9999px;
+    }
   }
   .chat-id-chip {
     font-family: var(--font-mono);

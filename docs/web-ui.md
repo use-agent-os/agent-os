@@ -1012,8 +1012,9 @@ session (confirmed first), Export as Markdown, Copy session key). It stays visib
 
 ### Agent switcher
 
-The agent chip at the left of the chat header (its avatar and a chevron on
-narrow headers and phones) opens the agent switcher, as does `Mod+J` and the
+The agent chip at the left of the chat header (on narrow headers and phones
+just a round button: the agent's avatar fills it, and `main` shows the AgentOS
+mark) opens the agent switcher, as does `Mod+J` and the
 palette action **Switch agent…**. It is a searchable list of the agents from
 `agents.list`, each with its avatar, name, id, model and when it was last used.
 Search matches name, id, description and model. With five or more agents a

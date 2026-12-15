@@ -75,6 +75,30 @@ describe('trigger (A1)', () => {
     const button = await within(main).findByRole('button', { name: /^Agent: Main\. Switch agent$/ })
     expect(button.tagName).toBe('BUTTON')
   })
+
+  // `data-collapse` and `data-face` are what chat-stage.css draws the round,
+  // avatar-filled chip of a narrow header or composer from.
+  it('marks an agent avatar to fill the round chip, in the header and on /new', async () => {
+    const name = /^Agent: Research\. Switch agent$/
+    const header = renderShell('/chat/research/webchat/r2', rpcWith())
+    const check = (button: HTMLElement) => {
+      expect(button).toHaveAttribute('data-collapse')
+      expect(button).toHaveAttribute('data-face', 'avatar')
+      expect(button.querySelector('[data-slot="subagent-avatar"]')).not.toBeNull()
+    }
+    check(await trigger(name))
+    header.unmount()
+    renderShell('/new?agent=research', rpcWith())
+    check(await trigger(name))
+  })
+
+  it('shows main as the bare mark in the chip, not a tile inside it', async () => {
+    await openChat(rpcWith())
+    const button = await trigger()
+    expect(button).toHaveAttribute('data-face', 'mark')
+    expect(button.querySelector('[data-slot="agent-mark"]')).not.toBeNull()
+    expect(button.querySelector('[data-slot="agent-avatar"]')).toBeNull()
+  })
 })
 
 describe('list (A2)', () => {
