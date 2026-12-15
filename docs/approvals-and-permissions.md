@@ -60,18 +60,33 @@ agent from using one of them, take it out of the agent's tools
 ### What Auto asks about
 
 Auto reads the command text twice: as written, and the way the shell will run
-it. The second reading takes quotes and escapes out of each word (`r''m`,
-`"rm"` and `\rm` are all `rm`), drops a program's directory (`/bin/rm`),
-decodes `$'…'`, and looks past what comes before the program: `VAR=x`,
-`env`, `command`, `exec`, `nohup`, `time`, `nice`, `ionice`, `timeout`,
-`xargs`, `busybox`, `sudo` and `doas` (the last two still count as running as
-root). It reads the commands inside `$(…)`, backticks and `<(…)`, and the
-text that `sh|bash|zsh|dash|ksh|fish -c`, `eval`, `env -S` or a heredoc hands
-a shell, up to three layers deep. Auto asks before a command that matches one
-of these in either reading, wherever it appears in the command line:
+it. The second reading models POSIX `sh` and bash; on Linux the tool's
+`/bin/sh` is usually dash, which has no `$'…'` and no brace expansion (the
+reading decodes both, so it may ask about more there) and expands aliases in
+a script too (the reading follows an alias defined on the line). It takes
+quotes and escapes out of each word (`r''m`, `"rm"` and `\rm` are all `rm`),
+drops a program's directory (`/bin/rm`), decodes `$'…'`, expands `{a,b}` and
+`{1..3}` (up to 64 words from one word), and looks past what comes before the
+program: `VAR=x`, `env` (its `-S` text split by GNU `env`'s own rules),
+`command`, `exec`, `nohup`, `time`, `nice`, `ionice`, `timeout`, `setsid`,
+`stdbuf`, `chrt`, `taskset`, `xargs`, `busybox`, `sudo` and `doas` (the last
+two still count as running as root), `function NAME` and `coproc`. It reads
+the commands inside `$(…)`, backticks and `<(…)`, after a `case` pattern's
+`)`, and the text these run: `-c` of a POSIX shell by any of its names
+(`sh`, `bash`, `dash`, `zsh`, `ksh`, `mksh`, `ash`, `yash`, `posh`, `rbash`,
+`static-sh`, a versioned name such as `bash5.2`; also found among another
+program's arguments, as in `find -exec sh -c`), `eval`, `trap`'s action, an
+`alias` value (and a command named after an alias defined on the same line),
+and the heredoc or here-string written on a shell, `source` or interpreter
+that reads its program from stdin (`bash <<EOF`, `sh -s`, `python3 -`,
+`/dev/stdin` as the script). It goes up to three layers deep. Auto asks
+before a command that matches one of these in either reading, wherever it
+appears in the command line:
 
-- **Deleting files:** any `rm` or `unlink`, `find -delete`, `xargs rm`,
-  `shred`, `rsync --delete`. One exception: an `rm` whose every target is a
+- **Deleting files:** `rm` with `-r`, `-f`, `--recursive` or `--force`;
+  `rm`, `unlink` or `srm` as a command of its own (at the start, or after
+  `;`, `&&`, `|`, `(`, a newline, `then`, `do` or one of the wrappers above);
+  `find -delete`, `xargs rm`, `-exec rm`, `shred`, `rsync --delete`. One exception: an `rm` whose every target is a
   literal path naming an entry directly in `/tmp` (`/tmp/out.json`,
   `/tmp/build-123`, `/tmp/out_*.json`; not `/tmp` itself, not `/tmp/sub/x` or
   `/tmp/l/../x`, no trailing `/`, no `$VAR`, not `$TMPDIR` or another temp
@@ -111,13 +126,30 @@ of these in either reading, wherever it appears in the command line:
   `bitcoin-cli send…`.
 - **A command too long to read:** over 16,000 characters. It is asked about
   without being checked against the list.
-- **A command whose program it cannot read:** the program is a variable or
-  another command's output (`$X …`, `"$(…)" …`, a glob such as `/bin/r?`), a
-  `bash -c` or `eval` is handed text the shell fills in when it runs
-  (`bash -c "$CMD"`, `eval "$(…)"`), a shell reads its program from a file or
-  another command (`bash < x.sh`, `bash <(curl …)`, `source <(…)`), the
-  `bash -c` layers go deeper than three, or a `$'…'` cannot be decoded. So
-  `eval "$(ssh-agent -s)"` and `"$EDITOR" notes.md` ask in Auto.
+- **A command whose program it cannot read** (the rule `cannot read what
+  runs`):
+  - the program is a variable or another command's output (`$X …`,
+    `"$(…)" …`, a glob such as `/bin/r?`);
+  - a `bash -c`, `eval`, `trap` or `alias` is handed text the shell fills in
+    when it runs (`bash -c "$CMD"`, `eval "$(…)"`), or text that leaves a quote
+    open;
+  - a shell, `source` or interpreter reads its program from stdin that is not
+    its own heredoc: a pipe (`… | sh`, also behind a wrapper the reading does
+    not know), a `<`, `<&` or `<>` redirect (`bash < x.sh`), another
+    descriptor (`/dev/fd/3`), `<(…)` (`bash <(curl …)`, `source <(…)`), or
+    nothing written in the command, as for a shell inside `{ …; }`, `( … )` or
+    `>(…)`; and `sh -c` with no text after it (`xargs sh -c`);
+  - a shell with a language of its own (`csh`, `tcsh`, `fish`, `nu`,
+    `xonsh`, `elvish`, `pwsh`/`powershell`) runs anything but a script file,
+    or a zsh `-c` text has a word starting with `=`;
+  - `env -S` text holds `$`, `\c` or an escape GNU `env` does not know;
+  - a word expands into more than 64 words;
+  - the layers go deeper than three, or a `$'…'` cannot be decoded.
+
+  So `eval "$(ssh-agent -s)"`, `"$EDITOR" notes.md`, `bash -c "cd $DIR && make"`
+  (any `$` in a double-quoted `-c` text) and `fish -c '…'` ask in Auto.
+  `bash <<'EOF'` with its program in the heredoc, `bash script.sh`,
+  `python3 - <<'EOF'` and `mkdir -p src/{a,b}` run unasked.
 - **Anything on a warnlist you wrote** (`AGENTOS_SAFE_BIN_WARN`). The built-in
   warnlist does not add to this list for your own turns: the entries above
   cover what it names, without its false alarms (`docker run --rm`, a commit
@@ -135,12 +167,31 @@ offer an answer that is taken and then asked for again.
 
 The list is a set of patterns over the command text, not an understanding of
 what the command does, and the reading above is of words and quotes, not a
-full shell parser. It is a safety net, not a sandbox. It will miss a
-destructive command it has no pattern for (a script that deletes, a tool with
-its own delete verb, a program run by one it does not know as a wrapper),
-and it asks about a harmless command that mentions one of these words. A
-plain `git push` and a redirect that overwrites a file (`> file`) are not on
-it. If a miss would be costly, use `ask`, or keep the
+full shell parser (that is [#4415](https://github.com/use-agent-os/agent-os/issues/4415)).
+It is a safety net, not a sandbox. It asks about a harmless command that
+mentions one of these words, and it will miss a destructive command it has
+no pattern for or does not read into:
+
+- a script file: `sh x.sh` and `python3 x.py` run what is in the file, which
+  is not read, even when the same line has just written it;
+- a program that runs another and is not one of the wrappers above: `make`,
+  `npx`, `parallel`, `systemd-run`, `watch '…'`, `flock -c`, `script -c`,
+  `su -c`, `ssh host '…'`, `git -c alias.x='!…'`, `git rebase -x`, or
+  `find -exec` with a program other than `rm` or a shell's `-c`;
+- a deleting tool under another name (a copy or link of `rm`);
+- an inline program that starts a process (`os.system`, `subprocess`,
+  `child_process`, `system`) with a name it builds, or calls a file API by a
+  computed name, and interpreters not named above (`awk`'s `system`, `tclsh`,
+  `lua`);
+- a glob matched against file names (`--har[d]` where a file `--hard`
+  exists), an alias or function defined in an earlier command, and a
+  program fed by a redirect on a group or loop around it;
+- deletions with no pattern: `rmdir`, `truncate`, `tar --remove-files`,
+  `sed -i`, `mv` or `cp` over an existing file, `git checkout -f`,
+  abbreviated long options (`git reset --ha`), and a redirect that
+  overwrites a file (`> file`). A plain `git push` is not on it either.
+
+If a miss would be costly, use `ask`, or keep the
 [sandbox](#sandbox-posture) on.
 
 Under Bypass none of these ask, and a command-line transfer is an ordinary
