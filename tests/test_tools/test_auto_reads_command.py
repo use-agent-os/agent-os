@@ -14,7 +14,9 @@ import json
 import os
 import random
 import re
+import signal
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -575,18 +577,73 @@ def test_a_read_only_command_is_still_a_read(command: str) -> None:
 #: hosts for the lines below, and no end at all for the first kubectl rule.
 #: Windows clocks tick coarsely and its runners are slower, so it gets a
 #: looser bound.
-MAX_CLASSIFY_SECONDS = 1.5 if sys.platform == "win32" else 0.5
+MAX_CLASSIFY_SECONDS = 0.75 if sys.platform == "win32" else 0.5
 _RUNS = 5
 _cpu_clock: Callable[[], float] = getattr(time, "thread_time", time.process_time)
+#: Wall time after which a cost test fails rather than hangs: a reading gone
+#: super-linear again may not end at all, and pytest-timeout is not installed.
+_HANG_SECONDS = 60.0
+
+
+class _HungError(Exception):
+    pass
+
+
+def _within(seconds: float, call: Callable[[], None]) -> None:
+    """Run *call*, failing the test if it has not returned after *seconds*.
+
+    A timer signal where there is one free to use, since it also stops a single
+    regular expression search (which holds the interpreter until it ends);
+    otherwise a thread the test stops waiting for.
+    """
+    free_timer = (
+        hasattr(signal, "setitimer")
+        and threading.current_thread() is threading.main_thread()
+        and signal.getsignal(signal.SIGALRM) is signal.SIG_DFL
+    )
+    if free_timer:
+
+        def hung(_signum: int, _frame: object) -> None:
+            raise _HungError
+
+        signal.signal(signal.SIGALRM, hung)
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        try:
+            call()
+        except _HungError:
+            pytest.fail(f"still running after {seconds:.0f} s")
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        return
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            call()
+        except BaseException as exc:  # handed to the test below
+            errors.append(exc)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        pytest.fail(f"still running after {seconds:.0f} s")
+    if errors:
+        raise errors[0]
 
 
 def _timings(read: Callable[[], object]) -> list[float]:
     """CPU seconds *read* took on each of a few runs, fastest first."""
-    took = []
-    for _ in range(_RUNS):
-        started = _cpu_clock()
-        read()
-        took.append(_cpu_clock() - started)
+    took: list[float] = []
+
+    def runs() -> None:
+        for _ in range(_RUNS):
+            started = _cpu_clock()
+            read()
+            took.append(_cpu_clock() - started)
+
+    _within(_HANG_SECONDS, runs)
     return sorted(took)
 
 
