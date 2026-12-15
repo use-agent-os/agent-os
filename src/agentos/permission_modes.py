@@ -1883,10 +1883,11 @@ def _check_assignment(word: _Word, cmd: _Command, depth: int, reading: _Reading)
 
     Claim: a function exported through the environment (``BASH_FUNC_f%%``)
     is code a later bash runs under a name the line does not show, so it
-    cannot be read, nor can any other name only ``env`` can set. A variable a program runs as a command
-    (:data:`_COMMAND_VARIABLES`: ``PS4``, ``GIT_EXTERNAL_DIFF``, ``LESSOPEN``
-    after its ``|``) is read as a command line, and one a shell sources as a
-    script (``BASH_ENV``, ``ENV``) is read as ``source`` reads its operand.
+    cannot be read, nor can any other name only ``env`` can set. A variable
+    a program runs as a command (:data:`_COMMAND_VARIABLES`: ``PS4``,
+    ``GIT_EXTERNAL_DIFF``, ``LESSOPEN`` after its ``|``) is read as a command
+    line, and one a shell sources as a script (``BASH_ENV``, ``ENV``) is read
+    as ``source`` reads its operand.
     Any other value that holds a ``$(`` or backtick as text, not as a
     substitution run now, is code a later expansion may run (``$((x))``
     evaluates ``a[$(…)]`` in x's value), so it cannot be read.
