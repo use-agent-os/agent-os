@@ -50,6 +50,7 @@ export const shell = {
   'composer.voiceStart': 'Voice input',
   'composer.voiceUnavailable': 'Voice input: set AGENTOS_API_KEY to turn it on',
   'composer.voiceStop': 'Stop and transcribe',
+  'composer.voiceStopTitle': 'Stop and transcribe (⌘↵)',
   'composer.voiceCancel': 'Discard recording',
   'composer.voiceTranscribing': 'Transcribing…',
   'composer.voiceDenied': 'Microphone access is off for AgentOS. Allow it in System Settings.',
@@ -58,6 +59,8 @@ export const shell = {
   'composer.voiceFailed': 'Could not transcribe the recording',
   'composer.voiceNoBalance': 'Your AgentOS Connect balance is too low for voice input',
   'composer.voiceBadKey': 'AGENTOS_API_KEY is unknown or revoked',
+  'composer.voiceSwitchedOff':
+    'Speech is switched off for this API key. Switch it on at connect.useagentos.dev/api-keys.',
   'composer.voiceTooLong': 'The recording is too long to transcribe',
 
   'chat.untitled': 'New session',

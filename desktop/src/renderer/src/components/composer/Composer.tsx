@@ -582,7 +582,8 @@ export function Composer({
                 className="composer-chip"
                 data-recording="true"
                 aria-label={t('composer.voiceStop')}
-                title={t('composer.voiceStop')}
+                aria-keyshortcuts="Meta+Enter"
+                title={t('composer.voiceStopTitle')}
                 onClick={() => void voice.stop()}
               >
                 <Check className="size-4" strokeWidth={2} aria-hidden />

@@ -23,6 +23,7 @@ AGENTOS_SPEECH_MODEL = "whisper-large-v3-turbo"
 _ERROR_MESSAGES = {
     "invalid_api_key": "AGENTOS_API_KEY is unknown or revoked",
     "insufficient_balance": "AgentOS Connect balance is too low for speech to text",
+    "service_disabled": "Speech is switched off for this AgentOS Connect API key",
     "audio_too_large": "Recording is too large for speech to text",
 }
 
