@@ -14,6 +14,7 @@ import json
 import os
 import random
 import re
+import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -568,7 +569,10 @@ def test_a_read_only_command_is_still_a_read(command: str) -> None:
 #: One bound for every cost test. CI runners are about twice as slow as a
 #: developer machine and can be busy, so the bound leaves room for that; a
 #: reading that went back to retrying from every word is far slower still.
-MAX_CLASSIFY_SECONDS = 0.25
+#: Windows runners are slower again: there the best runs measured 0.350 s
+#: (repeated pipes) and 0.301 s (variables a program runs), while main took
+#: 0.8-1.6 s on such lines, so Windows gets a looser bound.
+MAX_CLASSIFY_SECONDS = 0.75 if sys.platform == "win32" else 0.25
 _RUNS = 3
 
 
