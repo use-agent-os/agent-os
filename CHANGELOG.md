@@ -6,13 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.16] - 2026-12-16
+
 ### Added
 - **Desktop: voice input in the composer.** A microphone button records what
   you say, shows a live waveform while you speak, and puts the transcript in
   the composer. It is on when `AGENTOS_API_KEY` (an AgentOS Connect API key)
   is set for the gateway; recordings go through the gateway to the AgentOS
   speech service and are paid from the key's balance. `GET
-  /api/audio/transcribe` reports which provider would transcribe.
+  /api/audio/transcribe` reports which provider would transcribe (#4407).
 
 ### Changed
 - **Gateway: a browser chat's wakes follow its unlock.** When the subagents of
@@ -24,11 +26,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   scheduled jobs stay locked (#4402).
 - **Web console: the agent chip is a full round avatar on phones.** In the chat
   header and on `/new`, the agent's avatar now fills the round chip instead of
-  sitting in it as a small square; `main` keeps the AgentOS mark.
+  sitting in it as a small square; `main` keeps the AgentOS mark (#4405).
 - **Web console: one agent filter for the Sessions list.** The funnel menu
   beside the heading is gone: the rail's agent switcher already filters by
   agent, and the filter box now also matches a session's channel and agent, so
-  typing `telegram` lists the Telegram sessions.
+  typing `telegram` lists the Telegram sessions (#4408).
 
 ### Fixed
 - **Usage: Claude Code turns are priced at Anthropic's rates.** A turn on the
@@ -38,7 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   It now uses the same list prices as a direct Anthropic session, the `haiku` /
   `sonnet` / `opus` / `fable` aliases included. Both providers now also price
   cache reads, cache writes and Haiku 5.5's higher rate past 100K prompt
-  tokens. Calls already recorded keep the cost they were stored with.
+  tokens. Calls already recorded keep the cost they were stored with (#4410).
 - **Gateway: a browser chat's woken turn runs at Ask.** A wake that came after
   the chat's turn ended (its children reporting back) ran as nobody's turn:
   commands ran unasked, edits outside the workspace were refused and reads
