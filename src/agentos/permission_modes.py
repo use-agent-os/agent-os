@@ -716,6 +716,21 @@ _KEYWORDS: frozenset[str] = frozenset(
     {"!", "{", "}", "if", "then", "else", "elif", "do", "while", "until"}
 )
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+#: Variables whose value a program runs as a command line: prompts bash
+#: expands with ``$(…)``, editors, pagers, ``git``'s and ``ssh``'s helpers.
+_COMMAND_VARIABLES: frozenset[str] = frozenset(
+    {
+        "PS0", "PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND", "LESSOPEN", "LESSCLOSE",
+        "EDITOR", "VISUAL", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "PAGER", "GIT_PAGER",
+        "MANPAGER", "SYSTEMD_PAGER", "GIT_EXTERNAL_DIFF", "GIT_SSH", "GIT_SSH_COMMAND",
+        "GIT_ASKPASS", "SSH_ASKPASS", "SUDO_ASKPASS", "GIT_PROXY_COMMAND", "RSYNC_RSH",
+        "BROWSER", "SHELL",
+    }
+)  # fmt: skip
+#: Variables naming a script a shell sources when it starts.
+_SCRIPT_VARIABLES: frozenset[str] = frozenset({"BASH_ENV", "ENV"})
+#: Builtins that set variables from ``NAME=VALUE`` operands.
+_DECLARATIONS: frozenset[str] = frozenset({"export", "declare", "typeset", "readonly", "local"})
 #: Programs that start a shell when no command is named (``unshare``,
 #: ``doas -s``, ``script``): its program is whatever standard input holds.
 _STARTS_A_SHELL: frozenset[str] = frozenset(
@@ -1456,23 +1471,33 @@ def _skip_env_options(words: list[_Word], i: int) -> tuple[int, bool]:
     return i, split
 
 
-def _skip_wrappers(words: list[_Word]) -> tuple[list[_Word], list[str], bool]:
-    """The command a wrapper runs, the wrappers to show with it, and whether ``env -S`` split it.
+def _skip_wrappers(
+    words: list[_Word],
+) -> tuple[list[_Word], list[str], bool, list[_Word]]:
+    """The command a wrapper runs, the wrappers to show with it, whether ``env -S`` split it,
+    and the variables set for it.
 
     Claim: ``VAR=x``, a reserved word (``if``, ``!``) and the wrappers of
     :data:`_WRAPPERS` with their options come before the program that runs, so
     ``env -i A=1 nice -n 5 rm x`` runs ``rm x``. The wrappers in
     :data:`_SHOWN_WRAPPERS` are kept so the reading still says ``sudo`` or
     ``xargs``. ``command -v rm`` only looks ``rm`` up, so it runs nothing.
-    ``env``'s options are read by :func:`_skip_env_options`.
+    ``env``'s options are read by :func:`_skip_env_options`, and after them
+    any word with ``=`` sets a variable, whatever its name, as ``env`` reads it.
     """
     words = list(words)
     shown: list[str] = []
-    split = False
+    assignments: list[_Word] = []
+    split = after_env = False
     i = 0
     while i < len(words):
         word = words[i]
-        if (not word.quoted and word.text in _KEYWORDS) or _ASSIGNMENT.match(word.text):
+        if _ASSIGNMENT.match(word.text) or (after_env and "=" in word.text):
+            assignments.append(word)
+            i += 1
+            continue
+        after_env = False
+        if not word.quoted and word.text in _KEYWORDS:
             i += 1
             continue
         if not word.quoted and word.text == "function":
@@ -1485,15 +1510,16 @@ def _skip_wrappers(words: list[_Word]) -> tuple[list[_Word], list[str], bool]:
         name = _program_name(word)
         options = _WRAPPERS.get(name)
         if options is None:
-            return words[i:], shown, split
+            return words[i:], shown, split, assignments
         if name == "command" and i + 1 < len(words) and words[i + 1].text in ("-v", "-V"):
-            return [], shown, split
+            return [], shown, split, assignments
         if name in _SHOWN_WRAPPERS and _SHOWN_WRAPPERS[name] not in shown:
             shown.append(_SHOWN_WRAPPERS[name])
         i += 1
         if name == "env":
             i, env_split = _skip_env_options(words, i)
             split = split or env_split
+            after_env = True
             continue
         while i < len(words) and words[i].text.startswith("-") and words[i].text != "-":
             option = words[i].text
@@ -1503,7 +1529,7 @@ def _skip_wrappers(words: list[_Word]) -> tuple[list[_Word], list[str], bool]:
             if option in options and i < len(words):
                 i += 1
         i += _WRAPPER_OPERANDS.get(name, 0)  # ``timeout``'s duration, ``chrt``'s priority
-    return [], shown, split
+    return [], shown, split, assignments
 
 
 def _stdin_program(cmd: _Command) -> tuple[list[_Word], bool]:
@@ -1828,6 +1854,37 @@ def _check_shell_in_arguments(
             return
 
 
+def _check_assignment(word: _Word, cmd: _Command, depth: int, reading: _Reading) -> None:
+    """Read the code a variable *word* sets hands to a program that runs it.
+
+    Claim: a function exported through the environment (``BASH_FUNC_f%%``)
+    is code a later bash runs under a name the line does not show, so it
+    cannot be read. A variable a program runs as a command
+    (:data:`_COMMAND_VARIABLES`: ``PS4``, ``GIT_EXTERNAL_DIFF``, ``LESSOPEN``
+    after its ``|``) is read as a command line, and one a shell sources as a
+    script (``BASH_ENV``, ``ENV``) is read as ``source`` reads its operand.
+    Any other value that holds a ``$(`` or backtick as text, not as a
+    substitution run now, is code a later expansion may run (``$((x))``
+    evaluates ``a[$(…)]`` in x's value), so it cannot be read.
+    """
+    name, _, value = word.text.partition("=")
+    name = name.removesuffix("+")
+    literal = value.replace("$(…)", "").replace("`…`", "")
+    if name.startswith("BASH_FUNC_") or name.endswith("%%"):
+        reading.ask(_CANNOT_READ)
+    elif name in _COMMAND_VARIABLES:
+        text = value.lstrip("|-") if name.startswith("LESS") else value
+        _read_payload(_Word(text=text, unknown=word.unknown), depth, reading)
+    elif name in _SCRIPT_VARIABLES:
+        programs, unreadable = _program_from_operand(_Word(text=value, unknown=word.unknown), cmd)
+        if unreadable:
+            reading.ask(_CANNOT_READ)
+        for payload in programs:
+            _read_payload(payload, depth, reading)
+    elif "$(" in literal or "`" in literal:
+        reading.ask(_CANNOT_READ)
+
+
 def _check_inline_programs(words: list[_Word], cmd: _Command, reading: _Reading) -> None:
     """Ask about an interpreter one-liner that deletes files (:data:`_INLINE_DELETES`).
 
@@ -1868,7 +1925,9 @@ def _read_command(
     """
     args = [word for word in cmd.words if not word.redirect]
     redirects = [word for word in cmd.words if word.redirect]
-    core, wrappers, split = _skip_wrappers(args)
+    core, wrappers, split, assignments = _skip_wrappers(args)
+    for assignment in assignments:
+        _check_assignment(assignment, cmd, depth, reading)
     if split:
         reading.runs_inline_shell = True
     starter = next((word for word in args if not _ASSIGNMENT.match(word.text)), None)
@@ -1904,6 +1963,10 @@ def _read_command(
             unknown=any(word.unknown for word in core[1:]),
         )
         _read_payload(payload, depth, reading)
+    elif name in _DECLARATIONS:
+        for word in core[1:]:
+            if "=" in word.text and not word.text.startswith(("-", "+")):
+                _check_assignment(word, cmd, depth, reading)
     elif name == "trap":
         _read_trap(core[1:], depth, reading)
     elif name == "alias":
