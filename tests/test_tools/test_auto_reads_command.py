@@ -589,6 +589,12 @@ ADVERSARIAL_FOR_THE_PATTERNS: dict[str, str] = {
     "terraform apply, quoted": _repeated("terraform apply ", "''"),
     "brace groups": _repeated("{a,b} "),
     "trap actions": _repeated("trap 'a' x;"),
+    "trap actions after --": _repeated("trap -- '-a' x;"),
+    "variables a program runs": _repeated("PS4=a "),
+    "exported values": "export " + _repeated("a=b ")[7:],
+    "interpreter options": "python3 " + _repeated("-W x ")[8:],
+    "shell options behind a program": "flock x sh " + _repeated("-e ")[11:],
+    "payloads read apart": _repeated("bash -c 'rm' ;"),
 }
 
 
