@@ -1244,6 +1244,13 @@ def _skip_wrappers(words: list[_Word]) -> tuple[list[_Word], list[str], bool]:
         if (not word.quoted and word.text in _KEYWORDS) or _ASSIGNMENT.match(word.text):
             i += 1
             continue
+        if not word.quoted and word.text == "function":
+            i += 2  # ``function NAME { …; }``: the body follows the name
+            continue
+        if not word.quoted and word.text == "coproc":
+            # ``coproc CMD`` runs CMD; ``coproc NAME { …; }`` names a group first.
+            i += 2 if i + 2 < len(words) and words[i + 2].text == "{" else 1
+            continue
         name = _program_name(word)
         options = _WRAPPERS.get(name)
         if options is None:
@@ -1407,7 +1414,10 @@ class _Reading:
         return "".join(self.parts)
 
 
-_SHOWN_SEPARATOR: dict[str, str] = {"\n": ";\n", "|&": "|", "": ""}
+#: How a separator is shown to the patterns. The ``)`` that ends a group or a
+#: ``case`` pattern (``case x in a) rm …``) is shown as ``;``: what follows it
+#: is a command of its own.
+_SHOWN_SEPARATOR: dict[str, str] = {"\n": ";\n", "|&": "|", ")": ";", "": ""}
 
 
 def _read_payload(word: _Word, depth: int, reading: _Reading) -> None:

@@ -352,6 +352,39 @@ def test_ordinary_brace_expansion_still_runs(command: str) -> None:
     assert irreversible_rule(command) is None, command
 
 
+# ── compound commands ────────────────────────────────────────────────────────
+
+COMPOUND_BODIES_ARE_READ: tuple[str, ...] = (
+    "case x in x) r''m --rec ~/proj;; esac",
+    "case x in\nx) r''m --rec ~/proj;;\nesac",
+    "case x in (x) r''m --rec ~/proj;; esac",
+    'function f { r""m --rec ~/proj; }; f',
+    'function f() { r""m --rec ~/proj; }',
+    'coproc r""m --rec ~/proj',
+    'coproc W { r""m --rec ~/proj; }',
+    # Already read before: kept so they stay read.
+    "f() { r''m --rec ~/proj;}; f",
+    "f(){ r''m --rec ~/proj;}",
+)
+
+
+@pytest.mark.parametrize("command", COMPOUND_BODIES_ARE_READ)
+def test_a_compound_commands_body_is_read_as_commands(command: str) -> None:
+    assert _class(command) is ActionClass.IRREVERSIBLE, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'case "$1" in build) make;; test) npm test;; esac',
+        "function build { make; }; build",
+        "(cd web && npm run build)",
+    ],
+)
+def test_ordinary_compound_commands_still_run(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+
+
 def test_three_layers_of_bash_c_are_read() -> None:
     assert irreversible_rule("bash -c 'bash -c \"bash -c true\"'") is None
     assert irreversible_rule('bash -c \'bash -c "bash -c \\"r\\\\m x\\""\'') is not None
