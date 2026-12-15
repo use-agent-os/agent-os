@@ -1072,6 +1072,8 @@ OWNER_COMMANDS: tuple[str, ...] = (
     'echo "today is $(date +%F)"',
     'echo "build-$(date +%s).log" > name.txt',
     'ls -la > "out-$(date +%F).txt"',
+    'echo "$(date)" >> "log-$(date +%F).txt"',
+    'echo "${arr[$i]}"',
     "grep -rn 'unlink' src",
     "rg 'rmtree' -n",
     "find . -name '*.py' | xargs wc -l",
@@ -1118,8 +1120,15 @@ OWNER_COMMANDS: tuple[str, ...] = (
     "apt-get install -y bash",
 )
 #: The only owner commands that ask now and did not at c50910f2: where the
-#: output goes depends on a command's output, which is not read.
-NEW_PROMPTS_ON_OWNER_COMMANDS = frozenset({'ls -la > "out-$(date +%F).txt"'})
+#: output goes depends on a command's output, which is not read; and a
+#: subscript is arithmetic, which may run a substitution in the variable's value.
+NEW_PROMPTS_ON_OWNER_COMMANDS = frozenset(
+    {
+        'ls -la > "out-$(date +%F).txt"',
+        'echo "$(date)" >> "log-$(date +%F).txt"',
+        'echo "${arr[$i]}"',
+    }
+)
 
 
 def test_owner_commands_ask_no_more_than_before_except_the_listed_ones() -> None:
