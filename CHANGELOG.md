@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Desktop: ⌘Enter keeps a voice take.** While the composer is recording,
+  ⌘Enter stops and transcribes, as the check button does.
+
+### Fixed
+- **Desktop: voice input says when Speech is switched off for the key.** A key
+  whose owner turned Speech off in AgentOS Connect got "Could not transcribe
+  the recording"; the app now names the cause and where to switch it back on.
+  The gateway passes the service's 403 through instead of answering 502.
+
 ## [2026.12.16] - 2026-12-16
 
 ### Added
