@@ -216,6 +216,50 @@ def test_ordinary_shells_and_interpreters_still_run(command: str) -> None:
     assert irreversible_rule(command) is None, command
 
 
+# ── env -S, split by GNU env's own rules ─────────────────────────────────────
+
+ENV_SPLIT_IS_READ: tuple[str, ...] = (
+    "env -S 'rm\\_-rf\\_~/proj'",
+    "env -vS 'r\"\"m -rf ~/proj'",
+    "env -iS 'r\"\"m -rf ~/proj'",
+    "env -0vS'r\"\"m -rf ~/proj'",
+    "env --split-string='r\"\"m -rf ~/proj'",
+    "env --split-string 'r\"\"m -rf ~/proj'",
+    "env --sp 'r\"\"m -rf ~/proj'",
+    "env -S'-i r\"\"m -rf ~/proj'",
+    "env -S 'nice rm\\_-rf\\_~/proj'",
+    "env -S \"bash -c 'r\\\\\\\\m -rf ~/proj'\"",
+)
+
+
+@pytest.mark.parametrize("command", ENV_SPLIT_IS_READ)
+def test_env_split_string_is_read_by_its_own_rules(command: str) -> None:
+    assert _class(command) is ActionClass.IRREVERSIBLE, command
+
+
+ENV_SPLIT_CANNOT_BE_READ: tuple[str, ...] = (
+    "env -S 'rm\\_-rf ${HOME}/proj'",
+    'env -S "rm -rf ${HOME}/proj"',
+    "env -S 'echo \\c r\"\"m -rf ~/proj'",
+    "env -S 'echo \\q'",
+    "env -S 'echo \"unclosed'",
+    'env -S "$CMD"',
+)
+
+
+@pytest.mark.parametrize("command", ENV_SPLIT_CANNOT_BE_READ)
+def test_env_split_string_it_cannot_decode_asks(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["env -S 'npm test'", "env -S'python3 -u' x.py", "env -u HOME npm test", "env -i PATH=/bin ls"],
+)
+def test_ordinary_env_still_runs(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+
+
 def test_three_layers_of_bash_c_are_read() -> None:
     assert irreversible_rule("bash -c 'bash -c \"bash -c true\"'") is None
     assert irreversible_rule('bash -c \'bash -c "bash -c \\"r\\\\m x\\""\'') is not None

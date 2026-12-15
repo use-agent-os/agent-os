@@ -525,7 +525,7 @@ _WRAPPERS: dict[str, frozenset[str]] = {
     "builtin": frozenset(),
     "exec": frozenset({"-a"}),
     "nohup": frozenset(),
-    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+    "env": frozenset(),  # its options: _skip_env_options
     "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "-R"}),
     "doas": frozenset({"-u", "-C"}),
     "time": frozenset({"-f", "-o"}),
@@ -968,17 +968,151 @@ def _program_name(word: _Word) -> str:
     return word.text.rsplit("/", 1)[-1]
 
 
-def _skip_wrappers(words: list[_Word]) -> tuple[list[_Word], list[str], list[_Word]]:
-    """The command a wrapper runs, the wrappers to show with it, and ``env -S`` text.
+#: ``env``'s long options, which GNU lets a command abbreviate to any unique
+#: prefix, and which of them take a value.
+_ENV_LONG_OPTIONS: dict[str, bool] = {
+    "ignore-environment": False, "null": False, "unset": True, "chdir": True,
+    "split-string": True, "argv0": True, "block-signal": False,
+    "default-signal": False, "ignore-signal": False, "list-signal-handling": False,
+    "debug": False, "help": False, "version": False,
+}  # fmt: skip
+#: ``env``'s short options that take a value, in the same word or the next.
+_ENV_SHORT_WITH_VALUE = frozenset("uCSa")
+#: ``env -S``'s escapes outside single quotes, as GNU ``env`` decodes them.
+#: ``\_`` is a space inside ``"…"`` and a word break outside; ``\c`` (stop)
+#: and ``${VAR}`` are not read here.
+_ENV_SPLIT_ESCAPES: dict[str, str] = {
+    "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+    "\\": "\\", "'": "'", '"': '"', "#": "#", "$": "$", "_": " ",
+}  # fmt: skip
+_ENV_SPLIT_BLANKS = " \t\n\v\f\r"
+
+
+def _env_split(word: _Word) -> list[_Word]:
+    """The words ``env -S TEXT`` splits TEXT into, by GNU ``env``'s rules.
+
+    Claim: outside quotes a blank or ``\\_`` ends a word and ``#`` at the start
+    of one ends the text; ``'…'`` keeps everything but ``\\\\`` and ``\\'``;
+    ``"…"`` and bare text decode :data:`_ENV_SPLIT_ESCAPES`. A ``$`` (``env``
+    expands ``${VAR}`` itself), ``\\c``, any other escape, an unclosed quote or
+    text the outer shell fills in cannot be read.
+    """
+    if word.unknown:
+        raise _UnreadableError
+    text, n = word.text, len(word.text)
+    words: list[_Word] = []
+    current: list[str] = []
+    in_word = False
+    i = 0
+
+    def escape(at: int, quote: str) -> str:
+        code = text[at + 1 : at + 2]
+        if quote == "'":
+            return code if code in ("\\", "'") else "\\" + code
+        if code not in _ENV_SPLIT_ESCAPES:
+            raise _UnreadableError
+        return _ENV_SPLIT_ESCAPES[code]
+
+    while i < n:
+        ch = text[i]
+        if ch in _ENV_SPLIT_BLANKS or (ch == "\\" and text[i + 1 : i + 2] == "_"):
+            if in_word:
+                words.append(_Word(text="".join(current), quoted=True))
+                current, in_word = [], False
+            i += 2 if ch == "\\" else 1
+        elif ch == "#" and not in_word:
+            break
+        elif ch in "'\"":
+            in_word = True
+            i += 1
+            while i < n and text[i] != ch:
+                if text[i] == "$" and ch == '"':
+                    raise _UnreadableError
+                if text[i] == "\\":
+                    current.append(escape(i, ch))
+                    i += 2
+                else:
+                    current.append(text[i])
+                    i += 1
+            if i >= n:
+                raise _UnreadableError
+            i += 1
+        elif ch == "$":
+            raise _UnreadableError
+        else:
+            in_word = True
+            if ch == "\\":
+                current.append(escape(i, ""))
+                i += 2
+            else:
+                current.append(ch)
+                i += 1
+    if in_word:
+        words.append(_Word(text="".join(current), quoted=True))
+    return words
+
+
+def _skip_env_options(words: list[_Word], i: int) -> tuple[int, bool]:
+    """Step over ``env``'s options from ``words[i]``, splicing in what ``-S`` splits.
+
+    Claim: GNU ``env`` reads a cluster (``-iS``, ``-vS TEXT``), a long option
+    or a unique prefix of one (``--split-string=TEXT``, ``--sp TEXT``), and
+    ``-`` (``-i``). The words ``-S`` splits (:func:`_env_split`) go back in
+    where it stood, as ``env`` itself does, so they may hold more options.
+    Returns the index of the first word after the options, and whether ``-S``
+    was used. *words* is changed in place.
+    """
+    split = False
+    while i < len(words):
+        word = words[i]
+        option = word.text
+        if option == "-":
+            i += 1
+            continue
+        if not option.startswith("-"):
+            break
+        i += 1
+        if option == "--":
+            break
+        value: _Word | None = None
+        takes_value = is_split = False
+        if option.startswith("--"):
+            key, equals, inline = option[2:].partition("=")
+            names = [name for name in _ENV_LONG_OPTIONS if name.startswith(key)]
+            if len(names) == 1:
+                takes_value = _ENV_LONG_OPTIONS[names[0]]
+                is_split = names[0] == "split-string"
+            if takes_value and equals:
+                value = _Word(text=inline, unknown=word.unknown)
+        else:
+            for at, letter in enumerate(option[1:], start=2):
+                if letter in _ENV_SHORT_WITH_VALUE:
+                    takes_value, is_split = True, letter == "S"
+                    if option[at:]:
+                        value = _Word(text=option[at:], unknown=word.unknown)
+                    break
+        if takes_value and value is None and i < len(words):
+            value = words[i]
+            i += 1
+        if is_split and value is not None:
+            words[i:i] = _env_split(value)
+            split = True
+    return i, split
+
+
+def _skip_wrappers(words: list[_Word]) -> tuple[list[_Word], list[str], bool]:
+    """The command a wrapper runs, the wrappers to show with it, and whether ``env -S`` split it.
 
     Claim: ``VAR=x``, a reserved word (``if``, ``!``) and the wrappers of
     :data:`_WRAPPERS` with their options come before the program that runs, so
     ``env -i A=1 nice -n 5 rm x`` runs ``rm x``. The wrappers in
     :data:`_SHOWN_WRAPPERS` are kept so the reading still says ``sudo`` or
     ``xargs``. ``command -v rm`` only looks ``rm`` up, so it runs nothing.
+    ``env``'s options are read by :func:`_skip_env_options`.
     """
+    words = list(words)
     shown: list[str] = []
-    split: list[_Word] = []
+    split = False
     i = 0
     while i < len(words):
         word = words[i]
@@ -994,19 +1128,16 @@ def _skip_wrappers(words: list[_Word]) -> tuple[list[_Word], list[str], list[_Wo
         if name in _SHOWN_WRAPPERS and _SHOWN_WRAPPERS[name] not in shown:
             shown.append(_SHOWN_WRAPPERS[name])
         i += 1
+        if name == "env":
+            i, env_split = _skip_env_options(words, i)
+            split = split or env_split
+            continue
         while i < len(words) and words[i].text.startswith("-") and words[i].text != "-":
             option = words[i].text
             i += 1
             if option == "--":
                 break
-            if name == "env" and option.startswith(("-S", "--split-string")):
-                value = option.partition("=")[2] if option.startswith("--") else option[2:]
-                if value:
-                    split.append(_Word(text=value, unknown=words[i - 1].unknown))
-                elif i < len(words):
-                    split.append(words[i])
-                    i += 1
-            elif option in options and i < len(words):
+            if option in options and i < len(words):
                 i += 1
         i += _WRAPPER_OPERANDS.get(name, 0)  # ``timeout``'s duration, ``chrt``'s priority
     return [], shown, split
@@ -1249,8 +1380,8 @@ def _read_command(
     args = [word for word in cmd.words if not word.redirect]
     redirects = [word for word in cmd.words if word.redirect]
     core, wrappers, split = _skip_wrappers(args)
-    for payload in split:
-        _read_payload(payload, depth, reading)
+    if split:
+        reading.runs_inline_shell = reading.changed = True
     if len(core) != len(args) or any(word.quoted for word in cmd.words):
         reading.changed = True
     if not core:
