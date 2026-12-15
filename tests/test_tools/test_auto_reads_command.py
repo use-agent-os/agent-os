@@ -714,6 +714,25 @@ TRAP_AND_ALIAS_FORMS: tuple[str, ...] = (
     "trap 'x' EXIT; trap -- '-x;r\"\"m --rec ~/p' 0",
     "alias a='git reset '\nalias b='--ha\"\"rd'\na b",
 )
+#: bash builtins that run, or bind a name to, text or a program given to them.
+BUILTINS_THAT_RUN_GIVEN_TEXT: tuple[str, ...] = (
+    "mapfile -t -C 'r\"\"m --rec ~/p;:' -c 1 a <<< x",
+    "readarray -C 'r\"\"m --rec ~/p;:' -c 1 a <<< x",
+    "mapfile -tC'r\"\"m --rec ~/p;:' a <<< x",
+    "compgen -C 'r\"\"m --rec ~/p' x",
+    "complete -C 'r\"\"m --rec ~/p' x; compgen -A command zzz",
+    "compgen -W '$(r\"\"m --rec ~/p)' x",
+    "compgen -W \"$WORDS\" x",
+    "hash -p /bin/rm hd; hd --rec ~/p",
+    "enable -n test",
+    "enable -f ./x.so x",
+    "bind -x '\"\\C-x\": r\"\"m --rec ~/p'",
+    "set -o history; history -s 'r\"\"m --rec ~/p'; fc -s",
+    "fc -e 'r\"\"m --rec ~/p #' -1",
+    "bash -c 'mapfile -C \"r\\\"\\\"m --rec ~/p;:\" -c 1 a <<< x'",
+    "bash -c \"hash -p /bin/rm hd; hd --rec ~/p\"",
+    "mapfile $OPTS a",
+)
 
 #: Code a variable hands to a program: an exported function, a prompt, a
 #: helper, a startup script, or a value a later expansion evaluates.
@@ -933,6 +952,7 @@ NOT_READ_BEFORE: tuple[str, ...] = (
     + STDIN_FROM_THE_LINE
     + SHELL_BEHIND_A_PROGRAM
     + TRAP_AND_ALIAS_FORMS
+    + BUILTINS_THAT_RUN_GIVEN_TEXT
     + CODE_IN_VARIABLES
 )
 
@@ -973,6 +993,17 @@ FAIL_CLOSED_ORDINARY: tuple[str, ...] = (
     "export EDITOR=vim",
     'export PATH="$HOME/bin:$PATH"',
     "trap -p",
+    "mapfile -t lines < notes.txt",
+    "readarray -t files < <(git ls-files)",
+    "compgen -c git",
+    'compgen -W "start stop" -- st',
+    "complete -o default -F _git git",
+    "hash -r",
+    "hash -t ls",
+    "enable",
+    "bind -p",
+    "history 20",
+    "fc -l -10",
     "kubectl apply -f - <<'EOF'\nkind: X\nEOF",
     "gh pr create --title x --body-file - <<'EOF'\nbody\nEOF",
 )
@@ -1213,6 +1244,7 @@ FAIL_CLOSED_THROUGH_THE_TOOL: tuple[str, ...] = (
     "trap -- '-r 2>/dev/null; r\"\"m --rec build' EXIT",
     "(python3 -W ignore) <<'E'\nimport shutil; shutil.rmtree('build')\nE",
     ": > \"$(r''m --rec build)\"",
+    "mapfile -C 'r\"\"m --rec build;:' -c 1 a <<< x",
 )
 
 

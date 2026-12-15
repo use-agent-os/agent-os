@@ -30,6 +30,7 @@ import re
 import shlex
 from dataclasses import dataclass, field
 from enum import StrEnum
+from collections.abc import Callable
 from typing import Any, NoReturn
 
 
@@ -1832,6 +1833,129 @@ def _read_aliases(args: list[_Word], depth: int, reading: _Reading) -> None:
         _read_payload(_Word(text=value, unknown=word.unknown), depth, reading, whole=True)
 
 
+def _builtin_options(
+    args: list[_Word], takes_value: str, flags: str
+) -> list[tuple[str, _Word | None]] | None:
+    """The options a bash builtin takes from *args*, each letter with its value.
+
+    Claim: bash reads a builtin's options from the words before its first
+    operand or ``--``; a word of digits after ``-`` (``fc -l -10``) is an
+    operand. A letter in *takes_value* takes the rest of its word, else the
+    next word, as its value. A word filled in when the command runs, where an
+    option may stand, may be any option, so the options cannot be read
+    (``None``); nor can a letter that is in neither list, or a missing value.
+    """
+    found: list[tuple[str, _Word | None]] = []
+    index = 0
+    while index < len(args):
+        word = args[index]
+        if word.unknown:
+            return None
+        text = word.text
+        if text == "--" or len(text) < 2 or text[0] not in "-+" or text[1:].isdigit():
+            break
+        for at, letter in enumerate(text[1:], 1):
+            if letter in takes_value:
+                value = text[at + 1 :]
+                if value:
+                    found.append((letter, _Word(text=value)))
+                else:
+                    index += 1
+                    if index == len(args):
+                        return None
+                    found.append((letter, args[index]))
+                break
+            if letter not in flags:
+                return None
+            found.append((letter, None))
+        index += 1
+    return found
+
+
+def _read_builtin_text(
+    args: list[_Word],
+    reading: _Reading,
+    depth: int,
+    *,
+    takes_value: str,
+    flags: str,
+    read: str = "",
+    asks: str = "",
+) -> None:
+    """Read the text a bash builtin's option *read* holds as a command line; ask on *asks*."""
+    options = _builtin_options(args, takes_value, flags)
+    if options is None:
+        reading.ask(_CANNOT_READ)
+        return
+    for letter, value in options:
+        if letter in asks:
+            reading.ask(_CANNOT_READ)
+        elif letter in read and value is not None:
+            _read_payload(value, depth, reading, whole=True)
+
+
+def _read_mapfile(args: list[_Word], depth: int, reading: _Reading) -> None:
+    """``mapfile``/``readarray -C CALLBACK`` runs CALLBACK, with words added, as a command line."""
+    _read_builtin_text(args, reading, depth, takes_value="dnOsuCc", flags="t", read="C")
+
+
+def _read_completion(args: list[_Word], depth: int, reading: _Reading) -> None:
+    """Read what ``compgen``/``complete`` run to make completions.
+
+    Claim: ``-C COMMAND`` runs COMMAND, with words added, as a command line,
+    and ``-F NAME`` calls NAME; both are read. ``-W WORDLIST`` is expanded
+    again, so a ``$`` or backtick in it (or a value filled in when the command
+    runs) may be a substitution, and it cannot be read.
+    """
+    options = _builtin_options(args, "oAGWFCXPSV", "abcdefgjksuvprDEI")
+    if options is None:
+        reading.ask(_CANNOT_READ)
+        return
+    for letter, value in options:
+        if value is None:
+            continue
+        if letter in "CF":
+            _read_payload(value, depth, reading, whole=True)
+        elif letter == "W" and (value.unknown or "$" in value.text or "`" in value.text):
+            reading.ask(_CANNOT_READ)
+
+
+def _read_fc(args: list[_Word], depth: int, reading: _Reading) -> None:
+    """``fc`` runs lines from history (``-s``, or what an editor, ``-e`` or
+    ``$FCEDIT``, leaves) unless it lists them (``-l``), so it cannot be read."""
+    options = _builtin_options(args, "e", "lnrs")
+    if options is None or "l" not in {letter for letter, _ in options}:
+        reading.ask(_CANNOT_READ)
+
+
+#: bash builtins that run, or bind a name to, text or a program given to them:
+#: name -> reader of their arguments. ``hash -p`` binds a name to any program,
+#: like an alias; ``enable -f``/``-n`` loads a builtin or hands its name to a
+#: program on ``PATH``; ``bind -x`` binds a key to a command; ``history -s``
+#: stores a line ``fc`` may run.
+_RUNS_GIVEN_TEXT: dict[str, Callable[[list[_Word], int, _Reading], None]] = {
+    "trap": _read_trap,
+    "alias": _read_aliases,
+    "mapfile": _read_mapfile,
+    "readarray": _read_mapfile,
+    "compgen": _read_completion,
+    "complete": _read_completion,
+    "fc": _read_fc,
+    "hash": lambda args, depth, reading: _read_builtin_text(
+        args, reading, depth, takes_value="p", flags="dlrt", asks="p"
+    ),
+    "enable": lambda args, depth, reading: _read_builtin_text(
+        args, reading, depth, takes_value="f", flags="adnps", asks="fn"
+    ),
+    "bind": lambda args, depth, reading: _read_builtin_text(
+        args, reading, depth, takes_value="mqufrx", flags="lpPsSvVX", asks="x"
+    ),
+    "history": lambda args, depth, reading: _read_builtin_text(
+        args, reading, depth, takes_value="d", flags="canrwps", asks="s"
+    ),
+}
+
+
 def _check_shell(words: list[_Word], cmd: _Command, depth: int, reading: _Reading) -> None:
     """Read the program text the shell *words* start with runs (:func:`_shell_program`).
 
@@ -2005,10 +2129,8 @@ def _read_command(
             unknown=any(word.unknown for word in core[1:]),
         )
         _read_payload(payload, depth, reading)
-    elif name == "trap":
-        _read_trap(core[1:], depth, reading)
-    elif name == "alias":
-        _read_aliases(core[1:], depth, reading)
+    elif name in _RUNS_GIVEN_TEXT:
+        _RUNS_GIVEN_TEXT[name](core[1:], depth, reading)
     elif name in ("source", "."):
         operands = core[2:] if len(core) > 2 and core[1].text == "--" else core[1:]
         if operands:
