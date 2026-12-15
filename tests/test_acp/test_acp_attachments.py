@@ -301,3 +301,50 @@ def test_snapshots_past_the_gateway_cap_are_not_written(tmp_path: Path, monkeypa
             for p in (tmp_path / "acp-attachments" / "sid-2" / "spawn").iterdir()
         ]
     )
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="no symlinks on this platform")
+def test_the_boot_sweep_deletes_leftover_snapshots_only_inside_the_media_dir(
+    tmp_path: Path,
+) -> None:
+    media = tmp_path / "media"
+    copies = media / "acp-attachments"
+    leftover = copies / "sid-1" / "spawn" / ("a" * 32)
+    leftover.parent.mkdir(parents=True)
+    leftover.write_bytes(PNG)
+    named_copy = copies / "sid-1" / ("b" * 64) / "spec.pdf"
+    named_copy.parent.mkdir(parents=True)
+    named_copy.write_bytes(b"%PDF")
+    outside = tmp_path / "outside"
+    (outside / "spawn").mkdir(parents=True)
+    kept = outside / "spawn" / ("c" * 32)
+    kept.write_bytes(PNG)
+    target = outside / "target.png"
+    target.write_bytes(PNG)
+    # A session dir that is a link, a spawn dir that is a link, a snapshot that is a link.
+    (copies / "sid-2").symlink_to(outside, target_is_directory=True)
+    (copies / "sid-3").mkdir()
+    (copies / "sid-3" / "spawn").symlink_to(outside / "spawn", target_is_directory=True)
+    link = copies / "sid-4" / "spawn" / ("d" * 32)
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+
+    assert acp_att.sweep_spawn_snapshots(media) == 2
+    assert not leftover.exists() and not leftover.parent.exists()
+    assert not link.is_symlink() and target.read_bytes() == PNG
+    assert kept.read_bytes() == PNG
+    assert named_copy.read_bytes() == b"%PDF"
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="no symlinks on this platform")
+def test_the_boot_sweep_skips_an_attachment_dir_that_is_a_link(tmp_path: Path) -> None:
+    outside = tmp_path / "outside" / "sid-1" / "spawn"
+    outside.mkdir(parents=True)
+    (outside / ("a" * 32)).write_bytes(PNG)
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "acp-attachments").symlink_to(tmp_path / "outside", target_is_directory=True)
+    assert acp_att.sweep_spawn_snapshots(media) == 0
+    assert (outside / ("a" * 32)).read_bytes() == PNG
+    # No media dir at all is fine too.
+    assert acp_att.sweep_spawn_snapshots(tmp_path / "missing") == 0

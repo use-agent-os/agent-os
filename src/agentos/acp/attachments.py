@@ -28,7 +28,8 @@ directory and nowhere else. A snapshot is read once: the turn that reads it
 deletes it, and a queued turn that ends without reading it (cancelled,
 refused) deletes it then (:func:`discard_snapshots`). The bytes all snapshots
 waiting for their turn hold across the gateway are capped
-(:data:`MAX_HELD_SNAPSHOT_BYTES`). Every file is opened through
+(:data:`MAX_HELD_SNAPSHOT_BYTES`); the snapshots a previous gateway process
+left behind are deleted at boot (:func:`sweep_spawn_snapshots`). Every file is opened through
 :func:`read_regular_file`, and the conversion runs off the event loop.
 """
 
@@ -78,7 +79,8 @@ _SNAPSHOT_DIR = "spawn"
 SNAPSHOT_KEY = "_snapshot"
 _SNAPSHOT_NAME = re.compile(r"^[0-9a-f]{32}$")
 #: Most bytes the snapshots of spawns that have not run yet may hold on disk,
-#: across the whole gateway. A spawn that would go past it is refused.
+#: across the whole gateway (counted in memory). A spawn that would go past it
+#: is refused; one that loses a race for the last room starts without the image.
 MAX_HELD_SNAPSHOT_BYTES = 256 * 1024 * 1024
 _ACP_KINDS = frozenset({"image", "text", "file", "resource_link", "link"})
 _MAX_NAME = 120
@@ -249,6 +251,46 @@ def discard_snapshots(items: list[Any] | None) -> None:
         if path is not None:
             with contextlib.suppress(OSError):
                 path.unlink()
+
+
+def sweep_spawn_snapshots(media_root: Path) -> int:
+    """Delete the spawn snapshots an earlier gateway process left; return how many.
+
+    No queued spawn outlives the process that queued it (turn recovery carries
+    no attachments), so at boot every ``acp-attachments/*/spawn/*`` file is a
+    leftover of a crash that the in-memory cap no longer counts. Only real
+    directories under *media_root* are walked and no link is followed (a link
+    is removed as itself). Blocking file IO: call it off the event loop, before
+    any spawn can write.
+    """
+    root = Path(media_root) / ACP_ATTACHMENT_DIR
+    if root.is_symlink() or not root.is_dir():
+        return 0
+    removed = 0
+    for session_dir in _real_subdirs(root):
+        folder = session_dir / _SNAPSHOT_DIR
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        try:
+            with os.scandir(folder) as entries:
+                leftovers = [Path(e.path) for e in entries if not e.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+        for path in leftovers:
+            with contextlib.suppress(OSError):
+                path.unlink()
+                removed += 1
+        with contextlib.suppress(OSError):
+            folder.rmdir()
+    return removed
+
+
+def _real_subdirs(folder: Path) -> list[Path]:
+    try:
+        with os.scandir(folder) as entries:
+            return [Path(e.path) for e in entries if e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return []
 
 
 def names_snapshots(items: list[Any] | None) -> bool:

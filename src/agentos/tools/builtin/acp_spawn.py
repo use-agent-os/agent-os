@@ -875,40 +875,74 @@ def stage_spawn_attachments(
     from agentos.acp.attachments import SNAPSHOT_KEY, SnapshotsFullError, write_snapshot
 
     out: list[dict[str, Any]] = []
-    for att in items:
-        data = att.get("data")
-        if not isinstance(data, (str, bytes, bytearray)):
-            out.append(att)
-            continue
-        name = str(att.get("name") or att.get("filename") or "attachment")
-        try:
-            payload = (
-                bytes(data)
-                if isinstance(data, (bytes, bytearray))
-                else base64.b64decode(data, validate=True)
-            )
-            snapshot = write_snapshot(media_root, session_id, payload)
-        except SnapshotsFullError:
-            log.warning("acp.spawn.attachment_snapshots_full", name=name)
-            out.append({"type": "text", "text": f"[attachment not sent: {name}]"})
-            continue
-        except (binascii.Error, ValueError, OSError):
-            log.warning("acp.spawn.attachment_snapshot_failed", name=name, exc_info=True)
-            out.append({"type": "text", "text": f"[attachment unavailable: {name}]"})
-            continue
-        staged = {key: value for key, value in att.items() if key != "data"}
-        staged[SNAPSHOT_KEY] = snapshot
-        staged["size"] = len(payload)
-        out.append(staged)
+    try:
+        for att in items:
+            data = att.get("data")
+            if not isinstance(data, (str, bytes, bytearray)):
+                out.append(att)
+                continue
+            name = str(att.get("name") or att.get("filename") or "attachment")
+            try:
+                payload = (
+                    bytes(data)
+                    if isinstance(data, (bytes, bytearray))
+                    else base64.b64decode(data, validate=True)
+                )
+                snapshot = write_snapshot(media_root, session_id, payload)
+            except SnapshotsFullError:
+                log.warning("acp.spawn.attachment_snapshots_full", name=name)
+                out.append({"type": "text", "text": f"[attachment not sent: {name}]"})
+                continue
+            except (binascii.Error, ValueError, OSError):
+                log.warning("acp.spawn.attachment_snapshot_failed", name=name, exc_info=True)
+                out.append({"type": "text", "text": f"[attachment unavailable: {name}]"})
+                continue
+            staged = {key: value for key, value in att.items() if key != "data"}
+            staged[SNAPSHOT_KEY] = snapshot
+            staged["size"] = len(payload)
+            out.append(staged)
+    except BaseException:
+        discard_snapshots(out)
+        raise
     return out
+
+
+async def _stage_off_loop(
+    items: list[dict[str, Any]], media_root: Path, session_id: str | None
+) -> list[dict[str, Any]]:
+    """:func:`stage_spawn_attachments` in a worker thread, cancel-safe.
+
+    Cancelling the spawn does not stop the thread: it still writes its
+    snapshots. Those are deleted (and their bytes leave the cap) once it
+    finishes, since no queued turn will ever read them.
+    """
+    staging = asyncio.ensure_future(
+        asyncio.to_thread(stage_spawn_attachments, items, media_root, session_id)
+    )
+    try:
+        return await asyncio.shield(staging)
+    except asyncio.CancelledError:
+        staging.add_done_callback(_discard_unqueued)
+        raise
+
+
+def _discard_unqueued(staging: asyncio.Future[list[dict[str, Any]]]) -> None:
+    if staging.cancelled() or staging.exception() is not None:
+        return
+    staged = staging.result()
+    if names_snapshots(staged):
+        # Off the event loop, like every other snapshot delete.
+        asyncio.get_running_loop().run_in_executor(None, discard_snapshots, staged)
 
 
 def _check_snapshot_room(items: list[dict[str, Any]]) -> None:
     """Refuse a spawn whose image bytes would take the waiting snapshots past their cap.
 
-    Checked before anything is made for the spawn. Staging checks again as it
-    writes (``acp.attachments.write_snapshot``), so spawns made at the same
-    moment cannot go past it either.
+    Checked before anything is made for the spawn; it reserves nothing.
+    Staging checks again as it writes (``acp.attachments.write_snapshot``), so
+    spawns made at the same moment cannot go past it either: one that loses the
+    race for the last room still starts, its image replaced by an
+    ``[attachment not sent: <name>]`` note.
     """
     from agentos.acp.attachments import MAX_HELD_SNAPSHOT_BYTES, snapshot_room
 
@@ -1274,11 +1308,8 @@ async def spawn_acp_session(
         if child_session_id is None:
             child_row = await mgr.get_session(session_key)
             child_session_id = getattr(child_row, "session_id", None)
-        task_attachments = await asyncio.to_thread(
-            stage_spawn_attachments,
-            task_attachments,
-            media_root_from_config(gateway_config),
-            child_session_id,
+        task_attachments = await _stage_off_loop(
+            task_attachments, media_root_from_config(gateway_config), child_session_id
         )
     message_id = getattr(entry, "message_id", None)
     # Never the session's cached route: a later turn must not inherit this sender.

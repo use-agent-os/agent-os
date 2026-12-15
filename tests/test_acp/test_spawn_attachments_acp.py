@@ -545,3 +545,77 @@ async def test_slow_attachment_io_does_not_hold_up_the_gateway(tmp_path, monkeyp
         [[image]] = rig.runtime.turn_attachments
         assert base64.b64decode(image["data"]) == PNG
         assert max(b - a for a, b in zip(beats, beats[1:], strict=False)) < 0.4
+
+
+async def _until(condition, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        await asyncio.sleep(0.01)
+
+
+async def test_a_spawn_cancelled_while_staging_leaves_no_snapshot(tmp_path, monkeypatch) -> None:
+    import threading
+
+    from agentos.acp import attachments as acp_att
+
+    writing, finish = threading.Event(), threading.Event()
+    real_write = acp_att.write_snapshot
+
+    def _held_write(*args, **kwargs):
+        writing.set()
+        finish.wait(5)
+        return real_write(*args, **kwargs)
+
+    monkeypatch.setattr(acp_att, "write_snapshot", _held_write)
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "diagram.png").write_bytes(PNG)
+        held_before = acp_att.held_snapshot_bytes()
+        spawn = asyncio.create_task(
+            _spawn(task="look", acp_agent="claude", attachments=["diagram.png"])
+        )
+        await asyncio.to_thread(writing.wait, 5)
+        spawn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await spawn
+        # The staging thread finishes its write after the spawn is gone.
+        finish.set()
+        copies = media_root_from_config(rig.config) / "acp-attachments"
+        await _until(
+            lambda: (
+                acp_att.held_snapshot_bytes() == held_before and not list(copies.rglob("spawn/*"))
+            )
+        )
+        assert rig.runtime.turn_attachments == []
+
+
+async def test_a_spawn_that_loses_the_race_for_the_last_room_starts_without_the_image(
+    tmp_path, monkeypatch
+) -> None:
+    import threading
+
+    from agentos.acp import attachments as acp_att
+
+    both_checked = threading.Barrier(2, timeout=5)
+    real_write = acp_att.write_snapshot
+
+    def _write_together(*args, **kwargs):
+        both_checked.wait()  # both spawns passed the pre-check
+        return real_write(*args, **kwargs)
+
+    monkeypatch.setattr(acp_att, "write_snapshot", _write_together)
+    async with acp_rig(tmp_path) as rig:
+        (rig.workspace / "diagram.png").write_bytes(PNG)
+        held_before = acp_att.held_snapshot_bytes()
+        monkeypatch.setattr(acp_att, "MAX_HELD_SNAPSHOT_BYTES", held_before + len(PNG))
+        outs = await asyncio.gather(
+            *(_spawn(task="look", acp_agent="claude", attachments=["diagram.png"]) for _ in "ab")
+        )
+        for out in outs:
+            await rig.task_runtime.wait(out["task_id"], timeout=5)
+
+        turns = sorted(rig.runtime.turn_attachments, key=lambda items: items[0]["type"])
+        [[image], [note]] = turns
+        assert base64.b64decode(image["data"]) == PNG
+        assert note == {"type": "text", "text": "[attachment not sent: diagram.png]"}
+        assert acp_att.held_snapshot_bytes() == held_before
