@@ -125,6 +125,25 @@ def usage_scope(scope_key: str | None) -> Iterator[None]:
         _current_usage_scope.reset(token)
 
 
+def _estimate_cost(
+    model_id: str,
+    provider_id: str,
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read_tokens: int,
+    cache_write_tokens: int,
+) -> float:
+    """Pricing-table estimate for one provider call."""
+    return calculate_cost_usd(
+        lookup_price(model_id, provider_id=provider_id),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_input_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
+    )
+
+
 @dataclass
 class ModelUsage:
     """Token usage for a single model within a session."""
@@ -141,15 +160,21 @@ class ModelUsage:
     # avoiding cache-discount drift in the per-model split.
     billed_cost: float = 0.0
     provider_id: str = ""
+    # Estimates summed call by call: a price can depend on the length of one
+    # prompt, which the token totals no longer show. None until a call is added.
+    estimated_cost: float | None = None
 
     @property
     def cost(self) -> float:
-        price = lookup_price(self.model_id, provider_id=self.provider_id)
-        return calculate_cost_usd(
-            price,
+        if self.estimated_cost is not None:
+            return self.estimated_cost
+        return _estimate_cost(
+            self.model_id,
+            self.provider_id,
             input_tokens=self.input_tokens,
             output_tokens=self.output_tokens,
-            cached_input_tokens=self.cache_read_tokens,
+            cache_read_tokens=self.cache_read_tokens,
+            cache_write_tokens=self.cache_write_tokens,
         )
 
 
@@ -172,12 +197,13 @@ class SessionUsage:
         """Calculate cost in USD based on pricing table."""
         if self._per_model:
             return sum(m.cost for m in self._per_model.values())
-        price = lookup_price(self.model_id, provider_id=self.provider_id)
-        return calculate_cost_usd(
-            price,
+        return _estimate_cost(
+            self.model_id,
+            self.provider_id,
             input_tokens=self.input_tokens,
             output_tokens=self.output_tokens,
-            cached_input_tokens=self.cache_read_tokens,
+            cache_read_tokens=self.cache_read_tokens,
+            cache_write_tokens=self.cache_write_tokens,
         )
 
     @property
@@ -240,13 +266,15 @@ class SessionUsage:
         cache_write_tokens: int = 0,
         billed_cost: float = 0.0,
         provider_id: str = "",
+        estimated_cost: float | None = None,
     ) -> None:
-        """Accumulate token counts, tracking per-model breakdown.
+        """Accumulate one provider call, tracking per-model breakdown.
 
         ``billed_cost`` is the provider-reported real billed cost for this
         accumulation (typically one provider call). Forwarded into the per-model
         ``ModelUsage`` so the breakdown serializer can return the actual billed
-        figure instead of the cache-blind pricing-table estimate.
+        figure instead of the pricing-table estimate. ``estimated_cost`` is that
+        estimate when the caller already has it; it is computed here otherwise.
         """
         self.input_tokens += input_tokens
         self.output_tokens += output_tokens
@@ -269,6 +297,16 @@ class SessionUsage:
             mu.cache_read_tokens += cache_read_tokens
             mu.cache_write_tokens += cache_write_tokens
             mu.billed_cost += billed_cost
+            if estimated_cost is None:
+                estimated_cost = _estimate_cost(
+                    mid,
+                    resolved_provider,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    cache_read_tokens=cache_read_tokens,
+                    cache_write_tokens=cache_write_tokens,
+                )
+            mu.estimated_cost = (mu.estimated_cost or 0.0) + estimated_cost
 
     @staticmethod
     def _breakdown_cost_fields(mu_or_self: ModelUsage | SessionUsage) -> dict:
@@ -351,30 +389,11 @@ def _clone_session_usage(usage: SessionUsage) -> SessionUsage:
                 cache_write_tokens=mu.cache_write_tokens,
                 billed_cost=mu.billed_cost,
                 provider_id=mu.provider_id,
+                estimated_cost=mu.estimated_cost,
             )
             for usage_key, mu in usage._per_model.items()
         }
     return clone
-
-
-def _model_delta_cost(
-    *,
-    model_id: str,
-    input_tokens: int,
-    output_tokens: int,
-    cache_read_tokens: int,
-    billed_cost: float,
-    provider_id: str,
-) -> float:
-    if billed_cost > 0.0:
-        return billed_cost
-    price = lookup_price(model_id, provider_id=provider_id)
-    return calculate_cost_usd(
-        price,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        cached_input_tokens=cache_read_tokens,
-    )
 
 
 @dataclass
@@ -1109,6 +1128,14 @@ class UsageTracker:
         instead of the cache-blind pricing-table estimate.
         """
         effective_provider_id = str(provider_id or self._default_provider_id).strip().lower()
+        cost = _estimate_cost(
+            model_id,
+            effective_provider_id,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cache_read_tokens=cache_read_tokens,
+            cache_write_tokens=cache_write_tokens,
+        )
         usage = self._sessions.get(session_key)
         if usage is None:
             usage = SessionUsage(model_id=model_id, provider_id=effective_provider_id)
@@ -1120,6 +1147,7 @@ class UsageTracker:
             cache_write_tokens=cache_write_tokens,
             billed_cost=billed_cost,
             provider_id=effective_provider_id,
+            estimated_cost=cost if model_id else None,
         )
         # Re-set on every write, not just the first: BoundedRegistry stamps the
         # TTL in `set()` only, so a session that never re-triggers this would
@@ -1142,18 +1170,11 @@ class UsageTracker:
                 cache_write_tokens=cache_write_tokens,
                 billed_cost=billed_cost,
                 provider_id=effective_provider_id,
+                estimated_cost=cost if model_id else None,
             )
             if model_id:
                 scoped.model_id = model_id
 
-        # Calculate incremental cost
-        price = lookup_price(model_id, provider_id=effective_provider_id)
-        cost = calculate_cost_usd(
-            price,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cached_input_tokens=cache_read_tokens,
-        )
         effective_cost = billed_cost if billed_cost > 0.0 else cost
 
         # Spend ledger — mirrored in memory with or without a DB so budget
@@ -1327,22 +1348,20 @@ class UsageTracker:
                 )
                 delta_billed = mu.billed_cost - (before.billed_cost if before else 0.0)
                 if delta_input or delta_output or delta_cache_read or delta_billed:
-                    cost_usd += _model_delta_cost(
-                        model_id=mu.model_id,
-                        input_tokens=max(0, delta_input),
-                        output_tokens=max(0, delta_output),
-                        cache_read_tokens=max(0, delta_cache_read),
-                        billed_cost=max(0.0, delta_billed),
-                        provider_id=mu.provider_id or usage.provider_id,
-                    )
+                    if delta_billed > 0.0:
+                        cost_usd += delta_billed
+                    else:
+                        cost_usd += max(0.0, mu.cost - (before.cost if before else 0.0))
+        elif billed_cost > 0.0:
+            cost_usd = billed_cost
         else:
-            cost_usd = _model_delta_cost(
-                model_id=usage.model_id,
+            cost_usd = _estimate_cost(
+                usage.model_id,
+                usage.provider_id,
                 input_tokens=max(0, input_tokens),
                 output_tokens=max(0, output_tokens),
                 cache_read_tokens=max(0, cache_read_tokens),
-                billed_cost=max(0.0, billed_cost),
-                provider_id=usage.provider_id,
+                cache_write_tokens=max(0, cache_write_tokens),
             )
 
         return SessionTotalsSnapshot(

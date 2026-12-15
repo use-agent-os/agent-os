@@ -19,6 +19,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   sitting in it as a small square; `main` keeps the AgentOS mark.
 
 ### Fixed
+- **Usage: Claude Code turns are priced at Anthropic's rates.** A turn on the
+  `claude_cli` provider was estimated at the generic default ($3 / $15 for
+  Haiku 5.5) or at another model's gateway rate, with cache reads at the full
+  input price, so a subscription's usage showed several times its API value.
+  It now uses the same list prices as a direct Anthropic session, the `haiku` /
+  `sonnet` / `opus` / `fable` aliases included. Both providers now also price
+  cache reads, cache writes and Haiku 5.5's higher rate past 100K prompt
+  tokens. Calls already recorded keep the cost they were stored with.
 - **Gateway: a browser chat's woken turn runs at Ask.** A wake that came after
   the chat's turn ended (its children reporting back) ran as nobody's turn:
   commands ran unasked, edits outside the workspace were refused and reads

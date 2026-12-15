@@ -277,6 +277,12 @@ the check does not look there.
 ## Notes and Limits
 
 - Cost is an estimate based on recorded runtime usage and configured pricing.
+- A `claude_cli` turn runs on your Claude subscription, which is not billed per
+  token. Its cost is what the same tokens would have cost on the Anthropic API
+  at list price, prompt-cache reads and writes included. For how much of the
+  subscription is used, see the quota windows above.
+- Each call keeps the cost it was recorded with; a later price change does not
+  rewrite it.
 - Provider bills remain the source of truth for actual charges.
 - Tool compression and routing can reduce model context cost, but they should
   be checked against task success, not only token totals.

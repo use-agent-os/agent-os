@@ -117,10 +117,21 @@ class PriceEntry:
     input_per_m: float
     output_per_m: float
     cached_input_per_m: float | None = None
+    cache_write_per_m: float | None = None
+    # Past this prompt length every rate is multiplied (see ``PriceFacts``).
+    long_prompt_over: int | None = None
+    long_prompt_multiplier: float = 1.0
 
 
 def _entry(facts: model_registry.PriceFacts) -> PriceEntry:
-    return PriceEntry(facts.input_per_m, facts.output_per_m, facts.cached_input_per_m)
+    return PriceEntry(
+        facts.input_per_m,
+        facts.output_per_m,
+        facts.cached_input_per_m,
+        facts.cache_write_per_m,
+        facts.long_prompt_over,
+        facts.long_prompt_multiplier,
+    )
 
 
 # Prices that must survive a live provider catalog: Bankr/OpenCAP gateway rates
@@ -877,11 +888,7 @@ def _lookup_price(
     # prefix-match a shorter, older row.
     vendor = model_registry.vendor_price(normalized_provider, model_id)
     if vendor is not None:
-        return PriceEntry(
-            input_per_m=vendor.input_per_m,
-            output_per_m=vendor.output_per_m,
-            cached_input_per_m=vendor.cached_input_per_m,
-        )
+        return _entry(vendor)
 
     gateway = _GATEWAY_PRICE_CACHES.get(normalized_provider)
     if gateway is not None:
@@ -937,22 +944,34 @@ def calculate_cost_usd(
     input_tokens: int,
     output_tokens: int,
     cached_input_tokens: int = 0,
+    cache_write_tokens: int = 0,
 ) -> float:
-    """Calculate USD cost from USD-per-1M-token rates.
+    """Calculate the USD cost of one request from USD-per-1M-token rates.
 
-    ``input_tokens`` follows OpenAI-compatible usage semantics and includes
-    cached prompt tokens. When a catalog publishes ``cached_input_per_m``, the
-    cached portion is removed from normal input and charged at that rate.
+    ``input_tokens`` follows OpenAI-compatible usage semantics and includes the
+    prompt tokens read from and written to the cache. Each of those is removed
+    from normal input and charged at its own rate when the price has one.
+
+    Token counts summed over several requests must not be passed for a model
+    with ``long_prompt_over``: the rate card is chosen per request.
     """
     safe_input = max(0, int(input_tokens))
     safe_output = max(0, int(output_tokens))
     cached_input = min(safe_input, max(0, int(cached_input_tokens)))
-    regular_input = safe_input - cached_input
+    written_input = min(safe_input - cached_input, max(0, int(cache_write_tokens)))
+    regular_input = safe_input - cached_input - written_input
     cached_rate = (
         price.cached_input_per_m if price.cached_input_per_m is not None else price.input_per_m
     )
-    return (
+    write_rate = (
+        price.cache_write_per_m if price.cache_write_per_m is not None else price.input_per_m
+    )
+    cost = (
         regular_input * price.input_per_m
         + cached_input * cached_rate
+        + written_input * write_rate
         + safe_output * price.output_per_m
     ) / 1_000_000
+    if price.long_prompt_over is not None and safe_input > price.long_prompt_over:
+        cost *= price.long_prompt_multiplier
+    return cost
