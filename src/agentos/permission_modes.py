@@ -366,9 +366,6 @@ class _RmCommandRule(_Rule):
 
     def search(self, text: str) -> bool:
         words = [(word.start(), word.end()) for word in self._WORD.finditer(text)]
-        if not words:
-            return False
-        starts = {start: index for index, (start, _) in enumerate(words)}
         ends = [end for _, end in words]
         # runs[i]: the pattern matches from the start of word i.
         runs = [False] * (len(words) + 1)
@@ -376,29 +373,26 @@ class _RmCommandRule(_Rule):
             runs[index] = self._runs_from(text, words[index][0], index, ends, runs)
         positions = [0] + [found.end() for found in self._START.finditer(text)]
         for position in positions:
-            at = self._BLANKS.match(text, position).end()  # type: ignore[union-attr]
-            if at >= len(text):
-                continue
-            index = starts.get(at)
-            if index is None:
-                index = bisect.bisect_right(ends, at)  # ``at`` is inside this word
-            if self._runs_from(text, at, index, ends, runs):
-                return True
+            blanks = self._BLANKS.match(text, position)
+            assert blanks is not None
+            if blanks.end() < len(text):
+                # The word that holds this position: the first to end after it.
+                index = bisect.bisect_right(ends, blanks.end())
+                if self._runs_from(text, blanks.end(), index, ends, runs):
+                    return True
         return False
 
     def _runs_from(self, text: str, at: int, index: int, ends: list[int], runs: list[bool]) -> bool:
         """Whether the pattern matches from *at*, inside word *index* (:meth:`search`)."""
+        if index + 1 >= len(ends):
+            return False  # the last word: nothing can follow ``rm``
         end = ends[index]
-        has_next = index + 1 < len(ends)
-        if not has_next:
-            return False
-        rest = text[at:end] if end - at <= 7 else ""
         for name in self._NAMES:
             if text.endswith(name, at, end) and (
                 end - at == len(name) or text[end - len(name) - 1] == "/"
             ):
                 return True
-        if rest in self._WRAPS:
+        if end - at <= 7 and text[at:end] in self._WRAPS:
             return runs[index + 1]
         assign = self._ASSIGNS.match(text, at, end)
         return assign is not None and runs[index + 1]
