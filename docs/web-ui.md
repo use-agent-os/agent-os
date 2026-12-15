@@ -156,9 +156,9 @@ Ctrl/⌘-click opens the session in a new tab. A row shows the session's title
 (its name, else its derived title; an unnamed session reads "New conversation"
 with its short id beside the agent), its channel as an icon, its agent and when
 it was last updated, plus a running indicator while a task is queued or
-running. The filter box matches titles and keys (and a subagent's label); the
-filter menu narrows by agent or channel; **Clear filters** resets them
-all. A row's ⋯ menu
+running. The filter box matches titles, keys, agents and channels (and a
+subagent's label), so typing `telegram` lists the Telegram sessions; the rail's
+agent filter narrows the list to one agent; **Clear filters** resets both. A row's ⋯ menu
 (also right-click, or Shift+F10 on a focused row) holds Open in new tab, Rename,
 Pin/Unpin (and Move up/down for pinned rows, which can also be dragged), Reset and Delete (both confirmed first), Export as Markdown and Copy
 session key. The list refreshes on `sessions.changed` and every 5 seconds while the
@@ -194,7 +194,7 @@ entry carries neither a name nor a task keeps the title it had.
   to its sibling opens the parent again. What is open is not stored: a fresh
   load starts closed, apart from the open session's parents.
 - **Filters keep the tree.** A child that matches the filter box or the
-  filter menu (agent, channel) stays under its parent, which is kept
+  rail's agent filter stays under its parent, which is kept
   to carry it even when it does not match itself, and opened; children that
   do not match are left out, and the count is of what is shown. A parent
   closed by hand under a filter is closed for that filter: change the filter

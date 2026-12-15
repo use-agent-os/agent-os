@@ -75,15 +75,27 @@ describe('filters', () => {
     ])
   })
 
-  it('filters by agent and channel', () => {
+  it('matches the agent and the channel a row shows, also when its key names neither', () => {
+    const moved = row('agent:main:webchat:c', { channel: 'Telegram' })
+    const job = row('cron:digest', { agent_id: 'research' })
+    const found = (text: string) =>
+      [...rows, moved, job]
+        .filter((r) => matchesFilters(r, { ...NO_FILTERS, text }))
+        .map((r) => r.key)
+    expect(found('telegram')).toEqual(['agent:research:telegram:x', 'agent:main:webchat:c'])
+    expect(found('research')).toEqual([
+      'agent:research:webchat:dca-key',
+      'agent:research:telegram:x',
+      'cron:digest',
+    ])
+  })
+
+  it('filters by agent', () => {
     expect(
       rows.filter((r) => matchesFilters(r, { ...NO_FILTERS, agent: 'research' })),
     ).toHaveLength(2)
-    expect(
-      rows.filter((r) => matchesFilters(r, { ...NO_FILTERS, channel: 'telegram' })),
-    ).toHaveLength(1)
     expect(hasActiveFilters(NO_FILTERS)).toBe(false)
-    expect(hasActiveFilters({ ...NO_FILTERS, channel: 'x' })).toBe(true)
+    expect(hasActiveFilters({ ...NO_FILTERS, agent: 'x' })).toBe(true)
   })
 })
 

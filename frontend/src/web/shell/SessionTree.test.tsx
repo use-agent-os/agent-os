@@ -374,7 +374,7 @@ describe('renaming a subagent', () => {
   })
 })
 
-describe('the filter menu’s facets', () => {
+describe('the rail’s agent filter', () => {
   const C_OTHER_AGENT = 'agent:research:subagent:5c2e11d9'
   const rows = () => [...family(), sub(C_OTHER_AGENT, P, 'Survey the field', 'succeeded', 8 * MIN)]
   const nestedUnder = (parent: string) =>
@@ -382,7 +382,7 @@ describe('the filter menu’s facets', () => {
       li.getAttribute('data-session-key'),
     )
 
-  it('an agent filter keeps that agent’s subagent under its parent, kept to carry it', async () => {
+  it('keeps that agent’s subagent under its parent, kept to carry it', async () => {
     renderShell('/home', shellRpc(rows()))
     await screen.findByRole('link', { name: /Launch plan review/ })
     act(() => useShell.getState().setFilters({ agent: 'research' }))

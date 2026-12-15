@@ -25,6 +25,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Web console: the agent chip is a full round avatar on phones.** In the chat
   header and on `/new`, the agent's avatar now fills the round chip instead of
   sitting in it as a small square; `main` keeps the AgentOS mark.
+- **Web console: one agent filter for the Sessions list.** The funnel menu
+  beside the heading is gone: the rail's agent switcher already filters by
+  agent, and the filter box now also matches a session's channel and agent, so
+  typing `telegram` lists the Telegram sessions.
 
 ### Fixed
 - **Gateway: a browser chat's woken turn runs at Ask.** A wake that came after
