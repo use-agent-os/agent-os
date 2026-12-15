@@ -110,6 +110,13 @@ AUTO_ASKS: tuple[str, ...] = (
     "node -e \"require('fs').rmSync('x', {recursive: true})\"",
     # A scratch cleanup the shell decodes into another target.
     "bash -c $'true \\\\\\';rm -rf /tmp/x\\x20\\x7e\\x2fproj;#'\\'",
+    # A shell or interpreter whose program is its standard input.
+    "sh /dev/stdin <<'E'\nr''m -rf ~/x\nE",
+    "bash -s foo <<'E'\nr''m -rf ~/x\nE",
+    "{ sh; } <<'E'\nr''m -rf ~/x\nE",
+    "echo 'r\\m -rf ~/x' | setsid sh",
+    "echo 'r\\m -rf ~/x' | xargs -0 sh -c",
+    "echo 'import shutil' | python3 /dev/stdin",
 )
 
 

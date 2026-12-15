@@ -125,6 +125,97 @@ def test_a_command_whose_program_cannot_be_read_asks(command: str) -> None:
     assert decide(_class(command), AUTO) is Verdict.ASK
 
 
+# ── a program read from standard input, a file or a descriptor ──────────────
+
+#: The heredoc a shell, ``source`` or an interpreter reads as its program.
+STDIN_PROGRAM_IS_READ: tuple[str, ...] = (
+    ". /dev/stdin <<'E'\nr''m -rf ~/proj\nE",
+    "source /dev/fd/0 <<'E'\nr''m -rf ~/proj\nE",
+    "sh /dev/stdin <<'E'\nr''m -rf ~/proj\nE",
+    "bash /proc/self/fd/0 <<'E'\nr''m -rf ~/proj\nE",
+    "sh -s -- foo <<'E'\nr''m -rf ~/proj\nE",
+    "bash -s foo <<'E'\nr''m -rf ~/proj\nE",
+    "bash -es <<< 'r\"\"m -rf ~/proj'",
+    "sh - <<'E'\nr''m -rf ~/proj\nE",
+    "python3 /dev/stdin <<'E'\nimport shutil; shutil.rmtree('proj')\nE",
+    # ``-euo pipefail``: ``o`` takes the next word, so ``-c`` is still read.
+    "bash -euo pipefail -c 'r\"\"m -rf ~/proj'",
+)
+
+
+@pytest.mark.parametrize("command", STDIN_PROGRAM_IS_READ)
+def test_a_program_read_from_its_own_heredoc_is_read(command: str) -> None:
+    assert _class(command) is ActionClass.IRREVERSIBLE, command
+
+
+#: Code whose text the line does not hold: stdin fed from elsewhere, another
+#: descriptor, a group around the shell, or ``-c`` with nothing after it.
+STDIN_PROGRAM_CANNOT_BE_READ: tuple[str, ...] = (
+    "exec 3<<'E'\nr''m -rf ~/proj\nE\nsh <&3",
+    "sh /dev/fd/3 3<<'E'\nr''m -rf ~/proj\nE",
+    "bash /proc/self/fd/4",
+    "{ sh; } <<'E'\nr''m -rf ~/proj\nE",
+    "(sh) <<'E'\nr''m -rf ~/proj\nE",
+    "( bash -s ) <<< 'r\"\"m -rf ~/proj'",
+    "echo 'r\\m -rf ~/proj' | setsid sh",
+    "echo 'r\\m -rf ~/proj' | stdbuf -i0 sh",
+    "echo 'r\\m -rf ~/proj' | chrt -o 0 sh",
+    "echo 'r\\m -rf ~/proj' | some-runner sh",
+    "cat <<E | setsid sh\nr''m -rf ~/proj\nE",
+    "echo 'r\\m -rf ~/proj' | xargs -0 sh -c",
+    "echo 'r\\m -rf ~/proj' | (sh)",
+    "echo x > >(sh)",
+    "cat < <(echo x) > >(bash -s)",
+    "sh < /dev/stdin",
+    "sh 0< notes",
+    "sh -s < notes",
+    "bash <> notes",
+    "echo 'import shutil' | python3 /dev/stdin",
+    "echo 'import shutil' | nice python3 -",
+    "echo 'import shutil' | setsid python3",
+    "echo 'import shutil' | python3 -u",
+    "cat x.js | nice node -",
+    "cat x.pl | nice -n 5 perl -",
+    "cat x.js | some-runner node",
+    "python3 < notes",
+    "{ python3; } <<'E'\nimport shutil; shutil.rmtree('proj')\nE",
+)
+
+
+@pytest.mark.parametrize("command", STDIN_PROGRAM_CANNOT_BE_READ)
+def test_a_program_read_from_input_the_line_does_not_hold_asks(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+    assert decide(_class(command), AUTO) is Verdict.ASK
+
+
+STDIN_ORDINARY: tuple[str, ...] = (
+    "bash <<'EOF'\necho hi\nEOF",
+    "sh -s <<'EOF'\nnpm test\nEOF",
+    "python3 - <<'EOF'\nprint(1)\nEOF",
+    "bash script.sh",
+    "sh ./configure --prefix=/usr",
+    "bash -euo pipefail -c 'npm test'",
+    "ps aux | grep bash",
+    "ps aux | rg -w python3",
+    "cat data.csv | python3 report.py",
+    "cat data.csv | python3 report.py -",
+    "node --version",
+    "python3 -m pytest -q",
+    "uv run python -m pytest",
+    "cat /dev/fd/3",
+    "find . -name '*.sh' -exec sh -c 'shellcheck \"$1\"' _ {} \\;",
+    "docker run --rm alpine sh -c 'apk add curl'",
+    "source .venv/bin/activate && pytest",
+    "setsid npm run dev",
+    "stdbuf -oL make 2>&1 | tee build.log",
+)
+
+
+@pytest.mark.parametrize("command", STDIN_ORDINARY)
+def test_ordinary_shells_and_interpreters_still_run(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+
+
 def test_three_layers_of_bash_c_are_read() -> None:
     assert irreversible_rule("bash -c 'bash -c \"bash -c true\"'") is None
     assert irreversible_rule('bash -c \'bash -c "bash -c \\"r\\\\m x\\""\'') is not None

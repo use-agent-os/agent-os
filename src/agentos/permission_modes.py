@@ -498,6 +498,21 @@ _SHELLS: frozenset[str] = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh",
 _SHELL_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
     {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}
 )
+#: A shell option cluster that hands it its program inline (``-c``, ``-lc``).
+_SHELL_C_CLUSTER = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
+#: A file name that is a program's standard input, and any open descriptor.
+_STDIN_PATH = re.compile(r"/dev/stdin|/dev/fd/0|/proc/[^/]+/fd/0")
+_DESCRIPTOR_PATH = re.compile(r"/dev/std(?:in|out|err)|/dev/fd/\d+|/proc/[^/]+/fd/\d+")
+#: Programs that only filter or show text: a shell name among their arguments
+#: is text (``ps aux | grep bash``), not a program they run.
+_TEXT_FILTERS: frozenset[str] = frozenset(
+    {
+        "grep", "egrep", "fgrep", "rg", "ag", "ack", "sort", "uniq", "cut", "tr",
+        "head", "tail", "wc", "tee", "cat", "less", "more", "jq", "column", "nl",
+        "pgrep", "pkill", "killall", "pidof", "which", "whereis", "type", "man",
+        "echo", "printf", "file", "stat", "ls",
+    }
+)  # fmt: skip
 _XARGS_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
     {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter",
      "--max-args", "--max-procs", "--max-lines", "--max-chars"}
@@ -519,7 +534,14 @@ _WRAPPERS: dict[str, frozenset[str]] = {
     "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
     "xargs": _XARGS_OPTIONS_WITH_VALUE,
     "busybox": frozenset(),
+    "setsid": frozenset(),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+    "chrt": frozenset({"-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"}),
+    "taskset": frozenset(),
 }
+#: Wrappers that take words of their own between their options and the
+#: command (``timeout 5 rm``, ``chrt -o 0 rm``, ``taskset 0x1 rm``).
+_WRAPPER_OPERANDS: dict[str, int] = {"timeout": 1, "chrt": 1, "taskset": 1}
 #: Wrappers the patterns name, kept in front of the command they run, as the
 #: name the patterns know: running as root is ``sudo`` (``doas`` too), and
 #: ``xargs`` hands the command arguments the line does not show.
@@ -613,10 +635,18 @@ class _Command:
     end: int = -1
     #: The control operator after it (``;``, ``&&``, ``|``, a newline, ``)``).
     sep: str = ""
-    #: Its standard input is a file (``< x``).
-    stdin_file: bool = False
+    #: Its standard input is redirected from something other than a heredoc
+    #: or here-string written in it (``< x``, ``<&3``, ``<> x``).
+    stdin_redirect: bool = False
+    #: Its standard input is the output of the command before it (``a | b``).
+    piped: bool = False
     #: Heredoc bodies and here-strings: text its program reads on stdin.
     inputs: list[_Word] = field(default_factory=list)
+
+    @property
+    def stdin_unknown(self) -> bool:
+        """Its standard input is something the line does not spell out."""
+        return self.piped or self.stdin_redirect
 
 
 class _Lexer:
@@ -635,7 +665,10 @@ class _Lexer:
         self.i = 0
         self.commands: list[_Command] = []
         self._target = ""
-        self._heredocs: list[tuple[_Command, str, bool, bool]] = []
+        #: The descriptor the pending redirection is for (``3<<E``); ``""`` if none.
+        self._target_fd = ""
+        #: (command, delimiter, strip tabs, expands, feeds standard input)
+        self._heredocs: list[tuple[_Command, str, bool, bool, bool]] = []
         self._backticks = 0
 
     def read(self, nesting: int = 0, closer: str = "") -> None:
@@ -694,13 +727,19 @@ class _Lexer:
         match = _CONTROL_OPERATOR.match(text, self.i)
         assert match is not None
         self.i = match.end()
-        return self._next(cmd, match.group())
+        following = self._next(cmd, match.group())
+        following.piped = match.group() in ("|", "|&")
+        return following
 
     def _next(self, cmd: _Command, sep: str) -> _Command:
+        following = _Command()
         if cmd.words or cmd.inputs:
             cmd.sep = sep
             self.commands.append(cmd)
-        return _Command()
+        else:
+            # ``a | (sh)``: the group's first command still reads the pipe.
+            following.piped = cmd.piped
+        return following
 
     def _finish(self, cmd: _Command, word: _Word | None) -> None:
         if word is None:
@@ -709,13 +748,16 @@ class _Lexer:
         word.parts = []
         if self._target:
             word.redirect = self._target
+            stdin = self._target_fd in ("", "0")
             if self._target in ("<<", "<<-"):
-                self._heredocs.append((cmd, word.text, self._target == "<<-", not word.quoted))
-            elif self._target == "<<<":
+                self._heredocs.append(
+                    (cmd, word.text, self._target == "<<-", not word.quoted, stdin)
+                )
+            elif self._target == "<<<" and stdin:
                 cmd.inputs.append(word)
-            elif self._target == "<":
-                cmd.stdin_file = True
-            self._target = ""
+            elif self._target in ("<", "<&", "<>") and stdin:
+                cmd.stdin_redirect = True
+            self._target = self._target_fd = ""
         cmd.words.append(word)
         cmd.end = self.i
 
@@ -869,9 +911,12 @@ class _Lexer:
                 word.parts.append(chr(value))
 
     def _redirect(self, cmd: _Command, word: _Word | None, nesting: int) -> None:
+        descriptor = ""
         if word is not None and not word.quoted and "".join(word.parts).isdigit():
+            descriptor = "".join(word.parts)
             word = None  # ``2>``: the descriptor belongs to the operator
         self._finish(cmd, word)
+        self._target_fd = descriptor
         match = _REDIRECT_OPERATOR.match(self.text, self.i)
         assert match is not None
         operator = match.group()
@@ -880,7 +925,10 @@ class _Lexer:
             cmd.start = match.start()
         if operator in ("<(", ">("):
             process = _Word(unknown=True, runs=True, process=True, parts=[operator + "…)"])
+            target, target_fd = self._target, self._target_fd
+            self._target = self._target_fd = ""
             self.read(nesting + 1, ")")
+            self._target, self._target_fd = target, target_fd
             self._finish(cmd, process)
             return
         cmd.words.append(_Word(text=operator, redirect=operator))
@@ -893,7 +941,7 @@ class _Lexer:
         commands of its ``$(…)`` and backticks are read.
         """
         text, n = self.text, len(self.text)
-        for cmd, delimiter, strip_tabs, expands in self._heredocs:
+        for cmd, delimiter, strip_tabs, expands, stdin in self._heredocs:
             lines: list[str] = []
             while self.i < n:
                 newline = text.find("\n", self.i)
@@ -910,7 +958,8 @@ class _Lexer:
                 body.text = "".join(body.parts)
                 body.parts = []
                 self.commands.extend(inner.commands)
-            cmd.inputs.append(body)
+            if stdin:
+                cmd.inputs.append(body)
         self._heredocs.clear()
 
 
@@ -959,53 +1008,101 @@ def _skip_wrappers(words: list[_Word]) -> tuple[list[_Word], list[str], list[_Wo
                     i += 1
             elif option in options and i < len(words):
                 i += 1
-        if name == "timeout" and i < len(words):
-            i += 1  # the duration
+        i += _WRAPPER_OPERANDS.get(name, 0)  # ``timeout``'s duration, ``chrt``'s priority
     return [], shown, split
+
+
+def _stdin_program(cmd: _Command) -> tuple[list[_Word], bool]:
+    """What a program that reads its code from standard input runs, and whether it is unreadable.
+
+    Claim: that code is the command's own heredoc or here-string when it has
+    one and nothing else feeds its standard input. Fed by a pipe, a ``<``,
+    ``<&`` or ``<>`` redirect, or with nothing written in the command (its
+    input may come from a group or loop around it, ``{ sh; } <<E``), the code
+    is not in the text that is read.
+    """
+    if cmd.inputs and not cmd.stdin_unknown:
+        return list(cmd.inputs), False
+    return [], True
+
+
+def _names_a_file_it_runs(word: _Word) -> bool:
+    """Whether *word*, as the script a shell or interpreter is handed, is a file named in the text.
+
+    ``-``, ``/dev/stdin`` and ``/proc/self/fd/0`` are its standard input; another
+    descriptor (``/dev/fd/3``) or ``<(…)`` is text the line does not show.
+    """
+    return not (word.process or word.text == "-" or _DESCRIPTOR_PATH.fullmatch(word.text))
+
+
+def _program_from_operand(word: _Word, cmd: _Command) -> tuple[list[_Word], bool]:
+    """The code a shell, ``source`` or an interpreter runs when *word* names its script."""
+    if _names_a_file_it_runs(word):
+        return [], False
+    if word.text == "-" or _STDIN_PATH.fullmatch(word.text):
+        return _stdin_program(cmd)
+    return [], True
 
 
 def _shell_program(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bool]:
     """The program text a shell runs (``bash -c TEXT``, a heredoc), and whether it is unreadable.
 
-    Claim: ``sh|bash|zsh|dash|ksh|fish -c TEXT`` runs TEXT, and so does a shell
-    with no script that reads a heredoc or here-string. A shell reading its
-    program from a file (``bash < x``) or a process substitution
-    (``bash <(curl …)``) runs text that is not in the command.
+    Claim: ``bash -c TEXT`` runs TEXT, and ``-c`` with no TEXT runs what the
+    shell is handed at run time (``xargs sh -c``). Without ``-c``, a shell runs
+    the script file its first operand names, or, with ``-s`` or no operand, its
+    standard input (:func:`_stdin_program`). ``/dev/stdin``, another
+    descriptor and ``<(…)`` as the script are read as :func:`_program_from_operand` says.
+    An option cluster with ``o``/``O`` takes the next word (``bash -euo pipefail``).
     """
     i = 1
-    inline = False
+    inline = stdin = False
     while i < len(words):
         option = words[i].text
         if option in ("--", "-"):
             i += 1
             break
-        if not option.startswith(("-", "+")):
+        if not option.startswith(("-", "+")) or option == "+":
             break
         i += 1
-        if option.startswith("--command"):
+        if option.startswith("--"):
+            if option.startswith("--command"):
+                inline = True
+                if "=" in option:
+                    value = _Word(text=option.partition("=")[2], unknown=words[i - 1].unknown)
+                    return [value], False
+            elif option in _SHELL_OPTIONS_WITH_VALUE:
+                i += 1
+            continue
+        letters = option[1:]
+        if "c" in letters:
             inline = True
-            if "=" in option:
-                return [_Word(text=option.partition("=")[2], unknown=words[i - 1].unknown)], False
-        elif not option.startswith("--") and "c" in option[1:]:
-            inline = True
-        elif option in _SHELL_OPTIONS_WITH_VALUE:
-            i += 1
+        if "s" in letters and option.startswith("-"):
+            stdin = True
+        i += letters.count("o") + letters.count("O")
     operand = words[i] if i < len(words) else None
     if inline:
-        return ([operand] if operand is not None else []), False
-    if operand is not None:
-        return [], operand.process
-    return list(cmd.inputs), cmd.stdin_file
+        if operand is None:
+            return [], True
+        return [operand], False
+    if operand is None or stdin:
+        return _stdin_program(cmd)
+    return _program_from_operand(operand, cmd)
 
 
-def _inline_programs(words: list[_Word], cmd: _Command) -> list[_Word]:
-    """The program text an interpreter named in *words* is handed in the command.
+def _inline_programs(words: list[_Word], cmd: _Command) -> tuple[list[_Word], bool]:
+    """The program text an interpreter named in *words* is handed, and whether it is unreadable.
 
     Claim: ``python3 -c``, ``node -e``/``-p``/``--eval``, ``deno eval``,
     ``perl -e``/``-E``, ``ruby -e`` and ``php -r`` run the text that follows,
     and an interpreter given a heredoc or here-string runs that. Every word
     after the inline-program option is returned (it may be clustered, as in
     ``perl -ne``): a word that is only an argument is read along with it.
+
+    An interpreter that is the program run (or follows ``run``, as in ``uv
+    run python``) reads its code from standard input when its first operand
+    is ``-`` or ``/dev/stdin``, or when it is given no words at all or only
+    options on a pipe or redirect (:func:`_stdin_program`); a descriptor or
+    ``<(…)`` as its script is not read (:func:`_program_from_operand`).
     """
     for index, word in enumerate(words):
         match = _INTERPRETER.fullmatch(_program_name(word))
@@ -1019,8 +1116,19 @@ def _inline_programs(words: list[_Word], cmd: _Command) -> list[_Word]:
             else arg.text.startswith("-") and any(ch in letters for ch in arg.text[1:])
             for arg in rest
         ) or (match.group(1) == "deno" and bool(rest) and rest[0].text == "eval")
-        return list(cmd.inputs) + (rest if inline else [])
-    return []
+        if inline:
+            return list(cmd.inputs) + rest, False
+        if index == 0 or words[index - 1].text == "run":
+            operand = next(
+                (arg for arg in rest if not arg.text.startswith("-") or arg.text == "-"), None
+            )
+            if operand is not None:
+                programs, unreadable = _program_from_operand(operand, cmd)
+                return list(cmd.inputs) + programs, unreadable
+            if not rest or cmd.stdin_unknown:
+                return _stdin_program(cmd)
+        return list(cmd.inputs), False
+    return [], False
 
 
 @dataclass
@@ -1061,6 +1169,45 @@ def _read_payload(word: _Word, depth: int, reading: _Reading) -> None:
     _read_line(word.text, depth + 1, reading, scratch_cleanup=False)
 
 
+def _check_shell(words: list[_Word], cmd: _Command, depth: int, reading: _Reading) -> None:
+    """Read the program text the shell *words* start with runs (:func:`_shell_program`)."""
+    programs, unreadable = _shell_program(words, cmd)
+    if unreadable:
+        reading.ask(_CANNOT_READ)
+    for payload in programs:
+        _read_payload(payload, depth, reading)
+
+
+def _check_shell_in_arguments(
+    words: list[_Word], cmd: _Command, depth: int, reading: _Reading
+) -> None:
+    """A shell named among the arguments of a program the reader does not know.
+
+    Claim: a program that runs another (``find -exec``, ``setsid``-like tools
+    not in :data:`_WRAPPERS`) may run a shell named in its arguments. So a
+    shell name followed by a ``-c`` cluster is read as that shell
+    (``find . -exec sh -c TEXT``), and a shell or interpreter name in a
+    command whose standard input is a pipe or redirect cannot be read: its
+    program may be that input. A program that only filters text
+    (:data:`_TEXT_FILTERS`: ``ps aux | grep bash``) runs nothing it names.
+    """
+    if _program_name(words[0]) in _TEXT_FILTERS:
+        return
+    for index in range(1, len(words)):
+        name = _program_name(words[index])
+        if name not in _SHELLS:
+            if cmd.stdin_unknown and _INTERPRETER.fullmatch(name):
+                reading.ask(_CANNOT_READ)
+            continue
+        following = words[index + 1] if index + 1 < len(words) else None
+        if following is not None and _SHELL_C_CLUSTER.fullmatch(following.text):
+            _check_shell(words[index:], cmd, depth, reading)
+            return
+        if cmd.stdin_unknown:
+            reading.ask(_CANNOT_READ)
+            return
+
+
 def _check_inline_programs(words: list[_Word], cmd: _Command, reading: _Reading) -> None:
     """Ask about an interpreter one-liner that deletes files (:data:`_INLINE_DELETES`).
 
@@ -1068,7 +1215,10 @@ def _check_inline_programs(words: list[_Word], cmd: _Command, reading: _Reading)
     APIs that delete are a deletion like ``rm``. A program that is another
     command's output (``python3 -c "$(curl …)"``) cannot be read.
     """
-    for program in _inline_programs(words, cmd):
+    programs, unreadable = _inline_programs(words, cmd)
+    if unreadable:
+        reading.ask(_CANNOT_READ)
+    for program in programs:
         if program.runs:
             reading.ask(_CANNOT_READ)
         elif _INLINE_DELETES.search(program.text):
@@ -1112,19 +1262,23 @@ def _read_command(
     if name != program.text:
         reading.changed = True
     if name in _SHELLS:
-        programs, unreadable = _shell_program(core, cmd)
-        if unreadable:
-            reading.ask(_CANNOT_READ)
-        for payload in programs:
-            _read_payload(payload, depth, reading)
+        _check_shell(core, cmd, depth, reading)
     elif name == "eval" and len(core) > 1:
         payload = _Word(
             text=" ".join(word.text for word in core[1:]),
             unknown=any(word.unknown for word in core[1:]),
         )
         _read_payload(payload, depth, reading)
-    elif name in ("source", ".") and any(word.process for word in core[1:]):
-        reading.ask(_CANNOT_READ)
+    elif name in ("source", "."):
+        operands = core[2:] if len(core) > 2 and core[1].text == "--" else core[1:]
+        if operands:
+            programs, unreadable = _program_from_operand(operands[0], cmd)
+            if unreadable:
+                reading.ask(_CANNOT_READ)
+            for payload in programs:
+                _read_payload(payload, depth, reading)
+    else:
+        _check_shell_in_arguments(core, cmd, depth, reading)
     _check_inline_programs(core, cmd, reading)
     if scratch_cleanup and _is_scratch_rm(line[cmd.start : cmd.end].strip()):
         return ":"
