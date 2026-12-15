@@ -986,7 +986,10 @@ class _Lexer:
         ``${!x}``, a quoted word); ``$[…]``; ``case`` inside a substitution,
         whose ``)`` closes nothing it opened; a heredoc still waiting for its
         body when a substitution reaches a newline, or started inside one and
-        left open; a ``{NAME}`` descriptor; an undecodable ``$'…'``.
+        left open; a substitution never closed; a redirection target or
+        heredoc delimiter with a substitution in it; a
+        redirection with no word after it (``> ;``, ``>#x``, ``> >x``); a
+        ``{NAME}`` descriptor; an undecodable ``$'…'``.
         """
         raise _UnreadableError
 
@@ -999,7 +1002,7 @@ class _Lexer:
         target, target_fd = self._target, self._target_fd
         self._target = self._target_fd = ""
         self._read(nesting, closer)
-        if closer and any(heredoc[-1] >= nesting for heredoc in self._heredocs):
+        if self._target or (closer and any(h[-1] >= nesting for h in self._heredocs)):
             self._unmodelled()
         self._target, self._target_fd = target, target_fd
         self._nesting = outer_nesting
@@ -1009,10 +1012,12 @@ class _Lexer:
         cmd = _Command()
         word: _Word | None = None
         parens = 0
+        closed = not closer
         while self.i < n:
             ch = text[self.i]
             if closer and ch == closer and (closer == "`" or parens == 0):
                 self.i += 1
+                closed = True
                 break
             if word is None and ch == "#":
                 newline = text.find("\n", self.i)
@@ -1034,6 +1039,8 @@ class _Lexer:
                     if cmd.start < 0:
                         cmd.start = self.i
                 self._word_char(word, nesting)
+        if not closed:
+            self._unmodelled()  # ``$(`` or a backtick the text never closes
         self._finish(cmd, word)
         self._next(cmd, "\n" if closer else "")
 
@@ -1044,6 +1051,8 @@ class _Lexer:
         if ch in " \t":
             self.i += 1
             return cmd
+        if self._target:
+            self._unmodelled()  # ``> ;``: a redirection with no target
         if ch == "\n":
             if any(heredoc[-1] < nesting for heredoc in self._heredocs):
                 # The heredoc's body is the next line of the outer text.
@@ -1088,6 +1097,10 @@ class _Lexer:
         if self._target:
             word.redirect = self._target
             stdin = self._target_fd == "0" or (not self._target_fd and self._target.startswith("<"))
+            if word.runs and not word.process:
+                # ``> "$(…)"``: where the output goes, or what a heredoc's
+                # delimiter is, depends on a command's output.
+                self._unmodelled()
             if self._target in ("<<", "<<-"):
                 self._heredocs.append(
                     (cmd, word.text, self._target == "<<-", not word.quoted, stdin, self._nesting)
@@ -1277,6 +1290,8 @@ class _Lexer:
         assert match is not None
         operator = match.group()
         self.i = match.end()
+        if self._target and operator not in ("<(", ">("):
+            self._unmodelled()  # ``> >x``: a redirection with no target
         if cmd.start < 0:
             cmd.start = match.start()
         if operator in ("<(", ">("):
@@ -1717,6 +1732,8 @@ class _Reading:
     """What :func:`_read_line` found: the commands as the shell runs them, and any rule."""
 
     parts: list[str] = field(default_factory=list)
+    #: Each command line read (the line itself, each payload) on its own.
+    lines: list[str] = field(default_factory=list)
     rule: str | None = None
     #: A ``bash -c``, ``eval`` or ``env -S`` was read into.
     runs_inline_shell: bool = False
@@ -1729,7 +1746,13 @@ class _Reading:
 
     @property
     def text(self) -> str:
+        """Every command read, a payload's commands just before the command that runs it."""
         return "".join(self.parts)
+
+    @property
+    def separate_lines(self) -> str:
+        """The same commands, each command line read starting a command of its own."""
+        return ";\n".join(self.lines)
 
 
 #: How a separator is shown to the patterns. The ``)`` that ends a group or a
@@ -1846,11 +1869,12 @@ def _check_shell_in_arguments(
             if cmd.stdin_unknown and _INTERPRETER.fullmatch(_program_name(words[index])):
                 reading.ask(_CANNOT_READ)
             continue
-        if cmd.inputs or _shell_options(words[index:])[1]:
-            _check_shell(words[index:], cmd, depth, reading)
-            return
-        if cmd.stdin_unknown:
+        inline = _shell_options(words[index:])[1]
+        if cmd.stdin_unknown and not inline:
             reading.ask(_CANNOT_READ)
+        if inline or cmd.inputs:
+            _check_shell(words[index:], cmd, depth, reading)
+        if inline or cmd.inputs or cmd.stdin_unknown:
             return
 
 
@@ -1859,7 +1883,7 @@ def _check_assignment(word: _Word, cmd: _Command, depth: int, reading: _Reading)
 
     Claim: a function exported through the environment (``BASH_FUNC_f%%``)
     is code a later bash runs under a name the line does not show, so it
-    cannot be read. A variable a program runs as a command
+    cannot be read, nor can any other name only ``env`` can set. A variable a program runs as a command
     (:data:`_COMMAND_VARIABLES`: ``PS4``, ``GIT_EXTERNAL_DIFF``, ``LESSOPEN``
     after its ``|``) is read as a command line, and one a shell sources as a
     script (``BASH_ENV``, ``ENV``) is read as ``source`` reads its operand.
@@ -1870,7 +1894,7 @@ def _check_assignment(word: _Word, cmd: _Command, depth: int, reading: _Reading)
     name, _, value = word.text.partition("=")
     name = name.removesuffix("+")
     literal = value.replace("$(…)", "").replace("`…`", "")
-    if name.startswith("BASH_FUNC_") or name.endswith("%%"):
+    if name.startswith("BASH_FUNC_") or not _ASSIGNMENT.match(word.text):
         reading.ask(_CANNOT_READ)
     elif name in _COMMAND_VARIABLES:
         text = value.lstrip("|-") if name.startswith("LESS") else value
@@ -1926,6 +1950,10 @@ def _read_command(
     args = [word for word in cmd.words if not word.redirect]
     redirects = [word for word in cmd.words if word.redirect]
     core, wrappers, split, assignments = _skip_wrappers(args)
+    if core and _program_name(core[0]) in _DECLARATIONS:
+        assignments += [
+            word for word in core[1:] if "=" in word.text and not word.text.startswith(("-", "+"))
+        ]
     for assignment in assignments:
         _check_assignment(assignment, cmd, depth, reading)
     if split:
@@ -1963,10 +1991,6 @@ def _read_command(
             unknown=any(word.unknown for word in core[1:]),
         )
         _read_payload(payload, depth, reading)
-    elif name in _DECLARATIONS:
-        for word in core[1:]:
-            if "=" in word.text and not word.text.startswith(("-", "+")):
-                _check_assignment(word, cmd, depth, reading)
     elif name == "trap":
         _read_trap(core[1:], depth, reading)
     elif name == "alias":
@@ -2004,11 +2028,14 @@ def _read_line(
     lexer.read()
     if whole and lexer.unterminated:
         raise _UnreadableError
+    own: list[str] = []
     for cmd in lexer.commands:
         shown = _read_command(cmd, line, depth, reading, scratch_cleanup=scratch_cleanup)
-        reading.parts.append(shown)
-        reading.parts.append(_SHOWN_SEPARATOR.get(cmd.sep, cmd.sep))
+        separator = _SHOWN_SEPARATOR.get(cmd.sep, cmd.sep)
+        reading.parts += (shown, separator)
+        own += (shown, separator)
     reading.parts.append("\n")
+    reading.lines.append("".join(own))
 
 
 def _scratch_cleanup_is_readable(command: str, reading: _Reading) -> bool:
@@ -2069,10 +2096,13 @@ def irreversible_rule(command: str) -> str | None:
     rule = _pattern_rule(_without_scratch_rm(command) if scratch_cleanup else command)
     if rule is not None or reading.rule is not None:
         return rule or reading.rule
-    shown = reading.text.rstrip()
-    if len(shown) > MAX_CLASSIFIED_COMMAND_CHARS:
+    # A payload is shown just before the command that runs it, so that
+    # command does not start a command of its own there; it does in the
+    # reading with each command line kept apart, and both are searched.
+    shown, separate = reading.text.rstrip(), reading.separate_lines.rstrip()
+    if max(len(shown), len(separate)) > MAX_CLASSIFIED_COMMAND_CHARS:
         return "too long to classify"
-    return _pattern_rule(shown)
+    return _pattern_rule(shown) or _pattern_rule(separate)
 
 
 def is_irreversible_command(command: str) -> bool:
