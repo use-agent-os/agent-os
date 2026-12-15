@@ -38,6 +38,7 @@ from agentos.permission_modes import (
     classify_command,
     decide,
     irreversible_rule,
+    leaves_shell_waiting,
     mode_for_elevation,
 )
 from agentos.redact import redact_terminal_output
@@ -182,9 +183,12 @@ class _BgSession:
     starter: tuple[ToolAuthority | None, bool] = (None, False)
     elevated: str | None = None
     action: ActionClass = ActionClass.COMMAND
-    # Input written since the last newline: the start of the line the next
-    # input completes, decided with it (``_input_refusal``).
+    # Input the shell has not run yet: what follows the last newline, or all
+    # of a command still open across lines (``_unrun_input``). The next input
+    # completes it and is decided with it (``_input_refusal``).
     pending: str = ""
+    # Input to it so far may have turned history expansion on (``_expands_history``).
+    history: bool = False
 
 
 @dataclass(frozen=True)
@@ -847,16 +851,42 @@ def _require_bg_session(session_id: str | None, *, standing: bool = True) -> _Bg
     return session
 
 
-#: The most a line of input to a background process may grow to before its newline:
-#: what is pending is classed again at every write, and a longer line is refused.
+#: The most input to a background process not yet run (``_BgSession.pending``)
+#: may grow to: it is classed again at every write, and more is refused.
 _MAX_PENDING_INPUT = 64 * 1024
-# A backslash-newline the shell joins: a newline after an odd number of backslashes.
-_LINE_CONTINUATION = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")
+#: Text that can start a shell which expands history (``!!``, ``^a^b``), or turn
+#: that on in one: an option cluster with ``i`` or ``H`` (``bash -i``, ``set -H``),
+#: ``interactive``, ``hist`` (``set -o history``, ``histexpand``, ``banghist``),
+#: or a program that gives what it runs a terminal. Loose on purpose: a match
+#: only makes later input with a designator ask.
+_HISTORY_ON = re.compile(
+    r"(?:^|[\s;&|(`'\"=])[-+][A-Za-z]*[iH]|interactive|hist"
+    r"|\b(?:script|unbuffer|expect|screen|tmux|ssh|socat|zsh)\b",
+    re.IGNORECASE,
+)
+#: History the shell expands before it reads the line: a ``^`` that starts a
+#: line, any ``!`` but one before a blank, ``=`` or ``(`` or ending the line
+#: (``$!`` is a variable), and a change of the characters that do it.
+_HISTORY_DESIGNATOR = re.compile(r"(?m)^\^|(?<!\$)!(?![\s=(]|$)|histchars", re.IGNORECASE)
 
 
-def _joined_lines(text: str) -> str:
-    """*text* with every line continuation joined, as ``sh`` reads it."""
-    return _LINE_CONTINUATION.sub(r"\1", text)
+def _unrun_input(text: str) -> str:
+    """What of *text*, written to a shell, it has not run yet.
+
+    The shell runs a line once it ends, unless the command on it is still open
+    (:func:`~agentos.permission_modes.leaves_shell_waiting`: a quote, a heredoc,
+    ``$(``, a backslash continuation): then it waits, and all of it is decided
+    again with the input that closes it.
+    """
+    head, newline, tail = text.rpartition("\n")
+    if not newline or leaves_shell_waiting(head + newline):
+        return text
+    return tail
+
+
+def _expands_history(session: _BgSession, text: str) -> bool:
+    """Whether *session* may expand history in *text*: started or switched so."""
+    return session.history or any(_HISTORY_ON.search(t) for t in (session.command, text))
 
 
 async def _input_refusal(
@@ -874,10 +904,12 @@ async def _input_refusal(
     same command would, for this turn, now: the starter's standing
     (:func:`_stands_for`) and a mode, looked up at this call, that allows the
     command's action (a lapsed or locked browser chat unlock included), at an
-    elevation no lower than the one it started at. A line of input is also
-    classed as a command itself (*data*, whole: the part written earlier and
-    still pending with it, and line continuations joined), so a shell does not
-    run unasked what ``exec_command`` would ask about. Otherwise it asks like a
+    elevation no lower than the one it started at. The input is also classed
+    as a command itself (*data*, whole: what was written earlier and not run
+    yet is part of it, ``_unrun_input``), so a shell does not run unasked what
+    ``exec_command`` would ask about. In a shell that may expand history
+    (``_expands_history``) input with a history designator cannot be read, so
+    it asks. Otherwise it asks like a
     command, showing *shown* and the process; with nobody to answer it is
     refused (``_check_exec_approval``). The approval is bound to the process and
     to *kind* (``write``, ``submit`` or ``eof``, with the pending line for
@@ -885,9 +917,10 @@ async def _input_refusal(
     """
     mode = _permission_mode()
     action = session.action
-    for text in (_joined_lines(data), data) if data else ():
-        if decide(action, mode) is Verdict.ALLOW:
-            action = classify_command(text, warned=False, mode=mode, secret=False)
+    if data and decide(action, mode) is Verdict.ALLOW:
+        action = classify_command(data, warned=False, mode=mode, secret=False)
+        if _expands_history(session, data) and _HISTORY_DESIGNATOR.search(data):
+            action = ActionClass.IRREVERSIBLE
     started_higher = elevation_rank(_context_elevated_mode()) < elevation_rank(session.elevated)
     if decide(action, mode) is Verdict.ALLOW and not started_higher:
         return None
@@ -1688,7 +1721,9 @@ async def _run_host_shell(
             report_file = (
                 files.enter_context(tempfile.TemporaryFile()) if _reap_detached_enabled() else None
             )
+            # Closed: a foreground command never reads the gateway's own input.
             subprocess_kwargs: dict[str, Any] = {
+                "stdin": asyncio.subprocess.DEVNULL,
                 "stdout": output_file,
                 "stderr": asyncio.subprocess.STDOUT,
                 "cwd": cwd,
@@ -2157,13 +2192,14 @@ async def process(
         stdin = session.process.stdin
         if stdin is None or stdin.is_closing():
             raise ToolError(f"Session stdin is closed: {session.session_id}")
-        # A line written in parts is decided whole: what is already pending,
-        # then this input.
+        # Input written in parts is decided whole: what the shell has not
+        # run yet, then this input.
         line = session.pending + data
         if len(line) > _MAX_PENDING_INPUT:
             raise ToolError(
-                f"Input line over {_MAX_PENDING_INPUT} characters without a newline: "
-                "end the line first, or write the data to a file"
+                f"Input over {_MAX_PENDING_INPUT} characters not yet run (a line "
+                "without a newline, or a quote or heredoc left open): end it first, "
+                "or write the data to a file"
             )
         refusal = await _input_refusal(session, line, approval_id, data=line, kind=action)
         if refusal is not None:
@@ -2175,7 +2211,8 @@ async def process(
             await stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as exc:
             raise ToolError(f"Session stdin is closed: {session.session_id}") from exc
-        session.pending = _joined_lines(session.pending + write_data).rpartition("\n")[2]
+        session.history = _expands_history(session, write_data)
+        session.pending = _unrun_input(session.pending + write_data)
         return json.dumps(
             {
                 "status": "written" if action == "write" else "submitted",

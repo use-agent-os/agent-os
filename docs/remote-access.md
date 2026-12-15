@@ -917,10 +917,14 @@ for it; locked, it runs at Ask and what it would ask about is refused.
 A background process keeps the standing of the turn that started it. Input to
 it (`process` write, submit or end of input) is decided like a new command at
 that call: it runs unasked only for a turn of the same standing whose mode now
-allows both the process's command and the line it sends (the whole line, when
-it was written in parts or continued with a backslash), at an elevation no
-lower than the one the process started at; otherwise it asks. A line of input
-without a newline is limited to 64 KiB. The prompt names the process (its id
+allows both the process's command and the input it sends (decided with
+everything before it the shell has not run yet: a line written in parts, or a
+command left open across lines by a quote, heredoc, `$(` or backslash
+continuation), at an elevation no lower than the one the process started at;
+otherwise it asks. In a shell that may expand history (started with `-i`, or
+after `set -H` / `set -o history`), input with a history designator (`!…`, a
+leading `^`) asks. Input not yet run is limited to 64 KiB. A foreground
+`exec_command` starts with its input closed. The prompt names the process (its id
 and command) and the action (write, submit or end of input, with the line end
 of input completes), and its approval is spent on that process and action
 only. A browser's turn

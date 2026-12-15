@@ -977,6 +977,10 @@ class _Lexer:
         self._nesting = 0
         #: A quote left open or a ``\\`` at the very end: text the shell refuses.
         self.unterminated = False
+        #: The text ends in a backslash-newline the shell joins to the next line.
+        self.continued = False
+        #: A heredoc whose delimiter line the text has not reached yet.
+        self.heredoc_open = False
 
     @staticmethod
     def _unmodelled() -> NoReturn:
@@ -1130,6 +1134,8 @@ class _Lexer:
                 self.unterminated = True
             if escaped != "\n":
                 word.parts.append(escaped)
+            elif self.i + 2 == len(text):
+                self.continued = True
             self.i += 2
         elif ch == "'":
             word.quoted = True
@@ -1178,6 +1184,8 @@ class _Lexer:
                     word.parts.append(escaped)
                     self.i += 2
                 elif escaped == "\n":
+                    if self.i + 2 == n:
+                        self.continued = True
                     self.i += 2
                 else:
                     word.parts.append("\\")
@@ -1320,6 +1328,7 @@ class _Lexer:
                         # Inside ``$(…)`` the shell may end the body at
                         # ``E)``; where it ends is not known here.
                         self._unmodelled()
+                    self.heredoc_open = True
                     break
                 newline = text.find("\n", self.i)
                 line_end = n if newline < 0 else newline
@@ -2315,6 +2324,24 @@ def is_irreversible_command(command: str) -> bool:
     return irreversible_rule(command) is not None
 
 
+def leaves_shell_waiting(text: str) -> bool:
+    """Whether a shell that has read *text* is still inside something it started.
+
+    Claim: read by the same :class:`_Lexer` as :func:`irreversible_rule`, the
+    text ends in an open quote, ``$'…'``, ``$(`` or backtick, a heredoc whose
+    delimiter line has not come, or a backslash-newline the shell joins to the
+    next line (one inside a comment is not). The shell has then run nothing of
+    the command it is in, and the next input is read as part of it. Fails
+    closed: text the reader cannot read counts as waiting.
+    """
+    try:
+        lexer = _Lexer(text)
+        lexer.read()
+    except _UnreadableError:
+        return True
+    return lexer.unterminated or lexer.continued or lexer.heredoc_open or bool(lexer._heredocs)
+
+
 #: Programs that only read, whatever their arguments (short of the breakers
 #: below). Deliberately short: a program with a flag that writes a file or
 #: runs another program (``rg --pre``, ``fd -x``, ``uniq in out``, ``date
@@ -2498,6 +2525,7 @@ __all__ = [
     "irreversible_rule",
     "is_irreversible_command",
     "is_read_only_command",
+    "leaves_shell_waiting",
     "mode_for_elevation",
     "mode_from_legacy_config",
     "parse_mode",

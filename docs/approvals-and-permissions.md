@@ -157,7 +157,11 @@ the command line:
     `>(…)`; and `sh -c` with no text after it (`xargs sh -c`). A shell that is
     the whole command, with nothing on it feeding its input (`sh`,
     `bash -i`, started with `background_process`), does not ask: it reads only
-    `process` input, and each line of that is decided as a command of its own;
+    `process` input, and that is decided as the commands the shell runs from
+    it: a command left open across lines (a quote, a heredoc, `$(`, a
+    backslash continuation) is decided whole once its input closes it, and in
+    a shell that may expand history (`-i`, or after `set -H` / `set -o
+    history`) input with a history designator (`!…`, a leading `^`) asks;
   - a shell with a language of its own (`csh`, `tcsh`, `fish`, `nu`,
     `xonsh`, `elvish`, `pwsh`/`powershell`) runs anything but a script file,
     or a zsh `-c` text has a word starting with `=`;
