@@ -260,6 +260,50 @@ def test_ordinary_env_still_runs(command: str) -> None:
     assert irreversible_rule(command) is None, command
 
 
+# ── every shell, by name ─────────────────────────────────────────────────────
+
+POSIX_SHELLS_ARE_READ: tuple[str, ...] = tuple(
+    f"{shell} -c 'r\\m -rf ~/proj'"
+    for shell in (
+        "rbash", "static-sh", "ash", "mksh", "yash", "posh", "ksh93", "busybox sh",
+        "bash5.2", "bash-static", "/usr/bin/rbash",
+    )
+) + ("echo 'r\\m -rf ~/proj' | rbash",)  # fmt: skip
+
+
+@pytest.mark.parametrize("command", POSIX_SHELLS_ARE_READ)
+def test_a_posix_shell_by_any_name_is_read(command: str) -> None:
+    assert _class(command) is ActionClass.IRREVERSIBLE, command
+
+
+OTHER_SHELLS_CANNOT_BE_READ: tuple[str, ...] = (
+    "csh -c 'r\\m -rf ~/proj'",
+    "tcsh -fc 'r\\m -rf ~/proj'",
+    "fish -c '(echo r\"\"m) -rf ~/proj'",
+    "nu -c '^r\"\"m -r ~/proj'",
+    "xonsh -c 'import shutil; shutil.rmtree(\"proj\")'",
+    "elvish -c 'e:r\"\"m -r ~/proj'",
+    "pwsh -c 'Remove-Item -Recurse proj'",
+    "pwsh -Command 'Remove-Item -Recurse proj'",
+    "powershell -EncodedCommand UgBlAG0AbwB2AGUA",
+    "pwsh.exe -NoProfile -c x",
+    "echo x | tcsh",
+    "zsh -c '=r\"\"m -rf ~/proj'",
+)
+
+
+@pytest.mark.parametrize("command", OTHER_SHELLS_CANNOT_BE_READ)
+def test_a_shell_with_a_language_of_its_own_asks(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+
+
+@pytest.mark.parametrize(
+    "command", ["fish script.fish", "pwsh ./build.ps1", "zsh -ic 'nvm use'", "ash -c 'npm test'"]
+)
+def test_a_script_file_or_ordinary_text_in_any_shell_still_runs(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+
+
 def test_three_layers_of_bash_c_are_read() -> None:
     assert irreversible_rule("bash -c 'bash -c \"bash -c true\"'") is None
     assert irreversible_rule('bash -c \'bash -c "bash -c \\"r\\\\m x\\""\'') is not None

@@ -493,7 +493,21 @@ _MAX_PAYLOAD_DEPTH = 3
 #: How deeply ``$(…)``, backticks and ``<(…)`` may nest inside each other.
 _MAX_SUBSTITUTION_NESTING = 8
 
-_SHELLS: frozenset[str] = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish"})
+#: Shells whose ``-c`` text and scripts are POSIX ``sh`` or bash, which is what
+#: this reader reads (``rbash`` and ``static-sh`` ship with Ubuntu).
+_POSIX_SHELLS: frozenset[str] = frozenset(
+    {
+        "sh", "bash", "rbash", "dash", "ash", "ksh", "ksh93", "mksh", "lksh",
+        "oksh", "pdksh", "posh", "yash", "zsh", "static-sh", "bash-static",
+    }
+)  # fmt: skip
+#: Shells with a language of their own: their inline or stdin program is not read.
+_OTHER_SHELLS: frozenset[str] = frozenset(
+    {"csh", "tcsh", "fish", "nu", "xonsh", "elvish", "pwsh", "powershell", "rc", "es"}
+)
+_SHELLS: frozenset[str] = _POSIX_SHELLS | _OTHER_SHELLS
+#: zsh turns a word that starts with ``=`` into a program's path (``=rm`` is ``/bin/rm``).
+_ZSH_EQUALS = re.compile(r"(?:^|[\s;&|(])=")
 #: Shell options that take the next word as their value (``bash -o pipefail -c``).
 _SHELL_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
     {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}
@@ -968,6 +982,18 @@ def _program_name(word: _Word) -> str:
     return word.text.rsplit("/", 1)[-1]
 
 
+def _shell_name(word: _Word) -> str | None:
+    """The shell *word* runs (:data:`_SHELLS`); ``None`` if not one.
+
+    A version or ``.exe`` after the name is taken off (``bash5.2``, ``pwsh-7``,
+    ``pwsh.exe``).
+    """
+    name = _program_name(word).lower().removesuffix(".exe")
+    if name not in _SHELLS:
+        name = name.rstrip("0123456789.").removesuffix("-")
+    return name if name in _SHELLS else None
+
+
 #: ``env``'s long options, which GNU lets a command abbreviate to any unique
 #: prefix, and which of them take a value.
 _ENV_LONG_OPTIONS: dict[str, bool] = {
@@ -1301,11 +1327,28 @@ def _read_payload(word: _Word, depth: int, reading: _Reading) -> None:
 
 
 def _check_shell(words: list[_Word], cmd: _Command, depth: int, reading: _Reading) -> None:
-    """Read the program text the shell *words* start with runs (:func:`_shell_program`)."""
+    """Read the program text the shell *words* start with runs (:func:`_shell_program`).
+
+    Claim: this reader reads POSIX ``sh`` and bash. A shell with a language of
+    its own (:data:`_OTHER_SHELLS`) is read only as ``NAME SCRIPT``, a script
+    file named in the text; any other use of it cannot be read. zsh is read
+    as POSIX, except that a word starting with ``=`` is a program's path there.
+    """
+    shell = _shell_name(words[0])
+    if shell in _OTHER_SHELLS:
+        if (
+            len(words) < 2
+            or words[1].text.startswith(("-", "+"))
+            or not _names_a_file_it_runs(words[1])
+        ):
+            reading.ask(_CANNOT_READ)
+        return
     programs, unreadable = _shell_program(words, cmd)
     if unreadable:
         reading.ask(_CANNOT_READ)
     for payload in programs:
+        if shell == "zsh" and _ZSH_EQUALS.search(payload.text):
+            reading.ask(_CANNOT_READ)
         _read_payload(payload, depth, reading)
 
 
@@ -1325,9 +1368,8 @@ def _check_shell_in_arguments(
     if _program_name(words[0]) in _TEXT_FILTERS:
         return
     for index in range(1, len(words)):
-        name = _program_name(words[index])
-        if name not in _SHELLS:
-            if cmd.stdin_unknown and _INTERPRETER.fullmatch(name):
+        if _shell_name(words[index]) is None:
+            if cmd.stdin_unknown and _INTERPRETER.fullmatch(_program_name(words[index])):
                 reading.ask(_CANNOT_READ)
             continue
         following = words[index + 1] if index + 1 < len(words) else None
@@ -1392,7 +1434,7 @@ def _read_command(
         reading.ask(_CANNOT_READ)
     if name != program.text:
         reading.changed = True
-    if name in _SHELLS:
+    if _shell_name(program) is not None:
         _check_shell(core, cmd, depth, reading)
     elif name == "eval" and len(core) > 1:
         payload = _Word(

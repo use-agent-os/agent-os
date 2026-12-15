@@ -117,6 +117,11 @@ AUTO_ASKS: tuple[str, ...] = (
     "echo 'r\\m -rf ~/x' | setsid sh",
     "echo 'r\\m -rf ~/x' | xargs -0 sh -c",
     "echo 'import shutil' | python3 /dev/stdin",
+    # env -S split by its own rules, and shells by any name.
+    "env -S 'rm\\_-rf\\_~/x'",
+    "env -vS 'r\"\"m -rf ~/x'",
+    "rbash -c 'r\\m -rf ~/x'",
+    "csh -c 'r\\m -rf ~/x'",
 )
 
 
