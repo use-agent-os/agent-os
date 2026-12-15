@@ -104,6 +104,26 @@ export const webChat = defineNamespace('webChat', {
   attachmentsPrompt: 'Describe these attachments.',
   removeAttachment: 'Remove {name}',
   waitingUploads: 'Waiting for attachments to finish uploading',
+
+  // Voice input.
+  voiceStart: 'Voice input',
+  voiceUnavailable: 'Voice input: set AGENTOS_API_KEY to turn it on',
+  voiceStop: 'Stop and transcribe',
+  voiceStopTitle: 'Stop and transcribe (Ctrl/⌘+Enter)',
+  voiceCancel: 'Discard recording',
+  voiceCancelTitle: 'Discard recording (Esc)',
+  voiceTranscribing: 'Transcribing…',
+  voiceUnsupported: 'Voice input needs HTTPS or localhost, and a browser that can record',
+  voiceDenied:
+    'Microphone access is blocked for this site. Allow it in the browser’s site settings.',
+  voiceNoMic: 'Could not start the microphone',
+  voiceEmpty: 'No speech was heard',
+  voiceFailed: 'Could not transcribe the recording',
+  voiceNoBalance: 'Your AgentOS Connect balance is too low for voice input',
+  voiceBadKey: 'AGENTOS_API_KEY is unknown or revoked',
+  voiceSwitchedOff:
+    'Speech is switched off for this API key. Switch it on at connect.useagentos.dev/api-keys.',
+  voiceTooLong: 'The recording is too long to transcribe',
   emptyDraft: 'Type a message first',
   queued: 'Queued messages',
   queuedEdit: 'Edit queued message {index}',

@@ -58,6 +58,7 @@ import { enqueueMessage, readQueue, useQueue, writeQueue } from './queue'
 import { AttachmentTray, isUploading, SendButton, ToolbarButton } from './parts'
 import { RoutePicker } from './RoutePicker'
 import { useTrayClearance } from './tray-clearance'
+import { useComposerVoice, VoiceControls, VoiceWave } from './voice'
 import { UnlockChip } from './UnlockChip'
 
 const MAX_HEIGHT_PX = 240
@@ -151,6 +152,12 @@ export function Composer(props: ComposerProps) {
   useEffect(() => {
     saveStagedAttachments(sessionKey, attachments.attachments)
   }, [sessionKey, attachments.attachments])
+
+  // Voice input: the take replaces the text field with its waveform, and the
+  // text lands in this session's draft. Switching sessions throws it away.
+  const { voice, take, height: waveHeight } = useComposerVoice(textarea, textarea, setText)
+  const cancelVoice = voice.cancel
+  useEffect(() => cancelVoice, [sessionKey, cancelVoice])
 
   // Edit message: put a failed turn's text back.
   // One present at mount (a `?prompt=` prefill) is applied too.
@@ -533,8 +540,12 @@ export function Composer(props: ComposerProps) {
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           enterKeyHint={touch ? 'enter' : 'send'}
+          hidden={Boolean(take)}
           className="chat-composer-input max-md:text-base touch:text-base"
         />
+        {take ? (
+          <VoiceWave analyser={take.analyser} startedAt={take.startedAt} height={waveHeight} />
+        ) : null}
         <div className="chat-toolbar">
           <input
             ref={fileInput}
@@ -569,6 +580,7 @@ export function Composer(props: ComposerProps) {
               {t('webChat.nextSuggestionKey')}
             </kbd>
           ) : null}
+          <VoiceControls voice={voice} />
           {primary === 'queue' ? (
             <Button
               size="sm"
