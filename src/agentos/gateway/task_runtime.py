@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import contextlib
 import functools
 import time
 import weakref
@@ -32,6 +33,7 @@ from typing import Any, cast
 import structlog
 
 from agentos import run_kinds
+from agentos.acp.attachments import discard_snapshots, names_snapshots
 from agentos.engine.outcome import completed_outcome, outcome_from_error
 from agentos.engine.steering import SteeringMessage, bind_steering
 from agentos.engine.turn_progress import TurnStopSignal, bind_turn_stop_signal
@@ -3838,6 +3840,12 @@ class TaskRuntime:
                     if not active:
                         self._agent_active_sessions.pop(agent_id, None)
                         self._agent_session_rr.pop(agent_id, None)
+        if names_snapshots(task.attachments):
+            # A spawn's image bytes wait on disk for its turn, which deletes
+            # them as it reads them; a turn that ended without reading them
+            # (cancelled while queued, refused) leaves them here.
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(discard_snapshots, task.attachments)
         terminal_payload = {
             "status": status,
             "terminal_reason": terminal_reason,
