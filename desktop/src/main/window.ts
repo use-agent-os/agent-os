@@ -37,10 +37,30 @@ export function appOriginFor(rendererUrl: string | undefined, rendererDir: strin
 }
 
 /**
+ * The local path a `file:` URL's pathname names, percent-decoded and with
+ * `.`/`..` segments resolved, so two spellings of one directory compare
+ * equal: Node escapes a `%` in a directory name as `%25`, while the URL
+ * Electron loads may keep it raw. A lone `%` that starts no escape is taken
+ * literally. `null` for a path no real renderer file has (a backslash or NUL,
+ * which could hide a `..` from the comparison).
+ */
+export function decodedFilePath(pathname: string): string | null {
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(pathname.replace(/%(?![0-9a-fA-F]{2})/g, '%25'))
+  } catch {
+    return null
+  }
+  if (decoded.includes('\\') || decoded.includes('\0')) return null
+  return path.posix.normalize(decoded)
+}
+
+/**
  * Is this navigation still inside the app? For a dev-server origin the
  * origin must match exactly; for a packaged renderer the URL must be a
- * `file:` URL under the renderer directory. Anything else — another site,
- * another local file, `javascript:`/`data:` — is not the app.
+ * `file:` URL with no host, under the renderer directory (both paths
+ * decoded before they are compared). Anything else — another site, another
+ * local file, a `file://host/` share, `javascript:`/`data:` — is not the app.
  */
 export function isAppNavigation(url: string, appOrigin: string): boolean {
   let target: URL
@@ -50,7 +70,10 @@ export function isAppNavigation(url: string, appOrigin: string): boolean {
     return false
   }
   if (appOrigin.startsWith('file:')) {
-    return target.protocol === 'file:' && target.pathname.startsWith(new URL(appOrigin).pathname)
+    if (target.protocol !== 'file:' || target.host !== '') return false
+    const targetPath = decodedFilePath(target.pathname)
+    const appDir = decodedFilePath(new URL(appOrigin).pathname)
+    return targetPath !== null && appDir !== null && targetPath.startsWith(appDir)
   }
   return target.origin === appOrigin
 }

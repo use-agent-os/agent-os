@@ -94,6 +94,45 @@ describe('isAppNavigation', () => {
       expect(isAppNavigation(url, packaged), url).toBe(false)
     }
   })
+
+  it('refuses a file URL with a host, even at the renderer path', () => {
+    for (const url of [
+      'file://host/app/out/renderer/index.html',
+      'file://localhost.example/app/out/renderer/index.html',
+    ]) {
+      expect(isAppNavigation(url, packaged), url).toBe(false)
+    }
+  })
+
+  it('matches a renderer directory whose name has spaces or a percent sign', () => {
+    const dir = '/Users/me/My Apps/50% off/out/renderer'
+    const origin = appOriginFor(undefined, dir)
+    // Node's spelling (`%25`) and the raw `%` a loaded page may keep both match.
+    expect(isAppNavigation(`${origin}index.html`, origin)).toBe(true)
+    expect(
+      isAppNavigation('file:///Users/me/My%20Apps/50%%20off/out/renderer/index.html', origin),
+    ).toBe(true)
+    expect(
+      isAppNavigation('file:///Users/me/My%20Apps/50%%20off/out/renderer/index.html#/x', origin),
+    ).toBe(true)
+    for (const url of [
+      'file:///Users/me/My%20Apps/50%%20off/out/other.html',
+      'file:///Users/me/My%20Apps/50%%20off/out/renderer-x/index.html',
+    ]) {
+      expect(isAppNavigation(url, origin), url).toBe(false)
+    }
+  })
+
+  it('does not let an encoded separator climb out of the renderer directory', () => {
+    for (const url of [
+      'file:///app/out/renderer/..%2F..%2Fetc/passwd',
+      'file:///app/out/renderer/%2e%2e%2F%2e%2e%2Fetc/passwd',
+      'file:///app/out/renderer/..%5C..%5Cetc/passwd',
+      'file:///app/out/renderer/%00index.html',
+    ]) {
+      expect(isAppNavigation(url, packaged), url).toBe(false)
+    }
+  })
 })
 
 describe('webviews', () => {

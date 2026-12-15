@@ -1,5 +1,5 @@
 import type { Session } from 'electron'
-import { isAppNavigation } from './window'
+import { decodedFilePath, isAppNavigation } from './window'
 
 /**
  * What a page asked for, reduced to the parts the decision reads. Electron
@@ -51,34 +51,102 @@ export type PermissionSession = Pick<
 >
 
 /**
+ * Does this URL look like the app's page without passing as it — the same
+ * scheme, and for a packaged renderer a path under the renderer directory
+ * once decoded and compared without case? A denial for such a page is
+ * worth a log line: it is either the app asking for something it is not
+ * given, or an install path the origin rule fails to match.
+ */
+export function looksLikeApp(url: string, appOrigin: string): boolean {
+  let target: URL
+  let app: URL
+  try {
+    target = new URL(url)
+    app = new URL(appOrigin)
+  } catch {
+    return false
+  }
+  if (target.protocol !== app.protocol) return false
+  if (app.protocol !== 'file:') return target.hostname === app.hostname
+  const targetPath = decodedFilePath(target.pathname)
+  const appDir = decodedFilePath(app.pathname)
+  return (
+    targetPath !== null &&
+    appDir !== null &&
+    targetPath.toLowerCase().startsWith(appDir.toLowerCase())
+  )
+}
+
+/** A page URL fit for a log: no query or fragment. */
+function loggableUrl(url: string): string {
+  try {
+    const parsed = new URL(url)
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`
+  } catch {
+    return '<unparsable>'
+  }
+}
+
+/**
  * Answer every permission request and check on the session with
  * `allowPermission`, measured against the renderer's own origin
  * (`rendererAppOrigin`). No device (HID, serial, USB) is ever pre-granted.
+ *
+ * Two more refusals hold only because nothing is registered here, so keep it
+ * that way: Web Bluetooth is cancelled because no `select-bluetooth-device`
+ * listener exists (a listener that forgot `preventDefault()` would pick the
+ * first device), and `getDisplayMedia` is rejected because no
+ * `setDisplayMediaRequestHandler` is set.
+ *
+ * A denial for a page that looks like the app's own (`looksLikeApp`) is
+ * logged once per permission and page through `warn`, so a voice input or
+ * Copy that stops working can be traced to the URL that was refused.
  */
-export function installPermissionHandlers(ses: PermissionSession, appOrigin: string): void {
+export function installPermissionHandlers(
+  ses: PermissionSession,
+  appOrigin: string,
+  warn: (message: string) => void = console.warn,
+): void {
+  const logged = new Set<string>()
+  const decide = (ask: PermissionAsk, via: 'request' | 'check'): boolean => {
+    const allowed = allowPermission(ask, appOrigin)
+    if (!allowed && ask.requestingUrl && looksLikeApp(ask.requestingUrl, appOrigin)) {
+      const page = loggableUrl(ask.requestingUrl)
+      const key = `${ask.permission} ${page}`
+      if (!logged.has(key)) {
+        logged.add(key)
+        warn(
+          `[permissions] denied ${ask.permission} (${via}) for ${page}` +
+            ` mainFrame=${ask.isMainFrame} mediaTypes=${ask.mediaTypes?.join(',') ?? '-'}` +
+            ` appOrigin=${appOrigin}`,
+        )
+      }
+    }
+    return allowed
+  }
   ses.setPermissionRequestHandler((_contents, permission, callback, details) => {
     const mediaTypes = 'mediaTypes' in details ? details.mediaTypes : undefined
     callback(
-      allowPermission(
+      decide(
         {
           permission,
           requestingUrl: details.requestingUrl,
           isMainFrame: details.isMainFrame,
           mediaTypes,
         },
-        appOrigin,
+        'request',
       ),
     )
   })
   ses.setPermissionCheckHandler((_contents, permission, _origin, details) =>
-    allowPermission(
+    decide(
       {
         permission,
         requestingUrl: details.requestingUrl,
         isMainFrame: details.isMainFrame,
         mediaTypes: details.mediaType ? [details.mediaType] : undefined,
       },
-      appOrigin,
+      'check',
     ),
   )
   ses.setDevicePermissionHandler(() => false)

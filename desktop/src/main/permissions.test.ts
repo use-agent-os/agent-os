@@ -6,7 +6,13 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('electron', () => ({ BrowserWindow: class {}, nativeTheme: {}, shell: {} }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 
-import { allowPermission, installPermissionHandlers, type PermissionSession } from './permissions'
+import {
+  allowPermission,
+  installPermissionHandlers,
+  looksLikeApp,
+  type PermissionSession,
+} from './permissions'
+import { appOriginFor } from './window'
 
 const PACKAGED = 'file:///Applications/AgentOS.app/Contents/Resources/app.asar/out/renderer/'
 const PAGE = `${PACKAGED}index.html`
@@ -119,6 +125,40 @@ describe('allowPermission', () => {
   })
 })
 
+describe('allowPermission on an unusual install', () => {
+  it('refuses a file URL with a host, even at the renderer path', () => {
+    const hosted = PAGE.replace('file:///', 'file://host/')
+    expect(
+      allowPermission(ask('media', { requestingUrl: hosted, mediaTypes: ['audio'] }), PACKAGED),
+    ).toBe(false)
+    expect(
+      allowPermission(ask('clipboard-sanitized-write', { requestingUrl: hosted }), PACKAGED),
+    ).toBe(false)
+  })
+
+  it('still grants the microphone when the install path has spaces or a percent sign', () => {
+    const origin = appOriginFor(undefined, '/Users/me/My Apps/50% off/out/renderer')
+    const loaded = 'file:///Users/me/My%20Apps/50%%20off/out/renderer/index.html'
+    expect(
+      allowPermission(ask('media', { requestingUrl: loaded, mediaTypes: ['audio'] }), origin),
+    ).toBe(true)
+    expect(
+      allowPermission(ask('clipboard-sanitized-write', { requestingUrl: loaded }), origin),
+    ).toBe(true)
+  })
+})
+
+describe('looksLikeApp', () => {
+  it('spots the app page under another spelling, and nothing else', () => {
+    expect(looksLikeApp(PAGE, PACKAGED)).toBe(true)
+    expect(looksLikeApp(PAGE.toUpperCase().replace('FILE:', 'file:'), PACKAGED)).toBe(true)
+    expect(looksLikeApp('file:///tmp/page.html', PACKAGED)).toBe(false)
+    expect(looksLikeApp('https://example.com/', PACKAGED)).toBe(false)
+    expect(looksLikeApp(`${DEV}/index.html`, DEV)).toBe(true)
+    expect(looksLikeApp('https://example.com/', DEV)).toBe(false)
+  })
+})
+
 type RequestHandler = Parameters<PermissionSession['setPermissionRequestHandler']>[0]
 type CheckHandler = Parameters<PermissionSession['setPermissionCheckHandler']>[0]
 type DeviceHandler = Parameters<PermissionSession['setDevicePermissionHandler']>[0]
@@ -147,10 +187,13 @@ function request(
   return answer
 }
 
+/** Denials for the app page are logged; these tests do not read the log. */
+const quiet = () => {}
+
 describe('installPermissionHandlers', () => {
   it('sets a request, a check and a device handler on the session', () => {
     const { ses, held } = fakeSession()
-    installPermissionHandlers(ses, PACKAGED)
+    installPermissionHandlers(ses, PACKAGED, quiet)
     expect(held.request).toBeTypeOf('function')
     expect(held.check).toBeTypeOf('function')
     expect(held.device).toBeTypeOf('function')
@@ -158,7 +201,7 @@ describe('installPermissionHandlers', () => {
 
   it('answers a microphone request from the app page, and nothing more', () => {
     const { ses, held } = fakeSession()
-    installPermissionHandlers(ses, PACKAGED)
+    installPermissionHandlers(ses, PACKAGED, quiet)
     const mic = { requestingUrl: PAGE, isMainFrame: true, mediaTypes: ['audio' as const] }
     expect(request(held.request, 'media', mic)).toBe(true)
     expect(request(held.request, 'media', { ...mic, mediaTypes: ['audio', 'video'] })).toBe(false)
@@ -182,7 +225,7 @@ describe('installPermissionHandlers', () => {
 
   it('answers permission checks the same way', () => {
     const { ses, held } = fakeSession()
-    installPermissionHandlers(ses, PACKAGED)
+    installPermissionHandlers(ses, PACKAGED, quiet)
     const check = held.check!
     const none = null
     expect(
@@ -222,9 +265,54 @@ describe('installPermissionHandlers', () => {
     expect(check(none, 'media', 'file:///', { isMainFrame: true, mediaType: 'audio' })).toBe(false)
   })
 
+  it('registers no Bluetooth chooser and no screen-capture handler', () => {
+    // Web Bluetooth is cancelled and getDisplayMedia rejected only while
+    // neither is registered; installing the handlers must not add one.
+    const { ses } = fakeSession()
+    const on = vi.fn()
+    const setDisplayMediaRequestHandler = vi.fn()
+    const setBluetoothPairingHandler = vi.fn()
+    installPermissionHandlers(
+      Object.assign(ses, { on, setDisplayMediaRequestHandler, setBluetoothPairingHandler }),
+      PACKAGED,
+    )
+    expect(on).not.toHaveBeenCalledWith('select-bluetooth-device', expect.anything())
+    expect(on).not.toHaveBeenCalled()
+    expect(setDisplayMediaRequestHandler).not.toHaveBeenCalled()
+    expect(setBluetoothPairingHandler).not.toHaveBeenCalled()
+  })
+
+  it('logs a denial for an app-looking page once, without its query or fragment', () => {
+    const { ses, held } = fakeSession()
+    const warn = vi.fn()
+    installPermissionHandlers(ses, PACKAGED, warn)
+    const camera = {
+      requestingUrl: `${PAGE}?t=1#/chat`,
+      isMainFrame: true,
+      mediaTypes: ['video' as const],
+    }
+    expect(request(held.request, 'media', camera)).toBe(false)
+    expect(request(held.request, 'media', camera)).toBe(false)
+    expect(warn).toHaveBeenCalledTimes(1)
+    const line = String(warn.mock.calls[0]?.[0])
+    expect(line).toContain('[permissions] denied media (request)')
+    expect(line).toContain(PAGE)
+    expect(line).not.toContain('t=1')
+    expect(line).not.toContain('#/chat')
+    // A grant, and a denial for a page that is not the app, log nothing.
+    expect(request(held.request, 'media', { ...camera, mediaTypes: ['audio'] })).toBe(true)
+    expect(
+      held.check!(null, 'geolocation', 'https://example.com', {
+        requestingUrl: 'https://example.com/',
+        isMainFrame: true,
+      }),
+    ).toBe(false)
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
   it('pre-grants no device', () => {
     const { ses, held } = fakeSession()
-    installPermissionHandlers(ses, PACKAGED)
+    installPermissionHandlers(ses, PACKAGED, quiet)
     expect(
       held.device!({
         deviceType: 'hid',
