@@ -366,16 +366,16 @@ mode than the sender had.
 
 | Flow | Follows the parent's permission? | Example: you start at the console in `auto` | Note |
 | --- | --- | --- | --- |
-| Session → subagent | **Yes**, capped | Subagent runs in `auto` | `bypass` is passed on as `auto`. Only in a chain you started; otherwise no mode |
+| Session → subagent | **Yes**, capped | Subagent runs in `auto` | `bypass` is passed on as `auto`. Only in a chain you started; a browser chat's runs at `ask`; otherwise no mode |
 | Subagent → its own subagent | **Yes**, capped | `auto` at every depth | Lowered by every level in between |
 | Subagent → parent (completion wake) | **Yes** | The wake on your console runs in `auto` | Runs as the turn that spawned the child |
 | Subagent → parent (`sessions_send`, needs `peers=true`) | **No mode**, capped | No mode: `rm` or a write outside the workspace is refused | Tools capped by the subagent |
 | Subagent ↔ sibling subagent (`peers=true`) | **Yes**, capped | Sibling runs in `auto` | When both are in your chain |
-| Session → ACP harness | **No** | In a managed worktree: `auto`. Anywhere else: `[acp] permission_mode` (default `ask`) | Follows `[acp] permission_mode`. Exception: in a chain you started, in a managed worktree, it follows the turn's mode |
+| Session → ACP harness | **Partly**: in a chain you started, in a managed worktree or an `[acp] allowed_cwds` directory | In a managed worktree or under `[acp] allowed_cwds`: `auto`. Anywhere else: `[acp] permission_mode` (default `ask`) | In a chain you started, while `[acp] owner_worktree_mode` is unset (the default), a managed worktree and an `allowed_cwds` directory follow the turn's mode. Set, it is the managed worktree's mode, and an `allowed_cwds` directory keeps `[acp] permission_mode`. An `[acp] agent_permission_modes` entry wins over both. Everything else follows `[acp] permission_mode` |
 | Session → another ordinary session | **No mode**, capped | No mode: `rm` or a write outside the workspace is refused | Tools capped by the sender |
 
-A gateway restart ends every chain: the turns after it run with no mode.
-Every turn in detail:
+A gateway restart ends every chain: the turns after it run with no mode, and
+those of a browser chat's chain at Ask. Every turn in detail:
 [`approvals-and-permissions.md#what-a-turn-inherits`](approvals-and-permissions.md#what-a-turn-inherits).
 
 ### Driving Another Session's Turn
