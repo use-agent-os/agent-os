@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Recording } from '~/lib/voice-input'
+import type { Recording } from '@/lib/voice-input'
 import { Composer } from './Composer'
 
 // Voice input in the composer: the microphone is off until the gateway has an
@@ -13,9 +13,11 @@ const voice = vi.hoisted(() => ({
   transcribeRecording: vi.fn<(blob: Blob) => Promise<string>>(),
 }))
 
-vi.mock('~/lib/voice-input', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('~/lib/voice-input')>()),
+vi.mock('@/lib/voice-input', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/voice-input')>()),
   ...voice,
+  // jsdom has no recorder; the app always does.
+  canRecord: () => true,
 }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), info: vi.fn(), warning: vi.fn() } }))
 
@@ -112,7 +114,7 @@ describe('Composer · voice input', () => {
 
   it('says so when Speech is switched off for the key', async () => {
     voice.startRecording.mockResolvedValue(fakeRecording())
-    const { TranscriptionError } = await import('~/lib/voice-input')
+    const { TranscriptionError } = await import('@/lib/voice-input')
     voice.transcribeRecording.mockRejectedValue(new TranscriptionError('SERVICE_DISABLED'))
     const { toast } = await import('sonner')
     await renderWithVoice()
@@ -172,7 +174,7 @@ describe('Composer · voice input', () => {
 
   it('keeps the typed text when the transcription fails', async () => {
     voice.startRecording.mockResolvedValue(fakeRecording())
-    const { TranscriptionError } = await import('~/lib/voice-input')
+    const { TranscriptionError } = await import('@/lib/voice-input')
     voice.transcribeRecording.mockRejectedValue(new TranscriptionError('INSUFFICIENT_BALANCE'))
     const { toast } = await import('sonner')
     await renderWithVoice()

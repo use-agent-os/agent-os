@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Web console: voice input in the composer.** The same microphone as the
+  desktop app: with `AGENTOS_API_KEY` set on the gateway, a button left of Send
+  records a take, shows a live waveform while you speak, and adds the text to
+  the composer. Ctrl/⌘+Enter keeps the take, Escape discards it. A page that
+  cannot record (plain HTTP off localhost) says so. The recorder, its state
+  and the waveform drawing are now shared between the two; each keeps its own
+  markup and wording.
+
 ### Changed
 - **Desktop: ⌘Enter keeps a voice take.** While the composer is recording,
   ⌘Enter stops and transcribes, as the check button does.
