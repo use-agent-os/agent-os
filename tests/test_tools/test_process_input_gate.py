@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -25,7 +26,9 @@ from tests.test_tools.test_permission_mode_gates import (  # noqa: F401
     layout,
 )
 
-pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs a POSIX sh and bash")
+pytestmark = pytest.mark.skipif(
+    os.name != "posix" or shutil.which("bash") is None, reason="needs a POSIX sh and bash"
+)
 
 #: Deletes the workspace's ``p`` directory, spelled so that a line which only
 #: quotes it does not name ``rm``.
@@ -201,8 +204,6 @@ async def test_input_the_shell_has_run_is_not_decided_again(
 @pytest.fixture
 def gateway_stdin() -> object:
     """File descriptor 0 is a pipe holding a line, for the duration of the test."""
-    import os
-
     read_end, write_end = os.pipe()
     os.write(write_end, b"gateway-input\n")
     os.close(write_end)
