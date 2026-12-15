@@ -385,6 +385,52 @@ def test_ordinary_compound_commands_still_run(command: str) -> None:
     assert irreversible_rule(command) is None, command
 
 
+# ── trap and alias run text later ────────────────────────────────────────────
+
+TRAP_AND_ALIAS_ARE_READ: tuple[str, ...] = (
+    "trap 'r\\m -rf ~/proj' EXIT",
+    "trap -- 'r\\m -rf ~/proj' EXIT INT",
+    "alias x='r\\m'\nx -rf ~/proj",
+    "alias x='r\\m'; x -rf ~/proj",
+    "alias x='r\\m -rf'",
+    "alias x='git re''set'; x --hard",
+    "bash -c \"shopt -s expand_aliases\nalias x='r\\\\m'\nx -rf ~/proj\"",
+)
+
+
+@pytest.mark.parametrize("command", TRAP_AND_ALIAS_ARE_READ)
+def test_the_text_trap_or_alias_runs_is_read(command: str) -> None:
+    assert _class(command) is ActionClass.IRREVERSIBLE, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'trap "$CMD" EXIT',
+        "trap 'echo \"unclosed' EXIT",
+        'alias x="$CMD"',
+        'alias x="r\'"',
+    ],
+)
+def test_trap_or_alias_text_it_cannot_read_asks(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "trap 'echo done' EXIT",
+        "trap - INT",
+        "trap '' INT",
+        "alias ll='ls -la'; ll",
+        "alias g=git; g status",
+        "alias x='x'; x",
+    ],
+)
+def test_ordinary_trap_and_alias_still_run(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+
+
 def test_three_layers_of_bash_c_are_read() -> None:
     assert irreversible_rule("bash -c 'bash -c \"bash -c true\"'") is None
     assert irreversible_rule('bash -c \'bash -c "bash -c \\"r\\\\m x\\""\'') is not None

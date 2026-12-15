@@ -773,6 +773,8 @@ class _Lexer:
         #: (command, delimiter, strip tabs, expands, feeds standard input)
         self._heredocs: list[tuple[_Command, str, bool, bool, bool]] = []
         self._backticks = 0
+        #: A quote left open or a ``\\`` at the very end: text the shell refuses.
+        self.unterminated = False
 
     def read(self, nesting: int = 0, closer: str = "") -> None:
         if nesting > _MAX_SUBSTITUTION_NESTING:
@@ -878,13 +880,17 @@ class _Lexer:
             escaped = text[self.i + 1 : self.i + 2]
             if self._backticks and escaped in ("`", "$", "\\"):
                 raise _UnreadableError
+            if not escaped:
+                self.unterminated = True
             if escaped != "\n":
                 word.parts.append(escaped)
             self.i += 2
         elif ch == "'":
             word.quoted = True
             end = text.find("'", self.i + 1)
-            end = len(text) if end < 0 else end
+            if end < 0:
+                end = len(text)
+                self.unterminated = True
             word.parts.append(text[self.i + 1 : end])
             self.i = end + 1
         elif ch == '"':
@@ -939,6 +945,8 @@ class _Lexer:
                 assert run is not None
                 word.parts.append(run.group())
                 self.i = run.end()
+        if terminator:
+            self.unterminated = True
 
     def _dollar(self, word: _Word, nesting: int, *, in_quotes: bool) -> None:
         text, i = self.text, self.i
@@ -1022,6 +1030,7 @@ class _Lexer:
                 if value == 0 or value > 0x10FFFF or 0xD800 <= value <= 0xDFFF:
                     raise _UnreadableError
                 word.parts.append(chr(value))
+        self.unterminated = True
 
     def _redirect(self, cmd: _Command, word: _Word | None, nesting: int) -> None:
         descriptor = ""
@@ -1404,6 +1413,8 @@ class _Reading:
     changed: bool = False
     #: A ``bash -c``, ``eval`` or ``env -S`` was read into.
     runs_inline_shell: bool = False
+    #: ``alias NAME=VALUE`` defined on the line: NAME -> VALUE.
+    aliases: dict[str, str] = field(default_factory=dict)
 
     def ask(self, rule: str) -> None:
         if self.rule is None:
@@ -1420,19 +1431,53 @@ class _Reading:
 _SHOWN_SEPARATOR: dict[str, str] = {"\n": ";\n", "|&": "|", ")": ";", "": ""}
 
 
-def _read_payload(word: _Word, depth: int, reading: _Reading) -> None:
-    """Read the text a ``bash -c``, ``eval`` or ``env -S`` runs, as a command line of its own.
+def _read_payload(word: _Word, depth: int, reading: _Reading, *, whole: bool = False) -> None:
+    """Read the text a ``bash -c``, ``eval``, ``trap`` or alias runs, as a command line of its own.
 
     Claim: the text the shell is handed is known only if no part of it is
     filled in when the command runs, and it is read at most
     :data:`_MAX_PAYLOAD_DEPTH` layers deep; otherwise the command cannot be read.
+    With *whole*, the text must also close every quote it opens: an alias or
+    a ``trap`` action is pasted into other text, where an open quote would
+    join it to what follows.
     """
     reading.runs_inline_shell = True
     reading.changed = True
     if word.unknown or depth >= _MAX_PAYLOAD_DEPTH:
         reading.ask(_CANNOT_READ)
         return
-    _read_line(word.text, depth + 1, reading, scratch_cleanup=False)
+    _read_line(word.text, depth + 1, reading, scratch_cleanup=False, whole=whole)
+
+
+def _read_trap(args: list[_Word], depth: int, reading: _Reading) -> None:
+    """Read the action ``trap ACTION SIGNAL…`` runs later, like ``eval`` would.
+
+    Claim: the first operand is the action, unless it is ``-`` or a number
+    (both reset the signals named) or empty (ignore them); ``-l``/``-p`` list.
+    """
+    if args and args[0].text == "--":
+        args = args[1:]
+    if not args or args[0].text.startswith("-") or args[0].text.isdigit() or not args[0].text:
+        if args and args[0].unknown:
+            reading.ask(_CANNOT_READ)
+        return
+    _read_payload(args[0], depth, reading, whole=True)
+
+
+def _read_aliases(args: list[_Word], depth: int, reading: _Reading) -> None:
+    """Read each ``alias NAME=VALUE``'s VALUE, and keep it for where NAME is used later.
+
+    Claim: dash expands aliases in a script too, so a command named NAME
+    later on the line runs VALUE followed by its arguments (read by
+    :func:`_read_command`). VALUE is also read on its own, which covers a NAME
+    used in a later command line of the same shell.
+    """
+    for word in args:
+        name, equals, value = word.text.partition("=")
+        if not equals:
+            continue
+        reading.aliases[name] = value
+        _read_payload(_Word(text=value, unknown=word.unknown), depth, reading, whole=True)
 
 
 def _check_shell(words: list[_Word], cmd: _Command, depth: int, reading: _Reading) -> None:
@@ -1543,7 +1588,14 @@ def _read_command(
         reading.ask(_CANNOT_READ)
     if name != program.text:
         reading.changed = True
-    if _shell_name(program) is not None:
+    if not program.quoted and program.text in reading.aliases:
+        # The alias's text stands where its name was, the arguments after it.
+        # As in bash, an alias is not expanded again inside its own text.
+        value = reading.aliases.pop(program.text)
+        expanded = " ".join([value, *(_shown(word.text) for word in core[1:])])
+        _read_payload(_Word(text=expanded), depth, reading, whole=True)
+        reading.aliases[program.text] = value
+    elif _shell_name(program) is not None:
         _check_shell(core, cmd, depth, reading)
     elif name == "eval" and len(core) > 1:
         payload = _Word(
@@ -1551,6 +1603,10 @@ def _read_command(
             unknown=any(word.unknown for word in core[1:]),
         )
         _read_payload(payload, depth, reading)
+    elif name == "trap":
+        _read_trap(core[1:], depth, reading)
+    elif name == "alias":
+        _read_aliases(core[1:], depth, reading)
     elif name in ("source", "."):
         operands = core[2:] if len(core) > 2 and core[1].text == "--" else core[1:]
         if operands:
@@ -1573,10 +1629,17 @@ def _read_command(
     return " ".join(shown)
 
 
-def _read_line(line: str, depth: int, reading: _Reading, *, scratch_cleanup: bool) -> None:
-    """Add every simple command of *line* to *reading*, joined as the line joins them."""
+def _read_line(
+    line: str, depth: int, reading: _Reading, *, scratch_cleanup: bool, whole: bool = False
+) -> None:
+    """Add every simple command of *line* to *reading*, joined as the line joins them.
+
+    With *whole*, a line that leaves a quote open cannot be read (:func:`_read_payload`).
+    """
     lexer = _Lexer(line)
     lexer.read()
+    if whole and lexer.unterminated:
+        raise _UnreadableError
     if "\n" in line.strip():
         # The patterns' "a command of its own" does not start after a newline.
         reading.changed = True

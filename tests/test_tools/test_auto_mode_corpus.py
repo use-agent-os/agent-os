@@ -122,6 +122,12 @@ AUTO_ASKS: tuple[str, ...] = (
     "env -vS 'r\"\"m -rf ~/x'",
     "rbash -c 'r\\m -rf ~/x'",
     "csh -c 'r\\m -rf ~/x'",
+    # Brace expansion, compound commands, trap and alias.
+    "git {reset,} --hard",
+    "case x in x) r''m --rec ~/x;; esac",
+    'function f { r""m --rec ~/x; }; f',
+    "trap 'r\\m -rf ~/x' EXIT",
+    "alias x='r\\m'\nx -rf ~/x",
 )
 
 
