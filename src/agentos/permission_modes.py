@@ -615,9 +615,93 @@ _ANSI_C_NUMBER = {
 }
 _OCTAL = re.compile(r"[0-7]{1,3}")
 
+#: Unquoted ``{``, ``,`` and ``}`` as the lexer keeps them in a word, so brace
+#: expansion (:func:`_expand_braces`) tells them from quoted ones. Characters
+#: of Unicode's private use area: a line that holds one cannot be read.
+_BRACE_OPEN, _BRACE_COMMA, _BRACE_CLOSE = "\ue000", "\ue001", "\ue002"
+_BRACE_MARKS = re.compile("[\ue000-\ue002]")
+_BRACE_IN_PLAIN_TEXT = str.maketrans({",": _BRACE_COMMA, "}": _BRACE_CLOSE})
+_BRACE_LITERAL = str.maketrans({_BRACE_OPEN: "{", _BRACE_COMMA: ",", _BRACE_CLOSE: "}"})
+#: ``{1..9}``, ``{a..e}``, ``{0..20..5}``: a sequence expression.
+_BRACE_SEQUENCE = re.compile(r"(-?\d{1,6}|[A-Za-z])\.\.(-?\d{1,6}|[A-Za-z])(?:\.\.(-?\d{1,6}))?")
+#: How many words one word may expand into; more cannot be read.
+_MAX_BRACE_WORDS = 64
+#: How many characters brace expansion may go over for one line.
+_BRACE_BUDGET = 4 * MAX_CLASSIFIED_COMMAND_CHARS
+
 
 class _UnreadableError(Exception):
     """The line hides what it runs from this reader (:data:`_CANNOT_READ`)."""
+
+
+def _brace_group(raw: str) -> tuple[int, int, list[int]] | None:
+    """The first ``{…}`` in *raw* that brace expansion expands: its open, close and commas.
+
+    Claim: as bash does, each ``}`` closes the nearest open ``{`` before it, and
+    a pair expands when a ``,`` stands directly inside it (not in an inner
+    pair) or it holds a sequence (``{1..3}``); any other brace is literal.
+    """
+    stack: list[tuple[int, list[int]]] = []
+    best: tuple[int, int, list[int]] | None = None
+    for mark in _BRACE_MARKS.finditer(raw):
+        at, ch = mark.start(), mark.group()
+        if ch == _BRACE_OPEN:
+            stack.append((at, []))
+        elif ch == _BRACE_COMMA:
+            if stack:
+                stack[-1][1].append(at)
+        elif stack:
+            start, commas = stack.pop()
+            body = raw[start + 1 : at]
+            if (commas or _BRACE_SEQUENCE.fullmatch(body)) and (best is None or start < best[0]):
+                best = (start, at, commas)
+    return best
+
+
+def _brace_sequence(body: str) -> list[str]:
+    """The words a sequence expression (:data:`_BRACE_SEQUENCE`) stands for."""
+    match = _BRACE_SEQUENCE.fullmatch(body)
+    assert match is not None
+    first, last, step_text = match.groups()
+    step = abs(int(step_text or "1")) or 1
+    numeric = first.lstrip("-").isdigit()
+    if numeric != last.lstrip("-").isdigit():
+        return ["{" + body + "}"]  # ``{1..a}`` is not a sequence
+    low, high = (int(first), int(last)) if numeric else (ord(first), ord(last))
+    if abs(high - low) // step + 1 > _MAX_BRACE_WORDS:
+        raise _UnreadableError
+    values = range(low, high + (1 if high >= low else -1), step if high >= low else -step)
+    return [str(value) if numeric else chr(value) for value in values]
+
+
+def _expand_braces(raw: str, budget: list[int]) -> list[str]:
+    """*raw* (a word with :data:`_BRACE_OPEN` marks) after brace expansion, as bash does it.
+
+    Claim: ``pre{a,b}post`` is ``preapost prebpost``, groups nest and multiply
+    left to right, and a brace that is not a group (:func:`_brace_group`)
+    stays as it is. More than :data:`_MAX_BRACE_WORDS` words, or more work
+    than *budget* (shared by the line) allows, cannot be read.
+    """
+    budget[0] -= len(raw)
+    if budget[0] < 0:
+        raise _UnreadableError
+    group = _brace_group(raw)
+    if group is None:
+        return [raw.translate(_BRACE_LITERAL)]
+    start, end, commas = group
+    prefix, suffix = raw[:start].translate(_BRACE_LITERAL), raw[end + 1 :]
+    if commas:
+        bounds = [start, *commas, end]
+        choices = [raw[a + 1 : b] for a, b in zip(bounds, bounds[1:], strict=False)]
+    else:
+        choices = _brace_sequence(raw[start + 1 : end])
+    words: list[str] = []
+    for choice in choices:
+        for tail in _expand_braces(choice + suffix, budget):
+            words.append(prefix + tail)
+            if len(words) > _MAX_BRACE_WORDS:
+                raise _UnreadableError
+    return words
 
 
 @dataclass
@@ -635,6 +719,8 @@ class _Word:
     globs: bool = False
     #: ``<(…)`` or ``>(…)``: a file name standing for a command's output.
     process: bool = False
+    #: One of the words brace expansion made of a word (``{a,b}``).
+    braces: bool = False
     #: The redirection operator this word is, or is the target of; ``""`` if neither.
     redirect: str = ""
     parts: list[str] = field(default_factory=list)
@@ -675,7 +761,10 @@ class _Lexer:
     """
 
     def __init__(self, text: str) -> None:
+        if _BRACE_MARKS.search(text):
+            raise _UnreadableError
         self.text = text
+        self._brace_budget = [_BRACE_BUDGET]
         self.i = 0
         self.commands: list[_Command] = []
         self._target = ""
@@ -758,8 +847,14 @@ class _Lexer:
     def _finish(self, cmd: _Command, word: _Word | None) -> None:
         if word is None:
             return
-        word.text = "".join(word.parts)
+        raw = "".join(word.parts)
         word.parts = []
+        expanded: list[str] = []
+        if self._target or _BRACE_OPEN not in raw:
+            word.text = raw.translate(_BRACE_LITERAL)
+        else:
+            word.text, *expanded = _expand_braces(raw, self._brace_budget)
+            word.braces = True
         if self._target:
             word.redirect = self._target
             stdin = self._target_fd in ("", "0")
@@ -773,6 +868,7 @@ class _Lexer:
                 cmd.stdin_redirect = True
             self._target = self._target_fd = ""
         cmd.words.append(word)
+        cmd.words.extend(_Word(**{**word.__dict__, "text": text, "parts": []}) for text in expanded)
         cmd.end = self.i
 
     def _word_char(self, word: _Word, nesting: int) -> None:
@@ -803,11 +899,14 @@ class _Lexer:
             match = _PLAIN_RUN.match(text, self.i)
             if match is None:
                 # ``*``, ``?``, ``[`` or ``{``, outside quotes.
-                word.globs = True
-                word.parts.append(ch)
+                if ch == "{":
+                    word.parts.append(_BRACE_OPEN)
+                else:
+                    word.globs = True
+                    word.parts.append(ch)
                 self.i += 1
             else:
-                word.parts.append(match.group())
+                word.parts.append(match.group().translate(_BRACE_IN_PLAIN_TEXT))
                 self.i = match.end()
 
     def _double_quoted(self, word: _Word, nesting: int, terminator: str) -> None:
@@ -1424,7 +1523,7 @@ def _read_command(
     core, wrappers, split = _skip_wrappers(args)
     if split:
         reading.runs_inline_shell = reading.changed = True
-    if len(core) != len(args) or any(word.quoted for word in cmd.words):
+    if len(core) != len(args) or any(word.quoted or word.braces for word in cmd.words):
         reading.changed = True
     if not core:
         return ""

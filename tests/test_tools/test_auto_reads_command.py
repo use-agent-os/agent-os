@@ -304,6 +304,54 @@ def test_a_script_file_or_ordinary_text_in_any_shell_still_runs(command: str) ->
     assert irreversible_rule(command) is None, command
 
 
+# ── brace expansion ──────────────────────────────────────────────────────────
+
+BRACES_EXPAND_INTO_A_DELETION: tuple[str, ...] = (
+    "git {reset,} --hard",
+    "git re{s,}et --hard",
+    "find ~/proj {-delete,}",
+    "setsid r''m {-rf,} ~/proj",
+    "git clean {-fdx,}",
+    "{r,}m -rf ~/proj",
+    "git {push,} --force",
+    "bash -c 'git {reset,} --hard'",
+    "git {{reset,},} --hard",
+)
+
+
+@pytest.mark.parametrize("command", BRACES_EXPAND_INTO_A_DELETION)
+def test_a_word_brace_expansion_makes_is_read(command: str) -> None:
+    assert _class(command) is ActionClass.IRREVERSIBLE, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo {1..1000}",
+        "echo x{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}",
+        "echo ",
+    ],
+)
+def test_braces_that_expand_too_far_ask(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+
+
+BRACES_ORDINARY: tuple[str, ...] = (
+    "mkdir -p src/{a,b,c}",
+    "cp file{,.bak}",
+    "echo {1..3} {a..c}",
+    "echo '{reset,}' --hard",
+    "find . -name '*.py' -exec wc -l {} +",
+    "{ echo a; echo b; } > out.txt",
+    "touch notes-{2024..2026}.md",
+)
+
+
+@pytest.mark.parametrize("command", BRACES_ORDINARY)
+def test_ordinary_brace_expansion_still_runs(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+
+
 def test_three_layers_of_bash_c_are_read() -> None:
     assert irreversible_rule("bash -c 'bash -c \"bash -c true\"'") is None
     assert irreversible_rule('bash -c \'bash -c "bash -c \\"r\\\\m x\\""\'') is not None
