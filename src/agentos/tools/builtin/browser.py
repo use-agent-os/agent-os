@@ -149,7 +149,6 @@ _allow_unsafe_evaluate: bool = False
 _snapshot_max_chars: int = _DEFAULT_SNAPSHOT_MAX_CHARS
 _dialog_policy: str = "must_respond"
 _dialog_timeout_s: float = 300.0
-_attach_confirmed: bool = False
 
 #: Sessions that have passed the attach-consent gate this process. Cleared on
 #: reconfigure so flipping ``attach_confirmed`` off re-gates.
@@ -214,7 +213,7 @@ def configure_browser(config: Any | None = None) -> None:
     agent_browser.configure_browser(config)
 
     global _allowed_domains, _restrict_evaluate, _allow_unsafe_evaluate
-    global _snapshot_max_chars, _dialog_policy, _dialog_timeout_s, _attach_confirmed
+    global _snapshot_max_chars, _dialog_policy, _dialog_timeout_s
     global _delta_supported
 
     def _get(name: str, default: Any) -> Any:
@@ -243,7 +242,6 @@ def configure_browser(config: Any | None = None) -> None:
     _dialog_policy, _dialog_timeout_s = parse_dialog_policy(
         _get("dialog_policy", "must_respond"), _get("dialog_timeout_s", 300.0)
     )
-    _attach_confirmed = bool(_get("attach_confirmed", False))
     _attach_acked.clear()
     _views.clear()
     _console_reported.clear()
@@ -598,7 +596,7 @@ def _attach_gate() -> str | None:
     key = _session_key()
     if key in _attach_acked:
         return None
-    if not _attach_confirmed:
+    if not agent_browser.attach_confirmed():
         return (
             "Attach mode is configured (browser.cdp_port is set) but not confirmed. "
             "In attach mode the agent controls YOUR running Chrome, including any "
@@ -669,7 +667,7 @@ def attach_refusal() -> str | None:
     session; the operator's browser view has no tool context, so it only asks
     whether attach mode is configured and unconfirmed.
     """
-    if agent_browser.is_attach_mode() and not _attach_confirmed:
+    if agent_browser.is_attach_mode() and not agent_browser.attach_confirmed():
         return (
             "Attach mode is configured (browser.cdp_port is set) but not confirmed. "
             "Set browser.attach_confirmed = true in config to let AgentOS drive "
@@ -1698,7 +1696,6 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
     required=["action"],
     execution_timeout_seconds=_ENGINE_TIMEOUT_CEILING_SECONDS,
     result_budget_class="external",
-    defer_loading=True,
 )
 async def browser(
     action: str,
@@ -1720,15 +1717,17 @@ async def browser(
 ) -> str:
     if action not in _ACTIONS:
         return _fail(f"unknown action {action!r}; valid: {', '.join(_ACTIONS)}")
+    # The consent gate comes first: unconfirmed attach mode also makes
+    # `browser_available()` false, and the caller needs to hear which setting
+    # is missing, not that the engine is.
+    gate = _attach_gate()
+    if gate is not None:
+        return _fail(gate)
     if not browser_available():
         return _fail(
             "The browser engine is not available. Install agent-browser: "
             "npm install -g agent-browser && agent-browser install"
         )
-
-    gate = _attach_gate()
-    if gate is not None:
-        return _fail(gate)
 
     session_key = _session_key()
     try:

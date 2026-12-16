@@ -47,13 +47,17 @@ SESSION = "agent:main:deferred-test"
 MIN_SCHEMAS_SAVED = 19
 
 #: Pinned so the CHANGELOG, docs/configuration.md and the tool_search docstring
-#: cannot drift from the code: 31 builtins are marked deferred, all of them
+#: cannot drift from the code: 30 builtins are marked deferred, all of them
 #: visible on a stock gateway (builtins + skill + memory tools), whose request
-#: goes from 70 to 40 tool schemas.
-FLAGGED_BUILTINS = 31
-STOCK_DEFERRED = 31
+#: goes from 70 to 41 tool schemas. The measurement is the registry under a
+#: bare ``ToolContext``, with no runtime capability denies, so it counts
+#: ``browser`` whether or not ``agent-browser`` is installed on this machine.
+#: A gateway that hides ``browser`` sends one schema fewer on both sides (69
+#: and 40); ``test_browser_eager_load`` covers that surface.
+FLAGGED_BUILTINS = 30
+STOCK_DEFERRED = 30
 STOCK_FULL_SCHEMAS = 70
-STOCK_REQUEST_SCHEMAS = 40
+STOCK_REQUEST_SCHEMAS = 41
 
 
 async def _ok(**_kwargs: Any) -> str:
@@ -223,6 +227,8 @@ def test_builtin_registration_sites_match_the_documented_set() -> None:
         "image_generate",
         "publish_artifact",
         "cron",
+        # Hidden until configured; a CLI provider cannot load it mid-turn.
+        "browser",
         # Moved back after live QA: deferred, the model took the shell instead.
         "create_csv",
         "create_xlsx",

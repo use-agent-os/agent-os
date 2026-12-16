@@ -537,14 +537,15 @@ malformed or repetitive tool calls terminate predictably.
 ### Deferred tools
 
 By default a request carries only the tools a typical turn needs. The long tail
-— 31 builtins: audio generation, skill administration, `browser`,
+— 30 builtins: audio generation, skill administration,
 `x_search`, `http_request`, `subagents`, `sessions_cancel`, `propose_setup`, the Image Flows tools (`flow_list`,
 `flow_run`, `flow_publish`, `flow_get`, `flow_create`, `flow_update`), and a few more — is left out; the system prompt
 lists each by name with a one-line summary under "Tools that must be loaded
 first", and so does the `tool_search` tool. The model calls `tool_search` to
 load the ones a task needs, and they stay loaded for the rest of the session (a
-reset starts lean again). On a stock gateway a request carries 40 tool schemas
-instead of 70. The spreadsheet/document builders and the git tools stay loaded:
+reset starts lean again). On a stock gateway a request carries 41 tool schemas
+instead of 70 (40 instead of 69 while `browser` is hidden: not installed,
+disabled, or attach mode not confirmed). The spreadsheet/document builders and the git tools stay loaded:
 with them one load away the model reached for the shell instead. Reading a skill with `skill_view` also loads the tools that skill
 lists in `requires_tools`. Policy still applies: a tool the session may not use
 is neither listed nor loadable. A surface narrowed by an allowlist (an agent's

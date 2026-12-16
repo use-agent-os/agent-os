@@ -8,7 +8,10 @@ run JavaScript, answer native dialogs, and take screenshots. It is built on the
 Protocol directly.
 
 The tool stays **hidden** from the model until the `agent-browser` binary is
-installed, the same way `x_search` hides without an xAI key.
+installed, the same way `x_search` hides without an xAI key. Once it is
+available it is part of every request from the first turn, subagents included:
+it is not one of the [deferred tools](../configuration.md#deferred-tools) the
+model has to load with `tool_search`.
 
 ## Install
 
@@ -86,7 +89,10 @@ turn it off. It is not a Chrome tab group: only an extension can create those.
 Attach mode can drive whatever your Chrome is signed into — email, bank,
 dashboards. Because that is a real risk, attach mode refuses to run until you
 explicitly consent by setting `attach_confirmed = true`. Setting the port alone
-is not enough. Managed headless mode needs no confirmation.
+is not enough: until you consent, the `browser` tool is hidden from the model,
+`agentos doctor` reports `browser.attach.unconfirmed`, and the Browser tab of
+the web console says which setting is missing. Managed headless mode needs no
+confirmation.
 
 ## Actions
 
