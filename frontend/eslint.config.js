@@ -114,6 +114,9 @@ const WEB_BOUNDARY = {
 }
 
 export default tseslint.config(
+  // Written by scripts/protocol_schema.py; tsc still checks them, and only the
+  // Python emitter could fix what a lint rule found there.
+  { ignores: ['src/lib/protocol/*.generated.ts'] },
   ...tseslint.configs.recommended,
   {
     files: ['src/**/*.{ts,tsx}'],

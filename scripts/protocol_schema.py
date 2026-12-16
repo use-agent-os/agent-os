@@ -42,7 +42,10 @@ def main(argv: list[str] | None = None) -> int:
 
     problems = export.check()
     for problem in problems:
-        print(problem)
+        # ``stale: chat.json`` → ``stale: src/agentos/gateway/contract/schema/chat.json``.
+        kind, name = problem.split(": ", 1)
+        directory = export.TS_DIR if name.endswith(".ts") else export.SCHEMA_DIR
+        print(f"{kind}: {(directory / name).relative_to(_REPO_ROOT, walk_up=True).as_posix()}")
     if problems:
         print(f"the contract's schema or TypeScript files are out of date: run {REGENERATE}")
         return 1

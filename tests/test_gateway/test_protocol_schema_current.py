@@ -85,8 +85,9 @@ def test_script_check_exits_zero_when_current(capsys: pytest.CaptureFixture[str]
 def test_script_check_names_the_one_command_to_run(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(export, "check", lambda: ["stale: chat.generated.ts"])
+    monkeypatch.setattr(export, "check", lambda: ["stale: chat.generated.ts", "missing: chat.json"])
     assert protocol_schema.main(["check"]) == 1
     out = capsys.readouterr().out
-    assert "stale: chat.generated.ts" in out
+    assert "stale: frontend/src/lib/protocol/chat.generated.ts" in out
+    assert "missing: src/agentos/gateway/contract/schema/chat.json" in out
     assert out.rstrip().endswith(f"run {REGENERATE}")

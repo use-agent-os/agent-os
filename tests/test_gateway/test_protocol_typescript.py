@@ -148,6 +148,9 @@ def test_two_different_models_of_one_name_are_refused() -> None:
 def test_every_contract_module_gets_a_file_and_a_place_in_the_map() -> None:
     files = export.render_typescript()
     modules = [contract_file.module for contract_file in load_table().files]
+    methods_dir = export.SCHEMA_DIR.parent / "methods"
+    on_disk = {path.stem for path in methods_dir.glob("*.py") if path.stem != "__init__"}
+    assert set(modules) == on_disk
     assert set(files) == {"_frames.generated.ts", "_methods.generated.ts"} | {
         f"{module}.generated.ts" for module in modules
     }
