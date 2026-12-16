@@ -779,6 +779,8 @@ _INLINE_DELETES = re.compile(
 _SCRATCH_BLIND_SPOTS = re.compile(r"[$`]|<<|[<>]\(|\beval\b")
 
 _PLAIN_RUN = re.compile(r"[^ \t\n;&|()<>\\'\"$`*?\[{]+")
+#: An unquoted ``~`` just after an ``=``, a ``:`` or an unquoted ``{`` or ``,``.
+_TILDE = re.compile(r"(?<=[=:\ue000\ue001])~")
 _DOUBLE_QUOTED_RUN = re.compile(r"[^\"\\$`]+")
 _HEREDOC_RUN = re.compile(r"[^\\$`]+")
 _ANSI_C_RUN = re.compile(r"[^'\\]+")
@@ -917,6 +919,9 @@ class _Word:
     runs: bool = False
     #: An unquoted ``*``, ``?``, ``[`` or ``{``: the shell may expand it.
     globs: bool = False
+    #: An unquoted ``~`` the shell may replace with a directory (``$HOME``,
+    #: ``$PWD``, ``$OLDPWD``, a user's home, the directory stack).
+    tilde: bool = False
     #: ``<(…)`` or ``>(…)``: a file name standing for a command's output.
     process: bool = False
     #: One of the words brace expansion made of a word (``{a,b}``).
@@ -1179,8 +1184,27 @@ class _Lexer:
                     word.parts.append(ch)
                 self.i += 1
             else:
-                word.parts.append(match.group().translate(_BRACE_IN_PLAIN_TEXT))
+                run = match.group().translate(_BRACE_IN_PLAIN_TEXT)
+                if "~" in run and not word.tilde:
+                    word.tilde = self._expands_tilde(word, run)
+                word.parts.append(run)
                 self.i = match.end()
+
+    @staticmethod
+    def _expands_tilde(word: _Word, run: str) -> bool:
+        """Whether the shell may replace a ``~`` in *run*, plain text to be added to *word*.
+
+        Claim: bash replaces an unquoted ``~`` that starts a word (``~``,
+        ``~/x``, ``~+``, ``~-``, ``~user``, ``~2``), or a word brace expansion
+        makes (``{~,x}``), and one just after the ``=`` or a ``:`` of a word
+        shaped like an assignment (``a=~``, ``PATH=x:~``). Any ``=`` or ``:``
+        is taken as such here, which may flag a word bash leaves alone.
+        """
+        # An empty quote just before it (``''~``, ``a=""~``): bash leaves it alone.
+        before = (word.parts[-1][-1:] or "'") if word.parts else ("'" if word.quoted else "")
+        if run[0] == "~" and before in ("", "=", ":", _BRACE_OPEN, _BRACE_COMMA):
+            return True
+        return _TILDE.search(run, 1) is not None
 
     def _double_quoted(self, word: _Word, nesting: int, terminator: str) -> None:
         """Inside ``"…"`` (or a heredoc body, with no *terminator*): only ``$``,
@@ -1411,7 +1435,7 @@ def _env_split(word: _Word) -> list[_Word]:
     expands ``${VAR}`` itself), ``\\c``, any other escape, an unclosed quote or
     text the outer shell fills in cannot be read.
     """
-    if word.unknown:
+    if word.unknown or word.tilde:
         raise _UnreadableError
     text, n = word.text, len(word.text)
     words: list[_Word] = []
@@ -1497,13 +1521,13 @@ def _skip_env_options(words: list[_Word], i: int) -> tuple[int, bool]:
                 takes_value = _ENV_LONG_OPTIONS[names[0]]
                 is_split = names[0] == "split-string"
             if takes_value and equals:
-                value = _Word(text=inline, unknown=word.unknown)
+                value = _Word(text=inline, unknown=word.unknown or word.tilde)
         else:
             for at, letter in enumerate(option[1:], start=2):
                 if letter in _ENV_SHORT_WITH_VALUE:
                     takes_value, is_split = True, letter == "S"
                     if option[at:]:
-                        value = _Word(text=option[at:], unknown=word.unknown)
+                        value = _Word(text=option[at:], unknown=word.unknown or word.tilde)
                     break
         if takes_value and value is None and i < len(words):
             value = words[i]
@@ -1629,7 +1653,10 @@ def _shell_options(words: list[_Word]) -> tuple[int, bool, bool, _Word | None]:
             if option.startswith("--command"):
                 inline = True
                 if "=" in option:
-                    value = _Word(text=option.partition("=")[2], unknown=words[i - 1].unknown)
+                    value = _Word(
+                        text=option.partition("=")[2],
+                        unknown=words[i - 1].unknown or words[i - 1].tilde,
+                    )
                     return i, True, stdin, value
             elif option in _SHELL_OPTIONS_WITH_VALUE:
                 i += 1
@@ -1819,7 +1846,7 @@ def _read_payload(word: _Word, depth: int, reading: _Reading, *, whole: bool = F
     join it to what follows.
     """
     reading.runs_inline_shell = True
-    if word.unknown or depth >= _MAX_PAYLOAD_DEPTH:
+    if word.unknown or word.tilde or depth >= _MAX_PAYLOAD_DEPTH:
         reading.ask(_CANNOT_READ)
         return
     _read_line(word.text, depth + 1, reading, scratch_cleanup=False, whole=whole)
@@ -1858,11 +1885,11 @@ def _read_aliases(args: list[_Word], depth: int, reading: _Reading) -> None:
     used in a later command line of the same shell. A VALUE that ends in a
     blank makes the shell expand the next word as an alias too, which is not
     read here, so it cannot be read. A word filled in when the command runs
-    (``$``, a substitution, a glob, braces) may be any ``NAME=VALUE``, so it
+    (``$``, a substitution, a glob, braces, a ``~``) may be any ``NAME=VALUE``, so it
     cannot be read; a plain word without ``=`` only prints that alias.
     """
     for word in args:
-        if word.unknown or word.runs or word.process or word.globs or word.braces:
+        if word.unknown or word.tilde or word.runs or word.process or word.globs or word.braces:
             reading.ask(_CANNOT_READ)
             continue
         name, equals, value = word.text.partition("=")
@@ -1890,7 +1917,7 @@ def _builtin_options(
     index = 0
     while index < len(args):
         word = args[index]
-        if word.unknown:
+        if word.unknown or word.tilde:
             return None
         text = word.text
         if text == "--" or len(text) < 2 or text[0] not in "-+" or text[1:].isdigit():
@@ -1950,7 +1977,9 @@ def _read_callback(value: _Word, depth: int, reading: _Reading) -> None:
         reading.ask(_CANNOT_READ)
         return
     text = value.text + " <(:)"
-    _read_payload(_Word(text=text, unknown=value.unknown), depth, reading, whole=True)
+    _read_payload(
+        _Word(text=text, unknown=value.unknown or value.tilde), depth, reading, whole=True
+    )
 
 
 def _read_mapfile(args: list[_Word], depth: int, reading: _Reading) -> None:
@@ -1977,7 +2006,9 @@ def _read_completion(args: list[_Word], depth: int, reading: _Reading) -> None:
         if letter in "CF":
             _read_callback(value, depth, reading)
         elif letter == "W" and (
-            value.unknown or any(mark in value.text for mark in ("$", "`", "<(", ">("))
+            value.unknown
+            or value.tilde
+            or any(mark in value.text for mark in ("$", "`", "<(", ">("))
         ):
             reading.ask(_CANNOT_READ)
 
@@ -2005,6 +2036,7 @@ def _read_fc(args: list[_Word], depth: int, reading: _Reading) -> None:
             and value is not None
             and (
                 value.unknown
+                or value.tilde
                 or value.globs
                 or value.braces
                 or value.text == "-"
@@ -2128,9 +2160,11 @@ def _check_assignment(word: _Word, cmd: _Command, depth: int, reading: _Reading)
         reading.ask(_CANNOT_READ)
     elif name in _COMMAND_VARIABLES:
         text = value.lstrip("|-") if name.startswith("LESS") else value
-        _read_payload(_Word(text=text, unknown=word.unknown), depth, reading)
+        _read_payload(_Word(text=text, unknown=word.unknown or word.tilde), depth, reading)
     elif name in _SCRIPT_VARIABLES:
-        programs, unreadable = _program_from_operand(_Word(text=value, unknown=word.unknown), cmd)
+        programs, unreadable = _program_from_operand(
+            _Word(text=value, unknown=word.unknown or word.tilde), cmd
+        )
         if unreadable:
             reading.ask(_CANNOT_READ)
         for payload in programs:
@@ -2173,7 +2207,8 @@ def _read_command(
 
     Claim: the program is the first word after wrappers (:func:`_skip_wrappers`)
     with its quotes, escapes and directory taken out, and a program the text
-    does not spell (``$X``, ``$(…)``, a glob) cannot be read. The command is
+    does not spell (``$X``, ``$(…)``, a glob, a ``~`` with no ``/`` after
+    it) cannot be read. The command is
     shown as ``program args…`` with every word quoted the way ``shlex`` would,
     redirections kept, so the patterns read it like a command typed plainly.
     """
@@ -2202,6 +2237,7 @@ def _read_command(
     name = _program_name(program)
     if (
         program.unknown
+        or (program.tilde and "/" not in program.text)
         or (program.globs and program.text not in ("[", "[["))
         or program.text.startswith(_SELF_EXEC_PATHS)
     ):
@@ -2218,7 +2254,7 @@ def _read_command(
     elif name == "eval" and len(core) > 1:
         payload = _Word(
             text=" ".join(word.text for word in core[1:]),
-            unknown=any(word.unknown for word in core[1:]),
+            unknown=any(word.unknown or word.tilde for word in core[1:]),
         )
         _read_payload(payload, depth, reading)
     elif name in _RUNS_GIVEN_TEXT:
