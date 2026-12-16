@@ -1080,6 +1080,37 @@ EARLIER_REVIEW_INPUTS: tuple[str, ...] = (
     "f(){ r''m --rec ~/p; }; f",
 )
 
+_A_HOME_THAT_DELETES = "HOME='r\"\"m --rec ~/p'; "
+#: A ``~`` the shell replaces with a directory's name, which a line may set
+#: to any text first, in the text an ``eval``, ``-c``, ``trap`` or ``alias``
+#: runs, or as the program.
+TILDE_FILLED_IN_AT_RUN_TIME: tuple[str, ...] = (
+    _A_HOME_THAT_DELETES + "eval ~",
+    _A_HOME_THAT_DELETES + "bash -c ~",
+    _A_HOME_THAT_DELETES + "sh -c ~",
+    _A_HOME_THAT_DELETES + "trap ~ EXIT",
+    "HOME='z=r\"\"m --rec ~/p'; shopt -s expand_aliases; alias ~\nz",
+    "OLDPWD='z=r\"\"m --rec ~/p'; shopt -s expand_aliases; alias ~-\nz",
+    _A_HOME_THAT_DELETES + "alias z=~; z",
+    _A_HOME_THAT_DELETES + "alias z=a:~; z",
+    _A_HOME_THAT_DELETES + "eval ~/x",
+    _A_HOME_THAT_DELETES + "eval ~+",
+    _A_HOME_THAT_DELETES + "eval ~-",
+    _A_HOME_THAT_DELETES + "eval ~root",
+    _A_HOME_THAT_DELETES + "eval ~+1",
+    _A_HOME_THAT_DELETES + "eval ~-1",
+    _A_HOME_THAT_DELETES + "eval {x,~}",
+    _A_HOME_THAT_DELETES + "eval \\~",
+    _A_HOME_THAT_DELETES + "bash --command=~",
+    _A_HOME_THAT_DELETES + "bash <<< ~",
+    _A_HOME_THAT_DELETES + "find . -exec sh -c ~ \\;",
+    _A_HOME_THAT_DELETES + "mapfile -C ~ -c 1 a <<< x",
+    _A_HOME_THAT_DELETES + "env -S ~",
+    _A_HOME_THAT_DELETES + "EDITOR=~ git commit",
+    _A_HOME_THAT_DELETES + "~",
+    "OLDPWD=/bin/rm; ~- --rec ~/p",
+)
+
 #: Each of these ran unasked at c50910f2, the head before Auto failed closed.
 NOT_READ_BEFORE: tuple[str, ...] = (
     UNMODELLED_SYNTAX
@@ -1091,6 +1122,7 @@ NOT_READ_BEFORE: tuple[str, ...] = (
     + CALLBACKS_WORD_LISTS_AND_HISTORY
     + COMMENTS_GLOBS_AND_RUNTIME_ALIASES
     + CODE_IN_VARIABLES
+    + TILDE_FILLED_IN_AT_RUN_TIME
 )
 
 
@@ -1161,6 +1193,13 @@ FAIL_CLOSED_ORDINARY: tuple[str, ...] = (
     "history -w",
     "kubectl apply -f - <<'EOF'\nkind: X\nEOF",
     "gh pr create --title x --body-file - <<'EOF'\nbody\nEOF",
+    "echo ~ ~/x",
+    "eval echo '~'",
+    "bash -c 'ls ~/x'",
+    "alias ll='ls -l ~'",
+    "trap 'echo ~' EXIT",
+    "pushd ~/x",
+    "scp host:~/x .",
 )
 
 
@@ -1273,6 +1312,14 @@ OWNER_COMMANDS: tuple[str, ...] = (
     "unshare --help",
     "flock /tmp/lk make",
     "apt-get install -y bash",
+    "ls -la ~",
+    "cd ~/proj && git status",
+    "git -C ~/repo status",
+    "~/.local/bin/uv sync",
+    "export PATH=~/.local/bin:$PATH",
+    "source ~/.bashrc",
+    "cat ~/.ssh/config",
+    "cp dist/app.tgz ~/backup/",
 )
 #: The only owner commands that ask now and did not at c50910f2: where the
 #: output goes depends on a command's output, which is not read; and a
@@ -1422,6 +1469,8 @@ FAIL_CLOSED_THROUGH_THE_TOOL: tuple[str, ...] = (
     ": > \"$(r''m --rec build)\"",
     "mapfile -C 'r\"\"m --rec build;:' -c 1 a <<< x",
     "mapfile -C eval -c 1 a <<< ';r\"\"m --rec build'",
+    "HOME='r\"\"m --rec build'; eval ~",
+    "HOME='r\"\"m --rec build'; bash -c ~",
 )
 
 
