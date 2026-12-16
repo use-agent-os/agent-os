@@ -69,7 +69,6 @@ FIXED_EVENTS: frozenset[str] = frozenset(
         "setup.proposal.auto_applied",
         "config.changed",
         "chat.unlock.changed",
-        "projects.changed",
         # Scheduled runs, flows.
         "cron.run.start",
         "cron.run.finished",

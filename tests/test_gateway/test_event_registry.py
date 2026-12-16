@@ -294,7 +294,7 @@ def test_the_walk_still_finds_the_ways_names_are_written(sent: list[Sent]) -> No
     # One known emitter per way of writing a name: if one goes, the walk broke.
     found = {(item.path, item.name, item.is_prefix) for item in sent}
     assert ("gateway/websocket.py", "tick", False) in found  # a one-word literal
-    assert ("gateway/rpc_projects.py", "projects.changed", False) in found  # a dotted literal
+    assert ("flows/executor.py", "flows.run", False) in found  # a dotted literal
     assert ("gateway/task_runtime.py", "task.", True) in found  # an f-string
     assert ("gateway/rpc_activity.py", "sessions.diff_notes.changed", False) in found  # a constant
     assert ("application/approval_queue.py", "approval.requested", False) in found  # imported
