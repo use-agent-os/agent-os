@@ -786,7 +786,11 @@ async def _mark_tab(session_key: str) -> None:
     remaining = None if deadline is None else deadline - _now()
     if remaining is not None and remaining <= 0:
         return
-    await agent_browser.mark_tab(session_key, max_timeout=remaining)
+    if await agent_browser.mark_tab(session_key, max_timeout=remaining):
+        # The sign is on another page now; only the supervisor reaches the old one
+        # if that was another tab.
+        await _ensure_supervisor(session_key)
+        agent_browser.clear_left_tabs(session_key)
 
 
 def _merge_supervisor(session_key: str, payload: dict[str, Any]) -> None:
@@ -1482,7 +1486,8 @@ async def _run_step(session_key: str, step: _Step, *, view: bool = True) -> dict
             guard = await _private_page_guard(session_key)
             if guard is not None:
                 return _failure(guard)
-            await agent_browser.clear_tab(session_key)
+            if not _pending_dialog(session_key):
+                await agent_browser.hide_mark(session_key)
             shot = await _do_simple(session_key, "screenshot", "screenshot", [])
             await _mark_tab(session_key)
             return shot

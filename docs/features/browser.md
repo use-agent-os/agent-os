@@ -72,6 +72,11 @@ the next page. It comes down when the turn ends or the browser is closed, and by
 itself after 2 minutes without an action. You can keep clicking and typing
 through it.
 
+When the agent moves to another tab, the sign moves with it. In attach mode that
+also happens when a new tab opens in that Chrome, even one you opened: the
+browser engine makes it the active tab. If several chats work in one tab, the
+sign stays until the last of them is done.
+
 The sign is left out of what the agent reads (titles, snapshots) and of its
 screenshots. The page's own scripts can see it. Set `tab_indicator = false` to
 turn it off. It is not a Chrome tab group: only an extension can create those.

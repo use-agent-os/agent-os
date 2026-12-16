@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from agentos.tools import agent_browser, browser_indicator
+from agentos.tools.browser_supervisor import SUPERVISOR_REGISTRY
 from agentos.tools.builtin import browser as browser_mod
 
 KEY = "default"  # the tool's session key outside a turn
@@ -27,15 +28,20 @@ class _Engine:
         self.commands: list[str] = []
         self.url = "https://example.com/"
         self.mark_error: Exception | None = None
+        self.tab = 1
 
     async def __call__(self, argv: list[str], _timeout: float) -> dict[str, Any]:
         command, args = self._split(argv)
-        if args == browser_indicator.MARK_ARGS:
+        owner = argv[argv.index("--session") + 1]
+        if args == browser_indicator.mark_args(owner):
             self.commands.append("MARK")
             if self.mark_error is not None:
                 raise self.mark_error
+            return self._ok({"result": f"sign of {self.url} in tab {self.tab}"})
+        if args == browser_indicator.HIDE_ARGS:
+            self.commands.append("HIDE")
             return self._ok({"result": True})
-        if args == browser_indicator.CLEAR_ARGS:
+        if args == browser_indicator.clear_args(owner):
             self.commands.append("CLEAR")
             return self._ok({"result": True})
         self.commands.append(command)
@@ -129,7 +135,7 @@ async def test_a_screenshot_is_taken_without_the_sign(engine: _Engine) -> None:
     await _call(action="click", ref="@e1")
     engine.commands.clear()
     await _call(action="screenshot")
-    assert engine.commands == ["CLEAR", "screenshot", "MARK"]
+    assert engine.commands == ["HIDE", "screenshot", "MARK"]
 
 
 async def test_close_takes_the_sign_down(engine: _Engine) -> None:
@@ -202,3 +208,83 @@ async def test_the_model_never_sees_the_prefix(engine: _Engine) -> None:
         assert "Inbox" in text
         assert "AgentOS⁠" not in text
         assert "\\u2060" not in text
+
+
+class _Supervisor:
+    """Stands in for the CDP supervisor: two open tabs, records what runs on them."""
+
+    active = True
+
+    def __init__(self) -> None:
+        self.ran: list[tuple[str, str]] = []
+
+    def page_sessions(self) -> list[str]:
+        return ["old-tab", "new-tab"]
+
+    def run_on_page(self, page: str, expression: str, _timeout: float) -> None:
+        self.ran.append((page, expression))
+
+    def stop(self) -> None:
+        pass
+
+
+@pytest.fixture
+def supervisor(monkeypatch: pytest.MonkeyPatch) -> _Supervisor:
+    fake = _Supervisor()
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "get", lambda _key: fake)
+    monkeypatch.setattr(browser_mod, "_merge_supervisor", lambda _key, _payload: None)
+    monkeypatch.setattr(browser_mod, "_pending_dialog", lambda _key: False)
+    return fake
+
+
+async def test_moving_to_another_tab_clears_the_one_left(
+    engine: _Engine, supervisor: _Supervisor
+) -> None:
+    """A link or the operator can change the active tab, and the engine only
+    reaches that one: the sign would stay on the tab the agent has left."""
+    _configure()
+    await _call(action="click", ref="@e1")
+    await _drain()
+    assert supervisor.ran == []
+
+    engine.tab = 2
+    await _call(action="click", ref="@e1")
+    await _drain()
+    session = agent_browser.get_session(KEY)
+    assert session is not None and "tab 2" in session.sign_id
+    script = browser_indicator.clear_js(session.engine_session_name, keep=session.sign_id)
+    assert sorted(supervisor.ran) == [("new-tab", script), ("old-tab", script)]
+
+
+async def test_the_end_of_the_turn_clears_every_tab(
+    engine: _Engine, supervisor: _Supervisor
+) -> None:
+    _configure()
+    await _call(action="click", ref="@e1")
+    agent_browser.turn_ended(KEY)
+    await _drain()
+    session = agent_browser.get_session(KEY)
+    assert session is not None
+    script = browser_indicator.clear_js(session.engine_session_name)
+    assert sorted(supervisor.ran) == [("new-tab", script), ("old-tab", script)]
+
+
+async def test_a_mark_made_while_the_last_turn_clears_is_not_forgotten(
+    engine: _Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure()
+    await _call(action="click", ref="@e1")
+    session = agent_browser.get_session(KEY)
+    assert session is not None
+
+    async def clear_meets_next_turn(_session: Any) -> None:
+        await agent_browser.mark_tab(KEY)
+
+    monkeypatch.setattr(agent_browser, "_clear_pages", clear_meets_next_turn)
+    await agent_browser.clear_tab(KEY)
+    assert session.marked is True
+
+
+def test_each_session_owns_its_sign() -> None:
+    assert browser_indicator.mark_args("a") != browser_indicator.mark_args("b")
+    assert browser_indicator.clear_args("a") != browser_indicator.clear_args("b")

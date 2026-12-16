@@ -35,6 +35,7 @@ import json
 import os
 import shutil
 import time
+from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -365,7 +366,8 @@ class BrowserSession:
     created_at: float = field(default_factory=time.time)
     last_used_at: float = field(default_factory=time.time)
     first_open_done: bool = False
-    marked: bool = False  # a tab of this session may carry the control sign
+    marked: bool = False  # a tab may carry this session's control sign
+    sign_id: str = ""  # the sign last drawn or renewed (see browser_indicator)
 
     def cdp_endpoint(self) -> str | None:
         """CDP endpoint the supervisor can attach to, if known.
@@ -630,7 +632,7 @@ async def run_command(
 #: A mark is decoration: an engine slower than this is not waited for.
 _INDICATOR_TIMEOUT = 3.0
 
-#: Keeps the turn-end tasks referenced until they finish.
+#: Keeps the background clears referenced until they finish.
 _indicator_tasks: set[asyncio.Task[None]] = set()
 
 
@@ -639,45 +641,98 @@ def indicator_enabled() -> bool:
     return _active_tab_indicator and (is_attach_mode() or not _active_headless)
 
 
-async def mark_tab(session_key: str, *, max_timeout: float | None = None) -> None:
-    """Put the sign on the session's active tab, or renew it. Never fails the caller."""
+async def mark_tab(session_key: str, *, max_timeout: float | None = None) -> bool:
+    """Put the sign on the session's active tab, or renew it. Never fails the caller.
+
+    True when the sign is on another page than last time. That page may be in
+    another tab, so the caller follows up with :func:`clear_left_tabs`.
+    """
     if not indicator_enabled():
-        return
+        return False
+    session = get_or_create_session(session_key)
     # Before the command: one that timed out may still have drawn the sign.
-    get_or_create_session(session_key).marked = True
-    await run_command(
+    session.marked = True
+    result = await run_command(
         session_key,
         "eval",
-        browser_indicator.MARK_ARGS,
+        browser_indicator.mark_args(session.engine_session_name),
         timeout=_INDICATOR_TIMEOUT,
         max_timeout=max_timeout,
     )
+    sign = (result.get("data") or {}).get("result") if result.get("success") else None
+    if not isinstance(sign, str) or not sign:
+        return False
+    previous, session.sign_id = session.sign_id, sign
+    return bool(previous) and previous != sign
+
+
+async def hide_mark(session_key: str) -> None:
+    """Hide the frame on the active tab, for a screenshot. :func:`mark_tab` shows it again."""
+    if indicator_enabled():
+        await run_command(
+            session_key, "eval", browser_indicator.HIDE_ARGS, timeout=_INDICATOR_TIMEOUT
+        )
 
 
 async def clear_tab(session_key: str) -> None:
-    """Take the sign off the session's active tab. Never starts a browser."""
+    """Take the session's sign down wherever it is. Never starts a browser."""
     session = get_session(session_key)
     if session is None or not session.marked:
         return
+    # First, so a turn that starts meanwhile and marks again is not forgotten.
+    session.marked = False
+    session.sign_id = ""
     await run_command(
         session_key,
         "eval",
-        browser_indicator.CLEAR_ARGS,
+        browser_indicator.clear_args(session.engine_session_name),
         timeout=_INDICATOR_TIMEOUT,
         create=False,
         touch=False,
     )
-    session.marked = False
+    await _clear_pages(session)
+
+
+async def _clear_pages(session: BrowserSession) -> None:
+    """Take the session's sign off every tab but the one it is working in.
+
+    The engine only reaches its active tab, and that one changes: a link opens a
+    new tab, or the operator picks another. The supervisor is attached to all of
+    them. Without one the sign left behind expires by itself.
+    """
+    from agentos.tools.browser_supervisor import SUPERVISOR_REGISTRY
+
+    supervisor = SUPERVISOR_REGISTRY.get(session.session_key)
+    if supervisor is None or not supervisor.active:
+        return
+    script = browser_indicator.clear_js(session.engine_session_name, keep=session.sign_id)
+    # Side by side: a tab Chrome has frozen does not answer until the timeout.
+    await asyncio.gather(
+        *(
+            asyncio.to_thread(supervisor.run_on_page, page, script, _INDICATOR_TIMEOUT)
+            for page in supervisor.page_sessions()
+        )
+    )
+
+
+def _in_background(work: Coroutine[Any, Any, None]) -> None:
+    task = asyncio.get_running_loop().create_task(work)
+    _indicator_tasks.add(task)
+    task.add_done_callback(_indicator_tasks.discard)
+
+
+def clear_left_tabs(session_key: str) -> None:
+    """Clear the tabs the session has moved on from, without holding the action up."""
+    session = get_session(session_key)
+    if session is not None:
+        _in_background(_clear_pages(session))
 
 
 def turn_ended(session_key: str) -> None:
     """The session's turn is over: take its sign down without holding the turn up."""
     session = get_session(session_key)
-    if session is None or not session.marked:
-        return
-    task = asyncio.get_running_loop().create_task(clear_tab(session_key))
-    _indicator_tasks.add(task)
-    task.add_done_callback(_indicator_tasks.discard)
+    if session is not None and session.marked:
+        _in_background(clear_tab(session_key))
 
 
 def _command_line(
@@ -797,6 +852,7 @@ __all__ = [
     "BrowserSession",
     "browser_available",
     "browser_doctor_status",
+    "clear_left_tabs",
     "clear_tab",
     "close_all_sessions",
     "close_session",
@@ -804,6 +860,7 @@ __all__ = [
     "configured_cdp_port",
     "get_or_create_session",
     "get_session",
+    "hide_mark",
     "indicator_enabled",
     "is_attach_mode",
     "is_loopback_cdp_url",
