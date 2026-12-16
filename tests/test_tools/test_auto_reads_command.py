@@ -14,7 +14,9 @@ import json
 import os
 import random
 import re
+import signal
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -128,6 +130,49 @@ CANNOT_BE_READ: tuple[str, ...] = (
 def test_a_command_whose_program_cannot_be_read_asks(command: str) -> None:
     assert irreversible_rule(command) == CANNOT_READ, command
     assert decide(_class(command), AUTO) is Verdict.ASK
+
+
+#: Text where the shell and the reader could disagree on where a heredoc's
+#: body or a ``$'…'`` ends; the line after it is a command to the shell.
+WHERE_IT_ENDS_IS_NOT_KNOWN: tuple[str, ...] = (
+    # A delimiter that is not a literal word: the shell takes it as written.
+    "cat << <(x)\n<(x)\nr''m -rf ~/proj",
+    "cat <<$(x)\n$(x)\nr''m -rf ~/proj",
+    "cat <<`x`\n`x`\nr''m -rf ~/proj",
+    "cat <<-a$(x)\na$(x)\nr''m -rf ~/proj",
+    # A heredoc the text never closes, or never reaches the body of.
+    "cat <<E\nr''m -rf ~/proj",
+    "cat <<E",
+    "bash -c 'cat <<E\nr\"\"m -rf ~/proj'",
+    # ``$'\c'`` ends at that quote, so what follows is a command.
+    "echo $'\\c'; r''m -rf ~/proj #'",
+    "echo $'\\c\\\\'; r''m -rf ~/proj #'",
+)
+
+
+@pytest.mark.parametrize("command", WHERE_IT_ENDS_IS_NOT_KNOWN)
+def test_text_whose_end_may_be_read_wrongly_asks(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+    assert decide(_class(command), AUTO) is Verdict.ASK
+
+
+def test_a_control_character_in_ansi_c_quotes_is_still_read() -> None:
+    assert irreversible_rule("printf $'\\cA;x'") is None
+    assert irreversible_rule("echo $'\\cA'; r''m -rf ~/proj") is not None
+
+
+@pytest.mark.parametrize(("escape", "char"), [("?", "\x7f"), ("A", "\x01"), ("a", "\x01")])
+def test_a_control_character_escape_decodes_as_bash_does(escape: str, char: str) -> None:
+    lexer = permission_modes._Lexer(f"echo $'\\c{escape}'")
+    lexer.read()
+    assert lexer.commands[0].words[1].text == char
+
+
+def test_a_heredoc_a_running_shell_has_not_finished_is_not_unreadable() -> None:
+    """Input a shell is still reading may leave its heredoc open; it is read again whole."""
+    assert irreversible_rule("cat > notes.md <<'E'\n# notes\n", unfinished=True) is None
+    assert irreversible_rule("cat > notes.md <<'E'\n# notes\n") == CANNOT_READ
+    assert irreversible_rule("bash -c 'cat <<E'", unfinished=True) == CANNOT_READ
 
 
 # ── a program read from standard input, a file or a descriptor ──────────────
@@ -575,18 +620,73 @@ def test_a_read_only_command_is_still_a_read(command: str) -> None:
 #: hosts for the lines below, and no end at all for the first kubectl rule.
 #: Windows clocks tick coarsely and its runners are slower, so it gets a
 #: looser bound.
-MAX_CLASSIFY_SECONDS = 1.5 if sys.platform == "win32" else 0.5
+MAX_CLASSIFY_SECONDS = 0.75 if sys.platform == "win32" else 0.5
 _RUNS = 5
 _cpu_clock: Callable[[], float] = getattr(time, "thread_time", time.process_time)
+#: Wall time after which a cost test fails rather than hangs: a reading gone
+#: super-linear again may not end at all, and pytest-timeout is not installed.
+_HANG_SECONDS = 60.0
+
+
+class _HungError(Exception):
+    pass
+
+
+def _within(seconds: float, call: Callable[[], None]) -> None:
+    """Run *call*, failing the test if it has not returned after *seconds*.
+
+    A timer signal where there is one free to use, since it also stops a single
+    regular expression search (which holds the interpreter until it ends);
+    otherwise a thread the test stops waiting for.
+    """
+    free_timer = (
+        hasattr(signal, "setitimer")
+        and threading.current_thread() is threading.main_thread()
+        and signal.getsignal(signal.SIGALRM) is signal.SIG_DFL
+    )
+    if free_timer:
+
+        def hung(_signum: int, _frame: object) -> None:
+            raise _HungError
+
+        signal.signal(signal.SIGALRM, hung)
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        try:
+            call()
+        except _HungError:
+            pytest.fail(f"still running after {seconds:.0f} s")
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        return
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            call()
+        except BaseException as exc:  # handed to the test below
+            errors.append(exc)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        pytest.fail(f"still running after {seconds:.0f} s")
+    if errors:
+        raise errors[0]
 
 
 def _timings(read: Callable[[], object]) -> list[float]:
     """CPU seconds *read* took on each of a few runs, fastest first."""
-    took = []
-    for _ in range(_RUNS):
-        started = _cpu_clock()
-        read()
-        took.append(_cpu_clock() - started)
+    took: list[float] = []
+
+    def runs() -> None:
+        for _ in range(_RUNS):
+            started = _cpu_clock()
+            read()
+            took.append(_cpu_clock() - started)
+
+    _within(_HANG_SECONDS, runs)
     return sorted(took)
 
 
