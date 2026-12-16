@@ -863,10 +863,11 @@ _MAX_PENDING_INPUT = 64 * 1024
 #: Case-sensitive: ``-h`` and ``-I`` are other options, and ``grep -i`` or
 #: ``df -h`` starts no shell. A match only makes later input with a designator
 #: ask, so an operand taken for an option (``bash x.sh -i``) only asks more.
-#: The words before the option are bounded, which keeps the search linear.
+#: Words before the option may hold redirections (``bash 2>&1 -i``, ``bash
+#: &>log -i``). They are bounded, which keeps the search linear.
 _HISTORY_ON = re.compile(
     r"(?:^|[\s;&|(`'\"=/])(?:r?ba|da|k|mk|pdk|y|z|t?c|)sh(?:[0-9][0-9.]*)?"
-    r"\s(?:[^;&|\n]{0,256}?\s)?-[A-Za-z]*[iH]"
+    r"\s(?:(?:[^;&|\n<>]|[<>]&?|&>){0,256}?\s)?-[A-Za-z]*[iH]"
     r"|\bset\s(?:[^;&|\n]{0,256}?\s)?(?:-[A-Za-z]*H|-o\s+(?:history|histexpand)\b)"
     r"|(?:^|[\s;&|(`'\"=/])(?:script|unbuffer|expect|screen|tmux|ssh|socat|zsh)(?=[\s;&|)]|$)"
 )
@@ -2225,7 +2226,9 @@ async def process(
             await stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as exc:
             raise ToolError(f"Session stdin is closed: {session.session_id}") from exc
-        session.history = _expands_history(session, write_data)
+        # What is not run yet and this input are one line to the shell: a
+        # switch split over writes (``bash -`` then ``i``) turns history on too.
+        session.history = _expands_history(session, session.pending + write_data)
         session.pending = _unrun_input(session.pending + write_data)
         return json.dumps(
             {

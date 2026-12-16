@@ -161,6 +161,13 @@ def test_a_control_character_in_ansi_c_quotes_is_still_read() -> None:
     assert irreversible_rule("echo $'\\cA'; r''m -rf ~/proj") is not None
 
 
+@pytest.mark.parametrize(("escape", "char"), [("?", "\x7f"), ("A", "\x01"), ("a", "\x01")])
+def test_a_control_character_escape_decodes_as_bash_does(escape: str, char: str) -> None:
+    lexer = permission_modes._Lexer(f"echo $'\\c{escape}'")
+    lexer.read()
+    assert lexer.commands[0].words[1].text == char
+
+
 def test_a_heredoc_a_running_shell_has_not_finished_is_not_unreadable() -> None:
     """Input a shell is still reading may leave its heredoc open; it is read again whole."""
     assert irreversible_rule("cat > notes.md <<'E'\n# notes\n", unfinished=True) is None

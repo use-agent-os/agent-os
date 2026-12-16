@@ -1330,7 +1330,8 @@ class _Lexer:
                 self.i += 2 if text[self.i + 2] == "'" else 4
                 self._unchecked()
             elif escape == "c" and self.i + 2 < n:
-                value = ord(text[self.i + 2]) & 0x1F
+                # As bash's TOCTRL: ``\c?`` is DEL, any other the low five bits.
+                value = 0x7F if text[self.i + 2] == "?" else ord(text[self.i + 2]) & 0x1F
                 self.i += 3
             else:
                 word.parts.append("\\" + escape)

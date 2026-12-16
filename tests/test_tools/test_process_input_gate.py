@@ -112,6 +112,10 @@ ASKS = {
         "bash",
         ["set -o history -H\n", "true " + RM + "\n", "!-1:1-$\n"],
     ),
+    "a word designator after an interactive shell started in two writes": (
+        "sh",
+        ["bash -", "i\n", "true " + RM + "\n", "!-1:1-$\n"],
+    ),
     "an open quote written without its newline": ("sh", ["echo 'a", "\n'; " + RM + " #'\n"]),
     "a control-character escape just before its closing quote": (
         "bash",
@@ -254,9 +258,11 @@ SWITCHES_HISTORY_ON += ["set -o history", "set -e -o histexpand", "zsh"]
 SWITCHES_HISTORY_ON += ["bash -O extglob -i", "bash --rcfile f -i", "bash -o vi -i"]
 SWITCHES_HISTORY_ON += ["bash --init-file f -i", "bash +O x -i", "set -o errexit -o histexpand"]
 SWITCHES_HISTORY_ON += ["csh -i", "tcsh -i", "rbash -i", "/bin/tcsh -i"]
+SWITCHES_HISTORY_ON += ["bash 2>&1 -i", "bash &>log -i", "bash >/dev/null -i", "bash <&0 -i"]
 LEAVES_HISTORY_OFF = ["df -h", "ls -lh", "du -sh .", "grep -i x f", "sed -i s/a/b/ f", "set -h"]
 LEAVES_HISTORY_OFF += ["bash -I", "bash -c ls", "cat history.txt", "sh", "set -o errexit"]
 LEAVES_HISTORY_OFF += ["bash -O extglob x.sh", "tcsh -f", "echo -i; sh"]
+LEAVES_HISTORY_OFF += ["bash 2>&1 x.sh", "sh & grep -i x f", "bash x.sh &>log", "sh |& grep -i x"]
 
 
 @pytest.mark.parametrize("text", SWITCHES_HISTORY_ON)
