@@ -20,6 +20,7 @@ from agentos.engine.types import ArtifactEvent
 from agentos.gateway import attachment_ingest as _attachment_ingest
 from agentos.gateway.access import CONTROL_AND_CHANNEL, ConnectionSurface
 from agentos.gateway.agent_tasks import get_agent_task_registry
+from agentos.gateway.contract.events import fan_out_allowed
 from agentos.gateway.idempotency import (
     get_idempotency_cache,
     idempotency_key,
@@ -1922,7 +1923,6 @@ async def _emit_to_subscribers(
     payload: dict,
 ) -> None:
     """Send an event to all connections subscribed to a session's messages."""
-    from agentos.gateway.contract.events import fan_out_allowed
     from agentos.gateway.websocket import get_registry
 
     # Checked before the replay buffer records it or any subscriber is looked up.
