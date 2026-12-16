@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.16.post2] - 2026-12-16
+
 ### Added
 - **Browser: the tab the agent is working in is marked.** In attach mode, or
   with `headless = false`, its title starts with `🤖 AgentOS · ` and the page has
