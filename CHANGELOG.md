@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.16.post1] - 2026-12-16
+
 ### Added
 - **Web console: voice input in the composer.** The same microphone as the
   desktop app: with `AGENTOS_API_KEY` set on the gateway, a button left of Send
@@ -13,17 +15,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the composer. Ctrl/⌘+Enter keeps the take, Escape discards it. A page that
   cannot record (plain HTTP off localhost) says so. The recorder, its state
   and the waveform drawing are now shared between the two; each keeps its own
-  markup and wording.
+  markup and wording (#4426).
 
 ### Changed
 - **Desktop: ⌘Enter keeps a voice take.** While the composer is recording,
-  ⌘Enter stops and transcribes, as the check button does.
+  ⌘Enter stops and transcribes, as the check button does (#4423).
+- **Coding harnesses: only your own turns forward their files by default.** A
+  `sessions_spawn(runtime="acp")` in a turn that answers anyone else (a channel
+  contact, an API or hook caller, a scheduled job) no longer passes on that
+  message's files. The agent can still name files in `attachments`. A spawn
+  takes at most 60 MB of attachments (#4418).
 
 ### Fixed
 - **Desktop: voice input says when Speech is switched off for the key.** A key
   whose owner turned Speech off in AgentOS Connect got "Could not transcribe
   the recording"; the app now names the cause and where to switch it back on.
-  The gateway passes the service's 403 through instead of answering 502.
+  The gateway passes the service's 403 through instead of answering 502
+  (#4423).
+- **Permissions: Auto reads the command the shell will run.** A deletion now
+  asks however it is spelled: quoted or escaped, behind a wrapper, inside
+  `bash -c`, `eval` or a heredoc, or as an inline program that deletes files.
+  Auto also asks, with the reason `cannot read what runs`, when the text does
+  not show what will run (`eval "$(ssh-agent -s)"`, `bash -c "cd $DIR && make"`,
+  `bash < script.sh`), so some commands that ran unasked now ask (#4419).
+- **Coding harnesses: a spawn's images are read once, when it is checked.** The
+  harness gets the image that was checked, even if the file changes before it
+  starts. Deleting a harness session also deletes the copies made for it
+  (#4418).
 
 ## [2026.12.16] - 2026-12-16
 
