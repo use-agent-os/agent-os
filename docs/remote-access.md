@@ -923,7 +923,9 @@ command left open across lines by a quote, heredoc, `$(` or backslash
 continuation), at an elevation no lower than the one the process started at;
 otherwise it asks. In a shell that may expand history (started with `-i`, or
 after `set -H` / `set -o history`), input with a history designator (`!…`, a
-leading `^`) asks. Input not yet run is limited to 64 KiB. A foreground
+leading `^`) asks. A complete line that cannot be classed asks once, and the
+lines after it are decided on their own. Input not yet run is limited to 64 KiB;
+killing and restarting the process resets it. A foreground
 `exec_command` starts with its input closed. The prompt names the process (its id
 and command) and the action (write, submit or end of input, with the line end
 of input completes), and its approval is spent on that process and action

@@ -855,14 +855,16 @@ def _require_bg_session(session_id: str | None, *, standing: bool = True) -> _Bg
 #: may grow to: it is classed again at every write, and more is refused.
 _MAX_PENDING_INPUT = 64 * 1024
 #: Text that can start a shell which expands history (``!!``, ``^a^b``), or turn
-#: that on in one: an option cluster with ``i`` or ``H`` (``bash -i``, ``set -H``),
-#: ``interactive``, ``hist`` (``set -o history``, ``histexpand``, ``banghist``),
-#: or a program that gives what it runs a terminal. Loose on purpose: a match
-#: only makes later input with a designator ask.
+#: that on in one: a shell started with an option cluster holding ``i`` or ``H``
+#: (``bash -i``, ``bash -l -i``), ``set -H``, ``set -o history`` or ``set -o
+#: histexpand``, or a program that gives what it runs a terminal (or is zsh).
+#: Case-sensitive: ``-h`` and ``-I`` are other options, and ``grep -i`` or
+#: ``df -h`` starts no shell. A match only makes later input with a designator ask.
 _HISTORY_ON = re.compile(
-    r"(?:^|[\s;&|(`'\"=])[-+][A-Za-z]*[iH]|interactive|hist"
-    r"|\b(?:script|unbuffer|expect|screen|tmux|ssh|socat|zsh)\b",
-    re.IGNORECASE,
+    r"(?:^|[\s;&|(`'\"=/])(?:ba|da|k|mk|pdk|y|z|)sh(?:[0-9][0-9.]*)?"
+    r"(?:\s+(?:--?[A-Za-z][\w-]*|\+[A-Za-z]+))*?\s+-[A-Za-z]*[iH]"
+    r"|\bset\s+(?:[-+][A-Za-z]*\s+)*?(?:-[A-Za-z]*H|-o\s+(?:history|histexpand)\b)"
+    r"|(?:^|[\s;&|(`'\"=/])(?:script|unbuffer|expect|screen|tmux|ssh|socat|zsh)(?=[\s;&|)]|$)"
 )
 #: History the shell expands before it reads the line: a ``^`` that starts a
 #: line, any ``!`` but one before a blank, ``=`` or ``(`` or ending the line
@@ -933,6 +935,12 @@ async def _input_refusal(
             warning=(
                 f"input to the background process {session.session_id} "
                 f"`{_audit_command(session.command)}`"
+                + (
+                    ", with input written before it that the process has not run yet "
+                    "(killing and restarting the process resets it)"
+                    if session.pending
+                    else ""
+                )
             ),
             approval_id=approval_id,
             background=False,
@@ -2199,7 +2207,7 @@ async def process(
             raise ToolError(
                 f"Input over {_MAX_PENDING_INPUT} characters not yet run (a line "
                 "without a newline, or a quote or heredoc left open): end it first, "
-                "or write the data to a file"
+                "or write the data to a file; killing and restarting the process resets it"
             )
         refusal = await _input_refusal(session, line, approval_id, data=line, kind=action)
         if refusal is not None:

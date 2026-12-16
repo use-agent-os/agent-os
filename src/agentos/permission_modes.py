@@ -959,12 +959,18 @@ class _Lexer:
 
     It fails closed: syntax it does not model exactly goes through
     :meth:`_unmodelled`, and the line cannot be read.
+
+    With *structure_only* it reads only where quotes, substitutions, heredocs
+    and lines begin and end (:func:`leaves_shell_waiting`): what does not move
+    them (brace expansion, a ``{NAME}`` descriptor, a redirection's target, a
+    ``$'…'`` code point) is not checked, and the words are not to be trusted.
     """
 
-    def __init__(self, text: str) -> None:
-        if _BRACE_MARKS.search(text):
+    def __init__(self, text: str, *, structure_only: bool = False) -> None:
+        if _BRACE_MARKS.search(text) and not structure_only:
             raise _UnreadableError
         self.text = text
+        self.structure_only = structure_only
         self._brace_budget = [_BRACE_BUDGET]
         self.i = 0
         self.commands: list[_Command] = []
@@ -1000,6 +1006,12 @@ class _Lexer:
         """
         raise _UnreadableError
 
+    def _unchecked(self) -> None:
+        """:meth:`_unmodelled`, for syntax that ends no quote, substitution,
+        heredoc or line: skipped when reading *structure_only*."""
+        if not self.structure_only:
+            self._unmodelled()
+
     def read(self, nesting: int = 0, closer: str = "") -> None:
         if nesting > _MAX_SUBSTITUTION_NESTING:
             self._unmodelled()
@@ -1009,7 +1021,9 @@ class _Lexer:
         target, target_fd = self._target, self._target_fd
         self._target = self._target_fd = ""
         self._read(nesting, closer)
-        if self._target or (closer and any(h[-1] >= nesting for h in self._heredocs)):
+        if self._target:
+            self._unchecked()
+        if closer and any(h[-1] >= nesting for h in self._heredocs):
             self._unmodelled()
         self._target, self._target_fd = target, target_fd
         self._nesting = outer_nesting
@@ -1059,7 +1073,8 @@ class _Lexer:
             self.i += 1
             return cmd
         if self._target:
-            self._unmodelled()  # ``> ;``: a redirection with no target
+            self._unchecked()  # ``> ;``: a redirection with no target
+            self._target = self._target_fd = ""
         if ch == "\n":
             if any(heredoc[-1] < nesting for heredoc in self._heredocs):
                 # The heredoc's body is the next line of the outer text.
@@ -1096,7 +1111,7 @@ class _Lexer:
         if self._nesting and raw == "case" and not word.quoted:
             self._unmodelled()
         expanded: list[str] = []
-        if self._target or _BRACE_OPEN not in raw:
+        if self._target or _BRACE_OPEN not in raw or self.structure_only:
             word.text = raw.translate(_BRACE_LITERAL)
         else:
             word.text, *expanded = _expand_braces(raw, self._brace_budget)
@@ -1104,7 +1119,7 @@ class _Lexer:
         if self._target:
             word.redirect = self._target
             stdin = self._target_fd == "0" or (not self._target_fd and self._target.startswith("<"))
-            if word.runs and not word.process:
+            if word.runs and not word.process and not self.structure_only:
                 # ``> "$(…)"``: where the output goes, or what a heredoc's
                 # delimiter is, depends on a command's output.
                 self._unmodelled()
@@ -1283,8 +1298,9 @@ class _Lexer:
                 self.i += 2
             if value is not None:
                 if value == 0 or value > 0x10FFFF or 0xD800 <= value <= 0xDFFF:
-                    self._unmodelled()
-                word.parts.append(chr(value))
+                    self._unchecked()
+                else:
+                    word.parts.append(chr(value))
         self.unterminated = True
 
     def _redirect(self, cmd: _Command, word: _Word | None, nesting: int) -> None:
@@ -1293,7 +1309,7 @@ class _Lexer:
         if raw.isascii() and raw.isdigit():
             descriptor = str(int(raw))  # ``00<&3`` is descriptor 0
             word = None  # ``2>``: the descriptor belongs to the operator
-        elif _NAMED_DESCRIPTOR.fullmatch(raw):
+        elif _NAMED_DESCRIPTOR.fullmatch(raw) and not self.structure_only:
             self._unmodelled()
         self._finish(cmd, word)
         self._target_fd = descriptor
@@ -1302,7 +1318,7 @@ class _Lexer:
         operator = match.group()
         self.i = match.end()
         if self._target and operator not in ("<(", ">("):
-            self._unmodelled()  # ``> >x``: a redirection with no target
+            self._unchecked()  # ``> >x``: a redirection with no target
         if cmd.start < 0:
             cmd.start = match.start()
         if operator in ("<(", ">("):
@@ -1339,7 +1355,7 @@ class _Lexer:
                 lines.append(line)
             body = _Word(text="\n".join(lines))
             if expands:
-                inner = _Lexer(body.text)
+                inner = _Lexer(body.text, structure_only=self.structure_only)
                 inner._double_quoted(body, nesting, "")
                 body.text = "".join(body.parts)
                 body.parts = []
@@ -2331,13 +2347,15 @@ def leaves_shell_waiting(text: str) -> bool:
     text ends in an open quote, ``$'…'``, ``$(`` or backtick, a heredoc whose
     delimiter line has not come, or a backslash-newline the shell joins to the
     next line (one inside a comment is not). The shell has then run nothing of
-    the command it is in, and the next input is read as part of it. Fails
-    closed: text the reader cannot read counts as waiting.
+    the command it is in, and the next input is read as part of it. Read
+    *structure_only*: a line that is whole but cannot be classed (``echo
+    {1..100000}``) is not waiting, so it is decided once. Fails closed: text
+    whose structure the reader cannot follow, or any error, counts as waiting.
     """
     try:
-        lexer = _Lexer(text)
+        lexer = _Lexer(text, structure_only=True)
         lexer.read()
-    except _UnreadableError:
+    except Exception:  # noqa: BLE001 — fail closed: keep it all pending
         return True
     return lexer.unterminated or lexer.continued or lexer.heredoc_open or bool(lexer._heredocs)
 

@@ -18,7 +18,19 @@ from pathlib import Path
 
 import pytest
 
+from agentos import permission_modes
+from agentos.gateway.approval_queue import get_approval_queue
+from agentos.sandbox.backend.noop import NoopBackend
+from agentos.sandbox.types import (
+    MountSpec,
+    NetworkMode,
+    ResourceLimits,
+    SandboxPolicy,
+    SandboxRequest,
+    SecurityLevel,
+)
 from agentos.tools.builtin import shell
+from agentos.tools.types import ToolError
 from tests.test_tools.test_permission_mode_gates import (  # noqa: F401
     AUTO,
     _as,
@@ -166,6 +178,11 @@ OWNER = {
         ["[ ! -d nothing ] && echo done! > done.txt\n"],
         "done!",
     ),
+    "a bang after options that do not switch history on": (
+        "sh",
+        ["df -h .\n", "ls -lh\n", "grep -i x /dev/null\n", "echo a!b > done.txt\n"],
+        "a!b",
+    ),
 }
 
 
@@ -194,6 +211,90 @@ async def test_input_the_shell_has_run_is_not_decided_again(
             for data in ("echo 'a\n", "b'\n", "ls\n"):
                 assert not _asked(await _feed(sid, data))
             assert shell._bg_sessions[sid].pending == ""
+        finally:
+            await shell.process("kill", session_id=sid)
+
+
+async def test_a_whole_line_the_reader_cannot_class_asks_once(
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    """Asked once, as any such command is; the lines after it are decided alone."""
+    ws = layout["workspace"]
+    line = "echo {1..100000} > /dev/null"
+    with _as(AUTO, ws):
+        sid = await _start("sh", ws)
+        try:
+            asked = await shell.process("submit", session_id=sid, data=line)
+            assert _asked(asked), asked
+            approval_id = json.loads(asked)["approval_id"]
+            get_approval_queue().resolve(approval_id, True)
+            ran = await shell.process("submit", session_id=sid, data=line, approval_id=approval_id)
+            assert not _asked(ran), ran
+            assert shell._bg_sessions[sid].pending == ""
+            for data in ("ls\n", "pwd\n", "echo ok > done.txt\n"):
+                out = await _feed(sid, data)
+                assert not _asked(out), (data, out)
+            await asyncio.sleep(0.4)
+        finally:
+            await shell.process("kill", session_id=sid)
+
+    assert (ws / "done.txt").read_text().strip() == "ok"
+
+
+SWITCHES_HISTORY_ON = ["bash -i", "bash -l -i", "/bin/bash -il", "sh -i", "set -H"]
+SWITCHES_HISTORY_ON += ["set -o history", "set -e -o histexpand", "zsh"]
+LEAVES_HISTORY_OFF = ["df -h", "ls -lh", "du -sh .", "grep -i x f", "sed -i s/a/b/ f", "set -h"]
+LEAVES_HISTORY_OFF += ["bash -I", "bash -c ls", "cat history.txt", "sh"]
+
+
+@pytest.mark.parametrize("text", SWITCHES_HISTORY_ON)
+def test_a_shell_option_that_expands_history_is_noticed(text: str) -> None:
+    assert shell._HISTORY_ON.search(text)
+
+
+@pytest.mark.parametrize("text", LEAVES_HISTORY_OFF)
+def test_an_option_that_does_not_expand_history_is_not_taken_for_one(text: str) -> None:
+    assert not shell._HISTORY_ON.search(text)
+
+
+async def test_input_whose_end_cannot_be_read_stays_pending(
+    layout: dict[str, Path],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Any error while reading where the input ends keeps all of it to decide again."""
+    read = permission_modes._Lexer.read
+
+    def broken(self: permission_modes._Lexer, *args: object, **kwargs: object) -> None:
+        if self.structure_only:
+            raise RuntimeError("reader broke")
+        read(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(permission_modes._Lexer, "read", broken)
+    assert permission_modes.leaves_shell_waiting("ls\n")
+    ws = layout["workspace"]
+    with _as(AUTO, ws):
+        sid = await _start("sh", ws)
+        try:
+            assert not _asked(await _feed(sid, "ls\n"))
+            assert shell._bg_sessions[sid].pending == "ls\n"
+        finally:
+            await shell.process("kill", session_id=sid)
+
+
+async def test_an_ask_about_input_not_yet_run_says_how_to_reset_it(
+    layout: dict[str, Path],  # noqa: F811
+    target: Path,
+) -> None:
+    ws = layout["workspace"]
+    with _as(AUTO, ws):
+        sid = await _start("sh", ws)
+        try:
+            assert not _asked(await _feed(sid, "echo 'a\n"))
+            assert _asked(await _feed(sid, "'; " + RM + " #'\n"))
+            [row] = get_approval_queue().list_pending("exec")
+            assert "killing and restarting the process resets it" in json.dumps(row)
+            with pytest.raises(ToolError, match="killing and restarting the process resets it"):
+                await shell.process("write", session_id=sid, data="x" * (64 * 1024))
         finally:
             await shell.process("kill", session_id=sid)
 
@@ -227,3 +328,25 @@ async def test_a_foreground_command_starts_with_its_input_closed(
 
     assert "gateway-input" not in out
     assert out.startswith("exit_code=0"), out
+
+
+@pytest.mark.usefixtures("gateway_stdin")
+async def test_a_command_run_by_the_noop_backend_starts_with_its_input_closed(
+    tmp_path: Path,
+) -> None:
+    policy = SandboxPolicy(
+        level=SecurityLevel.STANDARD,
+        network=NetworkMode.NONE,
+        mounts=(MountSpec(host_path=tmp_path, sandbox_path=tmp_path, mode="rw"),),
+        workspace_rw=True,
+        tmp_writable=True,
+        limits=ResourceLimits(),
+        env_allowlist=("PATH",),
+        require_approval=False,
+    )
+    request = SandboxRequest(argv=("cat",), cwd=tmp_path, action_kind="shell.exec", policy=policy)
+
+    result = await NoopBackend().run(request)
+
+    assert "gateway-input" not in result.stdout
+    assert result.returncode == 0, result
