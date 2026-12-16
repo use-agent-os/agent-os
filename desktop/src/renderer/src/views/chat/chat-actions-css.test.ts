@@ -41,7 +41,7 @@ describe('chat actions on the mode strip', () => {
 
   it('sheds its labels in order, then gives the actions a row of their own', () => {
     const [stateFrom, stateBelow] = step('.chat-desktop-actions__state-text')
-    const [chipFrom, chipBelow] = step('.chat-desktop-actions .proj-chip__name')
+    const [chipFrom, chipBelow] = step('.chat-desktop-actions .chat-target__name')
     const row = Number(
       chat.match(
         /@container trd-strip \(width < (\d+)px\) \{\s*\.trd-strip\[data-mode='chat'\] > \.trd-strip__right[^{]*\{[^}]*grid-row: 2;/,
@@ -97,7 +97,7 @@ describe('chat actions on the mode strip', () => {
   // equal columns. Measured against the 883 / 749 / 580 the group had before.
   it('re-measured the chain for the panel toggle', () => {
     expect(step('.chat-desktop-actions__state-text')).toEqual([652, 955])
-    expect(step('.chat-desktop-actions .proj-chip__name')).toEqual([652, 821])
+    expect(step('.chat-desktop-actions .chat-target__name')).toEqual([652, 821])
   })
 
   it('stands the panel toggle a hair apart and shows it pressed while the panel is open', () => {
@@ -114,7 +114,7 @@ describe('chat actions on the mode strip', () => {
 
   it('never shrinks a glyph, and keeps the actions off the pill however tight', () => {
     expect(chat).toMatch(
-      /\.chat-desktop-actions > \*,\s*\.chat-desktop-actions \.proj-chip > :not\(\.proj-chip__name\) \{\s*flex-shrink: 0;/,
+      /\.chat-desktop-actions > \*,\s*\.chat-desktop-actions \.chat-target > :not\(\.chat-target__name\) \{\s*flex-shrink: 0;/,
     )
     expect(rule(desk, '.trd-strip__session')).toMatch(/padding-left: 12px;/)
   })

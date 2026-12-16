@@ -35,6 +35,9 @@ os.environ.setdefault("AGENTOS_LOG_DIR", str(_PYTEST_STATE_ROOT / "logs"))
 # default under the real home; tests must never write there.
 os.environ.setdefault("AGENTOS_VAULT_KEK_DIR", str(_PYTEST_STATE_ROOT / "vault-keys"))
 os.environ.setdefault("AGENTOS_TURN_CALL_LOG", "0")
+# A developer's own key must not reroute the transcription route's tests to
+# the AgentOS speech service; tests that want it set it with monkeypatch.
+os.environ.pop("AGENTOS_API_KEY", None)
 # OpenCAP, Surplus and OpenRouter price lookups refresh their catalogs over the
 # network when the cache is cold. Default tests must stay offline; tests that
 # exercise the refresh opt back in with monkeypatch.setenv. OpenRouter's

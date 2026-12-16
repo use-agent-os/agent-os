@@ -456,10 +456,14 @@ def test_every_router_tier_default_has_explicit_price_and_catalog_entries() -> N
         ROUTER_TIER_PROFILE_IDS,
         _router_tier_profile_defaults,
     )
+    from agentos.provider.registry import is_cli_provider
 
+    # A subscription CLI's tiers (``sonnet``, ``gpt-6.2-sol``) are billed by the
+    # subscription, not per token: there is no price to declare.
     tier_models = {
         str(tier["model"]).lower()
         for profile in ROUTER_TIER_PROFILE_IDS
+        if not is_cli_provider(profile)
         for tier in _router_tier_profile_defaults(profile).values()
         if tier.get("model")
     }

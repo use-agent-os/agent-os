@@ -24,6 +24,8 @@ Two consequences worth carrying into any presentation of these numbers:
 
 * Only **input** tokens are priced. Output tokens, which are dearer per token
   on every tier, are not counted — the figure is a conservative floor.
+* ``savings_pct`` has the whole-turn ``actual`` plus the input-side saving as
+  its denominator, so it differs from an input-only percentage.
 * The per-turn value is clamped at zero, so a turn routed onto the top tier
   contributes nothing rather than a negative.
 
@@ -77,7 +79,10 @@ class SavingsReport:
 
     ``actual_cost_usd`` and ``top_tier_cost_usd`` cover only the turns the
     router actually decided (``turns_routed``), so the two are comparable:
-    ``savings_pct`` is the share of the top-tier bill that routing avoided.
+    ``savings_pct`` is the share of the estimated top-tier total.
+
+    ``savings_pct``'s denominator is the whole-turn ``actual_cost_usd`` plus the
+    input-side saving, so it differs from an input-only percentage.
 
     ``top_tier_cost_usd`` is ``actual_cost_usd`` plus the input-side savings.
     Because the engine prices only input tokens, this understates what the top

@@ -102,9 +102,10 @@ function PageLink({
 
 /**
  * The Pages pane: a compact navigation list in two groups, one gliding pill
- * on the current page, live counts where the shell has them, and Settings at
- * the foot. Descriptions are the links' accessible descriptions (and the
- * command palette's), not a second line of text.
+ * on the current page and live counts where the shell has them. Settings
+ * closes the Overview group; it is not in PAGES because the command palette
+ * lists its sections itself. Descriptions are the links' accessible
+ * descriptions (and the command palette's), not a second line of text.
  */
 export function PagesList({ onNavigate }: { onNavigate?: () => void }) {
   // One pill glides to the current page across both groups (the track is the
@@ -179,18 +180,20 @@ export function PagesList({ onNavigate }: { onNavigate?: () => void }) {
                     </li>
                   )
                 })}
+                {group.id === 'overview' ? (
+                  <li>
+                    <PageLink
+                      to="/settings"
+                      icon={<Settings />}
+                      label={t('webShell.pageSettings')}
+                      onNavigate={onNavigate}
+                    />
+                  </li>
+                ) : null}
               </ul>
             </section>
           )
         })}
-        <div className="mt-auto border-t border-border pt-2">
-          <PageLink
-            to="/settings"
-            icon={<Settings />}
-            label={t('webShell.pageSettings')}
-            onNavigate={onNavigate}
-          />
-        </div>
       </div>
     </nav>
   )

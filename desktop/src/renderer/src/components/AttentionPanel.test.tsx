@@ -151,6 +151,40 @@ describe('AttentionPanel (desktop)', () => {
     )
   })
 
+  it("sends a coding agent's question to the dialog: Decline only, no empty approve", async () => {
+    useApprovals.setState({
+      pending: [
+        {
+          id: 'el1',
+          namespace: 'acp_elicitation',
+          toolName: 'Codex asks: Which branch?',
+          sessionKey: 's4',
+          params: {
+            mode: 'form',
+            agent: 'Codex',
+            message: 'Which branch?',
+            questions: [{ id: 'b', type: 'text', title: 'Branch', required: true }],
+          },
+        },
+      ],
+      count: 1,
+    })
+    renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: /Needs you/ }))
+    const row = document.querySelector(
+      '[data-member-id="approval:acp_elicitation:el1"]',
+    ) as HTMLElement
+    expect(within(row).queryByRole('button', { name: 'Approve once' })).toBeNull()
+    expect(screen.getByText(/answer it in the approval dialog/)).toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: 'Decline' }))
+    await waitFor(() =>
+      expect(approvalMonitor.resolve).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'el1' }),
+        'deny',
+      ),
+    )
+  })
+
   it('answers a question with a chip', async () => {
     renderPanel()
     fireEvent.click(screen.getByRole('button', { name: /Needs you/ }))

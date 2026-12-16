@@ -82,22 +82,24 @@ def test_usage_tracker_add_passes_cache_to_session() -> None:
 
 def test_usage_tracker_uses_active_opencap_provider_for_live_model_price() -> None:
     tracker = UsageTracker(default_provider_id="opencap")
-    tracker.add(
-        "session-a",
-        input_tokens=1_000_000,
-        output_tokens=1_000_000,
-        model_id="oc-uncensored-1.0",
-        cache_read_tokens=200_000,
-    )
-
+    # Each call is priced when it is recorded, so the session total and the
+    # per-call history (``usage.db``) agree.
     with patch(
         "agentos.engine.usage.lookup_price",
         return_value=PriceEntry(0.20, 0.80, 0.10),
     ) as lookup:
-        usage = tracker.get("session-a")
-        assert usage is not None
-        assert usage.total_cost == pytest.approx(0.98)
-        [row] = usage.model_breakdown
+        tracker.add(
+            "session-a",
+            input_tokens=1_000_000,
+            output_tokens=1_000_000,
+            model_id="oc-uncensored-1.0",
+            cache_read_tokens=200_000,
+        )
+
+    usage = tracker.get("session-a")
+    assert usage is not None
+    assert usage.total_cost == pytest.approx(0.98)
+    [row] = usage.model_breakdown
 
     lookup.assert_called_with("oc-uncensored-1.0", provider_id="opencap")
     assert row["provider"] == "opencap"
@@ -106,28 +108,27 @@ def test_usage_tracker_uses_active_opencap_provider_for_live_model_price() -> No
 
 def test_usage_delta_keeps_opencap_provider_and_cached_input_pricing() -> None:
     tracker = UsageTracker(default_provider_id="opencap")
-    tracker.add(
-        "session-a",
-        input_tokens=100,
-        output_tokens=10,
-        model_id="minimax-m3",
-        cache_read_tokens=20,
-    )
-    checkpoint = tracker.session_checkpoint("session-a")
-    tracker.add(
-        "session-a",
-        input_tokens=1_000,
-        output_tokens=100,
-        model_id="minimax-m3",
-        cache_read_tokens=500,
-    )
-
     with patch(
         "agentos.engine.usage.lookup_price",
         return_value=PriceEntry(0.20, 0.80, 0.10),
     ) as lookup:
-        delta = tracker.session_delta_snapshot("session-a", checkpoint)
+        tracker.add(
+            "session-a",
+            input_tokens=100,
+            output_tokens=10,
+            model_id="minimax-m3",
+            cache_read_tokens=20,
+        )
+        checkpoint = tracker.session_checkpoint("session-a")
+        tracker.add(
+            "session-a",
+            input_tokens=1_000,
+            output_tokens=100,
+            model_id="minimax-m3",
+            cache_read_tokens=500,
+        )
 
+    delta = tracker.session_delta_snapshot("session-a", checkpoint)
     assert delta is not None
     assert delta.cost_usd == pytest.approx(0.00023)
     lookup.assert_called_with("minimax-m3", provider_id="opencap")
@@ -483,3 +484,38 @@ def test_model_usage_positional_construction_keeps_billed_cost_default() -> None
     assert mu.cache_read_tokens == 200
     assert mu.cache_write_tokens == 80
     assert mu.billed_cost == 0.0  # default at the tail
+
+
+def test_claude_cli_call_is_priced_with_its_cache_split() -> None:
+    """One recorded shape: most of the prompt is a cache read, the rest a write."""
+    tracker = UsageTracker()
+    tracker.add(
+        "s",
+        46_133,
+        1_656,
+        model_id="claude-sonnet-5-5",
+        cache_read_tokens=42_949,
+        cache_write_tokens=3_182,
+        provider_id="claude_cli",
+    )
+    expected = (2 * 2.0 + 42_949 * 0.10 + 3_182 * 4.0 + 1_656 * 10.0) / 1_000_000
+    assert tracker.get_cost("s") == pytest.approx(expected)
+
+
+def test_session_of_short_haiku_prompts_never_pays_the_long_prompt_rate() -> None:
+    """The rate card is picked per call: the sum of short prompts is not a long one."""
+    tracker = UsageTracker()
+    for _ in range(2):
+        tracker.add("s", 60_000, 0, model_id="claude-haiku-5-5", provider_id="claude_cli")
+    checkpoint = tracker.session_checkpoint("s")
+    for _ in range(2):
+        tracker.add("s", 60_000, 0, model_id="claude-haiku-5-5", provider_id="claude_cli")
+
+    short = 60_000 * 0.10 / 1_000_000
+    assert tracker.get_cost("s") == pytest.approx(4 * short)
+    delta = tracker.session_delta_snapshot("s", checkpoint)
+    assert delta is not None
+    assert delta.cost_usd == pytest.approx(2 * short)
+
+    tracker.add("s", 120_000, 0, model_id="claude-haiku-5-5", provider_id="claude_cli")
+    assert tracker.get_cost("s") == pytest.approx(4 * short + 120_000 * 0.50 / 1_000_000)

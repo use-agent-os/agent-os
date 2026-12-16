@@ -2,6 +2,7 @@ import {
   Brain,
   ChevronRight,
   CircleAlert,
+  Loader2,
   Copy,
   PencilLine,
   RotateCcw,
@@ -14,7 +15,7 @@ import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webChat'
 import { cn } from '@/lib/utils'
 import { modelDisplayName } from '@/views/chat/transcript/routerFx'
-import { toolIconName } from '@/views/chat/transcript/tools'
+import { toolDisplayName, toolIconName } from '@/views/chat/transcript/tools'
 import { Button } from '@/web/components/ui/button'
 import '@/web/styles/chat-thread.css'
 import { AgentAvatar } from '../AgentAvatar'
@@ -22,7 +23,7 @@ import { CardItem } from '../cards/CoreCards'
 import { Markdown } from '../markdown'
 import type { Item, Turn } from '../model/types'
 import { AgentNameContext, useChatActions } from './context'
-import { foldTurn, formatWorkDuration } from './fold'
+import { foldTurn, formatWorkDuration, LIVE_FOLD_MIN_TOOLS } from './fold'
 import { ThinkingBlock } from './ThinkingBlock'
 import { TOOL_ICONS, ToolRow } from './ToolRow'
 
@@ -65,7 +66,7 @@ function useArrived(live: boolean): boolean {
   return arrived
 }
 
-/** Copy and time in a small pill that surfaces on hover or focus. */
+/** A bare copy icon and the time, shown on hover or focus. */
 function MessageActions({
   text,
   at,
@@ -82,7 +83,7 @@ function MessageActions({
         variant="ghost"
         aria-label={t('webChat.copyMessage')}
         onClick={() => void copy(text)}
-        className="size-7 rounded-full text-text-muted hover:text-text"
+        className="size-7 text-text-muted hover:bg-transparent hover:text-text"
       >
         <Copy />
       </Button>
@@ -90,7 +91,7 @@ function MessageActions({
         <time
           dateTime={new Date(at).toISOString()}
           title={new Date(at).toLocaleString()}
-          className="pr-2.5 pl-0.5 text-small whitespace-nowrap text-text-muted tabular-nums"
+          className="pr-1 text-small whitespace-nowrap text-text-muted tabular-nums"
         >
           {timeLabel(at)}
         </time>
@@ -233,17 +234,31 @@ function workIcons(work: Item[]): React.ComponentType[] {
   return icons
 }
 
+/** The tool call a live fold is waiting on, as its row names it. */
+function runningLabel(work: Item[]): string | null {
+  for (let i = work.length - 1; i >= 0; i--) {
+    const item = work[i]!
+    if (item.kind === 'toolCall' && item.state === 'running') {
+      return toolDisplayName(item.name, item.args)
+    }
+  }
+  return null
+}
+
 function WorkedFor({
   work,
   toolCount,
   durationMs,
   settled = false,
+  live = false,
 }: {
   work: Item[]
   toolCount: number
   durationMs: number | null
   /** The turn just finished on screen: the live work folds away, not snaps. */
   settled?: boolean
+  /** The turn is still running: rows inside keep arriving and animating. */
+  live?: boolean
 }) {
   const [open, setOpen] = useState(false)
   // Mounted on first open, then kept so closing animates too. A turn that
@@ -251,13 +266,15 @@ function WorkedFor({
   // the work it was showing collapses into the summary line.
   const [mounted, setMounted] = useState(settled)
   const duration = formatWorkDuration(durationMs)
-  const label =
-    toolCount > 0
+  const label = live
+    ? tPlural('webChat.workingTools', toolCount)
+    : toolCount > 0
       ? tPlural('webChat.workedForTools', toolCount, { duration })
       : t('webChat.workedFor', { duration })
   const icons = workIcons(work)
+  const running = live ? runningLabel(work) : null
   return (
-    <div className="chat-fold">
+    <div className="chat-fold" data-live={live || undefined}>
       <button
         type="button"
         aria-expanded={open}
@@ -277,13 +294,23 @@ function WorkedFor({
           </span>
         ) : null}
         {label}
+        {running ? (
+          <span className="chat-fold-running">
+            <Loader2
+              className="motion-status size-3.5 animate-spin text-accent"
+              aria-hidden
+              data-status-icon
+            />
+            <span className="truncate">{running}</span>
+          </span>
+        ) : null}
         <ChevronRight className="chat-chevron" aria-hidden />
       </button>
       {mounted ? (
         <div className={cn('collapsible chat-collapse', settled && 'chat-settle')} data-open={open}>
           <div>
             <div className="chat-fold-body">
-              <Items items={work} live={false} answered={false} />
+              <Items items={work} live={live} answered={false} />
             </div>
           </div>
         </div>
@@ -447,7 +474,10 @@ export const TurnView = memo(function TurnView({
           work={fold.work}
           toolCount={fold.toolCount}
           durationMs={fold.durationMs}
-          settled={settled}
+          // A turn that ran enough tools was already folded while live: it
+          // stays shut rather than reopening to fold again.
+          settled={settled && fold.toolCount < LIVE_FOLD_MIN_TOOLS}
+          live={fold.live}
         />
       ) : null}
       <Items
@@ -476,7 +506,7 @@ export const TurnView = memo(function TurnView({
           {reply ? <ReplyIdentity turn={turn} live={live} /> : null}
           {body}
           {live && (!waitingApproval || turn.abortRequested) ? (
-            <LiveStatus turn={turn} visible={visible} />
+            <LiveStatus turn={turn} visible={[...fold.work, ...visible]} />
           ) : null}
           {live && waitingApproval ? (
             <p role="status" className="chat-waiting chat-enter">

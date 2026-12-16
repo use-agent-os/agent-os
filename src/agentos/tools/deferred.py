@@ -2,7 +2,7 @@
 
 Every tool schema a session can use used to ride on every provider request.
 Most turns touch a handful of them, so the long tail — voice and dubbing tools,
-project admin, git helpers that ``exec_command`` already covers, skill
+git helpers that ``exec_command`` already covers, skill
 authoring — was paid for on every call and never used.
 
 A tool whose :class:`~agentos.tools.types.ToolSpec` sets ``defer_loading`` is
@@ -96,11 +96,6 @@ DEFERRED_BUILTIN_TOOLS: frozenset[str] = frozenset(
         "voice_clone",
         "voice_convert",
         "voice_search",
-        # Project (session group) administration.
-        "projects_create",
-        "projects_list",
-        "projects_move_session",
-        "projects_update",
         # Skill authoring and the community hub.
         "skill_create",
         "skill_delete",

@@ -794,29 +794,9 @@ span:has(+ .session-filter) {
     height: 44px;
   }
 }
-/* The count beside the heading and the header's icon actions (grouping,
-   filters): a ringed pill and round outlined buttons. */
+/* The count beside the heading: a ringed pill. */
 .pane-count {
   box-shadow: inset 0 0 0 1px var(--border);
-}
-.pane-action {
-  border-radius: 9999px;
-  color: var(--text-muted);
-  box-shadow: inset 0 0 0 1px var(--border);
-  transition:
-    color var(--duration-fast) var(--ease-out),
-    background-color var(--duration-fast) var(--ease-out),
-    box-shadow var(--duration-fast) var(--ease-out);
-}
-.pane-action:hover {
-  color: var(--text);
-  background: var(--surface-3);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
-}
-.pane-action[data-state='open'] {
-  color: var(--text);
-  background: var(--surface-3);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 45%, transparent);
 }
 
 /* Session rows: the thread's inner radius, a round channel tile; the current

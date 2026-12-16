@@ -80,7 +80,9 @@ desktop/
             ├── app/          #   App, AppShell, GatewayProviders (rpc + approvals), router
             ├── views/chat/   #   ChatView + chat.css — the desktop skin for the
             │                 #   console's transcript DOM; NewChatTargets is the
-            │                 #   home's agent and project chips (home-targets.ts)
+            │                 #   home's agent picker (home-targets.ts); AgentChip is
+            │                 #   the header's agent button and opens AgentSwitcher
+            │                 #   (⌘J: search, newest chat or new chat, New agent…)
             ├── views/jobs/   #   Scheduled jobs panel (a layer over the window, not a
             │                 #   route): job list + blueprints, detail pane, create/edit
             │                 #   sheet with the natural schedule builder
@@ -106,8 +108,6 @@ desktop/
             │                 #   `sessions.subscribe` (the tab never unsubscribes)
             ├── views/flows/  #   Image Flows: home (`/flows`, list + templates) and the
             │                 #   node editor (`/flows/:id`, @xyflow/react) over `flows.*`
-            ├── views/projects/ # Project page (`/projects/:id`): renamable title,
-            │                 #   self-saving brief, the chats filed there
             ├── views/quick-ask/ # The Quick Ask panel (its own window, `#/quick-ask`)
             ├── views/setup/  #   first-run overlay: engine install, then the provider step
             ├── views/skills/ #   Skills panel (a layer over the window, ⌘⇧S): installed
@@ -124,13 +124,13 @@ desktop/
             │                 #   shortcuts, advanced, about), overview/, memory/ and
             │                 #   capabilities/ for the larger ones, parts.tsx, logic.ts,
             │                 #   channels-logic.ts, agents-logic.ts
-            ├── components/   #   Sidebar + SidebarResizer, sidebar/ (project folders, session
+            ├── components/   #   Sidebar + SidebarResizer, sidebar/ (session
             │                 #   list with its row menu and view menu), Toolbar, menu/ (PopMenu,
             │                 #   Menu, items, submenus), pet/, composer/, approval/,
             │                 #   NotificationBell, UpdatePill + UpdateNotices, TruthBadge
             │                 #   (the toolbar's runtime status) and AttentionPanel ("Needs you")
             ├── theme/        #   theme system (see below)
-            ├── stores/       #   zustand: gateway, sessions, projects, live, settings, ui,
+            ├── stores/       #   zustand: gateway, sessions, agents, live, settings, ui,
             │                 #   session-marks (archive/unread; pins live on the gateway),
             │                 #   session-view, trading, bootstrap, updates, quick-ask, pet, …
             ├── lib/          #   desktop-api bridge, motion curves, relative time,
@@ -209,7 +209,7 @@ stale form cannot overwrite a newer file.
 | Notifications | Master switch; what happens while the window is in front (nothing / in-app banner / system notification); Do not disturb (30 min, 1 h, 3 h, until tomorrow 9:00); show details; per-event switches (reply finished with a minimum length, reply failed, approval needed, scheduled job runs and swaps settled, each off/failures/all, gateway stopped on its own); sound on/off and which (the app chime or a macOS alert sound); Dock badge and bounce; a test button and a door to System Settings › Notifications. See [Notifications](#notifications). |
 | Security      | Confirm with Touch ID: Off (default) / High-risk approvals / Every approval. Disabled with an explanation when the Mac cannot prompt (no sensor, none enrolled, lid closed) unless it is already on, so it can always be turned off; a Test button runs the prompt and reports the outcome. See [Touch ID](#touch-id).                                                                                                                                                                                                                                     |
 | Behaviour     | Open at login (mirrored to `app.setLoginItemSettings`), open at launch (home / last session), stop the gateway on quit, show in menu bar (see [Menu bar](#menu-bar)), Quick Ask (on/off, which global shortcut, a note when macOS refused the key; see [Quick Ask](#quick-ask)), Return vs ⌘Return to send, sidebar width reset.                                                                                                                                                                                                                           |
-| Shortcuts     | The keys the app binds (⌘, ⌘N ⌘B ⌘⇧O …, and the Quick Ask key chosen under Behaviour); static, nothing is rebindable.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Shortcuts     | The keys the app binds (⌘, ⌘N ⌘B ⌘⇧O ⌘J …, and the Quick Ask key chosen under Behaviour); static, nothing is rebindable.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Advanced      | Paths (settings file, app logs, gateway `config.toml`) with Finder/open actions, copy diagnostics (token redacted), and under Start over: reset all app settings, **Reinstall engine** and **Remove engine**, each behind an alertdialog.                                                                                                                                                                                                                                                                                                                  |
 | About         | An App card (electron-updater) and an Engine card (`agentos upgrade`, `updates.verifyData` after an update) with **Update all**, or a Gateway card for an external gateway; App/Electron/Chromium versions, gateway version + uptime, links.                                                                                                                                                                                                                                                                                                               |
 
@@ -678,13 +678,16 @@ runtime needs; none of them widens what the app can reach).
 ## Commands
 
 The console's dependencies are separate; `frontend/` has its own
-`npm ci`. This app only needs its own.
+`npm ci`. Run it too: the renderer imports the console's source through `@/`,
+and some of its packages (e.g. `qrcode-generator`) resolve only from
+`frontend/node_modules`.
 
 ```sh
 npm ci                      # Node >= 22
 npm run dev                 # electron-vite dev with HMR
 npm run check               # tsc (node + web), eslint, prettier, vitest
 npm run build               # out/{main,preload,renderer}
+npm run check:bundle        # production build + scripts/check-bundle.mjs (dependencies, startup size)
 npm run package:dir         # unpacked .app in release/ (Developer ID if present, else ad-hoc)
 npm run package:mac         # dmg + zip + latest-mac.yml (signed + notarized when credentials are set)
 ```
@@ -692,6 +695,24 @@ npm run package:mac         # dmg + zip + latest-mac.yml (signed + notarized whe
 If `npm ci` did not download the Electron binary (sandboxed installs skip
 postinstall), run `node node_modules/electron/install.js` once; `npm run dev`
 then signs it on its `predev` step (see [Notifications](#notifications)).
+
+`dependencies` in `package.json` holds only what the packaged main loads
+at runtime (`@electron-toolkit/utils`, `electron-updater`): electron-builder
+copies every dependency, with its whole tree, into `app.asar`. Vite bundles
+what the renderer imports, so a package the renderer uses (React,
+pdfjs-dist, …) goes in `devDependencies`. The preload runs sandboxed and can
+`require` only `electron` and the sandbox's `events`/`timers`/`url`, so
+whatever it imports is bundled into its one file. `npm run check:bundle`
+fails when main and `dependencies` disagree, when the preload loads anything
+else, and when the scripts a renderer page loads at startup (its entry plus
+every chunk imported statically, so shared chunks count against each page
+that loads them) grow past that page's budget in `RENDERER_BUDGETS` in
+`scripts/check-bundle.mjs`, or are not there at all. A new HTML page,
+in a subfolder too, needs its own entry there. The release workflow runs the
+same check before packaging, with `--budget=warn`: there a page over its
+budget prints a warning instead of stopping the release.
+`electron-vite build` minifies main, preload and the renderer (JS and CSS)
+without source maps; read a stack trace under `npm run dev`.
 
 Pull requests run `npm run check` in CI too: the `desktop` job in
 `.github/workflows/ci.yml` runs on Ubuntu, and must pass, when a PR touches:
@@ -709,8 +730,10 @@ cover it instead. Vitest has no `passWithNoTests`, so a test glob that matches
 nothing fails the job rather than passing it. The manifest's `os: darwin`
 refuses `npm ci` on Linux, so the job uses `npm ci --force --ignore-scripts`:
 enough for the type-check, lint and tests, and it skips the macOS signing
-postinstall and the Electron download. Packaging and signing still need a
-Mac: only `desktop-release.yml` runs them.
+postinstall and the Electron download. The job then runs `npm run
+check:bundle`: the production build (which also proves the console's
+dependencies resolve) and the bundle check above. Packaging and signing
+still need a Mac: only `desktop-release.yml` runs them.
 
 ## Conventions
 
@@ -743,14 +766,3 @@ Mac: only `desktop-release.yml` runs them.
   Only the presentation is the desktop's: health buckets, the natural-language
   schedule builder (`views/jobs/logic.ts`), native time/date pickers, and the
   session picker fed by the sidebar's session list.
-- Projects are folders in the sidebar (Notes posture), not a page of their
-  own: each project is a disclosure row with its chats inside, "+" opens an
-  inline name row (Return creates, Escape discards), and a session dragged
-  onto a folder is filed there (onto the "Sessions" header, unfiled). A
-  folder's page (`views/projects/ProjectView.tsx`) has a title you click to
-  rename and a brief that saves itself after a pause, on blur, on ⌘S and on
-  leaving the page, with the gateway's compare-and-swap (`expectedUpdatedAt`)
-  behind every write. The chat header shows a project chip whose menu moves
-  the session between folders. All of it is the console's project model and
-  `projects.*` / `sessions.patch` RPCs (`@/views/projects/logic`); the desktop
-  owns only filing, disclosure state, and the autosave (`views/projects/logic.ts`).

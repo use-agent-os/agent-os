@@ -403,8 +403,9 @@ class _DefaultOnEmpty:
 def styled_questionary(q):
     """Wrap the questionary module so every prompt inherits the brand layout.
 
-    Prompts get the brand style, and free-text prompts get their input caret on
-    the line below the question (see :func:`prompt_message`).
+    Prompts get the brand style, free-text prompts get their input caret on
+    the line below the question (see :func:`prompt_message`), and ``confirm``
+    waits for Enter after y/n instead of submitting on the keystroke.
 
     When ``questionary_style()`` returns ``None`` (e.g. test stub or missing
     optional dep) the module is passed through unchanged.
@@ -424,6 +425,11 @@ def styled_questionary(q):
 
     def _wrap(name):
         fn = getattr(q, name)
+        if name == "confirm":
+            # questionary's confirm submits on the y/n keystroke by default, so
+            # the Enter most people press next lands in the following prompt and
+            # silently accepts its default. Make y/n select and Enter submit.
+            return lambda *a, **kw: fn(*a, **{"style": style, "auto_enter": False, **kw})
         if name not in _NEXT_LINE_PROMPTS:
             return lambda *a, **kw: fn(*a, **{"style": style, **kw})
 

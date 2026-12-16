@@ -81,7 +81,6 @@ def test_confirm_with_yes_never_asks_and_a_terminal_still_does(
         (["wallet", "remove", "0xabc"], "--yes"),
         (["env", "unset", "MY_OWN_VARIABLE"], "--yes"),
         (["env", "get", "MY_OWN_VARIABLE", "--reveal"], "--yes"),
-        (["projects", "delete", "p1"], "--yes"),
         (["cron", "remove", "j1"], "--yes"),
     ],
     ids=lambda value: " ".join(value) if isinstance(value, list) else value,

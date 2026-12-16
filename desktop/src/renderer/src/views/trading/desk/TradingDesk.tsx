@@ -1,6 +1,6 @@
 import './desk.css'
 import { CandlestickChart, Lock, Unplug, Wallet as WalletIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { Button } from '~/components/ui/button'
 import { sessionPath } from '~/components/sidebar/SessionRow'
@@ -74,11 +74,6 @@ export function useDeskFrame(input: {
   const locked = Boolean(v && v.initialized && !v.unlocked)
   const ready = active && !disabled && vaultReady
   const provider: ProviderId = status.data?.provider ?? DEFAULT_PROVIDER
-  const chains = useMemo(
-    () => (status.data?.chains ?? []).map((c) => c.chainId),
-    [status.data?.chains],
-  )
-  const engineLimits = status.data?.limits ?? null
 
   const { wallets, primary, isPending: walletsPending } = useWallets(ready)
   const fullDesk = useTradingUi((s) => s.deskMode)
@@ -101,17 +96,7 @@ export function useDeskFrame(input: {
 
   const primaryWallet = wallets.find((w) => sameAddress(w.address, primary)) ?? wallets[0] ?? null
   const limits = useLimits(ready ? (primaryWallet?.address ?? null) : null)
-  const sessionCtx = useMemo(
-    () => ({
-      wallets,
-      chains,
-      limits: engineLimits
-        ? { thresholdUsd: engineLimits.approvalThresholdUsd, dailyCapUsd: engineLimits.dailyCapUsd }
-        : null,
-    }),
-    [wallets, chains, engineLimits],
-  )
-  const session = useTradingSession(sessionCtx, active)
+  const session = useTradingSession(active)
   // The one `useMissions` for the desk: the strip reads it here and the
   // chat's instruments get it through `desk`.
   const missions = useMissions(sessionKey, active)
@@ -284,7 +269,6 @@ export function useDeskFrame(input: {
     primary,
     limits: limits.data ?? null,
     missions,
-    onFirstSend: session.ensureFiled,
     onStartFresh: startFresh,
     onOpenBookTab: openBookTab,
     onSessionPending: reportPending,

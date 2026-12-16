@@ -52,7 +52,7 @@ export const useQuickAsk = create<QuickAskStore>((set) => ({
 /**
  * Where a submission goes. `new`: a fresh session (`''`, the keyless home,
  * the same path ⌘N and ⌘⇧O take). `current`: the session on screen; off a
- * chat (home, a project, the jobs sheet) the last session opened; with no
+ * chat (home, the jobs sheet) the last session opened; with no
  * session ever opened, a fresh one.
  */
 export function quickAskDestination(

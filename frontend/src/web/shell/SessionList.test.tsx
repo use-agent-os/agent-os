@@ -135,8 +135,8 @@ describe('filters and grouping', () => {
     expect(await screen.findByText('Groceries')).toBeInTheDocument()
   })
 
-  it('groups by date by default and by project on request, persisted', async () => {
-    const user = userEvent.setup()
+  it('shows formerly grouped sessions in date sections', async () => {
+    localStorage.setItem('agentos.ui.sessionGrouping', 'project')
     renderShell(
       '/home',
       shellRpc([
@@ -150,10 +150,6 @@ describe('filters and grouping', () => {
         .getAllByRole('heading', { level: 3 })
         .map((h) => h.textContent)
     expect(headings()).toEqual(['Today', 'Older'])
-    await user.click(screen.getByRole('button', { name: 'Group sessions' }))
-    await user.click(await screen.findByRole('menuitemradio', { name: 'By project' }))
-    await waitFor(() => expect(headings()).toEqual(['Alpha', 'No project']))
-    expect(localStorage.getItem('agentos.ui.sessionGrouping')).toBe('project')
   })
 })
 

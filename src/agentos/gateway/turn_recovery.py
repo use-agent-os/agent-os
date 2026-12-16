@@ -123,7 +123,6 @@ RESTART_SAFE_TOOL_ALLOW: Final = frozenset(
         # Environment reads.
         "skill_list",
         "agents_list",
-        "projects_list",
         "web_search",
     }
 )

@@ -40,7 +40,7 @@ import { Input } from '@/web/components/ui/input'
 import { connectGateway, useConnectAttempt } from '@/web/shell/connection-gate'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useRegisterFields, useReveal } from '../fields'
-import { Notice } from '../ui'
+import { CardHeader, Notice } from '../ui'
 
 // Connections › Gateway: where this browser connects, with what, and the
 // connection-level actions (new credentials, reconnect, restart).
@@ -94,17 +94,12 @@ function ConnectionDetails({ url }: { url: string }) {
   const dash = t('webSetSystem.none')
   return (
     <section aria-labelledby="gateway-details" className="set-card px-0 pb-1">
-      <header className="flex flex-wrap items-center gap-3 px-5 pb-2">
-        <span
-          aria-hidden
-          className="grid size-8 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight"
-        >
-          <Server className="size-4" />
-        </span>
-        <h2 id="gateway-details" className="set-card-title min-w-0 flex-1">
-          {t('webSetSystem.gatewayDetails')}
-        </h2>
-      </header>
+      <CardHeader
+        className="mb-0 px-5 pb-2"
+        icon={<Server />}
+        headingId="gateway-details"
+        title={t('webSetSystem.gatewayDetails')}
+      />
       <dl data-field-id="gatewayUrl" className="divide-y divide-border border-t border-border">
         <Detail
           label={t('webSetSystem.gatewayState')}
@@ -198,17 +193,11 @@ function Credentials({ url: currentUrl, defaultUrl }: { url: string; defaultUrl:
 
   return (
     <form onSubmit={onSubmit} aria-labelledby="gateway-credentials" className="set-card">
-      <header className="mb-1 flex items-start gap-3">
-        <span
-          aria-hidden
-          className="grid size-8 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight"
-        >
-          <KeyRound className="size-4" />
-        </span>
-        <h2 id="gateway-credentials" className="set-card-title mt-1">
-          {t('webSetSystem.credentials')}
-        </h2>
-      </header>
+      <CardHeader
+        icon={<KeyRound />}
+        headingId="gateway-credentials"
+        title={t('webSetSystem.credentials')}
+      />
       <div data-field-id="gatewayToken" className="set-row">
         <label htmlFor={tokenId} className="set-row-label">
           {t('webSetSystem.token')}
@@ -342,17 +331,12 @@ function Actions() {
 
   return (
     <section aria-labelledby="gateway-actions" className="set-card flex flex-col gap-3">
-      <header className="flex items-start gap-3">
-        <span
-          aria-hidden
-          className="grid size-8 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight"
-        >
-          <Power className="size-4" />
-        </span>
-        <h2 id="gateway-actions" className="set-card-title mt-1">
-          {t('webSetSystem.gatewayActions')}
-        </h2>
-      </header>
+      <CardHeader
+        className="mb-0"
+        icon={<Power />}
+        headingId="gateway-actions"
+        title={t('webSetSystem.gatewayActions')}
+      />
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="outline" onClick={reconnect}>
           <RefreshCw aria-hidden />
@@ -493,27 +477,20 @@ function PairedDevices() {
   const here = data?.devices.find((d) => d.current && d.keyFormat === 'webauthn')
   return (
     <section aria-labelledby="gateway-devices" className="set-card px-0 pb-1">
-      <header className="flex flex-wrap items-start gap-3 px-5 pb-2">
-        <span
-          aria-hidden
-          className="grid size-8 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight"
-        >
-          <Fingerprint className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h2 id="gateway-devices" className="set-card-title">
-            {t('webConnection.devicesTitle')}
-          </h2>
-          <p className="mt-0.5 text-small text-pretty text-text-muted">
-            {t('webConnection.devicesBody')}
-          </p>
-        </div>
-        {here ? (
-          <Button variant="secondary" size="sm" onClick={() => void signOut()}>
-            {t('webConnection.devicesSignOut')}
-          </Button>
-        ) : null}
-      </header>
+      <CardHeader
+        className="mb-0 px-5 pb-2"
+        icon={<Fingerprint />}
+        headingId="gateway-devices"
+        title={t('webConnection.devicesTitle')}
+        description={t('webConnection.devicesBody')}
+        actions={
+          here ? (
+            <Button variant="outline" size="sm" onClick={() => void signOut()}>
+              {t('webConnection.devicesSignOut')}
+            </Button>
+          ) : null
+        }
+      />
       {list.isError ? (
         <p className="border-t border-border px-5 pt-2.5 pb-1.5 text-small text-text-muted">
           {t('webConnection.devicesUnavailable')}

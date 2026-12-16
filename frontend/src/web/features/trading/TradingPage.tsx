@@ -19,6 +19,7 @@ import {
   useWallets,
 } from './data'
 import { AllowancesView } from './AllowancesView'
+import { AutomationsView } from './AutomationsView'
 import { HoldingsView } from './HoldingsView'
 import { HistoryView } from './HistoryView'
 import { LiquidityView } from './LiquidityView'
@@ -31,8 +32,8 @@ import { LockButton, UnlockForm } from './VaultAccess'
 import { AddWallets, VaultSetupForm, WalletsView } from './WalletsView'
 import { useCanWrite } from './writes'
 
-// The Trading page: the engine's wallets, holdings, orders, history, markets
-// and liquidity positions. It walks the same gates the desktop desk does
+// The Trading page: the engine's wallets, holdings, orders, automations,
+// history, markets and liquidity positions. It walks the same gates the desktop desk does
 // (engine on, vault created, vault unlocked, a wallet exists) and says at
 // each one why nothing shows and where to change that. For most connections
 // it is read-only and never offers the change itself. A paired browser
@@ -45,6 +46,7 @@ export type TradingView =
   | 'holdings'
   | 'swap'
   | 'orders'
+  | 'automations'
   | 'history'
   | 'markets'
   | 'liquidity'
@@ -56,6 +58,7 @@ const VIEWS: readonly { value: TradingView; key: Parameters<typeof t>[0] }[] = [
   { value: 'holdings', key: 'webTrading.viewHoldings' },
   { value: 'swap', key: 'webTrading.viewTrade' },
   { value: 'orders', key: 'webTrading.viewOrders' },
+  { value: 'automations', key: 'webTrading.automations' },
   { value: 'history', key: 'webTrading.viewHistory' },
   { value: 'markets', key: 'webTrading.viewMarkets' },
   { value: 'liquidity', key: 'webTrading.viewLiquidity' },
@@ -235,6 +238,7 @@ export function TradingPage() {
             wallets={wallets.wallets}
             wallet={wallet || undefined}
             onSubmitted={() => setView('orders')}
+            onAutomated={() => setView('automations')}
           />
         ) : view === 'allowances' && canWrite ? (
           <AllowancesView wallet={wallet || undefined} />
@@ -242,6 +246,8 @@ export function TradingPage() {
           <WalletsView wallets={wallets.wallets} vault={vault.data} />
         ) : view === 'orders' ? (
           <OrdersView wallet={wallet || undefined} />
+        ) : view === 'automations' ? (
+          <AutomationsView wallets={wallets.wallets} wallet={wallet || undefined} />
         ) : view === 'history' ? (
           <HistoryView
             wallet={wallet || undefined}

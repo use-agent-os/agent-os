@@ -498,7 +498,7 @@ export function McpSection() {
           title={t('webSetCapabilities.mcpServers')}
           actions={
             <>
-              <Button size="sm" variant="ghost" onClick={() => void refresh()}>
+              <Button size="sm" variant="outline" onClick={() => void refresh()}>
                 <RefreshCw aria-hidden className={cn(status.isFetching && 'animate-spin')} />
                 {t('webSetCapabilities.refresh')}
               </Button>

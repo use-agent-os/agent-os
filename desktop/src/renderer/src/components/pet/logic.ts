@@ -108,7 +108,7 @@ export function pointInRect(rect: DOMRect, x: number, y: number): boolean {
  * Over plain content, anywhere in its box will do. Over a control, only a
  * press on the drawn sprite counts: yielding there too made the pet
  * ungrabbable wherever every pixel is a control, such as the sidebar's
- * project and session rows. `opaque` is null when the sheet's pixels cannot
+ * session rows. `opaque` is null when the sheet's pixels cannot
  * be read; the control wins then, as it always did.
  */
 export function petClaimsPress(onControl: boolean, opaque: boolean | null): boolean {

@@ -28,26 +28,6 @@ function saveWidth(width: number): void {
   }
 }
 
-const FOLDERS_KEY = 'agentos-desktop.openFolders'
-
-function loadOpenFolders(): ReadonlySet<string> {
-  try {
-    const raw = JSON.parse(localStorage.getItem(FOLDERS_KEY) || '[]')
-    if (Array.isArray(raw)) return new Set(raw.filter((x) => typeof x === 'string'))
-  } catch {
-    /* storage unavailable or corrupt */
-  }
-  return new Set()
-}
-
-function saveOpenFolders(ids: ReadonlySet<string>): void {
-  try {
-    localStorage.setItem(FOLDERS_KEY, JSON.stringify([...ids]))
-  } catch {
-    /* storage unavailable */
-  }
-}
-
 interface UiStore {
   sidebarOpen: boolean
   sidebarWidth: number
@@ -79,15 +59,6 @@ interface UiStore {
    * once it is mounted (the sidebar may have been closed) and clears it.
    */
   searchFocusPending: boolean
-  /** Project folders currently disclosed in the sidebar. */
-  openFolders: ReadonlySet<string>
-  /**
-   * Folders whose "N more" was pressed: they list every chat, not just the
-   * preview. For this run of the app only; a relaunch starts folded.
-   */
-  expandedFolders: ReadonlySet<string>
-  /** The inline "new project" row is showing in the sidebar. */
-  creatingProject: boolean
   toggleSidebar(): void
   setSidebarWidth(width: number): void
   resetSidebarWidth(): void
@@ -113,16 +84,9 @@ interface UiStore {
   /** Show the sidebar and put the caret in its search field (⇧⌘K). */
   requestSearchFocus(): void
   clearSearchFocus(): void
-  toggleFolder(id: string): void
-  setFolderOpen(id: string, open: boolean): void
-  /** Replace the open set wholesale: the Projects header's collapse / expand all. */
-  setOpenFolders(ids: Iterable<string>): void
-  setFolderExpanded(id: string, expanded: boolean): void
-  startCreatingProject(): void
-  stopCreatingProject(): void
 }
 
-/** Chrome state. The sidebar width and open folders survive a relaunch. */
+/** Chrome state. The sidebar width survives a relaunch. */
 export const useUi = create<UiStore>((set) => ({
   sidebarOpen: true,
   sidebarWidth: loadWidth(),
@@ -135,9 +99,6 @@ export const useUi = create<UiStore>((set) => ({
   pendingPrompt: null,
   composerFocusRequest: 0,
   searchFocusPending: false,
-  openFolders: loadOpenFolders(),
-  expandedFolders: new Set(),
-  creatingProject: false,
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   setSidebarWidth: (width) => {
     const clamped = Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, width)))
@@ -220,36 +181,4 @@ export const useUi = create<UiStore>((set) => ({
   requestComposerFocus: () => set((s) => ({ composerFocusRequest: s.composerFocusRequest + 1 })),
   requestSearchFocus: () => set({ sidebarOpen: true, searchFocusPending: true }),
   clearSearchFocus: () => set({ searchFocusPending: false }),
-  toggleFolder: (id) =>
-    set((s) => {
-      const next = new Set(s.openFolders)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      saveOpenFolders(next)
-      return { openFolders: next }
-    }),
-  setFolderOpen: (id, open) =>
-    set((s) => {
-      if (s.openFolders.has(id) === open) return s
-      const next = new Set(s.openFolders)
-      if (open) next.add(id)
-      else next.delete(id)
-      saveOpenFolders(next)
-      return { openFolders: next }
-    }),
-  setOpenFolders: (ids) => {
-    const next = new Set(ids)
-    saveOpenFolders(next)
-    set({ openFolders: next })
-  },
-  setFolderExpanded: (id, expanded) =>
-    set((s) => {
-      if (s.expandedFolders.has(id) === expanded) return s
-      const next = new Set(s.expandedFolders)
-      if (expanded) next.add(id)
-      else next.delete(id)
-      return { expandedFolders: next }
-    }),
-  startCreatingProject: () => set({ creatingProject: true, sidebarOpen: true }),
-  stopCreatingProject: () => set({ creatingProject: false }),
 }))

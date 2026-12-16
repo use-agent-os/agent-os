@@ -4,7 +4,6 @@
 // menu, marks and search feed it. Pure, apart from the context the rows read.
 
 import { createContext } from 'react'
-import { sessionProjectId } from '@/views/projects/logic'
 import { filterSessions } from '@/views/sessions/logic'
 import {
   sessionParent,
@@ -31,9 +30,7 @@ export const TREE_INDENT = 12
 const listed = (row: SessionRow) => row.raw as ListedSession
 
 /**
- * A subagent's session: its row names the session that spawned it. So
- * wherever the row is drawn (under its parent, under Pinned, in another
- * project's folder, or alone when the parent is not loaded), it reads as one.
+ * A subagent's row names its parent even when drawn on its own.
  */
 export function isSubagentRow(row: SessionRow): boolean {
   return sessionParent(listed(row)) !== null
@@ -48,9 +45,7 @@ export function childLabel(row: SessionRow): string {
 }
 
 /**
- * How the tree reads a sidebar row. A child the user pinned, or filed in a
- * project other than its parent's, is shown where they put it and not under
- * the parent: nothing is drawn in two places because of the tree.
+ * Pinned rows stay at the top level.
  */
 export function sessionTreeAccess(liveIds: ReadonlySet<string>): TreeAccess<SessionRow> {
   return {
@@ -60,11 +55,7 @@ export function sessionTreeAccess(liveIds: ReadonlySet<string>): TreeAccess<Sess
     // The view menu orders the sessions; a session's subagents keep the
     // order they were spawned in, the Session tab's.
     compareChildren: (a, b) => compareSpawned(listed(a), listed(b)),
-    linked: (child, parent) => {
-      if (isPinned(child)) return false
-      const project = sessionProjectId(child.raw)
-      return !project || project === sessionProjectId(parent.raw)
-    },
+    linked: (child) => !isPinned(child),
   }
 }
 
@@ -116,7 +107,7 @@ export function buildSidebarTree(
     ? full
     : pruneSessionTree(full, (row) => marks.archived.has(row.key), access)
   const inView = (row: SessionRow) => matchesView(row, view, liveIds.has(row.key))
-  const filtering = view.status !== 'all' || view.agent !== null || view.project !== null
+  const filtering = view.status !== 'all' || view.agent !== null
   const narrowed = filtering ? filterSessionTree(kept, inView, access) : kept
   const q = query.trim()
   const shown = q

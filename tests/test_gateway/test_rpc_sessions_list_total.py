@@ -33,11 +33,9 @@ def ctx(manager) -> RpcContext:
     return context
 
 
-async def _seed(manager, count: int, *, project_id: str | None = None, prefix: str = "1111"):
+async def _seed(manager, count: int, *, prefix: str = "1111"):
     for i in range(count):
-        await manager.create(
-            f"agent:main:webchat:{prefix}{i:04d}", agent_id="main", project_id=project_id
-        )
+        await manager.create(f"agent:main:webchat:{prefix}{i:04d}", agent_id="main")
 
 
 @pytest.mark.asyncio
@@ -60,15 +58,10 @@ async def test_short_page_total_is_the_page(dispatcher, ctx, manager):
 
 
 @pytest.mark.asyncio
-async def test_project_filter_counts_only_that_project(dispatcher, ctx, manager):
-    project = await manager.create_project("main", "Research")
-    await _seed(manager, 4, project_id=project["project_id"], prefix="2222")
-    await _seed(manager, 3, prefix="3333")
-    res = await dispatcher.dispatch(
-        "r1", "sessions.list", {"limit": 2, "projectId": project["project_id"]}, ctx
-    )
-    assert len(res.payload["sessions"]) == 2
-    assert res.payload["total"] == 4
+async def test_retired_filter_never_returns_unfiltered_sessions(dispatcher, ctx, manager):
+    await _seed(manager, 2)
+    res = await dispatcher.dispatch("r1", "sessions.list", {"projectId": "retired"}, ctx)
+    assert not res.ok
 
 
 @pytest.mark.asyncio
@@ -76,7 +69,7 @@ async def test_storage_without_a_counter_reports_the_page():
     class NoCount:
         pass
 
-    assert await _sessions_total(NoCount(), 3, 3, None) == 3
+    assert await _sessions_total(NoCount(), 3, 3) == 3
 
 
 @pytest.mark.asyncio
@@ -85,7 +78,7 @@ async def test_failing_counter_reports_the_page():
         async def count_sessions(self) -> int:
             raise RuntimeError("db locked")
 
-    assert await _sessions_total(Broken(), 3, 3, None) == 3
+    assert await _sessions_total(Broken(), 3, 3) == 3
 
 
 @pytest.mark.asyncio

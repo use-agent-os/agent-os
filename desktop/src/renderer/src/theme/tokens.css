@@ -557,6 +557,47 @@
   .mac-session-item[data-menu='true'] .mac-session[data-selected='true'] {
     background: color-mix(in srgb, var(--primary) 22%, transparent);
   }
+  /* Shared by the single and bulk session delete dialogs. */
+  .mac-session-alert__overlay {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-modal);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 64px;
+    background: color-mix(in srgb, var(--background) 55%, transparent);
+    backdrop-filter: blur(2px);
+  }
+  .mac-session-alert {
+    display: flex;
+    width: 380px;
+    flex-direction: column;
+    gap: 8px;
+    padding: 20px 20px 16px;
+    border-radius: var(--radius-dialog);
+    background: var(--popover);
+    box-shadow:
+      0 0 0 0.5px var(--border),
+      0 24px 60px rgba(0, 0, 0, 0.38);
+    outline: none;
+  }
+  .mac-session-alert__title {
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .mac-session-alert__body {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--muted-foreground);
+  }
+  .mac-session-alert__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
   /* The batch delete alert: the first few titles, then what it will do. */
   .mac-bulk-body {
     display: flex;
@@ -687,20 +728,13 @@
     align-items: center;
     width: 24px;
     height: 26px;
-    padding-left: 6px;
+    padding-left: 3px;
     border-radius: 4px;
     color: var(--dim);
   }
-  /* A nested row has its whole step to the left of the avatar; a row in a
-     project folder starts 12 px further in. */
+  /* A nested row has its whole step to the left of the avatar. */
   .mac-session-item[data-depth] .mac-session-twist {
     --twist-gutter: -10px;
-  }
-  .mac-session-item[data-filed] .mac-session-twist {
-    --twist-gutter: 4px;
-  }
-  .mac-session-item[data-filed][data-depth] .mac-session-twist {
-    --twist-gutter: 2px;
   }
   /* With nothing to say, a parent's state dot steps aside for its chevron;
      a running light, an unread dot, a pin or an archive box stays. */
@@ -1171,6 +1205,43 @@
   .composer-chip:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 1px;
+  }
+  .composer-chip:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .composer-chip:disabled:hover {
+    background: transparent;
+    color: var(--muted-foreground);
+  }
+  /* Ends a voice take: the one coloured chip, so it reads as "recording". */
+  .composer-chip[data-recording='true'] {
+    background: color-mix(in srgb, var(--danger) 14%, transparent);
+    color: var(--danger);
+  }
+  /* The live waveform that stands in for the text field during a take. The
+     bars are drawn in the element's colour (VoiceWave.tsx). */
+  .composer-voice {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    height: 32px;
+    padding: 0 6px;
+    color: var(--primary);
+  }
+  .composer-voice canvas {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+    height: 24px;
+  }
+  .composer-voice__time {
+    flex-shrink: 0;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-foreground);
   }
 
   /* NSTextField / NSPopUpButton / NSSwitch. Shared by every form in the app

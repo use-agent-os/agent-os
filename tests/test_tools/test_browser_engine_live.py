@@ -203,7 +203,12 @@ async def test_action_views_batch_and_reads_on_the_real_engine() -> None:
 
     clicked = await _call(action="click", ref=grow.group(1))
     assert clicked["page"] == "changed", clicked
-    assert "Added" in _unwrap(clicked["snapshot"])
+    after = _unwrap(clicked["snapshot"])
+    assert "Added" in after
+    # A changed page can renumber its refs (the new button may take the
+    # textbox's): act on the refs of the view the action answered with.
+    name = re.search(r'textbox "Name" \[ref=(e\d+)', after)
+    assert name, after
 
     batch = await _call(
         action="batch",

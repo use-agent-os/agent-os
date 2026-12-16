@@ -1,5 +1,5 @@
-import { ArrowUpRight, ChevronDown, Copy, ShieldAlert, Terminal } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUpRight, ChevronDown, Copy, HelpCircle, ShieldAlert, Terminal } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
@@ -18,6 +18,13 @@ import {
   type Approval,
   type ApprovalAction,
 } from '@/services/approval-monitor'
+import {
+  harnessAnswerPayload,
+  harnessAnswerProblems,
+  harnessAskOf,
+  initialHarnessAnswers,
+  type HarnessAnswers,
+} from '@/services/harness-question'
 import { copyWithFallback } from '@/lib/clipboard'
 import { gate, requireConnection } from '@/lib/disabled-reason'
 import { cn } from '@/lib/utils'
@@ -28,6 +35,7 @@ import {
   useSameChat,
   useUnlockView,
 } from '@/web/features/chat/chat-unlock'
+import { HarnessQuestionFields } from './HarnessQuestionFields'
 import { useDisplayedConnection } from './use-displayed-connection'
 import { pathToSessionKey, sessionKeyToPath } from './session-url'
 import { usePhone } from './use-media-query'
@@ -69,7 +77,19 @@ export function ApprovalCard({
   // call's result. Plugin installs take no reason.
   const [reasonOpen, setReasonOpen] = useState(false)
   const [reason, setReason] = useState('')
-  const canGiveReason = (item.namespace || EXEC) !== 'plugin'
+  // A coding agent's question (ACP elicitation): answered with a form, or
+  // declined, never allowed "always" or with a reason.
+  const ask = useMemo(() => harnessAskOf(item), [item])
+  const formId = useId()
+  const [answers, setAnswers] = useState<HarnessAnswers>(() =>
+    ask?.kind === 'form' ? initialHarnessAnswers(ask.questions) : {},
+  )
+  const problems = useMemo(
+    () => (ask?.kind === 'form' ? harnessAnswerProblems(ask.questions, answers) : {}),
+    [ask, answers],
+  )
+  const answerReady = Object.keys(problems).length === 0
+  const canGiveReason = (item.namespace || EXEC) !== 'plugin' && !ask
   const ref = useRef<HTMLLIElement>(null)
   const command = approvalCommand(item)
   const gateWarning = gateWarningOf(item)
@@ -98,14 +118,16 @@ export function ApprovalCard({
     ref.current?.focus({ preventScroll: true })
   }, [highlighted])
 
-  const decide = async (action: ApprovalAction) => {
+  const decide = async (action: ApprovalAction, payload?: Record<string, unknown>) => {
     setBusy(true)
     setError(null)
     try {
       const why = action === 'deny' ? reason.trim() : ''
-      const unlocked = await (why
-        ? approvalMonitor.resolve(item, action, why)
-        : approvalMonitor.resolve(item, action))
+      const unlocked = await (payload
+        ? approvalMonitor.resolve(item, action, undefined, payload)
+        : why
+          ? approvalMonitor.resolve(item, action, why)
+          : approvalMonitor.resolve(item, action))
       if (unlocked) putStatus(unlocked)
       else if (action === 'unlock' && openKey) void refreshUnlock(rpc, openKey)
     } catch (e) {
@@ -113,6 +135,13 @@ export function ApprovalCard({
     } finally {
       setBusy(false)
     }
+  }
+
+  const sendAnswer = () => {
+    if (!ask || busy || offline.disabled || !answerReady) return
+    void (ask.kind === 'form'
+      ? decide('once', harnessAnswerPayload(ask.questions, answers))
+      : decide('once'))
   }
 
   const copy = () =>
@@ -137,13 +166,19 @@ export function ApprovalCard({
           aria-hidden
           className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-md border border-border bg-surface-2 text-text-muted [&_svg]:size-3.5"
         >
-          <Terminal />
+          {ask ? <HelpCircle /> : <Terminal />}
         </span>
         {/* w-0: the truncated lines must not set the card's min-content width,
             or a narrow host (the inbox at 360 px) is pushed off screen. */}
         <div className="w-0 min-w-0 flex-1">
-          <p className="truncate font-mono text-[13px] font-semibold tracking-tight">{tool}</p>
-          {item.agent ? (
+          {ask ? (
+            <p className="truncate text-[13px] font-semibold tracking-tight">
+              {t('webShell.questionFrom', { agent: ask.agent || t('webShell.questionAgent') })}
+            </p>
+          ) : (
+            <p className="truncate font-mono text-[13px] font-semibold tracking-tight">{tool}</p>
+          )}
+          {item.agent && !ask ? (
             <p className="truncate text-small text-text-muted">
               {t('webShell.trayAgent', { agent: item.agent })}
             </p>
@@ -165,7 +200,17 @@ export function ApprovalCard({
           </Link>
         ) : null}
       </div>
-      {command || detail ? (
+      {ask ? (
+        <HarnessQuestionFields
+          formId={formId}
+          ask={ask}
+          answers={answers}
+          problems={problems}
+          disabled={busy}
+          onChange={setAnswers}
+          onSubmit={sendAnswer}
+        />
+      ) : command || detail ? (
         <div className="group/cmd relative">
           <pre
             tabIndex={0}
@@ -214,69 +259,91 @@ export function ApprovalCard({
           className="h-8 rounded-md border border-border bg-surface-inset px-2 text-small"
         />
       ) : null}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={busy || offline.disabled}
-          onClick={() => void decide('once')}
-        >
-          {t('webShell.trayAllowOnce')}
-        </Button>
-        {offerUnlock ? (
+      {ask ? (
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button
             size="sm"
-            variant="secondary"
-            disabled={busy || offline.disabled}
-            onClick={() => void decide('unlock')}
+            variant="primary"
+            disabled={busy || offline.disabled || !answerReady}
+            onClick={sendAnswer}
           >
-            {t('webShell.trayAllowUnlock')}
+            {ask.kind === 'url' ? t('webShell.questionContinue') : t('webShell.questionSend')}
           </Button>
-        ) : null}
-        {canAlwaysAllow(item) ? (
           <Button
             size="sm"
-            variant="secondary"
+            variant="outline"
             disabled={busy || offline.disabled}
-            onClick={() => void decide('always')}
+            onClick={() => void decide('deny')}
+            className="ml-auto border-danger/50 text-danger hover:border-danger hover:bg-danger/10"
           >
-            {t('webShell.trayAlwaysAllow')}
+            {t('webShell.questionDecline')}
           </Button>
-        ) : null}
-        {canBypass(item) ? (
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button
             size="sm"
-            variant="secondary"
+            variant="primary"
             disabled={busy || offline.disabled}
-            onClick={() => void decide('bypass')}
+            onClick={() => void decide('once')}
           >
-            {t('webShell.trayBypass')}
+            {t('webShell.trayAllowOnce')}
           </Button>
-        ) : null}
-        {canGiveReason && !reasonOpen ? (
+          {offerUnlock ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy || offline.disabled}
+              onClick={() => void decide('unlock')}
+            >
+              {t('webShell.trayAllowUnlock')}
+            </Button>
+          ) : null}
+          {canAlwaysAllow(item) ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy || offline.disabled}
+              onClick={() => void decide('always')}
+            >
+              {t('webShell.trayAlwaysAllow')}
+            </Button>
+          ) : null}
+          {canBypass(item) ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy || offline.disabled}
+              onClick={() => void decide('bypass')}
+            >
+              {t('webShell.trayBypass')}
+            </Button>
+          ) : null}
+          {canGiveReason && !reasonOpen ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy || offline.disabled}
+              onClick={() => setReasonOpen(true)}
+              className="ml-auto text-text-muted hover:text-text"
+            >
+              {t('webShell.trayDenyAddReason')}
+            </Button>
+          ) : null}
           <Button
             size="sm"
-            variant="ghost"
+            variant="outline"
             disabled={busy || offline.disabled}
-            onClick={() => setReasonOpen(true)}
-            className="ml-auto text-text-muted hover:text-text"
+            onClick={() => void decide('deny')}
+            className={cn(
+              'border-danger/50 text-danger hover:border-danger hover:bg-danger/10',
+              (!canGiveReason || reasonOpen) && 'ml-auto',
+            )}
           >
-            {t('webShell.trayDenyAddReason')}
+            {t('webShell.trayDeny')}
           </Button>
-        ) : null}
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy || offline.disabled}
-          onClick={() => void decide('deny')}
-          className={cn(
-            'border-danger/50 text-danger hover:border-danger hover:bg-danger/10',
-            (!canGiveReason || reasonOpen) && 'ml-auto',
-          )}
-        >
-          {t('webShell.trayDeny')}
-        </Button>
-      </div>
+        </div>
+      )}
     </li>
   )
 }

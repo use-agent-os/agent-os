@@ -1,7 +1,7 @@
 /* Sessions: the summary line, the toolbar's filter chips, the session list
  * (a table that turns into cards in a narrow container), the bulk bar and the
  * empty state. Imported by the Sessions page only, so it ships with its lazy
- * chunk. The channel tiles use the `.pj-hue` palette from page-projects.css.
+ * chunk.
  * Durations and easings come from tokens.css; the reduced-motion rule in
  * base.css makes every animation here instant. */
 
@@ -293,8 +293,7 @@
     width: 1rem;
     height: 1rem;
   }
-  .sx-tile[data-live],
-  .sx-tile.pj-hue[data-live] {
+  .sx-tile[data-live] {
     box-shadow:
       0 0 0 2px var(--surface-0),
       0 0 0 3.5px var(--accent);
@@ -328,7 +327,7 @@
     white-space: nowrap;
   }
 
-  /* Agent and project, as quiet tags. */
+  /* Agent, as quiet tags. */
   .sx-tag {
     display: inline-flex;
     min-width: 0;
@@ -375,7 +374,7 @@
 
   /* Narrow containers (phones, a narrow window): each row becomes a card.
      Line one: checkbox, tile and title, actions. Line two: status, agent and
-     project, messages, then the time on the right. Every cell is rendered
+     messages, then the time on the right. Every cell is rendered
      once; only the layout changes. */
   @container sx-list (max-width: 46rem) {
     .sx-table,
@@ -459,7 +458,7 @@
       flex-basis: 100%;
     }
     /* Line two: status, messages, the time on the right; line three: the
-       agent and project tags. */
+       agent tags. */
     .sx-table tbody [data-col='status'] {
       order: 4;
       padding-inline-start: 0.875rem;
@@ -637,8 +636,38 @@
   .sx-meter > span {
     background: CanvasText;
   }
-  .sx-tile[data-live],
-  .sx-tile.pj-hue[data-live] {
+  .sx-tile[data-live] {
     outline: 2px solid Highlight;
+  }
+}
+
+@layer components {
+  /* ---- Tinted tiles ------------------------------------------------------ */
+  /* Channel colors selected by hueOf(). */
+  .sx-tile {
+    --channel-hue: 255;
+    color: oklch(0.84 0.11 var(--channel-hue));
+    background: oklch(0.62 0.13 var(--channel-hue) / 0.16);
+    box-shadow: inset 0 0 0 1px oklch(0.72 0.12 var(--channel-hue) / 0.2);
+  }
+  :where(:root[data-theme='light']) .sx-tile {
+    color: oklch(0.47 0.14 var(--channel-hue));
+    background: oklch(0.65 0.13 var(--channel-hue) / 0.13);
+    box-shadow: inset 0 0 0 1px oklch(0.55 0.12 var(--channel-hue) / 0.16);
+  }
+  .sx-tile[data-hue='1'] {
+    --channel-hue: 295;
+  }
+  .sx-tile[data-hue='2'] {
+    --channel-hue: 352;
+  }
+  .sx-tile[data-hue='3'] {
+    --channel-hue: 48;
+  }
+  .sx-tile[data-hue='4'] {
+    --channel-hue: 172;
+  }
+  .sx-tile[data-hue='5'] {
+    --channel-hue: 215;
   }
 }

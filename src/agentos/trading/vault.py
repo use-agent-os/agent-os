@@ -836,8 +836,19 @@ class Vault:
         index = self._read_index()
         return [self._record(raw) for raw in index.get("wallets", [])]
 
-    def primary_address(self) -> str | None:
+    def wallet_snapshot(self) -> tuple[str | None, builtins.list[WalletRecord]]:
+        """Read the primary and public wallet metadata from one index revision."""
+        if not self.initialized:
+            return None, []
         index = self._read_index()
+        return self._primary_from_index(index), [self._record(raw) for raw in index["wallets"]]
+
+    def primary_address(self) -> str | None:
+        return self._primary_from_index(self._read_index())
+
+    @staticmethod
+    def _primary_from_index(index: dict[str, Any]) -> str | None:
+
         primary = index.get("primary")
         if isinstance(primary, str) and primary:
             return checksum_address(primary)

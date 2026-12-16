@@ -885,7 +885,8 @@ REQUEST_CONTEXT_SECTION_TITLES: frozenset[str] = frozenset(
         "Memory Context",
         "Internal Event Mode",
         "Subagent Task Protocol",
-        "Project Knowledge",
+        "Project Knowledge",  # Recognize retired blocks in historical requests.
+        "Trading Context",
         "Router Control",
         "Channel Rendering",
         # Retired with plan mode. Kept so a stored session whose history still

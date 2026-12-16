@@ -124,11 +124,6 @@ ROOT_COMMANDS: dict[str, LazyCommand | None] = {
         "Migration helpers for external agent runtimes.",
     ),
     "models": LazyCommand("agentos.cli.models_cmd", "app", "Inspect available models."),
-    "projects": LazyCommand(
-        "agentos.cli.projects_cmd",
-        "app",
-        "Manage session projects (grouping + shared knowledge).",
-    ),
     "providers": LazyCommand(
         "agentos.cli.providers_cmd",
         "providers_app",

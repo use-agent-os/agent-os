@@ -119,13 +119,13 @@ function DeleteSessionsConfirm({
       describedBy={bodyId}
       onClose={onCancel}
       dismissible={!busy}
-      overlayClassName="proj-alert__overlay"
-      className="proj-alert"
+      overlayClassName="mac-session-alert__overlay"
+      className="mac-session-alert"
     >
-      <h2 id={titleId} className="proj-alert__title">
+      <h2 id={titleId} className="mac-session-alert__title">
         {t('session.bulk.delete.title').replace('{n}', String(rows.length))}
       </h2>
-      <div id={bodyId} className="proj-alert__body mac-bulk-body">
+      <div id={bodyId} className="mac-session-alert__body mac-bulk-body">
         <ul className="mac-bulk-titles">
           {named.map((r) => (
             <li key={r.key}>
@@ -143,7 +143,7 @@ function DeleteSessionsConfirm({
           </p>
         ) : null}
       </div>
-      <div className="proj-alert__actions">
+      <div className="mac-session-alert__actions">
         <Button disabled={busy} onClick={onCancel}>
           {t('session.delete.cancel')}
         </Button>

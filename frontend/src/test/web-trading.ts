@@ -2,16 +2,19 @@
 // FakeRpc that answers every read of the page's allow-list with small,
 // realistic figures, each overridable per test.
 import type {
+  Bracket,
   ChainRead,
   Entry,
   Holding,
   LpBook,
   LpPosition,
+  Mandate,
   Order,
   Portfolio,
   Token,
   Totals,
   TradingStatus,
+  Trigger,
   Wallet,
   WalletStatus,
 } from '@/views/trading/types'
@@ -270,6 +273,196 @@ export function vaultStatus(over: Partial<WalletStatus> = {}): WalletStatus {
     vaultPath: '',
     ...over,
   } as WalletStatus
+}
+
+const CARD_CHAIN = { id: 8453, key: 'base', name: 'Base', explorer: 'https://basescan.org' }
+const CARD_WALLET = { address: WALLET_A, label: 'Main', inApp: true }
+const card = (t: Token, priceUsd: number | null) => ({
+  address: t.address,
+  symbol: t.symbol,
+  decimals: t.decimals,
+  priceUsd,
+})
+
+/** A weekly ETH buy, two buys in, as `trading.dca.list` answers it. */
+export function mandate(over: Partial<Mandate> = {}): Mandate {
+  return {
+    id: 'dca_1',
+    approval: null,
+    name: 'Weekly ETH',
+    status: 'active',
+    statusReason: null,
+    chain: CARD_CHAIN,
+    wallet: CARD_WALLET,
+    token: card(ETH, 3200),
+    quote: card(USDC, 1),
+    schedule: {
+      everySeconds: 604800,
+      label: 'every week',
+      startNow: true,
+      anchorAt: null,
+      nextRunAt: '2026-11-30T10:00:00Z',
+      lastRunAt: '2026-11-23T10:00:00Z',
+    },
+    budget: {
+      usdPerRun: 50,
+      capUsd: 500,
+      spentUsd: 100,
+      reservedUsd: 0,
+      remainingUsd: 400,
+      progress: 0.2,
+    },
+    runs: { done: 2, max: 10, skipped: 1, failed: 0, attempts: 3 },
+    guards: {
+      maxPriceUsd: 3500,
+      approvalThresholdUsd: 500,
+      dailyCapUsd: 2000,
+      slippagePct: null,
+      buysNeedApproval: false,
+    },
+    acquired: {
+      amount: { raw: '32000000000000000', human: '0.032', usd: 102.4 },
+      avgPriceUsd: 3125,
+      currentPriceUsd: 3200,
+      vsAvgPct: 2.4,
+      unrealizedUsd: 2.4,
+      gasUsd: 0.04,
+    },
+    history: [
+      {
+        n: 3,
+        at: '2026-11-23T10:00:00Z',
+        manual: false,
+        status: 'filled',
+        reason: null,
+        usd: 50,
+        amount: { raw: '16000000000000000', human: '0.016', usd: 50 },
+        priceUsd: 3125,
+        orderId: 'ord_1',
+        txHash: TX_HASH,
+        explorerUrl: null,
+        gasUsd: 0.02,
+      },
+      {
+        n: 2,
+        at: '2026-11-16T10:00:00Z',
+        manual: true,
+        status: 'skipped',
+        reason: 'holds 12.5 USDC, needs 50',
+        usd: null,
+        amount: null,
+        priceUsd: null,
+        orderId: null,
+        txHash: null,
+        explorerUrl: null,
+        gasUsd: null,
+      },
+    ],
+    initiator: 'manual',
+    sessionKey: null,
+    createdAt: '2026-11-09T10:00:00Z',
+    updatedAt: '2026-11-23T10:00:00Z',
+    approvedAt: null,
+    expiresAt: null,
+    ...over,
+  }
+}
+
+/** An armed stop on ETH, as `trading.trigger.list` answers it. */
+export function trigger(over: Partial<Trigger> = {}): Trigger {
+  return {
+    id: 'trg_1',
+    approval: null,
+    name: 'Stop',
+    kind: 'sell',
+    status: 'armed',
+    statusReason: null,
+    chain: CARD_CHAIN,
+    wallet: CARD_WALLET,
+    token: card(ETH, 3200),
+    quote: card(USDC, 1),
+    condition: {
+      direction: 'below',
+      priceUsd: 3000,
+      trailPct: null,
+      fromPriceUsd: null,
+      peakPriceUsd: null,
+      stopPriceUsd: null,
+      confirmTicks: 2,
+      hits: 0,
+      label: 'under $3,000',
+    },
+    action: {
+      kind: 'sell',
+      amountUsd: null,
+      amountPct: 100,
+      amount: null,
+      estimatedUsd: 4800,
+      slippagePct: null,
+      needsApproval: false,
+      approvalThresholdUsd: 500,
+      dailyCapUsd: 2000,
+      label: 'sell 100 % of ETH → USDC',
+    },
+    market: {
+      priceUsd: 3200,
+      armedPriceUsd: 3300,
+      distancePct: -6.25,
+      checkedAt: '2026-11-23T10:00:00Z',
+      balance: null,
+    },
+    fires: [],
+    result: null,
+    validUntil: null,
+    initiator: 'manual',
+    sessionKey: null,
+    createdAt: '2026-11-20T10:00:00Z',
+    updatedAt: '2026-11-20T10:00:00Z',
+    approvedAt: null,
+    armedAt: '2026-11-20T10:00:00Z',
+    triggeredAt: null,
+    expiresAt: null,
+    bracket: null,
+    ...over,
+  }
+}
+
+/** A paused bracket on ETH, as `trading.bracket.list` answers it. */
+export function bracket(over: Partial<Bracket> = {}): Bracket {
+  const base = trigger()
+  const id = 'brk_1'
+  const name = 'ETH bracket'
+  return {
+    ...base,
+    id,
+    name,
+    kind: 'sell',
+    status: 'paused',
+    takeProfit: trigger({ id: 'trg_tp', bracket: { id, name, leg: 'tp' } }),
+    stopLoss: trigger({ id: 'trg_sl', bracket: { id, name, leg: 'sl' } }),
+    lines: {
+      takeProfitUsd: 4000,
+      stopLossUsd: 2800,
+      trailPct: null,
+      fromPriceUsd: null,
+      takeProfitLabel: 'over $4,000',
+      stopLossLabel: 'under $2,800',
+    },
+    action: { ...base.action, kind: 'sell', tpPct: null },
+    market: {
+      priceUsd: 3200,
+      armedPriceUsd: 3300,
+      checkedAt: '2026-11-23T10:00:00Z',
+      balance: null,
+      upsidePct: 25,
+      downsidePct: -12.5,
+      positionPct: 33,
+      rewardRisk: 2,
+      nearest: 'sl',
+    },
+    fired: null,
+    ...over,
+  }
 }
 
 const ENVELOPE = { version: 1, fetchedAt: '2026-11-23T10:00:00Z', warnings: [] }

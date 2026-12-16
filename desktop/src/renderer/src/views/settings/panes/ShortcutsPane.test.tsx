@@ -5,6 +5,7 @@ import { ShortcutsPane } from './ShortcutsPane'
 describe('Settings › Shortcuts', () => {
   it('lists the workspace panel, Files and Browser keys in the App group', () => {
     render(<ShortcutsPane />)
+    expect(screen.queryByText(/project brief/i)).not.toBeInTheDocument()
     const combo = (label: string) =>
       screen.getByText(label).closest('.stg-keys__row')!.querySelector('.stg-keys__combo')!
     expect(combo('Show or hide the workspace panel')).toHaveAttribute('aria-label', '⌘ \\')
@@ -12,5 +13,14 @@ describe('Settings › Shortcuts', () => {
     expect(combo('Open the browser view')).toHaveAttribute('aria-label', '⌘ ⇧ B')
     const app = screen.getByText('Show or hide the workspace panel').closest('.stg-keys')!
     expect(app).toContainElement(screen.getByText('Open the browser view'))
+  })
+
+  it('lists ⌘J, the agent switcher, in the Chat group', () => {
+    render(<ShortcutsPane />)
+    const combo = screen.getByText('Switch agent').closest('.stg-keys__row')!
+    expect(combo.querySelector('.stg-keys__combo')).toHaveAttribute('aria-label', '⌘ J')
+    expect(screen.getByText('Stop the current reply').closest('.stg-keys')).toContainElement(
+      screen.getByText('Switch agent'),
+    )
   })
 })

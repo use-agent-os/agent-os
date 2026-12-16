@@ -63,7 +63,7 @@ describe('filters', () => {
     row('agent:main:webchat:a', { display_name: 'Weekly DCA' }),
     row('agent:main:webchat:b', { derived_title: 'Plan the dca ladder' }),
     row('agent:research:webchat:dca-key'),
-    row('agent:research:telegram:x', { project_id: 'p1' }),
+    row('agent:research:telegram:x'),
   ]
 
   it('matches title, derived title or key, case-insensitively', () => {
@@ -75,16 +75,27 @@ describe('filters', () => {
     ])
   })
 
-  it('filters by agent, channel and project', () => {
+  it('matches the agent and the channel a row shows, also when its key names neither', () => {
+    const moved = row('agent:main:webchat:c', { channel: 'Telegram' })
+    const job = row('cron:digest', { agent_id: 'research' })
+    const found = (text: string) =>
+      [...rows, moved, job]
+        .filter((r) => matchesFilters(r, { ...NO_FILTERS, text }))
+        .map((r) => r.key)
+    expect(found('telegram')).toEqual(['agent:research:telegram:x', 'agent:main:webchat:c'])
+    expect(found('research')).toEqual([
+      'agent:research:webchat:dca-key',
+      'agent:research:telegram:x',
+      'cron:digest',
+    ])
+  })
+
+  it('filters by agent', () => {
     expect(
       rows.filter((r) => matchesFilters(r, { ...NO_FILTERS, agent: 'research' })),
     ).toHaveLength(2)
-    expect(
-      rows.filter((r) => matchesFilters(r, { ...NO_FILTERS, channel: 'telegram' })),
-    ).toHaveLength(1)
-    expect(rows.filter((r) => matchesFilters(r, { ...NO_FILTERS, project: 'p1' }))).toHaveLength(1)
     expect(hasActiveFilters(NO_FILTERS)).toBe(false)
-    expect(hasActiveFilters({ ...NO_FILTERS, channel: 'x' })).toBe(true)
+    expect(hasActiveFilters({ ...NO_FILTERS, agent: 'x' })).toBe(true)
   })
 })
 
@@ -130,9 +141,10 @@ describe('grouping', () => {
       row('t', { updated_at: NOW - HOUR }),
       row('o', { updated_at: NOW - 40 * 24 * HOUR }),
     ])
-    expect(groupSessions(nodes, { grouping: 'date', pins: [], now: NOW }).map((s) => s.id)).toEqual(
-      ['today', 'older'],
-    )
+    expect(groupSessions(nodes, { pins: [], now: NOW }).map((s) => s.id)).toEqual([
+      'today',
+      'older',
+    ])
   })
 
   it('places yesterday and the previous seven days', () => {
@@ -140,31 +152,9 @@ describe('grouping', () => {
     expect(dateBucket(NOW - 4 * 24 * HOUR, NOW)).toBe('previous7')
   })
 
-  it('groups by project with No project last', () => {
-    const nodes = nestSessions([
-      row('a', { project_id: 'p2' }),
-      row('b', { project_id: 'p1' }),
-      row('c'),
-    ])
-    const sections = groupSessions(nodes, {
-      grouping: 'project',
-      pins: [],
-      projects: new Map([
-        ['p1', 'Zeta'],
-        ['p2', 'Alpha'],
-      ]),
-    })
-    expect(sections.map((s) => [s.id, s.label])).toEqual([
-      ['project:p2', 'Alpha'],
-      ['project:p1', 'Zeta'],
-      ['no-project', undefined],
-    ])
-  })
-
   it('puts pins first in the user order and hides missing pins', () => {
     const nodes = nestSessions([row('A'), row('B'), row('C')])
     const sections = groupSessions(nodes, {
-      grouping: 'date',
       pins: ['B', 'missing', 'A'],
       now: NOW,
     })

@@ -151,6 +151,8 @@ The main agent delegates with `sessions_spawn`:
 | `permission_mode` | A stricter mode than the configured one for this harness (`auto`, `approve-reads`, `ask`, `deny-all`); a looser one is refused with `ACP_PERMISSION_MODE_NOT_ALLOWED`, since only you can loosen it. |
 | `resume_session_id` | Carry a closed child's harness conversation (its `acp_session_id`) into a new child. A finished or stopped child is continued with `sessions_send` to its key instead; a session key passed here is refused with that advice. |
 | `worktree`, `worktree_name`, `worktree_base_ref` | Run in a managed git worktree under `<state>/acp/worktrees/` instead of the checkout itself. The repository may ask for files and a setup command in it; see [Preparing a worktree](#preparing-a-worktree). |
+| `forward_attachments` | The files attached to the message the spawning turn answers (images, documents the user sent) go with the task. Default `true` in a chain you started yourself (console, desktop, CLI, your own direct message, and the subagents they start); default `false` for any other turn (a channel contact, an API or hook caller, an agent's connection, a scheduled job), where `true` is refused while the message has files: the agent names the files it wants in `attachments` instead. Images are sent inline as ACP image blocks; any other file is copied under `<media>/acp-attachments/<session id>/<sha256>/<name>` and sent as a `resource_link` the harness reads. Those copies belong to the harness session and are deleted with it (`sessions.delete`). `false` keeps the files back. |
+| `attachments` | Paths of more files to send with the task (relative paths are read from the agent workspace), at most 10 in all and 60 MB per spawn (with the forwarded files). A missing or protected path refuses the spawn. An image up to 10 MB is read when you spawn, after the same checks, and that copy (kept as a private file in the harness session's directory until its turn reads it, then deleted; deleted too if the spawn is stopped before its turn) is what the harness gets, whatever happens to the file later; only a regular file is read, never a link, FIFO or device; a larger image, and any other file, goes as a `resource_link` the harness opens with its own permissions. Spawns that have not started yet hold at most 256 MB of such copies across the gateway; a spawn past that is refused until earlier ones start (when spawns made at the same moment race for the last room, the one that loses starts anyway, and its harness gets `[attachment not sent: <name>]` in place of that image). A copy whose spawn is stopped while it is being written is deleted once the write ends. The copies live under `<media>/acp-attachments/<session id>/spawn/`; the cap is counted in memory, so after a crash the gateway deletes any copies left there when it starts. |
 | `setup_approval_id` | With `worktree`: the approval of the repository's setup command, after a spawn returned `approval_required` for it. Pass the same `worktree_name` too. |
 
 A harness runs on the host with its own shell and file tools, so a turn
@@ -530,8 +532,14 @@ harness (only unlocking the chat lifts that), or of a scheduled job's harness
 With `ask` and nobody able to answer (cron, unattended runs),
 `non_interactive_permissions = "fail"` fails the turn with
 `ACP_PERMISSION_PROMPT_UNAVAILABLE`; `"deny"` rejects and lets the harness
-carry on. Harness questions (ACP elicitation) go to the same queue under
-`acp_elicitation`; they are declined after 15 minutes.
+carry on. Harness questions (ACP elicitation: Claude Code's `AskUserQuestion`,
+Codex's `request_user_input`, an OpenCode form) go to the same queue under
+`acp_elicitation`; they are declined after 15 minutes. The web console's
+approval card and the desktop app's approval dialog show them as a form
+(choices, yes/no, text, numbers, a hidden field for a secret) with **Send
+answer** and **Decline**, and a browser step as its link with **Continue**;
+the answers go back with the approval as `payload: {"content": {...}}`.
+Approving without an answer to a required question declines it.
 
 `agentos acp run` has no approval surface: it uses `approve-reads` with
 reject-instead-of-ask, unless you pass `--permissions approve-all` or

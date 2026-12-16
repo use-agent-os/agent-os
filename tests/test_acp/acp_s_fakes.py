@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import os
+import threading
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from agentos.acp.types import (
@@ -53,6 +56,8 @@ class FakeRuntime:
         self.closed: list[tuple[str, bool]] = []
         self.cancelled: list[str] = []
         self.turn_cancels = 0
+        #: The ``attachments`` each ``start_turn`` was handed, in order.
+        self.turn_attachments: list[list[dict[str, Any]] | None] = []
         self.release = asyncio.Event()
         self.turn_started = asyncio.Event()
         self.config_options: list[dict[str, Any]] = [{"id": "model"}]
@@ -97,6 +102,7 @@ class FakeRuntime:
         session_key: str,
     ) -> AcpTurn:
         self.calls.append(("start_turn", text))
+        self.turn_attachments.append(attachments)
         script = self._next_script(text)
         cancelled = asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -162,3 +168,24 @@ class FakeRuntime:
 
     async def doctor(self, agent_id: str) -> dict[str, Any]:
         return {"agent_id": agent_id, "probe": "ok", "version": "fake-1"}
+
+
+#: Not a test's patched ``os.open``.
+_REAL_OPEN = os.open
+
+
+def unblock_fifo_after(path: Path, seconds: float) -> threading.Event:
+    """Open *path* for writing after *seconds*, so a reader stuck on the FIFO
+    returns and the test fails instead of hanging. Set the event to cancel."""
+    done = threading.Event()
+
+    def _writer() -> None:
+        if done.wait(seconds):
+            return
+        try:
+            os.close(_REAL_OPEN(path, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+
+    threading.Thread(target=_writer, daemon=True).start()
+    return done

@@ -358,6 +358,26 @@ What makes this safe to leave running:
   `archived`) is separate from `status`: an idle chat or a subagent that
   already reported still takes a message, a closed one refuses.
 
+### Permission Inheritance Between Sessions
+
+Does the session on the receiving end follow the permission of the session
+that started it? "Capped" means it never gets more tools, sandbox freedom or
+mode than the sender had.
+
+| Flow | Follows the parent's permission? | Example: you start at the console in `auto` | Note |
+| --- | --- | --- | --- |
+| Session → subagent | **Yes**, capped | Subagent runs in `auto` | `bypass` is passed on as `auto`. Only in a chain you started; a browser chat's runs at `ask` while the chat is locked and follows its unlock (never above `auto`) while it is unlocked; otherwise no mode |
+| Subagent → its own subagent | **Yes**, capped | `auto` at every depth | Lowered by every level in between |
+| Subagent → parent (completion wake) | **Yes** | The wake on your console runs in `auto` | Runs as the turn that spawned the child |
+| Subagent → parent (`sessions_send`, needs `peers=true`) | **No mode**, capped | No mode: `rm` or a write outside the workspace is refused | Tools capped by the subagent |
+| Subagent ↔ sibling subagent (`peers=true`) | **Yes**, capped | Sibling runs in `auto` | When both are in your chain |
+| Session → ACP harness | **Partly**: in a chain you started, in a managed worktree or an `[acp] allowed_cwds` directory | In a managed worktree or under `[acp] allowed_cwds`: `auto`. Anywhere else: `[acp] permission_mode` (default `ask`) | In a chain you started, while `[acp] owner_worktree_mode` is unset (the default), a managed worktree and an `allowed_cwds` directory follow the turn's mode. Set, it is the managed worktree's mode, and an `allowed_cwds` directory keeps `[acp] permission_mode`. An `[acp] agent_permission_modes` entry wins over both, and a gateway-wide `deny-all` over everything. Everything else follows `[acp] permission_mode` |
+| Session → another ordinary session | **No mode**, capped | No mode: `rm` or a write outside the workspace is refused | Tools capped by the sender |
+
+A gateway restart ends every chain: the turns after it run with no mode, and
+those of a browser chat's chain at Ask. Every turn in detail:
+[`approvals-and-permissions.md#what-a-turn-inherits`](approvals-and-permissions.md#what-a-turn-inherits).
+
 ### Driving Another Session's Turn
 
 A plain message waits its turn. `mode` asks for more, and

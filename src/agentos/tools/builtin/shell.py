@@ -37,6 +37,8 @@ from agentos.permission_modes import (
     Verdict,
     classify_command,
     decide,
+    irreversible_rule,
+    leaves_shell_waiting,
     mode_for_elevation,
 )
 from agentos.redact import redact_terminal_output
@@ -60,6 +62,7 @@ from agentos.sandbox.integration import (
 )
 from agentos.sandbox.policy import build_policy, select_level
 from agentos.sandbox.procio import OutputFile, read_file_capped, truncation_marker
+from agentos.sandbox.sensitive_paths import is_benign_device_path
 from agentos.sandbox.types import DenialReason, DenialResult, SandboxPolicy, SandboxRequest
 from agentos.skill_stdio import INLINE_ARTIFACT_NONCE_ENV
 from agentos.tools.authority import (
@@ -136,12 +139,9 @@ _SANDBOX_NETWORK_FAILURE_MARKERS: tuple[str, ...] = (
     "failed to resolve",
     "curl: (6)",
 )
-_NULL_SINK_PATH = "/dev/null"
-_NULL_SINK_PATHS: frozenset[str] = frozenset({"/dev/null", "nul"})
-_SHELL_NULL_REDIRECT_RE = re.compile(
-    r"""(?:(?<=^)|(?<=[\s;|&]))\d*[<>]{1,2}\s*(?:/dev/null|nul|"/dev/null"|'/dev/null'|"nul"|'nul')(?=$|[\s;|&])""",
-    re.IGNORECASE,
-)
+#: Windows' null device. The POSIX device nodes that read and write nothing
+#: are ``sensitive_paths.is_benign_device_path``'s, one list for every check.
+_WINDOWS_NULL_SINK = "nul"
 PROCESS_ACTIONS: frozenset[str] = frozenset(
     {"eof", "kill", "list", "log", "poll", "remove", "submit", "write"}
 )
@@ -183,9 +183,12 @@ class _BgSession:
     starter: tuple[ToolAuthority | None, bool] = (None, False)
     elevated: str | None = None
     action: ActionClass = ActionClass.COMMAND
-    # Input written since the last newline: the start of the line the next
-    # input completes, decided with it (``_input_refusal``).
+    # Input the shell has not run yet: what follows the last newline, or all
+    # of a command still open across lines (``_unrun_input``). The next input
+    # completes it and is decided with it (``_input_refusal``).
     pending: str = ""
+    # Input to it so far may have turned history expansion on (``_expands_history``).
+    history: bool = False
 
 
 @dataclass(frozen=True)
@@ -304,10 +307,6 @@ def _permission_mode() -> PermissionMode | None:
     return mode_for_elevation(_context_elevated_mode())
 
 
-def _without_shell_null_redirections(command: str) -> str:
-    return _SHELL_NULL_REDIRECT_RE.sub(" ", command)
-
-
 def _workdir_is_configured_workspace(workdir: str | None) -> bool:
     if not workdir:
         return False
@@ -395,9 +394,8 @@ def _shell_secret_marker(
     """The text checked, the protected path it names (if any) and its class."""
     from agentos.sandbox.sensitive_paths import sensitive_path_in_text
 
-    checked_command = _without_shell_null_redirections(command)
     include_workdir = bool(workdir) and not _workdir_is_configured_workspace(workdir)
-    checked_text = f"{workdir} {checked_command}" if include_workdir else checked_command
+    checked_text = f"{workdir} {command}" if include_workdir else command
     ctx = current_tool_context.get()
     workspace = ctx.workspace_dir if ctx is not None else None
 
@@ -463,7 +461,6 @@ def _sensitive_shell_block(
 
     mode = _permission_mode()
     checked_text, marker, action = _shell_secret_marker(command, workdir=workdir, env=env)
-    checked_command = _without_shell_null_redirections(command)
     if marker is not None and action is not None and decide(action, mode) is Verdict.DENY:
         return json.dumps(
             build_block_envelope(checked_text, marker, tool_name=tool_name),
@@ -491,7 +488,7 @@ def _sensitive_shell_block(
     # scan, mirroring the gate ``code_exec`` already applies. Without it the
     # check reads every command as if it were an upload, and ``grep "token: "``
     # or a commit message mentioning a token is refused for no gain.
-    if not _has_network_egress(checked_command):
+    if not _has_network_egress(command):
         return None
 
     for token in checked_text.split():
@@ -575,13 +572,11 @@ _TEE_PATTERN = re.compile(
 
 
 def _shell_write_targets(command: str) -> list[str]:
-    # Discarding output is not a write, so the null sink must not read as a
-    # write target -- otherwise ``> /dev/null`` alone blocks the command under
-    # workspace lockdown. Stripping the redirections first mirrors what
-    # ``_sensitive_shell_block`` already does; the trailing filter is what
-    # covers ``tee /dev/null``, where the sink arrives as an argument rather
-    # than as a redirection and so survives the stripper.
-    scanned = _FD_DUP_PATTERN.sub(" ", _without_shell_null_redirections(command))
+    # Discarding output is not a write, so a null sink or a standard stream
+    # must not read as a write target -- otherwise ``> /dev/null`` or
+    # ``tee /dev/stderr`` alone blocks the command under workspace lockdown.
+    # Which device nodes count is the protected-path scan's own list.
+    scanned = _FD_DUP_PATTERN.sub(" ", command)
     targets: list[str] = []
     for pattern in (_REDIRECTION_PATTERN, _TEE_PATTERN):
         for match in pattern.finditer(scanned):
@@ -591,7 +586,7 @@ def _shell_write_targets(command: str) -> list[str]:
     return [
         target
         for target in targets
-        if target != _NULL_SINK_PATH and target.strip("'\"").lower() not in _NULL_SINK_PATHS
+        if not is_benign_device_path(target) and target.strip("'\"").lower() != _WINDOWS_NULL_SINK
     ]
 
 
@@ -856,16 +851,49 @@ def _require_bg_session(session_id: str | None, *, standing: bool = True) -> _Bg
     return session
 
 
-#: The most a line of input to a background process may grow to before its newline:
-#: what is pending is classed again at every write, and a longer line is refused.
+#: The most input to a background process not yet run (``_BgSession.pending``)
+#: may grow to: it is classed again at every write, and more is refused.
 _MAX_PENDING_INPUT = 64 * 1024
-# A backslash-newline the shell joins: a newline after an odd number of backslashes.
-_LINE_CONTINUATION = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")
+#: Text that can start a shell which expands history (``!!``, ``^a^b``), or turn
+#: that on in one: a shell (csh, tcsh and rbash too) given an option cluster
+#: holding ``i`` or ``H`` anywhere before the next separator (``bash -i``,
+#: ``bash -O extglob -i``, ``bash --rcfile f -i``), ``set`` given ``-H``, ``-o
+#: history`` or ``-o histexpand`` among its words (``set -o errexit -o
+#: histexpand``), or a program that gives what it runs a terminal (or is zsh).
+#: Case-sensitive: ``-h`` and ``-I`` are other options, and ``grep -i`` or
+#: ``df -h`` starts no shell. A match only makes later input with a designator
+#: ask, so an operand taken for an option (``bash x.sh -i``) only asks more.
+#: Words before the option may hold redirections (``bash 2>&1 -i``, ``bash
+#: &>log -i``). They are bounded, which keeps the search linear.
+_HISTORY_ON = re.compile(
+    r"(?:^|[\s;&|(`'\"=/])(?:r?ba|da|k|mk|pdk|y|z|t?c|)sh(?:[0-9][0-9.]*)?"
+    r"\s(?:(?:[^;&|\n<>]|[<>]&?|&>){0,256}?\s)?-[A-Za-z]*[iH]"
+    r"|\bset\s(?:[^;&|\n]{0,256}?\s)?(?:-[A-Za-z]*H|-o\s+(?:history|histexpand)\b)"
+    r"|(?:^|[\s;&|(`'\"=/])(?:script|unbuffer|expect|screen|tmux|ssh|socat|zsh)(?=[\s;&|)]|$)"
+)
+#: History the shell expands before it reads the line: a ``^`` that starts a
+#: line, any ``!`` but one before a blank, ``=`` or ``(`` or ending the line
+#: (``$!`` is a variable), and a change of the characters that do it.
+_HISTORY_DESIGNATOR = re.compile(r"(?m)^\^|(?<!\$)!(?![\s=(]|$)|histchars", re.IGNORECASE)
 
 
-def _joined_lines(text: str) -> str:
-    """*text* with every line continuation joined, as ``sh`` reads it."""
-    return _LINE_CONTINUATION.sub(r"\1", text)
+def _unrun_input(text: str) -> str:
+    """What of *text*, written to a shell, it has not run yet.
+
+    The shell runs a line once it ends, unless the command on it is still open
+    (:func:`~agentos.permission_modes.leaves_shell_waiting`: a quote, a heredoc,
+    ``$(``, a backslash continuation): then it waits, and all of it is decided
+    again with the input that closes it.
+    """
+    head, newline, tail = text.rpartition("\n")
+    if not newline or leaves_shell_waiting(head + newline):
+        return text
+    return tail
+
+
+def _expands_history(session: _BgSession, text: str) -> bool:
+    """Whether *session* may expand history in *text*: started or switched so."""
+    return session.history or any(_HISTORY_ON.search(t) for t in (session.command, text))
 
 
 async def _input_refusal(
@@ -883,10 +911,12 @@ async def _input_refusal(
     same command would, for this turn, now: the starter's standing
     (:func:`_stands_for`) and a mode, looked up at this call, that allows the
     command's action (a lapsed or locked browser chat unlock included), at an
-    elevation no lower than the one it started at. A line of input is also
-    classed as a command itself (*data*, whole: the part written earlier and
-    still pending with it, and line continuations joined), so a shell does not
-    run unasked what ``exec_command`` would ask about. Otherwise it asks like a
+    elevation no lower than the one it started at. The input is also classed
+    as a command itself (*data*, whole: what was written earlier and not run
+    yet is part of it, ``_unrun_input``), so a shell does not run unasked what
+    ``exec_command`` would ask about. In a shell that may expand history
+    (``_expands_history``) input with a history designator cannot be read, so
+    it asks. Otherwise it asks like a
     command, showing *shown* and the process; with nobody to answer it is
     refused (``_check_exec_approval``). The approval is bound to the process and
     to *kind* (``write``, ``submit`` or ``eof``, with the pending line for
@@ -894,9 +924,12 @@ async def _input_refusal(
     """
     mode = _permission_mode()
     action = session.action
-    for text in (_joined_lines(data), data) if data else ():
-        if decide(action, mode) is Verdict.ALLOW:
-            action = classify_command(text, warned=False, mode=mode, secret=False)
+    if data and decide(action, mode) is Verdict.ALLOW:
+        # Until end of input, a heredoc left open waits for its delimiter.
+        unfinished = kind != "eof"
+        action = classify_command(data, warned=False, mode=mode, unfinished=unfinished)
+        if _expands_history(session, data) and _HISTORY_DESIGNATOR.search(data):
+            action = ActionClass.IRREVERSIBLE
     started_higher = elevation_rank(_context_elevated_mode()) < elevation_rank(session.elevated)
     if decide(action, mode) is Verdict.ALLOW and not started_higher:
         return None
@@ -909,6 +942,12 @@ async def _input_refusal(
             warning=(
                 f"input to the background process {session.session_id} "
                 f"`{_audit_command(session.command)}`"
+                + (
+                    ", with input written before it that the process has not run yet "
+                    "(killing and restarting the process resets it)"
+                    if session.pending
+                    else ""
+                )
             ),
             approval_id=approval_id,
             background=False,
@@ -1697,7 +1736,9 @@ async def _run_host_shell(
             report_file = (
                 files.enter_context(tempfile.TemporaryFile()) if _reap_detached_enabled() else None
             )
+            # Closed: a foreground command never reads the gateway's own input.
             subprocess_kwargs: dict[str, Any] = {
+                "stdin": asyncio.subprocess.DEVNULL,
                 "stdout": output_file,
                 "stderr": asyncio.subprocess.STDOUT,
                 "cwd": cwd,
@@ -2166,13 +2207,14 @@ async def process(
         stdin = session.process.stdin
         if stdin is None or stdin.is_closing():
             raise ToolError(f"Session stdin is closed: {session.session_id}")
-        # A line written in parts is decided whole: what is already pending,
-        # then this input.
+        # Input written in parts is decided whole: what the shell has not
+        # run yet, then this input.
         line = session.pending + data
         if len(line) > _MAX_PENDING_INPUT:
             raise ToolError(
-                f"Input line over {_MAX_PENDING_INPUT} characters without a newline: "
-                "end the line first, or write the data to a file"
+                f"Input over {_MAX_PENDING_INPUT} characters not yet run (a line "
+                "without a newline, or a quote or heredoc left open): end it first, "
+                "or write the data to a file; killing and restarting the process resets it"
             )
         refusal = await _input_refusal(session, line, approval_id, data=line, kind=action)
         if refusal is not None:
@@ -2184,7 +2226,10 @@ async def process(
             await stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as exc:
             raise ToolError(f"Session stdin is closed: {session.session_id}") from exc
-        session.pending = _joined_lines(session.pending + write_data).rpartition("\n")[2]
+        # What is not run yet and this input are one line to the shell: a
+        # switch split over writes (``bash -`` then ``i``) turns history on too.
+        session.history = _expands_history(session, session.pending + write_data)
+        session.pending = _unrun_input(session.pending + write_data)
         return json.dumps(
             {
                 "status": "written" if action == "write" else "submitted",
@@ -2714,6 +2759,21 @@ async def _check_exec_approval(
 
     if approval_id is None:
         approval_id = queue.request(namespace="exec", params=params)
+        # What made this ask, so a prompt nobody expected is a one-line lookup:
+        # the class, the card's reason (a protected path names its marker) and,
+        # for a command that cannot be undone, the pattern it matched.
+        log.info(
+            "shell_approval_requested",
+            approval_id=approval_id,
+            command=_audit_command(command),
+            tool=tool_name,
+            session_key=params["sessionKey"],
+            action=action.value,
+            reason=warning,
+            rule=irreversible_rule(command) if action is ActionClass.IRREVERSIBLE else None,
+            mode=mode.value if mode is not None else None,
+            sandbox_off=sandbox_off_requires_approval,
+        )
         if _wait_for_inline_browser_approval(background):
             try:
                 # Free this call's batch slot while the operator decides, so

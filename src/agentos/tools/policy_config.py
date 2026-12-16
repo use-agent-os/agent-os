@@ -34,10 +34,6 @@ _TOOL_GROUPS: Mapping[str, frozenset[str]] = {
             "set_status",
             "team_approvals",
             "goal",
-            "projects_create",
-            "projects_list",
-            "projects_update",
-            "projects_move_session",
         }
     ),
     "group:memory": frozenset({"memory_search", "memory_get"}),

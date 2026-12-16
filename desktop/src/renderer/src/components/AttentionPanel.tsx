@@ -15,6 +15,7 @@ import {
   type SettingsTarget,
 } from '@/lib/runtime-issues'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
+import { harnessAskOf } from '@/services/harness-question'
 import { useAttentionInbox } from '@/lib/useAttentionInbox'
 import { markActivityRead } from '@/lib/activity-sync'
 import { t as tShared } from '@/i18n'
@@ -298,26 +299,36 @@ function ApprovalRow({
         <SeenIn item={item} />
       </div>
       {item.detail ? <pre className="attn__command">{item.detail}</pre> : null}
-      {item.members.map((member) => (
-        <div key={member.id} className="attn__member" data-member-id={member.id}>
-          <SessionButton member={member} onNavigate={onNavigate} />
-          <div className="attn__buttons">
-            <Button
-              disabled={answer.disabled || busy !== null}
-              onClick={() => void resolve(member, 'deny')}
-            >
-              {t('attention.deny')}
-            </Button>
-            <Button
-              variant="primary"
-              disabled={answer.disabled || busy !== null}
-              onClick={() => void resolve(member, 'once')}
-            >
-              {t('attention.approve')}
-            </Button>
+      {item.members.map((member) => {
+        // A coding agent's question is answered with its form, in the
+        // approval dialog; approving it here would send no answer.
+        const question = member.approval ? harnessAskOf(member.approval) : null
+        return (
+          <div key={member.id} className="attn__member" data-member-id={member.id}>
+            <SessionButton member={member} onNavigate={onNavigate} />
+            <div className="attn__buttons">
+              <Button
+                disabled={answer.disabled || busy !== null}
+                onClick={() => void resolve(member, 'deny')}
+              >
+                {question ? t('attention.decline') : t('attention.deny')}
+              </Button>
+              {question ? null : (
+                <Button
+                  variant="primary"
+                  disabled={answer.disabled || busy !== null}
+                  onClick={() => void resolve(member, 'once')}
+                >
+                  {t('attention.approve')}
+                </Button>
+              )}
+            </div>
           </div>
-        </div>
-      ))}
+        )
+      })}
+      {item.members.some((m) => m.approval && harnessAskOf(m.approval)) ? (
+        <p className="attn__reason">{t('attention.answerInDialog')}</p>
+      ) : null}
       <Reason gate={answer} />
     </article>
   )

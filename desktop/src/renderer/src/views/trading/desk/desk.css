@@ -844,7 +844,7 @@
   background: var(--warn);
 }
 /* Fire now, armed: spelled out in amber — it trades at once, it is not final. */
-.trd-mctl__row .trd-mctl__confirm[data-tone='fire'] {
+:is(.trd-mctl__row, .trd-auto__foot) .trd-mctl__confirm[data-tone='fire'] {
   color: var(--warn);
   background: color-mix(in srgb, var(--warn) 14%, transparent);
 }
@@ -858,8 +858,9 @@
 .trd-strip__chip[data-kind='trigger'] {
   flex-shrink: 2;
 }
-/* Stop is final: the second click is a word, in red, where the icon was. */
-.trd-mctl__row .trd-mctl__confirm {
+/* Stop is final: the second click is a word, in red, where the icon was —
+   in a Missions row and on an Automations card alike. */
+:is(.trd-mctl__row, .trd-auto__foot) .trd-mctl__confirm {
   width: auto;
   height: 22px;
   padding: 0 8px;
@@ -870,7 +871,7 @@
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
-.trd-mctl__row .trd-mctl__confirm:focus-visible {
+:is(.trd-mctl__row, .trd-auto__foot) .trd-mctl__confirm:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 1px;
 }
@@ -3745,7 +3746,9 @@ button.trd-tool[data-tone='danger']:hover {
     margin-top: 2px;
   }
 }
-.trd-auto__foot .trd-mctl__ctl button,
+/* Icon buttons are square; an armed confirm is a word and sizes to it
+   (pinned to 24px it wrapped "Stop — click again" onto three lines). */
+.trd-auto__foot .trd-mctl__ctl button:not(.trd-mctl__confirm),
 .trd-auto__foot .trd-mctl__ctl .mac-button {
   width: 24px;
   height: 24px;

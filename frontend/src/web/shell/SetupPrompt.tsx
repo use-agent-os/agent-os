@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Sparkles, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
@@ -9,6 +9,7 @@ import { useConnection } from '@/stores/connection'
 import { buttonVariants } from '@/web/components/ui/button'
 import { UnlockBarHost } from '@/web/features/setup/UnlockBarHost'
 import { ShellBar } from './ShellBar'
+import { useShell } from './shell-store'
 
 const DISMISS_KEY = 'agentos.ui.setupPromptDismissed'
 
@@ -38,7 +39,14 @@ function FirstRunPrompt() {
     retry: false,
   })
   const incomplete = status.data?.needsOnboarding === true || status.data?.llmConfigured === false
-  if (hidden || !incomplete || pathname.startsWith('/settings/setup')) return null
+  const shown = !hidden && incomplete && !pathname.startsWith('/settings/setup')
+  // One bar at a time: while this one shows, the update notice waits.
+  const setShown = useShell((s) => s.setSetupPromptShown)
+  useEffect(() => {
+    setShown(shown)
+    return () => setShown(false)
+  }, [shown, setShown])
+  if (!shown) return null
   const dismiss = () => {
     try {
       sessionStorage.setItem(DISMISS_KEY, '1')

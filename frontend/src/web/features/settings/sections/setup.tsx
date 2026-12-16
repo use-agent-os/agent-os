@@ -1,8 +1,13 @@
 import {
   ArrowLeft,
   ArrowRight,
+  AudioLines,
+  Brain,
   Check,
   CircleDot,
+  Cpu,
+  Globe,
+  Image as ImageIcon,
   ListChecks,
   MessageSquare,
   PartyPopper,
@@ -123,7 +128,8 @@ function Stepper({ snapshot }: { snapshot: SettingsSnapshot }) {
       <div key={`${step}-body`} className="anim-enter flex flex-col gap-4">
         {step === 'provider' ? (
           <SpecForm
-            title={t('webSetConfig.provider')}
+            title={t('webSetConfig.providerCard')}
+            icon={<Cpu />}
             adapter={providerAdapter}
             snapshot={snapshot}
             recovery="llm"
@@ -134,6 +140,7 @@ function Stepper({ snapshot }: { snapshot: SettingsSnapshot }) {
           <>
             <SpecForm
               title={t('webSetConfig.webSearch')}
+              icon={<Globe />}
               adapter={searchAdapter}
               snapshot={snapshot}
               status={searchStatusText(status, config)}
@@ -141,6 +148,7 @@ function Stepper({ snapshot }: { snapshot: SettingsSnapshot }) {
             />
             <SpecForm
               title={t('webSetConfig.embedding')}
+              icon={<Brain />}
               adapter={memoryEmbeddingAdapter}
               snapshot={snapshot}
               status={memoryEmbeddingStatusText(status, config)}
@@ -148,6 +156,7 @@ function Stepper({ snapshot }: { snapshot: SettingsSnapshot }) {
             />
             <SpecForm
               title={t('webSetConfig.image')}
+              icon={<ImageIcon />}
               adapter={imageAdapter}
               snapshot={snapshot}
               status={imageGenerationStatusText(status)}
@@ -155,6 +164,7 @@ function Stepper({ snapshot }: { snapshot: SettingsSnapshot }) {
             />
             <SpecForm
               title={t('webSetConfig.audio')}
+              icon={<AudioLines />}
               adapter={audioAdapter}
               snapshot={snapshot}
               status={audioStatusText(status)}

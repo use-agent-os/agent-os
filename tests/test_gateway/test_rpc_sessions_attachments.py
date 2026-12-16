@@ -214,3 +214,44 @@ def test_attachment_with_both_data_and_file_uuid_rejected() -> None:
     item["file_uuid"] = "u-1234"
     with pytest.raises(ValueError, match=r"(both|exactly one)"):
         _validate_attachments([item])
+
+
+# ---------------------------------------------------------------------------
+# Keys only the gateway writes never survive validation.
+# ---------------------------------------------------------------------------
+
+
+def test_validation_drops_keys_only_the_gateway_writes() -> None:
+    sent = _attach(
+        "image/png",
+        b"\x89PNG\r\n\x1a\n" + b"\x00" * 8,
+        name="shot.png",
+        kind="attachment_ref",
+        scope="other-session",
+        sha256="0" * 64,
+        material_id="0" * 64,
+        store="transcript",
+        source="upload",
+        path="/elsewhere/file",
+        uri="file:///elsewhere/file",
+        _material_path="/elsewhere/file",
+        _was_staged=True,
+    )
+    [item] = _validate_attachments([sent])
+    assert set(item) == {"type", "data", "name"}
+
+
+def test_validation_drops_gateway_keys_from_an_upload_reference() -> None:
+    [item] = _validate_attachments(
+        [
+            {
+                "file_uuid": "u-1",
+                "type": "application/pdf",
+                "name": "a.pdf",
+                "kind": "attachment_ref",
+                "_material_path": "/elsewhere/file",
+                "path": "/elsewhere/file",
+            }
+        ]
+    )
+    assert set(item) == {"type", "file_uuid", "name"}

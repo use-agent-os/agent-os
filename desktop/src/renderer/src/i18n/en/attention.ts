@@ -22,6 +22,8 @@ export const attention = {
   'attention.noSession': 'No session',
   'attention.approve': 'Approve once',
   'attention.deny': 'Deny',
+  'attention.decline': 'Decline',
+  'attention.answerInDialog': 'A coding agent asks: answer it in the approval dialog.',
   'attention.reply': 'Or type a reply',
   'attention.send': 'Send',
   'attention.sendMany': 'Send to {count}',

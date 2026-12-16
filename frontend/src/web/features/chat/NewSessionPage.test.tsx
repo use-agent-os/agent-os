@@ -10,7 +10,6 @@ beforeEach(resetShellState)
 
 function newRpc(create: (p: Record<string, unknown>) => unknown) {
   return shellRpc()
-    .handle('projects.list', { projects: [{ project_id: 'p-trading', name: 'Trading' }] })
     .handle('sessions.create', create)
     .handle('chat.send', { ok: true })
     .handle('chat.history', { messages: [] })
@@ -19,40 +18,45 @@ function newRpc(create: (p: Record<string, unknown>) => unknown) {
 }
 
 describe('New session page', () => {
-  it('creates a session in the chosen project, sends the prompt and opens it', async () => {
+  it('creates a session, sends the prompt and opens it', async () => {
     const user = userEvent.setup()
     const rpc = newRpc(() => ({ key: 'agent:main:webchat:n1' }))
-    const { router } = renderShell('/new', rpc)
+    const { router } = renderShell('/new?project=legacy', rpc)
     const agent = await within(await screen.findByRole('main')).findByRole('button', {
       name: /^Agent:/,
     })
     await waitFor(() => expect(agent).toBeEnabled())
+    expect(screen.queryByRole('button', { name: /^Project:/ })).toBeNull()
+    expect(rpc.callsTo('projects.list')).toEqual([])
     await user.click(agent)
-    await user.click(await screen.findByRole('menuitemradio', { name: 'main' }))
-    const project = within(screen.getByRole('main')).getByRole('button', { name: /^Project:/ })
-    await user.click(project)
-    const menu = await screen.findByRole('menu')
-    // The current choice carries the check; the others are offered unchecked.
-    expect(within(menu).getByRole('menuitemradio', { name: 'No project' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    )
-    await user.click(within(menu).getByRole('menuitemradio', { name: 'Trading' }))
-    expect(project).toHaveAccessibleName('Project: Trading')
+    await user.click(await screen.findByRole('option', { name: /^main/ }))
     await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Plan a BTC DCA')
     await user.click(screen.getByRole('button', { name: 'Start' }))
     await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
-    expect(rpc.callsTo('sessions.create')).toEqual([{ agentId: 'main', projectId: 'p-trading' }])
+    expect(rpc.callsTo('sessions.create')).toEqual([{ agentId: 'main' }])
     expect(rpc.callsTo('chat.send')[0]).toMatchObject({
       sessionKey: 'agent:main:webchat:n1',
       message: 'Plan a BTC DCA',
     })
   })
 
+  it('shows the bare AgentOS mark, not the avatar tile, on the agent chip', async () => {
+    renderShell(
+      '/new',
+      newRpc(() => ({ key: 'k' })),
+    )
+    const agent = await within(await screen.findByRole('main')).findByRole('button', {
+      name: /^Agent:/,
+    })
+    await waitFor(() => expect(agent).toBeEnabled())
+    expect(agent.querySelector('[data-slot="agent-mark"]')).not.toBeNull()
+    expect(agent.querySelector('[data-slot="agent-avatar"]')).toBeNull()
+  })
+
   it('keeps Start disabled with its reason while defaults load', async () => {
     const rpc = newRpc(() => ({ key: 'k' })).handle('agents.list', () => new Promise(() => {}))
     renderShell('/new', rpc)
-    expect(await screen.findByText('Loading agents and projects…')).toBeInTheDocument()
+    expect(await screen.findByText('Loading agents…')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Start' })).toBeDisabled()
   })
 
@@ -125,45 +129,15 @@ describe('New session page', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Start' })).toBeEnabled())
   })
 
-  it('drops a preselected agent or project that no longer exists', async () => {
+  it('drops a preselected agent that no longer exists', async () => {
     const user = userEvent.setup()
     const rpc = newRpc(() => ({ key: 'agent:main:webchat:n2' }))
-    renderShell('/new?agent=ghost&project=deleted', rpc)
-    const project = await within(await screen.findByRole('main')).findByRole('button', {
-      name: /^Project:/,
-    })
-    await waitFor(() => expect(project).not.toBeDisabled())
-    expect(project).toHaveAccessibleName('Project: No project')
+    renderShell('/new?agent=ghost', rpc)
+    await screen.findByRole('textbox', { name: 'First message' })
     await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Hi')
     await user.click(screen.getByRole('button', { name: 'Start' }))
     await waitFor(() => expect(rpc.callsTo('sessions.create')).toHaveLength(1))
     expect(rpc.callsTo('sessions.create')[0]).toEqual({ agentId: 'main' })
-  })
-
-  it('starts a chat in a project under the agent that owns it', async () => {
-    const user = userEvent.setup()
-    const rpc = newRpc(() => ({ key: 'agent:research:webchat:n3' })).handle('projects.list', {
-      projects: [{ project_id: 'p-trading', name: 'Trading', agent_id: 'research' }],
-    })
-    renderShell('/new?project=p-trading', rpc)
-    const agent = await within(await screen.findByRole('main')).findByRole('button', {
-      name: /^Agent:/,
-    })
-    await waitFor(() => expect(agent).toHaveAccessibleName('Agent: research'))
-    await user.click(agent)
-    expect(await screen.findByRole('menuitemradio', { name: 'research' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    )
-    await user.keyboard('{Escape}')
-    await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Hi')
-    await user.click(screen.getByRole('button', { name: 'Start' }))
-    await waitFor(() =>
-      expect(rpc.callsTo('sessions.create')[0]).toEqual({
-        agentId: 'research',
-        projectId: 'p-trading',
-      }),
-    )
   })
 
   it('prefills the first message from ?prompt= and drops it from the address', async () => {
@@ -204,6 +178,93 @@ describe('New session page', () => {
     await user.type(prompt, 'Hello{Enter}')
     await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n4'))
     expect(rpc.callsTo('chat.send')[0]).toMatchObject({ message: 'Hello' })
+  })
+})
+
+describe('New session page model route', () => {
+  const N1 = 'agent:main:webchat:n1'
+
+  function routingRpc() {
+    return newRpc(() => ({ key: N1 }))
+      .handle('router.hold.get', {
+        enabled: true,
+        provider: 'openrouter',
+        hold: null,
+        tiers: [{ tier: 'c3', model: 'big/model' }],
+      })
+      .handle('models.list', [{ id: 'acme/fast', name: 'Acme Fast' }])
+      .handle('router.hold.set', {})
+      .handle('router.hold.clear', { cleared: true })
+  }
+  const routeChip = () =>
+    within(screen.getByRole('main')).findByRole('button', { name: /^Model route:/ })
+  const pick = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+    const chip = await routeChip()
+    await waitFor(() => expect(chip).toBeEnabled())
+    await user.click(chip)
+    await user.click(await screen.findByRole('option', { name }))
+  }
+  const methods = (rpc: ReturnType<typeof routingRpc>) =>
+    rpc.calls.map((c) => c.method).filter((m) => /^(router\.hold\.(set|clear)|chat\.send)$/.test(m))
+
+  it('pins the chosen model on the new session before the first message', async () => {
+    const user = userEvent.setup()
+    const rpc = routingRpc()
+    const { router } = renderShell('/new', rpc)
+    await pick(user, 'Acme Fast')
+    expect(await routeChip()).toHaveAccessibleName('Model route: Pinned: acme/fast')
+    // There is no session to pin yet.
+    expect(methods(rpc)).toEqual([])
+    await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Hi')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
+    expect(methods(rpc)).toEqual(['router.hold.set', 'chat.send'])
+    expect(rpc.callsTo('router.hold.set')).toEqual([{ key: N1, model: 'acme/fast' }])
+  })
+
+  it('leaves the route alone when none was chosen', async () => {
+    const user = userEvent.setup()
+    const rpc = routingRpc()
+    const { router } = renderShell('/new', rpc)
+    await waitFor(async () => expect(await routeChip()).toBeEnabled())
+    await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Hi')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
+    expect(methods(rpc)).toEqual(['chat.send'])
+  })
+
+  it('sends nothing when the gateway refuses the route, and keeps the message', async () => {
+    const user = userEvent.setup()
+    const rpc = routingRpc().handle('router.hold.set', () => {
+      throw new Error('unknown tier')
+    })
+    renderShell('/new', rpc)
+    await pick(user, 'c3 · big/model')
+    await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Hi')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('unknown tier')
+    expect(rpc.callsTo('router.hold.set')).toEqual([{ key: N1, tier: 'c3' }])
+    expect(rpc.callsTo('chat.send')).toEqual([])
+    expect(screen.getByRole('textbox', { name: 'First message' })).toHaveValue('Hi')
+  })
+
+  it('takes the pin off again when a retry goes back to the automatic route', async () => {
+    const user = userEvent.setup()
+    let attempts = 0
+    const rpc = routingRpc().handle('chat.send', () => {
+      if (++attempts === 1) throw new Error('provider down')
+      return { ok: true }
+    })
+    const { router } = renderShell('/new', rpc)
+    await pick(user, 'c3 · big/model')
+    await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Hi')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+    await pick(user, 'Default model')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
+    expect(methods(rpc)).toEqual(['router.hold.set', 'chat.send', 'router.hold.clear', 'chat.send'])
+    expect(rpc.callsTo('router.hold.clear')).toEqual([{ key: N1 }])
   })
 })
 
@@ -270,27 +331,6 @@ describe('New session page on a paired browser', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
     expect(rpc.callsTo('sessions.create')).toHaveLength(1)
     expect(rpc.callsTo('chat.send')[0]).toMatchObject({ sessionKey: N1 })
-  })
-
-  it('locks the chat it made ahead when the project changes, and Start makes another', async () => {
-    const user = userEvent.setup()
-    const rpc = lockingRpc()
-    const { router } = renderShell('/new', rpc)
-    await user.click(await chip())
-    await waitFor(async () => expect(await chip()).toHaveTextContent(/Unlocked/))
-
-    await user.click(within(screen.getByRole('main')).getByRole('button', { name: /^Project:/ }))
-    await user.click(await screen.findByRole('menuitemradio', { name: 'Trading' }))
-    await waitFor(() => expect(rpc.callsTo('chat.lock')).toEqual([{ sessionKey: N1 }]))
-    await waitFor(async () => expect(await chip()).toHaveTextContent('LockedUnlock'))
-
-    await user.type(screen.getByRole('textbox', { name: 'First message' }), 'Plan a BTC DCA')
-    await user.click(screen.getByRole('button', { name: 'Start' }))
-    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n2'))
-    expect(rpc.callsTo('sessions.create')).toEqual([
-      { agentId: 'main' },
-      { agentId: 'main', projectId: 'p-trading' },
-    ])
   })
 
   it('offers no unlock off a browser passkey session', async () => {

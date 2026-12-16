@@ -553,6 +553,46 @@
   .chat-composer-input::placeholder {
     color: var(--text-muted);
   }
+  /* A voice take stands in for the field; `display: block` above would
+     otherwise beat the attribute. */
+  .chat-composer-input[hidden] {
+    display: none;
+  }
+  /* The live waveform of a voice take, in the field's place. Its height is
+     set to the field's (voice.tsx); one row is the fallback. The bars are
+     drawn in this element's colour. */
+  .chat-voice {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    height: calc(var(--text-prose) * 1.6 + 20px);
+    padding: 14px 18px 6px;
+    color: var(--accent);
+  }
+  .chat-voice > canvas {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+    height: 100%;
+  }
+  /* The new-session card has a taller field: a bigger wave, not a stretched one. */
+  .chat-composer[data-size='hero'] .chat-voice {
+    padding: 20px 22px 8px;
+  }
+  .chat-composer[data-size='hero'] .chat-voice > canvas {
+    height: 40px;
+  }
+  /* A field grown to several lines keeps its height; the wave does not grow with it. */
+  .chat-voice > canvas {
+    max-height: 40px;
+  }
+  .chat-voice-time {
+    flex-shrink: 0;
+    font-size: var(--text-small);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+  }
   /* The prompt field with a small leading glyph (the new-session card). */
   .chat-composer-field {
     position: relative;
@@ -644,7 +684,7 @@
     animation: agentos-fade-in var(--duration-fast) var(--ease-out) both;
   }
 
-  /* ---- Toolbar chips (agent, project, model route) --------------------- */
+  /* ---- Toolbar chips (agent, model route) --------------------- */
 
   /* The pills follow the text-size preference with the prompt they sit
    * under (--text-scale; the floor stays 12px). */
@@ -721,23 +761,6 @@
       max-width: 6rem;
     }
   }
-  /* An unset chip (no project) folds to its icon on phones, so the agent's
-   * name keeps its room. The label still describes the button. */
-  @media (max-width: 639px) {
-    .chat-tool-chip[data-empty] {
-      padding-inline: 0;
-      width: 32px;
-      justify-content: center;
-    }
-    .chat-tool-chip[data-empty] > :not(svg:first-child) {
-      display: none;
-    }
-  }
-  @media (max-width: 639px) and (pointer: coarse) {
-    .chat-tool-chip[data-empty] {
-      width: 44px;
-    }
-  }
   @media (max-width: 400px) {
     .chat-tool-chip-chevron {
       display: none;
@@ -759,6 +782,7 @@
   /* A labelled action pill (attach): no chevron, a little more
    * room on the label side. */
   .chat-tool-action {
+    flex-shrink: 0;
     padding-inline: 9px 11px;
   }
   /* A pressed toggle reads as on: accent icon, a lime-tinted rim. */
@@ -771,11 +795,8 @@
     color: var(--accent);
   }
   /* The lock chip: its state, then its action in the accent. Unlocked
-   * reads as on, like a pressed toggle. In a narrow composer the state
-   * folds to the icon (and the minutes left, while unlocked). */
-  .chat-unlock {
-    flex-shrink: 0;
-  }
+   * reads as on, like a pressed toggle. In a narrow composer it folds to
+   * the lock icon in the accent (and the minutes left, while unlocked). */
   .chat-unlock-action {
     color: var(--accent);
   }
@@ -791,7 +812,16 @@
     display: none;
   }
   @container composer (max-width: 640px) {
-    .chat-unlock > .chat-unlock-state {
+    .chat-unlock {
+      min-width: var(--chip-size);
+      justify-content: center;
+      padding-inline: 9px;
+    }
+    .chat-unlock > svg {
+      color: var(--accent);
+    }
+    .chat-unlock > .chat-unlock-state,
+    .chat-unlock > .chat-unlock-action {
       display: none;
     }
     .chat-unlock > .chat-unlock-short {
@@ -803,18 +833,59 @@
   /* Collapsible pills fold to a round icon in a narrow composer (a phone,
    * or the thread beside an open side panel), before their labels clip. */
   @container composer (max-width: 640px) {
-    .chat-tool-action[data-collapse] {
+    .chat-tool-chip[data-collapse] {
       width: var(--chip-size);
+      flex-shrink: 0;
       padding-inline: 0;
       justify-content: center;
     }
-    .chat-tool-action[data-collapse] > .chat-tool-chip-label {
+    .chat-tool-chip[data-collapse] > :is(.chat-tool-chip-label, .chat-tool-chip-chevron) {
       display: none;
+    }
+    /* An agent's own avatar is the whole circle, not a tile inside it. The
+     * circle lies within the drawing's rounded square, so it clips no face. */
+    .chat-tool-chip[data-collapse][data-face='avatar'] {
+      border-width: 0;
+    }
+    .chat-tool-chip[data-collapse][data-face='avatar'] > [data-slot='subagent-avatar'] {
+      width: 100%;
+      height: auto;
+      border-radius: 9999px;
     }
   }
   @media (pointer: coarse) {
-    .chat-tool-action[data-collapse] {
+    .chat-tool-chip[data-collapse] {
       min-width: 44px;
+    }
+  }
+  /* The hero's row has the most chips: its lock chip is the accent lock icon
+   * at any width (with the minutes left while unlocked, where there is room),
+   * so the names beside it keep theirs. The smallest phones (320px) close the
+   * gaps: six 44px targets just fit. */
+  .chat-composer[data-size='hero'] .chat-unlock {
+    min-width: var(--chip-size);
+    justify-content: center;
+    padding-inline: 9px;
+  }
+  .chat-composer[data-size='hero'] .chat-unlock > svg {
+    color: var(--accent);
+  }
+  .chat-composer[data-size='hero'] .chat-unlock > :is(.chat-unlock-state, .chat-unlock-action) {
+    display: none;
+  }
+  .chat-composer[data-size='hero'] .chat-unlock > .chat-unlock-short {
+    display: inline;
+    font-variant-numeric: tabular-nums;
+  }
+  @container composer (max-width: 640px) {
+    .chat-composer[data-size='hero'] .chat-unlock > .chat-unlock-short {
+      display: none;
+    }
+  }
+  @container composer (max-width: 310px) {
+    .chat-composer[data-size='hero'] .chat-toolbar {
+      gap: 2px;
+      padding-inline: 4px;
     }
   }
 
@@ -848,6 +919,17 @@
   }
   .chat-tool-icon:active {
     scale: 0.95;
+  }
+  .chat-tool-icon:disabled {
+    opacity: 0.45;
+    cursor: default;
+    pointer-events: none;
+  }
+  /* Keeps a voice take: the one coloured control, so it reads as "recording". */
+  .chat-tool-icon[data-voice='keep'] {
+    border-color: color-mix(in oklab, var(--danger), transparent 55%);
+    background: color-mix(in oklab, var(--danger), transparent 86%);
+    color: var(--danger);
   }
   .chat-tool-icon[data-state='open'] {
     border-color: color-mix(in oklab, var(--accent), transparent 55%);
@@ -1035,6 +1117,30 @@
     width: 28px;
     justify-content: center;
     padding-inline: 0;
+  }
+  /* The agent chip folds to a circle where its name is hidden (the name shows
+   * from `@lg/chat`), with the avatar as the whole circle, as in the composer. */
+  @container chat (width < 32rem) {
+    .chat-meta-chip[data-collapse] {
+      width: 28px;
+      flex-shrink: 0;
+      justify-content: center;
+      padding-inline: 0;
+    }
+    .chat-meta-chip[data-collapse] > svg {
+      display: none;
+    }
+    .chat-meta-chip[data-collapse][data-face='avatar'] {
+      border-width: 0;
+    }
+    .chat-meta-chip[data-collapse][data-face='avatar'] > span:first-child {
+      width: 100%;
+    }
+    .chat-meta-chip[data-collapse][data-face='avatar'] [data-slot='subagent-avatar'] {
+      width: 100%;
+      height: auto;
+      border-radius: 9999px;
+    }
   }
   .chat-id-chip {
     font-family: var(--font-mono);

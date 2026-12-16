@@ -28,7 +28,7 @@ import { useConfigEditor } from '../config-editor'
 import type { ConfigEditor } from '../config-editor'
 import { ConfigField, useRegisterFields } from '../fields'
 import { SaveBar } from '../SaveBar'
-import { Disclosure, Notice } from '../ui'
+import { CardHeader, Disclosure, Notice } from '../ui'
 
 const RememberedBrowsers = lazy(async () => ({
   default: (await import('@/web/features/setup/RememberedBrowsers')).RememberedBrowsers,
@@ -142,11 +142,12 @@ function PermissionModeSetting({
       data-field-id={MODE_PATH}
       className="set-card flex flex-col gap-3"
     >
-      <SectionHeader
-        id="approvals-mode"
+      <CardHeader
+        headingId="approvals-mode"
         title={t('webSetAccess.apModeTitle')}
         description={t('webSetAccess.apModeHelp')}
         icon={<SlidersHorizontal />}
+        className="mb-0"
       />
       <ChoiceGroup
         name="permission-mode"
@@ -170,6 +171,50 @@ function PermissionModeSetting({
         </Notice>
       ) : null}
     </section>
+  )
+}
+
+const AUTO_APPLY_PATH = 'setup.auto_apply'
+const AUTO_APPLY_DEFAULT = 'operator'
+
+function autoApplyChoices(): Choice[] {
+  return [
+    {
+      value: 'operator',
+      label: t('webSetup.autoApplyOperator'),
+      desc: t('webSetup.autoApplyOperatorDesc'),
+    },
+    { value: 'all', label: t('webSetup.autoApplyAll'), desc: t('webSetup.autoApplyAllDesc') },
+    {
+      value: 'never',
+      label: t('webSetup.autoApplyNever'),
+      desc: t('webSetup.autoApplyNeverDesc'),
+    },
+  ]
+}
+
+/** `setup.auto_apply` as three cards, like the permission mode above it. */
+function AutoApplySetting({ editor, disabled }: { editor: ConfigEditor; disabled: boolean }) {
+  const raw = editor.value(AUTO_APPLY_PATH)
+  const value = typeof raw === 'string' && raw ? raw : AUTO_APPLY_DEFAULT
+  const error = editor.state.kind === 'invalid' ? editor.state.fields[AUTO_APPLY_PATH] : undefined
+  return (
+    <div data-field-id={AUTO_APPLY_PATH} className="flex flex-col gap-2 pt-2 pb-2">
+      <ChoiceGroup
+        name="setup-auto-apply"
+        label={t('webSetup.autoApplyLabel')}
+        choices={autoApplyChoices()}
+        value={value}
+        disabled={disabled}
+        tone={(v) => (v === 'all' ? 'warn' : 'ok')}
+        onChange={(next) => editor.set(AUTO_APPLY_PATH, next)}
+      />
+      {error ? (
+        <Notice role="alert" tone="danger" className="text-small">
+          {error}
+        </Notice>
+      ) : null}
+    </div>
   )
 }
 
@@ -267,20 +312,13 @@ export function ApprovalsSection() {
     <div className="flex flex-col gap-6">
       <PermissionModeSetting editor={editor} write={write} disabled={configDisabled} />
       <section aria-labelledby="approvals-setup" className="set-card flex flex-col pb-2">
-        <SectionHeader
-          id="approvals-setup"
+        <CardHeader
+          headingId="approvals-setup"
           title={t('webSetup.autoApplyTitle')}
+          description={t('webSetup.autoApplyLabel')}
           icon={<Zap />}
-          className="mb-1"
         />
-        <ConfigField
-          editor={editor}
-          path="setup.auto_apply"
-          label={t('webSetup.autoApplyLabel')}
-          help={t('webSetup.autoApplyHelp')}
-          type={{ kind: 'enum', options: ['operator', 'all', 'never'] }}
-          disabled={configDisabled}
-        />
+        <AutoApplySetting editor={editor} disabled={configDisabled} />
         <ConfigField
           editor={editor}
           path="setup.console_remember_days"
@@ -291,11 +329,10 @@ export function ApprovalsSection() {
         />
       </section>
       <section aria-labelledby="approvals-remembered" className="set-card flex flex-col gap-2 pb-3">
-        <SectionHeader
-          id="approvals-remembered"
+        <CardHeader
+          headingId="approvals-remembered"
           title={t('webSetup.rememberedHeading')}
           icon={<ShieldCheck />}
-          className="mb-1"
         />
         <Suspense fallback={null}>
           <RememberedBrowsers />

@@ -36,7 +36,7 @@ function Where() {
 
 /** The rows as the sidebar lists them; SessionList publishes the same order. */
 function mount({ rows = ROWS, path = '/sessions' }: { rows?: SessionRow[]; path?: string } = {}) {
-  useSessionSelection.getState().setVisible(rows.map((r) => ({ row: r, nested: false })))
+  useSessionSelection.getState().setVisible(rows)
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
   })
@@ -66,7 +66,7 @@ function selected(): string[] {
   return [...useSessionSelection.getState().keys].sort()
 }
 
-/** Answer `sessions.delete` with `reply`; everything else (the project list) with nothing. */
+/** Answer `sessions.delete` with `reply`; everything else with nothing. */
 function gateway(reply: unknown) {
   rpcCall.mockImplementation((method: string) =>
     method === 'sessions.delete' ? Promise.resolve(reply) : Promise.resolve({}),
@@ -174,11 +174,7 @@ describe('SessionRowLink: the menu for a selection', () => {
     for (const r of [A, B, C]) fireEvent.click(link(r), { metaKey: true })
     fireEvent.contextMenu(link(A))
     expect(screen.getByRole('menuitem', { name: 'Delete 3 sessions…' })).toBeInTheDocument()
-    act(() =>
-      useSessionSelection
-        .getState()
-        .setVisible([A, B, D, E].map((r) => ({ row: r, nested: false }))),
-    )
+    act(() => useSessionSelection.getState().setVisible([A, B, D, E]))
     expect(screen.getByRole('menuitem', { name: 'Delete 2 sessions…' })).toBeInTheDocument()
   })
 
@@ -315,6 +311,7 @@ describe('SessionRowLink: deleting one row', () => {
     fireEvent.contextMenu(link(B))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete…' }))
     const alert = screen.getByRole('alertdialog', { name: 'Delete this session?' })
+    expect(alert).toHaveClass('mac-session-alert')
     fireEvent.click(within(alert).getByRole('button', { name: 'Delete' }))
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
