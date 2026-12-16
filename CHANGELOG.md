@@ -21,6 +21,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the gateway never sent them. The same list is exported as
   `src/agentos/gateway/contract/schema/_events.json`. A client that reads the
   list to decide what to listen for sees the new names.
+- Deferred tool loading. `browser` is no longer deferred: when it is enabled
+  and `agent-browser` is installed it is in the request from the first turn,
+  subagents included. The stock gateway now defers 30 rarely used builtins.
+  This reduces a request from 70 to 41 tool schemas (69 to 40 on a gateway
+  where `browser` is hidden: not installed, disabled, or attach mode not
+  confirmed).
+- **Browser: unconfirmed attach mode hides the tool.** With `browser.cdp_port`
+  set and `attach_confirmed` not, the `browser` tool is no longer offered to
+  the model (every call was refused). `agentos doctor` reports
+  `browser.attach.unconfirmed`, and the web console's Browser tab still names
+  the setting.
+
+### Fixed
+- **Browser: the tool can be called under the Claude Code CLI provider and by
+  subagents.** That CLI keeps the tool list it started with, so `browser`,
+  loaded mid-turn with `tool_search`, was refused with "No such tool"; a
+  subagent has one turn and never reached it.
 
 ## [2026.12.16.post1] - 2026-12-16
 

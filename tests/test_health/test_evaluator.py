@@ -40,6 +40,19 @@ def test_browser_evaluator_ready_when_binary_present() -> None:
     assert findings[0].id == "browser.ready"
 
 
+def test_browser_evaluator_unconfirmed_attach_names_the_setting() -> None:
+    payload = {"enabled": True, "binaryPresent": True, "attachMode": True}
+    findings = evaluate_browser({**payload, "attachConfirmed": False})
+    finding = findings[0]
+    assert finding.id == "browser.attach.unconfirmed"
+    assert finding.severity == "warn"
+    assert any("attach_confirmed = true" in (step.detail or "") for step in finding.fix_steps)
+
+    assert evaluate_browser({**payload, "attachConfirmed": True})[0].id == "browser.ready"
+    # A payload from before the key existed keeps its old reading.
+    assert evaluate_browser(payload)[0].id == "browser.ready"
+
+
 def _impact(finding) -> str:
     return finding.to_dict()["readinessImpact"]
 

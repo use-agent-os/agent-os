@@ -63,6 +63,7 @@ _active_enabled: bool = True
 _active_headless: bool = True
 _active_binary_path: str = ""
 _active_cdp_port: int = 0
+_active_attach_confirmed: bool = False
 _active_persist_profile: bool = False
 _active_session_ttl_minutes: int = DEFAULT_SESSION_TTL_MINUTES
 _active_max_sessions: int = DEFAULT_MAX_SESSIONS
@@ -79,6 +80,7 @@ def configure_browser(config: Any | None = None) -> None:
     global _active_enabled, _active_headless, _active_binary_path, _active_cdp_port
     global _active_persist_profile, _active_session_ttl_minutes, _active_max_sessions
     global _active_allowed_domains, _active_tab_indicator, _resolved_binary, _binary_resolved
+    global _active_attach_confirmed
 
     def _get(name: str, default: Any) -> Any:
         if config is None:
@@ -94,6 +96,7 @@ def configure_browser(config: Any | None = None) -> None:
     _active_headless = bool(_get("headless", True))
     _active_binary_path = str(_get("binary_path", "")).strip()
     _active_cdp_port = int(_get("cdp_port", 0) or 0)
+    _active_attach_confirmed = bool(_get("attach_confirmed", False))
     _active_persist_profile = bool(_get("persist_profile", False))
     _active_session_ttl_minutes = max(
         1, int(_get("session_ttl_minutes", DEFAULT_SESSION_TTL_MINUTES))
@@ -253,10 +256,15 @@ def browser_available() -> bool:
 
     Called every time the tool surface is rebuilt (see
     :mod:`agentos.tools.policy_runtime`), so it stays local: enabled + a
-    resolvable binary. A broken binary surfaces as a call error, better than a
-    tool that vanishes mid-session.
+    resolvable binary, and in attach mode (``browser.cdp_port`` set) the
+    operator's ``browser.attach_confirmed`` consent. Without that consent every
+    call would be refused, so the tool is hidden instead; the operator's
+    browser view and ``agentos doctor`` name the setting. A broken binary
+    surfaces as a call error, better than a tool that vanishes mid-session.
     """
     if not _active_enabled:
+        return False
+    if _active_cdp_port > 0 and not _active_attach_confirmed:
         return False
     try:
         return resolve_binary() is not None
@@ -271,6 +279,11 @@ def is_attach_mode() -> bool:
 
 def configured_cdp_port() -> int:
     return _active_cdp_port
+
+
+def attach_confirmed() -> bool:
+    """Whether the operator consented to driving their own Chrome (attach mode)."""
+    return _active_attach_confirmed
 
 
 def persist_profile_enabled() -> bool:
@@ -289,6 +302,7 @@ def browser_doctor_status() -> dict[str, Any]:
         "binaryPresent": binary is not None,
         "binaryPath": binary or "",
         "attachMode": is_attach_mode(),
+        "attachConfirmed": _active_attach_confirmed,
         "cdpPort": _active_cdp_port,
         "installHint": _install_hint(),
     }
@@ -850,6 +864,7 @@ async def _suppress_wait(proc: asyncio.subprocess.Process) -> None:
 
 __all__ = [
     "BrowserSession",
+    "attach_confirmed",
     "browser_available",
     "browser_doctor_status",
     "clear_left_tabs",
