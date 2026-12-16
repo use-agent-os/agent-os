@@ -26,7 +26,6 @@ import { useSessionTree } from '~/stores/session-tree'
 import { useSessionView } from '~/stores/session-view'
 import { isPinned, type SessionRow } from '~/stores/sessions'
 import { fill } from '~/views/files/text'
-import { SESSION_DRAG_TYPE } from '~/views/projects/logic'
 import { noteLabel, statusLabel, subagentCount } from '~/views/session/logic'
 import { SubagentAvatar } from '~/views/session/SubagentAvatar'
 import { useSessionActions } from './session-actions'
@@ -52,8 +51,8 @@ const STATUS_ICON = {
 } as const
 
 /**
- * One session row. Draggable so it can be filed into a project folder;
- * right-click (or the "…" that appears on hover) opens its menu; "Rename…"
+ * One session row.
+ * Right-click (or the "…" that appears on hover) opens its menu; "Rename…"
  * turns the title into a field in place. The dot at the left is the state:
  * a pin, an archive box, a breathing light while a turn runs. Cmd-click and
  * Shift-click select rows instead of opening them; right-clicking inside a
@@ -67,19 +66,11 @@ const STATUS_ICON = {
  * label the Session tab gives it, its state as an icon and in words, and
  * the unread dot on the avatar's corner; its age is in the tooltip, the
  * room it took is the label's:
- * under its parent, and just the same where it is drawn alone (pinned, filed
- * in another project, its parent not loaded). Right Arrow opens a row and
+ * under its parent, and where drawn alone (pinned or without its parent).
+ * Right Arrow opens a row and
  * then steps into it, Left Arrow closes it or steps out to its parent.
  */
-export function SessionRowLink({
-  row,
-  nested = false,
-  depth = 0,
-}: {
-  row: SessionRow
-  nested?: boolean
-  depth?: number
-}) {
+export function SessionRowLink({ row, depth = 0 }: { row: SessionRow; depth?: number }) {
   const tree = useContext(SidebarTreeContext)
   const node = tree?.byKey.get(row.key)
   const held = tree?.forced.has(row.key) ?? false
@@ -103,7 +94,7 @@ export function SessionRowLink({
       : null
   return (
     <>
-      <SessionRowItem row={row} nested={nested} depth={depth} name={name} kids={kids} />
+      <SessionRowItem row={row} depth={depth} name={name} kids={kids} />
       {node && kids?.open ? (
         <div
           id={groupId}
@@ -112,7 +103,7 @@ export function SessionRowLink({
           aria-label={fill(t('session.tree.group'), { name })}
         >
           {node.children.map((kid) => (
-            <SessionRowLink key={kid.row.key} row={kid.row} nested={nested} depth={depth + 1} />
+            <SessionRowLink key={kid.row.key} row={kid.row} depth={depth + 1} />
           ))}
         </div>
       ) : null}
@@ -134,13 +125,11 @@ interface RowKids {
 /** The row itself: `SessionRowLink` without the group beneath it. */
 function SessionRowItem({
   row,
-  nested,
   depth,
   name,
   kids,
 }: {
   row: SessionRow
-  nested: boolean
   depth: number
   /** The title, or a subagent's label. */
   name: string
@@ -267,7 +256,6 @@ function SessionRowItem({
       data-depth={child ? depth : undefined}
       data-subagent={status ? true : undefined}
       data-parent={kids ? true : undefined}
-      data-filed={nested ? true : undefined}
       data-menu={menu !== null}
       data-renaming={renaming}
       onContextMenu={(e) => {
@@ -294,7 +282,7 @@ function SessionRowItem({
         </button>
       ) : null}
       {renaming ? (
-        <div className="mac-session" data-nested={nested} data-live={live}>
+        <div className="mac-session" data-live={live}>
           {stateGlyph}
           <RenameField
             value={name}
@@ -312,7 +300,6 @@ function SessionRowItem({
           ref={linkRef}
           to={sessionPath(row.key)}
           className="mac-session app-no-drag"
-          data-nested={nested}
           data-live={live}
           data-unread={unread}
           data-archived={archived}
@@ -325,7 +312,7 @@ function SessionRowItem({
               : row.title
           }
           data-status={status?.status}
-          draggable
+          draggable={false}
           onKeyDown={onKeyDown}
           onClick={(e) => {
             // Cmd and Shift select; without them the click opens the chat as
@@ -333,18 +320,13 @@ function SessionRowItem({
             const selection = useSessionSelection.getState()
             if (e.metaKey) {
               e.preventDefault()
-              selection.toggle(row.key, nested)
+              selection.toggle(row.key)
             } else if (e.shiftKey) {
               e.preventDefault()
-              selection.extend(row.key, nested)
+              selection.extend(row.key)
             } else {
-              selection.click(row.key, nested)
+              selection.click(row.key)
             }
-          }}
-          onDragStart={(e) => {
-            e.dataTransfer.setData(SESSION_DRAG_TYPE, row.key)
-            e.dataTransfer.setData('text/plain', name)
-            e.dataTransfer.effectAllowed = 'move'
           }}
         >
           {stateGlyph}
@@ -436,7 +418,7 @@ function SessionRowItem({
 /**
  * The title as a field: Return commits, Escape reverts, leaving the field
  * commits too (Finder's rename). Selected on open so typing replaces.
- * Project folders rename through it as well. `via` says how it ended: from
+ * `via` says how it ended: from
  * a key, focus is still in the field; from a blur, it is already on its way
  * to wherever the user sent it.
  */
@@ -505,16 +487,16 @@ function DeleteSessionConfirm({
       describedBy={bodyId}
       onClose={onCancel}
       dismissible={!busy}
-      overlayClassName="proj-alert__overlay"
-      className="proj-alert"
+      overlayClassName="mac-session-alert__overlay"
+      className="mac-session-alert"
     >
-      <h2 id={titleId} className="proj-alert__title">
+      <h2 id={titleId} className="mac-session-alert__title">
         {t('session.delete.title')}
       </h2>
-      <p id={bodyId} className="proj-alert__body">
+      <p id={bodyId} className="mac-session-alert__body">
         <strong>{name}</strong> — {t('session.delete.body')}
       </p>
-      <div className="proj-alert__actions">
+      <div className="mac-session-alert__actions">
         <Button disabled={busy} onClick={onCancel}>
           {t('session.delete.cancel')}
         </Button>

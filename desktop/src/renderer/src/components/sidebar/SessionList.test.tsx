@@ -33,9 +33,6 @@ function mount(pinned: readonly string[] = []) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } },
   })
-  client.setQueryData(['projects'], {
-    projects: [{ project_id: 'p1', name: 'Roadmap', agent_id: 'main' }],
-  })
   client.setQueryData(['sessions'], {
     sessions: [
       raw('k:f1', 'Folder one', 'p1', on('k:f1')),
@@ -65,7 +62,7 @@ function selected(): string[] {
 beforeEach(() => {
   localStorage.clear()
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
-  useUi.setState({ openFolders: new Set(['p1']), sessionQuery: '', creatingProject: false })
+  useUi.setState({ sessionQuery: '' })
   useSessionMarks.setState({ pinned: new Set(), archived: new Set(), unread: new Set() })
   rpcCall.mockClear()
   useSessionSelection.setState({
@@ -78,19 +75,11 @@ beforeEach(() => {
 })
 
 describe('SessionList: what a selection can reach', () => {
-  it('Shift-click ranges from a chat in an open folder into the loose list', () => {
+  it('Shift-click ranges across formerly grouped chats', () => {
     mount()
     fireEvent.click(link('Folder two'), { metaKey: true })
     fireEvent.click(link('Loose B'), { shiftKey: true })
     expect(selected()).toEqual(['k:a', 'k:b', 'k:f2'])
-  })
-
-  it('closing the folder deselects the chats it hides', () => {
-    mount()
-    fireEvent.click(link('Folder one'), { metaKey: true })
-    fireEvent.click(link('Loose A'), { metaKey: true })
-    act(() => useUi.getState().toggleFolder('p1'))
-    expect(selected()).toEqual(['k:a'])
   })
 
   it('a search that hides a selected row deselects it', () => {
@@ -108,7 +97,9 @@ describe('SessionList: what a selection can reach', () => {
     fireEvent.contextMenu(link('Loose A'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete 2 sessions…' }))
     expect(screen.getAllByRole('alertdialog')).toHaveLength(1)
-    expect(screen.getByRole('alertdialog', { name: 'Delete 2 sessions?' })).toBeInTheDocument()
+    expect(screen.getByRole('alertdialog', { name: 'Delete 2 sessions?' })).toHaveClass(
+      'mac-session-alert',
+    )
   })
 })
 
@@ -126,19 +117,16 @@ describe('SessionList: the Pinned block', () => {
     expect(pinned()).toBeNull()
   })
 
-  it('sits above the project folders and takes its rows out of the list below', () => {
+  it('sits above Sessions and takes its rows out of the list below', () => {
     mount(['k:b'])
     expect(within(pinned()!).getByTitle('Loose B')).toBeInTheDocument()
-    const region = pinned()!
-    const projects = screen.getByText('Projects')
-    expect(region.compareDocumentPosition(projects) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // Once, on top; not again under "Sessions".
     expect(titles()).toEqual(['Loose B', 'Folder one', 'Folder two', 'Loose A'])
   })
 
-  it('shows a pinned chat that is filed in a project both on top and in its folder', () => {
+  it('shows a formerly grouped pinned chat only once', () => {
     mount(['k:f2'])
-    expect(titles()).toEqual(['Folder two', 'Folder one', 'Folder two', 'Loose A', 'Loose B'])
+    expect(titles()).toEqual(['Folder two', 'Folder one', 'Loose A', 'Loose B'])
   })
 
   it('right-click → Pin asks the gateway and moves the row up at once', async () => {

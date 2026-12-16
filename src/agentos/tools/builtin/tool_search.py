@@ -3,8 +3,8 @@
 The request only carries the tools a typical turn needs; the rest are listed by
 name in this tool's description (see :mod:`agentos.tools.deferred`). Calling it
 loads the matches, so they are on the next request and every one after it for
-the rest of the session. On a stock gateway it stands in for 35 tools, taking
-a request from 74 to 40 tool schemas.
+the rest of the session. On a stock gateway it stands in for 31 tools, taking
+a request from 70 to 40 tool schemas.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from agentos.tools.types import ToolError, current_tool_context
     name=TOOL_SEARCH_NAME,
     description=(
         "Before using the shell or a skill script to make audio, drive a "
-        "browser, search X, send raw HTTP requests, or manage projects or skills, "
+        "browser, search X, send raw HTTP requests, or manage skills, "
         "check the list below and load the matching tool. These tools are "
         "installed but not sent with every request, so their parameters are "
         "hidden until loaded. Call this "

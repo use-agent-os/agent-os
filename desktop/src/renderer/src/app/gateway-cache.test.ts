@@ -18,7 +18,6 @@ describe('clearGatewayLists', () => {
   it('empties the sidebar lists a disabled (disconnected) query still holds', async () => {
     const qc = client()
     qc.setQueryData(['sessions'], { sessions: [{ key: 'agent:main:a' }] })
-    qc.setQueryData(['projects'], { projects: [{ id: 'p1', name: 'AgentOS Dev Team' }] })
 
     // What the sidebar hooks look like once the gateway stops: the query is
     // disabled, so nothing would refetch or drop its data on its own.
@@ -37,7 +36,6 @@ describe('clearGatewayLists', () => {
 
     expect(observer.getCurrentResult().data).toBeUndefined()
     expect(seen.at(-1)).toBeUndefined()
-    expect(qc.getQueryData(['projects'])).toBeUndefined()
     expect(fetchSessions).not.toHaveBeenCalled()
     unsubscribe()
   })
@@ -46,11 +44,9 @@ describe('clearGatewayLists', () => {
     const qc = client()
     qc.setQueryData(['sessions'], { sessions: [] })
     qc.setQueryData(['sessions', 'deleted', 'agent:main:a'], true)
-    qc.setQueryData(['projects', 'list', 'owners'], ['main'])
 
     clearGatewayLists(qc)
 
     expect(qc.getQueryData(['sessions', 'deleted', 'agent:main:a'])).toBe(true)
-    expect(qc.getQueryData(['projects', 'list', 'owners'])).toEqual(['main'])
   })
 })

@@ -26,6 +26,7 @@ from typing import Any
 import structlog
 
 from agentos.acp import projector as _projected
+from agentos.acp.attachments import acp_attachments
 from agentos.acp.manager import (
     AcpSessionManager,
     agent_display_name,
@@ -59,6 +60,7 @@ from agentos.acp.worktree import (
     worktree_report,
 )
 from agentos.engine import types as engine_types
+from agentos.paths import media_root_from_config
 from agentos.session_messaging import envelope as peer_envelope
 from agentos.session_messaging import policy as messaging_policy
 
@@ -599,6 +601,25 @@ async def acp_turn_stream(
         await stream.aclose()
 
 
+def _turn_attachments(run: Any, config: Any, session: Any) -> list[dict[str, Any]] | None:
+    """The run's attachments as ACP prompt items (material refs read from disk).
+
+    Named copies are made under *session*'s own directory, which
+    ``sessions.delete`` removes with it.
+    """
+    raw = list(getattr(run, "attachments", None) or [])
+    if not raw:
+        return None
+    return (
+        acp_attachments(
+            raw,
+            media_root=media_root_from_config(config),
+            session_id=getattr(session, "session_id", None),
+        )
+        or None
+    )
+
+
 async def _projected_turn_stream(
     run: Any,
     *,
@@ -694,12 +715,14 @@ async def _projected_turn_stream(
             queue.put_nowait(projected)
 
     started = time.monotonic()
+    # Reading and copying the files is blocking IO: never on the event loop.
+    turn_attachments = await asyncio.to_thread(_turn_attachments, run, config, session)
     task = asyncio.create_task(
         manager.run_turn(
             session_key,
             peer_envelope.render_for_model(peer, run.message) if peer is not None else run.message,
             spec=spec,
-            attachments=list(getattr(run, "attachments", None) or []) or None,
+            attachments=turn_attachments,
             on_event=_on_event,
         )
     )

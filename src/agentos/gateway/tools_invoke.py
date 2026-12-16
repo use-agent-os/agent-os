@@ -108,13 +108,10 @@ HARD_DENY_TOOLS: frozenset[str] = frozenset(
         "scheduler",
         "gateway",
         # Writes that do not look like file tools: the unified memory tool
-        # (MEMORY.md feeds every system prompt), project and session state,
+        # (MEMORY.md feeds every system prompt), session state,
         # files written by a download, routing holds, and a browser.
         "memory",
         "http_request",
-        "projects_create",
-        "projects_update",
-        "projects_move_session",
         "session_rename",
         "session_pin",
         "set_status",

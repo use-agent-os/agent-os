@@ -18,7 +18,7 @@ describe('web routes', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/chat'))
   })
 
-  it.each(['/home', '/sessions', '/projects', '/projects/p1', '/usage', '/automations', '/inbox'])(
+  it.each(['/home', '/sessions', '/usage', '/automations', '/inbox'])(
     'renders %s as a deep link without redirecting',
     async (path) => {
       const { router } = open(path)
@@ -33,7 +33,6 @@ describe('web routes', () => {
   it.each([
     ['/overview', '/home'],
     ['/cron', '/automations'],
-    ['/projects?project=P', '/projects/P'],
     ['/health', '/settings/health'],
     ['/channels', '/settings/channels'],
     ['/mcp', '/settings/mcp'],

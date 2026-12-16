@@ -29,6 +29,14 @@ vi.mock('lightweight-charts', () => {
   }
 })
 
+// The composer asks the gateway whether voice input is on; this file counts
+// the artifact requests and their credentials, so that question is answered
+// here.
+vi.mock('@/lib/voice-input', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/voice-input')>()),
+  fetchVoiceAvailable: async () => false,
+}))
+
 const FIXTURES = 'src/views/chat/transcript/__fixtures__'
 const fixture = (path: string) => JSON.parse(readFileSync(`${FIXTURES}/${path}`, 'utf8')) as unknown
 
@@ -286,6 +294,25 @@ describe('subagent completion card', () => {
       'data-avatar',
       avatarId(avatarFor('agent:researcher:subagent:a1b2c3d4')),
     )
+  })
+
+  it("shows a harness's brand mark in place of the avatar for an ACP child", async () => {
+    const completion = JSON.stringify({
+      type: 'subagent_completion',
+      child_session_key: 'agent:main:acp:a1b2c3d4',
+      runtime: 'acp',
+      acp_agent: 'codex',
+      status: 'succeeded',
+      result: 'Fixed.',
+    })
+    await openChat(
+      chatRpc([userRow('u1', 'go'), { ...assistantRow('a1', completion), role: 'system' }]),
+    )
+    const card = (await screen.findByRole('link', { name: 'Open session' })).closest('section')!
+    const badge = card.querySelector('.chat-harness')
+    expect(badge).toHaveAttribute('data-acp-agent', 'codex')
+    expect(badge).toHaveAttribute('data-mark', 'mask')
+    expect(card.querySelector('[data-slot="subagent-avatar"]')).toBeNull()
   })
 
   it('says which tool calls the child was refused and where a harness left its work', async () => {

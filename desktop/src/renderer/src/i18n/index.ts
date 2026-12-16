@@ -5,7 +5,6 @@ import { files } from './en/files'
 import { flows } from './en/flows'
 import { jobs } from './en/jobs'
 import { notifications } from './en/notifications'
-import { projects } from './en/projects'
 import { proposal } from './en/proposal'
 import { quickAsk } from './en/quick-ask'
 import { sessionTab } from './en/session-tab'
@@ -27,7 +26,6 @@ const en = {
   ...theme,
   ...jobs,
   ...skills,
-  ...projects,
   ...sessions,
   ...settings,
   ...overview,

@@ -81,7 +81,6 @@ READS: dict[str, str] = {
     "tools.search_provider": OK,
     "skills.list": OK,  # may write its snapshot cache (scratch dir)
     "skills.search": INVALID,  # rejects {} before any registry request
-    "projects.list": OK,
     "cron.list": OK,
     "cron.runs": INVALID,
     "cron.runOutput": INVALID,
@@ -248,9 +247,6 @@ NOT_CALLED: frozenset[str] = frozenset(
         "operator.session.remember",
         "operator.session.revoke",
         "operator.unlock.redeem",
-        "projects.create",
-        "projects.delete",
-        "projects.update",
         "push.web.subscribe",
         "push.web.unsubscribe",
         "router.hold.clear",

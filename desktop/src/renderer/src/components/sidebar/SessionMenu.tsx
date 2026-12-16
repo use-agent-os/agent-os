@@ -3,7 +3,6 @@ import {
   ArchiveRestore,
   Copy,
   Download,
-  FolderInput,
   Mail,
   MailOpen,
   Pencil,
@@ -11,11 +10,9 @@ import {
   PinOff,
   Trash2,
 } from 'lucide-react'
-import { projectId, projectName, sessionProjectId } from '@/views/projects/logic'
-import { MenuItem, MenuNote, MenuSep, MenuSub } from '~/components/menu/PopMenu'
+import { MenuItem, MenuSep } from '~/components/menu/PopMenu'
 import { t } from '~/i18n'
 import { toast } from 'sonner'
-import { useMoveSession, useProjects } from '~/stores/projects'
 import { useSessionMarks } from '~/stores/session-marks'
 import { isPinned, type SessionRow } from '~/stores/sessions'
 import { usePinSessions, type useSessionActions } from './session-actions'
@@ -37,14 +34,10 @@ export function SessionMenuItems({
   onDelete: () => void
 }) {
   const marks = useSessionMarks()
-  const { projects, byId } = useProjects()
-  const { move } = useMoveSession()
   const pin = usePinSessions()
   const pinned = isPinned(row)
   const archived = marks.archived.has(row.key)
   const unread = marks.unread.has(row.key)
-  const currentProject = sessionProjectId(row.raw)
-  const currentName = currentProject ? byId.get(currentProject) : undefined
 
   return (
     <>
@@ -70,37 +63,6 @@ export function SessionMenuItems({
         label={t('session.menu.export')}
         onSelect={() => void actions.exportMarkdown()}
       />
-      <MenuSub
-        icon={FolderInput}
-        label={t('session.menu.moveTo')}
-        value={currentName ? projectName(currentName) : undefined}
-      >
-        {projects.length === 0 ? <MenuNote>{t('projects.menu.empty')}</MenuNote> : null}
-        {projects.map((p) => {
-          const id = projectId(p)
-          const selected = id === currentProject
-          return (
-            <MenuItem
-              key={id}
-              role="menuitemradio"
-              checked={selected}
-              label={projectName(p)}
-              onSelect={() => {
-                if (!selected) move(row.key, p)
-              }}
-            />
-          )
-        })}
-        {projects.length > 0 ? <MenuSep /> : null}
-        <MenuItem
-          role="menuitemradio"
-          checked={!currentProject}
-          label={t('session.menu.noProject')}
-          onSelect={() => {
-            if (currentProject) move(row.key, null)
-          }}
-        />
-      </MenuSub>
       <MenuSep />
       <MenuItem
         icon={archived ? ArchiveRestore : Archive}

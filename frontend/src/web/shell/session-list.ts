@@ -50,11 +50,6 @@ export function sessionChannel(row: SessionRow): string {
   return (segment || 'webchat').toLowerCase()
 }
 
-export function sessionProject(row: SessionRow): string | null {
-  const project = row.project_id ?? row.projectId
-  return project ? String(project) : null
-}
-
 // ── Filters ──────────────────────────────────────────────────────────────────
 
 export function matchesFilters(row: SessionRow, filters: SessionFilters): boolean {
@@ -64,14 +59,15 @@ export function matchesFilters(row: SessionRow, filters: SessionFilters): boolea
       sessionTitle(row),
       String(row.derived_title || row.derivedTitle || ''),
       row.key,
+      // The row shows both, and neither has to be in its key.
+      sessionAgent(row),
+      sessionChannel(row),
       // A nested row is shown by its label, so the label is searchable too.
       (sessionParent(row) && sessionRowLabel(row)) || '',
     ]
     if (!haystack.some((value) => value.toLowerCase().includes(q))) return false
   }
   if (filters.agent && sessionAgent(row) !== filters.agent) return false
-  if (filters.channel && sessionChannel(row) !== filters.channel) return false
-  if (filters.project && sessionProject(row) !== filters.project) return false
   return true
 }
 
@@ -150,16 +146,10 @@ export function parsePins(raw: string | null): string[] {
 
 // ── Grouping ─────────────────────────────────────────────────────────────────
 
-export type SessionGrouping = 'date' | 'project'
-export const GROUPING_KEY = 'agentos.ui.sessionGrouping'
-
-export type SectionId = 'pinned' | 'today' | 'yesterday' | 'previous7' | 'older' | 'no-project'
+export type SectionId = 'pinned' | 'today' | 'yesterday' | 'previous7' | 'older'
 
 export interface SessionSection {
-  /** A fixed section id, or `project:<id>`. */
-  id: SectionId | `project:${string}`
-  /** Project name for project sections; fixed sections are labelled by id. */
-  label?: string
+  id: SectionId
   nodes: SessionNode[]
 }
 
@@ -180,10 +170,7 @@ export function dateBucket(updatedMs: number, now: number): SectionId {
 }
 
 export interface GroupOptions {
-  grouping: SessionGrouping
   pins: readonly string[]
-  /** Project id -> name, for project sections. */
-  projects?: ReadonlyMap<string, string>
   now?: number
 }
 
@@ -203,51 +190,15 @@ export function groupSessions(
   const rest = nodes.filter((n) => !pinnedKeys.has(n.row.key))
   const sections: SessionSection[] = [{ id: 'pinned', nodes: pinned }]
 
-  if (options.grouping === 'date') {
-    const buckets: Record<string, SessionNode[]> = {
-      today: [],
-      yesterday: [],
-      previous7: [],
-      older: [],
-    }
-    for (const node of rest) buckets[dateBucket(sessionUpdatedMs(node.row), now)]!.push(node)
-    for (const id of ['today', 'yesterday', 'previous7', 'older'] as const) {
-      sections.push({ id, nodes: buckets[id]! })
-    }
-  } else {
-    const byProject = new Map<string, SessionNode[]>()
-    const none: SessionNode[] = []
-    for (const node of rest) {
-      const project = sessionProject(node.row)
-      if (!project) none.push(node)
-      else byProject.set(project, [...(byProject.get(project) ?? []), node])
-    }
-    const name = (id: string) => options.projects?.get(id) ?? id
-    const projectIds = [...byProject.keys()].sort((a, b) => name(a).localeCompare(name(b)))
-    for (const id of projectIds) {
-      sections.push({ id: `project:${id}`, label: name(id), nodes: byProject.get(id)! })
-    }
-    sections.push({ id: 'no-project', nodes: none })
+  const buckets: Record<string, SessionNode[]> = {
+    today: [],
+    yesterday: [],
+    previous7: [],
+    older: [],
+  }
+  for (const node of rest) buckets[dateBucket(sessionUpdatedMs(node.row), now)]!.push(node)
+  for (const id of ['today', 'yesterday', 'previous7', 'older'] as const) {
+    sections.push({ id, nodes: buckets[id]! })
   }
   return sections.filter((s) => s.nodes.length > 0)
-}
-
-/** Distinct values for the filter menu, from the loaded rows. */
-export function filterOptions(rows: readonly SessionRow[]): {
-  agents: string[]
-  channels: string[]
-  projects: string[]
-} {
-  const agents = new Set<string>()
-  const channels = new Set<string>()
-  const projects = new Set<string>()
-  for (const row of rows) {
-    const agent = sessionAgent(row)
-    if (agent) agents.add(agent)
-    channels.add(sessionChannel(row))
-    const project = sessionProject(row)
-    if (project) projects.add(project)
-  }
-  const sorted = (s: Set<string>) => [...s].sort()
-  return { agents: sorted(agents), channels: sorted(channels), projects: sorted(projects) }
 }

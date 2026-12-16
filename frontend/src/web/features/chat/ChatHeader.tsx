@@ -1,7 +1,6 @@
 import {
   Copy,
   Download,
-  FolderOpen,
   MoreHorizontal,
   PanelBottom,
   PanelRight,
@@ -33,15 +32,11 @@ import {
 import { ChannelIcon } from '@/web/shell/channel-icon'
 import { ResetSessionDialog } from '@/web/shell/ResetSessionDialog'
 import { exportSessionMarkdown } from '@/web/shell/session-actions'
-import { SESSIONS_QUERY_KEY, useProjectNames } from '@/web/shell/session-data'
-import {
-  sessionAgent,
-  sessionChannel,
-  sessionProject,
-  type SessionRow,
-} from '@/web/shell/session-list'
+import { SESSIONS_QUERY_KEY } from '@/web/shell/session-data'
+import { agentOfSessionKey } from '@/web/shell/session-url'
+import { sessionAgent, sessionChannel, type SessionRow } from '@/web/shell/session-list'
 import '@/web/styles/chat-stage.css'
-import { AgentAvatar } from './AgentAvatar'
+import { AgentSwitcher } from './agent-switcher/AgentSwitcher'
 import { PANEL_ID, PANEL_TOGGLE_ID, type PanelDock } from './panels/panel-store'
 
 // Round outlined, like the composer's options button (chat-stage.css).
@@ -90,14 +85,13 @@ export function ChatHeader(props: ChatHeaderProps) {
   const { sessionKey, row, phone } = props
   const rpc = useRpc()
   const queryClient = useQueryClient()
-  const projects = useProjectNames()
   const title = headerTitle(row, props.firstMessage)
+  const agentId = (row ? sessionAgent(row) : agentOfSessionKey(sessionKey)) || 'main'
   const shortId = sessionKey.split(':').at(-1) || sessionKey
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState(title)
   const [error, setError] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
-  const project = row ? sessionProject(row) : null
   const panelLabel = props.panelOpen ? t('webPanel.hide') : t('webPanel.show')
 
   const submit = async (e: FormEvent) => {
@@ -122,6 +116,7 @@ export function ChatHeader(props: ChatHeaderProps) {
     <header className="chat-header @container/chat sticky top-0 z-[var(--z-sticky)] flex min-h-14 items-center gap-2 px-3 py-2 sm:px-4">
       {/* Phones open navigation from the shell's top bar; a second ☰ here duplicated it. */}
       <div className="flex min-w-0 flex-1 items-center gap-2">
+        {!editing ? <AgentSwitcher variant="header" current={agentId} /> : null}
         {editing ? (
           <form onSubmit={(e) => void submit(e)} className="flex min-w-0 flex-1 flex-col">
             <input
@@ -161,29 +156,9 @@ export function ChatHeader(props: ChatHeaderProps) {
         {!phone && !editing ? (
           <div className="hidden min-w-0 shrink items-center gap-1.5 @xl/chat:flex">
             {row ? (
-              <>
-                <span
-                  className="chat-meta-chip"
-                  aria-label={t('webChat.chipAgent', { value: sessionAgent(row) })}
-                >
-                  <AgentAvatar size={16} />
-                  <span className="truncate">{sessionAgent(row)}</span>
-                </span>
-                {project ? (
-                  <span
-                    className="chat-meta-chip"
-                    aria-label={t('webChat.chipProject', {
-                      value: projects.data?.get(project) ?? project,
-                    })}
-                  >
-                    <FolderOpen aria-hidden className="ml-1" />
-                    <span className="truncate">{projects.data?.get(project) ?? project}</span>
-                  </span>
-                ) : null}
-                <span className="chat-meta-chip" data-plain>
-                  <ChannelIcon channel={sessionChannel(row)} className="inline-flex" />
-                </span>
-              </>
+              <span className="chat-meta-chip" data-plain>
+                <ChannelIcon channel={sessionChannel(row)} className="inline-flex" />
+              </span>
             ) : null}
             <SimpleTooltip side="bottom" label={t('webChat.headerCopyId')}>
               <button

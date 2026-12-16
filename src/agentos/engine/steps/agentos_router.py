@@ -1458,6 +1458,7 @@ def _degrade_model_for_local_provider(
     *,
     tier_cfg: dict,
     routed_model: str,
+    tier_name: str = "",
 ) -> str:
     """Collapse a mismatched-provider tier model to the configured local model.
 
@@ -1470,14 +1471,34 @@ def _degrade_model_for_local_provider(
     multi-model setup and is left untouched. When ``llm.model`` is empty there
     is nothing safe to pin to, so the route is left as-is and the degraded flag
     stays unset (the flag must never claim a degrade that did not happen).
+
+    A subscription CLI (``claude_cli`` / ``codex_cli``) is the exception: see
+    :func:`agentos.cli_provider_models.cli_tier_model`.
     """
-    from agentos.provider.registry import is_local_provider
+    from agentos.provider.registry import is_cli_provider, is_local_provider
 
     llm_cfg = getattr(ctx.config, "llm", None) if ctx.config else None
     provider = str(getattr(llm_cfg, "provider", "") or "").strip().lower()
     if not is_local_provider(provider):
         return routed_model
     tier_provider = str(tier_cfg.get("provider") or "").strip().lower()
+    if is_cli_provider(provider):
+        # A subscription CLI serves several models, unlike a local server: a
+        # route it can run (a model pin, ``anthropic/claude-opus-5.5``) is kept,
+        # and a tier left behind by a provider switch runs the CLI profile's
+        # model for the same tier instead of collapsing every route to one.
+        from agentos.cli_provider_models import cli_tier_model
+
+        model, substituted = cli_tier_model(
+            provider,
+            tier_name=tier_name,
+            tier_provider=tier_provider,
+            model=routed_model,
+            fallback_model=str(getattr(llm_cfg, "model", "") or ""),
+        )
+        if substituted:
+            ctx.metadata["routing_degraded"] = True
+        return model
     if tier_provider and tier_provider != provider:
         fallback = str(getattr(llm_cfg, "model", "") or "")
         if not fallback:
@@ -1539,7 +1560,10 @@ async def apply_agentos_router(ctx: TurnContext) -> TurnContext:
         ctx.metadata["baseline_model"] = ctx.model
         if routing_applied:
             ctx.model = _degrade_model_for_local_provider(
-                ctx, tier_cfg=image_tiers[tier_name], routed_model=decision.model
+                ctx,
+                tier_cfg=image_tiers[tier_name],
+                routed_model=decision.model,
+                tier_name=tier_name,
             )
         ctx.metadata["routed_tier"] = decision.tier
         ctx.metadata["routed_model"] = decision.model
@@ -1580,7 +1604,10 @@ async def apply_agentos_router(ctx: TurnContext) -> TurnContext:
             )
             ctx.metadata["baseline_model"] = ctx.model
             ctx.model = _degrade_model_for_local_provider(
-                ctx, tier_cfg=tiers.get(hold.tier, {}), routed_model=decision.model
+                ctx,
+                tier_cfg=tiers.get(hold.tier, {}),
+                routed_model=decision.model,
+                tier_name=hold.tier,
             )
             ctx.metadata["routed_tier"] = decision.tier
             ctx.metadata["routed_model"] = decision.model
@@ -1769,7 +1796,10 @@ async def apply_agentos_router(ctx: TurnContext) -> TurnContext:
     routing_applied = rollout_phase != "observe"
     if routing_applied:
         ctx.model = _degrade_model_for_local_provider(
-            ctx, tier_cfg=tiers.get(decision.tier, {}), routed_model=decision.model
+            ctx,
+            tier_cfg=tiers.get(decision.tier, {}),
+            routed_model=decision.model,
+            tier_name=decision.tier,
         )
     ctx.metadata["routed_tier"] = decision.tier
     ctx.metadata["routed_model"] = decision.model

@@ -891,19 +891,19 @@ def test_gemini_25_flash_lite_non_thinking_uses_reasoning_effort_none(
     assert "thinking" not in captured["payload"]
 
 
-def test_gemini_31_flash_lite_non_thinking_uses_reasoning_effort_none(
-    monkeypatch: Any,
-) -> None:
-    captured: dict[str, Any] = {}
-    _patch_transport(monkeypatch, captured)
-    provider = OpenAIProvider(
+def _gemini_provider(model: str) -> OpenAIProvider:
+    return OpenAIProvider(
         api_key="test",
-        model="gemini-3.1-flash-lite",
+        model=model,
         base_url="https://generativelanguage.googleapis.com/v1beta/openai",
         provider_kind="gemini",
     )
-    cfg = ChatConfig(
-        thinking=False,
+
+
+def _gemini_cfg(*, thinking: bool, level: ThinkingLevel | None = None) -> ChatConfig:
+    return ChatConfig(
+        thinking=thinking,
+        thinking_level=level,
         model_capabilities=ModelCapabilities(
             supports_reasoning=True,
             supports_tools=True,
@@ -911,10 +911,86 @@ def test_gemini_31_flash_lite_non_thinking_uses_reasoning_effort_none(
         ),
     )
 
-    _collect(provider, cfg)
 
-    assert captured["payload"]["reasoning_effort"] == "none"
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        # Google: "none" is for 2.5 models only; Gemini 3+ cannot turn
+        # reasoning off and its Flash / Flash-Lite floor is "minimal".
+        ("gemini-3.1-flash-lite", "minimal"),
+        ("gemini-3.5-flash-lite", "minimal"),
+        ("gemini-3-flash", "minimal"),
+        ("models/gemini-3.5-flash", "minimal"),
+    ],
+)
+def test_gemini_3_flash_non_thinking_sends_minimal_not_none(
+    monkeypatch: Any, model: str, expected: str
+) -> None:
+    captured: dict[str, Any] = {}
+    _patch_transport(monkeypatch, captured)
+
+    _collect(_gemini_provider(model), _gemini_cfg(thinking=False))
+
+    assert captured["payload"]["reasoning_effort"] == expected
     assert "thinking" not in captured["payload"]
+
+
+@pytest.mark.parametrize("model", ["gemini-2.5-pro", "gemini-3-pro", "gemini-4-hydrogen"])
+def test_gemini_non_thinking_omits_effort_without_documented_floor(
+    monkeypatch: Any, model: str
+) -> None:
+    captured: dict[str, Any] = {}
+    _patch_transport(monkeypatch, captured)
+
+    _collect(_gemini_provider(model), _gemini_cfg(thinking=False))
+
+    assert "reasoning_effort" not in captured["payload"]
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("gemini-4-hydrogen", "xhigh"),
+        ("gemini-3.5-flash-lite", "high"),
+        ("gemini-3-pro", "high"),
+        ("gemini-2.5-pro", "high"),
+    ],
+)
+def test_gemini_xhigh_effort_only_for_gemini_4(monkeypatch: Any, model: str, expected: str) -> None:
+    captured: dict[str, Any] = {}
+    _patch_transport(monkeypatch, captured)
+
+    _collect(_gemini_provider(model), _gemini_cfg(thinking=True, level=ThinkingLevel.XHIGH))
+
+    assert captured["payload"]["reasoning_effort"] == expected
+
+
+def test_gemini_chat_url_has_no_extra_v1(monkeypatch: Any) -> None:
+    captured: dict[str, Any] = {}
+    _patch_transport(monkeypatch, captured)
+
+    _collect(_gemini_provider("gemini-3.5-flash"), _gemini_cfg(thinking=False))
+
+    assert (
+        captured["url"]
+        == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    )
+
+
+def test_gemini_models_url_has_no_extra_v1() -> None:
+    provider = _gemini_provider("gemini-3.5-flash")
+
+    assert (
+        provider._api_url("/v1/models")
+        == "https://generativelanguage.googleapis.com/v1beta/openai/models"
+    )
+    trailing = OpenAIProvider(
+        api_key="test",
+        model="gemini-3.5-flash",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        provider_kind="gemini",
+    )
+    assert trailing._api_url("/v1/chat/completions").endswith("/v1beta/openai/chat/completions")
 
 
 def test_openrouter_glm_5_2_non_thinking_disables_reasoning_by_default(

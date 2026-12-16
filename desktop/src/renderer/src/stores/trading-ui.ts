@@ -13,7 +13,6 @@ import type { Token } from '~/views/trading/types'
 const WIDTH_KEY = 'agentos-desktop.trading.bookWidth'
 const OPEN_KEY = 'agentos-desktop.trading.bookOpen'
 const SESSION_KEY = 'agentos-desktop.trading.sessionKey'
-const FILED_KEY = 'agentos-desktop.trading.sessionFiled'
 /** The spec version of the `trading` agent this desktop last wrote to the gateway. */
 const AGENT_VERSION_KEY = 'agentos-desktop.trading.agentVersion'
 /** The chat the user left to enter Trading mode; the pill's "Chat" goes back there. */
@@ -222,7 +221,6 @@ export function readTradingSessionKey(): string {
 
 export function writeTradingSessionKey(key: string): void {
   save(SESSION_KEY, key)
-  save(FILED_KEY, 'false')
 }
 
 /** The desk's key, minted on first need so mode derivation can read it synchronously. */
@@ -249,18 +247,6 @@ export function writeReturnSession(key: string | null): void {
   } catch {
     /* storage unavailable */
   }
-}
-
-export function readTradingSessionFiled(): boolean {
-  try {
-    return localStorage.getItem(FILED_KEY) === 'true'
-  } catch {
-    return false
-  }
-}
-
-export function writeTradingSessionFiled(filed: boolean): void {
-  save(FILED_KEY, String(filed))
 }
 
 export function readTradingAgentVersion(): number {

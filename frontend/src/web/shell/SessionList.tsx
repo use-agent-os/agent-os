@@ -1,8 +1,6 @@
 import {
   ChevronRight,
-  Filter,
   GripVertical,
-  Layers,
   MessagesSquare,
   MoreHorizontal,
   Search,
@@ -65,9 +63,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/web/components/ui/dropdown-menu'
@@ -75,11 +70,9 @@ import { Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { ChannelIcon } from './channel-icon'
 import { exportSessionMarkdown } from './session-actions'
-import { SESSIONS_QUERY_KEY, useProjectNames, useSessionsList } from './session-data'
+import { SESSIONS_QUERY_KEY, useSessionsList } from './session-data'
 import {
-  GROUPING_KEY,
   PINS_KEY,
-  filterOptions,
   groupSessions,
   hasActiveFilters,
   matchesFilters,
@@ -95,7 +88,6 @@ import {
   PINS_ADOPTED_KEY,
   sessionPinned,
   type SessionFilters,
-  type SessionGrouping,
   type SessionNode,
   type SessionRow,
   type SessionSection,
@@ -136,14 +128,6 @@ export function sessionHeadline(row: SessionRow): { title: string | null; id: st
 }
 
 // ── Browser-stored list preferences ─────────────────────────────────────────
-
-function readGrouping(): SessionGrouping {
-  try {
-    return localStorage.getItem(GROUPING_KEY) === 'project' ? 'project' : 'date'
-  } catch {
-    return 'date'
-  }
-}
 
 function readPins(): string[] {
   try {
@@ -221,10 +205,6 @@ function sectionTitle(section: SessionSection): string {
       return t('webShell.sectionPrevious7')
     case 'older':
       return t('webShell.sectionOlder')
-    case 'no-project':
-      return t('webShell.sectionNoProject')
-    default:
-      return section.label ?? section.id
   }
 }
 
@@ -265,25 +245,16 @@ function RowSkeleton({ wide }: { wide: boolean }) {
 
 export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
   const sessions = useSessionsList()
-  const projects = useProjectNames()
   const filters = useShell((s) => s.filters)
   const setFilters = useShell((s) => s.setFilters)
   const clearFilters = useShell((s) => s.clearFilters)
-  const [grouping, setGroupingState] = useState<SessionGrouping>(readGrouping)
   const [pinOrder, setPins] = usePins()
   const { pathname } = useLocation()
   const currentKey = pathname.startsWith('/chat/') ? pathToSessionKey(pathname) : null
 
-  const setGrouping = (next: string) => {
-    const value: SessionGrouping = next === 'project' ? 'project' : 'date'
-    setGroupingState(value)
-    store(GROUPING_KEY, value)
-  }
-
   const rows = sessions.rows
   useAdoptLocalPins(rows, sessions.isSuccess, pinOrder)
   const pins = useMemo(() => orderPins(rows, pinOrder), [rows, pinOrder])
-  const options = useMemo(() => filterOptions(rows), [rows])
   const active = hasActiveFilters(filters)
   const tree = useMemo(() => nestSessions(rows), [rows])
   // A match stays under its parent: the parent is kept to carry it, and opened.
@@ -291,8 +262,8 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
     const shown = active
       ? filterSessionTree(tree, (row) => matchesFilters(row, filters), LISTED_SESSION_ACCESS)
       : tree
-    return groupSessions(shown, { grouping, pins, projects: projects.data })
-  }, [tree, active, filters, grouping, pins, projects.data])
+    return groupSessions(shown, { pins })
+  }, [tree, active, filters, pins])
   // The open session's parents, so a child opened from anywhere shows in place.
   const openTo = useMemo(
     () =>
@@ -305,7 +276,6 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
   // What a parent closed by hand under a filter is closed for: that filter.
   const reveal = active ? JSON.stringify(filters) : null
 
-  const projectName = (id: string) => projects.data?.get(id) ?? id
   const stagger = useFirstLoadStagger(!sessions.isPending && sections.length > 0)
 
   return (
@@ -321,14 +291,6 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
               {rows.length}
             </span>
           ) : null}
-          <span className="flex-1" />
-          <GroupingMenu grouping={grouping} onChange={setGrouping} />
-          <FilterMenu
-            filters={filters}
-            options={options}
-            projectName={projectName}
-            onChange={setFilters}
-          />
         </div>
         <label className="block">
           <span className="sr-only">{t('webShell.sessionsFilter')}</span>
@@ -342,9 +304,7 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
             className="session-filter touch:h-11"
           />
         </label>
-        {active ? (
-          <ActiveFilters filters={filters} projectName={projectName} onClear={clearFilters} />
-        ) : null}
+        {active ? <ActiveFilters filters={filters} onClear={clearFilters} /> : null}
       </div>
 
       <div className="scroll-contained min-h-0 flex-1 px-2 pb-3">
@@ -366,7 +326,7 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
               size="sm"
               icon={<SearchX />}
               title={t('webShell.sessionsNoMatch')}
-              description={<FilterSummary filters={filters} projectName={projectName} />}
+              description={<FilterSummary filters={filters} />}
               action={
                 <Button size="sm" variant="outline" onClick={clearFilters}>
                   {t('webShell.sessionsClearFilters')}
@@ -404,7 +364,6 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
                     pins={pins}
                     setPins={setPins}
                     pinnedIndex={section.id === 'pinned' ? index : -1}
-                    projects={projects.data}
                     onNavigate={onNavigate}
                   />
                 ))}
@@ -417,23 +376,17 @@ export function SessionList({ onNavigate }: { onNavigate?: () => void }) {
   )
 }
 
-function FilterSummary({
-  filters,
-  projectName,
-}: {
-  filters: SessionFilters
-  projectName: (id: string) => string
-}) {
+function FilterSummary({ filters }: { filters: SessionFilters }) {
   return (
     <span>
-      {filterChips(filters, projectName)
+      {filterChips(filters)
         .map((c) => c.label)
         .join(' · ')}
     </span>
   )
 }
 
-function filterChips(filters: SessionFilters, projectName: (id: string) => string) {
+function filterChips(filters: SessionFilters) {
   const chips: { key: keyof SessionFilters; label: string }[] = []
   if (filters.text.trim())
     chips.push({
@@ -445,28 +398,10 @@ function filterChips(filters: SessionFilters, projectName: (id: string) => strin
       key: 'agent',
       label: t('webShell.sessionsFilterChipAgent', { value: filters.agent }),
     })
-  if (filters.channel)
-    chips.push({
-      key: 'channel',
-      label: t('webShell.sessionsFilterChipChannel', { value: filters.channel }),
-    })
-  if (filters.project)
-    chips.push({
-      key: 'project',
-      label: t('webShell.sessionsFilterChipProject', { value: projectName(filters.project) }),
-    })
   return chips
 }
 
-function ActiveFilters({
-  filters,
-  projectName,
-  onClear,
-}: {
-  filters: SessionFilters
-  projectName: (id: string) => string
-  onClear: () => void
-}) {
+function ActiveFilters({ filters, onClear }: { filters: SessionFilters; onClear: () => void }) {
   const setFilters = useShell((s) => s.setFilters)
   return (
     <div
@@ -474,7 +409,7 @@ function ActiveFilters({
       aria-label={t('webShell.sessionsFilterActive')}
       className="flex flex-wrap items-center gap-1"
     >
-      {filterChips(filters, projectName).map((chip) => (
+      {filterChips(filters).map((chip) => (
         <button
           key={chip.key}
           type="button"
@@ -489,99 +424,6 @@ function ActiveFilters({
         {t('webShell.sessionsClearFilters')}
       </Button>
     </div>
-  )
-}
-
-function GroupingMenu({
-  grouping,
-  onChange,
-}: {
-  grouping: SessionGrouping
-  onChange: (value: string) => void
-}) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label={t('webShell.sessionsGrouping')}
-          className="pane-action"
-        >
-          <Layers />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="chat-menu">
-        <DropdownMenuLabel>{t('webShell.sessionsGrouping')}</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={grouping} onValueChange={onChange}>
-          <DropdownMenuRadioItem value="date">
-            {t('webShell.sessionsGroupByDate')}
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="project">
-            {t('webShell.sessionsGroupByProject')}
-          </DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-
-function FilterMenu({
-  filters,
-  options,
-  projectName,
-  onChange,
-}: {
-  filters: SessionFilters
-  options: { agents: string[]; channels: string[]; projects: string[] }
-  projectName: (id: string) => string
-  onChange: (patch: Partial<SessionFilters>) => void
-}) {
-  const group = (
-    key: 'agent' | 'channel' | 'project',
-    label: string,
-    values: string[],
-    name: (v: string) => string = (v) => v,
-  ) => (
-    <>
-      <DropdownMenuLabel>{label}</DropdownMenuLabel>
-      <DropdownMenuRadioGroup
-        value={filters[key] ?? ''}
-        onValueChange={(v) => onChange({ [key]: v || null })}
-      >
-        <DropdownMenuRadioItem value="">{t('webShell.sessionsFilterAny')}</DropdownMenuRadioItem>
-        {values.map((v) => (
-          <DropdownMenuRadioItem key={v} value={v}>
-            {name(v)}
-          </DropdownMenuRadioItem>
-        ))}
-      </DropdownMenuRadioGroup>
-    </>
-  )
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label={t('webShell.sessionsFilterMenu')}
-          className="pane-action"
-        >
-          <Filter />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="chat-menu max-h-96 overflow-y-auto">
-        {group('agent', t('webShell.sessionsFilterAgent'), options.agents)}
-        <DropdownMenuSeparator />
-        {group('channel', t('webShell.sessionsFilterChannel'), options.channels)}
-        {options.projects.length > 0 ? (
-          <>
-            <DropdownMenuSeparator />
-            {group('project', t('webShell.sessionsFilterProject'), options.projects, projectName)}
-          </>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
   )
 }
 
@@ -602,12 +444,10 @@ interface ItemProps {
   setPins: (next: string[]) => void
   /** Index within the Pinned section, or -1. */
   pinnedIndex: number
-  projects?: ReadonlyMap<string, string>
   onNavigate?: () => void
 }
 
-type ActionId =
-  'rename' | 'pin' | 'move-up' | 'move-down' | 'project' | 'reset' | 'export' | 'copy' | 'delete'
+type ActionId = 'rename' | 'pin' | 'move-up' | 'move-down' | 'reset' | 'export' | 'copy' | 'delete'
 
 /**
  * Open a console path in a new tab. Not `noopener`: a tab opened that way
@@ -621,7 +461,7 @@ export function openInNewTab(url: string): void {
 }
 
 function SessionItem(props: ItemProps) {
-  const { node, depth, currentKey, openTo, reveal, pins, setPins, pinnedIndex, projects } = props
+  const { node, depth, currentKey, openTo, reveal, pins, setPins, pinnedIndex } = props
   const { onNavigate } = props
   const row = node.row
   const rpc = useRpc()
@@ -730,7 +570,7 @@ function SessionItem(props: ItemProps) {
     void refresh()
   }
 
-  const onAction = (id: ActionId, projectId?: string | null) => {
+  const onAction = (id: ActionId) => {
     switch (id) {
       case 'rename':
         setRenameValue(title)
@@ -744,11 +584,6 @@ function SessionItem(props: ItemProps) {
         return
       case 'move-down':
         setPins(movePin(pins, row.key, 1))
-        return
-      case 'project':
-        void run(t('webShell.actionMoveToProject'), () =>
-          rpc.call('sessions.patch', { key: row.key, projectId: projectId ?? null }),
-        )
         return
       case 'reset':
         setConfirmReset(true)
@@ -838,18 +673,6 @@ function SessionItem(props: ItemProps) {
         <>
           <Item onSelect={() => onAction('move-up')}>{t('webShell.actionMoveUp')}</Item>
           <Item onSelect={() => onAction('move-down')}>{t('webShell.actionMoveDown')}</Item>
-        </>
-      ) : null}
-      {projects && projects.size > 0 ? (
-        <>
-          {Sep()}
-          <DropdownMenuLabel>{t('webShell.actionMoveToProject')}</DropdownMenuLabel>
-          <Item onSelect={() => onAction('project', null)}>{t('webShell.actionNoProject')}</Item>
-          {[...projects].map(([id, name]) => (
-            <Item key={id} onSelect={() => onAction('project', id)}>
-              {name}
-            </Item>
-          ))}
         </>
       ) : null}
       {Sep()}

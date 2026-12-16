@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { Check, Loader2, Paperclip, Pencil, Route, Settings2, Trash2 } from 'lucide-react'
+import { Check, Loader2, Paperclip, Pencil, Settings2, Trash2 } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -30,14 +30,12 @@ import {
   type SlashCommand,
 } from '@/views/chat/logic'
 import { useNextSuggestion } from '@/views/chat/useNextSuggestion'
-import { useRoutePin } from '@/views/chat/useRoutePin'
 import { useSlashCommands } from '@/views/chat/useSlashCommands'
 import { Button } from '@/web/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuItemIndicator,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
@@ -47,12 +45,7 @@ import {
 } from '@/web/components/ui/dropdown-menu'
 import { useMediaQuery } from '@/web/shell/use-media-query'
 import type { SendInput } from '../useChatSession'
-import {
-  usePermissionMode,
-  usePilotRouter,
-  useSessionUsage,
-  useUnpinnedRoute,
-} from './capabilities'
+import { usePermissionMode, usePilotRouter, useSessionUsage } from './capabilities'
 import {
   clearDraft,
   loadDraft,
@@ -62,8 +55,10 @@ import {
 } from './drafts'
 import { composerEnterAction } from './keys'
 import { enqueueMessage, readQueue, useQueue, writeQueue } from './queue'
-import { AttachmentTray, isUploading, SendButton, ToolbarButton, ToolbarChip } from './parts'
+import { AttachmentTray, isUploading, SendButton, ToolbarButton } from './parts'
+import { RoutePicker } from './RoutePicker'
 import { useTrayClearance } from './tray-clearance'
+import { useComposerVoice, VoiceControls, VoiceWave } from './voice'
 import { UnlockChip } from './UnlockChip'
 
 const MAX_HEIGHT_PX = 240
@@ -157,6 +152,12 @@ export function Composer(props: ComposerProps) {
   useEffect(() => {
     saveStagedAttachments(sessionKey, attachments.attachments)
   }, [sessionKey, attachments.attachments])
+
+  // Voice input: the take replaces the text field with its waveform, and the
+  // text lands in this session's draft. Switching sessions throws it away.
+  const { voice, take, height: waveHeight } = useComposerVoice(textarea, textarea, setText)
+  const cancelVoice = voice.cancel
+  useEffect(() => cancelVoice, [sessionKey, cancelVoice])
 
   // Edit message: put a failed turn's text back.
   // One present at mount (a `?prompt=` prefill) is applied too.
@@ -539,8 +540,12 @@ export function Composer(props: ComposerProps) {
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           enterKeyHint={touch ? 'enter' : 'send'}
+          hidden={Boolean(take)}
           className="chat-composer-input max-md:text-base touch:text-base"
         />
+        {take ? (
+          <VoiceWave analyser={take.analyser} startedAt={take.startedAt} height={waveHeight} />
+        ) : null}
         <div className="chat-toolbar">
           <input
             ref={fileInput}
@@ -558,12 +563,12 @@ export function Composer(props: ComposerProps) {
             collapse
             onClick={() => fileInput.current?.click()}
           />
-          <RoutePicker sessionKey={sessionKey} />
           <CapabilityMenu
             sessionKey={sessionKey}
             visualEffects={visualEffects}
             setVisualEffects={(v) => setPreference('visualEffects', v)}
           />
+          <RoutePicker sessionKey={sessionKey} />
           <UnlockChip sessionKey={sessionKey} running={running} />
           <span className="min-w-0 flex-1" />
           <UsageReadout sessionKey={sessionKey} />
@@ -575,6 +580,7 @@ export function Composer(props: ComposerProps) {
               {t('webChat.nextSuggestionKey')}
             </kbd>
           ) : null}
+          <VoiceControls voice={voice} />
           {primary === 'queue' ? (
             <Button
               size="sm"
@@ -634,71 +640,6 @@ function CheckItem({
         <Check className="text-accent!" aria-hidden />
       </DropdownMenuItemIndicator>
     </DropdownMenuCheckboxItem>
-  )
-}
-
-function RoutePicker({ sessionKey }: { sessionKey: string }) {
-  const rpc = useRpc()
-  const pin = useRoutePin(rpc, sessionKey)
-  const unpinned = useUnpinnedRoute()
-  const label = pin.pinnedModel
-    ? t('webChat.routePinnedModel', { model: pin.pinnedModel })
-    : pin.pinned
-      ? t('webChat.routePinnedTier', { tier: pin.pinned })
-      : unpinned
-  return (
-    <DropdownMenu onOpenChange={(open) => open && pin.reload()}>
-      <DropdownMenuTrigger asChild>
-        <ToolbarChip
-          aria-label={`${t('webChat.route')}: ${label}`}
-          data-pinned={pin.isPinned || undefined}
-          // The one toolbar control that gives way on a narrow composer, so Send stays inside it.
-          icon={<Route aria-hidden />}
-          label={label}
-          className="ml-0.5 min-w-0 shrink"
-        />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="chat-menu max-h-80 overflow-y-auto">
-        <CheckItem checked={!pin.isPinned} onSelect={() => pin.clear()}>
-          {unpinned}
-        </CheckItem>
-        {pin.tiers.length ? (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel>{t('webChat.routeTiers')}</DropdownMenuLabel>
-            {pin.tiers.map((tier) => (
-              <CheckItem
-                key={tier.tier}
-                checked={pin.pinned === tier.tier}
-                onSelect={() => pin.pin(tier.tier)}
-              >
-                {tier.tier} · {tier.model}
-              </CheckItem>
-            ))}
-          </>
-        ) : null}
-        {pin.models.length ? (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel>{t('webChat.routeModels')}</DropdownMenuLabel>
-            {pin.models.map((model) => (
-              <CheckItem
-                key={model.id}
-                checked={pin.pinnedModel === model.id}
-                onSelect={() => pin.pinModel(model.id)}
-              >
-                {model.name}
-              </CheckItem>
-            ))}
-          </>
-        ) : null}
-        {!pin.tiers.length && !pin.models.length ? (
-          <DropdownMenuItem disabled className="chat-menu-item">
-            {t('webChat.routeLoading')}
-          </DropdownMenuItem>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
   )
 }
 

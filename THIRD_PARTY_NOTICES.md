@@ -617,6 +617,7 @@ when multiple packages use the same license.
 - `@radix-ui/react-focus-scope@1.3.1` — MIT
 - `@radix-ui/react-id@1.1.4` — MIT
 - `@radix-ui/react-menu@2.2.1` — MIT
+- `@radix-ui/react-popover@1.3.1` — MIT
 - `@radix-ui/react-popper@1.4.0` — MIT
 - `@radix-ui/react-portal@1.2.0` — MIT
 - `@radix-ui/react-presence@1.1.11` — MIT

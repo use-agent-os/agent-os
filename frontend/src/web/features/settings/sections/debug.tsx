@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Loader2, Lock, Radio, RefreshCw, Send, Trash2 } from 'lucide-react'
+import { Loader2, Lock, Radio, RefreshCw, Send, Terminal, Trash2 } from 'lucide-react'
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import { useBootstrap, useRpc } from '@/app/providers'
 import { t } from '@/i18n'
@@ -11,7 +11,7 @@ import { Input, Textarea } from '@/web/components/ui/input'
 import { SectionHeader } from '@/web/components/ui/section-header'
 import { EmptyState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
-import { Disclosure, Notice } from '../ui'
+import { CardHeader, Disclosure, Notice } from '../ui'
 
 // System › Debug: raw read-outs of the gateway for troubleshooting. The
 // manual RPC tool exists only when the gateway's bootstrap enables
@@ -200,12 +200,13 @@ function ManualRpc() {
       aria-labelledby="debug-rpc"
       className="set-card flex flex-col gap-3"
     >
-      <div>
-        <h2 id="debug-rpc" className="set-card-title">
-          {t('webSetSystem.debugRpc')}
-        </h2>
-        <p className="mt-0.5 text-small text-text-muted">{t('webSetSystem.debugRpcHelp')}</p>
-      </div>
+      <CardHeader
+        className="mb-0"
+        headingId="debug-rpc"
+        icon={<Terminal />}
+        title={t('webSetSystem.debugRpc')}
+        description={t('webSetSystem.debugRpcHelp')}
+      />
       <div className="flex flex-col gap-1.5">
         <label htmlFor={methodId} className="font-medium">
           {t('webSetSystem.debugMethod')}

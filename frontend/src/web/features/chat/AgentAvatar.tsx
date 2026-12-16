@@ -30,3 +30,24 @@ export function AgentAvatar({ size = 24, className }: AgentAvatarProps) {
     </span>
   )
 }
+
+export interface AgentMarkProps {
+  /** Edge of the mark in px (default 18). */
+  size?: number
+  className?: string
+}
+
+/**
+ * The bare AgentOS mark, without the avatar tile. For tight spots such as the
+ * round composer toolbar chips, where the tile would read as a box in a box.
+ */
+export function AgentMark({ size = 18, className }: AgentMarkProps) {
+  return (
+    <span
+      aria-hidden
+      data-slot="agent-mark"
+      className={cn('shell-brand-mark shrink-0', className)}
+      style={{ width: size, height: size }}
+    />
+  )
+}

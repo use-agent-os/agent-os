@@ -17,6 +17,7 @@ import contextlib
 import contextvars
 import fnmatch
 import os
+import posixpath
 import re
 import shlex
 import sys
@@ -91,6 +92,42 @@ _SYSTEM_SENSITIVE_PREFIXES: tuple[str, ...] = (
     "/lib/systemd",
     "/usr/lib/systemd",
 )
+
+#: Device nodes under ``/dev`` that read nothing private and write nowhere:
+#: discarding output (``curl -o /dev/null``), the process's own standard
+#: streams, the terminal, random bytes, and a descriptor the command already
+#: holds (``/dev/fd/3``). Matched exactly after normalizing, never as a
+#: prefix, so ``/dev/disk2``, ``/dev/nullx`` and ``/dev/../etc`` stay
+#: protected under the ``/dev`` entry above.
+_BENIGN_DEVICE_NODES: frozenset[str] = frozenset(
+    {
+        "/dev/null",
+        "/dev/zero",
+        "/dev/random",
+        "/dev/urandom",
+        "/dev/stdin",
+        "/dev/stdout",
+        "/dev/stderr",
+        "/dev/tty",
+    }
+)
+_FD_DEVICE_NODE_RE = re.compile(r"/dev/fd/[0-9]+")
+
+
+def is_benign_device_path(path: str | Path) -> bool:
+    """Whether *path* is one of the harmless device nodes, however it is spelled.
+
+    ``/dev/null``, ``/dev//null`` and ``/dev/./null`` are; ``/dev/disk2``,
+    ``/dev/nullx`` and ``/dev/null/../../etc`` are not. Quotes a token may
+    still carry are dropped first. This is the one list both the protected-path
+    scan and the shell's write-target check read.
+    """
+    text = str(path).strip().strip("'\"").replace("\\", "/")
+    if not text.startswith("/") or text.startswith("//"):
+        return False
+    normalized = posixpath.normpath(text)
+    return normalized in _BENIGN_DEVICE_NODES or bool(_FD_DEVICE_NODE_RE.fullmatch(normalized))
+
 
 _SENSITIVE_PREFIXES: tuple[str, ...] = (
     *_BASE_SENSITIVE_PREFIXES,
@@ -612,6 +649,8 @@ def is_sensitive_path(path: str) -> str | None:
     if _DISABLED:
         return None
     if not path:
+        return None
+    if is_benign_device_path(_expand_env_vars(str(path))):
         return None
     candidates = _comparison_path_candidates(path)
     for expanded in candidates:

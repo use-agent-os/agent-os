@@ -69,6 +69,15 @@ def test_savings_reads_the_decision_log_without_the_gateway(
     assert "0.25" in result.output
 
 
+def test_savings_table_labels_the_estimate_honestly(log_dir: Path) -> None:
+    result = runner.invoke(app, ["cost", "savings", "--log-dir", str(log_dir)])
+
+    assert result.exit_code == 0, result.output
+    assert "actual (whole turns)" in result.output
+    assert "top tier (actual + saved)" in result.output
+    assert "estimated top-tier total" in result.output
+
+
 def test_savings_json_carries_the_aggregate_and_route_rows(
     log_dir: Path,
     monkeypatch: pytest.MonkeyPatch,

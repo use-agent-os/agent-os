@@ -68,6 +68,9 @@ function land(section: SettingsSection, focus?: string): void {
     if (!root) return
     const active = document.activeElement
     if (active && active !== document.body && root.contains(active)) return
+    // A sheet the pane opened (portalled out of `root`) keeps the keyboard.
+    const modal = active?.closest('[role="dialog"], [role="alertdialog"]')
+    if (modal && !modal.contains(root)) return
     const field = focus
       ? Array.from(root.querySelectorAll<HTMLInputElement>('input')).find((i) => i.value === focus)
       : undefined
@@ -84,6 +87,11 @@ export function cancelLanding(): void {
   if (landing === null) return
   window.clearTimeout(landing)
   landing = null
+}
+
+/** The pane has acted on the jump's focus: a later visit must not act on it again. */
+export function clearFocus(section: SettingsSection): void {
+  if (pendingFocus?.section === section) pendingFocus = null
 }
 
 /** The part of `section` the last jump asked for, while that jump is fresh. */

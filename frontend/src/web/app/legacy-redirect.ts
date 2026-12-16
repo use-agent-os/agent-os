@@ -64,12 +64,6 @@ export function legacyRedirect(pathname: string, search = ''): string | null {
     return withQuery('/settings/setup', params)
   }
 
-  if (head === 'projects' && single && params.get('project')) {
-    const project = params.get('project')!
-    params.delete('project')
-    return withQuery(`/projects/${encodeURIComponent(project)}`, params)
-  }
-
   if (head === 'chat' && single) {
     const session = params.get('session')
     const agent = params.get('agent')

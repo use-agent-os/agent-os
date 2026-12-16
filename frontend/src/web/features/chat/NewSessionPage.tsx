@@ -1,14 +1,10 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   AlertCircle,
-  Check,
   Code2,
   FileText,
-  Folder,
-  FolderOpen,
   Globe,
   ListChecks,
-  Loader2,
   Paperclip,
   Sparkles,
   type LucideIcon,
@@ -19,7 +15,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type ComponentProps,
   type DragEvent,
   type KeyboardEvent,
 } from 'react'
@@ -29,30 +24,18 @@ import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
 import { blockedBecause, gate, requireConnection } from '@/lib/disabled-reason'
-import { cn } from '@/lib/utils'
 import { newIdempotencyKey } from '@/lib/ws-rpc'
 import { usePreferences } from '@/stores/preferences'
 import { useAttachments } from '@/views/chat/Attachments'
 import { outgoingAttachment, readPromptFromUrl } from '@/views/chat/logic'
-import { projectId, type RawProject } from '@/views/projects/logic'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItemIndicator,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/web/components/ui/dropdown-menu'
 import { ErrorState } from '@/web/components/ui/states'
-import { createSessionOptimistic, useAgents, useProjectNames } from '@/web/shell/session-data'
+import { createSessionOptimistic, useAgents } from '@/web/shell/session-data'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { useShell } from '@/web/shell/shell-store'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { useMediaQuery } from '@/web/shell/use-media-query'
 import '@/web/styles/chat.css'
-import { AgentAvatar } from './AgentAvatar'
+import { AgentSwitcher } from './agent-switcher/AgentSwitcher'
 import { StageBackdrop, StageHeading, StageMascot } from './ChatStage'
 import {
   isSignCancelled,
@@ -64,7 +47,9 @@ import {
 } from './chat-unlock'
 import { NewSessionUnlock } from './composer/NewSessionUnlock'
 import { composerEnterAction } from './composer/keys'
-import { AttachmentTray, SendButton, ToolbarButton, ToolbarChip } from './composer/parts'
+import { AttachmentTray, SendButton, ToolbarButton } from './composer/parts'
+import { useComposerVoice, VoiceControls, VoiceWave } from './composer/voice'
+import { applyRoute, AUTO_ROUTE, NewSessionRoute, type RouteChoice } from './composer/RoutePicker'
 
 const MAX_HEIGHT_PX = 320
 
@@ -87,41 +72,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** The agent each project belongs to: a chat in a project starts under it. */
-function useProjectOwners() {
-  const rpc = useRpc()
-  return useQuery({
-    queryKey: ['projects', 'list', 'owners'],
-    queryFn: async (): Promise<Map<string, string>> => {
-      await rpc.waitForConnection()
-      const data = await rpc.call<{ projects?: RawProject[] }>('projects.list', {})
-      const owners = new Map<string, string>()
-      for (const p of data?.projects ?? []) {
-        const owner = String(p.agent_id || p.agentId || '')
-        if (projectId(p) && owner) owners.set(projectId(p), owner)
-      }
-      return owners
-    },
-    staleTime: 30_000,
-  })
-}
-
-/** A choice in a chip's menu: a check on the right of the chosen one. */
-function PickItem({ children, className, ...props }: ComponentProps<typeof DropdownMenuRadioItem>) {
-  return (
-    <DropdownMenuRadioItem {...props} className={cn('chat-menu-item chat-pick-item', className)}>
-      {children}
-      <DropdownMenuItemIndicator className="absolute right-2 inline-flex">
-        <Check className="text-accent!" aria-hidden />
-      </DropdownMenuItemIndicator>
-    </DropdownMenuRadioItem>
-  )
-}
-
 /**
  * `/new` (chat spec "New session page"): the front door. A greeting over one
- * large composer whose toolbar carries the agent and project as menu chips,
- * starter suggestions and keyboard hints. Start creates the session, sends
+ * large composer whose toolbar carries the agent and model route as
+ * menu chips, starter suggestions and keyboard hints. Start creates the session, sends
  * the message and opens it; on failure the draft and attachments stay and
  * the error shows.
  */
@@ -131,14 +85,11 @@ export function NewSessionPage() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const agents = useAgents()
-  const projects = useProjectNames()
-  const owners = useProjectOwners()
   const activeAgent = useShell((s) => s.activeAgent)
   const connection = useDisplayedConnection()
   const sendShortcut = usePreferences((s) => s.sendShortcut)
   const touch = useMediaQuery('(pointer: coarse)')
   const [agent, setAgent] = useState<string | null>(params.get('agent'))
-  const [project, setProject] = useState<string>(params.get('project') ?? '')
   // `?prompt=` (the Skills page's Use) prefills the message once.
   const [text, setText] = useState(() => readPromptFromUrl(params.toString()) ?? '')
   useEffect(() => {
@@ -152,20 +103,21 @@ export function NewSessionPage() {
   const [dragging, setDragging] = useState(false)
   // A session created ahead of the first message (an Unlock before Start, or
   // a Start whose first message then failed): Start with the same choices
-  // sends into it instead of creating another.
-  const [created, setCreated] = useState<{ key: string; agent: string; project: string } | null>(
-    null,
-  )
+  // sends into it instead of creating another. `route` is the one it has now.
+  const [created, setCreated] = useState<{
+    key: string
+    agent: string
+    route: RouteChoice
+  } | null>(null)
+  const [route, setRoute] = useState<RouteChoice>(AUTO_ROUTE)
   const [unlocking, setUnlocking] = useState(false)
   const browser = useBrowserSession()
   const attachments = useAttachments()
   const fileInput = useRef<HTMLInputElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
-  // A chip's name is "<label>: <value>": the visible value is part of it.
-  const agentLabelId = useId()
-  const agentValueId = useId()
-  const projectLabelId = useId()
-  const projectValueId = useId()
+  // Voice input: the take replaces the prompt field with its waveform.
+  const field = useRef<HTMLDivElement>(null)
+  const { voice, take, height: waveHeight } = useComposerVoice(field, textarea, setText)
   const reasonId = useId()
 
   // Grow with the content up to a cap, then scroll inside.
@@ -178,21 +130,11 @@ export function NewSessionPage() {
     el.style.overflowY = needed > MAX_HEIGHT_PX ? 'auto' : 'hidden'
   }, [text])
 
-  const loading = agents.isPending || projects.isPending
-  // A preselected agent or project (from the address, the switcher, the
-  // project's owner) counts only if it is still there.
+  const loading = agents.isPending
   const isAgent = (id: string | null | undefined): id is string =>
     Boolean(id) && Boolean(agents.data?.some((a) => a.id === id))
-  const chosenProject = project && projects.data?.has(project) ? project : ''
-  const chosenAgent =
-    [agent, owners.data?.get(chosenProject), activeAgent].find(isAgent) ??
-    agents.data?.[0]?.id ??
-    null
-  const agentName = agents.data?.find((a) => a.id === chosenAgent)?.name ?? chosenAgent
-  const projectName = chosenProject
-    ? (projects.data?.get(chosenProject) ?? chosenProject)
-    : t('webChat.newProjectNone')
-  const listError = agents.isError ? agents.error : projects.isError ? projects.error : null
+  const chosenAgent = [agent, activeAgent].find(isAgent) ?? agents.data?.[0]?.id ?? null
+  const listError = agents.error
   const uploading = attachments.attachments.some(
     (a) => a.kind === 'uploading' || a.kind === 'inline_pending',
   )
@@ -209,10 +151,8 @@ export function NewSessionPage() {
   const quietReason =
     startGate.reason === t('webChat.emptyDraft') || startGate.reason === t('webChat.newLoading')
 
-  const createdKey =
-    created && created.agent === chosenAgent && created.project === chosenProject
-      ? created.key
-      : null
+  const ahead = created && created.agent === chosenAgent ? created : null
+  const createdKey = ahead?.key ?? null
 
   // The choices change under a session made ahead: Start makes another, and
   // the one left behind, unlocked or not, is locked (nothing will be sent there).
@@ -225,19 +165,18 @@ export function NewSessionPage() {
     if (value !== chosenAgent) leaveCreated()
     setAgent(value)
   }
-  const chooseProject = (value: string) => {
-    if (value !== chosenProject) leaveCreated()
-    setProject(value)
-  }
 
-  const sessionFor = async (agentId: string, projectChoice: string): Promise<string> => {
+  const sessionFor = async (agentId: string): Promise<string> => {
     const key =
       createdKey ??
       (await createSessionOptimistic(rpc, queryClient, {
         agentId,
-        projectId: projectChoice || null,
       }))
-    setCreated({ key, agent: agentId, project: projectChoice })
+    setCreated({
+      key,
+      agent: agentId,
+      route: ahead?.route ?? AUTO_ROUTE,
+    })
     return key
   }
 
@@ -249,7 +188,7 @@ export function NewSessionPage() {
     setError(null)
     let key: string
     try {
-      key = await sessionFor(chosenAgent, chosenProject)
+      key = await sessionFor(chosenAgent)
     } catch (e) {
       setError(t('webChat.newFailed', { message: errorMessage(e) }))
       setUnlocking(false)
@@ -271,7 +210,13 @@ export function NewSessionPage() {
     setBusy(true)
     setError(null)
     try {
-      const key = await sessionFor(chosenAgent, chosenProject)
+      const key = await sessionFor(chosenAgent)
+      // Before the message, or its turn would run on another model; a route
+      // the gateway refuses stops here with the reason.
+      if (route !== (ahead?.route ?? AUTO_ROUTE)) {
+        await applyRoute(rpc, key, route)
+        setCreated({ key, agent: chosenAgent, route })
+      }
       const payload = await attachments.normalizeForSend(text, false)
       const message = payload?.text.trim() || t('webChat.attachmentsPrompt')
       await rpc.call('chat.send', {
@@ -352,12 +297,11 @@ export function NewSessionPage() {
         <div className="flex w-full flex-col items-center gap-3">
           {listError ? (
             <ErrorState
-              title={agents.isError ? t('webChat.newAgentsFailed') : t('webChat.newProjectsFailed')}
+              title={t('webChat.newAgentsFailed')}
               message={errorMessage(listError)}
-              retrying={agents.isFetching || projects.isFetching}
+              retrying={agents.isFetching}
               onRetry={() => {
                 if (agents.isError) void agents.refetch()
-                if (projects.isError) void projects.refetch()
               }}
               className="w-full"
             />
@@ -378,7 +322,10 @@ export function NewSessionPage() {
               rejection={attachments.rejection}
               onRemove={attachments.remove}
             />
-            <div className="chat-composer-field">
+            {take ? (
+              <VoiceWave analyser={take.analyser} startedAt={take.startedAt} height={waveHeight} />
+            ) : null}
+            <div ref={field} className="chat-composer-field" hidden={Boolean(take)}>
               <Sparkles className="chat-composer-glyph" aria-hidden />
               <textarea
                 ref={textarea}
@@ -411,82 +358,14 @@ export function NewSessionPage() {
                 collapse
                 onClick={() => fileInput.current?.click()}
               />
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild disabled={loading || unlocking}>
-                  <ToolbarChip
-                    aria-labelledby={`${agentLabelId} ${agentValueId}`}
-                    icon={
-                      loading ? (
-                        <Loader2 className="motion-status animate-spin" aria-hidden />
-                      ) : (
-                        <AgentAvatar size={20} className="-ml-0.5" />
-                      )
-                    }
-                    label={
-                      <span>
-                        <span id={agentLabelId} className="sr-only">
-                          {`${t('webChat.newAgent')}:`}
-                        </span>
-                        <span id={agentValueId}>
-                          {loading
-                            ? t('webChat.newAgentLoading')
-                            : (agentName ?? t('webChat.newAgent'))}
-                        </span>
-                      </span>
-                    }
-                  />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  className="chat-menu max-h-80 min-w-56 overflow-y-auto"
-                >
-                  <DropdownMenuLabel>{t('webChat.newAgent')}</DropdownMenuLabel>
-                  <DropdownMenuRadioGroup value={chosenAgent ?? ''} onValueChange={chooseAgent}>
-                    {(agents.data ?? []).map((a) => (
-                      <PickItem key={a.id} value={a.id}>
-                        <AgentAvatar size={20} />
-                        <span className="truncate">{a.name}</span>
-                      </PickItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild disabled={loading || unlocking}>
-                  <ToolbarChip
-                    aria-labelledby={`${projectLabelId} ${projectValueId}`}
-                    data-empty={chosenProject ? undefined : true}
-                    icon={chosenProject ? <FolderOpen aria-hidden /> : <Folder aria-hidden />}
-                    label={
-                      <span>
-                        <span id={projectLabelId} className="sr-only">
-                          {`${t('webChat.newProject')}:`}
-                        </span>
-                        <span id={projectValueId}>{projectName}</span>
-                      </span>
-                    }
-                  />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  className="chat-menu max-h-80 min-w-56 overflow-y-auto"
-                >
-                  <DropdownMenuLabel>{t('webChat.newProject')}</DropdownMenuLabel>
-                  <DropdownMenuRadioGroup value={chosenProject} onValueChange={chooseProject}>
-                    <PickItem value="">
-                      <Folder aria-hidden />
-                      {t('webChat.newProjectNone')}
-                    </PickItem>
-                    {projects.data?.size ? <DropdownMenuSeparator /> : null}
-                    {[...(projects.data ?? new Map<string, string>())].map(([id, name]) => (
-                      <PickItem key={id} value={id}>
-                        <FolderOpen aria-hidden />
-                        <span className="truncate">{name}</span>
-                      </PickItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
+              <AgentSwitcher
+                variant="composer"
+                current={chosenAgent}
+                loading={loading}
+                onPick={chooseAgent}
+                disabled={unlocking}
+              />
+              <NewSessionRoute value={route} disabled={loading || busy} onChange={setRoute} />
               <NewSessionUnlock
                 agentId={loading ? null : chosenAgent}
                 sessionKey={createdKey}
@@ -494,6 +373,7 @@ export function NewSessionPage() {
                 onUnlock={() => void unlockFirst()}
               />
               <span className="min-w-0 flex-1" />
+              <VoiceControls voice={voice} />
               <SendButton
                 mode="send"
                 size="lg"

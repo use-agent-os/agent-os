@@ -133,33 +133,34 @@ non-root mounts such as `/console/` work without rebuilding. Root, `/api`, and
 
 The console is chat-first. On screens wider than 768 px it has three columns:
 
-- **Rail** (left edge): the agent switcher, **New session**, the **Sessions**
+- **Rail** (left edge): the agent filter, **New session**, the **Sessions**
   and **Pages** view buttons and **Search**; at the bottom **Home**, **Inbox**
   (with a badge counting approvals, agent questions and runtime issues) and the
   status menu (connection state, theme, keyboard shortcuts, Settings).
 - **List pane**: the Sessions list or the Pages catalog. The catalog is a
-  compact list in two groups (Overview: Home, Usage, Trading, Inbox; Work: Sessions,
-  Projects, Scheduled jobs) with Settings at the foot; Sessions shows the session
-  count (with a live dot while one runs) and Inbox how many items wait. Arrow
+  compact list in two groups (Overview: Home, Usage, Trading, Inbox, Settings;
+  Work: Sessions, Scheduled jobs); Sessions shows the session count
+  (with a live dot while one runs) and Inbox how many items wait. Arrow
   keys, Home and End move between its links. Activate the selected
   view's button again, or press Ctrl+B (⌘B on macOS), to collapse it. Drag its
   edge (or focus the edge and use the arrow keys) to resize it; the width is
   remembered by the browser. A fresh load always starts with the pane open.
+  Settings has its own section list, so the pane steps aside while a
+  Settings page is open (the view buttons still reopen it) and comes back
+  when you leave.
 - **Main area**: the current route.
 
 The Sessions list shows every session from `sessions.list`, grouped **By date**
-(Pinned, Today, Yesterday, Previous 7 days, Older) or **By project** (Pinned,
-one section per project, No project). Each row is a link, so a middle-click or
+(Pinned, Today, Yesterday, Previous 7 days, Older). Each row is a link, so a middle-click or
 Ctrl/⌘-click opens the session in a new tab. A row shows the session's title
 (its name, else its derived title; an unnamed session reads "New conversation"
 with its short id beside the agent), its channel as an icon, its agent and when
 it was last updated, plus a running indicator while a task is queued or
-running. The filter box matches titles and keys (and a subagent's label); the
-filter menu narrows by agent, channel or project; **Clear filters** resets them
-all. A row's ⋯ menu
+running. The filter box matches titles, keys, agents and channels (and a
+subagent's label), so typing `telegram` lists the Telegram sessions; the rail's
+agent filter narrows the list to one agent; **Clear filters** resets both. A row's ⋯ menu
 (also right-click, or Shift+F10 on a focused row) holds Open in new tab, Rename,
-Pin/Unpin (and Move up/down for pinned rows, which can also be dragged), Move to
-project, Reset and Delete (both confirmed first), Export as Markdown and Copy
+Pin/Unpin (and Move up/down for pinned rows, which can also be dragged), Reset and Delete (both confirmed first), Export as Markdown and Copy
 session key. The list refreshes on `sessions.changed` and every 5 seconds while the
 tab is visible. Pins are stored on the gateway (`sessions.pin`), so the desktop
 app, `agentos sessions pin` and the agent's `session_pin` tool share one Pinned
@@ -193,7 +194,7 @@ entry carries neither a name nor a task keeps the title it had.
   to its sibling opens the parent again. What is open is not stored: a fresh
   load starts closed, apart from the open session's parents.
 - **Filters keep the tree.** A child that matches the filter box or the
-  filter menu (agent, channel, project) stays under its parent, which is kept
+  rail's agent filter stays under its parent, which is kept
   to carry it even when it does not match itself, and opened; children that
   do not match are left out, and the count is of what is shown. A parent
   closed by hand under a filter is closed for that filter: change the filter
@@ -204,7 +205,7 @@ entry carries neither a name nor a task keeps the title it had.
 - **What stays top-level.** A session without a parent link is an ordinary
   row, as before. A child whose parent is not among the loaded sessions (or
   was deleted) is a top-level row too, and still shows its avatar, its label
-  and its state. Sections, pins and project grouping place a family by its
+  and its state. Sections and pins place a family by its
   top-level session.
 - The avatar and badge are loaded the first time a subagent's row is drawn,
   as a rule when a parent is opened (the row shows the channel tile for that
@@ -212,7 +213,7 @@ entry carries neither a name nor a task keeps the title it had.
   The nesting rule is one module shared with the desktop app
   (`frontend/src/lib/session-tree.ts`).
 
-Picking an agent in the rail's switcher makes it the default for New session
+Picking an agent in the rail's **Filter by agent** menu makes it the default for New session
 and filters the Sessions list to it until the filter is cleared.
 
 At 768 px and below the rail and list pane become a drawer, opened from the
@@ -225,6 +226,12 @@ stays until every request is resolved. It starts collapsed on phones and on
 chat pages (the open session has its own approval card above the composer, and
 the expanded tray would cover the newest lines); once you expand or collapse
 it, that choice holds as you move between pages.
+
+A coding agent's question (a harness asking in the middle of its turn, see
+[ACP harnesses](acp-agents.md#permission-modes)) comes through the same card,
+in the tray, the chat's approval card and the Inbox, as a short form: pick or
+type the answers and choose **Send answer**, or **Decline**. A browser step
+shows its link and **Continue**.
 
 ### Routes
 
@@ -239,8 +246,6 @@ deep links, through reload and browser history.
 | `/new` | New session. |
 | `/home` | Home: readiness, usage and live gateway activity. |
 | `/sessions` | Sessions: search, filter and manage every session. |
-| `/projects` | Projects. |
-| `/projects/<project>` | One project. |
 | `/usage` | Usage. |
 | `/trading` | Trading (read-only, except on a paired browser). |
 | `/automations` | Scheduled jobs (cron). |
@@ -266,7 +271,6 @@ skips them) and keep the query parameters that still apply:
 | --- | --- |
 | `/overview` | `/home` |
 | `/cron` | `/automations` |
-| `/projects?project=<id>` | `/projects/<id>` |
 | `/chat?session=<key>` | `/chat/<agent>/<rest of key>` |
 | `/chat?agent=<agent>` | `/chat/<agent>/webchat/default` |
 | `/health` | `/settings/health` |
@@ -293,10 +297,9 @@ Chat is the center of the console; everything else is a page in the rail's
 | --- | --- | --- |
 | Chat | `/chat/…` | Run and resume sessions, follow tool activity, read artifacts and cards, compact. |
 | Home | `/home` | A dashboard under a greeting and a readiness pill: readiness (checks passing as a ring; when not ready, the findings that need attention, each leading to Health), provider and route, uptime, usage (today's tokens and spend, plus how many sessions were active today) with a chart of tokens per session, sessions by channel and when they were last active over the past day, a countdown to the next scheduled job run, and a live event feed. Each figure loads on its own and links to its detail. |
-| Sessions | `/sessions` | Every session in one list: a summary line (the total, an open/completed/failed/aborted breakdown and how many are executing now), search and filter menus for agent, project and status, a lifecycle chip per row, inline rename, a row menu with Open chat and Open in new tab, bulk delete, move to a project, a new-session dialog that can create an agent, orphan flags. |
-| Projects | `/projects` | A gallery of projects; group sessions, edit each project's shared knowledge (injected into every member session), and start a new chat inside a project at once, under the project's agent. A project's page switches to another project from its breadcrumb. |
+| Sessions | `/sessions` | Every session in one list: a summary line (the total, an open/completed/failed/aborted breakdown and how many are executing now), search and filter menus for agent and status, a lifecycle chip per row, inline rename, a row menu with Open chat and Open in new tab, bulk delete, a new-session dialog that can create an agent, orphan flags. |
 | Usage | `/usage` | Spend in a range as the lead figure, with sessions, the average and the token mix (input, output, cache read, cache write) as one stacked bar; spend by day for a dated range; the top sessions charted beside spend by model (a ring and a ranked list); the sessions table; CSV export. The sessions table fits its card: a narrower one drops the cache columns, a phone-width one shows each session as a card of labelled values. |
-| Trading | `/trading` | The trading engine's wallets, read-only: an overview (total value, 24h change, unrealized and realized PnL, gas, the allocation across tokens and each wallet with its networks), holdings with a price chart, orders with DCA plans, price triggers and brackets, the ledger history with PnL, the markets a token trades in, and liquidity positions as a list. A **Hide amounts** switch masks balances, values and PnL (market prices stay visible) and is remembered in this browser. It says why nothing shows when trading is off, no vault exists, the vault is locked or there is no wallet, and where to change that. For most connections it has no fund-moving or state-changing actions: swaps, sends, approvals, order changes and every wallet or vault action stay in the desktop app and the CLI. On a **paired browser** (a gateway with `[auth.devices] mode = "required"`, see [remote access](remote-access.md#signed-requests)) it adds these: **Approve** and **Reject** on an order, recurring buy, trigger or bracket that waits for you, an **Unlock** form on the locked-vault screen, **Lock vault**, a **Trade** view with four tickets (Swap, Send, Bridge, Automate), controls on recurring buys, triggers and brackets, an **Allowances** view, hiding or showing a token in Holdings, actions on liquidity positions, and a **Wallets** view. Approve and Unlock open the signing sheet and ask the passkey (an approval after its terms were read back from the gateway and shown; the vault password is sent beside the signature, never inside it); Reject and Lock need no signature. **Swap** sells a token one wallet holds for another on the same network: pick what to sell and how much (**Max** keeps back gas when it is the network's own coin), search the token to buy by symbol, name or address (its full address is shown, and a token off the verified list is flagged), optionally type a slippage limit, and read the live price (estimate, the least you receive, rate, price impact, network fee, route), which refreshes every 15 seconds. The swap carries the figures you saw, so the gateway refuses it if the price got worse (the form says so and prices it again), and it is signed with the passkey: the sheet shows the request by token address and smallest unit, exactly as sent. A swap the daily cap would block is not offered. **Send** moves one token from one wallet to up to 20 addresses, each with its amount: an address must be a full `0x` address (names are not resolved), one of your own wallets is named, and the total may not pass the balance. The form stops, before anything is signed, on the zero address, on the wallet you are sending from, and on an address listed twice (the gateway refuses all three); an address that is the token's own contract is warned about and still sent if you go on. The signing sheet lists every address whole. **Bridge** moves ETH or the USD stablecoin (USDC on Base, USDG on Robinhood Chain) to the other network, into the same wallet, with a live price (estimate, least that arrives, fees, time, route); the request names what leaves and the least that may arrive (the figures of the price on screen, which the signing sheet shows), and the gateway refuses the bridge if it can no longer keep to them when it sends (the form says so and prices it again). **Allowances** lists what the shown wallets let other contracts spend (unlimited ones marked, with what is at risk) and **Revoke** sets one to zero. In **Holdings**, a row's hide button takes a token out of the portfolio and **Show hidden tokens** lists the hidden ones with a way back. Send, Bridge, Revoke and hide/show are each signed with the passkey. **Automate** sets up a standing order, which starts at once with no second approval: a recurring buy (token, dollars per buy, how often, and an end: a total cap, a number of buys, or both; optionally only below a price), a price trigger (sell part of a position, buy a token for a dollar amount, or only notify, when the price falls to, rises to, or for a sell trails from its peak by a percentage), or a bracket on a position (a take-profit line and a stop that is either a price or trailing, and the share to sell). A price is typed in dollars or as a move from the price now (`-10%`, `+15%`). Each of these that trades also has what it pays with or sells for: one of the wallet's own holdings on that network (its coin, or a verified token), starting on the network's USD stable, with its address shown; the request names that address, so the signing sheet does too. Left on "Not chosen", the request names none and the gateway uses the network's USDC (and refuses on a network that has none). In **Orders**, a running or paused standing order has **Pause** or **Resume**, **Buy now** (recurring buy) or **Fire now** (a trigger; a bracket has one button per leg), and **Stop**, which asks first; a recurring buy also has **Edit** for the dollars per buy, the total cap and the interval, and sends only what changed. Pause and Stop need no signature; setting up, resuming, acting now and editing are signed with the passkey. In **Liquidity**, a Uniswap v4 position has **Collect fees** (when it has fees), **Remove** (the whole position) and, when one of your wallets owns it and it is not closed, **Add** (a deposit in dollars, into the same pool and range); a **New position** form opens one from a token found by search, optionally the token it is paired with and a fee tier (left open, the gateway picks the pool), a deposit in dollars, and a range (a percentage either side of the price, only above it, only below it, or the full range). Positions on other protocols are listed only. Each of these is signed with the passkey and only creates an order: the page moves to Orders, and nothing is sent until you approve that order there (a second signature). **Wallets** lists the vault's wallets with their whole addresses and does what the desktop's wallet sheet does: **Rename**, **Make primary**, **Export** (a keystore, or the private key itself, after the vault password; what comes back is shown in a read-only box with **Copy** and **Hide**, is taken off the screen after two minutes or when you leave the page, and is not kept once hidden; **Copy** puts it on the clipboard, which other apps can read and which Apple devices on the same account share), **Remove** for the ticked wallets (they are listed by address and the vault password is asked; at most 20 in one removal, since the signing sheet names each one whole, and their recurring buys, triggers and brackets end with them), **Create wallets** (one, or up to 30 at once; a batch's keys and recovery phrases can be shown once for the vault password), **Import wallets** (private keys one per line, up to 100, or a keystore file with its password; a batch reports by line number what it took), **Change the password**, and the **Unlock mode** (automatic or manual). Where no vault exists the page offers **Create the vault** (a password of at least 8 characters, typed twice; with no unlock mode chosen the gateway's own `[trading] unlock_mode` applies, which is automatic unless set to manual, and the signing sheet says so), and where the vault is empty it offers Create and Import. Each of these is signed with the passkey. A password or a key typed in these forms is sent beside the signature, never inside it, is cleared from the form as it is sent, and is not written to the browser's storage. Closing the sheet sends nothing. |
+| Trading | `/trading` | The trading engine's wallets, read-only: an overview (total value, 24h change, unrealized and realized PnL, gas, the allocation across tokens and each wallet with its networks), holdings with a price chart, orders, automations, the ledger history with PnL, the markets a token trades in, and liquidity positions as a list. **Automations** lists the DCA plans, price triggers and brackets of the shown wallets, grouped as needing approval, running, paused and finished (with a filter): a plan's next buy, budget, buys and average price; a trigger's or bracket's price lines, how far the price is from them and what it would move or moved; and the history of runs with the engine's reason and the transaction. A **Hide amounts** switch masks balances, values and PnL (prices stay visible) and is remembered in this browser. It says why nothing shows when trading is off, no vault exists, the vault is locked or there is no wallet, and where to change that. For most connections it has no fund-moving or state-changing actions: swaps, sends, approvals, order changes and every wallet or vault action stay in the desktop app and the CLI. On a **paired browser** (a gateway with `[auth.devices] mode = "required"`, see [remote access](remote-access.md#signed-requests)) it adds these: **Approve** and **Reject** on an order, recurring buy, trigger or bracket that waits for you, an **Unlock** form on the locked-vault screen, **Lock vault**, a **Trade** view with four tickets (Swap, Send, Bridge, Automate), controls on recurring buys, triggers and brackets, an **Allowances** view, hiding or showing a token in Holdings, actions on liquidity positions, and a **Wallets** view. Approve and Unlock open the signing sheet and ask the passkey (an approval after its terms were read back from the gateway and shown; the vault password is sent beside the signature, never inside it); Reject and Lock need no signature. **Swap** sells a token one wallet holds for another on the same network: pick what to sell and how much (**Max** keeps back gas when it is the network's own coin), search the token to buy by symbol, name or address (its full address is shown, and a token off the verified list is flagged), optionally type a slippage limit, and read the live price (estimate, the least you receive, rate, price impact, network fee, route), which refreshes every 15 seconds. The swap carries the figures you saw, so the gateway refuses it if the price got worse (the form says so and prices it again), and it is signed with the passkey: the sheet shows the request by token address and smallest unit, exactly as sent. A swap the daily cap would block is not offered. **Send** moves one token from one wallet to up to 20 addresses, each with its amount: an address must be a full `0x` address (names are not resolved), one of your own wallets is named, and the total may not pass the balance. The form stops, before anything is signed, on the zero address, on the wallet you are sending from, and on an address listed twice (the gateway refuses all three); an address that is the token's own contract is warned about and still sent if you go on. The signing sheet lists every address whole. **Bridge** moves ETH or the USD stablecoin (USDC on Base, USDG on Robinhood Chain) to the other network, into the same wallet, with a live price (estimate, least that arrives, fees, time, route); the request names what leaves and the least that may arrive (the figures of the price on screen, which the signing sheet shows), and the gateway refuses the bridge if it can no longer keep to them when it sends (the form says so and prices it again). **Allowances** lists what the shown wallets let other contracts spend (unlimited ones marked, with what is at risk) and **Revoke** sets one to zero. In **Holdings**, a row's hide button takes a token out of the portfolio and **Show hidden tokens** lists the hidden ones with a way back. Send, Bridge, Revoke and hide/show are each signed with the passkey. **Automate** sets up a standing order, which starts at once with no second approval: a recurring buy (token, dollars per buy, how often, and an end: a total cap, a number of buys, or both; optionally only below a price), a price trigger (sell part of a position, buy a token for a dollar amount, or only notify, when the price falls to, rises to, or for a sell trails from its peak by a percentage), or a bracket on a position (a take-profit line and a stop that is either a price or trailing, and the share to sell). A price is typed in dollars or as a move from the price now (`-10%`, `+15%`). Each of these that trades also has what it pays with or sells for: one of the wallet's own holdings on that network (its coin, or a verified token), starting on the network's USD stable, with its address shown; the request names that address, so the signing sheet does too. Left on "Not chosen", the request names none and the gateway uses the network's USDC (and refuses on a network that has none). In **Automations**, where the page goes once one is set up, a running or paused standing order has **Pause** or **Resume**, **Buy now** (recurring buy) or **Fire now** (a trigger; a bracket has one button per leg), and **Stop**, which asks first; a recurring buy also has **Edit** for the dollars per buy, the total cap and the interval, and sends only what changed. Pause and Stop need no signature; setting up, resuming, acting now and editing are signed with the passkey. In **Liquidity**, a Uniswap v4 position has **Collect fees** (when it has fees), **Remove** (the whole position) and, when one of your wallets owns it and it is not closed, **Add** (a deposit in dollars, into the same pool and range); a **New position** form opens one from a token found by search, optionally the token it is paired with and a fee tier (left open, the gateway picks the pool), a deposit in dollars, and a range (a percentage either side of the price, only above it, only below it, or the full range). Positions on other protocols are listed only. Each of these is signed with the passkey and only creates an order: the page moves to Orders, and nothing is sent until you approve that order there (a second signature). **Wallets** lists the vault's wallets with their whole addresses and does what the desktop's wallet sheet does: **Rename**, **Make primary**, **Export** (a keystore, or the private key itself, after the vault password; what comes back is shown in a read-only box with **Copy** and **Hide**, is taken off the screen after two minutes or when you leave the page, and is not kept once hidden; **Copy** puts it on the clipboard, which other apps can read and which Apple devices on the same account share), **Remove** for the ticked wallets (they are listed by address and the vault password is asked; at most 20 in one removal, since the signing sheet names each one whole, and their recurring buys, triggers and brackets end with them), **Create wallets** (one, or up to 30 at once; a batch's keys and recovery phrases can be shown once for the vault password), **Import wallets** (private keys one per line, up to 100, or a keystore file with its password; a batch reports by line number what it took), **Change the password**, and the **Unlock mode** (automatic or manual). Where no vault exists the page offers **Create the vault** (a password of at least 8 characters, typed twice; with no unlock mode chosen the gateway's own `[trading] unlock_mode` applies, which is automatic unless set to manual, and the signing sheet says so), and where the vault is empty it offers Create and Import. Each of these is signed with the passkey. A password or a key typed in these forms is sent beside the signature, never inside it, is cleared from the form as it is sent, and is not written to the browser's storage. Closing the sheet sends nothing. |
 | Scheduled jobs | `/automations` | What runs next and the next 24 hours as lanes, then scheduled jobs and their run health; create (blank or from a template), edit, run now, pause, delete, run history. |
 | Inbox | `/inbox` | Everything waiting on you, grouped into approvals, agent questions and runtime issues, answered in place. |
 
@@ -320,10 +323,9 @@ the sessions' lifetime totals. The page leads with the spend in range and
 where its cost comes from; the model rollup shows each model's share of spend
 as a ring and a ranked list.
 
-**Sessions**, **Home** and **Projects** load the newest 500 sessions. With more
+**Sessions** and **Home** load the newest 500 sessions. With more
 than that, they say so ("Showing the newest 500 of N"); counts, search and
-filters on the page cover only those, and a project whose session count is
-larger than what is loaded says so too.
+filters on the page cover only those.
 
 ## Gateway connection
 
@@ -392,7 +394,7 @@ When the gateway announces an in-place restart (`shutdown` with
 `restart_expected_ms`, for example after **Restart gateway** in Settings), the
 console shows **Restarting gateway…** instead of an error, reconnects on the
 gateway's timing, and refreshes the open view once the hello succeeds. Cached
-data (agents, projects, sessions, the update notice) is refreshed after every
+data (agents, sessions, the update notice) is refreshed after every
 reconnect, and dropped when the console connects to a different gateway.
 
 If an open tab's console is older than an upgraded gateway
@@ -586,9 +588,9 @@ The console's own origin also serves downloads (artifacts, attachments, the lega
 next to the console and read its storage; the legacy session-key routes had no CSP or
 `nosniff` before and now do. Nothing else on that origin serves agent-chosen content.
 
-Settings › Approvals also holds **Setup requests from chat**: **Apply my own setup
-requests at once** (`[setup] auto_apply`: `operator`, `all` or `never`) and how long a
-browser stays remembered. With `operator`, a change to an agent's own access, or one that
+Settings › Approvals also holds **Setup requests from chat**, three cards for
+`[setup] auto_apply`: **My own requests** (`operator`), **Everything I ask for**
+(`all`) and **Always ask** (`never`), and how long a browser stays remembered. With `operator`, a change to an agent's own access, or one that
 widens session access, still shows as a pending card with one click to approve.
 
 ![The same Inbox after opening the single-use link: the bar is gone and the cards can be decided](assets/setup-approvals/web-inbox-unlocked-by-link-dark.png)
@@ -651,7 +653,7 @@ shortcut overview, which shows the keys for your platform.
 
 `Mod+K`, or the rail's **Search** button, opens the command palette. Type to
 search, in labelled groups, across **Sessions** (titles and keys), **Pages**,
-**Settings** sections and **Actions**: New session, Toggle sidebar, Switch to
+**Settings** sections and **Actions**: New session, Switch agent…, Toggle sidebar, Switch to
 system / light / dark theme, Open keyboard shortcuts, Retry connection, Open Inbox, Compact current session, Export current session, Toggle workspace panel, and Open Files, Open Browser or Open Session in the workspace panel. An
 action that cannot run right now is listed as disabled with its reason (for
 example, Compact while a turn is running). Arrow keys move, `Enter` runs,
@@ -680,7 +682,6 @@ Press `g`, then a destination key within **1.5 seconds**:
 | `g h` | Home |
 | `g i` | Inbox |
 | `g s` | Sessions |
-| `g p` | Projects |
 | `g u` | Usage |
 | `g r` | Scheduled jobs |
 | `g ,` | Settings |
@@ -699,6 +700,7 @@ Press `g`, then a destination key within **1.5 seconds**:
 | Keys | Action |
 | --- | --- |
 | `Mod+\` | Show or hide the workspace panel |
+| `Mod+J` | Switch agent (chat and New session) |
 
 ### Composer
 
@@ -714,17 +716,29 @@ Press `g`, then a destination key within **1.5 seconds**:
 > [!NOTE]
 > Single-key shortcuts and chords are ignored while focus is in a text field
 > and while a dialog is open. `Mod+` shortcuts (the palette, the sidebar, the
-> overview, New session, the workspace panel) also work from the composer.
+> overview, New session, the workspace panel, Switch agent) also work from the composer.
 
 ## Settings
 
 Everything you configure lives under **Settings** (`/control/settings`, or
 **Settings** in the status menu). A **Search settings** field at the top of its
 sidebar matches section names, descriptions and field labels; choosing a field
-opens its section and focuses it. `/control/settings` itself summarizes
-readiness and setup progress. On a phone the sidebar and a section never share
+opens its section and focuses it. `/control/settings` itself shows the active
+provider and model, readiness, and a **Setup checklist**: every part the
+gateway reports on (provider, router, search, channels, memory embeddings,
+image generation, audio), the ones that need attention first, each a link to
+the section that fixes it. On a phone the sidebar and a section never share
 the screen: a section opens on its own with **All settings** above it to go
 back to the list.
+
+Every page uses one layout: the section's icon, title and description, with
+the page's own actions (**Refresh**, **Add …**, **Export**) top right. Each
+card inside is titled the same way (icon tile, title, one line of
+description, the card's own actions on its right). Forms say **Save** wherever
+they write: sections that edit the configuration use the docked save bar, and
+the catalog forms (Providers & Routers, Web search, Media, Guided setup) end
+with their own **Save**, showing **Unsaved changes** and **Discard** while
+edited. Appearance and other browser-only preferences apply at once.
 
 | Group | Section | Holds |
 | --- | --- | --- |
@@ -733,29 +747,42 @@ back to the list.
 | Connections | Gateway | Connection URL, auth mode, version and identity; change credentials, reconnect, disconnect, restart. |
 | Connections | Channels | Adapter status, pairing approve, deny and revoke (Telegram, and Discord, Slack or MS Teams with pairing on), and the channel setup dialog. |
 | Agents | Agents | Create, edit, customize and delete agents. |
-| Agents | Models & routing | Provider setup (current values, router support), Pilot Router mode, judge / safety-net / Jev settings, translation cap and the tier table including the image tier, subscription logins. |
-| Agents | Search | Web search and X search setup, X search sign-in. |
-| Agents | Skills | Installed, partner and community skills; install, remove, update, dependencies, missing env keys. |
-| Agents | MCP | The runtime toggle, servers, connect and disconnect, OAuth. |
-| Agents | Memory | Curated memory, the knowledge base, raw sources, search, reindex, embeddings. |
-| Agents | Media | Image generation and audio. |
-| Security | Approvals | The [permission mode](approvals-and-permissions.md#permission-modes) (Ask, Auto or Bypass permissions; writes `permissions.mode`), setup auto-apply, remembered browsers, pending requests (with **Refresh**). |
-| Security | Environment | Set, unset, reveal and import environment variables. |
-| System | Health | Doctor findings with fix steps, marked when diagnostics are incomplete, a repair is pending or the config does not match. |
-| System | Logs | The live log tail, filters, follow and export. |
-| System | Advanced | The full configuration editor: a form built from `config.schema`, or YAML. |
-| System | Debug | Snapshots of status, health, doctor, models and the last heartbeat, recent events, and (with diagnostics enabled) a manual RPC tool. |
+| Agents | Approvals | The [permission mode](approvals-and-permissions.md#permission-modes) (Ask, Auto or Bypass permissions; writes `permissions.mode`), setup requests from chat, remembered browsers, pending requests (with **Refresh**). |
+| Capabilities | Providers & Routers | The language model (provider, current values, router support), Pilot Router mode, judge / safety-net / Jev settings, translation cap and the tier table including the image tier, subscription logins. Every model is picked from the provider's own list, with a search field. |
+| Capabilities | Web search | Web search and X search setup, X search sign-in. |
+| Capabilities | Skills | Installed, partner and community skills; install, remove, update, dependencies, missing env keys. |
+| Capabilities | MCP | The runtime toggle, servers, connect and disconnect, OAuth. |
+| Capabilities | Memory | Curated memory, the knowledge base, raw sources, search, reindex, embeddings. |
+| Capabilities | Media | Image generation and audio. |
+| Security | Environment & secrets | Set, unset, reveal and import environment variables and API keys. |
 | System | Updates | Check for and apply updates, with the preflight. |
+| System | Advanced | The full configuration editor: a form built from `config.schema`, or YAML. |
 | System | About | The version and third-party licenses. |
+| Diagnostics | Health | Doctor findings with fix steps, marked when diagnostics are incomplete, a repair is pending or the config does not match. |
+| Diagnostics | Logs | The live log tail, filters, follow and export. |
+| Diagnostics | Debug | Snapshots of status, health, doctor, models and the last heartbeat, recent events, and (with diagnostics enabled) a manual RPC tool. |
 
 **Guided setup** (`/control/settings/setup`) walks through provider, router,
 extras (search, memory embeddings, image generation, audio) and a finish
 summary. While setup is incomplete, a prompt at the top of the console links to
-it. The catalog forms (Models & routing, Search, Media, Guided setup) start from
+it; while that prompt shows, the update notice waits (one bar at a time) and
+the Settings overview leaves out its own **Open guided setup**. The catalog forms (Providers & Routers, Search, Media, Guided setup) start from
 the saved values and send every field they show, because each onboarding
 operation rewrites its whole section. Only providers the gateway can run are
-offered. Search, X search and image generation have an **API key environment
-variable** field; a pasted key replaces it for that save. X search has an
+offered.
+
+A model field (the provider's model, the judge model, each tier) opens the
+chosen provider's models with a search field on top: type to narrow by id or
+name, or use an id the list does not have. The list comes from `models.list`;
+for a provider that is not the active one the gateway asks it directly with its
+saved connection (`providers.probe`, which also sends a one-token turn; a
+provider that takes no API key is asked only on **Refresh**). After pasting a key or changing the base URL, **Refresh** in the list asks again with
+what the form holds. The image tier lists vision models only.
+
+Search, X search and image generation have an **API key environment
+variable** field; a pasted key replaces it for that save. Unless the catalog
+requires it, that field (like the provider's) sits under **Advanced connection
+settings**. X search has an
 **Enable X search** switch, shows which xAI credential is in use, and offers
 **Sign in with xAI** or **Sign out of xAI**.
 
@@ -764,8 +791,10 @@ values become choices, descriptions become help, sensitive fields are masked
 until revealed, read-only keys (`host`, `port`, `config_path`, `auth.token`,
 `auth.password`) are shown but not editable, and a key the schema does not
 describe is still editable, typed from its value. Each row is labelled with its
-dotted config path, the schema title beside it, and a filter box narrows the
-rows. Optional values offer a **Default** choice (booleans and enums) or are
+schema title, or its last key written as words (`base_url` → "Base URL"), with
+the dotted config path beside it; groups are named the same way (`tls` →
+"TLS"). A read-only text value is shown as is, without quotes. A filter box
+narrows the rows by title or path. Optional values offer a **Default** choice (booleans and enums) or are
 unset when emptied (text). A JSON value that does not parse is marked and
 blocks Save. The YAML view applies the whole document with `config.apply`. On a
 paired device, whose writes are signed, it instead has the gateway read the
@@ -777,8 +806,8 @@ anchors or aliases (`&name`, `*name`, `<<: *name`): write the value out. The
 gateway takes no signed YAML text. Its
 draft is kept when the configuration changes underneath it, with a notice. It
 cannot be applied while form edits are pending, and the form is read-only while
-a YAML draft is pending. **Reload** loads the current configuration (disabled
-while there are unsaved edits).
+a YAML draft is pending; its button is **Save YAML**. **Refresh** (top right)
+loads the current configuration (disabled while there are unsaved edits).
 
 The hub reads one redacted `config.snapshot` composite for a coherent view of
 the catalog, readiness, active configuration, revision, persistence target,
@@ -793,7 +822,7 @@ sticky save bar ("2 unsaved changes", **Review changes** as `path: old → new`,
 **Discard**, **Save**), and asks before you navigate away with edits. A newly
 typed secret is masked in **Review changes**. Each write carries the revision
 the first edit was made against as `expectedRevision`. If another client saved
-in the meantime nothing is written: **Reload** loads the newer configuration
+in the meantime nothing is written: **Load latest** loads the newer configuration
 and **Overwrite** reapplies your edits on top of it; when a refetch shows the
 configuration moved while edits are unsaved, that choice is shown straight
 away. A validation error is shown at the field it names and every edit stays in
@@ -821,8 +850,8 @@ reason instead of reporting the change as fully live.
 
 An external edit to the active config file is fail-closed. In that state,
 `config.snapshot` returns `revision: null`, `diskDiverged: true`, and
-`writeBlocked: true`; Settings explains why, offers **Reload**, and disables
-the writes of Guided setup, Models & routing, Search, Media and Advanced until
+`writeBlocked: true`; Settings explains why, offers **Refresh**, and disables
+the writes of Guided setup, Providers & Routers, Search, Media and Advanced until
 the file is reloaded. Reload or restart the gateway with that file before
 editing again. Refreshing only the browser cannot reconcile a stale running
 configuration.
@@ -973,12 +1002,47 @@ state, session state, and user-visible errors.
 The chat workspace is one centered column. Your messages are right-aligned
 bubbles; each reply opens with the agent's name (and the model, when known),
 then full-width prose. Tool calls and reasoning gather in an activity block
-that folds into one line (**Worked for …**) when the turn ends. Hover or focus
+that stays folded into one line while the turn runs (**Working… · N tools**,
+once it has run two or more) and reads **Worked for …** when the turn ends. Hover or focus
 a message to copy it as Markdown or see when it was sent. The header shows the session title (its
 name, else its first message, else **New conversation**; activate it to rename
-in place), the agent, channel and project, the session ID (activate it to copy
+in place), the agent switcher chip, the channel, the session ID (activate it to copy
 the full key), the workspace panel toggle and a ⋯ menu (Rename, Compact, Reset
 session (confirmed first), Export as Markdown, Copy session key). It stays visible while the transcript scrolls.
+
+### Agent switcher
+
+The agent chip at the left of the chat header (on narrow headers and phones
+just a round button: the agent's avatar fills it, and `main` shows the AgentOS
+mark) opens the agent switcher, as does `Mod+J` and the
+palette action **Switch agent…**. It is a searchable list of the agents from
+`agents.list`, each with its avatar, name, id, model and when it was last used.
+Search matches name, id, description and model. With five or more agents a
+**Recent** group lists the three used last; an agent that is switched off is
+greyed and cannot be chosen. The current agent has a check. Arrow keys move,
+`Enter` opens, `Mod+Enter` starts a new chat, `Escape` closes and returns focus
+to the chip. Under 768 px the list opens as a bottom sheet. On a touch screen
+(coarse pointer) a tap opens it without focusing the search, so the keyboard
+stays down; opened from the keyboard (`Mod+J`, `Enter` or `Space` on the chip,
+or the command palette's **Switch agent**) the search is focused whatever the
+pointer.
+
+Choosing another agent opens that agent's newest session (top-level, open, any
+channel). When the loaded sessions hold none for that agent, the console asks
+the gateway for the agent's own newest 50 (`sessions.list` with `agentId`) while
+the row shows a spinner, and opens a new chat on it if there is none, the
+request fails or the gateway does not answer within 8 seconds. The server-side
+filter needs a gateway that has the `agentId` parameter; an older gateway
+ignores it and returns everyone's newest 50, which the console sorts through
+like the loaded list, so an older session may still be missed. Closing the
+switcher while it waits cancels the move. **New chat** on a row (or `Mod+Enter`)
+always starts a fresh session, also while a lookup waits (the lookup is
+dropped). The current session is left as it is. On `/new` choosing an agent
+re-aims the page and keeps the draft. The switcher does not change the rail's agent filter.
+**New agent…** opens Settings › Agents with the new-agent form (`?new=1`); on a
+console that has not proved the operator it is disabled with the reason and
+makes no request. **Manage agents** opens Settings › Agents. With only `main`
+registered the chip still shows and offers **New agent…**.
 
 Opening, reloading or switching to a session lands on its latest message.
 While you are at the end of the transcript, new content keeps the latest in
@@ -1001,8 +1065,11 @@ to be added to the running turn) are listed below the conversation.
 
 Once a turn finishes with an answer, the reasoning, commentary and tool calls
 before the answer fold into one **Worked for 42s · 3 tools** disclosure; the
-answer stays fully visible. A turn still running, or one that ended without an
-answer, stays expanded, and a failed tool call after the answer stays visible
+answer stays fully visible. While a turn runs, its tool calls and reasoning
+fold into one **Working… · 4 tools** disclosure as soon as it has made two
+calls; the summary names the call in progress, opening it shows every row,
+and the agent's text stays visible below it. A turn with a single call so far,
+or one that ended without an answer, stays expanded, and a failed tool call after the answer stays visible
 below it. Folding only changes the display; history is untouched. A turn looks
 the same after a reload as it did live.
 
@@ -1043,12 +1110,28 @@ own unsent draft (and staged attachments) while you switch sessions.
 Under the text field: attach files (also paste or drop them; they appear in a
 tray with remove buttons), the **Model route** picker (Auto/Pilot Router, or
 **Default · <model>** when the router is off, a pinned tier, or a named model —
-the session's route hold), the
+the session's route hold; a search field on top narrows the list), the
 **Capabilities** menu (permission mode, Pilot Router, visual effects)
 and the session's token and cost readout. The Capabilities menu's **Permission
 mode** choice (Default, Ask, Auto, Bypass permissions) sets the mode for chats
 from this browser; Default follows `permissions.mode`. Send is disabled, with the reason, while an attachment is still
 uploading.
+
+**Voice input.** The microphone button left of Send turns speech into text. It
+is switched on when the gateway has an AgentOS Connect API key: create one at
+[connect.useagentos.dev/api-keys](https://connect.useagentos.dev/api-keys) and
+add it as `AGENTOS_API_KEY` in Settings › Environment; the button turns on the
+next time a chat opens. Click it to start: the text field becomes a live
+waveform that moves as you speak, with the time recorded so far. The check
+button, or Ctrl/⌘+Enter, stops and transcribes; the cross, or Escape, discards
+the take. The text is added after whatever is already in the composer, so you
+can read it over before sending. A take ends by itself after five minutes, and
+switching sessions discards it. The browser asks for microphone access the
+first time, and only offers it on HTTPS or localhost: on a console reached
+over plain HTTP by address the button says so instead of recording. Recordings
+go through your gateway to the AgentOS speech service and are paid from the
+key's balance; if the balance is too low, the key was revoked, or Speech is
+switched off for that key in Connect, the console says which.
 
 Type `/` at the start for the slash command menu (arrow keys, Enter, Escape).
 Only commands the gateway lists run; any other text starting with `/` (a file
@@ -1343,8 +1426,8 @@ composer's toolbar says where the chat stands:
   `chat.lock`, which needs no signature. Locking takes effect at the agent's
   next tool call.
 
-In a narrow composer (a phone) the chip folds to its lock icon, the minutes
-left while unlocked, and its action. A screen reader hears the chip's state
+In a narrow composer (a phone) the chip folds to its lock icon in the accent
+colour, with the minutes left while unlocked; pressing it is still the action. A screen reader hears the chip's state
 and action as its name, and "Chat unlocked." or "Chat locked" when it changes.
 
 While such a chat is locked and open on screen, its own approval cards for
@@ -1368,25 +1451,29 @@ unlock (`unlock_idle_minutes = 0`); a chat still unlocked then keeps
 ### New session
 
 `/new` (rail **New session**, `Mod+Shift+O`) greets you with one large
-composer. Its toolbar holds the **Agent** chip (preset to the active one) and
-the **Project** chip (optional); each opens a menu with a check on the current
-choice. Attach files with the paperclip, by pasting, or by dropping them
+composer. Its toolbar holds the **Agent** chip (preset to the active one;
+the [agent switcher](#agent-switcher), which keeps your text and attachments) and
+the **Model route** picker (the chat composer's,
+preset to the automatic route); each opens a list with a check on the current
+choice. **Start** pins the chosen route on the new session before it sends the
+message. In a narrow composer (a phone) every chip folds to its icon. Attach files with the paperclip, by pasting, or by dropping them
 anywhere on the page. The starter suggestions under the composer fill it in
 (they do not send). **Start** (the round button, or the send key from
 Settings › Appearance) creates the session, sends the message and opens it;
 while it cannot run, its tooltip and description say why. On a paired
 browser (see [Locked and unlocked chats](#locked-and-unlocked-chats-paired-browser))
-the toolbar also has the lock chip, so the first turn need not start locked:
+the toolbar also has the lock chip (here always its lock icon in the accent
+colour, with the minutes left while unlocked where there is room; its name
+says the state and action), so the first turn need not start locked:
 **Unlock** creates the session and opens the signing sheet for it, and
-**Start** then sends into that unlocked chat. Changing the agent or project
+**Start** then sends into that unlocked chat. Changing the agent
 afterwards locks the chat made ahead, and **Start** creates another.
 If creation fails, the page keeps your message and attachments and shows the
 error; if the first message fails, **Start** again sends into the same new
 session instead of creating another. A link may preset the choices:
-`/new?project=<id>` preselects the project and the agent that owns it,
-`?agent=<id>` an agent, and `?prompt=<text>` fills in the first message. An
-agent or project from the link that no longer exists is ignored, and agent or
-project lists that fail to load show an error with **Retry**. The Skills
+Use `?agent=<id>` to select an agent or `?prompt=<text>` to fill in the first
+message. Missing agents are ignored. If the agent list fails to load,
+choose **Retry**. The Skills
 **Use** button opens chat with the composer pre-filled the same way
 (`/chat?prompt=`).
 
@@ -1534,7 +1621,8 @@ after the scheduler answered that it is not running.
 
 If a newer release of `use-agent-os` is available on PyPI, the status menu
 shows an **Update available** badge, and a dismissible notice at the top of
-the console links to Settings › Updates. The check matches the 24h throttling
+the console links to Settings › Updates (it waits while the first-run setup
+prompt is showing). The check matches the 24h throttling
 behavior of the CLI update checks. Dismissing the notice suppresses it for that
 release version (persisted in local storage); the badge in the status menu
 stays. Both honor the global `updates.notify` setting and the

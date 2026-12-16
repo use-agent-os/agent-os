@@ -86,7 +86,7 @@ function mount(at: string) {
       <QueryClientProvider client={client}>
         <Routes>
           <Route path="/sessions/:key?" element={<Shell />} />
-          <Route path="/projects/:id" element={<Shell />} />
+          <Route path="/jobs/:id" element={<Shell />} />
         </Routes>
       </QueryClientProvider>
     </MemoryRouter>,
@@ -151,7 +151,7 @@ describe('ChatView · Quick Ask', () => {
 
   it('off a chat, Option-Return goes to the last session opened', async () => {
     localStorage.setItem('agentos-desktop.lastSession', KEY)
-    mount('/projects/p1')
+    mount('/jobs/j1')
     await quickAsk('follow up', 'current')
     expect(where()).toBe(atKey)
     await settle()

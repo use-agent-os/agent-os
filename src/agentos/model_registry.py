@@ -32,7 +32,9 @@ Stdlib only, on purpose: ``gateway.config`` imports this, and it must not pull i
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+from agentos.cli_provider_models import CLAUDE_CLI, cli_model_for
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +50,12 @@ class PriceFacts:
     beats_live_catalog: bool = False
     #: Where the number came from, for the next person who has to re-check it.
     source: str = ""
+    #: Rate for prompt tokens written to the cache; None bills them as input.
+    cache_write_per_m: float | None = None
+    #: A request whose whole prompt (cached tokens included) is longer than this
+    #: pays every rate times ``long_prompt_multiplier``. None: one rate card.
+    long_prompt_over: int | None = None
+    long_prompt_multiplier: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,7 +131,7 @@ def _gateway_windows(
     )
 
 
-_ANTHROPIC_PRICE_SOURCE = "Anthropic models overview, list prices checked 2026-11-12"
+_ANTHROPIC_PRICE_SOURCE = "Anthropic pricing page, list prices checked 2026-12-15"
 
 MODEL_FACTS: tuple[ModelFacts, ...] = (
     ModelFacts(
@@ -466,7 +474,8 @@ MODEL_FACTS: tuple[ModelFacts, ...] = (
         ),
         note=(
             "0.10 / 0.50 is Anthropic's rate up to 100K prompt tokens; beyond "
-            "that it bills 0.50 / 2.50, which a flat price cannot express. "
+            "that it bills 0.50 / 2.50. Whether the gateways do too has not been "
+            "checked, so only the direct Anthropic table applies it. "
             "Vision-capable upstream; supports_image stays False because it is "
             "the gateways' c0 and c1 text default (see deepseek-v4.1-flash). "
             "The same id is their image_model, where the image_only tier carries "
@@ -638,6 +647,18 @@ MODEL_FACTS: tuple[ModelFacts, ...] = (
         note="Reasoning cannot be turned off: the API takes low and up, not none.",
     ),
     ModelFacts(
+        "gpt-6.2-sol",
+        max_output_tokens=128_000,
+        context_window=1_050_000,
+        price=PriceFacts(2.0, 10.0, cached_input_per_m=0.1),
+    ),
+    ModelFacts(
+        "gpt-6.3-astra",
+        max_output_tokens=128_000,
+        context_window=1_050_000,
+        price=PriceFacts(8.0, 40.0, cached_input_per_m=0.4),
+    ),
+    ModelFacts(
         "gpt-5.6-terra",
         max_output_tokens=128_000,
         context_window=1_050_000,
@@ -761,6 +782,25 @@ class VendorModel:
     price: PriceFacts
 
 
+#: model id -> (prompt tokens, multiplier): past that prompt length every rate is
+#: multiplied. Claude Haiku 5.5 bills $0.10 / $0.50 up to 100K, $0.50 / $2.50 beyond.
+_LONG_PROMPTS: dict[str, tuple[int, float]] = {"claude-haiku-5-5": (100_000, 5.0)}
+
+
+def _anthropic_price(model_id: str, inp: float, outp: float, cached: float) -> PriceFacts:
+    long_prompt_over, multiplier = _LONG_PROMPTS.get(model_id, (None, 1.0))
+    return PriceFacts(
+        inp,
+        outp,
+        cached_input_per_m=cached,
+        source=_ANTHROPIC_PRICE_SOURCE,
+        # The default five-minute cache; ``vendor_price`` has the one-hour rate.
+        cache_write_per_m=inp * 1.25,
+        long_prompt_over=long_prompt_over,
+        long_prompt_multiplier=multiplier,
+    )
+
+
 #: The Anthropic Messages API catalog, newest first; the first entry is the
 #: model the Settings "Test key" check tries. Ids are hyphenated
 #: (``claude-opus-5-5``); the gateways' dotted spellings above are not accepted
@@ -772,23 +812,23 @@ ANTHROPIC_MESSAGES_MODELS: tuple[VendorModel, ...] = tuple(
         name,
         max_output_tokens=out,
         context_window=ctx,
-        price=PriceFacts(inp, outp, source=_ANTHROPIC_PRICE_SOURCE),
+        price=_anthropic_price(model_id, inp, outp, cached),
     )
-    for model_id, name, out, ctx, inp, outp in (
-        ("claude-opus-5-5", "Claude Opus 5.5", 128_000, 1_000_000, 4.0, 20.0),
-        ("claude-sonnet-5-5", "Claude Sonnet 5.5", 128_000, 1_000_000, 2.0, 10.0),
-        # $0.10 / $0.50 up to 100K prompt tokens; $0.50 / $2.50 beyond.
-        ("claude-haiku-5-5", "Claude Haiku 5.5", 128_000, 1_000_000, 0.10, 0.50),
-        ("claude-fable-5-1", "Claude Fable 5.1", 128_000, 1_000_000, 10.0, 50.0),
-        ("claude-fable-5", "Claude Fable 5", 128_000, 1_000_000, 10.0, 50.0),
-        ("claude-opus-5", "Claude Opus 5", 128_000, 1_000_000, 5.0, 25.0),
-        ("claude-sonnet-5", "Claude Sonnet 5", 128_000, 1_000_000, 2.0, 10.0),
-        ("claude-opus-4-8", "Claude Opus 4.8", 128_000, 1_000_000, 5.0, 25.0),
-        ("claude-opus-4-7", "Claude Opus 4.7", 128_000, 1_000_000, 5.0, 25.0),
-        ("claude-opus-4-6", "Claude Opus 4.6", 128_000, 1_000_000, 5.0, 25.0),
-        ("claude-sonnet-4-6", "Claude Sonnet 4.6", 128_000, 1_000_000, 3.0, 15.0),
-        ("claude-haiku-4-5", "Claude Haiku 4.5", 64_000, 200_000, 1.0, 5.0),
-        ("claude-haiku-4-5-20251001", "Claude Haiku 4.5", 64_000, 200_000, 1.0, 5.0),
+    for model_id, name, out, ctx, inp, outp, cached in (
+        ("claude-opus-5-5", "Claude Opus 5.5", 128_000, 1_000_000, 4.0, 20.0, 0.20),
+        ("claude-sonnet-5-5", "Claude Sonnet 5.5", 128_000, 1_000_000, 2.0, 10.0, 0.10),
+        ("claude-haiku-5-5", "Claude Haiku 5.5", 128_000, 1_000_000, 0.10, 0.50, 0.01),
+        ("claude-fable-5-2", "Claude Fable 5.2", 128_000, 1_000_000, 8.0, 40.0, 0.20),
+        ("claude-fable-5-1", "Claude Fable 5.1", 128_000, 1_000_000, 10.0, 50.0, 0.25),
+        ("claude-fable-5", "Claude Fable 5", 128_000, 1_000_000, 10.0, 50.0, 1.0),
+        ("claude-opus-5", "Claude Opus 5", 128_000, 1_000_000, 5.0, 25.0, 0.50),
+        ("claude-sonnet-5", "Claude Sonnet 5", 128_000, 1_000_000, 2.0, 10.0, 0.20),
+        ("claude-opus-4-8", "Claude Opus 4.8", 128_000, 1_000_000, 5.0, 25.0, 0.50),
+        ("claude-opus-4-7", "Claude Opus 4.7", 128_000, 1_000_000, 5.0, 25.0, 0.50),
+        ("claude-opus-4-6", "Claude Opus 4.6", 128_000, 1_000_000, 5.0, 25.0, 0.50),
+        ("claude-sonnet-4-6", "Claude Sonnet 4.6", 128_000, 1_000_000, 3.0, 15.0, 0.30),
+        ("claude-haiku-4-5", "Claude Haiku 4.5", 64_000, 200_000, 1.0, 5.0, 0.10),
+        ("claude-haiku-4-5-20251001", "Claude Haiku 4.5", 64_000, 200_000, 1.0, 5.0, 0.10),
     )
 )
 
@@ -798,10 +838,35 @@ VENDOR_MODELS: dict[str, tuple[VendorModel, ...]] = {
 }
 
 
+#: What Claude Code's ``--model`` aliases run today. The CLI names the real model
+#: once it answers; until then (router tiers, savings) the alias is all there is.
+#: ``default`` is left out: it depends on the account's plan.
+_CLAUDE_CLI_ALIASES: dict[str, str] = {
+    "haiku": "claude-haiku-5-5",
+    "sonnet": "claude-sonnet-5-5",
+    "opus": "claude-opus-5-5",
+    "opusplan": "claude-opus-5-5",
+    "fable": "claude-fable-5-2",
+}
+
+
 def vendor_price(provider_id: str, model_id: str) -> PriceFacts | None:
-    """List price for ``model_id`` when ``provider_id`` is its vendor's own API."""
+    """List price for ``model_id`` when ``provider_id`` is its vendor's own API.
+
+    ``claude_cli`` runs the same models on a subscription, so its turns are
+    estimated at the same list price -- what they would have cost on the API.
+    """
+    provider = str(provider_id or "").strip().lower()
     wanted = str(model_id or "").strip().lower()
-    for model in VENDOR_MODELS.get(str(provider_id or "").strip().lower(), ()):
+    if provider == CLAUDE_CLI:
+        # ``[1m]`` picks the long context window, at the same price.
+        runnable = (cli_model_for(provider, wanted) or wanted).removesuffix("[1m]")
+        price = vendor_price("anthropic", _CLAUDE_CLI_ALIASES.get(runnable, runnable))
+        if price is None:
+            return None
+        # On a subscription Claude Code writes the one-hour cache (2x input).
+        return replace(price, cache_write_per_m=price.input_per_m * 2)
+    for model in VENDOR_MODELS.get(provider, ()):
         if model.model_id == wanted:
             return model.price
     return None

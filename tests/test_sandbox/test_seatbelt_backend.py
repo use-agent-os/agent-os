@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -482,3 +483,39 @@ async def test_run_backend_notes_empty_on_success(
     result = await SeatbeltBackend().run(_request(_policy(tmp_path), tmp_path))
 
     assert result.backend_notes == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["seatbelt", "bubblewrap"])
+async def test_a_command_given_no_input_starts_with_its_input_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    backend: str,
+) -> None:
+    """Not the gateway's own standard input: a sandboxed command never reads that."""
+    from agentos.sandbox.backend import bubblewrap as bubblewrap_mod
+
+    captured: dict[str, object] = {}
+
+    async def fake_create_subprocess_exec(*argv: str, **kwargs: object) -> object:
+        captured["stdin"] = kwargs["stdin"]
+        raise OSError("not started")
+
+    if backend == "seatbelt":
+        module: Any = seatbelt_mod
+        monkeypatch.setattr(seatbelt_mod.sys, "platform", "darwin")
+        monkeypatch.setattr(
+            seatbelt_mod, "_sandbox_exec_binary", lambda binary=None: "/usr/bin/sandbox-exec"
+        )
+        runner: Any = SeatbeltBackend()
+    else:
+        module = bubblewrap_mod
+        monkeypatch.setattr(bubblewrap_mod.BubblewrapBackend, "available", lambda self: True)
+        monkeypatch.setattr(bubblewrap_mod, "build_bwrap_argv", lambda *a, **k: ["bwrap"])
+        runner = bubblewrap_mod.BubblewrapBackend()
+    monkeypatch.setattr(module.asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    with pytest.raises(SandboxBackendError):
+        await runner.run(_request(_policy(tmp_path), tmp_path))
+
+    assert captured["stdin"] == asyncio.subprocess.DEVNULL

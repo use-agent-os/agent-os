@@ -49,8 +49,6 @@ const ROUTES = [
   },
   { id: "chat-session", path: SESSION, rows: ["Chat"] },
   { id: "new", path: "/new", rows: ["Chat"] },
-  { id: "projects", path: "/projects", rows: ["Projects"] },
-  { id: "project-detail", path: "/projects/:projectId", rows: ["Projects"] },
   { id: "sessions", path: "/sessions", rows: ["Sessions"] },
   { id: "automations", path: "/automations", rows: ["Cron"] },
   { id: "usage", path: "/usage", rows: ["Usage"] },
@@ -612,47 +610,11 @@ async function fullScreenshot(page, file) {
   if (extra > 0) await page.setViewportSize(size);
 }
 
-function routeUrl(base, route, projectId) {
-  return (
-    base +
-    route.path.replace(":projectId", encodeURIComponent(projectId || "missing"))
-  );
+function routeUrl(base, route) {
+  return base + route.path;
 }
 
-async function createProject(browser) {
-  const context = await newContext(browser, {
-    width: 1280,
-    height: 800,
-    theme: "dark",
-  });
-  const page = await context.newPage();
-  try {
-    await page.goto(`${BASE}/projects`);
-    await settle(page);
-    await page
-      .getByRole("button", { name: /new project/i })
-      .first()
-      .click();
-    const dialog = page.getByRole("dialog");
-    await dialog.waitFor({ timeout: 5000 });
-    await dialog.getByRole("textbox").first().fill("UI audit project");
-    await dialog.getByRole("button", { name: /create project/i }).click();
-    await page.waitForURL(/\/projects\/[^/]+$/, { timeout: 8000 });
-    return decodeURIComponent(new URL(page.url()).pathname.split("/").pop());
-  } catch (error) {
-    fail("setup", {
-      message: `could not create a project through the UI: ${error.message}`,
-    });
-    return null;
-  } finally {
-    await context.close();
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 1. Viewport x theme matrix: screenshot, no page scroll, no errors, axe.
-// ---------------------------------------------------------------------------
-async function auditMatrix(browser, projectId) {
+async function auditMatrix(browser) {
   for (const vp of VIEWPORTS) {
     for (const theme of THEMES) {
       const context = await newContext(browser, { ...vp, theme });
@@ -667,7 +629,7 @@ async function auditMatrix(browser, projectId) {
           rows: route.rows,
         };
         try {
-          const response = await page.goto(routeUrl(BASE, route, projectId));
+          const response = await page.goto(routeUrl(BASE, route));
           entry.status = response ? response.status() : 0;
           await settle(page);
           Object.assign(entry, await pageMetrics(page));
@@ -762,7 +724,7 @@ async function auditMatrix(browser, projectId) {
 
 // 1b. Target size at 360 px with a fine pointer (a narrow desktop window):
 //     the 44 px touch sizing does not apply, the 24 px floor (WCAG 2.5.8) does.
-async function auditFineTargets(browser, projectId) {
+async function auditFineTargets(browser) {
   for (const theme of ["dark"]) {
     const context = await browser.newContext({
       viewport: { width: 360, height: 780 },
@@ -775,7 +737,7 @@ async function auditFineTargets(browser, projectId) {
     for (const route of ROUTES) {
       const page = await context.newPage();
       try {
-        await page.goto(routeUrl(BASE, route, projectId));
+        await page.goto(routeUrl(BASE, route));
         await settle(page);
         const small = await smallTargets(page);
         results.fineTargets.push({ route: route.id, small });
@@ -1612,7 +1574,6 @@ const FORCED_ROUTES = [
   ["home", "/home"],
   ["chat-session", SESSION],
   ["sessions", "/sessions"],
-  ["projects", "/projects"],
   ["automations", "/automations"],
   ["usage", "/usage"],
   ["inbox", "/inbox"],
@@ -1679,13 +1640,13 @@ async function auditForcedColors(browser) {
 // ---------------------------------------------------------------------------
 // 4. Deep links + reload, legacy redirects, custom base path.
 // ---------------------------------------------------------------------------
-function expectedPath(base, route, projectId) {
-  const url = new URL(routeUrl(base, route, projectId));
+function expectedPath(base, route) {
+  const url = new URL(routeUrl(base, route));
   // The OAuth callback finishes by moving to Settings › MCP.
   return url.pathname + url.search;
 }
 
-async function auditDeepLinks(browser, projectId) {
+async function auditDeepLinks(browser) {
   for (const [base, label] of [
     [BASE, "default"],
     ...(ALT_BASE ? [[ALT_BASE, "custom"]] : []),
@@ -1703,7 +1664,6 @@ async function auditDeepLinks(browser, projectId) {
         ![
           "home",
           "chat-session",
-          "project-detail",
           "settings-health",
           "settings-advanced",
           "usage",
@@ -1713,7 +1673,7 @@ async function auditDeepLinks(browser, projectId) {
         continue;
       const entry = { base: label, route: route.id };
       try {
-        const res = await page.goto(routeUrl(base, route, projectId));
+        const res = await page.goto(routeUrl(base, route));
         await settle(page);
         const first = await pageMetrics(page);
         const res2 = await page.reload();
@@ -1723,7 +1683,7 @@ async function auditDeepLinks(browser, projectId) {
         entry.paths = [first.path, second.path];
         entry.notFound = first.notFound || second.notFound;
         const basePath = new URL(base).pathname;
-        const expected = expectedPath(base, route, projectId);
+        const expected = expectedPath(base, route);
         entry.expected = expected;
         const lands = (p) =>
           route.lands
@@ -1803,17 +1763,12 @@ async function auditDeepLinks(browser, projectId) {
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
   });
   try {
-    const projectId =
-      runs("matrix") || runs("deep") || runs("targets")
-        ? await createProject(browser)
-        : null;
-    results.projectId = projectId;
-    if (runs("matrix")) await auditMatrix(browser, projectId);
-    if (runs("targets")) await auditFineTargets(browser, projectId);
+    if (runs("matrix")) await auditMatrix(browser);
+    if (runs("targets")) await auditFineTargets(browser);
     if (runs("keyboard")) await auditKeyboard(browser);
     if (runs("motion")) await auditReducedMotion(browser);
     if (runs("forced")) await auditForcedColors(browser);
-    if (runs("deep")) await auditDeepLinks(browser, projectId);
+    if (runs("deep")) await auditDeepLinks(browser);
   } finally {
     await browser.close();
   }

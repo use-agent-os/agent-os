@@ -112,11 +112,32 @@ describe('Worked for fold', () => {
     expect(within(log()).getAllByText('web_search')).toHaveLength(3)
   })
 
-  it('keeps a live turn expanded', () => {
+  it('keeps a live turn with a single tool call expanded', () => {
     const f = foldTurn(
       base({ status: 'live', items: [tool('a'), { kind: 'text', id: 'x', text: 'partial' }] }),
     )
     expect(f.folded).toBe(false)
+  })
+
+  it("folds a live turn's tool calls and reasoning while leaving its text visible", () => {
+    const f = foldTurn(
+      base({
+        status: 'live',
+        endedAt: null,
+        items: [
+          tool('a'),
+          { kind: 'text', id: 'x', text: 'reading the SOP' },
+          { kind: 'thinkingRef', id: 'th', messageId: null },
+          tool('b'),
+          tool('c', 'running'),
+        ],
+      }),
+    )
+    expect(f.folded).toBe(true)
+    expect(f.live).toBe(true)
+    expect(f.toolCount).toBe(3)
+    expect(f.work.map((i) => i.id)).toEqual(['a', 'th', 'b', 'c'])
+    expect(f.visible.map((i) => i.id)).toEqual(['x'])
   })
 
   it('leaves a trailing failed tool row outside the fold', () => {
@@ -130,6 +151,21 @@ describe('Worked for fold', () => {
 
   it('stays expanded for a turn with no answer', () => {
     expect(foldTurn(base({ items: [tool('a')] })).folded).toBe(false)
+  })
+
+  it('folds a running turn\'s tool calls behind "Working… · 2 tools" with the current call', async () => {
+    const user = userEvent.setup()
+    const rpc = chatRpc([userRow('u1', 'go')])
+    await openChat(rpc)
+    emit(rpc, 'tool_use_start', { tool_use_id: 'w1', tool_name: 'web_search' })
+    emit(rpc, 'tool_result', { tool_use_id: 'w1', tool_name: 'web_search', result: 'r' })
+    emit(rpc, 'tool_use_start', { tool_use_id: 'b1', tool_name: 'bash' })
+    const fold = await within(log()).findByRole('button', { name: /Working… · 2 tools/ })
+    expect(fold).toHaveAttribute('aria-expanded', 'false')
+    expect(fold).toHaveTextContent('bash')
+    expect(within(log()).queryByRole('button', { name: /web_search/ })).not.toBeInTheDocument()
+    await user.click(fold)
+    expect(within(log()).getByRole('button', { name: /web_search/ })).toBeInTheDocument()
   })
 })
 
@@ -554,8 +590,8 @@ describe('composer', () => {
     const user = userEvent.setup()
     await openChat(chatRpc())
     await user.click(screen.getByRole('button', { name: /^Model route:/ }))
-    const items = await screen.findAllByRole('menuitemcheckbox')
-    const checked = items.filter((item) => item.getAttribute('aria-checked') === 'true')
+    const items = await screen.findAllByRole('option')
+    const checked = items.filter((item) => item.getAttribute('aria-selected') === 'true')
     expect(checked).toHaveLength(1)
     // The state is visible, not only announced: a check mark on that row alone.
     expect(checked[0]!.querySelector('svg')).not.toBeNull()
@@ -569,12 +605,50 @@ describe('composer', () => {
     const rpc = chatRpc()
     await openChat(rpc)
     await user.click(screen.getByRole('button', { name: /^Model route:/ }))
-    await user.click(await screen.findByRole('menuitemcheckbox', { name: 'Claude Opus' }))
+    await user.click(await screen.findByRole('option', { name: 'Claude Opus' }))
     await waitFor(() =>
       expect(rpc.callsTo('router.hold.set')).toContainEqual(
         expect.objectContaining({ key: KEY, model: 'anthropic/claude-opus' }),
       ),
     )
+  })
+
+  it('searches the route picker by name or id, and picks with Enter', async () => {
+    const user = userEvent.setup()
+    const rpc = chatRpc()
+    await openChat(rpc)
+    await user.click(screen.getByRole('button', { name: /^Model route:/ }))
+    const search = await screen.findByRole('combobox', { name: 'Search models' })
+    expect(search).toHaveFocus()
+    await screen.findByRole('option', { name: 'Claude Opus' })
+    await user.type(search, 'nothing-like-it')
+    expect(screen.queryAllByRole('option')).toEqual([])
+    expect(screen.getByText('No models match your search.')).toBeInTheDocument()
+    await user.clear(search)
+    await user.type(search, 'ANTHROPIC/')
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Claude Opus'])
+    await user.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(rpc.callsTo('router.hold.set')).toEqual([
+        { key: KEY, model: 'anthropic/claude-opus' },
+      ]),
+    )
+    expect(screen.queryByRole('combobox', { name: 'Search models' })).toBeNull()
+  })
+
+  it('Escape closes the route picker without stopping the turn or clearing the draft', async () => {
+    const user = userEvent.setup()
+    const rpc = chatRpc()
+    const { composer } = await openChat(rpc)
+    await user.type(composer, 'draft')
+    await user.click(screen.getByRole('button', { name: /^Model route:/ }))
+    await screen.findByRole('combobox', { name: 'Search models' })
+    await user.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(screen.queryByRole('combobox', { name: 'Search models' })).toBeNull(),
+    )
+    expect(composer).toHaveValue('draft')
+    expect(rpc.callsTo('chat.abort')).toEqual([])
   })
 
   it('filters slash commands and runs /compact with Enter', async () => {
@@ -774,5 +848,42 @@ describe('cards', () => {
     await user.click(await within(log()).findByRole('button', { name: /Worked for/ }))
     await user.click(within(log()).getByRole('button', { name: 'Cancel' }))
     expect(rpc.callsTo('acp.cancel')).toEqual([{ session_key: 'agent:codex:acp:1' }])
+  })
+
+  it.each([
+    ['claude', 'Claude Code', 'mask'],
+    ['codex', 'Codex', 'mask'],
+    ['opencode', 'OpenCode', 'raster'],
+    ['kiro', 'Kiro', 'mono'],
+  ])('badges an ACP %s run with its harness mark', async (agent, name, mark) => {
+    const user = userEvent.setup()
+    const rpc = chatRpc([
+      userRow('u1', 'code'),
+      assistantRow('a1', 'Spawned.', {
+        tool_calls: [
+          {
+            type: 'tool_use',
+            tool_use_id: 's',
+            name: 'sessions_spawn',
+            input: { runtime: 'acp', agent },
+          },
+          {
+            type: 'tool_result',
+            tool_use_id: 's',
+            name: 'sessions_spawn',
+            result: JSON.stringify({ session_key: 'agent:main:acp:1' }),
+            is_error: false,
+          },
+          { type: 'text', text: 'Spawned.' },
+        ],
+      }),
+    ])
+    await openChat(rpc)
+    await user.click(await within(log()).findByRole('button', { name: /Worked for/ }))
+    const title = within(log()).getByText(`Coding agent: ${name}`)
+    const badge = title.closest('section')!.querySelector('.chat-harness')
+    expect(badge).toHaveAttribute('data-acp-agent', agent)
+    expect(badge).toHaveAttribute('data-mark', mark)
+    expect(badge).toHaveAttribute('aria-hidden', 'true')
   })
 })

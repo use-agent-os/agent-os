@@ -37,7 +37,7 @@ interface SessionTreeStore {
   clearShut(): void
 }
 
-/** Which sessions in the sidebar are disclosed. Survives a relaunch, like the open folders. */
+/** Which sessions in the sidebar are disclosed. Survives a relaunch. */
 export const useSessionTree = create<SessionTreeStore>((set, get) => ({
   open: load(),
   shut: new Set(),

@@ -35,6 +35,8 @@ interface ShellState {
   filters: SessionFilters
   drawerOpen: boolean
   paletteOpen: boolean
+  /** The first-run setup bar is on screen: other shell bars and setup links give way to it. */
+  setupPromptShown: boolean
   /** Where focus was when the palette opened, to return it on close. */
   paletteReturnFocus: HTMLElement | null
   /** Re-selecting the open view collapses the pane; otherwise open that view. */
@@ -46,6 +48,7 @@ interface ShellState {
   clearFilters(): void
   setDrawerOpen(open: boolean): void
   setPaletteOpen(open: boolean): void
+  setSetupPromptShown(shown: boolean): void
 }
 
 export const useShell = create<ShellState>((set, get) => ({
@@ -57,6 +60,7 @@ export const useShell = create<ShellState>((set, get) => ({
   drawerOpen: false,
   paletteOpen: false,
   paletteReturnFocus: null,
+  setupPromptShown: false,
   selectView(view) {
     const { view: current, paneOpen } = get()
     if (paneOpen && current === view) set({ paneOpen: false })
@@ -99,6 +103,9 @@ export const useShell = create<ShellState>((set, get) => ({
     }
     set({ paletteOpen })
   },
+  setSetupPromptShown(setupPromptShown) {
+    set({ setupPromptShown })
+  },
 }))
 
 /** Test seam: back to a fresh load. */
@@ -112,5 +119,6 @@ export function resetShellForTests(): void {
     drawerOpen: false,
     paletteOpen: false,
     paletteReturnFocus: null,
+    setupPromptShown: false,
   })
 }

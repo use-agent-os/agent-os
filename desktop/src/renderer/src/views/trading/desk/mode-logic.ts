@@ -22,7 +22,7 @@ export function mintTradingSessionKey(): string {
  * The mode the route is in, read off the key alone so it holds for every desk
  * chat in the sidebar, not just the newest. A conversation with the trading
  * agent is a desk chat: minted by the desk (`agent:trading:webchat:…`) or by
- * the desk project's "+" through `sessions.create` (`agent:trading:<id>`). Its
+ * a legacy desktop through `sessions.create` (`agent:trading:<id>`). Its
  * scheduled runs, helpers and channels (`agent:trading:cron:…`) stay plain chats.
  */
 export function deriveMode(paramKey: string | null | undefined): DeskMode {

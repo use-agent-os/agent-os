@@ -1,4 +1,4 @@
-import { ArrowLeft, Copy, Download, ExternalLink, FileWarning, Info, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Download, ExternalLink, FileWarning, Info, Link, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { toast } from 'sonner'
 import { t, tPlural } from '@/i18n'
@@ -354,7 +354,8 @@ export function FileViewer(props: ViewerProps) {
             />
           ) : null}
           <IconButton label={t('webPanel.filesCopyPath')} onClick={copyPath}>
-            <Copy />
+            {/* A link, as on the desktop, where the two-sheet glyph means "copy contents". */}
+            <Link />
           </IconButton>
           {wantsTicket && ticketUrl ? (
             <IconButton label={t('webPanel.filesOpenNewTab')} href={ticketUrl}>

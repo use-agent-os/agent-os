@@ -14,16 +14,7 @@ export interface RouteHandle {
 }
 
 export type Destination =
-  | 'chat'
-  | 'new'
-  | 'home'
-  | 'sessions'
-  | 'projects'
-  | 'usage'
-  | 'trading'
-  | 'automations'
-  | 'inbox'
-  | 'settings'
+  'chat' | 'new' | 'home' | 'sessions' | 'usage' | 'trading' | 'automations' | 'inbox' | 'settings'
 
 /** Redirect a legacy URL (by path and query) before rendering a current route. */
 function LegacyAware({ children }: { children: ReactNode }) {
@@ -63,9 +54,6 @@ const InboxPage = lazy(async () => ({
 }))
 const SessionsPage = lazy(async () => ({
   default: (await import('@/web/features/sessions/SessionsPage')).SessionsPage,
-}))
-const ProjectsPage = lazy(async () => ({
-  default: (await import('@/web/features/projects/ProjectsPage')).ProjectsPage,
 }))
 const AutomationsPage = lazy(async () => ({
   default: (await import('@/web/features/automations/AutomationsPage')).AutomationsPage,
@@ -131,22 +119,6 @@ export const DESTINATION_ROUTES: RouteObject[] = [
     'webShell.pageSessions',
     <Lazy>
       <SessionsPage />
-    </Lazy>,
-  ),
-  destination(
-    'projects',
-    'projects',
-    'webShell.pageProjects',
-    <Lazy>
-      <ProjectsPage />
-    </Lazy>,
-  ),
-  destination(
-    'projects/:projectId',
-    'projects',
-    'webShell.pageProjects',
-    <Lazy>
-      <ProjectsPage />
     </Lazy>,
   ),
   destination(

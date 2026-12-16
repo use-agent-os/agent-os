@@ -232,9 +232,8 @@ def sessions_list(
 ) -> None:
     """List recent sessions."""
     since_dt = _parse_since(since)
-    # Every filter below runs client-side — sessions.list only narrows by
-    # project — so a filter applied over the default 50 most recent rows keeps
-    # whichever of those 50 happen to match and reports nothing about the rest.
+    # Filters run client-side. Applying them to only the 50 most recent rows
+    # could hide matching sessions outside that window.
     # `--agent ops --limit 20` returned an empty table while the matching
     # sessions sat just outside the fetch window. Widen the fetch whenever a
     # filter is in play, unless the caller pinned a larger --limit themselves.

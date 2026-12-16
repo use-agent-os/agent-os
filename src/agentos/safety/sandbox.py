@@ -189,6 +189,8 @@ def run_sandboxed(
     try:
         proc = subprocess.Popen(  # noqa: S603 — cmd is caller-controlled
             list(cmd),
+            # Closed: the command never reads the gateway's own input.
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=env,

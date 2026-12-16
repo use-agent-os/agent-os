@@ -7,8 +7,6 @@ import {
   ChevronDown,
   Clock,
   ExternalLink,
-  FolderInput,
-  FolderKanban,
   Hash,
   Loader2,
   MessageCircle,
@@ -31,7 +29,6 @@ import '@/i18n/en/webPagesWork'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import { cn } from '@/lib/utils'
-import { filterSessionsByProject } from '@/views/projects/logic'
 import {
   agentSubline,
   buildDeleteParams,
@@ -72,16 +69,10 @@ import {
   DropdownMenuTrigger,
 } from '@/web/components/ui/dropdown-menu'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
-import {
-  useAgents,
-  useProjectNames,
-  useSessionsList,
-  SESSIONS_QUERY_KEY,
-} from '@/web/shell/session-data'
+import { useAgents, useSessionsList, SESSIONS_QUERY_KEY } from '@/web/shell/session-data'
 import {
   sessionAgent,
   sessionChannel,
-  sessionProject,
   sessionTitle,
   type SessionRow,
 } from '@/web/shell/session-list'
@@ -90,18 +81,17 @@ import { openInNewTab } from '@/web/shell/SessionList'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { PAGE_CLASS } from '@/web/features/home/overview-ui'
-import { hueOf } from '@/web/features/projects/hue'
+import { hueOf } from './hue'
 import { FilterMenu, type FilterOption } from './FilterMenu'
-import { MoveDialog, NewSessionDialog } from './session-dialogs'
+import { NewSessionDialog } from './session-dialogs'
 import { useSessionsTotal, type SessionsTotal } from './sessions-total'
 import { useArrival, useFreshKeys } from './use-arrival'
-import '@/web/styles/page-projects.css'
 import '@/web/styles/page-sessions.css'
 
 // `/sessions` (task 8.2): every session in one refined list, on
 // views/sessions/logic. A one-line summary under the title, a toolbar of
-// search and filter chips (agent, project, status), rows with a channel tile,
-// inline rename, a row menu, bulk delete and move, a new-session dialog that
+// search and filter chips (agent, status), rows with a channel tile,
+// inline rename, a row menu, bulk delete, a new-session dialog that
 // can create an agent, and a flag on rows whose agent is no longer
 // registered. Narrow containers turn the rows into cards.
 
@@ -134,21 +124,18 @@ export function SessionsPage() {
   const queryClient = useQueryClient()
   const sessions = useSessionsList()
   const agents = useAgents()
-  const projects = useProjectNames()
   const connection = useDisplayedConnection()
   const act = gate(requireConnection(connection))
   const reasonId = useId()
 
   const [search, setSearch] = useState('')
   const [agentFilter, setAgentFilter] = useState(ALL)
-  const [projectFilter, setProjectFilter] = useState(ALL)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(ALL)
   const [sortCol, setSortCol] = useState<SortColumn>('updated_at')
   const [sortAsc, setSortAsc] = useState(false)
   const [limit, setLimit] = useState(PAGE_SIZE)
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [confirm, setConfirm] = useState<Confirm>(null)
-  const [moveKeys, setMoveKeys] = useState<string[] | null>(null)
   const [creating, setCreating] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [notice, setNotice] = useState<Notice>(null)
@@ -158,14 +145,12 @@ export function SessionsPage() {
     () => new Map((agents.data ?? []).map((a) => [a.id, a] as const)),
     [agents.data],
   )
-  const projectNames = projects.data
 
   const filtered = useMemo(() => {
     const byAgent = agentFilter === ALL ? rows : rows.filter((r) => sessionAgent(r) === agentFilter)
-    const byProject = filterSessionsByProject(byAgent, projectFilter) as SessionRow[]
-    const byStatus = byProject.filter((r) => matchesStatus(r, statusFilter))
+    const byStatus = byAgent.filter((r) => matchesStatus(r, statusFilter))
     return sortSessions(filterSessions(byStatus, search), sortCol, sortAsc) as SessionRow[]
-  }, [rows, agentFilter, projectFilter, statusFilter, search, sortCol, sortAsc])
+  }, [rows, agentFilter, statusFilter, search, sortCol, sortAsc])
   const visible = filtered.slice(0, limit)
   const stats = useMemo(() => sessionStats(rows), [rows])
   const totals = useSessionsTotal(sessions.data?.length ?? 0)
@@ -177,8 +162,7 @@ export function SessionsPage() {
   const selectable = visible.filter((r) => !r.provisional)
   const allVisibleSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.key))
   const someVisibleSelected = !allVisibleSelected && selectable.some((r) => selected.has(r.key))
-  const filtersActive =
-    !!search.trim() || agentFilter !== ALL || projectFilter !== ALL || statusFilter !== ALL
+  const filtersActive = !!search.trim() || agentFilter !== ALL || statusFilter !== ALL
   // Rows rise in once, when the list first arrives; never on a refetch. A
   // row that shows up later (created, moved in) rises in on its own.
   const arriving = useArrival(!sessions.isPending)
@@ -207,7 +191,6 @@ export function SessionsPage() {
   const clearFilters = () => {
     setSearch('')
     setAgentFilter(ALL)
-    setProjectFilter(ALL)
     setStatusFilter(ALL)
     resetPage()
   }
@@ -307,24 +290,6 @@ export function SessionsPage() {
       })),
     ]
   }, [agentsById, rows])
-  const projectOptions = useMemo((): FilterOption[] => {
-    const counts = new Map<string, number>()
-    let none = 0
-    for (const row of rows) {
-      const id = sessionProject(row)
-      if (id) counts.set(id, (counts.get(id) ?? 0) + 1)
-      else none++
-    }
-    return [
-      { value: ALL, label: t('webPagesWork.filterAllProjects'), count: rows.length },
-      { value: 'none', label: t('webPagesWork.filterNoProject'), count: none },
-      ...[...(projectNames ?? new Map<string, string>())].map(([id, name]) => ({
-        value: id,
-        label: name,
-        count: counts.get(id) ?? 0,
-      })),
-    ]
-  }, [projectNames, rows])
   const statusOptions = useMemo((): FilterOption[] => {
     const option = (value: StatusFilter, label: string, tone?: string): FilterOption => ({
       value,
@@ -374,16 +339,6 @@ export function SessionsPage() {
               options={agentOptions}
               onChange={(v) => {
                 setAgentFilter(v)
-                resetPage()
-              }}
-            />
-            <FilterMenu
-              label={t('webPagesWork.filterProject')}
-              icon={<FolderKanban />}
-              value={projectFilter}
-              options={projectOptions}
-              onChange={(v) => {
-                setProjectFilter(v)
                 resetPage()
               }}
             />
@@ -523,9 +478,7 @@ export function SessionsPage() {
                     onSelect={(on) => toggle(row.key, on)}
                     agentsById={agentsById}
                     agentsLoaded={agents.isSuccess}
-                    projectNames={projectNames}
                     act={act}
-                    onMove={() => setMoveKeys([row.key])}
                     onDelete={() => setConfirm({ keys: [row.key] })}
                   />
                 ))}
@@ -569,16 +522,6 @@ export function SessionsPage() {
               </span>
             </span>
             <span className="flex items-center gap-1.5 max-sm:w-full max-sm:[&>*]:flex-1">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={act.disabled}
-                title={act.reason ?? undefined}
-                onClick={() => setMoveKeys(chosen)}
-              >
-                <FolderInput />
-                {t('webPagesWork.bulkMove')}
-              </Button>
               <Button
                 size="sm"
                 variant="danger"
@@ -648,27 +591,9 @@ export function SessionsPage() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {moveKeys ? (
-        <MoveDialog
-          keys={moveKeys}
-          projectNames={projectNames}
-          current={
-            moveKeys.length === 1
-              ? (sessionProject(rows.find((r) => r.key === moveKeys[0]) ?? { key: '' }) ?? '')
-              : ''
-          }
-          act={act}
-          onClose={(moved) => {
-            setMoveKeys(null)
-            if (moved) setSelected(new Set())
-          }}
-        />
-      ) : null}
-
       {creating ? (
         <NewSessionDialog
           agents={agents.data ?? []}
-          projectNames={projectNames}
           connection={connection}
           onClose={() => setCreating(false)}
         />
@@ -780,7 +705,7 @@ function SessionsEmpty({ action }: { action: ReactNode }) {
       <div aria-hidden className="sx-ghost">
         {GHOSTS.map((g) => (
           <div key={g.hue} className="sx-ghost-row">
-            <span className="sx-tile pj-hue" data-tone="soft" data-hue={hueOf(g.hue)}>
+            <span className="sx-tile" data-hue={hueOf(g.hue)}>
               <g.icon />
             </span>
             <span className="sx-ghost-lines">
@@ -917,8 +842,8 @@ function SessionTile({ row, live }: { row: SessionRow; live: boolean }) {
   const channel = sessionChannel(row)
   return (
     <span
-      className="sx-tile pj-hue"
-      data-tone="soft"
+      className="sx-tile"
+
       data-hue={hueOf(channel)}
       data-live={live || undefined}
     >
@@ -936,9 +861,7 @@ function SessionTableRow({
   onSelect,
   agentsById,
   agentsLoaded,
-  projectNames,
   act,
-  onMove,
   onDelete,
 }: {
   row: SessionRow
@@ -947,9 +870,7 @@ function SessionTableRow({
   onSelect: (on: boolean) => void
   agentsById: Map<string, { id: string; name: string }>
   agentsLoaded: boolean
-  projectNames?: ReadonlyMap<string, string>
   act: Gate
-  onMove: () => void
   onDelete: () => void
 }) {
   const rpc = useRpc()
@@ -966,7 +887,6 @@ function SessionTableRow({
 
   const agentId = sessionAgent(row)
   const subline = agentSubline(agentId, agentsById, agentsLoaded)
-  const project = sessionProject(row)
   const badge = runStatusBadge(row)
   const runStatus = sessionRunStatus(row)
   const executing = runStatus === 'queued' || runStatus === 'running'
@@ -1128,12 +1048,6 @@ function SessionTableRow({
               {t('webPagesWork.orphan')}
             </Badge>
           ) : null}
-          {project ? (
-            <span className="sx-tag">
-              <FolderKanban aria-hidden />
-              <span className="truncate">{projectNames?.get(project) ?? project}</span>
-            </span>
-          ) : null}
         </span>
       </td>
       <td data-col="status">
@@ -1181,10 +1095,6 @@ function SessionTableRow({
               <DropdownMenuItem disabled={act.disabled} onSelect={startRename}>
                 <Pencil aria-hidden />
                 {t('webPagesWork.rename')}
-              </DropdownMenuItem>
-              <DropdownMenuItem disabled={act.disabled} onSelect={onMove}>
-                <FolderInput aria-hidden />
-                {t('webPagesWork.moveToProject')}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="danger" disabled={act.disabled} onSelect={onDelete}>

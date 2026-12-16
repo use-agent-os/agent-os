@@ -12,6 +12,7 @@ import structlog
 from agentos.gateway.access import CONTROL_AND_CHANNEL
 from agentos.gateway.rpc.registry import RpcContext, get_dispatcher
 from agentos.provider.model_catalog import ModelCatalog
+from agentos.provider.registry import is_cli_provider
 from agentos.provider.types import ModelInfo
 
 _d = get_dispatcher()
@@ -181,6 +182,14 @@ async def _selector_models(ctx: RpcContext, models: list[dict[str, Any]]) -> lis
     return list(by_provider_model.values())
 
 
+def _cli_models(provider_id: str) -> list[dict[str, Any]]:
+    """The models ``claude_cli`` / ``codex_cli`` offer, in wire format."""
+
+    from agentos.provider.cli import backend_for
+
+    return [_model_info_to_wire(m.model_dump()) for m in backend_for(provider_id).models()]
+
+
 async def collect_models(
     ctx: RpcContext,
     *,
@@ -208,6 +217,10 @@ async def collect_models(
         models = await _public_provider_models(ctx, target, catalog)
         if not models and target == active:
             models = await _selector_models(ctx, [])
+    elif is_cli_provider(target):
+        # A subscription CLI's models are a fixed list: answered without
+        # starting the CLI, whether or not it is the active provider yet.
+        models = _cli_models(target)
     else:
         models = await _selector_models(ctx, _catalog_wire(catalog))
 

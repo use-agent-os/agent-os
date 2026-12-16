@@ -37,7 +37,6 @@ export function shellRpc(sessions: Record<string, unknown>[] = []): FakeRpc {
           { id: 'research', name: 'research' },
         ],
       })
-      .handle('projects.list', { projects: [{ project_id: 'p1', name: 'Alpha' }] })
       // What the Home and Usage pages read, so a shell test can land on them quietly.
       .handle('doctor.status', { status: 'ok', ready: true, counts: {}, findings: [] })
       .handle('status', { uptime_seconds: 60, provider: 'openrouter' })

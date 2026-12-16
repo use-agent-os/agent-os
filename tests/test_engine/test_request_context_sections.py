@@ -3,7 +3,7 @@
 The request context is persisted with the turn that carried it (the
 transcript is append-only), so only the ``## <title>`` sections that changed
 since their latest copy are sent again, and session-frozen content
-(workspace files, project knowledge, router control) lives in the cached
+(workspace files, router control) lives in the cached
 system prompt instead.
 """
 
@@ -142,8 +142,8 @@ def test_session_frozen_parts_join_the_cached_system_prompt(tmp_path) -> None:
         [],
         session_key="agent:main:main",
         extra_context={
-            "Project Knowledge": "project facts",
             "Memory Context": "per-turn recall",
+            "Trading Context": "live wallet snapshot",
             "Internal Event Mode": "internal",
         },
     )
@@ -151,9 +151,9 @@ def test_session_frozen_parts_join_the_cached_system_prompt(tmp_path) -> None:
     assert isinstance(assembled, tuple)
     base, dynamic = assembled
     assert "AGENTS.md body" in base
-    assert "project facts" in base
+    assert "live wallet snapshot" not in base
+    assert "live wallet snapshot" in dynamic
     assert "per-turn recall" not in base
     assert "## Memory Context" in dynamic
     assert "## Internal Event Mode" in dynamic
     assert "AGENTS.md body" not in dynamic
-    assert "project facts" not in dynamic

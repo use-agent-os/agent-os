@@ -72,7 +72,7 @@ import { SegmentedControl } from '@/web/components/ui/segmented-control'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { SecretInput, useRegisterFields, useReveal } from '../fields'
-import { Notice } from '../ui'
+import { Notice, SectionActions } from '../ui'
 
 // Settings › Environment (overhaul-control-ui 7.7, Appendix A "Env"):
 // variables by category with a quiet tail, set, unset, reveal (hidden again
@@ -554,12 +554,9 @@ export function EnvironmentSection() {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center gap-2" data-field-id="env.add">
-        <Button variant="primary" disabled={write.disabled} onClick={() => setAdding(true)}>
-          <Plus />
-          {t('webSetAccess.envAdd')}
-        </Button>
+      <SectionActions>
         <Button
+          size="sm"
           variant="outline"
           disabled={listQuery.isFetching}
           onClick={() => void listQuery.refetch()}
@@ -567,8 +564,18 @@ export function EnvironmentSection() {
           <RefreshCw className={listQuery.isFetching ? 'animate-spin' : undefined} />
           {t('webSetAccess.refresh')}
         </Button>
-        <GateReason gate={write} className="w-full" />
-      </div>
+        <Button
+          size="sm"
+          variant="primary"
+          data-field-id="env.add"
+          disabled={write.disabled}
+          onClick={() => setAdding(true)}
+        >
+          <Plus />
+          {t('webSetAccess.envAdd')}
+        </Button>
+      </SectionActions>
+      <GateReason gate={write} className="empty:hidden" />
 
       <div className="anim-stagger grid grid-cols-1 gap-3 sm:grid-cols-3">
         <StatCard

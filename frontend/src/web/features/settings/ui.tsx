@@ -1,5 +1,7 @@
 import { ChevronRight, CircleAlert, Info, TriangleAlert } from 'lucide-react'
+import { createContext, useContext } from 'react'
 import type * as React from 'react'
+import { createPortal } from 'react-dom'
 import { cn } from '@/lib/utils'
 import '@/web/styles/settings.css'
 
@@ -71,13 +73,61 @@ export function Notice({
   )
 }
 
+/**
+ * The title row of a settings card: icon tile, heading, one line of
+ * description, actions on the right. Every card in settings titles itself
+ * with this (directly or through SettingsCard), so cards read the same.
+ */
+export function CardHeader({
+  title,
+  description,
+  actions,
+  icon,
+  as: Heading = 'h2',
+  headingId,
+  className,
+}: {
+  title: React.ReactNode
+  description?: React.ReactNode
+  actions?: React.ReactNode
+  icon?: React.ReactNode
+  as?: 'h2' | 'h3'
+  headingId?: string
+  className?: string
+}) {
+  return (
+    <header
+      data-slot="card-header"
+      className={cn('mb-1 flex flex-wrap items-start gap-x-3 gap-y-2', className)}
+    >
+      {icon ? (
+        <span
+          className="grid size-8 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight [&_svg]:size-4"
+          aria-hidden
+        >
+          {icon}
+        </span>
+      ) : null}
+      <div className={cn('min-w-0 flex-1', icon && !description && 'self-center')}>
+        <Heading id={headingId} className="set-card-title">
+          {title}
+        </Heading>
+        {description ? (
+          <p className="mt-0.5 text-small text-pretty text-text-muted">{description}</p>
+        ) : null}
+      </div>
+      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+    </header>
+  )
+}
+
 /** A titled settings card: heading, one line of description, actions on the right. */
 export function SettingsCard({
   title,
   description,
   actions,
   icon,
-  as: Heading = 'h2',
+  as = 'h2',
   headingId,
   children,
   className,
@@ -93,27 +143,31 @@ export function SettingsCard({
   return (
     <section className={cn('set-card', className)} {...props}>
       {title ? (
-        <header className="mb-1 flex flex-wrap items-start gap-x-3 gap-y-2">
-          {icon ? (
-            <span
-              className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-control bg-surface-2 text-text-muted shadow-highlight [&_svg]:size-4"
-              aria-hidden
-            >
-              {icon}
-            </span>
-          ) : null}
-          <div className="min-w-0 flex-1">
-            <Heading id={headingId} className="set-card-title">
-              {title}
-            </Heading>
-            {description ? (
-              <p className="mt-0.5 text-small text-pretty text-text-muted">{description}</p>
-            ) : null}
-          </div>
-          {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
-        </header>
+        <CardHeader
+          title={title}
+          description={description}
+          actions={actions}
+          icon={icon}
+          as={as}
+          headingId={headingId}
+        />
       ) : null}
       {children}
     </section>
   )
+}
+
+/** The page header's action slot, provided by the settings page around a section. */
+export const SectionActionsSlot = createContext<HTMLElement | null>(null)
+
+/**
+ * A section's page-level actions (Refresh, Add …). They render in the page
+ * header, top right, on every section, so the same action is always in the
+ * same place. Outside the settings page (a section rendered on its own) they
+ * render where they stand.
+ */
+export function SectionActions({ children }: { children: React.ReactNode }) {
+  const slot = useContext(SectionActionsSlot)
+  if (!slot) return <div className="mb-4 flex flex-wrap items-center gap-2">{children}</div>
+  return createPortal(children, slot)
 }
