@@ -855,15 +855,19 @@ def _require_bg_session(session_id: str | None, *, standing: bool = True) -> _Bg
 #: may grow to: it is classed again at every write, and more is refused.
 _MAX_PENDING_INPUT = 64 * 1024
 #: Text that can start a shell which expands history (``!!``, ``^a^b``), or turn
-#: that on in one: a shell started with an option cluster holding ``i`` or ``H``
-#: (``bash -i``, ``bash -l -i``), ``set -H``, ``set -o history`` or ``set -o
-#: histexpand``, or a program that gives what it runs a terminal (or is zsh).
+#: that on in one: a shell (csh, tcsh and rbash too) given an option cluster
+#: holding ``i`` or ``H`` anywhere before the next separator (``bash -i``,
+#: ``bash -O extglob -i``, ``bash --rcfile f -i``), ``set`` given ``-H``, ``-o
+#: history`` or ``-o histexpand`` among its words (``set -o errexit -o
+#: histexpand``), or a program that gives what it runs a terminal (or is zsh).
 #: Case-sensitive: ``-h`` and ``-I`` are other options, and ``grep -i`` or
-#: ``df -h`` starts no shell. A match only makes later input with a designator ask.
+#: ``df -h`` starts no shell. A match only makes later input with a designator
+#: ask, so an operand taken for an option (``bash x.sh -i``) only asks more.
+#: The words before the option are bounded, which keeps the search linear.
 _HISTORY_ON = re.compile(
-    r"(?:^|[\s;&|(`'\"=/])(?:ba|da|k|mk|pdk|y|z|)sh(?:[0-9][0-9.]*)?"
-    r"(?:\s+(?:--?[A-Za-z][\w-]*|\+[A-Za-z]+))*?\s+-[A-Za-z]*[iH]"
-    r"|\bset\s+(?:[-+][A-Za-z]*\s+)*?(?:-[A-Za-z]*H|-o\s+(?:history|histexpand)\b)"
+    r"(?:^|[\s;&|(`'\"=/])(?:r?ba|da|k|mk|pdk|y|z|t?c|)sh(?:[0-9][0-9.]*)?"
+    r"\s(?:[^;&|\n]{0,256}?\s)?-[A-Za-z]*[iH]"
+    r"|\bset\s(?:[^;&|\n]{0,256}?\s)?(?:-[A-Za-z]*H|-o\s+(?:history|histexpand)\b)"
     r"|(?:^|[\s;&|(`'\"=/])(?:script|unbuffer|expect|screen|tmux|ssh|socat|zsh)(?=[\s;&|)]|$)"
 )
 #: History the shell expands before it reads the line: a ``^`` that starts a
@@ -920,7 +924,9 @@ async def _input_refusal(
     mode = _permission_mode()
     action = session.action
     if data and decide(action, mode) is Verdict.ALLOW:
-        action = classify_command(data, warned=False, mode=mode, secret=False)
+        # Until end of input, a heredoc left open waits for its delimiter.
+        unfinished = kind != "eof"
+        action = classify_command(data, warned=False, mode=mode, unfinished=unfinished)
         if _expands_history(session, data) and _HISTORY_DESIGNATOR.search(data):
             action = ActionClass.IRREVERSIBLE
     started_higher = elevation_rank(_context_elevated_mode()) < elevation_rank(session.elevated)

@@ -132,6 +132,42 @@ def test_a_command_whose_program_cannot_be_read_asks(command: str) -> None:
     assert decide(_class(command), AUTO) is Verdict.ASK
 
 
+#: Text where the shell and the reader could disagree on where a heredoc's
+#: body or a ``$'…'`` ends; the line after it is a command to the shell.
+WHERE_IT_ENDS_IS_NOT_KNOWN: tuple[str, ...] = (
+    # A delimiter that is not a literal word: the shell takes it as written.
+    "cat << <(x)\n<(x)\nr''m -rf ~/proj",
+    "cat <<$(x)\n$(x)\nr''m -rf ~/proj",
+    "cat <<`x`\n`x`\nr''m -rf ~/proj",
+    "cat <<-a$(x)\na$(x)\nr''m -rf ~/proj",
+    # A heredoc the text never closes, or never reaches the body of.
+    "cat <<E\nr''m -rf ~/proj",
+    "cat <<E",
+    "bash -c 'cat <<E\nr\"\"m -rf ~/proj'",
+    # ``$'\c'`` ends at that quote, so what follows is a command.
+    "echo $'\\c'; r''m -rf ~/proj #'",
+    "echo $'\\c\\\\'; r''m -rf ~/proj #'",
+)
+
+
+@pytest.mark.parametrize("command", WHERE_IT_ENDS_IS_NOT_KNOWN)
+def test_text_whose_end_may_be_read_wrongly_asks(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+    assert decide(_class(command), AUTO) is Verdict.ASK
+
+
+def test_a_control_character_in_ansi_c_quotes_is_still_read() -> None:
+    assert irreversible_rule("printf $'\\cA;x'") is None
+    assert irreversible_rule("echo $'\\cA'; r''m -rf ~/proj") is not None
+
+
+def test_a_heredoc_a_running_shell_has_not_finished_is_not_unreadable() -> None:
+    """Input a shell is still reading may leave its heredoc open; it is read again whole."""
+    assert irreversible_rule("cat > notes.md <<'E'\n# notes\n", unfinished=True) is None
+    assert irreversible_rule("cat > notes.md <<'E'\n# notes\n") == CANNOT_READ
+    assert irreversible_rule("bash -c 'cat <<E'", unfinished=True) == CANNOT_READ
+
+
 # ── a program read from standard input, a file or a descriptor ──────────────
 
 #: The heredoc a shell, ``source`` or an interpreter reads as its program.

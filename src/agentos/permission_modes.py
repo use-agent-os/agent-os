@@ -967,8 +967,10 @@ class _Lexer:
 
     With *structure_only* it reads only where quotes, substitutions, heredocs
     and lines begin and end (:func:`leaves_shell_waiting`): what does not move
-    them (brace expansion, a ``{NAME}`` descriptor, a redirection's target, a
-    ``$'…'`` code point) is not checked, and the words are not to be trusted.
+    them (brace expansion, a ``{NAME}`` descriptor, the target of a redirection
+    other than a heredoc, a ``$'…'`` code point) is not checked, and the words
+    are not to be trusted. A heredoc's delimiter decides where its body ends,
+    so one with a substitution in it is checked in both modes.
     """
 
     def __init__(self, text: str, *, structure_only: bool = False) -> None:
@@ -1005,7 +1007,8 @@ class _Lexer:
         whose ``)`` closes nothing it opened; a heredoc still waiting for its
         body when a substitution reaches a newline, or started inside one and
         left open; a substitution never closed; a redirection target or
-        heredoc delimiter with a substitution in it; a
+        heredoc delimiter with a substitution in it (``<(…)`` too, for a
+        delimiter); a
         redirection with no word after it (``> ;``, ``>#x``, ``> >x``); a
         ``{NAME}`` descriptor; an undecodable ``$'…'``.
         """
@@ -1124,11 +1127,16 @@ class _Lexer:
         if self._target:
             word.redirect = self._target
             stdin = self._target_fd == "0" or (not self._target_fd and self._target.startswith("<"))
-            if word.runs and not word.process and not self.structure_only:
-                # ``> "$(…)"``: where the output goes, or what a heredoc's
-                # delimiter is, depends on a command's output.
+            heredoc = self._target in ("<<", "<<-")
+            if heredoc and word.runs:
+                # ``<<$(…)``, ``<< <(…)``: the shell takes the word as written,
+                # but its text here is a placeholder, so where the body ends
+                # is not known. That moves structure, so it is checked always.
                 self._unmodelled()
-            if self._target in ("<<", "<<-"):
+            if word.runs and not word.process and not self.structure_only:
+                # ``> "$(…)"``: where the output goes depends on a command's output.
+                self._unmodelled()
+            if heredoc:
                 self._heredocs.append(
                     (cmd, word.text, self._target == "<<-", not word.quoted, stdin, self._nesting)
                 )
@@ -1314,6 +1322,13 @@ class _Lexer:
             ):
                 value = int(digits.group(), 16)
                 self.i = digits.end()
+            elif escape == "c" and text[self.i + 2 : self.i + 3] in ("'", "\\"):
+                # The shell finds the closing quote first, a backslash
+                # escaping one character: ``$'\c'`` ends at that quote, and
+                # ``\c\`` takes one more. What bash decodes from either is not
+                # modelled.
+                self.i += 2 if text[self.i + 2] == "'" else 4
+                self._unchecked()
             elif escape == "c" and self.i + 2 < n:
                 value = ord(text[self.i + 2]) & 0x1F
                 self.i += 3
@@ -1813,6 +1828,9 @@ class _Reading:
     aliases: dict[str, str] = field(default_factory=dict)
     #: The top-level line's command when it is its only one (``sh``), else ``None``.
     lone_command: _Command | None = None
+    #: The top-level line is input a running shell is still reading: a
+    #: heredoc it leaves open may yet get its delimiter line.
+    unfinished: bool = False
 
     def ask(self, rule: str) -> None:
         if self.rule is None:
@@ -2287,10 +2305,16 @@ def _read_line(
     """Add every simple command of *line* to *reading*, joined as the line joins them.
 
     With *whole*, a line that leaves a quote open cannot be read (:func:`_read_payload`).
+    A heredoc left open at the end cannot be either: the shell ends its body
+    there, and what it runs then is not read here. Only the top-level line of
+    an *unfinished* reading may leave one open, since the shell runs none of
+    it yet and it is read again whole.
     """
     lexer = _Lexer(line)
     lexer.read()
     if whole and lexer.unterminated:
+        raise _UnreadableError
+    if (lexer.heredoc_open or lexer._heredocs) and not (depth == 0 and reading.unfinished):
         raise _UnreadableError
     if depth == 0:
         reading.lone_command = lexer.commands[0] if len(lexer.commands) == 1 else None
@@ -2316,14 +2340,14 @@ def _scratch_cleanup_is_readable(command: str, reading: _Reading) -> bool:
     return not _SCRATCH_BLIND_SPOTS.search(command) and not reading.runs_inline_shell
 
 
-def _read(command: str) -> tuple[_Reading, bool]:
+def _read(command: str, *, unfinished: bool = False) -> tuple[_Reading, bool]:
     """*command* read as the shell runs it, and whether its scratch cleanup is exempt."""
     scratch_cleanup = not _SCRATCH_BLIND_SPOTS.search(command)
-    reading = _Reading()
+    reading = _Reading(unfinished=unfinished)
     _read_line(command, 0, reading, scratch_cleanup=scratch_cleanup)
     if scratch_cleanup and not _scratch_cleanup_is_readable(command, reading):
         scratch_cleanup = False
-        reading = _Reading()
+        reading = _Reading(unfinished=unfinished)
         _read_line(command, 0, reading, scratch_cleanup=False)
     return reading, scratch_cleanup
 
@@ -2338,7 +2362,7 @@ def _pattern_rule(text: str) -> str | None:
     return None
 
 
-def irreversible_rule(command: str) -> str | None:
+def irreversible_rule(command: str, *, unfinished: bool = False) -> str | None:
     """Why Auto asks about *command*, or ``None`` when it does not.
 
     The matched :data:`_IRREVERSIBLE_PATTERNS` entry, ``"sql removes data"``
@@ -2352,11 +2376,13 @@ def irreversible_rule(command: str) -> str | None:
     every target is a scratch file (:func:`_without_scratch_rm`) counts for
     nothing, on a line where the split it rests on can be trusted
     (:func:`_scratch_cleanup_is_readable`); the rest of the line is read as before.
+    *unfinished*: *command* is input a running shell has not finished reading
+    (:func:`_read_line`).
     """
     if len(command) > MAX_CLASSIFIED_COMMAND_CHARS:
         return "too long to classify"
     try:
-        reading, scratch_cleanup = _read(command)
+        reading, scratch_cleanup = _read(command, unfinished=unfinished)
     except _UnreadableError:
         return _CANNOT_READ
     rule = _pattern_rule(_without_scratch_rm(command) if scratch_cleanup else command)
@@ -2371,9 +2397,9 @@ def irreversible_rule(command: str) -> str | None:
     return _pattern_rule(shown) or _pattern_rule(separate)
 
 
-def is_irreversible_command(command: str) -> bool:
+def is_irreversible_command(command: str, *, unfinished: bool = False) -> bool:
     """Whether *command* is one Auto still asks about (:func:`irreversible_rule`)."""
-    return irreversible_rule(command) is not None
+    return irreversible_rule(command, unfinished=unfinished) is not None
 
 
 def leaves_shell_waiting(text: str) -> bool:
@@ -2542,6 +2568,7 @@ def classify_command(
     warned: bool,
     mode: PermissionMode | None,
     secret: bool = False,
+    unfinished: bool = False,
 ) -> ActionClass:
     """The action class of a shell command.
 
@@ -2552,12 +2579,13 @@ def classify_command(
     start, any warnlist, as always; for the owner, only one the owner wrote
     (``AGENTOS_SAFE_BIN_WARN``), because the built-in list is replaced for
     them by the patterns above. *mode* does not change the class; the table
-    (:func:`decide`) is where the mode counts.
+    (:func:`decide`) is where the mode counts. *unfinished*: *command* is
+    input a running shell has not finished reading (:func:`irreversible_rule`).
     """
     del mode
     if secret:
         return ActionClass.SECRET
-    if warned or is_irreversible_command(command):
+    if warned or is_irreversible_command(command, unfinished=unfinished):
         return ActionClass.IRREVERSIBLE
     if not warned and is_read_only_command(command):
         return ActionClass.READ

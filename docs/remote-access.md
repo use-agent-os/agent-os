@@ -921,10 +921,12 @@ allows both the process's command and the input it sends (decided with
 everything before it the shell has not run yet: a line written in parts, or a
 command left open across lines by a quote, heredoc, `$(` or backslash
 continuation), at an elevation no lower than the one the process started at;
-otherwise it asks. In a shell that may expand history (started with `-i`, or
-after `set -H` / `set -o history`), input with a history designator (`!…`, a
-leading `^`) asks. A complete line that cannot be classed asks once, and the
-lines after it are decided on their own. Input not yet run is limited to 64 KiB;
+otherwise it asks. In a shell that may expand history (bash, csh or another
+shell started with `-i`, or after `set -H` / `set -o history`), input with a
+history designator (`!…`, a leading `^`) asks. A heredoc whose delimiter is not
+a plain word (`<<$(…)`, `<< <(…)`) asks, and so does one a command never closes,
+or input still holding one at end of input. A complete line that cannot be
+classed asks once, and the lines after it are decided on their own. Input not yet run is limited to 64 KiB;
 killing and restarting the process resets it. A foreground
 `exec_command` starts with its input closed. The prompt names the process (its id
 and command) and the action (write, submit or end of input, with the line end

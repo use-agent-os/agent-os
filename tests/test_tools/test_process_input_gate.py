@@ -113,6 +113,14 @@ ASKS = {
         ["set -o history -H\n", "true " + RM + "\n", "!-1:1-$\n"],
     ),
     "an open quote written without its newline": ("sh", ["echo 'a", "\n'; " + RM + " #'\n"]),
+    "a control-character escape just before its closing quote": (
+        "bash",
+        ["echo $'\\c'; " + RM + " #'\n"],
+    ),
+    "a quote opened after a control-character escape": (
+        "bash",
+        ["echo $'\\c' 'a\n", "'; " + RM + " #'\n"],
+    ),
 }
 
 
@@ -243,8 +251,12 @@ async def test_a_whole_line_the_reader_cannot_class_asks_once(
 
 SWITCHES_HISTORY_ON = ["bash -i", "bash -l -i", "/bin/bash -il", "sh -i", "set -H"]
 SWITCHES_HISTORY_ON += ["set -o history", "set -e -o histexpand", "zsh"]
+SWITCHES_HISTORY_ON += ["bash -O extglob -i", "bash --rcfile f -i", "bash -o vi -i"]
+SWITCHES_HISTORY_ON += ["bash --init-file f -i", "bash +O x -i", "set -o errexit -o histexpand"]
+SWITCHES_HISTORY_ON += ["csh -i", "tcsh -i", "rbash -i", "/bin/tcsh -i"]
 LEAVES_HISTORY_OFF = ["df -h", "ls -lh", "du -sh .", "grep -i x f", "sed -i s/a/b/ f", "set -h"]
-LEAVES_HISTORY_OFF += ["bash -I", "bash -c ls", "cat history.txt", "sh"]
+LEAVES_HISTORY_OFF += ["bash -I", "bash -c ls", "cat history.txt", "sh", "set -o errexit"]
+LEAVES_HISTORY_OFF += ["bash -O extglob x.sh", "tcsh -f", "echo -i; sh"]
 
 
 @pytest.mark.parametrize("text", SWITCHES_HISTORY_ON)
@@ -255,6 +267,61 @@ def test_a_shell_option_that_expands_history_is_noticed(text: str) -> None:
 @pytest.mark.parametrize("text", LEAVES_HISTORY_OFF)
 def test_an_option_that_does_not_expand_history_is_not_taken_for_one(text: str) -> None:
     assert not shell._HISTORY_ON.search(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cat <<$(x)\n$(\u2026)\n",
+        "cat <<`x`\n`\u2026`\n",
+        "cat << <(x)\n<(\u2026)\n",
+        "cat <<$(x)\n",
+        "echo $'\\c' 'a\n",
+    ],
+)
+def test_text_that_leaves_the_shell_waiting_is_seen_so(text: str) -> None:
+    """A heredoc whose delimiter is not a literal word, or a quote opened after
+    ``$'\\c'``, keeps the shell waiting, however the rest is spelled."""
+    assert permission_modes.leaves_shell_waiting(text)
+
+
+@pytest.mark.parametrize("text", ["echo $'\\c' a\n", "echo $'\\cA' a\n", "cat <<E\nx\nE\n"])
+def test_text_the_shell_has_closed_is_not_waiting(text: str) -> None:
+    assert not permission_modes.leaves_shell_waiting(text)
+
+
+async def test_lines_after_an_approved_heredoc_of_unknown_end_are_not_decided_alone(
+    layout: dict[str, Path],  # noqa: F811
+    target: Path,
+) -> None:
+    """Approving a heredoc whose delimiter has a substitution in it, and a line
+    spelled like the reader's placeholder for it, does not let the lines after
+    them run unasked: the shell is still reading the body, and expands it."""
+    ws = layout["workspace"]
+    approved = ["cat <<$(x)", "$(\u2026)"]
+    with _as(AUTO, ws):
+        sid = await _start("bash", ws)
+        try:
+            for data in approved:
+                asked = await shell.process("submit", session_id=sid, data=data)
+                if _asked(asked):
+                    approval_id = json.loads(asked)["approval_id"]
+                    get_approval_queue().resolve(approval_id, True)
+                    asked = await shell.process(
+                        "submit", session_id=sid, data=data, approval_id=approval_id
+                    )
+                assert not _asked(asked), asked
+            pending = shell._bg_sessions[sid].pending
+            results = [await _feed(sid, "echo '$(" + RM + ")'\n")]
+            if not _asked(results[-1]):
+                results.append(await _feed(sid, "$(x)\n"))
+            await asyncio.sleep(0.4)
+        finally:
+            await shell.process("kill", session_id=sid)
+
+    assert _asked(results[0]), results
+    assert (target / "f").exists()
+    assert pending == "cat <<$(x)\n$(\u2026)\n"
 
 
 async def test_input_whose_end_cannot_be_read_stays_pending(
