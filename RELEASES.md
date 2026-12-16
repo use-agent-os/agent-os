@@ -2,6 +2,7 @@
 
 | Version | Tag | Date | Notes |
 |---|---|---|---|
+| 2026.12.16.post2 | v2026.12.16.post2 | 2026-12-16 | Same-day follow-up to 2026.12.16.post1: the browser marks the tab the agent is working in (#4436); `browser` is loaded from the first request when configured, subagents included, and works under the Claude Code CLI provider (#4437); `hello-ok.features.events` lists the 62 events the gateway really sends (#4334, #4335); see CHANGELOG. |
 | 2026.12.16.post1 | v2026.12.16.post1 | 2026-12-16 | Same-day follow-up to 2026.12.16: voice input in the web console's composer (#4426). Auto reads the command the shell will run, so more commands ask (#4419); only your own turns forward their files to a coding harness by default, and a spawn's images are read once (#4418). Desktop: ⌘Enter keeps a voice take, and a key with Speech switched off is named (#4423); see CHANGELOG. |
 | 2026.12.16 | v2026.12.16 | 2026-12-16 | Desktop: voice input in the composer, with an `AGENTOS_API_KEY` (#4407). A browser chat's wakes follow its unlock (#4404). Web console: one agent filter for the Sessions list (#4408); round agent avatar on phones (#4405). Fixes: Claude Code turns are priced at Anthropic's list rates (#4410); a browser chat's woken turn runs at Ask (#4403); see CHANGELOG. |
 | 2026.12.15 | v2026.12.15 | 2026-12-14 | Switch agents from the chat header on the web console and desktop (#4388, #4389); `sessions.list` filters by agent (#4392); a running turn's tool calls fold into one live disclosure (#4385); agent switcher follow-ups (#4393, #4395); see CHANGELOG. |
