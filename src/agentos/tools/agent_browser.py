@@ -41,6 +41,7 @@ from typing import Any
 import structlog
 
 from agentos.redact import redact_cdp_url
+from agentos.tools import browser_indicator
 from agentos.tools.env_passthrough import build_subprocess_env
 
 log = structlog.get_logger(__name__)
@@ -65,6 +66,7 @@ _active_persist_profile: bool = False
 _active_session_ttl_minutes: int = DEFAULT_SESSION_TTL_MINUTES
 _active_max_sessions: int = DEFAULT_MAX_SESSIONS
 _active_allowed_domains: tuple[str, ...] = ()
+_active_tab_indicator: bool = True
 
 #: Cached binary resolution.
 _resolved_binary: str | None = None
@@ -75,7 +77,7 @@ def configure_browser(config: Any | None = None) -> None:
     """Apply a ``BrowserConfig``-shaped object to process-wide runtime state."""
     global _active_enabled, _active_headless, _active_binary_path, _active_cdp_port
     global _active_persist_profile, _active_session_ttl_minutes, _active_max_sessions
-    global _active_allowed_domains, _resolved_binary, _binary_resolved
+    global _active_allowed_domains, _active_tab_indicator, _resolved_binary, _binary_resolved
 
     def _get(name: str, default: Any) -> Any:
         if config is None:
@@ -98,6 +100,8 @@ def configure_browser(config: Any | None = None) -> None:
     _active_max_sessions = max(1, int(_get("max_sessions", DEFAULT_MAX_SESSIONS)))
     domains = _get("allowed_domains", ()) or ()
     _active_allowed_domains = tuple(str(d).strip().lower() for d in domains if str(d).strip())
+
+    _active_tab_indicator = bool(_get("tab_indicator", True))
 
     # Binary path may have changed; drop the resolution cache.
     _resolved_binary = None
@@ -361,6 +365,7 @@ class BrowserSession:
     created_at: float = field(default_factory=time.time)
     last_used_at: float = field(default_factory=time.time)
     first_open_done: bool = False
+    marked: bool = False  # a tab of this session may carry the control sign
 
     def cdp_endpoint(self) -> str | None:
         """CDP endpoint the supervisor can attach to, if known.
@@ -611,7 +616,68 @@ async def run_command(
         session.last_used_at = time.time()
     if command in {"open", "goto", "navigate"}:
         session.first_open_done = True
-    return result
+    # A marked tab's title carries our prefix. It is there for the person
+    # looking at the tab strip, not for the model or the operator's view. Always
+    # stripped: in a shared Chrome another session may have marked the tab.
+    stripped: dict[str, Any] = browser_indicator.strip_title_prefix(result)
+    return stripped
+
+
+# ---------------------------------------------------------------------------
+# The sign on a tab AgentOS is driving (see browser_indicator)
+# ---------------------------------------------------------------------------
+
+#: A mark is decoration: an engine slower than this is not waited for.
+_INDICATOR_TIMEOUT = 3.0
+
+#: Keeps the turn-end tasks referenced until they finish.
+_indicator_tasks: set[asyncio.Task[None]] = set()
+
+
+def indicator_enabled() -> bool:
+    """True when tabs are marked: switched on, and in a browser someone can see."""
+    return _active_tab_indicator and (is_attach_mode() or not _active_headless)
+
+
+async def mark_tab(session_key: str, *, max_timeout: float | None = None) -> None:
+    """Put the sign on the session's active tab, or renew it. Never fails the caller."""
+    if not indicator_enabled():
+        return
+    # Before the command: one that timed out may still have drawn the sign.
+    get_or_create_session(session_key).marked = True
+    await run_command(
+        session_key,
+        "eval",
+        browser_indicator.MARK_ARGS,
+        timeout=_INDICATOR_TIMEOUT,
+        max_timeout=max_timeout,
+    )
+
+
+async def clear_tab(session_key: str) -> None:
+    """Take the sign off the session's active tab. Never starts a browser."""
+    session = get_session(session_key)
+    if session is None or not session.marked:
+        return
+    await run_command(
+        session_key,
+        "eval",
+        browser_indicator.CLEAR_ARGS,
+        timeout=_INDICATOR_TIMEOUT,
+        create=False,
+        touch=False,
+    )
+    session.marked = False
+
+
+def turn_ended(session_key: str) -> None:
+    """The session's turn is over: take its sign down without holding the turn up."""
+    session = get_session(session_key)
+    if session is None or not session.marked:
+        return
+    task = asyncio.get_running_loop().create_task(clear_tab(session_key))
+    _indicator_tasks.add(task)
+    task.add_done_callback(_indicator_tasks.discard)
 
 
 def _command_line(
@@ -731,18 +797,22 @@ __all__ = [
     "BrowserSession",
     "browser_available",
     "browser_doctor_status",
+    "clear_tab",
     "close_all_sessions",
     "close_session",
     "configure_browser",
     "configured_cdp_port",
     "get_or_create_session",
     "get_session",
+    "indicator_enabled",
     "is_attach_mode",
     "is_loopback_cdp_url",
+    "mark_tab",
     "persist_profile_enabled",
     "reap_idle_sessions",
     "reset_browser_runtime",
     "resolve_binary",
     "resolve_cdp_endpoint",
     "run_command",
+    "turn_ended",
 ]

@@ -178,6 +178,7 @@ from agentos.session.keys import (
 )
 from agentos.session.manager import TranscriptSnapshot
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
+from agentos.tools import agent_browser
 from agentos.tools.types import CallerKind, InteractionMode, ToolContext
 from agentos.util.bounded_registry import BoundedRegistry
 
@@ -4439,6 +4440,7 @@ class TurnRunner:
                         yield event
             finally:
                 self.clear_compaction_turn_state(session_key)
+                agent_browser.turn_ended(session_key)
         else:
             async with lock:
                 # Record this Task as the lock owner in the ContextVar so that
@@ -4483,6 +4485,7 @@ class TurnRunner:
                             yield event
                 finally:
                     self.clear_compaction_turn_state(session_key)
+                    agent_browser.turn_ended(session_key)
                     _SESSION_LOCK_OWNER.reset(_token)
 
     async def _run_turn(
