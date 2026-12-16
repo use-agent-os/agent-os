@@ -131,6 +131,11 @@ _PAGE_ACTIONS = frozenset({"click", "type", "fill", "select", "wait", "press", "
 #: checks after, so inside a batch it gets the guard before it too.
 _SELF_GUARDED = frozenset({"navigate", "snapshot", "get_text", "title", "url", "screenshot"})
 
+#: Actions the control sign is not drawn before: navigate leaves the page (the
+#: one it opens is marked after), a dialog blocks the page's scripts, the
+#: screenshot must not show the sign, and the rest do not touch the page.
+_UNMARKED_ACTIONS = frozenset({"navigate", "dialog", "screenshot", "tabs", "close"})
+
 #: What a batch step may do: the tool's own actions, minus nesting and teardown.
 _BATCH_ACTIONS = frozenset(_ACTIONS) - {"batch", "close"}
 
@@ -772,6 +777,22 @@ async def _ensure_supervisor(session_key: str) -> Any | None:
         return None
 
 
+async def _mark_tab(session_key: str) -> None:
+    """Show on the tab that AgentOS is driving it, within a running batch's budget."""
+    # A native dialog blocks the page's scripts, so the mark would only time out.
+    if _pending_dialog(session_key):
+        return
+    deadline = _batch_deadline.get()
+    remaining = None if deadline is None else deadline - _now()
+    if remaining is not None and remaining <= 0:
+        return
+    if await agent_browser.mark_tab(session_key, max_timeout=remaining):
+        # The sign is on another page now; only the supervisor reaches the old one
+        # if that was another tab.
+        await _ensure_supervisor(session_key)
+        agent_browser.clear_left_tabs(session_key)
+
+
 def _merge_supervisor(session_key: str, payload: dict[str, Any]) -> None:
     """Add pending dialogs and new console lines to *payload*.
 
@@ -1177,6 +1198,7 @@ async def _do_navigate(session_key: str, url: str) -> dict[str, Any]:
         )
 
     await _ensure_supervisor(session_key)
+    await _mark_tab(session_key)
 
     # `open` returns only {title, url}; read the page in the same call so
     # navigate is a one-call "open and read". A new document always gets the
@@ -1235,6 +1257,8 @@ async def _do_page_action(
     payload: dict[str, Any] = {"success": True, "action": action}
     if view:
         payload.update(await _action_view(session_key, action))
+        if payload.get("page") == "new":
+            await _mark_tab(session_key)
         _merge_supervisor(session_key, payload)
     return payload
 
@@ -1414,6 +1438,7 @@ async def _do_dialog(
 
 
 async def _do_close(session_key: str) -> dict[str, Any]:
+    await agent_browser.clear_tab(session_key)
     # Both stop paths join a thread and close a WebSocket, so they block.
     await asyncio.to_thread(SUPERVISOR_REGISTRY.stop, session_key)
     existed = await asyncio.to_thread(agent_browser.close_session, session_key)
@@ -1435,6 +1460,8 @@ async def _run_step(session_key: str, step: _Step, *, view: bool = True) -> dict
     try:
         _require_fields(step)
         action = step.action
+        if action not in _UNMARKED_ACTIONS:
+            await _mark_tab(session_key)
         if action == "navigate":
             return await _do_navigate(session_key, step.url)
         if action == "snapshot":
@@ -1459,7 +1486,11 @@ async def _run_step(session_key: str, step: _Step, *, view: bool = True) -> dict
             guard = await _private_page_guard(session_key)
             if guard is not None:
                 return _failure(guard)
-            return await _do_simple(session_key, "screenshot", "screenshot", [])
+            if not _pending_dialog(session_key):
+                await agent_browser.hide_mark(session_key)
+            shot = await _do_simple(session_key, "screenshot", "screenshot", [])
+            await _mark_tab(session_key)
+            return shot
         if action == "tabs":
             return await _do_simple(session_key, "tabs", "tab", ["list"])
         if action == "eval":
@@ -1612,6 +1643,8 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
     if view_needed:
         # One look at the end, outside the step budget (its own legs are bounded).
         payload.update(await _action_view(session_key, last_action))
+        if payload.get("page") == "new":
+            await _mark_tab(session_key)
     _merge_supervisor(session_key, payload)
     return payload
 

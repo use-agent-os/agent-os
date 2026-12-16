@@ -227,6 +227,34 @@ class TestNavigationTracking:
         assert sup.navigation_pending() is False
 
 
+class TestRunOnPage:
+    def test_pages_blocked_by_a_dialog_are_left_out(self) -> None:
+        transport = FakeTransport()
+        supervisor = CDPSupervisor("s", "ws://x", transport=transport)
+        supervisor.start()
+        for page in ("one", "two"):
+            transport.on_event(
+                "Target.attachedToTarget",
+                {"sessionId": page, "targetInfo": {"targetId": f"target-{page}"}},
+            )
+        assert supervisor.page_sessions() == ["one", "two"]
+        transport.on_event("Page.javascriptDialogOpening", {"type": "alert"}, "one")
+        assert supervisor.page_sessions() == ["two"]
+        supervisor.stop()
+
+    def test_a_page_that_does_not_answer_is_not_an_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        transport = FakeTransport()
+        supervisor = CDPSupervisor("s", "ws://x", transport=transport)
+
+        def frozen(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            raise TimeoutError
+
+        monkeypatch.setattr(transport, "call", frozen)
+        supervisor.run_on_page("one", "1", 0.1)
+
+
 class TestEvalFraming:
     def test_evaluate_returns_value(self) -> None:
         transport = FakeTransport(evaluate_result="Hello")

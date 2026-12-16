@@ -117,6 +117,7 @@
 # cdp_port = 0                    # 0 = managed. >0 = attach to Chrome started with
 #                                 #   --remote-debugging-port=<port>. Localhost only.
 # attach_confirmed = false        # must be true to let the agent drive your Chrome
+# tab_indicator = true            # mark the tab the agent works in (visible browsers)
 # allowed_domains = []            # [] = open web (SSRF still blocks private IPs)
 #                                 # entries are hostnames and cover subdomains:
 #                                 # ["example.com"] allows example.com and

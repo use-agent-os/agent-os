@@ -2359,6 +2359,9 @@ class BrowserConfig(BaseSettings):
     #: --remote-debugging-port=<port>. Localhost only; URLs are not accepted.
     cdp_port: int = Field(default=0, ge=0, le=65535)
     attach_confirmed: bool = False
+    #: Mark the tab the agent is working in (title prefix and a frame), in a
+    #: browser the operator can see: attach mode, or ``headless = false``.
+    tab_indicator: bool = True
     allowed_domains: list[str] = Field(default_factory=list)
     persist_profile: bool = False
     session_ttl_minutes: int = Field(default=15, ge=1, le=1440)

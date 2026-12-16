@@ -342,6 +342,10 @@ async def test_abandoning_run_closes_the_harness_run_before_its_own_cleanup(
         real_clear(session_key)
 
     monkeypatch.setattr(runner, "clear_compaction_turn_state", clear)
+    # A stopped turn takes the control sign off the browser tab as well.
+    monkeypatch.setattr(
+        runtime_module.agent_browser, "turn_ended", lambda key: journal.append(f"browser:{key}")
+    )
     owner = runtime_module._SESSION_LOCK_OWNER
     token = None
     if caller_holds_lock:
@@ -359,7 +363,7 @@ async def test_abandoning_run_closes_the_harness_run_before_its_own_cleanup(
         if token is not None:
             owner.reset(token)
 
-    assert journal == ["release:r1", "clear_turn_state"]
+    assert journal == ["release:r1", "clear_turn_state", f"browser:{KEY}"]
 
 
 # ---------------------------------------------------------------------------

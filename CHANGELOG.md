@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Browser: the tab the agent is working in is marked.** In attach mode, or
+  with `headless = false`, its title starts with `🤖 AgentOS · ` and the page has
+  a frame with a label, until the turn ends. `[browser] tab_indicator = false`
+  turns it off.
+
 ### Changed
 - **`hello-ok.features.events` lists the events the gateway really sends**
   (#4333): the 62 names of the new gateway event registry (the

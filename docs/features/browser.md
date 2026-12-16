@@ -39,9 +39,15 @@ debug port bound to loopback:
 
 ```
 # macOS example
-/Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome \
-  --remote-debugging-port=9222
+open -na "Google Chrome" --args \
+  --remote-debugging-port=9222 --user-data-dir="$HOME/.chrome-agentos"
 ```
+
+`--user-data-dir` is required: since Chrome 136 the debug port is ignored on the
+default profile folder. The folder is a separate Chrome profile that starts
+empty; sign in there once and later starts with the same path keep the logins.
+`cdp_port` is a port on the machine the **gateway** runs on, so Chrome has to
+run there too (or its port has to be tunnelled there).
 
 then set:
 
@@ -55,6 +61,25 @@ Only an integer **port** is accepted (localhost only); there is no way to point
 the tool at a remote or cloud CDP URL. This is deliberate — it structurally
 rules out the agent (or a page it visits) redirecting the browser backend
 somewhere else.
+
+### Which tab the agent is in
+
+In a browser you can see (attach mode, or managed with `headless = false`), the
+tab the agent is working in carries a sign: `🤖 AgentOS · ` in front of its title
+in the tab strip, and a green frame with the label "AgentOS is controlling this
+tab" over the page. It goes up with the agent's first action and follows it to
+the next page. It comes down when the turn ends or the browser is closed, and by
+itself after 2 minutes without an action. You can keep clicking and typing
+through it.
+
+When the agent moves to another tab, the sign moves with it. In attach mode that
+also happens when a new tab opens in that Chrome, even one you opened: the
+browser engine makes it the active tab. If several chats work in one tab, the
+sign stays until the last of them is done.
+
+The sign is left out of what the agent reads (titles, snapshots) and of its
+screenshots. The page's own scripts can see it. Set `tab_indicator = false` to
+turn it off. It is not a Chrome tab group: only an extension can create those.
 
 ### Attach consent
 
@@ -276,6 +301,7 @@ headless = true               # managed mode; false opens a visible window
 binary_path = ""              # optional; default: PATH, then npm global dirs
 cdp_port = 0                  # 0 = managed. >0 = attach to your Chrome (localhost only)
 attach_confirmed = false      # must be true to let the agent drive your Chrome
+tab_indicator = true          # mark the tab the agent is working in (visible browsers)
 allowed_domains = []          # [] = open web (SSRF still blocks private ranges)
 persist_profile = false       # true = keep cookies/login between sessions (on disk)
 session_ttl_minutes = 15

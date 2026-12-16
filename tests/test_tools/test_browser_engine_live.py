@@ -226,3 +226,37 @@ async def test_action_views_batch_and_reads_on_the_real_engine() -> None:
     repeat = await _call(action="snapshot")
     assert "Key" in _unwrap(repeat["snapshot"])
     await _call(action="close")
+
+
+@pytest.mark.asyncio
+async def test_control_sign_on_a_real_page(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sign follows title changes, stays out of what the agent reads, and
+    leaves the page as it found it."""
+    browser_mod.configure_browser(_config())
+    # Headless, so no window opens; the sign is drawn all the same.
+    monkeypatch.setattr(agent_browser, "indicator_enabled", lambda: True)
+    key = _session_key(request)
+    # run_command strips the prefix, so the page answers with the check itself.
+    probe = (
+        "[document.title.startsWith('\\u{1F916} AgentOS'),"
+        " document.querySelectorAll('html > div[aria-hidden=true]').length].join()"
+    )
+
+    async def probed() -> str:
+        result = await agent_browser.run_command(key, "eval", [probe])
+        return str(result["data"]["result"])
+
+    assert (await _call(action="navigate", url=_BLANK))["success"] is True
+    assert (await _call(action="eval", expression=_INJECT_DOM))["success"] is True
+    assert await probed() == "true,1"
+
+    assert _unwrap((await _call(action="title"))["title"]) == "LiveTest"
+    snapshot = (await _call(action="snapshot", full=True))["snapshot"]
+    assert "Go" in snapshot
+    assert "AgentOS is controlling" not in snapshot
+
+    await agent_browser.clear_tab(key)
+    assert await probed() == "false,0"
+    assert (await _call(action="close"))["success"] is True
