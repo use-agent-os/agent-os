@@ -2219,8 +2219,81 @@ def _shown(text: str) -> str:
     return shlex.quote(text) if "'" not in text else f'"{text}"'
 
 
+#: ``find`` actions whose following words up to ``;`` or ``+`` run as a command.
+_FIND_EXEC_ACTIONS: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+
+
+def _read_find_exec(
+    words: list[_Word], cmd: _Command, line: str, depth: int, reading: _Reading
+) -> None:
+    """Read each ``find -exec`` / ``-execdir`` / ``-ok`` / ``-okdir`` command up to ``;`` or ``+``.
+
+    Claim: ``find`` runs the words between the action and ``;`` or ``+``
+    directly without a shell. Each such slice is read on its own
+    (:func:`_read_command` into a fresh :class:`_Reading`), with ``{}`` as its
+    program word treated as filled in at run time, and its patterns checked
+    without joining them to the outer ``find`` line; arguments outside those
+    slices still check for a shell named among them
+    (:func:`_check_shell_in_arguments`).
+    """
+    outside: list[_Word] = [words[0]]
+    index = 1
+    while index < len(words):
+        if words[index].text not in _FIND_EXEC_ACTIONS:
+            outside.append(words[index])
+            index += 1
+            continue
+        index += 1
+        end = index
+        while end < len(words) and words[end].text not in (";", "+"):
+            end += 1
+        exec_words = words[index:end]
+        if exec_words:
+            if depth >= _MAX_PAYLOAD_DEPTH:
+                reading.ask(_CANNOT_READ)
+            else:
+                exec_cmd = _Command(
+                    words=exec_words,
+                    stdin_redirect=cmd.stdin_redirect,
+                    piped=cmd.piped,
+                    inputs=cmd.inputs,
+                )
+                exec_reading = _Reading(unfinished=reading.unfinished)
+                shown = _read_command(
+                    exec_cmd, line, depth + 1, exec_reading, scratch_cleanup=False, find_exec=True
+                )
+                if exec_reading.runs_inline_shell:
+                    reading.runs_inline_shell = True
+                if exec_reading.rule is not None:
+                    reading.ask(exec_reading.rule)
+                elif shown:
+                    inner = exec_reading.text.rstrip()
+                    inner_separate = exec_reading.separate_lines.rstrip()
+                    if (
+                        max(len(shown), len(inner), len(inner_separate))
+                        > MAX_CLASSIFIED_COMMAND_CHARS
+                    ):
+                        reading.ask("too long to classify")
+                    else:
+                        exec_rule = (
+                            _pattern_rule(shown)
+                            or _pattern_rule(inner)
+                            or _pattern_rule(inner_separate)
+                        )
+                        if exec_rule is not None:
+                            reading.ask(exec_rule)
+        index = end + 1 if end < len(words) else end
+    _check_shell_in_arguments(outside, cmd, depth, reading)
+
+
 def _read_command(
-    cmd: _Command, line: str, depth: int, reading: _Reading, *, scratch_cleanup: bool
+    cmd: _Command,
+    line: str,
+    depth: int,
+    reading: _Reading,
+    *,
+    scratch_cleanup: bool,
+    find_exec: bool = False,
 ) -> str:
     """One simple command as the shell runs it, checked and shown for the patterns.
 
@@ -2259,6 +2332,7 @@ def _read_command(
         or (program.tilde and "/" not in program.text)
         or (program.globs and program.text not in ("[", "[["))
         or program.text.startswith(_SELF_EXEC_PATHS)
+        or (find_exec and "{}" in program.text)
     ):
         reading.ask(_CANNOT_READ)
     if not program.quoted and program.text in reading.aliases:
@@ -2286,6 +2360,8 @@ def _read_command(
                 reading.ask(_CANNOT_READ)
             for payload in programs:
                 _read_payload(payload, depth, reading)
+    elif name == "find":
+        _read_find_exec(core, cmd, line, depth, reading)
     else:
         _check_shell_in_arguments(core, cmd, depth, reading)
     _check_inline_programs(core, cmd, reading)

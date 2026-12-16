@@ -75,7 +75,8 @@ the commands inside `$(…)`, backticks and `<(…)`, after a `case` pattern's
 `)`, and the text these run: `-c` of a POSIX shell by any of its names
 (`sh`, `bash`, `dash`, `zsh`, `ksh`, `mksh`, `ash`, `yash`, `posh`, `rbash`,
 `static-sh`, a versioned name such as `bash5.2`; also found among another
-program's arguments, as in `find -exec sh -c`), `eval`, `trap`'s action, an
+program's arguments), the command after `find -exec`, `-execdir`, `-ok` or
+`-okdir` up to `;` or `+`, `eval`, `trap`'s action, an
 `alias` value (and a command named after an alias defined on the same line),
 and the heredoc or here-string written on a shell, `source` or interpreter
 that reads its program from stdin (`bash <<EOF`, `sh -s`, `python3 -`,
@@ -218,8 +219,7 @@ no pattern for or does not read into:
   is not read, even when the same line has just written it;
 - a program that runs another and is not one of the wrappers above: `make`,
   `npx`, `parallel`, `systemd-run`, `watch '…'`, `flock -c`, `script -c`,
-  `su -c`, `ssh host '…'`, `git -c alias.x='!…'`, `git rebase -x`, or
-  `find -exec` with a program other than `rm` or a shell's `-c`;
+  `su -c`, `ssh host '…'`, `git -c alias.x='!…'`, or `git rebase -x`;
 - a deleting tool under another name (a copy or link of `rm`);
 - an inline program that starts a process (`os.system`, `subprocess`,
   `child_process`, `system`) with a name it builds, or calls a file API by a

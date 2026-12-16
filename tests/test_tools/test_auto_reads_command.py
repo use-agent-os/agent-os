@@ -80,6 +80,9 @@ SPELLED_ANOTHER_WAY: tuple[str, ...] = (
     # The other patterns read the decoded words too.
     "git re''set --hard",
     "find . -exec r''m {} +",
+    "find . -execdir env r''m {} +",
+    "find . -execdir git re''set --hard {} +",
+    "find . -exec python3 -c \"import shutil; shutil.rmtree('p')\" {} \\;",
     # ``bash -c``, ``eval`` and ``env -S`` run the text they are handed.
     "bash -c $'\\x72m -rf ~/proj'",
     "bash -c 'r\"\"m notes.txt'",
@@ -708,6 +711,8 @@ ADVERSARIAL_FOR_THE_READER: dict[str, str] = {
     "redirections": "2>&1 " * 3200,
     "inline programs": "python3 -c x; " * 1142,
     "parameter braces": "${" * 8000,
+    "find -exec": "find " + "-exec a \\; " * 1599,
+    "find -exec unclosed": "find " + "-exec " * 2665,
 }
 
 
@@ -1211,6 +1216,48 @@ TILDE_FILLED_IN_AT_RUN_TIME: tuple[str, ...] = (
     "OLDPWD=/bin/rm; ~- --rec ~/p",
 )
 
+#: ``find -exec`` / ``-execdir`` / ``-ok`` / ``-okdir`` with a program filled in
+#: at run time, or an irreversible program in an action Auto did not read.
+FIND_EXEC_READ_AT_RUN_TIME: tuple[str, ...] = (
+    "find . -exec $cmd {} \\;",
+    "find . -exec ${cmd} {} +",
+    'find . -exec "$(get_cmd)" {} \\;',
+    "find . -exec `get_cmd` {} +",
+    "find . -exec ~ {} \\;",
+    "find . -exec ~- {} +",
+    "find . -exec ~+ {} \\;",
+    "find . -exec ~root {} \\;",
+    "find . -exec /bin/r? {} \\;",
+    "find . -exec r* {} +",
+    "find . -exec [r]m {} \\;",
+    "find . -exec {} \\;",
+    "find . -exec ./{} +",
+    "find . -exec env {} \\;",
+    "find . -exec env $cmd {} \\;",
+    "find . -exec echo ok \\; -exec $cmd {} \\;",
+    "find . -exec echo {} + -exec $cmd {} +",
+    "find . -exec $cmd {} ;",
+    "env find . -exec $cmd {} \\;",
+    "bash -c 'find . -exec $cmd {} \\;'",
+    "find . -execdir $cmd {} \\;",
+    "find . -execdir ${cmd} {} +",
+    "find . -execdir ~ {} \\;",
+    "find . -execdir /bin/r? {} +",
+    "find . -execdir {} \\;",
+    "find . -ok $cmd {} \\;",
+    "find . -ok ~ {} \\;",
+    "find . -ok /bin/r? {} \\;",
+    "find . -ok {} \\;",
+    "find . -ok rm {} \\;",
+    "find . -okdir $cmd {} \\;",
+    "find . -okdir ~ {} \\;",
+    "find . -okdir /bin/r? {} \\;",
+    "find . -okdir {} \\;",
+    "find . -okdir r''m {} \\;",
+    "find . -exec unlink {} \\;",
+    "find . -ok env r''m {} \\;",
+)
+
 #: Each of these ran unasked at c50910f2, the head before Auto failed closed.
 NOT_READ_BEFORE: tuple[str, ...] = (
     UNMODELLED_SYNTAX
@@ -1223,6 +1270,7 @@ NOT_READ_BEFORE: tuple[str, ...] = (
     + COMMENTS_GLOBS_AND_RUNTIME_ALIASES
     + CODE_IN_VARIABLES
     + TILDE_FILLED_IN_AT_RUN_TIME
+    + FIND_EXEC_READ_AT_RUN_TIME
 )
 
 
@@ -1300,12 +1348,56 @@ FAIL_CLOSED_ORDINARY: tuple[str, ...] = (
     "trap 'echo ~' EXIT",
     "pushd ~/x",
     "scp host:~/x .",
+    "find . -exec grep foo {} +",
+    "find . -exec grep foo {} \\;",
+    "find . -execdir wc -l {} +",
+    "find . -ok cat {} \\;",
+    "find . -okdir head -n 5 {} \\;",
+    "find . -name '*.txt' -okdir grep rm {} \\;",
+    "find . -exec ~/bin/tool {} \\;",
+    "find . -exec '~' {} \\;",
+    "find . -exec '/bin/echo' {} \\;",
+    "find . -exec [ -s {} ] \\;",
+    "find . -exec echo \\;",
 )
 
 
 @pytest.mark.parametrize("command", FAIL_CLOSED_ORDINARY)
 def test_ordinary_work_near_the_fail_closed_rules_still_runs(command: str) -> None:
     assert irreversible_rule(command) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    (
+        "find . -exec $cmd {} \\;",
+        "find . -execdir ${cmd} {} +",
+        "find . -ok ~ {} \\;",
+        "find . -okdir /bin/r? {} \\;",
+        "find . -exec {} \\;",
+        "find . -exec env {} \\;",
+        "find . -exec echo {} + -execdir $cmd {} +",
+    ),
+)
+def test_find_exec_runtime_program_cannot_be_read(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ
+    assert decide(_class(command), AUTO) is Verdict.ASK
+
+
+@pytest.mark.parametrize(
+    "command",
+    (
+        "find . -exec grep foo {} +",
+        "find . -exec grep foo {} \\;",
+        "find . -execdir wc -l {} +",
+        "find . -ok cat {} \\;",
+        "find . -okdir head -n 5 {} \\;",
+        "find . -name '*.sh' -exec sh -c 'shellcheck \"$1\"' _ {} \\;",
+    ),
+)
+def test_find_exec_literal_safe_program_keeps_command_class(command: str) -> None:
+    assert _class(command) is ActionClass.COMMAND
+    assert decide(_class(command), AUTO) is Verdict.ALLOW
 
 
 #: Commands an owner commonly runs; what asks among them is measured against
@@ -1571,6 +1663,8 @@ FAIL_CLOSED_THROUGH_THE_TOOL: tuple[str, ...] = (
     "mapfile -C eval -c 1 a <<< ';r\"\"m --rec build'",
     "HOME='r\"\"m --rec build'; eval ~",
     "HOME='r\"\"m --rec build'; bash -c ~",
+    "cmd=rm; find . -maxdepth 0 -exec $cmd -rf build \\;",
+    "HOME='r\"\"m --rec build'; find . -maxdepth 0 -exec ~ \\;",
 )
 
 
