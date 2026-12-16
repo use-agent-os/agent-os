@@ -156,8 +156,8 @@ describe('allowPermission on an unusual install', () => {
   })
 
   it('still grants the microphone when the install path has spaces or a percent sign', () => {
-    const origin = appOriginFor(undefined, '/Users/me/My Apps/50% off/out/renderer')
-    const loaded = 'file:///Users/me/My%20Apps/50%%20off/out/renderer/index.html'
+    const origin = appOriginFor(undefined, '/Applications/My Apps/50% off/out/renderer')
+    const loaded = 'file:///Applications/My%20Apps/50%%20off/out/renderer/index.html'
     expect(
       allowPermission(ask('media', { requestingUrl: loaded, mediaTypes: ['audio'] }), origin),
     ).toBe(true)

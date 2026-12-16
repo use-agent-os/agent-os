@@ -119,19 +119,22 @@ describe('isAppNavigation', () => {
   })
 
   it('matches a renderer directory whose name has spaces or a percent sign', () => {
-    const dir = '/Users/me/My Apps/50% off/out/renderer'
+    const dir = '/Applications/My Apps/50% off/out/renderer'
     const origin = appOriginFor(undefined, dir)
     // Node's spelling (`%25`) and the raw `%` a loaded page may keep both match.
     expect(isAppNavigation(`${origin}index.html`, origin)).toBe(true)
     expect(
-      isAppNavigation('file:///Users/me/My%20Apps/50%%20off/out/renderer/index.html', origin),
+      isAppNavigation('file:///Applications/My%20Apps/50%%20off/out/renderer/index.html', origin),
     ).toBe(true)
     expect(
-      isAppNavigation('file:///Users/me/My%20Apps/50%%20off/out/renderer/index.html#/x', origin),
+      isAppNavigation(
+        'file:///Applications/My%20Apps/50%%20off/out/renderer/index.html#/x',
+        origin,
+      ),
     ).toBe(true)
     for (const url of [
-      'file:///Users/me/My%20Apps/50%%20off/out/other.html',
-      'file:///Users/me/My%20Apps/50%%20off/out/renderer-x/index.html',
+      'file:///Applications/My%20Apps/50%%20off/out/other.html',
+      'file:///Applications/My%20Apps/50%%20off/out/renderer-x/index.html',
     ]) {
       expect(isAppNavigation(url, origin), url).toBe(false)
     }
