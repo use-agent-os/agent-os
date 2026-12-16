@@ -150,13 +150,13 @@ async def test_one_dead_connection_does_not_stop_a_session_event(
     await rpc_sessions._emit_to_subscribers(
         ctx,  # type: ignore[arg-type]
         "agent:main:main",
-        "session.message",
+        "session.epoch_changed",
         {"text": "hi"},
     )
 
     assert [conn.events for conn in conns if not conn.broken] == [
-        ["session.message"],
-        ["session.message"],
+        ["session.epoch_changed"],
+        ["session.epoch_changed"],
     ]
 
 

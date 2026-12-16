@@ -12,7 +12,7 @@ export type OverviewTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'danger' | 'in
 
 /**
  * The one page container of the top-level pages (Home, Usage, Inbox,
- * Sessions, Projects, Automations): same max width, gutters and rhythm, so
+ * Sessions, Automations): same max width, gutters and rhythm, so
  * page titles line up when moving between them.
  */
 export const PAGE_CLASS = 'mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-8'

@@ -8,6 +8,12 @@ describe('hasProviderMark', () => {
     }
   })
 
+  it('gives the subscription CLI providers their vendor marks', () => {
+    for (const id of ['claude_cli', 'codex_cli']) {
+      expect(hasProviderMark(id), id).toBe(true)
+    }
+  })
+
   it('bundles a brand mark for the OpenCode ACP harness', () => {
     expect(hasProviderMark('opencode')).toBe(true)
   })

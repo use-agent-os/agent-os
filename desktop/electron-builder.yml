@@ -54,6 +54,9 @@ mac:
   gatekeeperAssess: false
   entitlements: resources/entitlements.mac.plist
   entitlementsInherit: resources/entitlements.mac.plist
+  # Shown by macOS the first time the composer's microphone is used.
+  extendInfo:
+    NSMicrophoneUsageDescription: AgentOS uses the microphone for voice input in the chat composer.
   # Notarize when APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID (or
   # APPLE_API_KEY / APPLE_API_KEY_ID / APPLE_API_ISSUER) are set; otherwise
   # electron-builder logs that it skipped. Gatekeeper accepts only a

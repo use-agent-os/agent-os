@@ -537,7 +537,7 @@ class _SearchStorage:
         return await self._manager.get_session(key)
 
     async def search_transcript(
-        self, query: str, session_id: str | None = None, limit: int = 20, project_id: Any = None
+        self, query: str, session_id: str | None = None, limit: int = 20
     ) -> list[dict[str, Any]]:
         self.limits.append(limit)
         keys = [session_id] if session_id else list(self._manager.rows)
@@ -705,3 +705,11 @@ async def test_listing_and_reading_agree_on_what_a_caller_spawned(
         await _history(ctx, "agent:research:subagent:legacy")
     assert OPS_CROSS_CHILD in listed
     assert (await _history(ctx, OPS_CROSS_CHILD))["session_key"] == OPS_CROSS_CHILD
+
+
+@pytest.mark.asyncio
+async def test_retired_search_scope_cannot_expand_to_all_sessions(manager: _Manager):
+    storage = _SearchStorage(manager)
+    with pytest.raises(ToolError, match="Unsupported search scope"):
+        await _search(storage, _ctx(), scope="project")
+    assert not storage.limits

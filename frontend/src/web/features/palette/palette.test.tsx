@@ -149,6 +149,8 @@ describe('actions registry', () => {
     sessionKey: 'agent:main:webchat:a',
     sessionRunning: false,
     newSession: vi.fn(),
+    canSwitchAgent: true,
+    switchAgent: vi.fn(),
     toggleSidebar: vi.fn(),
     setTheme: vi.fn(),
     openShortcuts: vi.fn(),
@@ -164,6 +166,7 @@ describe('actions registry', () => {
   it('includes every required action', () => {
     expect(buildActions(ctx()).map((a) => a.id)).toEqual([
       'new-session',
+      'switch-agent',
       'toggle-sidebar',
       'theme-system',
       'theme-light',
@@ -178,6 +181,15 @@ describe('actions registry', () => {
       'open-browser',
       'open-session',
     ])
+  })
+
+  it('disables Switch agent with a reason when no chat is open', () => {
+    const action = buildActions(ctx({ canSwitchAgent: false })).find(
+      (a) => a.id === 'switch-agent',
+    )!
+    expect(action.gate.disabled).toBe(true)
+    expect(action.gate.reason).toBe('Open a chat first.')
+    expect(buildActions(ctx()).find((a) => a.id === 'switch-agent')!.gate.disabled).toBe(false)
   })
 
   it('opens the workspace panel only with a session open', () => {

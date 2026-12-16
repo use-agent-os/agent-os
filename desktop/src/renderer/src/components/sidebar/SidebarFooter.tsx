@@ -21,7 +21,7 @@ const LIGHT: Record<GatewayState, string> = {
  * gateway is not the app's to run, so for one the light is state only.
  *
  * Nothing else sits here on purpose. New session is the first quick action
- * (⌘N) and lands where Home does; the session and project lists follow the
+ * (⌘N) and lands where Home does; the session list follows the
  * gateway's events on their own, so there is nothing to sync; and the rest
  * already has a place: the quick actions, the toolbar, Settings, the menu bar.
  */

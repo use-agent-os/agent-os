@@ -86,7 +86,7 @@ describe('web catalog keys', () => {
       'webCommon.alsoMissing',
     ])
     // A plural base is a key too; a non-catalog namespace is not a key at all.
-    expect(missingLiteralKeys("'webPagesWork.sessionCount' 'example.com'")).toEqual([])
+    expect(missingLiteralKeys("'webPagesWork.summarySessions' 'example.com'")).toEqual([])
   })
 
   it('builds no t() / tPlural() key from a template', () => {

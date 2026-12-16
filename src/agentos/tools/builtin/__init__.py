@@ -25,7 +25,6 @@ _NAMES = [
     "media",
     "messaging",
     "patch",
-    "projects",
     "router_control",
     "sessions",
     "session_search",

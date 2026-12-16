@@ -96,7 +96,7 @@ replayed byte for byte on every later request, in the same turn and in later
 turns. In practice:
 
 - the system prompt and tool definitions come first and stay the same between
-  requests (workspace files and project knowledge are part of that cached
+  requests (workspace files are part of that cached
   system prompt); loading a deferred tool with `tool_search` appends its
   definition, which costs one cache write for the tool list;
 - the current time, the skills list and other per-turn context (memory

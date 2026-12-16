@@ -33,7 +33,7 @@ export interface PanelLayoutInput {
   /**
    * The width of the frame the panel would share with the chat (the Chat
    * mode session route's body), or null when there is no such frame: Trading
-   * mode, the full desk, Flows, Projects, any route without a conversation.
+   * mode, the full desk, Flows, any route without a conversation.
    */
   frameWidth: number | null
   /** The stored preferred width (clamped here; never rewritten). */

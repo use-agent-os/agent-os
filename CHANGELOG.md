@@ -7,6 +7,229 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Changed
+- **`hello-ok.features.events` lists the events the gateway really sends**
+  (#4333): the 62 names of the new gateway event registry (the
+  `session.event.*`, `task.*`, `cron.*`, `trading.*`, approval, activity and
+  setup events among them) replace the hand-kept list of 15. `agent`,
+  `session.message`, `presence`, `heartbeat` and `cron` are gone from it:
+  the gateway never sent them. The same list is exported as
+  `src/agentos/gateway/contract/schema/_events.json`. A client that reads the
+  list to decide what to listen for sees the new names.
+
+## [2026.12.16.post1] - 2026-12-16
+
+### Added
+- **Web console: voice input in the composer.** The same microphone as the
+  desktop app: with `AGENTOS_API_KEY` set on the gateway, a button left of Send
+  records a take, shows a live waveform while you speak, and adds the text to
+  the composer. Ctrl/⌘+Enter keeps the take, Escape discards it. A page that
+  cannot record (plain HTTP off localhost) says so. The recorder, its state
+  and the waveform drawing are now shared between the two; each keeps its own
+  markup and wording (#4426).
+
+### Changed
+- **Desktop: ⌘Enter keeps a voice take.** While the composer is recording,
+  ⌘Enter stops and transcribes, as the check button does (#4423).
+- **Coding harnesses: only your own turns forward their files by default.** A
+  `sessions_spawn(runtime="acp")` in a turn that answers anyone else (a channel
+  contact, an API or hook caller, a scheduled job) no longer passes on that
+  message's files. The agent can still name files in `attachments`. A spawn
+  takes at most 60 MB of attachments (#4418).
+
+### Fixed
+- **Desktop: voice input says when Speech is switched off for the key.** A key
+  whose owner turned Speech off in AgentOS Connect got "Could not transcribe
+  the recording"; the app now names the cause and where to switch it back on.
+  The gateway passes the service's 403 through instead of answering 502
+  (#4423).
+- **Permissions: Auto reads the command the shell will run.** A deletion now
+  asks however it is spelled: quoted or escaped, behind a wrapper, inside
+  `bash -c`, `eval` or a heredoc, or as an inline program that deletes files.
+  Auto also asks, with the reason `cannot read what runs`, when the text does
+  not show what will run (`eval "$(ssh-agent -s)"`, `bash -c "cd $DIR && make"`,
+  `bash < script.sh`), so some commands that ran unasked now ask (#4419).
+- **Coding harnesses: a spawn's images are read once, when it is checked.** The
+  harness gets the image that was checked, even if the file changes before it
+  starts. Deleting a harness session also deletes the copies made for it
+  (#4418).
+
+## [2026.12.16] - 2026-12-16
+
+### Added
+- **Desktop: voice input in the composer.** A microphone button records what
+  you say, shows a live waveform while you speak, and puts the transcript in
+  the composer. It is on when `AGENTOS_API_KEY` (an AgentOS Connect API key)
+  is set for the gateway; recordings go through the gateway to the AgentOS
+  speech service and are paid from the key's balance. `GET
+  /api/audio/transcribe` reports which provider would transcribe (#4407).
+
+### Changed
+- **Gateway: a browser chat's wakes follow its unlock.** When the subagents of
+  an unlocked chat's turn report back, the turn they wake runs at your mode
+  (Auto at most), and so do the subagents it spawns, down the chain, like the
+  chat's own turn and its subagents do. Each tool call still checks the unlock
+  as it is then, a wake never keeps it alive, and after a gateway restart a
+  wake runs locked. Goals, queued turns, turns sent to another session and
+  scheduled jobs stay locked (#4402).
+- **Web console: the agent chip is a full round avatar on phones.** In the chat
+  header and on `/new`, the agent's avatar now fills the round chip instead of
+  sitting in it as a small square; `main` keeps the AgentOS mark (#4405).
+- **Web console: one agent filter for the Sessions list.** The funnel menu
+  beside the heading is gone: the rail's agent switcher already filters by
+  agent, and the filter box now also matches a session's channel and agent, so
+  typing `telegram` lists the Telegram sessions (#4408).
+
+### Fixed
+- **Usage: Claude Code turns are priced at Anthropic's rates.** A turn on the
+  `claude_cli` provider was estimated at the generic default ($3 / $15 for
+  Haiku 5.5) or at another model's gateway rate, with cache reads at the full
+  input price, so a subscription's usage showed several times its API value.
+  It now uses the same list prices as a direct Anthropic session, the `haiku` /
+  `sonnet` / `opus` / `fable` aliases included. Both providers now also price
+  cache reads, cache writes and Haiku 5.5's higher rate past 100K prompt
+  tokens. Calls already recorded keep the cost they were stored with (#4410).
+- **Gateway: a browser chat's woken turn runs at Ask.** A wake that came after
+  the chat's turn ended (its children reporting back) ran as nobody's turn:
+  commands ran unasked, edits outside the workspace were refused and reads
+  stayed in the workspace, and so did every subagent it spawned. It now runs
+  at the chat's Ask, as the docs say (#4402).
+
+## [2026.12.15] - 2026-12-14
+
+### Added
+- **Web console and desktop: switch agents from the chat header.** Pick another
+  agent for the current chat without starting a new session (#4388, #4389).
+- **Gateway: `sessions.list` can filter by agent** (#4392).
+
+### Changed
+- **Web console: a running turn's tool calls fold into one live disclosure**
+  while the turn runs, the same as the finished-turn view (#4385).
+
+### Fixed
+- **Web console and desktop: agent switcher follow-ups** (#4393, #4395).
+- **Docs:** clearer wording for the output of `agentos cost savings` (#4384).
+
+## [2026.12.13] - 2026-12-13
+
+### Added
+- **Desktop: consecutive tool calls fold into one row.** Two or more in a
+  message show as a single collapsed "N tool calls" row, with the call still
+  running or how many failed; opening it shows them as before (#4380).
+
+### Removed
+- **Projects** and their CLI commands, tools and RPC methods. Upgrading drops
+  shared project knowledge and grouping, keeping chats, pins and transcripts.
+  Update the desktop app and gateway together. Trading chats now read wallet
+  metadata, chains and limits from the gateway on each turn.
+
+### Changed
+- **Web console: Settings pages share one layout** for headers, cards, actions
+  and saving. Apply is now Save, with "Unsaved changes" and Discard; the
+  sidebar is regrouped, and the overview's card grid is now a setup checklist
+  (#4374).
+- **Pilot Router: the `openai` and `codex_cli` tier profiles move up a
+  model.** `c0` `gpt-6-luna`, `c1` `gpt-6.1-terra`, `c2` `gpt-6.2-sol`, `c3`
+  `gpt-6.3-astra`, all at `medium` thinking. `gpt-6.2-sol` and `gpt-6.3-astra`
+  join the model registry at OpenRouter's rates, and the Codex CLI model list
+  gains `gpt-6.3-astra`.
+- Deferred tool loading. The stock gateway now defers 31 rarely used builtins.
+  This reduces a request from 70 to 40 tool schemas.
+
+### Fixed
+- **Web console:** the agent chip shows the bare AgentOS mark, and the model
+  picker sits beside the unlock control (#4375).
+- **Desktop:** the "Stop — click again" confirm on an Automations card stays on
+  one line (#4377).
+
+## [2026.12.11] - 2026-12-11
+
+### Added
+- **Answer a coding agent's questions from the web console and the desktop
+  app.** A question a harness (Claude Code, Codex, OpenCode) asks in the
+  middle of its turn now shows as a form on the approval card and in the
+  desktop's approval dialog, and the answers go back to it; before, approving
+  sent no answer, and a required question was declined (#4367).
+- **Web console: New session has the model route picker.** The route chosen
+  there is pinned on the new session before its first message.
+
+### Changed
+- **`agentos cost savings --pdf` matches the Web UI's dark theme.** The report
+  is redrawn on the console's dark surfaces with the lime accent on the
+  figures that matter, and gains charts in the style of the Usage page: a
+  paid-vs-saved donut and mix bar under the headline saving, a stacked
+  paid/saved bar per day on a dollar grid, a savings-by-model donut, and a
+  share-of-savings bar on every route row. Pages are numbered.
+- **Web console: the New session toolbar fits a phone.** Agent, project, model
+  route and lock fold to icons, and a locked chat shows its lock in the accent
+  colour.
+
+### Fixed
+- **Model choices take effect on the Claude Code and Codex subscription
+  providers.** `claude_cli` and `codex_cli` get a Pilot Router tier profile of
+  their own (Haiku → Opus, GPT-6 Luna → GPT-6.2 Sol), so the router, its
+  settings table and the chat bar's route picker work on them. Before, every
+  route ran `[llm] model`, a model picked in the chat bar was replaced by it,
+  and the picker named a model that never ran. An agent or session model
+  the CLI cannot run is skipped instead of failing the turn, and catalog
+  spellings such as `claude-haiku-5.5` are converted. The provider form
+  lists the CLI's models before the provider is applied, and the desktop
+  app shows the Anthropic and OpenAI marks for them (#4371).
+- **Setup wizard: y/n questions wait for Enter.** The Enter pressed after `y`
+  or `n` no longer lands in the next question and silently answers it No
+  (#4369).
+
+## [2026.12.10] - 2026-12-10
+
+### Added
+- **Coding-agent (ACP) harnesses get your attachments.** Files attached to the
+  message go with a `sessions_spawn(runtime="acp")` task (images inline, other
+  files as links; `forward_attachments=false` keeps them back), `attachments`
+  adds more by path, and a chat turn into a harness session no longer drops
+  them (#4360).
+- **Web console: the composer's model list has a search field,** as the
+  desktop app's does.
+- **Web console: model settings are picked from the provider's own models,**
+  with a search field: the provider's model, the judge model and every Pilot
+  Router tier. An id the list does not have can still be typed.
+- **Web console: Trading has an Automations view** for DCA plans, price
+  triggers and brackets, which sat at the foot of Orders with one line each.
+  It groups them by state, follows the wallet picker, and shows each one's
+  figures and run history.
+
+### Changed
+- **Web console: Settings sits in the Overview group of the Pages list,** not
+  at the foot of the pane where it was easy to miss.
+- **Web console: Settings › Models & routing is now "Providers & Routers".**
+- **Web console: a coding-agent (ACP) card shows the harness's brand mark,**
+  as the desktop app does: Claude Code, Codex, Gemini CLI and OpenCode get
+  their logo on the spawn card and the completion card, other harnesses a
+  monogram. The spawn card also names the harness in its title.
+- **Web console: a message's copy action is a quiet icon beside its time,**
+  without the bordered pill or a hover fill around it.
+
+### Fixed
+- **Web console: "Copy path" in the Files tab shows the same link icon as the
+  desktop app,** not the two-sheet copy glyph.
+
+## [2026.12.9] - 2026-12-09
+
+### Changed
+- **Desktop: the app ships only runtime packages and a minified bundle**
+  (#4320).
+
+### Fixed
+- **Auto no longer asks about `/dev/null` arguments or cleanup of scratch
+  files in `/tmp`.** An `rm` of a direct entry in `/tmp` or `/private/tmp`
+  runs unasked; the directory is matched as written, so a link, `..` or
+  subdirectory still asks.
+- **Gemini gets only the reasoning efforts and URL paths it accepts**
+  (#4344).
+- **Desktop: the session disclosure arrow is spaced off the state dot**
+  (#4346).
+
+## [2026.12.8.post1] - 2026-12-08
+
+### Changed
 - **Desktop: the gateway is ready sooner, update checks run hourly.** A
   gateway the app starts is asked whether it is ready every 100 ms for its
   first 2 seconds (then every 400 ms, as before), and a gateway already
@@ -17,6 +240,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   take up to an hour to show while the app sits in the background.
 
 ### Fixed
+- **Auto no longer asks about a download that an inline program only reads,
+  and "Always allow" is offered only where it is remembered** (#4336):
+  `curl -o a.json … ; python3 -c 'json.load(open("a.json"))'` used to be
+  asked about as "running a download", once per command, though the
+  interpreter runs the program written in the command and the download is its
+  data. Auto now asks only when the interpreter after a download is handed a
+  script file or reads stdin (`curl -o x.sh … && bash x.sh`,
+  `wget … ; python3 x.py`, `… ; python3 -`); `python3 -c`, `sh -c`,
+  `node -e`, `perl -e`, `ruby -e` and a heredoc run unasked. `curl … | sh`
+  and `curl … | python3` ask as before. And a prompt for a command an
+  approval cannot be remembered for (anything but a delete) no longer shows
+  **Always allow**, which was accepted and then asked for again on the next
+  command.
 - **A reply to your console and a goal's next turn keep your permission mode**
   (#4331): the reply to a request your console turn sent another session,
   arriving after that turn ended, and every turn of a `/goal` on your console

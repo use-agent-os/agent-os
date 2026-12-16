@@ -7,7 +7,9 @@
   method and the error locations, never the values, and the call is
   answered as usual.
 * ``strict``: a mismatch fails the call with ``INTERNAL_ERROR`` and
-  ``details.code == "CONTRACT_VIOLATION"``. The test suite runs in this mode.
+  ``details.code == "CONTRACT_VIOLATION"``. The test suite runs in this mode;
+  it is meant for tests, not for a gateway in production (it also drops an
+  event with an unregistered name, see :mod:`agentos.gateway.contract.events`).
 
 The check never changes a call: the handler receives the raw params object
 and its result is sent as returned, not re-serialised. A params mismatch
@@ -46,7 +48,12 @@ class ContractMode(StrEnum):
 
 
 def contract_mode() -> ContractMode:
-    raw = os.environ.get(CONTRACT_ENV, "").strip().lower()
+    # Read on every call and every event frame: unset, the usual case, is one
+    # env read and a comparison, never the enum's ValueError.
+    raw = os.environ.get(CONTRACT_ENV, "")
+    if not raw:
+        return ContractMode.OFF
+    raw = raw.strip().lower()
     try:
         return ContractMode(raw)
     except ValueError:

@@ -149,15 +149,16 @@ export function FieldRow({
           className="anim-flash pointer-events-none absolute -inset-x-2 inset-y-1 -z-10 rounded-control"
         />
       ) : null}
-      <label htmlFor={inputId} className="set-row-label flex flex-wrap items-baseline gap-x-2">
-        {label}
+      {/* The detail (Advanced: the dotted config path) sits beside the label,
+          not in it, so the field's name stays the readable one. */}
+      <div className="set-row-label flex flex-wrap items-baseline gap-x-2">
+        <label htmlFor={inputId}>{label}</label>
         {detail ? (
-          <>
-            {' '}
-            <span className="font-mono text-small font-normal text-text-muted">{detail}</span>
-          </>
+          <span className="font-mono text-small font-normal break-all text-text-muted">
+            {detail}
+          </span>
         ) : null}
-      </label>
+      </div>
       {help ? (
         <p id={`${inputId}-help`} className="set-row-help">
           {help}
@@ -325,7 +326,7 @@ export function ConfigField({
           id={inputId}
           className="block rounded-control bg-surface-inset px-3 py-2 font-mono text-small break-all shadow-inset"
         >
-          {JSON.stringify(value)}
+          {typeof value === 'string' ? value : JSON.stringify(value)}
         </output>
       )
       break

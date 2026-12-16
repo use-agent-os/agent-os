@@ -49,6 +49,7 @@ from agentos.gateway.config import (
     enforce_public_bind_auth_guard,
     is_public_bind,
 )
+from agentos.gateway.contract.events import fan_out_allowed
 from agentos.gateway.llm_runtime import resolve_llm_runtime_config
 from agentos.gateway.protocol import MAX_PAYLOAD_BYTES
 from agentos.gateway.rpc import get_dispatcher
@@ -2778,11 +2779,6 @@ async def build_services(
     set_session_manager(session_manager)
     _set_sessions_gateway_config(config)
 
-    from agentos.tools.builtin.projects import (
-        set_session_manager as _set_projects_session_manager,
-    )
-
-    _set_projects_session_manager(session_manager)
     session_storage = get_session_storage(session_manager)
 
     # Setup proposals: an agent files them, the operator decides (gateway/setup_proposals.py).
@@ -3381,7 +3377,18 @@ def build_turn_runner_from_services(
     def _standalone_lock_provider(session_key: str) -> _asyncio.Lock:
         return _standalone_locks.setdefault(session_key, _asyncio.Lock())
 
+    def _trading_context() -> str:
+        from agentos.trading import get_trading_service
+
+        # A live gateway may have refreshed its config since this runner was built.
+        try:
+            service = get_trading_service()
+        except ValueError:  # Standalone runs may have no service yet.
+            service = get_trading_service(resolved_config)
+        return service.agent_context()
+
     runner = TurnRunner(
+        trading_context=_trading_context,
         provider_selector=svc.provider_selector,
         tool_registry=svc.tool_registry,
         session_manager=svc.session_manager,
@@ -3965,6 +3972,8 @@ async def start_gateway_server(
 
         async def _cron_ws_emitter(topic: str, event: str, payload: dict) -> int:
             """Targeted WS push with per-connection error isolation."""
+            if not fan_out_allowed(event):
+                return 0
             _registry = get_registry()
             _sub_mgr = subscription_manager
             if _sub_mgr is None:
@@ -4045,6 +4054,8 @@ async def start_gateway_server(
             event_name: str,
             payload: dict[str, Any],
         ) -> None:
+            if not fan_out_allowed(event_name):
+                return
             _sub_mgr = subscription_manager
             if _sub_mgr is None:
                 return

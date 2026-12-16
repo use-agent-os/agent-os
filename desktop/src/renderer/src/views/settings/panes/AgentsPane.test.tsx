@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import { useConnection } from '@/stores/connection'
 import type { RawAgent } from '@/views/agents/logic'
 import { useUi } from '~/stores/ui'
+import { cancelLanding, jumpTo, LAND_MS } from '../overview/jumps'
 import { AgentsPane } from './AgentsPane'
 
 const rpcCall = vi.fn()
@@ -56,7 +57,9 @@ function renderPane(onSheetKey?: (key: string) => void) {
       >
         {/* Stands in for the Settings sheet: what reaches it would close it. */}
         <div role="dialog" tabIndex={-1} onKeyDown={(e) => onSheetKey?.(e.key)}>
-          <AgentsPane />
+          <div className="stg-section" data-section="agents">
+            <AgentsPane />
+          </div>
         </div>
         <Where />
       </QueryClientProvider>
@@ -93,6 +96,9 @@ beforeEach(() => {
   useConnection.setState({ state: 'connected' })
   proved(true)
   useUi.setState({ settingsOpen: true })
+  // A jump's wish outlives its test for a moment: forget the last one.
+  jumpTo('agents')
+  cancelLanding()
 })
 
 describe('AgentsPane', () => {
@@ -320,6 +326,77 @@ describe('AgentsPane', () => {
     expect(screen.getByRole('button', { name: 'Customize main' })).toBeDisabled()
     // Reading and chatting are not writes to the registry.
     expect(screen.getByRole('button', { name: 'Chat with research' })).toBeEnabled()
+  })
+
+  // The chat's agent switcher sends "New agent…" here with the create sheet wanted.
+  it('opens the create sheet when a jump from the chat asks for it', async () => {
+    jumpTo('agents', 'new')
+    renderPane()
+    await loaded()
+    expect(await screen.findByRole('dialog', { name: /new agent/i })).toBeInTheDocument()
+    expect(calls('agents.create')).toEqual([])
+  })
+
+  it('opens the create sheet on a jump while the pane is already showing', async () => {
+    renderPane()
+    await loaded()
+    expect(screen.queryByRole('dialog', { name: /new agent/i })).toBeNull()
+    act(() => jumpTo('agents', 'new'))
+    expect(await screen.findByRole('dialog', { name: /new agent/i })).toBeInTheDocument()
+  })
+
+  it('does not open the create sheet from a jump in a window that cannot write', async () => {
+    proved(false)
+    jumpTo('agents', 'new')
+    renderPane()
+    await loaded()
+    expect(screen.queryByRole('dialog', { name: /new agent/i })).toBeNull()
+    expect(calls('agents.create')).toEqual([])
+  })
+
+  it('leaves a jump from a window that cannot write alone while the pane is showing', async () => {
+    proved(false)
+    renderPane()
+    await loaded()
+    act(() => jumpTo('agents', 'new'))
+    expect(screen.queryByRole('dialog', { name: /new agent/i })).toBeNull()
+    expect(calls('agents.create')).toEqual([])
+  })
+
+  it('opens the create sheet once: a later visit to the pane does not reopen it', async () => {
+    jumpTo('agents', 'new')
+    const first = render(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient()}>
+          <AgentsPane />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+    expect(await screen.findByRole('dialog', { name: /new agent/i })).toBeInTheDocument()
+    first.unmount()
+    // Within the jump's 2 s: "Manage agents…" or a section revisit.
+    renderPane()
+    await loaded()
+    expect(screen.queryByRole('dialog', { name: /new agent/i })).toBeNull()
+  })
+
+  describe('with the real landing', () => {
+    beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }))
+    afterEach(() => vi.useRealTimers())
+
+    it('keeps the keyboard in the create sheet when the jump lands', async () => {
+      // The landing stays armed: it must not pull focus to the heading behind the sheet.
+      act(() => jumpTo('agents', 'new'))
+      renderPane()
+      const sheet = screen.getByRole('dialog', { name: /new agent/i })
+      const inSheet = () => sheet.contains(document.activeElement)
+      expect(inSheet()).toBe(true)
+      await act(async () => {
+        vi.advanceTimersByTime(LAND_MS + 30)
+      })
+      expect(inSheet()).toBe(true)
+      expect(document.activeElement?.tagName).not.toBe('H1')
+    })
   })
 
   it('turns read-only when the gateway refuses a write because of who asks', async () => {

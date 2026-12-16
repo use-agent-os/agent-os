@@ -1,11 +1,14 @@
 """Render the contract as JSON Schema files under ``contract/schema/``.
 
 One ``<module>.json`` per contract file with at least one spec, plus
-``_frames.json`` for the frames, the handshake and the error codes. The same
-documents are rendered again as TypeScript under ``frontend/src/lib/protocol/``
-(:mod:`agentos.gateway.contract.typescript`). Both sets are checked in;
-``scripts/protocol_schema.py check`` (and a test) fails when they no longer
-match the code.
+``_frames.json`` for the frames, the handshake and the error codes, and
+``_events.json`` for the event names (:mod:`agentos.gateway.contract.events`):
+``{"events": [every name], "fixed": [...], "families": [{"prefix", "source",
+"members"}]}``. The method and frame documents are rendered again as
+TypeScript under ``frontend/src/lib/protocol/``
+(:mod:`agentos.gateway.contract.typescript`); ``_events.json`` is not. Both
+sets are checked in; ``scripts/protocol_schema.py check`` (and a test) fails
+when they no longer match the code.
 """
 
 from __future__ import annotations
@@ -19,11 +22,12 @@ from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 from pydantic_core import core_schema
 
 from agentos.gateway import protocol
-from agentos.gateway.contract import typescript
+from agentos.gateway.contract import events, typescript
 from agentos.gateway.contract.table import ContractTable, load_table
 
 SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 FRAMES_FILE = "_frames.json"
+EVENTS_FILE = "_events.json"
 #: Where the TypeScript goes: a source checkout's console (absent from a wheel).
 TS_DIR = Path(__file__).resolve().parents[4] / "frontend" / "src" / "lib" / "protocol"
 
@@ -120,11 +124,23 @@ def _frames_document() -> dict[str, Any]:
     }
 
 
+def _events_document() -> dict[str, Any]:
+    return {
+        "events": events.event_names(),
+        "fixed": sorted(events.FIXED_EVENTS),
+        "families": [
+            {"prefix": family.prefix, "source": family.source, "members": list(family.members())}
+            for family in events.FAMILIES
+        ],
+    }
+
+
 def render(table: ContractTable | None = None) -> dict[str, str]:
     """File name → content of every schema file, as ``write`` would leave them."""
 
     table = table if table is not None else load_table()
     files = {FRAMES_FILE: _dump(_frames_document())}
+    files[EVENTS_FILE] = _dump(_events_document())
     for contract_file in table.files:
         if not contract_file.specs:
             continue

@@ -16,8 +16,8 @@ import { afterConfigWrite, useConfigEditor, type ConfigEditor } from '../config-
 import { isRevisionConflict } from '../config-errors'
 import { ConfigField, useRegisterFields } from '../fields'
 import { SaveBar, WriteBlockedNotice } from '../SaveBar'
-import { Notice } from '../ui'
-import { fieldsFromSchema, type JsonSchema } from '../schema'
+import { Notice, SectionActions } from '../ui'
+import { fieldDisplayName, fieldsFromSchema, humanizeKey, type JsonSchema } from '../schema'
 
 /** Consecutive fields grouped by their top-level key ('' for top-level values). */
 function groupByRoot<F extends { path: string }>(fields: F[]): [string, F[]][] {
@@ -151,7 +151,7 @@ function YamlEditor({
           onClick={() => void apply()}
         >
           {busy ? <Loader2 className="animate-spin" aria-hidden /> : <Check aria-hidden />}
-          {busy ? t('webSetConfig.applying') : t('webSetConfig.apply')}
+          {busy ? t('webSetConfig.applying') : t('webSetConfig.saveYaml')}
         </Button>
         <Button
           variant="ghost"
@@ -190,7 +190,7 @@ export function AdvancedSection() {
     'advanced',
     fields.map((f) => ({
       id: f.path,
-      label: f.title ? `${f.title} (${f.path})` : f.path,
+      label: `${fieldDisplayName(f)} (${f.path})`,
     })),
   )
   const q = filter.trim().toLowerCase()
@@ -215,12 +215,11 @@ export function AdvancedSection() {
     <div className="flex flex-col">
       {editor.writeBlocked ? <WriteBlockedNotice onReload={() => void editor.reload()} /> : null}
       <Tabs value={tab} onValueChange={setTab}>
-        <div className="flex flex-wrap items-center gap-2">
-          <TabsList>
-            <TabsTrigger value="form">{t('webSetConfig.advancedForm')}</TabsTrigger>
-            <TabsTrigger value="yaml">{t('webSetConfig.advancedYaml')}</TabsTrigger>
-          </TabsList>
-          <span className="flex-1" />
+        <TabsList>
+          <TabsTrigger value="form">{t('webSetConfig.advancedForm')}</TabsTrigger>
+          <TabsTrigger value="yaml">{t('webSetConfig.advancedYaml')}</TabsTrigger>
+        </TabsList>
+        <SectionActions>
           <Button
             size="sm"
             variant="outline"
@@ -232,7 +231,7 @@ export function AdvancedSection() {
             <RefreshCw aria-hidden />
             {t('webSettings.reload')}
           </Button>
-        </div>
+        </SectionActions>
         {/* Both panes stay mounted: switching keeps JSON drafts and focus targets. */}
         <TabsContent value="form" forceMount hidden={tab !== 'form'} className="mt-3">
           {schema.isError ? (
@@ -266,16 +265,26 @@ export function AdvancedSection() {
                 aria-label={root || t('webSetConfig.advancedGroupTop')}
                 className="set-card py-1"
               >
-                <h3 className="set-row-label border-b border-border py-2.5 font-mono text-small text-text-muted">
-                  {root || t('webSetConfig.advancedGroupTop')}
+                <h3 className="set-row-label flex items-baseline gap-2 border-b border-border py-2.5">
+                  <span className="set-card-title">
+                    {root ? humanizeKey(root) : t('webSetConfig.advancedGroupTop')}
+                  </span>
+                  {root ? (
+                    <>
+                      {' '}
+                      <span className="font-mono text-small font-normal text-text-muted">
+                        {root}
+                      </span>
+                    </>
+                  ) : null}
                 </h3>
                 {group.map((field) => (
                   <ConfigField
                     key={field.path}
                     editor={editor}
                     path={field.path}
-                    label={field.label}
-                    detail={field.title}
+                    label={fieldDisplayName(field)}
+                    detail={field.path}
                     help={field.help}
                     type={field.type}
                     optional={field.optional}

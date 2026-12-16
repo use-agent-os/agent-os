@@ -197,15 +197,16 @@ async def _handle_router_hold_get(params: dict | None, ctx: RpcContext) -> dict[
         return {"enabled": False, "hold": None, "tiers": [], "imageTiers": [], "provider": ""}
 
     hold = store.get_user_hold(key)
+    provider = active_provider_id(ctx)
+    route = _route_as_run(ctx, provider)
     return {
         "enabled": True,
-        "provider": active_provider_id(ctx),
+        "provider": provider,
         "hold": _hold_payload(hold) if hold is not None else None,
         "tiers": [
             {
                 "tier": target.tier,
-                "model": target.model,
-                "provider": target.provider,
+                **route(target.tier, target.provider, target.model),
                 "description": target.description,
             }
             for target in build_router_control_targets(cfg)
@@ -213,14 +214,44 @@ async def _handle_router_hold_get(params: dict | None, ctx: RpcContext) -> dict[
         ],
         "imageTiers": [
             {
-                "tier": route.tier,
-                "model": route.model,
-                "provider": route.provider,
-                "description": route.description,
+                "tier": image.tier,
+                **route(image.tier, image.provider, image.model),
+                "description": image.description,
             }
-            for route in build_router_image_routes(cfg)
+            for image in build_router_image_routes(cfg)
         ],
     }
+
+
+def _route_as_run(ctx: RpcContext, provider: str) -> Any:
+    """``(tier, provider, model) -> {model, provider}`` as a turn will run the route.
+
+    On a subscription CLI a tier left behind by a provider switch runs the
+    CLI's own model for that tier (see ``cli_tier_model``), so the picker names
+    that model, not one the turn never sends.
+    """
+
+    from agentos.provider.registry import is_cli_provider
+
+    if not is_cli_provider(provider):
+        return lambda _tier, tier_provider, model: {"model": model, "provider": tier_provider}
+
+    from agentos.cli_provider_models import cli_tier_model
+
+    llm = getattr(ctx.config, "llm", None) if ctx.config is not None else None
+    fallback = str(getattr(llm, "model", "") or "")
+
+    def route(tier: str, tier_provider: str | None, model: str) -> dict[str, Any]:
+        run_model, _ = cli_tier_model(
+            provider,
+            tier_name=tier,
+            tier_provider=str(tier_provider or ""),
+            model=model,
+            fallback_model=fallback,
+        )
+        return {"model": run_model, "provider": provider}
+
+    return route
 
 
 @_d.method("router.hold.clear", CONTROL_AND_CHANNEL)

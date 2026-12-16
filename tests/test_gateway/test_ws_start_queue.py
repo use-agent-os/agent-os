@@ -447,7 +447,7 @@ async def test_droppable_frames_over_budget_are_dropped_and_consume_a_seq() -> N
         await conn.send_event("session.event.text_delta", {"chunk": "x" * 500})
         assert conn.buffered_bytes > 500
         await conn.send_event("tick", {"time_ms": 1})  # over budget: dropped
-        await conn.send_event("presence", {"n": 1})  # over budget: dropped
+        await conn.send_event("health", {"n": 1})  # over budget: dropped
         assert ws.close_code is None
         ws.unblock.set()
         for _ in range(100):

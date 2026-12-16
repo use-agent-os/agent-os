@@ -79,7 +79,7 @@ export const setup = {
     'Stops the gateway and removes the use-agent-os package. Your data in ~/.agentos stays.',
   'settings.advanced.uninstallConfirm.title': 'Remove the AgentOS engine?',
   'settings.advanced.uninstallConfirm.body':
-    'The gateway stops and the use-agent-os package is uninstalled. Sessions, projects and configuration in ~/.agentos are kept; reopening the app offers to install again.',
+    'The gateway stops and the use-agent-os package is uninstalled. Sessions and configuration in ~/.agentos are kept; reopening the app offers to install again.',
   'settings.advanced.uninstallConfirm.confirm': 'Remove',
   'settings.advanced.uninstallDone': 'Engine removed',
   'settings.advanced.uninstallFailed': 'Could not remove the engine',

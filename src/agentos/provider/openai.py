@@ -175,10 +175,32 @@ def _resolve_deepseek_reasoning_effort(level: ThinkingLevel | None) -> str:
     return "high"
 
 
-def _gemini_supports_reasoning_none(model: str) -> bool:
-    """Return True for Gemini OpenAI-compatible models with documented off control."""
-    model_name = model.rsplit("/", 1)[-1].strip().lower()
-    return model_name.startswith(("gemini-2.5-flash", "gemini-3.1-flash", "gemini-3.5-flash"))
+def _gemini_model_name(model: str) -> str:
+    return model.rsplit("/", 1)[-1].strip().lower()
+
+
+def _gemini_non_thinking_effort(model: str) -> str | None:
+    """Lowest ``reasoning_effort`` a Gemini model takes when thinking is off.
+
+    Google's OpenAI-compatible docs: ``"none"`` turns thinking off for 2.5
+    models only; Gemini 3 and later cannot turn reasoning off, and their Flash /
+    Flash-Lite models go no lower than ``"minimal"``. Sending ``"none"`` to a
+    Gemini 3 model is rejected with HTTP 400. Other models get no field, so
+    the upstream default applies.
+    """
+    model_name = _gemini_model_name(model)
+    if model_name.startswith("gemini-2.5-flash"):
+        return "none"
+    if re.match(r"gemini-3(\.\d+)?-flash", model_name):
+        return "minimal"
+    return None
+
+
+def _gemini_reasoning_effort(model: str, effort: str) -> str:
+    """Clamp an effort to what the Gemini model accepts: ``xhigh`` is Gemini 4 only."""
+    if effort == "xhigh" and not _gemini_model_name(model).startswith("gemini-4"):
+        return "high"
+    return effort
 
 
 def _extract_think_tags(text: str) -> str:
@@ -1152,6 +1174,10 @@ class OpenAIProvider:
 
     def _api_url(self, path: str) -> str:
         """Build an API URL without duplicating the version prefix."""
+        if self._base_url.endswith("/v1beta/openai") and path.startswith("/v1/"):
+            # Gemini's OpenAI-compatible base already carries its version:
+            # .../v1beta/openai/chat/completions, with no extra /v1.
+            return f"{self._base_url}{path[3:]}"
         if self._base_url.endswith("/v1") and path.startswith("/v1/"):
             return f"{self._base_url}{path[3:]}"
         if self._base_url.endswith("/v2") and path.startswith("/v1/"):
@@ -1331,7 +1357,7 @@ class OpenAIProvider:
                 payload["thinking"] = {"type": "enabled"}
                 payload["reasoning_effort"] = _resolve_deepseek_reasoning_effort(cfg.thinking_level)
             elif reasoning_format == "gemini":
-                payload["reasoning_effort"] = effort
+                payload["reasoning_effort"] = _gemini_reasoning_effort(self._model, effort)
             elif reasoning_format == "zai":
                 payload["thinking"] = {"type": "enabled"}
             elif reasoning_format == "dashscope":
@@ -1347,9 +1373,9 @@ class OpenAIProvider:
             caps
             and caps.supports_reasoning
             and caps.reasoning_format == "gemini"
-            and _gemini_supports_reasoning_none(self._model)
+            and (gemini_off_effort := _gemini_non_thinking_effort(self._model)) is not None
         ):
-            payload["reasoning_effort"] = "none"
+            payload["reasoning_effort"] = gemini_off_effort
         elif caps and caps.supports_reasoning and caps.reasoning_format == "zai":
             payload["thinking"] = {"type": "disabled"}
         elif caps and caps.supports_reasoning and caps.reasoning_format == "dashscope":

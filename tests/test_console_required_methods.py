@@ -74,3 +74,14 @@ def test_every_required_method_is_advertised(label: str) -> None:
 def test_desktop_list_holds_only_additional_methods() -> None:
     shared = set(_required("web console")) & set(_required("desktop"))
     assert shared == set(), f"listed in both files (keep them in the web list only): {shared}"
+
+
+def test_retired_projects_are_absent_from_gateway_cli_and_agent_tools() -> None:
+    from agentos.cli.lazy_group import ROOT_COMMANDS
+    from agentos.tools.registry import get_default_registry
+
+    assert "projects" not in ROOT_COMMANDS
+    assert not any(method.startswith("projects.") for method in _advertised())
+    registry = get_default_registry()
+    for action in ("create", "list", "update", "move_session"):
+        assert registry.get(f"projects_{action}") is None

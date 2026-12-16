@@ -45,9 +45,7 @@ class ProviderSpec:
     # Appended to preserve ProviderSpec's public positional constructor contract.
     model_catalog_url: str = ""
 
-    _LOCAL_PROVIDERS: ClassVar[frozenset[str]] = frozenset(
-        {"ollama", "lm_studio", "ovms", "vllm"}
-    )
+    _LOCAL_PROVIDERS: ClassVar[frozenset[str]] = frozenset({"ollama", "lm_studio", "ovms", "vllm"})
     # Providers that run a vendor CLI the user is logged in to. They take no
     # key and no endpoint: the CLI owns both.
     _CLI_PROVIDERS: ClassVar[frozenset[str]] = frozenset({"claude_cli", "codex_cli"})
@@ -453,9 +451,11 @@ def is_local_provider(provider_id: str) -> bool:
     the operator has pulled locally; the runtime never builds a per-tier
     provider client for them. Unknown provider ids are treated as non-local.
 
-    The subscription CLI providers count as local here for the same reasons:
-    one configured model, no per-token price, and a router tier naming another
-    provider's model is one the CLI cannot serve.
+    The subscription CLI providers count as local here too: no per-token
+    price, no public catalog to fetch, and no per-tier client. Unlike a local
+    server a CLI serves several models and has a router tier profile of its
+    own; the router maps a tier naming another provider's model onto it (see
+    :func:`agentos.cli_provider_models.cli_tier_model`).
     """
     normalized = str(provider_id or "").strip().lower()
     return normalized in ProviderSpec._LOCAL_PROVIDERS or is_cli_provider(normalized)

@@ -89,7 +89,6 @@ _HANDLER_MODULES: tuple[str, ...] = (
     "agentos.gateway.rpc_onboarding",
     "agentos.gateway.rpc_operator",
     "agentos.gateway.rpc_permissions",
-    "agentos.gateway.rpc_projects",
     "agentos.gateway.rpc_push",
     "agentos.gateway.rpc_router",
     "agentos.gateway.rpc_secrets",

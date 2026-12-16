@@ -649,6 +649,18 @@ def _extract_intent(command: str) -> tuple[str, str] | None:
     return intents[0] if intents else None
 
 
+def can_remember(command: str) -> bool:
+    """Whether an approval of *command* can be remembered at all.
+
+    The cache files an approval under the intents it reads out of the command
+    (today: what it deletes). A command with none, such as ``git push --force``
+    or ``curl … | sh``, leaves nothing to record and nothing to check, so an
+    "Always allow" for it is taken and then asked about again. A prompt should
+    offer that answer only when this is true.
+    """
+    return bool(_extract_intents(command))
+
+
 def _split_kind(kind: str) -> tuple[str, frozenset[str]]:
     """Inverse of :func:`_graded_kind` — ``("delete", {"recursive"})``."""
     family, _, suffix = kind.partition(":")

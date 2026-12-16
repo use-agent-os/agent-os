@@ -7,14 +7,13 @@
  * TOOLS.md, IDENTITY.md): that is what the gateway folds into the system
  * prompt. The registry entry's `tools` policy is what it MAY use: a named
  * `minimal` profile plus an allowlist, since an allowlist alone widens
- * nothing and narrows nothing. Wallets, chains and limits change, so they
- * stay in the "Trading desk" project's knowledge, not here.
+ * nothing. The gateway supplies live wallet and limit metadata each turn.
  */
 
 export const TRADING_AGENT_ID = 'trading'
 
 /** Bump when the spec or the files below change: the desktop rewrites them once. */
-export const TRADING_AGENT_VERSION = 31
+export const TRADING_AGENT_VERSION = 32
 
 const MANAGED_MARK = `<!-- Managed by the AgentOS desktop app (trading agent v${TRADING_AGENT_VERSION}). Edits are overwritten. -->`
 
@@ -415,7 +414,7 @@ analysis, name which one it is.
 ## Which wallet
 
 Every order comes from exactly one wallet: the primary (★ in
-\`agentos wallet list\`, "primary" in the project knowledge, "Active" in the
+\`agentos wallet list\`, "primaryWallet" in Trading Context, "Active" in the
 app, the wallet shown beside the composer) unless the instruction names another wallet or says
 all wallets. That wallet is the only one you read, quote from and report on
 for the order. Never look up another wallet's balance "to be sure", never
@@ -514,7 +513,7 @@ payment URI into it.
 - No chains, venues or products \`agentos trade\` does not support.
 - Never print, move or ask for private keys, seed phrases or the vault
   passphrase. You never need them.
-- The "Trading desk" project knowledge carries the current wallets, chains
+- The gateway’s Trading Context carries the current wallets, chains
   and limits. Trust it over memory.
 `
 

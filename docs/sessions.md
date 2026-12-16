@@ -82,7 +82,7 @@ that one; asking it to clear the name drops back to the auto name.
 ## Pin a Session
 
 Pinned sessions sit in a **Pinned** section at the top of the session list, in
-the Web UI and in the desktop app (there, above the project folders). Pin the
+the Web UI and in the desktop app. Pin the
 ones you keep coming back to:
 
 ```sh
@@ -1028,39 +1028,6 @@ agentos sessions delete <session-key> --yes
 Deleting a session is for cleanup. Export first if you may need the transcript
 later.
 
-## Projects: Group Sessions and Share Knowledge
-
-```sh
-agentos projects create "Token research" --knowledge-file notes.md
-agentos projects move <session-key> <project-id>   # 'none' detaches
-agentos projects show <project-id>
-agentos projects update <project-id> --knowledge "Revised shared context"
-agentos projects delete <project-id>               # sessions survive, detached
-```
-
-A **project** groups chat sessions and carries a shared **knowledge** text.
-Projects sit above agents: sessions of any agent can join the same project,
-and the project page lists its sessions grouped per agent. Every session in
-the project gets the knowledge injected into its system prompt as a
-`Project Knowledge` block on every turn — edit the knowledge and the next
-turn of every member session sees the new version. A project's `agent` field
-is only the **default agent** that "New chat in project" starts sessions
-with, not a membership boundary.
-
-- Create a session directly inside a project from the Web UI Projects page
-  ("New chat in project"), or move existing sessions in and out at any time.
-- Deleting a project **never deletes its sessions** — they detach, keep their
-  history, and simply stop receiving the shared knowledge.
-- The agent can manage projects from prompting via the `projects_create`,
-  `projects_list`, `projects_update`, and `projects_move_session` tools, and
-  can search sibling transcripts with `session_search scope=project`. These
-  tools are scoped to the calling session — knowledge is readable/writable
-  only for the session's own project, and only the calling session itself can
-  be moved — because knowledge a tool writes lands in every member session's
-  system prompt. Cross-project management stays on the Web UI / CLI surface.
-- Existing databases migrate automatically on gateway start: old sessions
-  come up project-less (`project_id` empty) and behave exactly as before.
-
 ## ACP Harness Sessions
 
 When the agent delegates to an external coding harness with
@@ -1079,8 +1046,7 @@ and its final answer is pushed back to the parent with a `Stats:` line.
 The Web UI uses the same session system. In the control console, the
 **Sessions** list in the rail lists, searches and opens sessions (by name as
 well as by key); a row's `⋯` menu (or right-click) has Open in new tab,
-Rename, Pin, **Move to project** (choose a project, or **No project** to
-detach the session), Reset, Export, Copy session key and Delete. The
+Rename, Pin, Reset, Export, Copy session key and Delete. The
 **Sessions** page (`/control/sessions`) does the same in bulk; click a row's
 name to rename it inline — Enter saves, Escape cancels, and an empty value
 clears the custom name. In Chat, the header `⋯` menu has Rename, Compact,

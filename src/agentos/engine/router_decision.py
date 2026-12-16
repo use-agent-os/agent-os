@@ -103,11 +103,17 @@ def build_router_decision_event(turn: TurnContext) -> RouterDecisionEvent | None
     routing_applied = turn.metadata.get("routing_applied")
     if routing_applied is None:
         routing_applied = True
+    model = str(turn.metadata.get("routed_model") or turn.model or "")
+    if routing_applied and turn.metadata.get("applied_model"):
+        # An applied route names the model that ran: a local or CLI provider
+        # may run another model than the tier names (``routing_degraded``),
+        # and the picker must not claim the tier's model ran.
+        model = str(turn.metadata["applied_model"])
 
     return RouterDecisionEvent(
         tier=str(routed_tier),
         tier_index=tier_idx,
-        model=str(turn.metadata.get("routed_model") or turn.model or ""),
+        model=model,
         baseline_model=str(turn.metadata.get("baseline_model") or ""),
         source=source,
         confidence=float(turn.metadata.get("routing_confidence") or 0.0),

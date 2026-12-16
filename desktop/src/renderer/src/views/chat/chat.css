@@ -1,3 +1,41 @@
+.chat-target__anchor {
+  position: relative;
+}
+
+.chat-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  max-width: 220px;
+  padding: 0 7px 0 6px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  transition:
+    background-color 100ms ease-out,
+    color 100ms ease-out;
+}
+.chat-target:hover,
+.chat-target[aria-expanded='true'] {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+.chat-target:disabled {
+  opacity: 0.5;
+}
+.chat-target:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.chat-target__name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 /* Desktop chat skin.
 
    The transcript DOM is built by the shared renderer in
@@ -98,7 +136,7 @@
   display: none;
 }
 
-/* The session's actions: its agent and its project, its run state, new chat, reset and
+/* The session's actions: its agent, its run state, new chat, reset and
    export, then the workspace panel's toggle. No title beside them — the sidebar already names the chat. In Chat
    mode they sit on the mode strip, right of the pill (ChatView renders them
    into StatusStrip's slot), so the conversation starts right under the
@@ -119,29 +157,30 @@
 /* Glyphs keep their size; only the chip's name and the state's word give,
    and they give way with an ellipsis rather than push into the pill. */
 .chat-desktop-actions > *,
-.chat-desktop-actions .proj-chip > :not(.proj-chip__name) {
+.chat-desktop-actions .chat-target > :not(.chat-target__name) {
   flex-shrink: 0;
 }
-.chat-desktop-actions > .proj-chip__anchor,
 .chat-desktop-actions > .agent-chip,
 .chat-desktop-actions > .chat-desktop-actions__state {
   min-width: 0;
   flex-shrink: 1;
 }
-.chat-desktop-actions .proj-chip {
-  max-width: min(220px, 100%);
-}
-/* Who answers the chat (AgentChip): the project chip's look, but it only
-   reads, so it neither lights up under the pointer nor offers a menu. Agent
-   names are short; it gives up its room before the project's. */
-.chat-desktop-actions .proj-chip.agent-chip {
+.chat-desktop-actions .chat-target.agent-chip {
   max-width: min(160px, 100%);
   flex-shrink: 2;
-  cursor: default;
+  cursor: pointer;
 }
-.proj-chip.agent-chip:hover {
-  color: var(--muted-foreground);
-  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+/* The chevron turns over while the switcher is open. */
+.agent-chip__chevron {
+  transition: transform 120ms ease-out;
+}
+.agent-chip[aria-expanded='true'] .agent-chip__chevron {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-chip__chevron {
+    transition: none;
+  }
 }
 /* The buttons keep the toolbar's rhythm (28 px on a 30 px pitch): on the
    strip they sit right under the toolbar's own, flush right with them, and
@@ -199,7 +238,7 @@
    measures the content box: the strip less its 28 px of padding) the
    actions get (C − 244) / 2 − 12: the pill is 244 and 12 keeps them off it.
    As the pane narrows a label goes one step before flex would crush it,
-   the way the desk's seats do (desk.css). Measured with "Add to project"
+   the way the desk's seats do (desk.css). Measured with the agent picker
    (258 px with the four buttons: three on a 30 px pitch, then the panel
    toggle 8 px apart; a state adds 12 + its own width, 18 as a dot). The
    toggle added 36 px, so every step moved up by 72 from 883 / 749 / 580:
@@ -208,8 +247,7 @@
             ellipsis below 1051, and its approval prompt is up anyway
      < 955  the run state keeps its dot; the word stays in its tooltip and
             for screen readers
-     < 821  the chips keep their glyphs (the agent's bot, the project's
-            folder and chevron); the names are their tooltips
+     < 821  the agent chip keeps its glyph and tooltip
      < 652  not even that fits beside the pill: the actions take a row of
             their own under it, words back on. With none to show (a fresh
             chat, the gateway down) the strip keeps its one row
@@ -225,7 +263,7 @@
   }
 }
 @container trd-strip (652px <= width < 821px) {
-  .chat-desktop-actions .proj-chip__name {
+  .chat-desktop-actions .chat-target__name {
     display: none;
   }
 }
@@ -251,8 +289,7 @@
   text-align: center;
 }
 
-/* Under the home's composer: the agent and the project of the chat about to
-   start, as two chips (the header's project chip and its sibling). Only on
+/* The agent picker under the composer appears only on
    the home; the composer above it is the page's one loud control. */
 .chat-home-targets {
   display: flex;
@@ -265,7 +302,7 @@
   margin: -4px auto 0;
   padding: 0 0 12px;
 }
-.chat-home-targets .proj-chip {
+.chat-home-targets .chat-target {
   height: 24px;
   max-width: 240px;
   padding: 0 8px 0 7px;
@@ -1132,6 +1169,84 @@
   padding: 8px 10px;
   border-radius: var(--radius-compact);
   background: var(--background);
+}
+/* Tool runs (tool-run-fold.ts): two or more consecutive rows fold into one
+   collapsed row that reads like a tool row; opened, the rows sit inside it. */
+.chat-tool-run {
+  margin: 4px 0;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  box-shadow: 0 0 0 1px var(--hairline);
+  font-size: 12.5px;
+}
+.chat-tool-run__summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: var(--radius-control);
+  cursor: default;
+  list-style: none;
+}
+.chat-tool-run__summary::-webkit-details-marker {
+  display: none;
+}
+.chat-tool-run__summary:hover {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.chat-tool-run__summary::after {
+  content: '';
+  margin-left: auto;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 4px 0 4px 5px;
+  border-color: transparent transparent transparent var(--dim);
+  transition: transform 120ms ease;
+}
+.chat-tool-run[open] > .chat-tool-run__summary::after {
+  transform: rotate(90deg);
+}
+/* The glyphs overlap a little, like a stack of the rows inside. */
+.chat-tool-run__icons {
+  display: inline-flex;
+}
+.chat-tool-run__icons > .chat-tools-icon + .chat-tools-icon {
+  margin-left: -4px;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.chat-tool-run--running .chat-tool-run__icons > .chat-tools-icon {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+}
+.chat-tool-run__title {
+  color: var(--foreground);
+}
+.chat-tool-run__status {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted-foreground);
+}
+.chat-tool-run__status[data-status='running'] {
+  color: var(--warn);
+}
+.chat-tool-run__status[data-status='error'] {
+  font-family: inherit;
+  color: var(--danger);
+}
+.chat-tool-run[open] {
+  padding-bottom: 4px;
+}
+.chat-tool-run > .chat-tools-collapse,
+.chat-tool-run > .thinking-block,
+.chat-tool-run > .chat-tool-actions {
+  margin-right: 8px;
+  margin-left: 8px;
 }
 .chat-tool-input,
 .chat-tool-result {

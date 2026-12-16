@@ -19,12 +19,17 @@ const TICKETS: readonly { value: Ticket; key: Parameters<typeof t>[0] }[] = [
   { value: 'automate', key: 'webTrading.ticketAutomate' },
 ]
 
-export function TradeView(props: {
+export function TradeView({
+  onAutomated,
+  ...props
+}: {
   wallets: readonly Wallet[]
   /** The page's wallet filter; empty when it shows every wallet. */
   wallet: string | undefined
   /** The engine took an order: the page moves to its orders. */
   onSubmitted: () => void
+  /** A standing order was set up: the page moves to its automations. */
+  onAutomated: () => void
 }) {
   const [ticket, setTicket] = useState<Ticket>('swap')
   return (
@@ -40,7 +45,7 @@ export function TradeView(props: {
       ) : ticket === 'bridge' ? (
         <BridgeView {...props} />
       ) : ticket === 'automate' ? (
-        <AutomateView {...props} />
+        <AutomateView {...props} onSubmitted={onAutomated} />
       ) : (
         <SwapView {...props} />
       )}

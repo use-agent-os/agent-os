@@ -186,8 +186,7 @@ describe('ChatView · new chat in Chat mode', () => {
 
 // #3612: the view stays mounted across sessions, so a new chat's `new_chat`
 // intent must not ride on the first send to a session that already exists —
-// one opened from the sidebar, or a project folder's New chat, which creates
-// its row before it navigates. The gateway rejects that as a conflict.
+// for example when opening an existing chat from the sidebar.
 describe('ChatView · new chat intent', () => {
   it('rides on the first send from the keyless home', async () => {
     mount(null)
