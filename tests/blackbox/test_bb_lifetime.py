@@ -17,6 +17,7 @@ import bb_gateway
 import pytest
 from bb_gateway import (
     OWNER_FILE,
+    READY_TIMEOUT_S,
     SCRATCH_PREFIX,
     Gateway,
     _wait_ready,
@@ -56,11 +57,11 @@ def _stand_in(tmp_path: Path, script: str) -> Gateway:
     )
 
 
-def _wait_for_line(path: Path, timeout: float = 30.0) -> str:
+def _wait_for_line(path: Path, containing: str = "", timeout: float = 30.0) -> str:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         text = path.read_text(encoding="utf-8") if path.exists() else ""
-        if text.endswith("\n"):
+        if text.endswith("\n") and containing in text:
             return text.strip()
         time.sleep(0.05)
     raise AssertionError(f"nothing written to {path}")
@@ -147,6 +148,9 @@ def test_a_boot_failure_that_does_not_exit_ends_the_wait_quickly(tmp_path: Path)
         "time.sleep(600)\n",
     )
     try:
+        # Timed from when the failure is in the log, so the stand-in's own
+        # interpreter start (seconds on a loaded Windows runner) is not counted.
+        _wait_for_line(gateway.log_path, "bb stand-in boot failure")
         started = time.monotonic()
         with pytest.raises(AssertionError) as failure:
             _wait_ready(gateway)
@@ -157,17 +161,29 @@ def test_a_boot_failure_that_does_not_exit_ends_the_wait_quickly(tmp_path: Path)
     message = str(failure.value)
     assert "boot failed and it is still running" in message
     assert "RuntimeError: bb stand-in boot failure" in message
-    # Far under the 120 s readiness timeout it guards against, with room for
-    # Windows, where a refused connection alone can take about 2 s per poll.
+    # Far under the 120 s readiness timeout it guards against. The wait reads
+    # the log before probing and caps each connect probe, so a Windows refused
+    # connection (about 2 s on its own) no longer stalls a round; the 15 s
+    # bound still leaves room for a slow runner.
     assert elapsed < 15, f"the wait took {elapsed:.1f}s"
 
 
-def test_a_gateway_that_cannot_boot_fails_fast_with_its_log(tmp_path: Path) -> None:
+def test_a_gateway_that_cannot_boot_fails_fast_with_its_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A real gateway with an invalid config value: no retry, no 120 s wait."""
     bad = config_toml("http://127.0.0.1:9/v1").replace(
         "[updates]\nnotify = false", '[updates]\nnotify = "sometimes"'
     )
     assert 'notify = "sometimes"' in bad
+    spawned: list[int] = []
+    real_spawn = bb_gateway._spawn
+
+    def counting(root: Path, port: int, stub_url: str) -> Gateway:
+        spawned.append(port)
+        return real_spawn(root, port, stub_url)
+
+    monkeypatch.setattr(bb_gateway, "_spawn", counting)
     started = time.monotonic()
     with pytest.raises(AssertionError) as failure:
         start_gateway("http://127.0.0.1:9/v1", config_text=bad)
@@ -175,7 +191,11 @@ def test_a_gateway_that_cannot_boot_fails_fast_with_its_log(tmp_path: Path) -> N
     message = str(failure.value)
     assert "AgentOS config error" in message, message
     assert "updates.notify" in message, message
-    assert elapsed < 30, f"the boot failure took {elapsed:.1f}s to surface"
+    assert len(spawned) == 1, "a config error is not retried"
+    # Most of this is the real gateway's own start-up (interpreter, imports,
+    # config load), which no fixture change can shorten; the bound only has
+    # to tell a prompt failure from waiting out the ready timeout.
+    assert elapsed < READY_TIMEOUT_S / 4, f"the boot failure took {elapsed:.1f}s to surface"
 
 
 def test_stale_scratch_dirs_of_a_gone_run_are_swept(tmp_path: Path) -> None:
