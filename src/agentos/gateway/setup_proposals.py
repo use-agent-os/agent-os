@@ -1165,8 +1165,11 @@ async def broadcast_to_operators(event: str, payload: dict[str, Any]) -> None:
     does not get the events that describe what it may decide.
     """
     from agentos.gateway.access import ConnectionSurface
+    from agentos.gateway.contract.events import fan_out_allowed
     from agentos.gateway.websocket import get_registry
 
+    if not fan_out_allowed(event):
+        return
     for conn in get_registry().all():
         access = conn.access
         if not access.admitted or access.surface is not ConnectionSurface.CONTROL:

@@ -38,6 +38,9 @@ async def test_challenge_connect_hello_ok(live_gateway: Gateway) -> None:
     assert {"health", "status", "chat.send", "sessions.list"} <= set(features["methods"])
     assert {"rpc-http", "typed-errors", "challenge-ts"} <= set(features["capabilities"])
     assert isinstance(features["events"], list)
+    if CONTRACT.event_names:
+        # The handshake advertises exactly the exported event names.
+        assert features["events"] == sorted(CONTRACT.event_names)
     assert hello["policy"]["max_payload"] > 0
     assert schema_errors(CONTRACT.frame_schema("hello-ok"), hello) == []
 
