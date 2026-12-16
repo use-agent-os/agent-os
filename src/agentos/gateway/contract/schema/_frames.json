@@ -355,7 +355,33 @@
               "default": null,
               "title": "Id"
             },
+            "name": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Id"
+            },
             "displayName": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Displayname"
+            },
+            "display_name": {
               "anyOf": [
                 {
                   "maxLength": 256,
@@ -407,7 +433,33 @@
               "default": null,
               "title": "Devicefamily"
             },
+            "device_family": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Devicefamily"
+            },
             "modelIdentifier": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Modelidentifier"
+            },
+            "model_identifier": {
               "anyOf": [
                 {
                   "maxLength": 256,
@@ -445,6 +497,19 @@
               ],
               "default": null,
               "title": "Instanceid"
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Instanceid"
             }
           },
           "title": "ClientInfo",
@@ -459,7 +524,19 @@
           "title": "Minprotocol",
           "type": "integer"
         },
+        "min_protocol": {
+          "default": 1,
+          "minimum": 0,
+          "title": "Minprotocol",
+          "type": "integer"
+        },
         "maxProtocol": {
+          "default": 3,
+          "minimum": 0,
+          "title": "Maxprotocol",
+          "type": "integer"
+        },
+        "max_protocol": {
           "default": 3,
           "minimum": 0,
           "title": "Maxprotocol",
@@ -533,7 +610,24 @@
           "default": null,
           "title": "Pathenv"
         },
+        "path_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pathenv"
+        },
         "clientKind": {
+          "default": "control",
+          "title": "Clientkind",
+          "type": "string"
+        },
+        "client_kind": {
           "default": "control",
           "title": "Clientkind",
           "type": "string"
@@ -564,6 +658,18 @@
           "title": "Locale"
         },
         "userAgent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Useragent"
+        },
+        "user_agent": {
           "anyOf": [
             {
               "type": "string"

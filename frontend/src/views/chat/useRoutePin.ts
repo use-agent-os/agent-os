@@ -5,7 +5,7 @@ import {
   type RouterFxDecision,
   type RouterFxTierConfig,
 } from './transcript/routerFx'
-import type { WsRpcClient } from '@/lib/ws-rpc'
+import { callTyped, type WsRpcClient } from '@/lib/ws-rpc'
 import { t } from '@/i18n'
 import '@/i18n/en/chat'
 
@@ -255,11 +255,10 @@ export function useRoutePin(
     (forProvider: string) => {
       if (!forProvider) return
       const seq = ++modelsSeq.current
-      rpc
-        .call('models.list', { provider: forProvider })
-        .then((res: unknown) => {
+      callTyped(rpc, 'models.list', { provider: forProvider })
+        .then((res) => {
           if (seq !== modelsSeq.current) return
-          const rows = Array.isArray(res) ? (res as Record<string, unknown>[]) : []
+          const rows = Array.isArray(res) ? res : []
           setModels(
             rows
               .map((row) => ({

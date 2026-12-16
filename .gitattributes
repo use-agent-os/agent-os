@@ -20,3 +20,6 @@ src/agentos/agentos_router/models/pilot_v1/*.json text eol=lf
 # React control console source and assets. Normalised to LF so Prettier
 # line-ending checks pass consistently across platforms.
 frontend/** text=auto eol=lf
+
+# TypeScript written by scripts/protocol_schema.py from the RPC contract.
+frontend/src/lib/protocol/*.generated.ts linguist-generated=true
