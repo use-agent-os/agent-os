@@ -167,3 +167,42 @@ async def test_service_container_close_stops_acp(tmp_path) -> None:
     assert not manager.available
     assert get_acp_manager() is None
     assert svc.acp_manager is None
+
+
+async def test_start_deletes_the_spawn_copies_a_crash_left_off_the_event_loop(
+    tmp_path, monkeypatch
+) -> None:
+    import threading
+
+    from agentos.acp import attachments as acp_att
+
+    async def reap_stale_leases(state_dir):
+        return 0
+
+    _fake_modules(
+        monkeypatch,
+        {
+            "agentos.acp.process": types.SimpleNamespace(reap_stale_leases=reap_stale_leases),
+            "agentos.acp.runtime": types.SimpleNamespace(AcpRuntimeImpl=FakeRuntime),
+        },
+    )
+    spawn_dir = tmp_path / "media" / "acp-attachments" / "sid-1" / "spawn"
+    spawn_dir.mkdir(parents=True)
+    (spawn_dir / ("a" * 32)).write_bytes(b"left by a crash")
+    threads: list[threading.Thread] = []
+    real_sweep = acp_att.sweep_spawn_snapshots
+
+    def _sweep(media_root):
+        threads.append(threading.current_thread())
+        assert get_acp_manager() is None  # before any spawn can stage
+        return real_sweep(media_root)
+
+    monkeypatch.setattr(acp_att, "sweep_spawn_snapshots", _sweep)
+    try:
+        manager = await wiring.start_acp(_config(tmp_path), session_manager=None)
+        assert manager is not None
+        assert not spawn_dir.exists()
+        assert threads and threads[0] is not threading.main_thread()
+    finally:
+        await wiring.stop_acp(get_acp_manager())
+        set_acp_manager(None)

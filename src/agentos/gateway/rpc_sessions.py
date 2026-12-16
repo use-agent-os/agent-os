@@ -2662,6 +2662,8 @@ async def _handle_sessions_delete(params: dict | None, ctx: RpcContext) -> dict:
             evict_session_runtime_state(canonical)
             clear_session_epoch(ctx.session_manager, canonical)
             node = await _session_node_or_none(storage, canonical)
+            if node is not None:
+                await _remove_acp_attachment_copies(ctx, node)
             await storage.delete_session(canonical)
             deleted.append(k)
             if node is not None:
@@ -2681,6 +2683,24 @@ async def _session_node_or_none(storage: Any, session_key: str) -> Any | None:
         return await get_session(session_key)
     except Exception:  # noqa: BLE001 - the delete itself must still run
         return None
+
+
+async def _remove_acp_attachment_copies(ctx: RpcContext, node: Any) -> None:
+    """Delete the files copied out for a harness session's turns, with the session.
+
+    ``acp.attachments`` writes them under the session's own directory. Best
+    effort: a failure is logged and never stops the delete.
+    """
+    from agentos.acp.attachments import remove_session_copies
+
+    try:
+        await asyncio.to_thread(
+            remove_session_copies,
+            media_root_from_config(ctx.config),
+            getattr(node, "session_id", None),
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("sessions.delete.acp_attachments_remove_failed", error=str(exc))
 
 
 async def _remove_session_index_document(ctx: RpcContext, node: Any) -> None:

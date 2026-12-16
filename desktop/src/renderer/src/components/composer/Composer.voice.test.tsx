@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Recording } from '~/lib/voice-input'
+import type { Recording } from '@/lib/voice-input'
 import { Composer } from './Composer'
 
 // Voice input in the composer: the microphone is off until the gateway has an
@@ -13,9 +13,11 @@ const voice = vi.hoisted(() => ({
   transcribeRecording: vi.fn<(blob: Blob) => Promise<string>>(),
 }))
 
-vi.mock('~/lib/voice-input', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('~/lib/voice-input')>()),
+vi.mock('@/lib/voice-input', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/voice-input')>()),
   ...voice,
+  // jsdom has no recorder; the app always does.
+  canRecord: () => true,
 }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), info: vi.fn(), warning: vi.fn() } }))
 
@@ -91,6 +93,42 @@ describe('Composer · voice input', () => {
     expect(screen.queryByTestId('composer-voice-wave')).toBeNull()
   })
 
+  it('keeps the take on Cmd+Enter, like the check button', async () => {
+    const take = fakeRecording()
+    voice.startRecording.mockResolvedValue(take)
+    voice.transcribeRecording.mockResolvedValue('by keyboard')
+    await renderWithVoice()
+    fireEvent.click(mic())
+    await screen.findByTestId('composer-voice-wave')
+
+    // A bare Enter is not the shortcut: nothing to send while recording.
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(take.stop).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(window, { key: 'Enter', metaKey: true })
+
+    await waitFor(() => expect(textbox().value).toBe('by keyboard'))
+    expect(take.stop).toHaveBeenCalledOnce()
+    expect(take.cancel).not.toHaveBeenCalled()
+  })
+
+  it('says so when Speech is switched off for the key', async () => {
+    voice.startRecording.mockResolvedValue(fakeRecording())
+    const { TranscriptionError } = await import('@/lib/voice-input')
+    voice.transcribeRecording.mockRejectedValue(new TranscriptionError('SERVICE_DISABLED'))
+    const { toast } = await import('sonner')
+    await renderWithVoice()
+
+    fireEvent.click(mic())
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop and transcribe' }))
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Speech is switched off for this API key. Switch it on at connect.useagentos.dev/api-keys.',
+      ),
+    )
+  })
+
   it('throws the take away on discard and on Escape, sending nothing', async () => {
     const first = fakeRecording()
     const second = fakeRecording()
@@ -136,7 +174,7 @@ describe('Composer · voice input', () => {
 
   it('keeps the typed text when the transcription fails', async () => {
     voice.startRecording.mockResolvedValue(fakeRecording())
-    const { TranscriptionError } = await import('~/lib/voice-input')
+    const { TranscriptionError } = await import('@/lib/voice-input')
     voice.transcribeRecording.mockRejectedValue(new TranscriptionError('INSUFFICIENT_BALANCE'))
     const { toast } = await import('sonner')
     await renderWithVoice()

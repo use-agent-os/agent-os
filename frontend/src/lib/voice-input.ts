@@ -129,10 +129,25 @@ export interface Recording {
   cancel(): void
 }
 
+/**
+ * False where recording cannot work at all: a browser hides the microphone
+ * API on a page that is not HTTPS or localhost, and some have no recorder.
+ */
+export function canRecord(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.mediaDevices?.getUserMedia === 'function' &&
+    typeof MediaRecorder !== 'undefined'
+  )
+}
+
 /** Asks for the microphone and starts recording. Rejects when it is refused. */
 export async function startRecording(): Promise<Recording> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
   const context = new AudioContext()
+  // A context that starts suspended hands the analyser silence, and the
+  // waveform would sit flat through the whole take.
+  if (context.state === 'suspended') void context.resume().catch(() => {})
   const analyser = context.createAnalyser()
   analyser.fftSize = 1024
   context.createMediaStreamSource(stream).connect(analyser)

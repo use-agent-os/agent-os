@@ -208,6 +208,23 @@ def _raw_bytes_from_data(data: Any, *, index: int) -> tuple[bytes, bool]:
     raise ValueError(f"attachments[{index}].data is required")
 
 
+#: Keys only the gateway writes on an attachment (a material ref's location,
+#: a path an ACP item is read from). Validation drops them, and every key that
+#: starts with ``_``, from what a client or channel sent: the item that comes
+#: out carries only what validation checked.
+_GATEWAY_ONLY_KEYS: frozenset[str] = frozenset(
+    {"kind", "scope", "sha256", "material_id", "store", "source", "path", "uri"}
+)
+
+
+def _client_item(attachment: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in attachment.items()
+        if key not in _GATEWAY_ONLY_KEYS and not (isinstance(key, str) and key.startswith("_"))
+    }
+
+
 def validate_attachments(
     raw_attachments: Any,
     *,
@@ -277,7 +294,7 @@ def validate_attachments(
                     ),
                 )
                 continue
-            item = dict(attachment)
+            item = _client_item(attachment)
             item["type"] = claimed
             item["file_uuid"] = file_uuid
             item.pop("data", None)
@@ -371,7 +388,7 @@ def validate_attachments(
             )
             continue
 
-        item = dict(attachment)
+        item = _client_item(attachment)
         item["type"] = resolved
         item["data"] = base64.b64encode(raw_bytes).decode("ascii")
         item["name"] = _attachment_name(item, index)
@@ -403,8 +420,7 @@ def enforce_total_attachment_bytes(attachments: list[dict[str, Any]]) -> None:
         total += _attachment_raw_size(attachment, index)
         if total > MAX_TOTAL_ATTACHMENT_BYTES:
             raise AttachmentTotalTooLargeError(
-                "attachments total raw bytes exceed "
-                f"the {MAX_TOTAL_ATTACHMENT_BYTES} byte limit"
+                f"attachments total raw bytes exceed the {MAX_TOTAL_ATTACHMENT_BYTES} byte limit"
             )
 
 
