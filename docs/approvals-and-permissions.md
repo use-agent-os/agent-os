@@ -204,7 +204,9 @@ the command line:
   the same way, on a Windows host too (WSL's `bash -c "cmd.exe /c …"`); one
   that is only a word of `grep`, `tee` and the like is text (`ps aux | grep
   cmd` runs unasked), as is one that `findstr` or `clip` is handed, or, on a
-  Windows host, `cmd.exe`'s own `find`, `more` or `sort` (`dir | findstr cmd`).
+  Windows host, `cmd.exe`'s own `find`, `more` or `sort` (`dir | findstr cmd`;
+  a `find` with `-exec`, `-execdir`, `-ok` or `-okdir` is POSIX `find`, which
+  runs what it names).
   A Windows shell in a command line nested deeper than three quoted arguments
   cannot be read, so it asks. This only adds to the list above. Auto asks before:
   - `rd`/`rmdir` with `/s` (any order, case or gluing: `rd/s/q`); `del` or
@@ -240,17 +242,19 @@ the command line:
     a method named by a variable, a string or an expression (`.InvokeMember`
     too), a function or alias made from text (`function:`, `alias:`, and
     `New-Item`/`Set-Item` whose path is a variable or an expression),
-    `Set-Alias`/`New-Alias`, `Add-Type` with anything but `-AssemblyName`
+    `Set-Alias`/`New-Alias`, `New-PSDrive` (`ndr`, `mount`), `Add-Type` with anything but `-AssemblyName`
     (code compiled from text or loaded from a file), a variable, a splat
     (`@args`, `@{…}`) or `(…)` handed to `cmd`, `powershell` or
     `Start-Process`; matched by name wherever it appears: `ScriptBlock` (by
     any type name), any `.…Invoke…(` call (`BeginInvoke`, `InvokeAsync`),
     `AddScript`, `CreatePipeline`, `InvokeProvider`, `Diagnostics.Process`
     and `ProcessStartInfo` (but `GetCurrentProcess`, `GetProcesses`,
-    `GetProcessById`), `Activator`, `[type]` made at run time, `New-Object`
-    whose type or `-ComObject` class is a variable or an expression, and the
-    COM launchers `WScript.Shell`, `Shell.Application`, `ShellExecute`,
-    `CreateObject`; `Set-Content`, `Add-Content`, `Set-Location`, `cd`,
+    `GetProcessById`), `Activator`, `[type]` made at run time, a `::` call
+    on anything but a `[Type]` literal (`(…).GetType()::Start(…)`, `$t::…`),
+    `using namespace`, `New-Object` whose type is a variable or an
+    expression, `New-Object -ComObject` (any class), and the COM launchers
+    `WScript.Shell`, `Shell.Application`, `ShellExecute`, `CreateObject`,
+    `ExecuteShellCommand`, `BindToMoniker`, `GetActiveObject`; `Set-Content`, `Add-Content`, `Set-Location`, `cd`,
     `Push-Location` whose path is a variable or an expression (it may be
     `function:`); `ForEach-Object`
     calling a member named by a wildcard, a variable or an expression; `mshta`

@@ -153,9 +153,18 @@ _PS_RUNS_BUILT_TEXT = re.compile(
     # COM launchers: ``WScript.Shell`` ``Run``/``Exec``, ``Shell.Application``
     # ``ShellExecute``.
     r"|\bwscript\.|\bshell\.application\b|\bshellexecute\b|\bcreateobject\b"
+    # A static call on a type made at run time (``(…).GetType()::Start(``,
+    # ``$t::Create(``, ``(… -as [type])::Start(``): any ``::`` call on
+    # something but a ``[Type]`` literal. Names resolved against a namespace
+    # the line sets (``using namespace``), a drive the line makes, and COM
+    # routes that reach a class without ``New-Object``.
+    r"|[^\]\s]\s*::\s*\w+\s*\(|\busing\s+namespace\b|\bpsdriveinfo\b"
+    r"|\bbindtomoniker\b|\bgetactiveobject\b|\bexecuteshellcommand\b"
 )
 #: PowerShell commands that make a new name for a command.
-_PS_ALIASES = frozenset({"set-alias", "new-alias", "sal", "nal"})
+#: ``New-PSDrive`` too: a drive on the Function or Alias provider makes
+#: commands under a name of its own (``q:\x``).
+_PS_ALIASES = frozenset({"set-alias", "new-alias", "sal", "nal", "new-psdrive", "ndr", "mount"})
 #: PowerShell commands that make or set a provider item: with a ``function:``
 #: or ``alias:`` path, a command made from text.
 _PS_ITEM_SETTERS = frozenset({"new-item", "ni", "set-item", "si"})
@@ -1319,8 +1328,14 @@ def _new_object_type_is_unknown(args: list[str], statement: _Statement) -> bool:
     or the first word that is not a parameter; ``-Strict`` takes no value and
     any other parameter takes the next word. A name with ``$``, ``@`` or
     ``(`` in it is made when it runs. So is one not among the words: the
-    statement ends at an ``(…)`` expression before one is found.
+    statement ends at an ``(…)`` expression before one is found. Any COM
+    class asks, literal or not (``-ComObject`` or any prefix of it: ``-c`` is
+    already unambiguous for ``New-Object``): too many of them start a process.
     """
+    for arg in args:
+        name = _parameter(arg) if arg.startswith(("-", "\u2013")) else None
+        if name and "comobject".startswith(name):
+            return True
     index = 0
     while index < len(args):
         arg = args[index]

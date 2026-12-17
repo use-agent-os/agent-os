@@ -2160,7 +2160,10 @@ def _check_shell_in_arguments(
     if _program_name(words[0]) in _TEXT_FILTERS:
         return
     # ``dir | findstr cmd`` on Windows: text, not a Windows shell it runs.
-    filters = _is_windows_text_filter(words[0], depth)
+    # GNU ``find`` (Git's ``usr/bin``) on a Windows host still runs what ``-exec`` names.
+    filters = _is_windows_text_filter(words[0], depth) and not any(
+        word.text.lower() in _FIND_RUNS for word in words[1:]
+    )
     for index in range(1, len(words)):
         if filters:
             pass
@@ -2200,6 +2203,9 @@ def _is_windows_text_filter(word: _Word, depth: int) -> bool:
         return True  # Windows-only programs, the same through WSL
     return not depth and permission_modes_windows.HOST_IS_WINDOWS and name in _WINDOWS_TEXT_FILTERS
 
+
+#: The options with which POSIX ``find`` runs a command; Windows' ``find`` takes none.
+_FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 
 #: An argument that may be a command line of its own: more than one word, or a statement.
 _COMMAND_STRING = re.compile(r"[\s;&|]")

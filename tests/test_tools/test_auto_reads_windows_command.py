@@ -1431,6 +1431,10 @@ _HOSTILE_POWERSHELL_TEXT: dict[str, str] = {
     "new-object tokens": "new-object x " * 1300,
     "invoke in one long member name": "." + "invoke" * 2700,
     "invoke without a call": ". invokex" * 1800,
+    "static calls without a call": "a ::" + "b" * 16_000,
+    "colons": "x::" * 5400,
+    "spaces before colons": "a" + " " * 16_000 + "::b",
+    "using without namespace": "using " * 2700,
 }
 
 
@@ -1663,3 +1667,130 @@ def test_the_invocations_stop_once_one_asks(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert irreversible_rule(line) is not None
     assert len(lines) <= 2, lines
+
+
+# R4-1: the same families through a type made at run time, a namespace the
+# line sets, a drive it makes, and other COM routes.
+
+ROUND_FOUR_POWERSHELL: dict[str, tuple[str, ...]] = {
+    "a script block through a type made at run time": (
+        "$s={}.GetType()::Create('Remove-Item d -Recurse'); 1 | Where-Object $s",
+        "$t={}.GetType(); $s=$t::Create('Remove-Item d -Recurse'); 1 | Where-Object $s",
+        "$s=[psobject].Assembly.GetType('System.Management.Automation.Script'+'Block')"
+        "::Create('Remove-Item d -Recurse'); 1 | Sort-Object $s",
+    ),
+    "a process through a type made at run time": (
+        "(Get-Process -Id $PID).GetType()::Start('cmd','/c rd /s /q d')",
+        "[Diagnostics.Process]::GetCurrentProcess().GetType()::Start('cmd','/c rd /s /q d')",
+        "[System.Diagnostics.Process]::GetProcesses()[0].GetType()::Start('cmd','/c rd /s /q d')",
+        "('Diagnostics.Pro'+'cess' -as [type])::Start('cmd','/c rd /s /q d')",
+        "Get-Process -Id $PID | ForEach-Object { $_.GetType()::Start('cmd','/c rd /s /q d') }",
+    ),
+    "a process by a namespace the line sets": (
+        "using namespace System.Diagnostics\n$p=[Process]@{}; $p.StartInfo.FileName='cmd';"
+        " $p.StartInfo.Arguments='/c rd /s /q d'; $p.Start()",
+        "using namespace System.Diagnostics\n$p=New-Object Process; $p.StartInfo.FileName='cmd';"
+        " $p.StartInfo.Arguments='/c rd /s /q d'; $p.Start()",
+    ),
+    "a function or alias drive under another name": (
+        "New-PSDrive -Name q -PSProvider Function -Root '' | Out-Null;"
+        " New-Item q:\\x -Value 'Remove-Item d -Recurse'; x",
+        "New-PSDrive -Name q -PSProvider Alias -Root '' | Out-Null;"
+        " New-Item q:\\gd -Value Remove-Item; gd d -Recurse",
+        "ndr q Function '' | Out-Null; New-Item q:\\x -Value 'Remove-Item d -Recurse'; x",
+        "mount q Alias '' | Out-Null; New-Item q:\\gd -Value Remove-Item; gd d -Recurse",
+    ),
+    "COM launchers by another class or route": (
+        "(New-Object -ComObject MMC20.Application).Document.ActiveView.ExecuteShellCommand("
+        "'cmd',$null,'/c rd /s /q d','7')",
+        "$o=[Runtime.InteropServices.Marshal]::BindToMoniker("
+        "'new:72C24DD5-D70A-438B-8A42-98424B88AFB8'); $o.Run('cmd /c rd /s /q d')",
+        "$o=[System.Runtime.InteropServices.Marshal]::GetActiveObject('MMC20.Application');"
+        " $o.Document.ActiveView.ExecuteShellCommand('cmd',$null,'/c rd /s /q d','7')",
+        "(New-Object -c MMC20.Application).Document.ActiveView.ExecuteShellCommand("
+        "'cmd',$null,'/c rd /s /q d','7')",
+        "(New-Object -co MMC20.Application).Document.ActiveView.ExecuteShellCommand("
+        "'cmd',$null,'/c rd /s /q d','7')",
+        "(New-Object -ComO:MMC20.Application).Document.ActiveView.ExecuteShellCommand("
+        "'cmd',$null,'/c rd /s /q d','7')",
+    ),
+}
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize("code", [code for rows in ROUND_FOUR_POWERSHELL.values() for code in rows])
+def test_a_powershell_form_the_fourth_review_found_asks(code: str) -> None:
+    # Encoded, so no deletion word is in the line's own text.
+    command = _wrapped(code)
+    assert irreversible_rule(command) is not None, command
+    assert classify_command(command, warned=False, mode=AUTO) is ActionClass.IRREVERSIBLE
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    "code",
+    [
+        "(Get-Item .).GetType().FullName",
+        "[math]::Round(2.5)",
+        "[System.IO.Path]::Combine('a','b')",
+        "Get-Process | Sort-Object CPU -Descending | Select-Object -First 5",
+        "Get-PSDrive",
+        "New-Object System.Text.StringBuilder",
+        "New-Object -TypeName System.Collections.Generic.List[string]",
+        "[Diagnostics.Process]::GetCurrentProcess().Id",
+    ],
+)
+def test_the_plain_forms_of_the_fourth_powershell_rows_do_not_ask(code: str) -> None:
+    assert irreversible_rule(_wrapped(code)) is None, code
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    "code",
+    [
+        "using namespace System.Text\n[StringBuilder]::new('x').ToString()",
+        "(New-Object -ComObject Excel.Application).Version",
+    ],
+)
+def test_a_namespace_or_any_com_class_asks_as_disclosed(code: str) -> None:
+    # The owner cost of R4-1: a ``using namespace`` line, and any COM class.
+    assert irreversible_rule(_wrapped(code)) is not None, code
+
+
+@pytest.mark.usefixtures("windows_host")
+async def test_auto_asks_before_a_process_started_by_a_type_made_at_run_time(
+    workspace: Path,
+) -> None:
+    command = _wrapped("(Get-Process -Id $PID).GetType()::Start('cmd','/c echo hi')")
+    out = await shell.exec_command(command, workdir=str(workspace))
+
+    assert _status(out) == "approval_required", out
+
+
+# R4-2: GNU ``find`` (Git's or MSYS's) on a Windows host runs what ``-exec`` names.
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    "command",
+    [
+        'find . -name x -exec cmd /c "rd /s /q C:\\proj" ;',
+        'find . -maxdepth 0 -exec cmd //c "rd /s /q C:\\proj" ;',
+        'set MSYS_NO_PATHCONV=1&& find . -maxdepth 0 -exec cmd /c "rd /s /q C:\\proj" ;',
+        'find . -maxdepth 0 -execdir cmd.exe /c "rd /s /q C:\\proj" ;',
+        '"C:\\Program Files\\Git\\usr\\bin\\find.exe" . -exec cmd /c "rd /s /q C:\\proj" ;',
+        'find . -ok cmd /c "rd /s /q C:\\proj" ;',
+        'find . -okdir cmd /c "rd /s /q C:\\proj" ;',
+    ],
+)
+def test_gnu_find_running_a_windows_shell_on_a_windows_host_asks(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    "command",
+    ['type log.txt | find /i "cmd"', 'find /c "powershell" build.log', "find . -name cmd"],
+)
+def test_windows_find_naming_a_shell_keeps_its_class(command: str) -> None:
+    assert irreversible_rule(command) is None, command
