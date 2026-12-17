@@ -283,6 +283,21 @@ def floor_only() -> Iterator[None]:
         _floor_only.reset(token)
 
 
+def names_floor_file(text: str) -> bool:
+    """Whether *text* spells a floor location's name anywhere, as plain text.
+
+    For when the scans here cannot run on *text* (the OS refuses it as a
+    path): no path is resolved, so a name anywhere counts, ``\\`` read as ``/``
+    and case ignored.
+    """
+    lowered = text.replace("\\", "/").lower()
+    names = (
+        *(prefix.removeprefix("~/") for prefix in _FLOOR_HOME_PREFIXES),
+        *(suffix.lstrip("/") for suffix in _FLOOR_SUFFIXES),
+    )
+    return any(name.lower() in lowered for name in names)
+
+
 def scan_tiers(scan: Callable[[], str | None]) -> tuple[str | None, bool]:
     """Run *scan* (any marker function here) and say which tier it hit.
 

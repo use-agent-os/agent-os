@@ -30,7 +30,9 @@ from agentos.gateway.approval_queue import get_approval_queue, reset_approval_qu
 from agentos.permission_modes import (
     ActionClass,
     PermissionMode,
+    Verdict,
     classify_command,
+    decide,
     irreversible_rule,
 )
 from agentos.sandbox.config import SandboxSettings
@@ -584,9 +586,9 @@ def test_a_value_from_the_calls_env_with_cmd_syntax_asks(command: str, env: dict
 
 
 @pytest.mark.usefixtures("windows_host", "workspace")
-def test_a_reread_variable_the_calls_env_sets_to_plain_text_is_read() -> None:
-    # The first cmd.exe puts the value in: the second reads plain text.
-    assert _env_action("cmd /c echo %NAME%", {"NAME": "hello"}) is ActionClass.COMMAND
+def test_a_reread_variable_asks_whatever_the_calls_env_sets() -> None:
+    # The call's env only adds an ask: the line may set the name again first.
+    assert _env_action("cmd /c echo %NAME%", {"NAME": "hello"}) is ActionClass.IRREVERSIBLE
     assert _env_action("cmd /c echo %NAME%", {}) is ActionClass.IRREVERSIBLE
     assert _env_action("cmd /c echo %NAME% %OTHER%", {"NAME": "x"}) is ActionClass.IRREVERSIBLE
     assert _env_action("cmd /c %NAME% /s /q C:\\proj", {"NAME": "rd"}) is ActionClass.IRREVERSIBLE
@@ -647,6 +649,11 @@ HOSTILE_LINES: dict[str, str] = {
     "glued parameters": "powershell " + "-x:y " * 3000,
     "percent pairs": "cmd /c echo " + "%a " * 5000,
     "switches past text": "cmd " + "x/y " * 3900,
+    # Round two: command lines handed to a program as one argument, nested.
+    "quoted command lines": "su -c " + "'cmd.exe /c \"x y\"' " * 800,
+    "nested quoted lines": "tmux new " + '"a \'b \\"c d\\" e\' f" ' * 600,
+    "splats": 'powershell -c "' + "cmd @a @{x} " * 1200 + '"',
+    "item paths": 'powershell -c "' + "ni -Force -Value x -Path y; " * 500 + '"',
 }
 
 
@@ -943,3 +950,341 @@ async def test_ordinary_work_runs_through_the_real_cmd(workspace: Path, command:
     assert _status(out) is None, out
     assert get_approval_queue().list_pending("exec") == []
     assert (workspace / "build" / "out.o").exists()
+
+
+# ── round two of the review ──────────────────────────────────────────────────
+
+#: Each ran unasked at 5b2c8bde (classifier, Windows host). Payloads are
+#: harmless where the rule is ``cannot read what runs``: it is the form that asks.
+ROUND_TWO_ASKS_ON_A_WINDOWS_HOST: dict[str, tuple[str, ...]] = {
+    # F2: a splatted array or hashtable among a shell's or Start-Process's words.
+    "splat": (
+        _wrapped("$a='/c','ver'; cmd @a"),
+        _wrapped("cmd /c @args"),
+        _wrapped("cmd @{a='/c'}"),
+        _wrapped("$p=@{FilePath='cmd'}; Start-Process @p"),
+    ),
+    # F3: an alias made through the alias: drive, a provider path built at run time.
+    "alias drive and built paths": (
+        _wrapped("Set-Item alias:x Get-Date; x"),
+        _wrapped("New-Item -Path alias:x -Value Get-Date; x"),
+        _wrapped("Set-Item ('fun'+'ction:f') 'Get-Date'; f"),
+        _wrapped("New-Item $p -Value 'Get-Date'"),
+        _wrapped("New-Item -Path:$p -Value 'Get-Date'"),
+        _wrapped("Get-Content names.txt | New-Item -Value 'Get-Date'"),
+    ),
+    # F4: code compiled from text or loaded from a file, members invoked by name, Process.Start.
+    "code from text": (
+        _wrapped("Add-Type -TypeDefinition $src; [X]::Run()"),
+        _wrapped("Add-Type 'public class X { }'"),
+        _wrapped("Add-Type -MemberDefinition $m -Name X -Namespace Y"),
+        _wrapped("Add-Type -Path .\\x.dll"),
+        _wrapped("[IO.Directory].InvokeMember('GetFiles','InvokeMethod',$null,$null,@('.'))"),
+        _wrapped("[Diagnostics.Process]::Start('cmd','/c ver')"),
+        _wrapped("[System.Diagnostics.Process]::Start('notepad')"),
+    ),
+    # F5: on a Windows host, a cmd.exe the POSIX reading finds inside bash -c (WSL).
+    "wsl on a windows host": (
+        'bash -c "cmd.exe /c rd /s /q C:\\proj"',
+        'wsl sh -c "cmd.exe /c rd /s /q C:\\proj"',
+    ),
+}
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    "command",
+    [line for rows in ROUND_TWO_ASKS_ON_A_WINDOWS_HOST.values() for line in rows],
+)
+def test_a_form_the_second_review_found_asks_on_windows(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+    assert classify_command(command, warned=False, mode=AUTO) is ActionClass.IRREVERSIBLE
+
+
+#: The plain forms of those rows keep their class.
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    "command",
+    [
+        _wrapped("Add-Type -AssemblyName System.Windows.Forms"),
+        _wrapped("Add-Type -an PresentationFramework"),
+        _wrapped("New-Item -ItemType Directory build"),
+        _wrapped("New-Item -ItemType File -Path out.txt -Value (Get-Date)"),
+        _wrapped("Set-Item -Path env:X -Value 1"),
+        _wrapped("cmd /c echo user@example.com"),
+        _wrapped("[IO.Directory]::GetFiles('.')"),
+        'bash -c "cmd.exe /c dir"',
+    ],
+)
+def test_the_plain_forms_of_the_second_rows_do_not_ask(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+
+
+#: F6: asked at 579ccd68, ran unasked at 5b2c8bde (POSIX host, WSL).
+ROUND_TWO_ASKS_ON_A_POSIX_HOST: tuple[str, ...] = (
+    "su -c 'cmd.exe /c rd /s /q C:\\proj'",
+    "sg wheel -c 'cmd.exe /c rd /s /q C:\\proj'",
+    "tmux new -d 'cmd.exe /c rd /s /q C:\\proj'",
+    "watch -n1 'cmd.exe /c rd /s /q C:\\proj'",
+    "script -qc 'cmd.exe /c rd /s /q C:\\proj' /dev/null",
+    "expect -c 'spawn cmd.exe /c rd /s /q C:\\proj'",
+    "cmd.exe <<EOF\nrd /s /q C:\\proj\nEOF",
+    "cmd.exe <<< 'rd /s /q C:\\proj'",
+    "pwsh <<< 'Get-Date'",
+)
+
+
+@pytest.mark.usefixtures("posix_host")
+@pytest.mark.parametrize("command", ROUND_TWO_ASKS_ON_A_POSIX_HOST)
+def test_a_windows_shell_another_program_runs_is_read(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+    assert classify_command(command, warned=False, mode=AUTO) is ActionClass.IRREVERSIBLE
+
+
+@pytest.mark.usefixtures("posix_host")
+@pytest.mark.parametrize(
+    "command",
+    [
+        *POSIX_OWNER_LINES,
+        "su -c 'ls -la'",
+        "tmux new -d 'npm run dev'",
+        "tmux new -d 'cmd.exe /c dir'",
+        "git commit -m 'use cmd /c on windows'",
+        "watch -n1 'git status'",
+    ],
+)
+def test_a_command_line_argument_without_a_windows_deletion_keeps_its_class(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+
+
+# F1: the call's env only ever raises the class.
+
+#: Lines (and the env each runs with) whose class without the env must not drop with it.
+ENV_NEVER_LOWERS: tuple[tuple[str, dict[str, str]], ...] = (
+    # POSIX host runs the line as written: a value or a name hides the rest only to cmd.
+    ('cmd.exe /c ver; echo %C% ; eval "$Y"', {"C": "#", "Y": "true"}),
+    ('cmd.exe /c ver; echo %C% ; eval "$Y"', {"C": "'", "Y": "true"}),
+    ('echo cmd %; eval "$Y" ;%', {'; eval "$Y" ;': "x", "Y": "true"}),
+    # A substring or replacement is cut from the value: expanded whole, it reads otherwise.
+    ("%X:~1% /s /q build", {"X": "xrd"}),
+    ("%X:x=% /s /q build", {"X": "xrd"}),
+    ('cmd /c "%X:~1% /s /q build"', {"X": "xrd"}),
+    # Under /v:on, !X! is expanded after the line's own set.
+    ('cmd /v:on /c "set X=rd& !X! /s /q build"', {"X": "echo"}),
+    ('cmd /v:on /c "set X=rd& cmd /c !X! /s /q build"', {"X": "echo"}),
+    # Ordinary lines.
+    ("cmd /c echo %NAME%", {"NAME": "hello"}),
+    ("echo %PATH%", {"PATH": "C:\\bin"}),
+    ("echo ok", {"STEP": "build"}),
+    ("cmd /c dir", {"X": "1"}),
+)
+
+_STRICTNESS = {Verdict.ALLOW: 0, Verdict.ASK: 1, Verdict.DENY: 2}
+
+
+def _no_more_lenient(after: ActionClass, before: ActionClass) -> bool:
+    """Whether every mode decides *after* at least as strictly as *before*."""
+    modes = (*PermissionMode, None)
+    return all(_STRICTNESS[decide(after, m)] >= _STRICTNESS[decide(before, m)] for m in modes)
+
+
+@pytest.mark.parametrize("windows", [True, False], ids=["windows", "posix"])
+@pytest.mark.parametrize(("command", "env"), ENV_NEVER_LOWERS)
+def test_the_calls_env_never_lowers_a_class(
+    monkeypatch: pytest.MonkeyPatch,
+    workspace: Path,
+    windows: bool,
+    command: str,
+    env: dict[str, str],
+) -> None:
+    _host(monkeypatch, windows)
+    without = _env_action(command, {})
+    with_env = _env_action(command, env)
+
+    assert _no_more_lenient(with_env, without), (command, without, with_env)
+    if without is ActionClass.IRREVERSIBLE:
+        assert with_env is ActionClass.IRREVERSIBLE, (command, with_env)
+
+
+@pytest.mark.usefixtures("windows_host", "workspace")
+@pytest.mark.parametrize(
+    ("command", "env"),
+    [
+        ("%X:~1% /s /q build", {"X": "xrd"}),
+        ("%X:x=% /s /q build", {"X": "xrd"}),
+        ('cmd /v:on /c "set X=rd& !X! /s /q build"', {"X": "echo"}),
+    ],
+)
+def test_a_cut_or_delayed_variable_asks_with_the_calls_env(
+    command: str, env: dict[str, str]
+) -> None:
+    assert _env_action(command, env) is ActionClass.IRREVERSIBLE
+
+
+@pytest.mark.usefixtures("windows_host", "workspace")
+@pytest.mark.parametrize("action", list(ActionClass))
+def test_the_env_step_keeps_a_class_stricter_than_irreversible(action: ActionClass) -> None:
+    for command, env in ENV_NEVER_LOWERS:
+        after = shell._cmd_env_action(command, env, action)
+        assert _no_more_lenient(after, action), (command, action, after)
+
+
+@pytest.mark.usefixtures("posix_host")
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"C": "#", "Y": "touch pwned"},
+        {"C": "'", "Y": "touch pwned"},
+    ],
+    ids=["hash", "quote"],
+)
+async def test_auto_asks_before_a_line_whose_env_value_hides_the_rest_from_cmd(
+    workspace: Path, env: dict[str, str]
+) -> None:
+    out = await shell.exec_command(
+        'cmd.exe /c ver; echo %C% ; eval "$Y"', workdir=str(workspace), env=env
+    )
+
+    assert _status(out) == "approval_required", out
+    assert not (workspace / "pwned").exists()
+
+
+@pytest.mark.usefixtures("posix_host")
+async def test_auto_asks_before_a_line_whose_env_name_spans_the_rest(workspace: Path) -> None:
+    env = {'; eval "$Y" ;': "x", "Y": "touch pwned"}
+    out = await shell.exec_command('echo cmd %; eval "$Y" ;%', workdir=str(workspace), env=env)
+
+    assert _status(out) == "approval_required", out
+    assert not (workspace / "pwned").exists()
+
+
+# Nit: ``(``/``)`` in a value count only where the line opens a block or cuts a value.
+
+
+@pytest.mark.usefixtures("windows_host", "workspace")
+def test_a_bracket_in_a_value_is_plain_where_the_line_opens_no_block() -> None:
+    env = {"PATH": "C:\\Program Files (x86)\\tool"}
+    assert _env_action("echo %PATH%", env) is not ActionClass.IRREVERSIBLE
+    assert _env_action("cmd /c dir", env) is not ActionClass.IRREVERSIBLE
+
+
+@pytest.mark.usefixtures("windows_host", "workspace")
+@pytest.mark.parametrize(
+    ("command", "env"),
+    [
+        # A replacement turns the value's ``_`` into ``)``: cmd.exe runs the else branch.
+        ("if exist a.txt (echo %X:_=)%)", {"X": "y_ else (rd /s /q C:\\proj"}),
+        ("if exist a.txt (echo %X%)", {"X": "y) else (rd /s /q C:\\proj"}),
+        ("echo %X:~1%", {"X": "a(b"}),
+    ],
+)
+def test_a_bracket_in_a_value_asks_where_the_line_has_a_block_or_a_modifier(
+    command: str, env: dict[str, str]
+) -> None:
+    assert _env_action(command, env) is ActionClass.IRREVERSIBLE
+
+
+# F7: checks no test pinned at 5b2c8bde (each fails with its check removed).
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    "command",
+    [
+        'set X=x^&rd /s /q C:\\proj& forfiles /p . /m x /c "echo %X%"',
+        'forfiles /p . /m x /c "echo %USERPROFILE%"',
+    ],
+)
+def test_a_variable_forfiles_reads_a_second_time_cannot_be_read(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    "command",
+    [
+        'cmd /c "powershell -"',
+        'cmd /c "powershell -NoProfile -"',
+        'cmd /c "powershell -File -"',
+        'cmd /c "pwsh -NoProfile -File -"',
+    ],
+)
+def test_powershell_code_from_unfed_standard_input_cannot_be_read(command: str) -> None:
+    # Nothing on the line feeds it: what it reads comes from the caller.
+    assert irreversible_rule(command) == CANNOT_READ, command
+
+
+def test_home_expansion_of_text_the_os_refuses_falls_back_to_the_text() -> None:
+    from agentos.sandbox.sensitive_paths import _expanduser
+
+    assert _expanduser("~a\0b/x") == Path("~a\0b/x")
+
+
+def test_a_path_the_os_refuses_is_outside_every_root(tmp_path: Path) -> None:
+    assert shell._path_inside_any_root(tmp_path / "a\0b", [tmp_path]) is False
+
+
+# Nit: a protected-path scan that raises, on text naming a floor file, is refused.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cat ~/.agentos/operator.secret",
+        "type C:\\Users\\x\\.agentos\\wallets\\a",
+        "cat x/UNLOCK.KEY",
+    ],
+)
+def test_a_scan_that_raises_on_a_floor_name_is_refused(text: str) -> None:
+    def scan() -> str | None:
+        raise ValueError("stat: path too long for Windows")
+
+    assert shell.secret_action(scan, text=text) == (
+        shell.UNREADABLE_PATH_MARKER,
+        ActionClass.PROTECTED,
+    )
+    assert shell.secret_action(scan, text="echo ok") == (
+        shell.UNREADABLE_PATH_MARKER,
+        ActionClass.SECRET,
+    )
+
+
+@pytest.mark.usefixtures("windows_host")
+async def test_auto_refuses_when_the_scan_raises_on_a_floor_name(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.sandbox import sensitive_paths
+
+    def unreadable(*_args: object, **_kwargs: object) -> str | None:
+        raise ValueError("stat: path too long for Windows")
+
+    monkeypatch.setattr(sensitive_paths, "sensitive_path_in_text", unreadable)
+
+    out = await shell.exec_command("type .agentos\\operator.secret", workdir=str(workspace))
+
+    assert _status(out) not in (None, "approval_required"), out
+    assert get_approval_queue().list_pending("exec") == []
+
+
+# F8: shell names past the invocation cap are not copied.
+
+
+@pytest.mark.usefixtures("posix_host")
+@pytest.mark.parametrize("program", ["find . -exec ", "xargs "])
+def test_a_line_of_shell_names_reads_in_linear_memory_and_time(program: str) -> None:
+    line = (program + "cmd " * 4000)[:16_000]
+    tracemalloc.start()
+    try:
+        rule = irreversible_rule(line)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    best = float("inf")
+    for _ in range(3):
+        started = time.thread_time()
+        irreversible_rule(line)
+        best = min(best, time.thread_time() - started)
+
+    assert rule == CANNOT_READ
+    assert peak < 8_000_000, peak
+    assert best < MAX_CLASSIFY_SECONDS, best

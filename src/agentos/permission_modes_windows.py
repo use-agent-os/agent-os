@@ -64,6 +64,8 @@ _BUDGET_BASE = 4096
 _MAX_HOPS = 16
 #: Windows shell invocations read in one line on another host; past it, it cannot be read.
 _MAX_INVOCATIONS = 32
+#: The same, for :mod:`agentos.permission_modes`, which stops keeping them past it.
+MAX_INVOCATIONS = _MAX_INVOCATIONS
 
 #: A line that names one of the Windows shells, however a POSIX shell or
 #: ``cmd.exe`` spells the name (quotes, ``\``, ``^`` and backticks taken out).
@@ -121,11 +123,28 @@ _PS_RUNS_BUILT_TEXT = re.compile(
     r"|(?:\.|::)\s*\$\w+\s*\("
     # A method named by a string or an expression: ``."Del$()ete"(``, ``.('De'+'lete')(``.
     r"|(?:\.|::)\s*(?:\"[^\"]*\"|'[^']*'|\([^()]*\))\s*\("
-    # A function made from text: ``New-Item function:f -Value '…'``, ``${function:f} = '…'``.
-    r"|\bfunction:"
+    # A function made from text: ``New-Item function:f -Value '…'``, ``${function:f} = '…'``,
+    # and an alias: ``Set-Item alias:x Remove-Item``.
+    r"|\bfunction:|\balias:"
+    # A member named by a string at run time: ``[IO.Directory].InvokeMember('Delete', …)``.
+    r"|\.\s*invokemember\b"
+    # ``Start-Process`` by its .NET name: its arguments are values made at run time.
+    r"|\bprocess\s*\]\s*::\s*start\b"
 )
 #: PowerShell commands that make a new name for a command.
 _PS_ALIASES = frozenset({"set-alias", "new-alias", "sal", "nal"})
+#: PowerShell commands that make or set a provider item: with a ``function:``
+#: or ``alias:`` path, a command made from text.
+_PS_ITEM_SETTERS = frozenset({"new-item", "ni", "set-item", "si"})
+#: Their parameters that name the item, and those of theirs that take no value.
+_PS_ITEM_PATH_PARAMETERS = ("path", "literalpath", "pspath", "lp")
+_PS_ITEM_SWITCHES = ("force", "passthru", "whatif", "confirm", "verbose", "debug")
+#: ``Add-Type`` compiles code from text or loads it from a file; only
+#: ``-AssemblyName`` loads an installed assembly by name.
+_PS_ADD_TYPE = frozenset({"add-type"})
+#: A splatted variable or hashtable among a command's words (``cmd @a``,
+#: ``cmd @{…}``, where ``@`` is a word before the ``{``): its values become the words.
+_PS_SPLAT = re.compile(r"@(?:[\w{?:]|$)")
 #: Start-Process parameters, and those of them that take a value.
 _PS_START_VALUE_PARAMETERS = (
     "verb", "workingdirectory", "windowstyle", "redirectstandardinput",
@@ -234,15 +253,16 @@ def windows_rule(
     (:func:`_read_cmd`): carets taken out outside quotes, split at ``&``,
     ``&&``, ``||``, ``|`` and newlines, each command's program found after
     ``@``, ``(``, ``if``, ``for … do``, ``else``, ``call`` and ``start``. On
-    another host only *invocations* are read: the words the POSIX reading
-    found a ``cmd``/``powershell``/``pwsh`` starting with (as the POSIX shell
-    passes them, its quotes and escapes taken out), each with whether a pipe
-    or ``<`` feeds it, joined into the command line Windows hands the program
-    (:func:`subprocess.list2cmdline`) and, in case it quotes otherwise, with
-    blanks alone. Every text read (each payload, the line without its
-    carets) is also searched with *pattern_rule*, the POSIX patterns. A line
-    where ``cmd.exe`` expands or escapes something is searched whole, without
-    the POSIX reading's ``/tmp`` cleanup exemption.
+    any host *invocations* are read too (on another host, only they are):
+    the words the POSIX reading found a ``cmd``/``powershell``/``pwsh``
+    starting with (as the POSIX shell passes them, its quotes and escapes
+    taken out), each with whether a pipe or ``<`` feeds it, joined into the
+    command line Windows hands the program (:func:`subprocess.list2cmdline`)
+    and, in case it quotes otherwise, with blanks alone. Every text read
+    (each payload, the line without its carets) is also searched with
+    *pattern_rule*, the POSIX patterns. A line where ``cmd.exe`` expands or
+    escapes something is searched whole, without the POSIX reading's
+    ``/tmp`` cleanup exemption.
     """
     host = HOST_IS_WINDOWS if windows is None else windows
     if not host and not invocations:
@@ -253,12 +273,12 @@ def windows_rule(
         if normalised != command or _CMD_REWRITES.search(command):
             reading.texts.append(command)
             reading.texts.append(normalised)
-    else:
-        if len(invocations) > _MAX_INVOCATIONS:
-            reading.ask(CANNOT_READ)
-        for words, fed in invocations[:_MAX_INVOCATIONS]:
-            for line in dict.fromkeys((subprocess.list2cmdline(words), " ".join(words))):
-                _read_cmd(line, 0, reading, fed=fed)
+    # On a Windows host too: WSL's ``bash -c "cmd.exe /c …"`` runs that cmd.exe.
+    if len(invocations) > _MAX_INVOCATIONS:
+        reading.ask(CANNOT_READ)
+    for words, fed in invocations[:_MAX_INVOCATIONS]:
+        for line in dict.fromkeys((subprocess.list2cmdline(words), " ".join(words))):
+            _read_cmd(line, 0, reading, fed=fed)
     if reading.rule is not None:
         return reading.rule
     texts = [text for text in reading.texts if text.strip()]
@@ -268,6 +288,27 @@ def windows_rule(
 #: What may make an expanded ``%NAME%`` value a command of its own, or a new
 #: reference: a value holding one of these is not plain text.
 ENV_VALUE_SPECIALS = re.compile(r"[&|<>^()%!\"\r\n]")
+#: The same, on a line with no ``(``/``)`` of its own and no ``:`` modifier
+#: (:func:`env_value_specials`).
+_ENV_VALUE_SPECIALS_OUTSIDE_BLOCKS = re.compile(r"[&|<>^%!\"\r\n]")
+#: A ``%NAME:…%`` / ``!NAME:…!`` substring or replacement, or what may be one.
+_REFERENCE_MODIFIER = re.compile(r"[%!][^%!\r\n]*:[^%!\r\n]*[%!]")
+
+
+def env_value_specials(command: str) -> re.Pattern[str]:
+    """What makes a value the call's env sets not plain text on *command*.
+
+    Claim: ``(`` and ``)`` act only on a line that opens a block. A line with
+    neither of its own and no substring or replacement (``%X:~1%``,
+    ``%X:a=b%``) gets a ``%NAME%`` value put in whole before cmd.exe parses
+    it, so the expanded line that is classified holds every bracket cmd.exe
+    sees; a ``!NAME!`` value is not parsed at all. A ``:`` modifier may turn
+    the value's text into brackets (``%X:_=)%``), so there they count.
+    ``C:\\Program Files (x86)`` in ``PATH`` is then plain on ``echo %PATH%``.
+    """
+    if "(" in command or ")" in command or _REFERENCE_MODIFIER.search(command):
+        return ENV_VALUE_SPECIALS
+    return _ENV_VALUE_SPECIALS_OUTSIDE_BLOCKS
 
 
 def expand_cmd_variables(
@@ -1143,9 +1184,10 @@ def _check_pwsh_statement(statement: _Statement, text: str, depth: int, reading:
         return
     shell = _shell_of({name})
     if (shell is not None or name in _PS_START) and (
-        statement.closer == "(" or any("$" in arg or "@(" in arg for arg in args)
+        statement.closer == "("
+        or any("$" in arg or "@(" in arg or _PS_SPLAT.match(arg) for arg in args)
     ):
-        # ``cmd /c $s``, ``powershell -c $s``, ``cmd /c ('r'+'d …')``,
+        # ``cmd /c $s``, ``powershell -c $s``, ``cmd /c ('r'+'d …')``, ``cmd @a``,
         # ``Start-Process cmd -ArgumentList $a``: words made when it runs.
         reading.ask(CANNOT_READ)
         return
@@ -1160,6 +1202,12 @@ def _check_pwsh_statement(statement: _Statement, text: str, depth: int, reading:
         return
     if name in _PS_RUNS_TEXT or name in _PS_ALIASES:
         reading.ask(CANNOT_READ)  # text run as code, or a name made for a command
+        return
+    if name in _PS_ITEM_SETTERS and _item_path_is_unknown(args, statement):
+        reading.ask(CANNOT_READ)  # ``Set-Item ('fun'+'ction:f') '…'``: maybe a function
+        return
+    if name in _PS_ADD_TYPE and not _loads_assembly_by_name(args):
+        reading.ask(CANNOT_READ)  # C# compiled from text, or code loaded from a file
         return
     lowered = [_unquoted(arg).lower() for arg in args]
     if name in _PS_FOREACH and "delete" in lowered:
@@ -1181,6 +1229,53 @@ def _check_pwsh_statement(statement: _Statement, text: str, depth: int, reading:
     _check_cmdlet_names({name}, reading)
     if name not in _TEXT_FILTERS:
         _read_shells_in_arguments(words, statement, text, depth, reading)
+
+
+def _item_path_is_unknown(args: list[str], statement: _Statement) -> bool:
+    """Whether ``New-Item``/``Set-Item`` names its item with something not literal.
+
+    Claim: the item is ``-Path``/``-LiteralPath`` (or a prefix of either) or
+    the first word that is not a parameter; any other parameter but a switch
+    (:data:`_PS_ITEM_SWITCHES`) takes the next word. A path with ``$``, ``@``
+    or ``(`` in it is made when it runs, and may be ``function:`` or
+    ``alias:``. So is a path not among the words: the statement ends at an
+    ``(…)`` expression before one is found, or a pipe feeds it.
+    """
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        name = _parameter(arg) if arg.startswith(("-", "\u2013")) else None
+        if name is None:
+            return _not_literal(arg)  # the positional path
+        named = bool(name)
+        is_path = named and any(value.startswith(name) for value in _PS_ITEM_PATH_PARAMETERS)
+        colon = arg.find(":")
+        if colon > 0:
+            if is_path:
+                return _not_literal(arg[colon + 1 :])
+            index += 1
+        elif named and any(value.startswith(name) for value in _PS_ITEM_SWITCHES):
+            index += 1
+        elif is_path:
+            return index + 1 >= len(args) or _not_literal(args[index + 1])
+        else:
+            index += 2
+    return statement.closer == "(" or statement.fed
+
+
+def _not_literal(word: str) -> bool:
+    """Whether a PowerShell argument *word* holds a value made when it runs."""
+    return bool(re.search(r"[$@(]", word))
+
+
+def _loads_assembly_by_name(args: list[str]) -> bool:
+    """Whether ``Add-Type`` *args* name an installed assembly (``-AssemblyName``, ``-an``)."""
+    return any(
+        (name := _parameter(arg)) is not None
+        and (name == "an" or (len(name) >= 2 and "assemblyname".startswith(name)))
+        for arg in args
+        if arg.startswith(("-", "\u2013"))
+    )
 
 
 def _foreach_member(args: list[str]) -> str | None:

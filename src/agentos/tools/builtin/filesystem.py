@@ -390,7 +390,9 @@ def _protected_path(
     from agentos.tools.builtin.shell import _permission_mode, secret_action
 
     root = workspace if workspace is not None else _workspace_root()
-    marker, action = secret_action(lambda: sensitive_path_marker(str(resolved), workspace=root))
+    marker, action = secret_action(
+        lambda: sensitive_path_marker(str(resolved), workspace=root), text=str(resolved)
+    )
     if marker is None or action is None:
         return None, None, Verdict.ALLOW
     return marker, action, decide(action, _permission_mode())

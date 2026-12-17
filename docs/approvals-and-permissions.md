@@ -198,10 +198,12 @@ the command line:
   newlines, a command found at the start, after `@`, `(`, `do`, `else`, an
   `if` test, `call` and `start`. On any host, a `cmd`, `powershell` or
   `pwsh` (WSL's `cmd.exe`, PowerShell on Linux) where a command starts (after
-  a pipe or a wrapper, `exec`, inside `$(…)`, or run by a program like
-  `find -exec`) is read the same way; one that is only a word of `grep`,
-  `tee` and the like is text (`ps aux | grep cmd` runs unasked). This only
-  adds to the list above. Auto asks before:
+  a pipe or a wrapper, `exec`, inside `$(…)` or `bash -c`, run by a program
+  like `find -exec`, or at the start of a command line handed to another
+  program as one argument, as `su -c`, `tmux new` and `watch` take it) is read
+  the same way, on a Windows host too (WSL's `bash -c "cmd.exe /c …"`); one
+  that is only a word of `grep`, `tee` and the like is text (`ps aux | grep
+  cmd` runs unasked). This only adds to the list above. Auto asks before:
   - `rd`/`rmdir` with `/s` (any order, case or gluing: `rd/s/q`); `del` or
     `erase` with any switches or none (like `rm x`); `format`, `diskpart`,
     `cipher /w`, `sdelete`; `robocopy` with `/mir` or `/purge`; `icacls … /t`
@@ -228,13 +230,17 @@ the command line:
     `robocopy`, `cipher`, `icacls`, `takeown`; `call` with a `%` on its line;
     any `%NAME%` in text a second `cmd.exe` reads (`cmd /c`, `cmd /k`, a
     `for /f` command, `start`, `forfiles /c`), since the line may set it by
-    then; `cmd` or PowerShell reading a pipe or `<` (PowerShell whatever its
-    parameters, and `-`, `-File -`); `-EncodedCommand` text that is not
+    then; `cmd` or PowerShell reading a pipe, `<`, a heredoc or a
+    here-string (PowerShell whatever its parameters, and `-`, `-File -`); `-EncodedCommand` text that is not
     base64 of UTF-16LE; PowerShell's `iex`, `& $x`, `& (…)`,
     `Invoke-Command`/`Start-Job` without a `{…}` block, `[scriptblock]::Create`,
-    a method named by a variable, a string or an expression, a function made
-    from text (`function:`), `Set-Alias`/`New-Alias`, a variable or
-    `(…)` handed to `cmd`, `powershell` or `Start-Process`; `ForEach-Object`
+    a method named by a variable, a string or an expression (`.InvokeMember`
+    too), a function or alias made from text (`function:`, `alias:`, and
+    `New-Item`/`Set-Item` whose path is a variable or an expression),
+    `Set-Alias`/`New-Alias`, `Add-Type` with anything but `-AssemblyName`
+    (code compiled from text or loaded from a file), a variable, a splat
+    (`@args`, `@{…}`) or `(…)` handed to `cmd`, `powershell` or
+    `Start-Process`, and `[Diagnostics.Process]::Start`; `ForEach-Object`
     calling a member named by a wildcard, a variable or an expression; `mshta`
     with anything but an `.hta` file or an http(s) page; `robocopy /job:`
     (its switches come from a file);
@@ -242,9 +248,9 @@ the command line:
     expands it, be any of the above (`cmd.exe` expands it before it splits
     the line; `%X:~0,4%`, `%X:a=b%` and names with blanks count by their
     name), and a line with a `%` when a value the call's `env` sets holds
-    `&`, `|`, `<`, `>`, `^`, `(`, `)`, `%`, `!`, a quote or a newline. A `%NAME%`
-    a second `cmd.exe` reads runs unasked when the call's own `env` sets it
-    to plain text.
+    `&`, `|`, `<`, `>`, `^`, `%`, `!`, a quote or a newline, or `(`/`)` on a
+    line with a bracket or a `%X:…%` modifier of its own. The call's `env`
+    only ever adds an ask: a line that asks without it still asks.
 
   `move`, `ren`, `copy`, `xcopy` and `robocopy` without `/mir`/`/purge` run
   unasked, as `mv` and `cp` do; so do `rd` of an empty directory (no `/s`),

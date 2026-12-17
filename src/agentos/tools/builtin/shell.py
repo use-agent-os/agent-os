@@ -377,21 +377,27 @@ def _has_network_egress(command: str) -> bool:
 UNREADABLE_PATH_MARKER = "a path the protected-path check could not read"
 
 
-def secret_action(scan: Callable[[], str | None]) -> tuple[str | None, ActionClass | None]:
+def secret_action(
+    scan: Callable[[], str | None], *, text: str | None = None
+) -> tuple[str | None, ActionClass | None]:
     """Run a ``sandbox.sensitive_paths`` marker *scan* and class what it found.
 
     ``(marker, ActionClass.PROTECTED)`` for AgentOS's own vault, operator proof
     and config (refused in every mode), ``(marker, ActionClass.SECRET)`` for any
     other protected path, ``(None, None)`` for none. A scan that raises (the
     OS refusing the text as a path, say) cannot tell, so it is asked about as
-    a protected path: never a crash, never a pass.
+    a protected path: never a crash, never a pass. When the *text* scanned
+    spells a floor file's name (:func:`~agentos.sandbox.sensitive_paths.names_floor_file`),
+    it is refused as a floor hit would be.
     """
-    from agentos.sandbox.sensitive_paths import scan_tiers
+    from agentos.sandbox.sensitive_paths import names_floor_file, scan_tiers
 
     try:
         marker, on_floor = scan_tiers(scan)
     except (OSError, RuntimeError, ValueError) as exc:
         log.warning("sensitive_path_scan_failed", error=type(exc).__name__)
+        if text is not None and names_floor_file(text):
+            return UNREADABLE_PATH_MARKER, ActionClass.PROTECTED
         return UNREADABLE_PATH_MARKER, ActionClass.SECRET
     if marker is None:
         return None, None
@@ -412,16 +418,17 @@ def _shell_secret_marker(
     ctx = current_tool_context.get()
     workspace = ctx.workspace_dir if ctx is not None else None
 
+    values = " ".join(str(value) for value in env.values()) if env else ""
+
     def scan() -> str | None:
         marker = sensitive_path_in_text(checked_text, workspace=workspace, cwd=workdir)
-        if marker is None and env:
+        if marker is None and values:
             # ``cat "$F"`` with ``env={"F": "~/.ssh/id_rsa"}``: the path is in a
             # value the model chose, not in the command text.
-            values = " ".join(str(value) for value in env.values())
             marker = sensitive_path_in_text(values, workspace=workspace, cwd=workdir)
         return marker
 
-    marker, action = secret_action(scan)
+    marker, action = secret_action(scan, text=f"{checked_text} {values}")
     return checked_text, marker, action
 
 
@@ -2442,47 +2449,46 @@ async def command_permission(
         _restore_approval_elevation(prior)
 
 
-def _cmd_env_action(
-    command: str,
-    env: dict[str, str] | None,
-    action: ActionClass,
-    classify: Callable[[str], ActionClass],
-) -> ActionClass:
-    """*command*'s class once ``cmd.exe`` has expanded the call's own *env* into it.
+#: Classes no mode decides more leniently than ``irreversible``.
+_ABOVE_IRREVERSIBLE: frozenset[ActionClass] = frozenset(
+    {ActionClass.IRREVERSIBLE, ActionClass.SECRET, ActionClass.PROTECTED, ActionClass.MONEY}
+)
+
+
+def _cmd_env_action(command: str, env: dict[str, str] | None, action: ActionClass) -> ActionClass:
+    """*command*'s class once ``cmd.exe`` may have expanded the call's own *env* into it.
 
     Claim: ``cmd.exe`` replaces ``%NAME%`` before it splits the line, so a
-    value the call's own *env* sets is part of the line it runs. Only where
+    value the call's own *env* sets may be part of the line it runs. Only where
     :mod:`agentos.permission_modes_windows` reads the line. A value with a
     character that starts a command, escapes, quotes or names another
-    variable (``& | < > ^ ( ) % ! "`` or a newline), on a line with a ``%``,
-    cannot be read: what a substring (``%X:~2%``) makes of it is not worked
-    out. Otherwise the expanded line (:func:`expand_cmd_variables`, stopped
-    past :data:`MAX_CLASSIFIED_COMMAND_CHARS`, which then asks) is classified
-    too; when it asks, so does *command*. When every value is plain text and
-    no ``%`` is left once they are in, the expanded line is the one
-    ``cmd.exe`` runs: a line that could not be read only for its ``%NAME%``
-    (``cmd /c echo %X%``) takes the expanded line's class.
+    variable (:func:`~agentos.permission_modes_windows.env_value_specials`),
+    on a line with a ``%``, cannot be read: what a substring (``%X:~2%``)
+    makes of it is not worked out. Otherwise the expanded line
+    (:func:`expand_cmd_variables`, stopped past
+    :data:`MAX_CLASSIFIED_COMMAND_CHARS`, which then asks) is classified too,
+    and when it asks, so does *command*.
+
+    This step only ever raises *action*. The expanded line is not the one
+    that runs: on a POSIX host bash runs the line as written, a substring or
+    replacement (``%X:~1%``, ``%X:a=b%``) cuts the value, and under ``/v:on``
+    a ``!X!`` is expanded only when cmd.exe reaches it, after the line's own
+    ``set``.
     """
     if not env or not permission_modes_windows.applies(command):
         return action
-    specials = permission_modes_windows.ENV_VALUE_SPECIALS
-    plain = not any(specials.search(str(value)) for value in env.values())
-    if "%" in command and not plain:
-        return ActionClass.IRREVERSIBLE
+    # A class that asks or refuses more than ``irreversible`` keeps its own.
+    raised = action if action in _ABOVE_IRREVERSIBLE else ActionClass.IRREVERSIBLE
+    specials = permission_modes_windows.env_value_specials(command)
+    if "%" in command and any(specials.search(str(value)) for value in env.values()):
+        return raised
     expanded = permission_modes_windows.expand_cmd_variables(
         command, env, limit=MAX_CLASSIFIED_COMMAND_CHARS
     )
     if expanded is None:
         return action
     if len(expanded) > MAX_CLASSIFIED_COMMAND_CHARS or is_irreversible_command(expanded):
-        return ActionClass.IRREVERSIBLE
-    if (
-        action is ActionClass.IRREVERSIBLE
-        and plain
-        and "%" not in expanded
-        and irreversible_rule(command) == permission_modes_windows.CANNOT_READ
-    ):
-        return classify(expanded)
+        return raised
     return action
 
 
@@ -2501,12 +2507,7 @@ def _command_action(
     # warnlist the owner wrote (``AGENTOS_SAFE_BIN_WARN``) still counts.
     warned = bool(result.needs_approval) and (mode is None or not get_policy().warnlist_is_builtin)
     action = classify_command(command, warned=warned, mode=mode, secret=secret is not None)
-    action = _cmd_env_action(
-        command,
-        env,
-        action,
-        lambda line: classify_command(line, warned=warned, mode=mode, secret=secret is not None),
-    )
+    action = _cmd_env_action(command, env, action)
     if secret is not None:
         return action, f"touches a protected path: {secret}"
     if warned or (result.needs_approval and action is ActionClass.IRREVERSIBLE):
@@ -2688,7 +2689,8 @@ async def _check_exec_approval(
             command,
             workspace=ctx.workspace_dir if ctx is not None else None,
             cwd=workdir,
-        )
+        ),
+        text=command,
     )
     if sensitive is not None and sensitive_action is not None:
         sensitive_verdict = decide(sensitive_action, mode)

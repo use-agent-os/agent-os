@@ -34,6 +34,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, NoReturn
 
+from agentos.permission_modes_windows import (
+    MAX_INVOCATIONS as _MAX_WINDOWS_INVOCATIONS,
+)
 from agentos.permission_modes_windows import names_windows_shell, windows_rule
 
 
@@ -2150,8 +2153,10 @@ def _check_shell_in_arguments(
     for index in range(1, len(words)):
         if names_windows_shell(words[index].text):
             # ``find -exec cmd.exe /c …``: read as ``cmd.exe`` reads it.
-            invocation = [word.text for word in words[index:]]
-            reading.windows_invocations.append((invocation, cmd.stdin_unknown))
+            _record_windows_invocation(words[index:], cmd, reading)
+        elif _COMMAND_STRING.search(words[index].text):
+            # ``su -c '…'``, ``tmux new '…'``, ``watch '…'``: a line it may run.
+            _read_windows_invocations_in(words[index], depth, reading)
         if _shell_name(words[index]) is None:
             if cmd.stdin_unknown and _INTERPRETER.fullmatch(_program_name(words[index])):
                 reading.ask(_CANNOT_READ)
@@ -2166,6 +2171,45 @@ def _check_shell_in_arguments(
             _check_shell(words[index:], cmd, depth, reading)
         if inline or cmd.stdin_unknown:
             return  # a heredoc read, later shell names are still looked at
+
+
+#: An argument that may be a command line of its own: more than one word, or a statement.
+_COMMAND_STRING = re.compile(r"[\s;&|]")
+
+
+def _record_windows_invocation(words: list[_Word], cmd: _Command, reading: _Reading) -> None:
+    """Keep the ``cmd``/``powershell``/``pwsh`` *words* start with, to be read as Windows reads it.
+
+    Fed when a pipe, a redirect, a heredoc or a here-string is its standard
+    input (``cmd.exe <<E``): what it runs is then that input. Past one more
+    than :data:`~agentos.permission_modes_windows.MAX_INVOCATIONS`, which
+    already cannot be read, no more are kept, so a line of shell names costs
+    no more than that many copies.
+    """
+    if len(reading.windows_invocations) > _MAX_WINDOWS_INVOCATIONS:
+        return
+    fed = cmd.stdin_unknown or bool(cmd.inputs)
+    reading.windows_invocations.append(([word.text for word in words], fed))
+
+
+def _read_windows_invocations_in(word: _Word, depth: int, reading: _Reading) -> None:
+    """Keep each Windows shell the command line *word* starts where a command starts.
+
+    Claim: a program the reader does not know may run an argument as a
+    command line (``su -c``, ``sg``, ``tmux new``, ``watch``, ``script -c``,
+    ``expect -c 'spawn …'``). Only the Windows shells found are kept: the
+    rest of that line is not asked about here, so an argument that is only
+    text keeps its class unless a Windows shell starts a command in it.
+    """
+    if depth >= _MAX_PAYLOAD_DEPTH or len(reading.windows_invocations) > _MAX_WINDOWS_INVOCATIONS:
+        return
+    inner = _Reading()
+    try:
+        _read_line(word.text, depth + 1, inner, scratch_cleanup=False)
+    except _UnreadableError:
+        return
+    room = _MAX_WINDOWS_INVOCATIONS + 1 - len(reading.windows_invocations)
+    reading.windows_invocations += inner.windows_invocations[:room]
 
 
 def _check_assignment(word: _Word, cmd: _Command, depth: int, reading: _Reading) -> None:
@@ -2268,7 +2312,7 @@ def _read_command(
     program = core[0]
     name = _program_name(program)
     if names_windows_shell(program.text):
-        reading.windows_invocations.append(([word.text for word in core], cmd.stdin_unknown))
+        _record_windows_invocation(core, cmd, reading)
     if (
         program.unknown
         or (program.tilde and "/" not in program.text)
