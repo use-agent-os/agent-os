@@ -1888,8 +1888,9 @@ class _Reading:
     #: How the command line being read reads one: the same values and
     #: ``"either"`` (:func:`_read_line`).
     line_comments: str = "always"
-    #: Every simple command read, from its program on (:func:`shells_started`).
-    started: list[list[_Word]] = field(default_factory=list)
+    #: Every simple command read, from its program on, and whether a variable
+    #: set for it holds a word filled in at run time (:func:`shells_started`).
+    started: list[tuple[list[_Word], bool]] = field(default_factory=list)
     #: Some text was found that cannot be read (:data:`_CANNOT_READ`), even
     #: if another rule was found first (:func:`shells_started`).
     cannot_read: bool = False
@@ -2477,6 +2478,7 @@ def _read_command(
     args = [word for word in cmd.words if not word.redirect]
     redirects = [word for word in cmd.words if word.redirect]
     core, wrappers, split, assignments = _skip_wrappers(args)
+    env_filled_in = any(_runtime_word(word) for word in assignments)
     if core and _program_name(core[0]) in _DECLARATIONS:
         assignments += [
             word for word in core[1:] if "=" in word.text and not word.text.startswith(("-", "+"))
@@ -2495,7 +2497,7 @@ def _read_command(
         reading.ask(_CANNOT_READ)
     if not core:
         return ""
-    reading.started.append(core)
+    reading.started.append((core, env_filled_in))
     program = core[0]
     name = _program_name(program)
     if (
@@ -2588,8 +2590,8 @@ def _read_line(
     ``"text"`` as text, ``"never"``: a line with a comment in it cannot be
     read, ``"either"``: a line with one is read both ways, each in full,
     ``"zsh"``: as a comment, in a zsh. Any but ``"always"`` is a zsh's,
-    where a line left open at its end, read with ``#`` as a comment, cannot
-    be read (``histchars``).
+    where a line left open at its end, read either way, cannot be read
+    (``histchars``).
     """
     if comments is None:
         comments = reading.comments
@@ -2604,19 +2606,15 @@ def _read_line(
     for each in lexers:
         if whole and each.unterminated:
             raise _UnreadableError
-        if (
-            each.spans_lines
-            and not each.hash_is_text
-            and comments != "always"
-            and reading.zsh_lines
-        ):
+        if each.spans_lines and comments != "always" and reading.zsh_lines:
             # ``histchars`` may have made any character zsh's comment
             # character: a word starting with it hides the rest of the line,
             # so what this reader takes for a quoted string, a continued line
-            # or a heredoc body may be commands to zsh. Read with ``#`` as
-            # text, a line left open after a ``#`` is not: if zsh hides the
-            # line from a word after that ``#``, its next line starts afresh,
-            # as the reading with ``#`` as a comment has read it.
+            # or a heredoc body may be commands to zsh. That holds for the
+            # reading with ``#`` as text too: once another character is the
+            # comment character, zsh reads ``#`` as text, so the line after
+            # one hidden from that character is read by zsh afresh with
+            # ``#`` as text, as neither reading here has read it.
             raise _UnreadableError
         if (each.heredoc_open or each._heredocs) and not (depth == 0 and reading.unfinished):
             raise _UnreadableError
@@ -2811,20 +2809,44 @@ def _shells_started(text: str) -> ShellsStarted:
     if reading.cannot_read:
         return _ANY_SHELL
     found = ShellsStarted()
-    for core in reading.started:
-        found = found | _core_starts(core)
+    for core, env_filled_in in reading.started:
+        found = found | _core_starts(core, env_filled_in=env_filled_in)
     return found
 
 
-#: Programs that run none of their arguments: those that only show text
-#: (:data:`_TEXT_FILTERS`) and builtins that set or test something. A
-#: terminal program or a word filled in at run time among their arguments
-#: starts nothing (:func:`shells_started`).
-_RUNS_NO_ARGUMENT: frozenset[str] = _TEXT_FILTERS | frozenset(
+#: Programs that only show text but run a program an option of theirs names
+#: (``sort --compress-program``, ``man -P``/``--pager``/``-H``/``--html``,
+#: ``rg --pre``): see :func:`_names_a_program`.
+_TEXT_FILTERS_RUNNING_A_PROGRAM: frozenset[str] = frozenset({"sort", "man", "rg"})
+#: Programs that run none of their arguments as a program, whatever they are:
+#: those that only show text (:data:`_TEXT_FILTERS`, but for
+#: :data:`_TEXT_FILTERS_RUNNING_A_PROGRAM`), builtins that set or test
+#: something, and file tools with no option that runs a program. Deliberately
+#: short: a program that runs a script or a build (``npm run``, ``make``,
+#: ``pip``, ``cargo``, ``go``, ``python``), takes a program as an option
+#: value (``tar``, ``rsync``, ``sed``'s ``e``, ``wget``), or runs its
+#: arguments (``docker``, ``ssh``, ``env``, ``flock``, ``timeout``) is not
+#: here, so a word filled in at run time among its arguments still counts.
+_RUNS_NO_ARGUMENT: frozenset[str] = (_TEXT_FILTERS - _TEXT_FILTERS_RUNNING_A_PROGRAM) | frozenset(
     {
         "cd", "pushd", "popd", "export", "local", "declare", "typeset", "readonly",
         "unset", "test", "[", "[[", "read", "mkdir", "rmdir", "touch", "sleep",
         "kill", "wait", "shift", "exit", "return", "true", "false", ":",
+        "cp", "mv", "ln", "rm", "chmod", "chown", "chgrp", "basename", "dirname",
+        "realpath", "readlink", "du", "df", "cmp", "diff", "mktemp",
+    }
+)  # fmt: skip
+#: ``git`` subcommands that run none of their arguments as a program. Not
+#: here: those that take a command (``rebase --exec``, ``bisect run``,
+#: ``submodule foreach``, ``difftool -x``, ``grep -O``), a program to run on
+#: the other side (``fetch``, ``pull``, ``push``, ``clone``, ``ls-remote``,
+#: ``archive``: ``--upload-pack``, ``--receive-pack``, ``--exec``), or set one
+#: (``config``), and an alias, which may run anything.
+_GIT_RUNS_NO_ARGUMENT: frozenset[str] = frozenset(
+    {
+        "add", "commit", "status", "diff", "log", "show", "checkout", "switch",
+        "restore", "branch", "tag", "stash", "reset", "rm", "mv", "init", "blame",
+        "rev-parse", "ls-files", "describe", "shortlog",
     }
 )  # fmt: skip
 
@@ -2834,17 +2856,76 @@ def _runtime_word(word: _Word) -> bool:
     return word.unknown or word.globs or (word.tilde and "/" not in word.text)
 
 
-def _core_starts(core: list[_Word]) -> ShellsStarted:
+def _runs_no_argument(core: list[_Word], *, env_filled_in: bool) -> bool:
+    """Whether the command *core* runs none of its arguments as a program.
+
+    Claim: the program is named plainly, with no directory (``./cp`` may be
+    any script), and is one of :data:`_RUNS_NO_ARGUMENT`, or ``git`` (after
+    any ``-C dir``) with one of :data:`_GIT_RUNS_NO_ARGUMENT` spelled out and
+    no variable set for it at run time (``GIT_EDITOR="$E" git commit``).
+    """
+    program = core[0]
+    if "/" in program.text or _runtime_word(program):
+        return False
+    if program.text != "git":
+        return program.text in _RUNS_NO_ARGUMENT
+    index = 1
+    while index + 1 < len(core) and core[index].text == "-C":
+        index += 2
+    return (
+        not env_filled_in
+        and index < len(core)
+        and not _runtime_word(core[index])
+        and core[index].text in _GIT_RUNS_NO_ARGUMENT
+    )
+
+
+def _names_a_program(core: list[_Word]) -> bool:
+    """Whether an option of a :data:`_TEXT_FILTERS_RUNNING_A_PROGRAM` command names a program.
+
+    Claim: GNU ``sort`` takes any unique start of a long option, and only
+    ``--compress-program`` starts ``--co``; ``man`` runs a pager or browser
+    given by ``-P``/``-H`` (in a cluster too) or ``--pager``/``--html``
+    (counted from ``--pa``/``--ht``, which ``--path`` shares: it counts too);
+    ``rg`` runs ``--pre``'s program. Such a command may start any shell. A
+    word filled in at run time may be any of these options: it counts by
+    itself (:func:`_core_starts`).
+    """
+    name = core[0].text
+    for word in core[1:]:
+        text = word.text
+        if name == "sort" and text.startswith("--co"):
+            return True
+        if name == "rg" and (text == "--pre" or text.startswith("--pre=")):
+            return True
+        if name == "man" and (
+            text.startswith(("--pa", "--ht"))
+            or (text.startswith("-") and not text.startswith("--") and ("P" in text or "H" in text))
+        ):
+            return True
+    return False
+
+
+def _core_starts(core: list[_Word], *, env_filled_in: bool = False) -> ShellsStarted:
     """:func:`shells_started` for one simple command, from its program on."""
     program = core[0]
     name = _program_name(program)
     if name in _TERMINAL_PROGRAMS:
         return _ANY_SHELL
+    if name in _TEXT_FILTERS_RUNNING_A_PROGRAM and _names_a_program(core):
+        # ``man -P tmux``, ``sort --compress-program=…``: any program, read or not.
+        return _ANY_SHELL
     # A program that may run its arguments (``flock x tmux``, ``setarch x
     # "$Z" -i``): a terminal program or a word filled in at run time there
-    # is a program it may run.
-    runs_arguments = name not in _RUNS_NO_ARGUMENT
-    if runs_arguments and any(_program_name(word) in _TERMINAL_PROGRAMS for word in core[1:]):
+    # is a program it may run. A program that only shows text names a shell
+    # or terminal program as text (``man ssh``, ``grep zsh f``).
+    runs_arguments = not _runs_no_argument(core, env_filled_in=env_filled_in)
+    shows_text = name in _TEXT_FILTERS
+    if (
+        runs_arguments
+        and not shows_text
+        and any(_program_name(word) in _TERMINAL_PROGRAMS for word in core[1:])
+    ):
         return _ANY_SHELL
     if name == "set":
         history = any(
@@ -2863,7 +2944,7 @@ def _core_starts(core: list[_Word]) -> ShellsStarted:
         else:
             filled_in = runs_arguments and _runtime_word(word)
         shell = "zsh" if filled_in else _shell_name(word)
-        if shell is not None and (index == 0 or name not in _TEXT_FILTERS):
+        if shell is not None and (index == 0 or filled_in or not shows_text):
             if shell == "zsh":
                 interactive = _zsh_is_interactive(core, index)
                 found = found | ShellsStarted(zsh=True, zsh_interactive=interactive, history=True)

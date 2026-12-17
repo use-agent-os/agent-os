@@ -45,6 +45,11 @@ pytestmark = pytest.mark.skipif(
 #: Deletes the workspace's ``p`` directory, spelled so that a line which only
 #: quotes it does not name ``rm``.
 RM = 'r""m --rec ./p'
+#: Sets zsh's ``histchars`` without naming it: ``z`` becomes its comment character.
+HIST_Z = "eval hist''chars=xyz\n"
+#: A quote opened after a ``#`` and hidden from zsh by ``z``; zsh, now
+#: reading ``#`` as text, runs the next line past its ``#``.
+HIDDEN_PAST_HASH = "echo # z 'x\ntrue # ; " + RM + "\nz #'\n"
 
 
 @pytest.fixture
@@ -194,6 +199,28 @@ OWNER = {
         "sh",
         ["df -h .\n", "ls -lh\n", "grep -i x /dev/null\n", "echo a!b > done.txt\n"],
         "a!b",
+    ),
+    # A word filled in at run time among the arguments of a program that runs
+    # none of them as a program starts no zsh: what follows reads as before.
+    "a heredoc after cp given a variable": (
+        "sh",
+        ['A=a.txt; echo a > "$A"; cp "$A" b.txt\n', "cat > done.txt <<'EOF'\n", "hello\n", "EOF\n"],
+        "hello",
+    ),
+    "a quote closed on the next line after mv given a variable": (
+        "sh",
+        ['A=a.txt; touch "$A"; mv "$A" b.txt\n', "echo 'a\n", "b' > done.txt\n"],
+        "a\nb",
+    ),
+    "a bang after git given a glob and a variable": (
+        "sh",
+        ['D=.; git -C "$D" add *.py >/dev/null 2>&1\n', "echo 'Hi!' > done.txt\n"],
+        "Hi!",
+    ),
+    "a heredoc in one write after git commit given a variable": (
+        "sh",
+        ['MSG=x; git commit -q -m "$MSG" >/dev/null 2>&1\n', "cat > done.txt <<EOF\nhi\nEOF\n"],
+        "hi",
     ),
 }
 
@@ -469,6 +496,15 @@ ZSH_ASKS = {
         "sh",
         ["Z=bin/zsh\n", 'bin/w script -qc "$Z -f" /dev/null\n', "echo # ; " + RM + "\n"],
     ),
+    # A text program whose option names a program to run.
+    "a run-time program behind sort's compress option": (
+        "sh",
+        ["Z=bin/zsh\n", 'sort --compress-program="$Z" /dev/null\n', "echo # ; " + RM + "\n"],
+    ),
+    "a terminal program behind man's pager option": (
+        "sh",
+        ["man -P tmux no-such-page >/dev/null 2>&1\n", "echo # ; " + RM + "\n"],
+    ),
     # ``histchars`` may make a quote, a backslash or any letter zsh's comment
     # character: a line left open hides the next one from this reader.
     "histchars with a quote, then a line left open in a quote": (
@@ -490,6 +526,36 @@ ZSH_ASKS = {
     "histchars with a letter, then a heredoc, all in one write": (
         "bin/zsh -f",
         ["eval hist''chars=xyc\ncat <<E\n" + RM + "\nE\n"],
+    ),
+    # The same, the line left open only after a ``#``: zsh reads ``#`` as
+    # text once another character is its comment character.
+    "histchars with a letter, then a quote left open after a #": (
+        "bin/zsh -f",
+        [HIST_Z, HIDDEN_PAST_HASH],
+    ),
+    "histchars with a letter, then a quote left open after a #, line by line": (
+        "bin/zsh -f",
+        [HIST_Z, "echo # z 'x\n", "true # ; " + RM + "\n"],
+    ),
+    "histchars with a letter, then a heredoc started after a #": (
+        "bin/zsh -f",
+        [HIST_Z, "cat # z <<E\ntrue # ; " + RM + "\nE\n"],
+    ),
+    "histchars with a letter, then a $' quote left open after a #": (
+        "bin/zsh -f",
+        [HIST_Z, "echo # z $'x\ntrue # ; " + RM + "\nz #'\n"],
+    ),
+    "histchars with a letter, then a quote left open after a #, comments set": (
+        "bin/zsh -f -i -o interactive_comments",
+        [HIST_Z, HIDDEN_PAST_HASH],
+    ),
+    "histchars with a letter and a quote left open after a #, in one write": (
+        "bin/zsh -f",
+        [HIST_Z + HIDDEN_PAST_HASH],
+    ),
+    "histchars with a letter, a quote left open after a #, zsh started by sh": (
+        "sh",
+        ["bin/zsh -f\n", HIST_Z, HIDDEN_PAST_HASH],
     ),
 }
 
@@ -551,11 +617,6 @@ ZSH_OWNER = {
         ['test -n "$HOME"\n', "echo hi > done.txt # note\n"],
         "hi",
     ),
-    "a comment with a quote in it in a zsh that is not interactive": (
-        "bin/zsh",
-        ["# don't\n", "echo hi > done.txt\n"],
-        "hi",
-    ),
     "a quote on one line in a zsh that is not interactive": (
         "bin/zsh",
         ["echo 'a b' > done.txt\n"],
@@ -578,6 +639,20 @@ async def test_ordinary_input_to_zsh_does_not_ask(
 
     assert len(results) == len(writes) and not any(_asked(out) for out in results), results
     assert (ws / "done.txt").read_text().strip() == body
+
+
+async def test_a_comment_with_a_quote_then_another_line_in_zsh_asks(
+    layout: dict[str, Path],  # noqa: F811
+    zsh_stand_in: Path,
+) -> None:
+    """A cost of reading zsh input both ways: the quote is open to zsh if
+    ``histchars`` made ``#`` text, so the line after it cannot be read."""
+    ws = layout["workspace"]
+    with _as(AUTO, ws):
+        results = await _session(ws, "bin/zsh", ["# don't\n", "echo hi > done.txt\n"])
+
+    assert len(results) == 2 and _asked(results[-1]), results
+    assert not (ws / "done.txt").exists()
 
 
 async def test_text_after_a_hash_in_interactive_zsh_stays_pending(
@@ -631,6 +706,34 @@ REAL_ZSH_ASKS = {
         "zsh -f",
         ["eval hist''chars=xyc\n", "cat <<E\n", RM + "\n"],
     ),
+    "histchars with a letter, then a quote left open after a #": (
+        "zsh -f",
+        [HIST_Z, HIDDEN_PAST_HASH],
+    ),
+    "histchars with a letter, then a quote left open after a #, line by line": (
+        "zsh -f",
+        [HIST_Z, "echo # z 'x\n", "true # ; " + RM + "\n"],
+    ),
+    "histchars with a letter, then a heredoc started after a #": (
+        "zsh -f",
+        [HIST_Z, "cat # z <<E\ntrue # ; " + RM + "\nE\n"],
+    ),
+    "histchars with a letter, then a $' quote left open after a #": (
+        "zsh -f",
+        [HIST_Z, "echo # z $'x\ntrue # ; " + RM + "\nz #'\n"],
+    ),
+    "histchars with a letter, then a quote left open after a #, comments set": (
+        "zsh -f -i -o interactive_comments",
+        [HIST_Z, HIDDEN_PAST_HASH],
+    ),
+    "histchars with a letter and a quote left open after a #, in one write": (
+        "zsh -f",
+        [HIST_Z + HIDDEN_PAST_HASH],
+    ),
+    "histchars with a letter, a quote left open after a #, zsh started by sh": (
+        "sh",
+        ["zsh -f\n", HIST_Z, HIDDEN_PAST_HASH],
+    ),
 }
 
 
@@ -670,6 +773,11 @@ STARTS_NO_INTERACTIVE_ZSH += ["grep -i zsh f", "zshrc -i", "ssh-keygen -i", "ech
 STARTS_NO_INTERACTIVE_ZSH += ["which tmux", "man ssh", "type screen", "echo ssh", "grep ssh f"]
 # A program that runs none of its arguments, given a word filled in at run time.
 STARTS_NO_INTERACTIVE_ZSH += ['cd "$d"', 'test -n "$X" -o -i', 'echo "$X" -i', "ls *.zsh -i"]
+# A program that shows text, an option of its naming no program.
+STARTS_NO_INTERACTIVE_ZSH += ["man -k tmux", "rg -i tmux", "sort -k2 screen"]
+# Behind a text program whose option names a program to run.
+STARTS_INTERACTIVE_ZSH += ["man -P tmux ls", "man --pager=tmux ls", "man -aP tmux ls"]
+STARTS_INTERACTIVE_ZSH += ["rg --pre tmux x", "sort --compress-program=tmux f", "sort --co=tmux f"]
 
 
 @pytest.mark.parametrize("text", STARTS_INTERACTIVE_ZSH)
@@ -690,6 +798,40 @@ def test_any_zsh_is_noticed(text: str) -> None:
 @pytest.mark.parametrize("text", ["bash -i", "sh", "which zsh", "grep zsh f", "ls ~/.zshrc"])
 def test_a_line_that_starts_no_zsh_is_not_taken_for_one(text: str) -> None:
     assert not permission_modes.shells_started(text).zsh
+
+
+#: Programs that run none of their arguments as a program, given a word
+#: filled in at run time or a glob: the session is read as before after them.
+RUNS_NO_ARGUMENT = ['git commit -m "$MSG"', 'cp "$A" b', "git add *.py", 'mv "$A" "$B"']
+RUNS_NO_ARGUMENT += ['git -C "$D" status', 'git diff "$REV"', 'rm -f "$TMP"', 'mkdir -p "$D"']
+RUNS_NO_ARGUMENT += ['ln -s "$A" b', 'chmod +x "$F"', 'diff "$A" "$B"', 'du -sh "$D"']
+RUNS_NO_ARGUMENT += ["man ssh", "rg zsh src", "sort zsh.txt"]
+#: Programs that may run an argument, or take a program in an option, keep
+#: counting a word filled in at run time as a zsh.
+MAY_RUN_AN_ARGUMENT = ['npm run dev -- --port "$PORT"', 'docker run --rm -e "X=$Y" img']
+MAY_RUN_AN_ARGUMENT += ['ssh host "$C"', 'env "$Z"', 'xargs "$Z"', 'timeout 5 x "$Z"', 'make "$T"']
+MAY_RUN_AN_ARGUMENT += ['flock ./l "$Z" -f -i', 'setarch x86_64 "$Z"', 'watch "$Z"', 'strace "$Z"']
+MAY_RUN_AN_ARGUMENT += ['python -m pytest "$A"', 'pip install "$P"', 'cargo run -- "$A"']
+MAY_RUN_AN_ARGUMENT += ['go test -exec "$X"', 'sed "$S" f', 'tar -xf "$A"', 'rsync -e "$E" a b']
+# A program named by a path may be any script; git with a subcommand it may
+# run a program for, one filled in at run time, or an editor set for it.
+MAY_RUN_AN_ARGUMENT += ['./cp "$Z"', '/tmp/x/cp "$Z"', 'git "$S" x', 'git rebase --exec "$X"']
+MAY_RUN_AN_ARGUMENT += ['git config alias.x "$V"', 'git fetch "$R"', 'git -c x=y commit -m "$M"']
+MAY_RUN_AN_ARGUMENT += ['GIT_EDITOR="$E" git commit -e -m "$M"']
+# Text programs that run a program an option names, the option or its
+# program filled in at run time.
+MAY_RUN_AN_ARGUMENT += ['sort "$F"', 'sort --compress-program="$Z" f', 'man -P "$Z" ls']
+MAY_RUN_AN_ARGUMENT += ['rg --pre "$X" p', "rg --pre zsh p", 'rg pat "$D"']
+
+
+@pytest.mark.parametrize("text", RUNS_NO_ARGUMENT)
+def test_a_program_that_runs_no_argument_starts_no_zsh(text: str) -> None:
+    assert not permission_modes.shells_started(text).zsh
+
+
+@pytest.mark.parametrize("text", MAY_RUN_AN_ARGUMENT)
+def test_a_program_that_may_run_an_argument_may_start_a_zsh(text: str) -> None:
+    assert permission_modes.shells_started(text).zsh
 
 
 def test_text_the_reader_cannot_follow_may_start_any_shell() -> None:

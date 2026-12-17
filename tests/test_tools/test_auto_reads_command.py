@@ -828,12 +828,23 @@ _ZSH_TEXT_LEFT_OPEN: tuple[str, ...] = (
     "eval hist''chars='xy$'\necho $'x\n" + _HIDDEN + "\n'",
     "eval hist''chars=xye\necho hi \"x\n" + _HIDDEN + '\n"',
     "eval hist''chars=xyc\ncat <<F\n" + _HIDDEN + "\nF",
+    # The comment character set to a letter after a ``#``: zsh reads ``#`` as
+    # text then, so the line hidden from the letter leaves zsh at a fresh
+    # line that reads ``#`` as text, while the reading with ``#`` as a
+    # comment has read it as a comment and the reading with ``#`` as text
+    # as quoted text.
+    "eval hist''chars=xyz\necho # z 'x\ntrue # ; " + _HIDDEN + "\nz #'",
+    "eval hist''chars=xyz\ncat # z <<F\ntrue # ; " + _HIDDEN + "\nF",
+    "eval hist''chars=xyz\necho # z $'x\ntrue # ; " + _HIDDEN + "\nz #'",
 )
 ZSH_LINE_LEFT_OPEN: tuple[str, ...] = (
     # As found: a zsh reading a heredoc, and ``eval`` text inside ``zsh -c``.
     "zsh -f <<'E'\neval hist''chars=\\\"xy\\'\\\"\necho hi 'x\nun\"\"link d/a\n'\nE",
     "zsh -f -c \"eval hist''chars=\\\\\\\"xy\\\\'\\\\\\\"; "
     'eval \\"echo hi \'x\nun\\\\\\"\\\\\\"link d/a\n\'\\""',
+    # As found: the comment character set to a letter after a ``#``, in ``$'…'`` text.
+    "zsh -f -c \"eval hist''chars=xyz; eval \\$'echo # z \\\\'x\\\\ntrue # ; "
+    'r\\"\\"m --rec ./p\\\\nz #\\\\\'\'"',
     *("zsh -f -c " + shlex.quote(text) for text in _ZSH_TEXT_LEFT_OPEN),
     *(f"zsh -f <<'E'\n{text}\nE" for text in _ZSH_TEXT_LEFT_OPEN),
     *("sh -c " + shlex.quote("zsh -c " + shlex.quote(text)) for text in _ZSH_TEXT_LEFT_OPEN),
@@ -867,9 +878,10 @@ def test_a_line_left_open_in_another_shells_program_is_read_as_before(text: str)
         ("echo ${x:-a\nb}", CANNOT_READ),
         ("echo a \\\nb", CANNOT_READ),
         ("cat <<E\nb\nE", CANNOT_READ),
-        # Left open only after a ``#``: the next line is read as commands too.
-        ("echo # 'a\nb'", None),
-        ("# don't\nls", None),
+        # Left open only after a ``#``: zsh may read ``#`` as text there
+        # (``histchars``), so the next line may be quoted text to it.
+        ("echo # 'a\nb'", CANNOT_READ),
+        ("# don't\nls", CANNOT_READ),
         ("# don't\nr''m -rf ~/proj", "rm"),
     ],
 )
@@ -1095,7 +1107,9 @@ ADVERSARIAL_FOR_THE_PATTERNS: dict[str, str] = {
 #: each word may start a shell (``shells_started``). Longer input, up to the
 #: most a process may hold unrun (64 KiB), may start any shell.
 @pytest.mark.parametrize(
-    "unit", ["zsh -i #a ", "zsh -o ", "alias a='b # c';", "bash -c 'zsh -i' # x\n", "x zsh "]
+    "unit",
+    ["zsh -i #a ", "zsh -o ", "alias a='b # c';", "bash -c 'zsh -i' # x\n", "x zsh "]
+    + ["git -C a ", "man -a ", "sort -u ", 'cp "$A" '],
 )
 def test_reading_which_shells_input_starts_stays_cheap(unit: str) -> None:
     text = _repeated(unit)
