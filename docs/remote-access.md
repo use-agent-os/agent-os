@@ -938,12 +938,24 @@ gone to another program. Any other zsh (no option, a script, `-c`) reads input
 both ways too. Setting `histchars` can make any character zsh's comment
 character (a quote, a backslash, a letter), which hides the rest of the line
 from a word starting with it, so in any zsh, input with a line left open at its
-end, read with `#` as a comment, asks: a quote or `$'…'` across lines, a
-backslash before the newline, a heredoc. A quote after a `#` keeps the input
-pending until it closes. A program that may run its arguments (any but one that
-only shows text or sets something: `grep`, `which`, `man`, `cd`, `test`) counts
-as starting a zsh when a word filled in at run time is among them, and a
-terminal when one of the programs above is (`flock x tmux`). Input the reader
+end and more text after it asks, whether `#` is read as a comment or as text
+(once another character is the comment character, zsh reads `#` as text): a
+quote or `$'…'` across lines, a backslash before the newline, a heredoc. So in
+a zsh, a comment with a quote in it (`# don't`) followed by more lines asks. A
+quote after a `#` keeps the input pending until it closes. A program that may
+run its arguments counts as starting a zsh when a word filled in at run time
+(a variable, a glob) is among them, and a terminal when one of the programs
+above is (`flock x tmux`). Only a short list of programs is known to run no
+argument as a program: builtins that set or test something (`cd`, `export`,
+`test`), programs that only show text (`grep`, `cat`, `ls`, `echo`, `which`),
+file tools (`cp`, `mv`, `rm`, `ln`, `mkdir`, `chmod`, `diff`, `du`), and `git`
+with a subcommand that takes no command or program (`add`, `commit`, `diff`,
+`log`, `status`, `checkout`, …), named without a directory. Everything else
+counts, `npm run`, `make`, `docker run`, `ssh`, `env` and `timeout` included.
+`sort`, `man` and `rg` show text but run a program an option names
+(`--compress-program`, `-P`/`--pager`, `--pre`): such an option makes the
+command count as starting any shell, and a word filled in at run time among
+their arguments counts. Input the reader
 cannot follow (it asks) may have started any shell, so input after it is read as
 for an interactive zsh. Plain `sh` and bash read comments as before, unless input
 to them started one of these or a one-shot terminal command (`ssh host uptime`,

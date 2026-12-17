@@ -198,7 +198,8 @@ the command line:
     character (a quote, a backslash, a letter), which hides the rest of a
     line from a word starting with it, so in any zsh program a line left
     open at its end (a quote or `$'…'` across lines, a backslash before the
-    newline, a heredoc) cannot be read;
+    newline, a heredoc), whether `#` is read as a comment or as text, cannot
+    be read;
   - `env` sets a name the shell cannot (an exported function,
     `BASH_FUNC_name%%`), an `alias` value ends in a blank, or a variable is
     set to text holding `$(` or a backtick that a later expansion may run;
