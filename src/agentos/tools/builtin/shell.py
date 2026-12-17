@@ -33,6 +33,7 @@ from agentos.gateway.approval_queue import (
 )
 from agentos.permission_modes import (
     ActionClass,
+    CommentRule,
     PermissionMode,
     Verdict,
     classify_command,
@@ -189,6 +190,11 @@ class _BgSession:
     pending: str = ""
     # Input to it so far may have turned history expansion on (``_expands_history``).
     history: bool = False
+    # It is, or input to it started, a zsh that may read its input interactively,
+    # where ``#`` is text unless ``interactive_comments`` is set (``_comment_rule``).
+    zsh: bool = False
+    # Input to it set ``interactive_comments`` in such a zsh (``_comment_rule``).
+    zsh_comments: bool = False
 
 
 @dataclass(frozen=True)
@@ -877,16 +883,59 @@ _HISTORY_ON = re.compile(
 _HISTORY_DESIGNATOR = re.compile(r"(?m)^\^|(?<!\$)!(?![\s=(]|$)|histchars", re.IGNORECASE)
 
 
-def _unrun_input(text: str) -> str:
+#: Text that can start a zsh that reads its input interactively, where a ``#``
+#: at the start of a word is text, not a comment (``setopt
+#: interactive_comments`` turns comments on): zsh (or ``$SHELL``) with an option
+#: cluster holding ``i`` before the next separator, or one it cannot see past
+#: (``-o``/``+o``, a long option, a ``$``), or a program that gives what it runs
+#: a terminal (it may run zsh, or the user's shell). zsh with no option, a
+#: script or ``-c`` and no terminal reads its input with comments on.
+#: Case-sensitive and bounded, as :data:`_HISTORY_ON`.
+_ZSH_INTERACTIVE = re.compile(
+    r"(?:^|[\s;&|(`'\"=/])(?:r?zsh(?:[0-9][0-9.]*)?|\$\{?SHELL\}?\"?)"
+    r"\s(?:(?:[^;&|\n<>]|[<>]&?|&>){0,256}?\s)?(?:-[A-Za-z]*[io]|\+[A-Za-z]*o|--[A-Za-z]|\$)"
+    r"|(?:^|[\s;&|(`'\"=/])(?:script|unbuffer|expect|screen|tmux|ssh|socat)(?=[\s;&|)]|$)"
+)
+#: Text that turns ``interactive_comments`` on in zsh: ``setopt
+#: interactive_comments`` (zsh ignores case and ``_`` in option names), ``-o``
+#: or ``--`` with that name, or ``set``/zsh given ``-k``. Only ever makes input
+#: read both ways (``_comment_rule``), never trusted alone.
+_ZSH_COMMENTS_ON = re.compile(
+    r"(?:\bsetopt\s(?:[^;&|\n]{0,256}?\s)?|\s-o\s*|\s--)"
+    r"(?i:interactive_?comments)\b"
+    r"|(?:\bset|\bzsh)\s(?:[^;&|\n]{0,256}?\s)?-[A-Za-z]*k"
+)
+
+
+def _comment_rule(session: _BgSession, text: str) -> CommentRule:
+    """How the shell in *session* reads a ``#`` at the start of a word in *text*.
+
+    Claim: in a zsh that may be interactive (``session.zsh``, or *text* or its
+    command starting one: :data:`_ZSH_INTERACTIVE`) comments are off, and a
+    line the reader would read with one cannot be read (``"never"``). Once its
+    command or earlier input turned ``interactive_comments`` on
+    (:data:`_ZSH_COMMENTS_ON`), the line is read both ways (``"either"``):
+    that input may have gone to a program other than zsh. Any other shell
+    reads comments as ``sh`` does (``"always"``).
+    """
+    if not (session.zsh or any(_ZSH_INTERACTIVE.search(t) for t in (session.command, text))):
+        return "always"
+    if session.zsh_comments or _ZSH_COMMENTS_ON.search(session.command):
+        return "either"
+    return "never"
+
+
+def _unrun_input(text: str, comments: CommentRule = "always") -> str:
     """What of *text*, written to a shell, it has not run yet.
 
     The shell runs a line once it ends, unless the command on it is still open
     (:func:`~agentos.permission_modes.leaves_shell_waiting`: a quote, a heredoc,
     ``$(``, a backslash continuation): then it waits, and all of it is decided
-    again with the input that closes it.
+    again with the input that closes it. *comments*: how the shell reads a
+    word-initial ``#`` (``_comment_rule``).
     """
     head, newline, tail = text.rpartition("\n")
-    if not newline or leaves_shell_waiting(head + newline):
+    if not newline or leaves_shell_waiting(head + newline, comments=comments):
         return text
     return tail
 
@@ -916,7 +965,8 @@ async def _input_refusal(
     yet is part of it, ``_unrun_input``), so a shell does not run unasked what
     ``exec_command`` would ask about. In a shell that may expand history
     (``_expands_history``) input with a history designator cannot be read, so
-    it asks. Otherwise it asks like a
+    it asks. In a zsh that may be interactive, a ``#`` may not start a comment
+    (``_comment_rule``). Otherwise it asks like a
     command, showing *shown* and the process; with nobody to answer it is
     refused (``_check_exec_approval``). The approval is bound to the process and
     to *kind* (``write``, ``submit`` or ``eof``, with the pending line for
@@ -927,7 +977,13 @@ async def _input_refusal(
     if data and decide(action, mode) is Verdict.ALLOW:
         # Until end of input, a heredoc left open waits for its delimiter.
         unfinished = kind != "eof"
-        action = classify_command(data, warned=False, mode=mode, unfinished=unfinished)
+        action = classify_command(
+            data,
+            warned=False,
+            mode=mode,
+            unfinished=unfinished,
+            comments=_comment_rule(session, data),
+        )
         if _expands_history(session, data) and _HISTORY_DESIGNATOR.search(data):
             action = ActionClass.IRREVERSIBLE
     started_higher = elevation_rank(_context_elevated_mode()) < elevation_rank(session.elevated)
@@ -2228,8 +2284,11 @@ async def process(
             raise ToolError(f"Session stdin is closed: {session.session_id}") from exc
         # What is not run yet and this input are one line to the shell: a
         # switch split over writes (``bash -`` then ``i``) turns history on too.
-        session.history = _expands_history(session, session.pending + write_data)
-        session.pending = _unrun_input(session.pending + write_data)
+        written = session.pending + write_data
+        session.history = _expands_history(session, written)
+        session.zsh = _comment_rule(session, written) != "always"
+        session.zsh_comments = session.zsh_comments or bool(_ZSH_COMMENTS_ON.search(written))
+        session.pending = _unrun_input(written, _comment_rule(session, ""))
         return json.dumps(
             {
                 "status": "written" if action == "write" else "submitted",

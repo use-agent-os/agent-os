@@ -29,9 +29,9 @@ import bisect
 import re
 import shlex
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 
 
 class PermissionMode(StrEnum):
@@ -638,6 +638,15 @@ def _without_scratch_rm(command: str) -> str:
 #: ``eval`` given one, a shell reading its program from a file or a process
 #: substitution, or quoting nested past what is read here.
 _CANNOT_READ = "cannot read what runs"
+#: How a running shell reads a ``#`` at the start of a word in input to it.
+#: ``"always"``: a comment, as in ``sh``, bash and a zsh that is not
+#: interactive. ``"never"``: text, as in interactive zsh, where comments are
+#: off unless ``interactive_comments`` is set; a line the reader would read
+#: with a comment cannot be read. ``"either"``: interactive zsh that may have
+#: set ``interactive_comments`` (input it was given said so, but that input
+#: may have gone to another program): the line is read both ways, and asks
+#: if either reading does.
+CommentRule = Literal["always", "never", "either"]
 #: The rule for ``python3 -c``, ``node -e`` and the like calling a file API that
 #: deletes (:data:`_INLINE_DELETES`).
 _INLINE_PROGRAM_DELETES = "inline program deletes files"
@@ -971,13 +980,21 @@ class _Lexer:
     other than a heredoc, a ``$'…'`` code point) is not checked, and the words
     are not to be trusted. A heredoc's delimiter decides where its body ends,
     so one with a substitution in it is checked in both modes.
+
+    With *hash_is_text*, a ``#`` at the start of a word is text, not a comment,
+    as interactive zsh reads it (:data:`CommentRule`).
     """
 
-    def __init__(self, text: str, *, structure_only: bool = False) -> None:
+    def __init__(
+        self, text: str, *, structure_only: bool = False, hash_is_text: bool = False
+    ) -> None:
         if _BRACE_MARKS.search(text) and not structure_only:
             raise _UnreadableError
         self.text = text
         self.structure_only = structure_only
+        self.hash_is_text = hash_is_text
+        #: A ``#`` at the start of a word was skipped as a comment.
+        self.comments = False
         self._brace_budget = [_BRACE_BUDGET]
         self.i = 0
         self.commands: list[_Command] = []
@@ -1048,7 +1065,8 @@ class _Lexer:
                 self.i += 1
                 closed = True
                 break
-            if word is None and ch == "#":
+            if word is None and ch == "#" and not self.hash_is_text:
+                self.comments = True
                 newline = text.find("\n", self.i)
                 self.i = n if newline < 0 else newline
             elif ch in "<>" or (ch == "&" and text.startswith(">", self.i + 1)):
@@ -1834,6 +1852,9 @@ class _Reading:
     unfinished: bool = False
     #: ``find -exec``-like clauses read so far (:func:`_exec_clauses`).
     exec_clauses: int = 0
+    #: How the top-level line reads a word-initial ``#``: ``"always"`` and
+    #: ``"never"`` as :data:`CommentRule` says, ``"text"`` as ordinary text.
+    comments: str = "always"
 
     def ask(self, rule: str) -> None:
         if self.rule is None:
@@ -1856,7 +1877,9 @@ class _Reading:
 _SHOWN_SEPARATOR: dict[str, str] = {"\n": ";\n", "|&": "|", ")": ";", "": ""}
 
 
-def _read_payload(word: _Word, depth: int, reading: _Reading, *, whole: bool = False) -> None:
+def _read_payload(
+    word: _Word, depth: int, reading: _Reading, *, whole: bool = False, no_comments: bool = False
+) -> None:
     """Read the text a ``bash -c``, ``eval``, ``trap`` or alias runs, as a command line of its own.
 
     Claim: the text the shell is handed is known only if no part of it is
@@ -1864,13 +1887,16 @@ def _read_payload(word: _Word, depth: int, reading: _Reading, *, whole: bool = F
     :data:`_MAX_PAYLOAD_DEPTH` layers deep; otherwise the command cannot be read.
     With *whole*, the text must also close every quote it opens: an alias or
     a ``trap`` action is pasted into other text, where an open quote would
-    join it to what follows.
+    join it to what follows. With *no_comments* (an interactive zsh's
+    program), text with a comment in it cannot be read.
     """
     reading.runs_inline_shell = True
     if word.unknown or word.tilde or depth >= _MAX_PAYLOAD_DEPTH:
         reading.ask(_CANNOT_READ)
         return
-    _read_line(word.text, depth + 1, reading, scratch_cleanup=False, whole=whole)
+    _read_line(
+        word.text, depth + 1, reading, scratch_cleanup=False, whole=whole, no_comments=no_comments
+    )
 
 
 def _read_trap(args: list[_Word], depth: int, reading: _Reading) -> None:
@@ -2101,7 +2127,10 @@ def _check_shell(words: list[_Word], cmd: _Command, depth: int, reading: _Readin
     Claim: this reader reads POSIX ``sh`` and bash. A shell with a language of
     its own (:data:`_OTHER_SHELLS`) is read only as ``NAME SCRIPT``, a script
     file named in the text; any other use of it cannot be read. zsh is read
-    as POSIX, except that a word starting with ``=`` is a program's path there.
+    as POSIX, except that a word starting with ``=`` is a program's path there,
+    and that an interactive zsh (:func:`_zsh_is_interactive`) may take a
+    ``#`` at the start of a word as text: its program with a comment in it
+    cannot be read.
     """
     shell = _shell_name(words[0])
     if shell in _OTHER_SHELLS:
@@ -2118,10 +2147,28 @@ def _check_shell(words: list[_Word], cmd: _Command, depth: int, reading: _Readin
     programs, unreadable = _shell_program(words, cmd, alone=alone)
     if unreadable:
         reading.ask(_CANNOT_READ)
+    interactive = shell == "zsh" and _zsh_is_interactive(words)
     for payload in programs:
         if shell == "zsh" and _ZSH_EQUALS.search(payload.text):
             reading.ask(_CANNOT_READ)
-        _read_payload(payload, depth, reading)
+        _read_payload(payload, depth, reading, no_comments=interactive)
+
+
+def _zsh_is_interactive(words: list[_Word]) -> bool:
+    """Whether the zsh *words* start may be interactive, where comments are off by default.
+
+    Claim: its options (:func:`_shell_options`) hold ``i`` in a ``-`` cluster,
+    ``-o``/``+o`` or a long option (which may name ``interactive``), or a word
+    filled in at run time.
+    """
+    end = _shell_options(words)[0]
+    for word in words[1:end]:
+        text = word.text
+        if word.unknown or word.tilde or text.startswith("--"):
+            return True
+        if text.startswith(("-", "+")) and ("i" in text or "o" in text):
+            return True
+    return False
 
 
 def _check_shell_in_arguments(
@@ -2219,8 +2266,14 @@ _FIND_ACTIONS: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir"}
 #: ARGS…`` up to a ``;`` or the end of the command.
 _FDS: frozenset[str] = frozenset({"fd", "fdfind"})
 _FD_ACTIONS: frozenset[str] = frozenset({"-x", "--exec", "-X", "--exec-batch"})
+#: fd's short options that take a value (``-t f``, or joined: ``-tf``).
+_FD_SHORT_WITH_VALUE = frozenset("tedEcjSo")
+#: Where find (``{}``) and fd (``{}``, ``{/}``, ``{//}``, ``{.}``, ``{/.}``)
+#: put the path found in a clause's words.
+_FIND_PLACEHOLDER = re.compile(r"\{\}")
+_FD_PLACEHOLDER = re.compile(r"\{(?:/|//|\.|/\.)?\}")
 #: How many ``-exec``-like clauses one line may hold; more cannot be read.
-_MAX_EXEC_CLAUSES = 64
+_MAX_EXEC_CLAUSES = 16
 
 
 def _filled_in(word: _Word) -> bool:
@@ -2228,67 +2281,88 @@ def _filled_in(word: _Word) -> bool:
     return word.unknown or word.tilde or word.globs or word.process
 
 
+def _fd_action(text: str) -> str:
+    """What fd option word *text* is: ``"action"`` (it starts a clause),
+    ``"joined"`` (``-xrm``, ``--exec=rm``: the program joined to it) or ``""``.
+
+    Claim: in a ``-`` cluster, letters are flags until one takes a value
+    (:data:`_FD_SHORT_WITH_VALUE`): the rest of the word is then that value
+    (``-tx`` is ``--type x``), and ``x``/``X`` there is an action, the word
+    after it its program.
+    """
+    if text in _FD_ACTIONS:
+        return "action"
+    if text.startswith(("--exec=", "--exec-batch=")):
+        return "joined"
+    if not text.startswith("-") or text.startswith("--"):
+        return ""
+    for at, letter in enumerate(text[1:], start=2):
+        if letter in "xX":
+            return "action" if at == len(text) else "joined"
+        if letter in _FD_SHORT_WITH_VALUE:
+            return ""
+    return ""
+
+
 def _exec_clauses(name: str, args: list[_Word], reading: _Reading) -> list[list[_Word]]:
     """The command lines ``find`` (or ``fd``) *args* hand to a program it runs.
 
-    Claim: for ``find``, each of :data:`_FIND_ACTIONS` takes the words after it
-    up to a ``;`` (however quoted: ``\\;``, ``';'``), or up to a ``+`` right after
-    ``{}``, as a program and its arguments; with no such end, the command
-    cannot be read. A word in a clause that is filled in at run time may be
-    that end itself, so an action after one is read as a clause too. For
-    ``fd``, each of :data:`_FD_ACTIONS` (or an option cluster ending in ``x``
-    or ``X``) takes the words after it up to a ``;`` or the end, and the path
-    found after them when they hold no ``{…}`` placeholder; ``--exec=``,
-    or a cluster with ``x``/``X`` and a value joined to it, cannot be read.
-    More than :data:`_MAX_EXEC_CLAUSES` clauses on the line (*reading*) cannot be read.
+    Claim: for ``find``, each of :data:`_FIND_ACTIONS`, wherever it stands,
+    takes the words after it up to a ``;`` (however quoted: ``\\;``,
+    ``';'``), or up to a ``+`` right after ``{}``, as a program and its
+    arguments; with no such end, the command cannot be read. Every action
+    word is read so, also one that may be another test's value (``-name
+    -exec``) or inside another clause. For ``fd``, each of :data:`_FD_ACTIONS`
+    (:func:`_fd_action`) takes the words after it up to a ``;`` or the end, and
+    the path found after them when they hold no ``{…}`` placeholder; a word
+    filled in at run time may be that ``;``, so an action after one is read
+    too. A program joined to its option cannot be read. A word holding the
+    placeholder for the path found (:data:`_FD_PLACEHOLDER`) is filled in at
+    run time. More than :data:`_MAX_EXEC_CLAUSES` clauses on the line
+    (*reading*) cannot be read.
     """
     clauses: list[list[_Word]] = []
 
-    def add(clause: list[_Word]) -> None:
+    def add(clause: list[_Word], placeholder: re.Pattern[str]) -> None:
         reading.exec_clauses += 1
         if reading.exec_clauses > _MAX_EXEC_CLAUSES:
             raise _UnreadableError
-        clauses.append(clause)
+        clauses.append(
+            [replace(w, unknown=True) if placeholder.search(w.text) else w for w in clause]
+        )
 
     if name in _FINDS:
-        i = 0
-        while i < len(args):
-            if args[i].text not in _FIND_ACTIONS:
-                i += 1
-                continue
-            start = j = i + 1
-            resume = -1
-            while j < len(args):
-                text = args[j].text
-                if text == ";" or (text == "+" and j > start and args[j - 1].text == "{}"):
-                    break
-                if resume < 0 and _filled_in(args[j]):
-                    resume = j + 1
-                j += 1
-            else:
-                raise _UnreadableError  # ``-exec`` with no ``;`` or ``{} +`` after it
-            add(args[start:j])
-            i = j + 1 if resume < 0 else resume
+        # Where the clause that starts at each word ends.
+        ends = [len(args)] * (len(args) + 1)
+        for j in range(len(args) - 1, -1, -1):
+            text = args[j].text
+            closes = text == ";" or (text == "+" and j > 0 and args[j - 1].text == "{}")
+            ends[j] = j if closes else ends[j + 1]
+        for i, word in enumerate(args):
+            if word.text in _FIND_ACTIONS:
+                if ends[i + 1] == len(args):
+                    raise _UnreadableError  # ``-exec`` with no ``;`` or ``{} +`` after it
+                add(args[i + 1 : ends[i + 1]], _FIND_PLACEHOLDER)
     elif name in _FDS:
         i = 0
         while i < len(args):
-            text = args[i].text
-            if text.startswith(("--exec=", "--exec-batch=")):
+            kind = _fd_action(args[i].text)
+            if kind == "joined":
                 raise _UnreadableError
-            cluster = text.startswith("-") and not text.startswith("--")
-            if text in _FD_ACTIONS or (cluster and text[-1] in "xX"):
-                j = i + 1
-                while j < len(args) and args[j].text != ";":
-                    j += 1
-                clause = args[i + 1 : j]
-                if not any("{" in word.text for word in clause):
-                    clause = [*clause, _Word(text="{}")]  # fd adds the path found
-                add(clause)
-                i = j + 1
+            if kind != "action":
+                i += 1
                 continue
-            if cluster and ("x" in text or "X" in text) and len(text) > 2:
-                raise _UnreadableError  # ``-xrm``: a value joined to the option
-            i += 1
+            j = i + 1
+            resume = -1
+            while j < len(args) and args[j].text != ";":
+                if resume < 0 and _filled_in(args[j]):
+                    resume = j + 1
+                j += 1
+            clause = args[i + 1 : j]
+            if not any(_FD_PLACEHOLDER.search(word.text) for word in clause):
+                clause = [*clause, _Word(text="{}")]  # fd adds the path found
+            add(clause, _FD_PLACEHOLDER)
+            i = j + 1 if resume < 0 else resume
     return [clause for clause in clauses if clause]
 
 
@@ -2414,7 +2488,13 @@ def _read_command(
 
 
 def _read_line(
-    line: str, depth: int, reading: _Reading, *, scratch_cleanup: bool, whole: bool = False
+    line: str,
+    depth: int,
+    reading: _Reading,
+    *,
+    scratch_cleanup: bool,
+    whole: bool = False,
+    no_comments: bool = False,
 ) -> None:
     """Add every simple command of *line* to *reading*, joined as the line joins them.
 
@@ -2423,9 +2503,16 @@ def _read_line(
     there, and what it runs then is not read here. Only the top-level line of
     an *unfinished* reading may leave one open, since the shell runs none of
     it yet and it is read again whole.
+
+    With *no_comments*, or at the top level of a reading whose comments are
+    ``"never"`` (:data:`CommentRule`), a line with a comment in it cannot be
+    read; with ``"text"``, the top-level line reads ``#`` as text.
     """
-    lexer = _Lexer(line)
+    top = depth == 0
+    lexer = _Lexer(line, hash_is_text=top and reading.comments == "text")
     lexer.read()
+    if lexer.comments and (no_comments or (top and reading.comments == "never")):
+        raise _UnreadableError
     if whole and lexer.unterminated:
         raise _UnreadableError
     if (lexer.heredoc_open or lexer._heredocs) and not (depth == 0 and reading.unfinished):
@@ -2454,14 +2541,16 @@ def _scratch_cleanup_is_readable(command: str, reading: _Reading) -> bool:
     return not _SCRATCH_BLIND_SPOTS.search(command) and not reading.runs_inline_shell
 
 
-def _read(command: str, *, unfinished: bool = False) -> tuple[_Reading, bool]:
+def _read(
+    command: str, *, unfinished: bool = False, comments: str = "always"
+) -> tuple[_Reading, bool]:
     """*command* read as the shell runs it, and whether its scratch cleanup is exempt."""
     scratch_cleanup = not _SCRATCH_BLIND_SPOTS.search(command)
-    reading = _Reading(unfinished=unfinished)
+    reading = _Reading(unfinished=unfinished, comments=comments)
     _read_line(command, 0, reading, scratch_cleanup=scratch_cleanup)
     if scratch_cleanup and not _scratch_cleanup_is_readable(command, reading):
         scratch_cleanup = False
-        reading = _Reading(unfinished=unfinished)
+        reading = _Reading(unfinished=unfinished, comments=comments)
         _read_line(command, 0, reading, scratch_cleanup=False)
     return reading, scratch_cleanup
 
@@ -2476,7 +2565,9 @@ def _pattern_rule(text: str) -> str | None:
     return None
 
 
-def irreversible_rule(command: str, *, unfinished: bool = False) -> str | None:
+def irreversible_rule(
+    command: str, *, unfinished: bool = False, comments: CommentRule = "always"
+) -> str | None:
     """Why Auto asks about *command*, or ``None`` when it does not.
 
     The matched :data:`_IRREVERSIBLE_PATTERNS` entry, ``"sql removes data"``
@@ -2491,12 +2582,20 @@ def irreversible_rule(command: str, *, unfinished: bool = False) -> str | None:
     nothing, on a line where the split it rests on can be trusted
     (:func:`_scratch_cleanup_is_readable`); the rest of the line is read as before.
     *unfinished*: *command* is input a running shell has not finished reading
-    (:func:`_read_line`).
+    (:func:`_read_line`). *comments*: how that shell reads a ``#`` at the
+    start of a word (:data:`CommentRule`).
     """
+    if comments == "either":
+        return _rule(command, unfinished, "always") or _rule(command, unfinished, "text")
+    return _rule(command, unfinished, comments)
+
+
+def _rule(command: str, unfinished: bool, comments: str) -> str | None:
+    """:func:`irreversible_rule`, with the top-level line's ``#`` read as *comments* says."""
     if len(command) > MAX_CLASSIFIED_COMMAND_CHARS:
         return "too long to classify"
     try:
-        reading, scratch_cleanup = _read(command, unfinished=unfinished)
+        reading, scratch_cleanup = _read(command, unfinished=unfinished, comments=comments)
     except _UnreadableError:
         return _CANNOT_READ
     rule = _pattern_rule(_without_scratch_rm(command) if scratch_cleanup else command)
@@ -2511,12 +2610,14 @@ def irreversible_rule(command: str, *, unfinished: bool = False) -> str | None:
     return _pattern_rule(shown) or _pattern_rule(separate)
 
 
-def is_irreversible_command(command: str, *, unfinished: bool = False) -> bool:
+def is_irreversible_command(
+    command: str, *, unfinished: bool = False, comments: CommentRule = "always"
+) -> bool:
     """Whether *command* is one Auto still asks about (:func:`irreversible_rule`)."""
-    return irreversible_rule(command, unfinished=unfinished) is not None
+    return irreversible_rule(command, unfinished=unfinished, comments=comments) is not None
 
 
-def leaves_shell_waiting(text: str) -> bool:
+def leaves_shell_waiting(text: str, *, comments: CommentRule = "always") -> bool:
     """Whether a shell that has read *text* is still inside something it started.
 
     Claim: read by the same :class:`_Lexer` as :func:`irreversible_rule`, the
@@ -2527,9 +2628,19 @@ def leaves_shell_waiting(text: str) -> bool:
     *structure_only*: a line that is whole but cannot be classed (``echo
     {1..100000}``) is not waiting, so it is decided once. Fails closed: text
     whose structure the reader cannot follow, or any error, counts as waiting.
+    When *comments* is not ``"always"`` (interactive zsh, :data:`CommentRule`),
+    the text is waiting if it is when read with ``#`` as text or as a comment:
+    a quote after a ``#`` is open to zsh with comments off.
     """
+    if comments != "always" and _waiting(text, hash_is_text=True):
+        return True
+    return _waiting(text, hash_is_text=False)
+
+
+def _waiting(text: str, *, hash_is_text: bool) -> bool:
+    """:func:`leaves_shell_waiting`, with ``#`` read one way."""
     try:
-        lexer = _Lexer(text, structure_only=True)
+        lexer = _Lexer(text, structure_only=True, hash_is_text=hash_is_text)
         lexer.read()
     except Exception:  # noqa: BLE001 — fail closed: keep it all pending
         return True
@@ -2683,6 +2794,7 @@ def classify_command(
     mode: PermissionMode | None,
     secret: bool = False,
     unfinished: bool = False,
+    comments: CommentRule = "always",
 ) -> ActionClass:
     """The action class of a shell command.
 
@@ -2694,12 +2806,13 @@ def classify_command(
     (``AGENTOS_SAFE_BIN_WARN``), because the built-in list is replaced for
     them by the patterns above. *mode* does not change the class; the table
     (:func:`decide`) is where the mode counts. *unfinished*: *command* is
-    input a running shell has not finished reading (:func:`irreversible_rule`).
+    input a running shell has not finished reading (:func:`irreversible_rule`),
+    which reads a word-initial ``#`` as *comments* says (:data:`CommentRule`).
     """
     del mode
     if secret:
         return ActionClass.SECRET
-    if warned or is_irreversible_command(command, unfinished=unfinished):
+    if warned or is_irreversible_command(command, unfinished=unfinished, comments=comments):
         return ActionClass.IRREVERSIBLE
     if not warned and is_read_only_command(command):
         return ActionClass.READ
@@ -2711,6 +2824,7 @@ __all__ = [
     "MAX_CLASSIFIED_COMMAND_CHARS",
     "PUBLIC_MODES",
     "ActionClass",
+    "CommentRule",
     "PermissionMode",
     "Verdict",
     "classify_command",

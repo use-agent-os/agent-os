@@ -372,6 +372,174 @@ async def test_an_ask_about_input_not_yet_run_says_how_to_reset_it(
             await shell.process("kill", session_id=sid)
 
 
+# ── Interactive zsh reads ``#`` as text ──────────────────────────────────────
+#
+# zsh reading its input interactively has comments off unless
+# ``interactive_comments`` is set: ``echo # ; cmd`` runs ``cmd`` there. The
+# sessions below start ``bin/zsh``, a stand-in that is ``sh`` under zsh's name
+# (zsh may not be installed), so what the gate decides is tested on any host
+# and nothing written ever reaches a shell that reads ``#`` as text.
+
+
+@pytest.fixture
+def zsh_stand_in(layout: dict[str, Path]) -> Path:  # noqa: F811
+    """``bin/zsh`` in the workspace: ``sh`` under zsh's name, whatever its options."""
+    path = layout["workspace"] / "bin" / "zsh"
+    path.parent.mkdir()
+    path.write_text("#!/bin/sh\nexec sh\n")
+    path.chmod(0o755)
+    return path
+
+
+ZSH_ASKS = {
+    "a command after a word-initial # in zsh -i": ("bin/zsh -i", ["echo # ; " + RM + "\n"]),
+    "a comment-looking word in zsh -il": ("bin/zsh -il", ["true #;" + RM + "\n"]),
+    "zsh given an option it cannot see past": ("bin/zsh -o x", ["echo # ; " + RM + "\n"]),
+    "zsh -i started by input to sh": ("sh", ["bin/zsh -i\n", "echo # ; " + RM + "\n"]),
+    "zsh -i started in two writes": ("sh", ["bin/zsh -", "i\n", "echo # ; " + RM + "\n"]),
+    "a # inside a substitution": ("bin/zsh -i", ["echo $(echo # ); " + RM + " )\n"]),
+    "a quote opened after a # and closed later, comments set": (
+        "bin/zsh -i -k",
+        ["echo # 'a\n", "'; " + RM + "\n"],
+    ),
+}
+
+
+@pytest.mark.parametrize(("start", "writes"), list(ZSH_ASKS.values()), ids=list(ZSH_ASKS))
+async def test_input_an_interactive_zsh_may_read_another_way_asks(
+    layout: dict[str, Path],  # noqa: F811
+    target: Path,
+    zsh_stand_in: Path,
+    start: str,
+    writes: list[str],
+) -> None:
+    ws = layout["workspace"]
+    with _as(AUTO, ws):
+        results = await _session(ws, start, writes)
+
+    assert len(results) == len(writes), results
+    assert _asked(results[-1]), results
+    assert (target / "f").exists()
+
+
+ZSH_OWNER = {
+    "lines without a comment in zsh -i": ("bin/zsh -i", ["ls\n", "echo hi > done.txt\n"], "hi"),
+    "a # inside a word or quotes in zsh -i": (
+        "bin/zsh -i",
+        ["echo 'a # b' a#b \"$#\" > done.txt\n"],
+        "a # b a#b 0",
+    ),
+    "a comment in a zsh that is not interactive": (
+        "bin/zsh",
+        ["echo hi > done.txt # note\n"],
+        "hi",
+    ),
+    "a comment in a zsh running a script": (
+        "bin/zsh -s",
+        ["echo hi > done.txt # note\n"],
+        "hi",
+    ),
+    "a comment in bash -i": ("bash -i", ["echo hi > done.txt # note\n"], "hi"),
+    "a comment after interactive_comments was set": (
+        "bin/zsh -i",
+        ["setopt interactive_comments 2>/dev/null\n", "echo hi > done.txt # note\n"],
+        "hi",
+    ),
+    "a comment in zsh -i -k": ("bin/zsh -i -k", ["echo hi > done.txt # note\n"], "hi"),
+}
+
+
+@pytest.mark.parametrize(("start", "writes", "body"), list(ZSH_OWNER.values()), ids=list(ZSH_OWNER))
+async def test_ordinary_input_to_zsh_does_not_ask(
+    layout: dict[str, Path],  # noqa: F811
+    zsh_stand_in: Path,
+    start: str,
+    writes: list[str],
+    body: str,
+) -> None:
+    ws = layout["workspace"]
+    with _as(AUTO, ws):
+        results = await _session(ws, start, writes)
+
+    assert len(results) == len(writes) and not any(_asked(out) for out in results), results
+    assert (ws / "done.txt").read_text().strip() == body
+
+
+async def test_text_after_a_hash_in_interactive_zsh_stays_pending(
+    layout: dict[str, Path],  # noqa: F811
+    zsh_stand_in: Path,
+) -> None:
+    """A quote after a ``#`` is open to zsh with comments off: all of it stays pending."""
+    ws = layout["workspace"]
+    with _as(AUTO, ws):
+        sid = await _start("bin/zsh -i -k", ws)
+        try:
+            assert not _asked(await _feed(sid, "echo # 'a\n"))
+            assert shell._bg_sessions[sid].pending == "echo # 'a\n"
+        finally:
+            await shell.process("kill", session_id=sid)
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="needs zsh")
+async def test_a_real_interactive_zsh_is_asked_about(
+    layout: dict[str, Path],  # noqa: F811
+    target: Path,
+) -> None:
+    """zsh itself, interactive with no startup files: the line that would delete asks."""
+    ws = layout["workspace"]
+    with _as(AUTO, ws):
+        results = await _session(ws, "zsh -f -i", ["echo # ; " + RM + "\n"])
+
+    assert _asked(results[-1]), results
+    assert (target / "f").exists()
+
+
+STARTS_INTERACTIVE_ZSH = ["zsh -i", "zsh -il", "/bin/zsh -f -i", "zsh -fi", "zsh5 -i", "rzsh -i"]
+STARTS_INTERACTIVE_ZSH += ["zsh -o interactive", "zsh --interactive", "zsh 2>&1 -i", "zsh $OPTS"]
+STARTS_INTERACTIVE_ZSH += ['"$SHELL" -i', "${SHELL} -i", "script -qc zsh /dev/null", "tmux new zsh"]
+STARTS_INTERACTIVE_ZSH += ["unbuffer zsh", "expect -f x", "ssh -tt host"]
+STARTS_NO_INTERACTIVE_ZSH = ["zsh", "zsh x.zsh", "zsh -c ls", "zsh -s", "bash -i", "sh -i"]
+STARTS_NO_INTERACTIVE_ZSH += ["grep -i zsh f", "zshrc -i", "ssh-keygen -i", "echo $SHELL"]
+
+
+@pytest.mark.parametrize("text", STARTS_INTERACTIVE_ZSH)
+def test_a_zsh_that_may_read_input_interactively_is_noticed(text: str) -> None:
+    assert shell._ZSH_INTERACTIVE.search(text)
+
+
+@pytest.mark.parametrize("text", STARTS_NO_INTERACTIVE_ZSH)
+def test_a_zsh_that_reads_comments_is_not_taken_for_one(text: str) -> None:
+    assert not shell._ZSH_INTERACTIVE.search(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["setopt interactive_comments", "setopt INTERACTIVECOMMENTS", "set -k", "zsh -ik"],
+)
+def test_interactive_comments_turned_on_is_noticed(text: str) -> None:
+    assert shell._ZSH_COMMENTS_ON.search(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "setopt no_interactive_comments",
+        "unsetopt interactive_comments",
+        "echo interactive_comments",
+    ],
+)
+def test_interactive_comments_left_off_is_not_taken_for_on(text: str) -> None:
+    assert not shell._ZSH_COMMENTS_ON.search(text)
+
+
+@pytest.mark.parametrize(
+    ("comments", "waiting"), [("always", False), ("never", True), ("either", True)]
+)
+def test_a_quote_after_a_hash_waits_where_hash_may_be_text(comments: str, waiting: bool) -> None:
+    text = "echo # 'a\n"
+    assert permission_modes.leaves_shell_waiting(text, comments=comments) is waiting  # type: ignore[arg-type]
+
+
 # ── Foreground commands do not read the gateway's input ─────────────────────
 
 

@@ -653,6 +653,21 @@ EXEC_PROGRAM_FILLED_IN: tuple[str, ...] = (
     "fd -x wc \\; -X ~",
     "fd --exec=rm",
     "fd -xrm",
+    # fd: an option that takes a value ends the cluster (``-tx`` is ``--type x``).
+    'fd -tx foo -x "$X"',
+    "fd -Ex . -x $X",
+    'fd -x echo $X -X "$Y"',
+    # An action word that may be another test's value is read too.
+    'find . -name -exec -exec "$X" \\;',
+    'find . -iname -ok -exec "$X" {} \\;',
+    "find . -path -execdir -exec $X \\;",
+    # The path found, put in a shell's program, a ``.`` or ``env -S``.
+    "find . -exec sh -c 'eval {}' \\;",
+    "find . -exec sh -c '. {}' \\;",
+    "find . -exec bash -c '{}' \\;",
+    "find . -exec env -S 'sh -c {}' \\;",
+    "fd -x bash -c '{}'",
+    "fd -x sh -c 'cat {/}'",
 )
 
 #: A clause with no end: find refuses it, and what the line then runs is not read.
@@ -671,6 +686,9 @@ EXEC_PROGRAM_DELETES: tuple[str, ...] = (
     "fd -e tmp -X rm",
     "fd -e tmp --exec r''m",
     "fd -e tmp -x unlink {} \\;",
+    "fd -tx . -x unlink",
+    "fd -x echo $X -X unlink",
+    "find . -name -exec -exec unlink x \\;",
 )
 
 #: Literal programs keep their class.
@@ -689,7 +707,11 @@ EXEC_PROGRAM_ORDINARY: tuple[str, ...] = (
     "fd -e py -x wc -l",
     "fd -e py -X ls -l",
     "fd -tx foo",
+    'fd -tx "$PAT"',
     "fd -e rs --exec cargo fmt -- {} \\;",
+    "fd -e tgz -x tar -xzf {}",
+    "fd -x grep -x foo",
+    "find . -exec tar -xf {} \\;",
 )
 
 
@@ -715,6 +737,61 @@ def test_find_clauses_past_the_limit_cannot_be_read() -> None:
     command = "find . " + "-exec ls {} + " * (permission_modes._MAX_EXEC_CLAUSES + 1)
     assert irreversible_rule(command) == CANNOT_READ
     assert irreversible_rule("find . " + "-exec ls {} + " * 8) is None
+
+
+# ── interactive zsh and ``#`` ────────────────────────────────────────────────
+
+#: An interactive zsh may read a ``#`` at the start of a word as text, so a
+#: program it is handed with a comment in it cannot be read.
+ZSH_INTERACTIVE_COMMENTS: tuple[str, ...] = (
+    "zsh -ic 'echo a # b'",
+    "zsh -i -c 'echo #; r\"\"m -rf ~/proj'",
+    "zsh -fic 'true # x'",
+    "zsh -o interactive -c 'echo # x'",
+    "zsh --interactive -c 'echo # x'",
+    "zsh -i <<'E'\necho # ; r''m -rf ~/proj\nE",
+    "bash -c \"zsh -ic 'echo # x'\"",
+)
+#: The same text in a zsh that is not interactive, or another shell, reads as before.
+ZSH_COMMENTS_AS_BEFORE: tuple[str, ...] = (
+    "zsh -ic 'nvm use'",
+    "zsh -c 'echo a # b'",
+    "zsh -fc 'echo a # b'",
+    "bash -ic 'echo a # b'",
+    "sh -c 'echo a # b'",
+    "zsh -ic 'echo a#b \"#\" $# ${#x}'",
+)
+
+
+@pytest.mark.parametrize("command", ZSH_INTERACTIVE_COMMENTS)
+def test_a_comment_in_an_interactive_zshs_program_asks(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+
+
+@pytest.mark.parametrize("command", ZSH_COMMENTS_AS_BEFORE)
+def test_a_comment_where_zsh_reads_comments_is_read_as_before(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+
+
+@pytest.mark.parametrize(
+    ("line", "never", "either"),
+    [
+        ("echo a # b", CANNOT_READ, None),
+        ("ls -la  # list", CANNOT_READ, None),
+        ("echo # ; r''m -rf ~/proj", CANNOT_READ, "rm"),
+        ("echo $(true # x\n) ; ls", CANNOT_READ, None),
+        ("echo a#b '#' \"#\" $# ${#x}", None, None),
+        ("git status", None, None),
+    ],
+)
+def test_input_to_interactive_zsh_reads_hash_as_its_comment_rule_says(
+    line: str, never: str | None, either: str | None
+) -> None:
+    assert irreversible_rule(line, unfinished=True, comments="never") == never
+    rule = irreversible_rule(line, unfinished=True, comments="either")
+    assert rule == either if either is None else either in (rule or "")
+    # A shell that reads comments, as before.
+    assert irreversible_rule(line, unfinished=True) == _baseline().irreversible_rule(line)
 
 
 # ── cost ─────────────────────────────────────────────────────────────────────
@@ -866,6 +943,12 @@ ADVERSARIAL_FOR_THE_PATTERNS: dict[str, str] = {
     "find -exec clauses with words filled in": "find . " + _repeated("-exec a $X ")[7:],
     "one long find -exec clause": "find . -exec a " + _repeated("$X ")[15:],
     "fd -x clauses": "fd " + _repeated("-x a ; ")[3:],
+    "nested fd -x clauses": "fd " + _repeated("-x fd ")[3:],
+    "nested fd -x clauses under the limit": ("fd " + "-x fd " * 15 + _repeated("a ")[3 + 6 * 15 :]),
+    "nested find -exec clauses under the limit": (
+        "find . " + "-exec find " * 15 + _repeated("a ", " ;")[7 + 11 * 15 :]
+    ),
+    "interactive zsh comments": "zsh -ic '" + _repeated("a # b\n")[9:-1] + "'",
 }
 
 
@@ -1537,15 +1620,19 @@ OWNER_COMMANDS: tuple[str, ...] = (
     "find . -type f -exec chmod 644 {} \\;",
     "find . -exec ls -l {} +",
     "fd -e py -x wc -l",
+    r"find . -name '*.txt' -exec sh -c 'wc -l {}' \;",
 )
 #: The only owner commands that ask now and did not at c50910f2: where the
-#: output goes depends on a command's output, which is not read; and a
-#: subscript is arithmetic, which may run a substitution in the variable's value.
+#: output goes depends on a command's output, which is not read; a
+#: subscript is arithmetic, which may run a substitution in the variable's
+#: value; and find puts the path it found into a shell's program, so a file
+#: name is code there (``"$1"`` with ``_ {}`` after it keeps it data).
 NEW_PROMPTS_ON_OWNER_COMMANDS = frozenset(
     {
         'ls -la > "out-$(date +%F).txt"',
         'echo "$(date)" >> "log-$(date +%F).txt"',
         'echo "${arr[$i]}"',
+        r"find . -name '*.txt' -exec sh -c 'wc -l {}' \;",
     }
 )
 

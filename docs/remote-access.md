@@ -923,7 +923,17 @@ command left open across lines by a quote, heredoc, `$(` or backslash
 continuation), at an elevation no lower than the one the process started at;
 otherwise it asks. In a shell that may expand history (bash, csh or another
 shell started with `-i`, or after `set -H` / `set -o history`), input with a
-history designator (`!…`, a leading `^`) asks. A heredoc whose delimiter is not
+history designator (`!…`, a leading `^`) asks. Interactive zsh reads a `#` at
+the start of a word as text, not a comment, unless `interactive_comments` is
+set: in a zsh that may read its input interactively (`zsh -i`, zsh given `-o`
+or a long option, `$SHELL -i`, or a program that gives what it runs a terminal:
+`script`, `tmux`, `screen`, `expect`, `unbuffer`, `ssh`, `socat`), input with a
+comment in it asks. After `setopt interactive_comments` (or `set -k`, `zsh -k`)
+that input is read both ways, with the `#` as a comment and as text, and asks if
+either reading does, since the line that set it may have gone to another
+program. A quote after such a `#` keeps the input pending until it closes. Plain
+`sh`, bash, and zsh with no option, a script or `-c` read comments as before. A
+heredoc whose delimiter is not
 a plain word (`<<$(…)`, `<< <(…)`) asks, and so does one a command never closes,
 or input still holding one at end of input. A complete line that cannot be
 classed asks once, and the lines after it are decided on their own. Input not yet run is limited to 64 KiB;
