@@ -916,8 +916,9 @@ def _may_start_interactive_zsh(text: str) -> bool:
 
     Claim: the shell's own words say so (:func:`shells_started`: zsh, or a
     program filled in at run time, with ``i``, ``-o`` or a long option among
-    its options, or a terminal program such as ``tmux`` or ``ssh`` as the
-    program), or the text as written does (:data:`_ZSH_INTERACTIVE`).
+    its options, or a terminal program such as ``tmux`` or ``ssh``, as the
+    program or among the arguments of a program that may run them; text it
+    cannot read), or the text as written does (:data:`_ZSH_INTERACTIVE`).
     """
     return shells_started(text).zsh_interactive or bool(_ZSH_INTERACTIVE.search(text))
 
