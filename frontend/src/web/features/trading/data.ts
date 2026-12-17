@@ -85,6 +85,13 @@ const ROOT = 'web-trading'
 /** The prefix of every query on the page: what a write invalidates. */
 export const TRADING_ROOT = ROOT
 
+/**
+ * The orders parked for the owner, read on every page (`WaitingTradesSync`).
+ * Outside the page's prefix: that reader has its own events, and the page's
+ * would make it read twice.
+ */
+export const WAITING_TRADES_KEY = ['web-trading-waiting'] as const
+
 export const TRADING_KEYS = {
   status: [ROOT, 'status'] as const,
   vault: [ROOT, 'vault'] as const,

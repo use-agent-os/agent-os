@@ -28,6 +28,7 @@ import {
   type RuntimeIssue,
 } from '@/lib/runtime-issues'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
+import { useWaitingTrades } from '@/lib/waiting-trades'
 
 export interface AttentionHost extends IssueHost {
   /** A failed update the host tracks itself (the desktop's engine updater). */
@@ -73,12 +74,21 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
   const questions = usePendingQuestions((s) => s.items)
   const dismissed = useDismissedIssues((s) => s.ids)
   const setups = useSetupPending()
+  const trades = useWaitingTrades((s) => s.items)
   const issues = useRuntimeIssues(host)
   const activityItems = useActivityInbox((s) => s.items)
   const hidden = useActivityInbox((s) => s.hidden)
   return useMemo(() => {
     const activity = readableActivity({ items: activityItems, hidden })
-    const items = buildAttentionItems({ approvals, questions, issues, dismissed, setups, activity })
+    const items = buildAttentionItems({
+      approvals,
+      questions,
+      issues,
+      dismissed,
+      setups,
+      trades,
+      activity,
+    })
     return { items, count: attentionCount(items), issues }
-  }, [approvals, questions, issues, dismissed, setups, activityItems, hidden])
+  }, [approvals, questions, issues, dismissed, setups, trades, activityItems, hidden])
 }
