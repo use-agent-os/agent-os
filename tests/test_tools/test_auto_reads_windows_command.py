@@ -1217,10 +1217,59 @@ def test_powershell_code_from_unfed_standard_input_cannot_be_read(command: str) 
     assert irreversible_rule(command) == CANNOT_READ, command
 
 
+@pytest.fixture
+def home_expansion_the_os_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``Path.expanduser`` refusing a NUL, as ``pwd.getpwnam`` does on POSIX.
+
+    Windows does not look the name up: it maps ``~a\\0b`` beside the home
+    directory without raising, so the refusal is simulated, not left to the host.
+    """
+    expanduser = Path.expanduser
+
+    def refusing_expanduser(self: Path) -> Path:
+        if "\0" in str(self):
+            raise ValueError("embedded null byte")
+        return expanduser(self)
+
+    monkeypatch.setattr(Path, "expanduser", refusing_expanduser)
+
+
+@pytest.mark.usefixtures("home_expansion_the_os_refuses")
 def test_home_expansion_of_text_the_os_refuses_falls_back_to_the_text() -> None:
     from agentos.sandbox.sensitive_paths import _expanduser
 
     assert _expanduser("~a\0b/x") == Path("~a\0b/x")
+
+
+@pytest.fixture
+def home_expansion_as_on_windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """``Path.expanduser`` as on Windows: ``~user`` is a sibling of the home dir."""
+    expanduser = Path.expanduser
+
+    def windows_expanduser(self: Path) -> Path:
+        head, _, tail = str(self).partition("/")
+        if head.startswith("~") and head != "~":
+            return tmp_path / head[1:] / tail
+        return expanduser(self)
+
+    monkeypatch.setattr(Path, "expanduser", windows_expanduser)
+
+
+@pytest.mark.parametrize(
+    "expansion", ["host", "home_expansion_the_os_refuses", "home_expansion_as_on_windows"]
+)
+def test_a_home_word_with_a_nul_never_hides_a_protected_path(
+    request: pytest.FixtureRequest, expansion: str
+) -> None:
+    # Whether the host refuses the word or expands it beside the home dir,
+    # the scan returns and still flags the protected path next to it.
+    from agentos.sandbox.sensitive_paths import sensitive_path_in_text
+
+    if expansion != "host":
+        request.getfixturevalue(expansion)
+    assert sensitive_path_in_text("echo ~a\0b/x") is None
+    found = sensitive_path_in_text("cat ~a\0b/x ~/.ssh/id_rsa")
+    assert found is not None and ".ssh" in found, found
 
 
 def test_a_path_the_os_refuses_is_outside_every_root(tmp_path: Path) -> None:
