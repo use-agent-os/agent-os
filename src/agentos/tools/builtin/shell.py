@@ -321,7 +321,7 @@ def _workdir_is_configured_workspace(workdir: str | None) -> bool:
         cwd = Path(workdir).expanduser().resolve(strict=False)
         workspace = Path(workspace_dir).expanduser().resolve(strict=False)
         return cwd == workspace or workspace in cwd.parents
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
@@ -373,16 +373,26 @@ def _has_network_egress(command: str) -> bool:
     return any(token in lowered for token in _NETWORK_EGRESS_TOKENS)
 
 
+#: The marker :func:`secret_action` reports when its scan could not run.
+UNREADABLE_PATH_MARKER = "a path the protected-path check could not read"
+
+
 def secret_action(scan: Callable[[], str | None]) -> tuple[str | None, ActionClass | None]:
     """Run a ``sandbox.sensitive_paths`` marker *scan* and class what it found.
 
     ``(marker, ActionClass.PROTECTED)`` for AgentOS's own vault, operator proof
     and config (refused in every mode), ``(marker, ActionClass.SECRET)`` for any
-    other protected path, ``(None, None)`` for none.
+    other protected path, ``(None, None)`` for none. A scan that raises (the
+    OS refusing the text as a path, say) cannot tell, so it is asked about as
+    a protected path: never a crash, never a pass.
     """
     from agentos.sandbox.sensitive_paths import scan_tiers
 
-    marker, on_floor = scan_tiers(scan)
+    try:
+        marker, on_floor = scan_tiers(scan)
+    except (OSError, RuntimeError, ValueError) as exc:
+        log.warning("sensitive_path_scan_failed", error=type(exc).__name__)
+        return UNREADABLE_PATH_MARKER, ActionClass.SECRET
     if marker is None:
         return None, None
     return marker, ActionClass.PROTECTED if on_floor else ActionClass.SECRET
@@ -519,7 +529,10 @@ def _workspace_lockdown_roots() -> list[Path]:
 
 
 def _path_inside_any_root(path: Path, roots: list[Path]) -> bool:
-    candidate = path.expanduser().resolve(strict=False)
+    try:
+        candidate = path.expanduser().resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return False  # cannot tell where it lands: outside, so lockdown blocks it
     for root in roots:
         try:
             candidate.relative_to(root)
@@ -535,7 +548,13 @@ def _resolve_shell_write_target(raw_target: str, workdir: str | None) -> Path:
     if not path.is_absolute():
         base = Path(workdir).expanduser() if workdir else Path.cwd()
         path = base / path
-    return path.resolve(strict=False)
+    try:
+        return path.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        # A target the OS refuses as a path (an embedded NUL; past 32,767
+        # characters on Windows) is checked as written; a crash here would end
+        # the call instead of the checks after it.
+        return path
 
 
 # ``2>&1``, ``>&2`` and ``>&-`` duplicate or close a descriptor: what follows the

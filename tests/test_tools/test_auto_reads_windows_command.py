@@ -592,7 +592,7 @@ def test_a_reread_variable_the_calls_env_sets_to_plain_text_is_read() -> None:
     assert _env_action("cmd /c %NAME% /s /q C:\\proj", {"NAME": "rd"}) is ActionClass.IRREVERSIBLE
 
 
-@pytest.mark.usefixtures("windows_host", "workspace")
+@pytest.mark.usefixtures("windows_host", "workspace", "paths_too_long_for_windows")
 def test_expanding_the_calls_env_stops_past_the_classified_length() -> None:
     from agentos.permission_modes import MAX_CLASSIFIED_COMMAND_CHARS
     from agentos.permission_modes_windows import expand_cmd_variables
@@ -796,6 +796,111 @@ async def test_input_to_a_background_shell_is_read_as_cmd_on_windows(workspace: 
 
     assert _status(out) == "approval_required", out
     assert (workspace / "build" / "out.o").exists()
+
+
+# ── text the OS refuses as a path ────────────────────────────────────────────
+
+#: Past this many characters Windows refuses a path before it looks at the disk.
+_WINDOWS_PATH_LIMIT = 32_767
+_LONG = "a" * (_WINDOWS_PATH_LIMIT + 1)
+
+
+@pytest.fixture
+def paths_too_long_for_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``Path.resolve`` as on Windows: a path past the limit raises ``ValueError``.
+
+    Windows ``os.stat`` raises "stat: path too long for Windows", and the
+    protected-path checks resolve words of the command and its env.
+    """
+    resolve = Path.resolve
+
+    def windows_resolve(self: Path, strict: bool = False) -> Path:
+        if len(str(self)) > _WINDOWS_PATH_LIMIT:
+            raise ValueError("stat: path too long for Windows")
+        return resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", windows_resolve)
+
+
+@pytest.mark.usefixtures("paths_too_long_for_windows")
+def test_the_protected_path_scan_reads_past_a_path_windows_will_not_stat() -> None:
+    from agentos.sandbox.sensitive_paths import sensitive_path_in_text
+
+    assert sensitive_path_in_text(f"echo /{_LONG}") is None
+    found = sensitive_path_in_text(f"cat /{_LONG} ~/.ssh/id_rsa")
+    assert found is not None and ".ssh" in found, found
+
+
+def test_the_protected_path_scan_reads_past_an_embedded_nul() -> None:
+    from agentos.sandbox.sensitive_paths import sensitive_path_in_text
+
+    assert sensitive_path_in_text("echo /tmp/a\0b") is None
+    found = sensitive_path_in_text("cat /tmp/a\0b ~/.ssh/id_rsa")
+    assert found is not None and ".ssh" in found, found
+
+
+def test_a_protected_path_scan_that_raises_is_asked_about() -> None:
+    def scan() -> str | None:
+        raise ValueError("stat: path too long for Windows")
+
+    assert shell.secret_action(scan) == (shell.UNREADABLE_PATH_MARKER, ActionClass.SECRET)
+
+
+@pytest.mark.usefixtures("windows_host", "paths_too_long_for_windows")
+@pytest.mark.parametrize(
+    ("command", "env"),
+    [
+        ("echo %X%", {"X": _LONG}),
+        (f"echo ok > {_LONG}", None),
+    ],
+    ids=["expanded", "write-target"],
+)
+async def test_auto_asks_about_a_path_windows_will_not_stat_through_the_shell_tool(
+    workspace: Path, command: str, env: dict[str, str] | None
+) -> None:
+    out = await shell.exec_command(command, workdir=str(workspace), env=env)
+
+    assert _status(out) == "approval_required", out[:300]
+    assert sorted(p.name for p in workspace.iterdir()) == ["build"]
+
+
+@pytest.mark.usefixtures("windows_host", "paths_too_long_for_windows")
+async def test_an_env_value_windows_will_not_stat_keeps_an_ordinary_line_running(
+    workspace: Path,
+) -> None:
+    # No file can be named by it, so it names no protected one: the scan reads
+    # it as text and the line keeps its class.
+    out = await shell.exec_command("echo ok", workdir=str(workspace), env={"X": f"/{_LONG}"})
+
+    assert _status(out) is None, out[:300]
+    assert get_approval_queue().list_pending("exec") == []
+
+
+@pytest.mark.usefixtures("posix_host")
+async def test_a_write_target_with_an_embedded_nul_does_not_crash_the_shell_tool(
+    workspace: Path,
+) -> None:
+    out = await shell.exec_command("echo ok > ./a\0b", workdir=str(workspace))
+
+    assert "ok" not in out.replace("echo ok", ""), out
+    assert sorted(p.name for p in workspace.iterdir()) == ["build"]
+
+
+@pytest.mark.usefixtures("windows_host")
+async def test_auto_asks_when_the_protected_path_scan_raises(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.sandbox import sensitive_paths
+
+    def unreadable(*_args: object, **_kwargs: object) -> str | None:
+        raise ValueError("stat: path too long for Windows")
+
+    monkeypatch.setattr(sensitive_paths, "sensitive_path_in_text", unreadable)
+
+    out = await shell.exec_command("echo ok", workdir=str(workspace))
+
+    assert _status(out) == "approval_required", out
+    assert shell.UNREADABLE_PATH_MARKER in out, out
 
 
 # ── the real cmd.exe (Windows only) ──────────────────────────────────────────
