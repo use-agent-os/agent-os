@@ -129,7 +129,9 @@ _PS_RUNS_BUILT_TEXT = re.compile(
     # A member named by a string at run time: ``[IO.Directory].InvokeMember('Delete', …)``.
     r"|\.\s*invokemember\b"
     # ``Start-Process`` by its .NET name: its arguments are values made at run time.
-    r"|\bprocess\s*\]\s*::\s*start\b"
+    # A ``Process`` made with ``::new()`` or ``New-Object`` is started with ``.Start()``.
+    r"|\bprocess\s*\]\s*::\s*(?:start|new)\b|\bprocessstartinfo\b"
+    r"|\bnew-object\b[^;|\n]*\bdiagnostics\.process\b"
 )
 #: PowerShell commands that make a new name for a command.
 _PS_ALIASES = frozenset({"set-alias", "new-alias", "sal", "nal"})

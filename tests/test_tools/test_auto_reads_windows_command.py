@@ -982,6 +982,8 @@ ROUND_TWO_ASKS_ON_A_WINDOWS_HOST: dict[str, tuple[str, ...]] = {
         _wrapped("[IO.Directory].InvokeMember('GetFiles','InvokeMethod',$null,$null,@('.'))"),
         _wrapped("[Diagnostics.Process]::Start('cmd','/c ver')"),
         _wrapped("[System.Diagnostics.Process]::Start('notepad')"),
+        _wrapped("$p=[Diagnostics.Process]::new(); $p.StartInfo.FileName='cmd'; $p.Start()"),
+        _wrapped("$p=New-Object Diagnostics.Process; $p.Start()"),
     ),
     # F5: on a Windows host, a cmd.exe the POSIX reading finds inside bash -c (WSL).
     "wsl on a windows host": (
@@ -1013,6 +1015,7 @@ def test_a_form_the_second_review_found_asks_on_windows(command: str) -> None:
         _wrapped("Set-Item -Path env:X -Value 1"),
         _wrapped("cmd /c echo user@example.com"),
         _wrapped("[IO.Directory]::GetFiles('.')"),
+        _wrapped("[Diagnostics.Process]::GetCurrentProcess().Id"),
         'bash -c "cmd.exe /c dir"',
     ],
 )
