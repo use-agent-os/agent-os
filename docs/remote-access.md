@@ -926,13 +926,19 @@ shell started with `-i`, or after `set -H` / `set -o history`), input with a
 history designator (`!…`, a leading `^`) asks. Interactive zsh reads a `#` at
 the start of a word as text, not a comment, unless `interactive_comments` is
 set: in a zsh that may read its input interactively (`zsh -i`, zsh given `-o`
-or a long option, `$SHELL -i`, or a program that gives what it runs a terminal:
-`script`, `tmux`, `screen`, `expect`, `unbuffer`, `ssh`, `socat`), input with a
-comment in it asks. After `setopt interactive_comments` (or `set -k`, `zsh -k`)
-that input is read both ways, with the `#` as a comment and as text, and asks if
-either reading does, since the line that set it may have gone to another
-program. A quote after such a `#` keeps the input pending until it closes. Plain
-`sh`, bash, and zsh with no option, a script or `-c` read comments as before. A
+or a long option, `$SHELL -i` or another program filled in at run time, or a
+program that gives what it runs a terminal: `script`, `tmux`, `screen`,
+`expect`, `unbuffer`, `ssh`, `socat`), input with a comment in it asks, and so
+does an alias value with one. The shell and its options are read as the shell
+reads them, quotes and escapes taken out, and a command that only names one
+(`which tmux`, `man ssh`) starts none. After `setopt interactive_comments` (or
+`set -k`, `zsh -k`) that input is read both ways, with the `#` as a comment and
+as text, and asks if either reading does, since the line that set it may have
+gone to another program. Any other zsh (no option, a script, `-c`) reads input
+both ways too: setting `histchars` can make another character its comment
+character, so a line asks if it would with its `#` read as text. A quote after
+such a `#` keeps the input pending until it closes. Plain `sh` and bash read
+comments as before. A
 heredoc whose delimiter is not
 a plain word (`<<$(…)`, `<< <(…)`) asks, and so does one a command never closes,
 or input still holding one at end of input. A complete line that cannot be

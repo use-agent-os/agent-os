@@ -185,13 +185,16 @@ the command line:
   - the program `find -exec` (or `-execdir`, `-ok`, `-okdir`) or `fd -x`/`-X`
     runs is filled in at run time: a variable, a `~`, a glob, braces, or the
     path found itself (`{}`); the path found is put into a shell's `-c` text,
-    `eval`, `.` or `env -S` text (`-exec sh -c 'wc -l {}' \;`; pass it as an
+    `eval` or `env -S` text (`-exec sh -c 'wc -l {}' \;`; pass it as an
     argument instead: `-exec sh -c 'wc -l "$1"' _ {} \;`); a `find` action has
-    no `;` or `{} +` after it; `fd --exec=…` or a program joined to `-x`; or a
-    line holds more than 16 such clauses;
+    no `;` after it (or `{} +`, for `-exec` and `-execdir`); `fd --exec=…` or
+    a program joined to `-x`; or a line holds more than 16 such clauses;
   - an interactive zsh (`zsh -i`, `-o …`, a long option) is handed a program
-    with a comment in it: interactive zsh may read a `#` at the start of a
-    word as text;
+    with a comment in it, or an alias value with one is defined or used where
+    the line itself is read so: interactive zsh may read a `#` at the start of
+    a word as text. Any other zsh program (`zsh -c` text, a heredoc, `eval`
+    text in it) with a comment is read both ways, since setting `histchars`
+    can change zsh's comment character, and asks if either reading does;
   - `env` sets a name the shell cannot (an exported function,
     `BASH_FUNC_name%%`), an `alias` value ends in a blank, or a variable is
     set to text holding `$(` or a backtick that a later expansion may run;

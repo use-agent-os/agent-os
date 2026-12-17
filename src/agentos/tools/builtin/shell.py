@@ -41,6 +41,7 @@ from agentos.permission_modes import (
     irreversible_rule,
     leaves_shell_waiting,
     mode_for_elevation,
+    shells_started,
 )
 from agentos.redact import redact_terminal_output
 from agentos.sandbox.backend.bubblewrap import BubblewrapBackend, build_bwrap_argv
@@ -193,6 +194,9 @@ class _BgSession:
     # It is, or input to it started, a zsh that may read its input interactively,
     # where ``#`` is text unless ``interactive_comments`` is set (``_comment_rule``).
     zsh: bool = False
+    # It is, or input to it started, any zsh: ``histchars`` may change what
+    # starts a comment there (``_comment_rule``).
+    any_zsh: bool = False
     # Input to it set ``interactive_comments`` in such a zsh (``_comment_rule``).
     zsh_comments: bool = False
 
@@ -870,7 +874,9 @@ _MAX_PENDING_INPUT = 64 * 1024
 #: ``df -h`` starts no shell. A match only makes later input with a designator
 #: ask, so an operand taken for an option (``bash x.sh -i``) only asks more.
 #: Words before the option may hold redirections (``bash 2>&1 -i``, ``bash
-#: &>log -i``). They are bounded, which keeps the search linear.
+#: &>log -i``). They are bounded, which keeps the search linear. The text as
+#: written; the shell's own words, quotes taken out, are read by
+#: :func:`_may_expand_history`.
 _HISTORY_ON = re.compile(
     r"(?:^|[\s;&|(`'\"=/])(?:r?ba|da|k|mk|pdk|y|z|t?c|)sh(?:[0-9][0-9.]*)?"
     r"\s(?:(?:[^;&|\n<>]|[<>]&?|&>){0,256}?\s)?-[A-Za-z]*[iH]"
@@ -887,14 +893,12 @@ _HISTORY_DESIGNATOR = re.compile(r"(?m)^\^|(?<!\$)!(?![\s=(]|$)|histchars", re.I
 #: at the start of a word is text, not a comment (``setopt
 #: interactive_comments`` turns comments on): zsh (or ``$SHELL``) with an option
 #: cluster holding ``i`` before the next separator, or one it cannot see past
-#: (``-o``/``+o``, a long option, a ``$``), or a program that gives what it runs
-#: a terminal (it may run zsh, or the user's shell). zsh with no option, a
-#: script or ``-c`` and no terminal reads its input with comments on.
+#: (``-o``/``+o``, a long option, a ``$``). The text as written, a net under
+#: :func:`_may_start_interactive_zsh`, which reads the shell's own words.
 #: Case-sensitive and bounded, as :data:`_HISTORY_ON`.
 _ZSH_INTERACTIVE = re.compile(
     r"(?:^|[\s;&|(`'\"=/])(?:r?zsh(?:[0-9][0-9.]*)?|\$\{?SHELL\}?\"?)"
     r"\s(?:(?:[^;&|\n<>]|[<>]&?|&>){0,256}?\s)?(?:-[A-Za-z]*[io]|\+[A-Za-z]*o|--[A-Za-z]|\$)"
-    r"|(?:^|[\s;&|(`'\"=/])(?:script|unbuffer|expect|screen|tmux|ssh|socat)(?=[\s;&|)]|$)"
 )
 #: Text that turns ``interactive_comments`` on in zsh: ``setopt
 #: interactive_comments`` (zsh ignores case and ``_`` in option names), ``-o``
@@ -907,22 +911,54 @@ _ZSH_COMMENTS_ON = re.compile(
 )
 
 
+def _may_start_interactive_zsh(text: str) -> bool:
+    """Whether *text* may start a zsh that reads its input interactively.
+
+    Claim: the shell's own words say so (:func:`shells_started`: zsh, or a
+    program filled in at run time, with ``i``, ``-o`` or a long option among
+    its options, or a terminal program such as ``tmux`` or ``ssh`` as the
+    program), or the text as written does (:data:`_ZSH_INTERACTIVE`).
+    """
+    return shells_started(text).zsh_interactive or bool(_ZSH_INTERACTIVE.search(text))
+
+
+def _may_expand_history(text: str) -> bool:
+    """Whether *text* may start a shell that expands history, or turn it on.
+
+    Claim: the shell's own words say so (:func:`shells_started`), or the text
+    as written does (:data:`_HISTORY_ON`).
+    """
+    return shells_started(text).history or bool(_HISTORY_ON.search(text))
+
+
+def _zsh_in(session: _BgSession, text: str) -> tuple[bool, bool]:
+    """Whether *session* may be a zsh once it read *text*, and an interactive one."""
+    texts = (session.command, text)
+    interactive = session.zsh or any(_may_start_interactive_zsh(t) for t in texts)
+    zsh = interactive or session.any_zsh or any(shells_started(t).zsh for t in texts)
+    return zsh, interactive
+
+
 def _comment_rule(session: _BgSession, text: str) -> CommentRule:
     """How the shell in *session* reads a ``#`` at the start of a word in *text*.
 
     Claim: in a zsh that may be interactive (``session.zsh``, or *text* or its
-    command starting one: :data:`_ZSH_INTERACTIVE`) comments are off, and a
-    line the reader would read with one cannot be read (``"never"``). Once its
-    command or earlier input turned ``interactive_comments`` on
-    (:data:`_ZSH_COMMENTS_ON`), the line is read both ways (``"either"``):
-    that input may have gone to a program other than zsh. Any other shell
-    reads comments as ``sh`` does (``"always"``).
+    command starting one: :func:`_may_start_interactive_zsh`) comments are
+    off, and a line the reader would read with one cannot be read
+    (``"never"``). Once its command or earlier input turned
+    ``interactive_comments`` on (:data:`_ZSH_COMMENTS_ON`), the line is read
+    both ways (``"either"``): that input may have gone to a program other than
+    zsh. Any other zsh (``session.any_zsh``, or *text* or its command starting
+    one) reads it both ways too: ``histchars`` may have made another character
+    its comment character, and ``#`` text. Any other shell reads comments as
+    ``sh`` does (``"always"``).
     """
-    if not (session.zsh or any(_ZSH_INTERACTIVE.search(t) for t in (session.command, text))):
+    zsh, interactive = _zsh_in(session, text)
+    if not zsh:
         return "always"
-    if session.zsh_comments or _ZSH_COMMENTS_ON.search(session.command):
-        return "either"
-    return "never"
+    if interactive and not (session.zsh_comments or _ZSH_COMMENTS_ON.search(session.command)):
+        return "never"
+    return "either"
 
 
 def _unrun_input(text: str, comments: CommentRule = "always") -> str:
@@ -942,7 +978,7 @@ def _unrun_input(text: str, comments: CommentRule = "always") -> str:
 
 def _expands_history(session: _BgSession, text: str) -> bool:
     """Whether *session* may expand history in *text*: started or switched so."""
-    return session.history or any(_HISTORY_ON.search(t) for t in (session.command, text))
+    return session.history or any(_may_expand_history(t) for t in (session.command, text))
 
 
 async def _input_refusal(
@@ -2286,7 +2322,7 @@ async def process(
         # switch split over writes (``bash -`` then ``i``) turns history on too.
         written = session.pending + write_data
         session.history = _expands_history(session, written)
-        session.zsh = _comment_rule(session, written) != "always"
+        session.any_zsh, session.zsh = _zsh_in(session, written)
         session.zsh_comments = session.zsh_comments or bool(_ZSH_COMMENTS_ON.search(written))
         session.pending = _unrun_input(written, _comment_rule(session, ""))
         return json.dumps(

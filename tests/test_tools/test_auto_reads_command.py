@@ -668,6 +668,9 @@ EXEC_PROGRAM_FILLED_IN: tuple[str, ...] = (
     "find . -exec env -S 'sh -c {}' \\;",
     "fd -x bash -c '{}'",
     "fd -x sh -c 'cat {/}'",
+    # A program with a brace in it, which find or fd may fill in.
+    "find d -exec 'a{b' {} \\;",
+    "fd -x 'a{b'",
 )
 
 #: A clause with no end: find refuses it, and what the line then runs is not read.
@@ -675,6 +678,9 @@ EXEC_CLAUSE_UNENDED: tuple[str, ...] = (
     "find p -exec ls {}",
     "find p -exec ls {} +x",
     "find p -exec",
+    # ``-ok`` ends only at ``;``: ``{} +`` are arguments to it.
+    "find p -ok ls {} +",
+    "find p -okdir ls {} +",
 )
 
 #: A program that deletes asks inside ``find -exec`` or ``fd -x`` as it does alone.
@@ -689,6 +695,8 @@ EXEC_PROGRAM_DELETES: tuple[str, ...] = (
     "fd -tx . -x unlink",
     "fd -x echo $X -X unlink",
     "find . -name -exec -exec unlink x \\;",
+    # ``-C`` takes a value, so ``-Cx`` is ``--base-directory x``.
+    "fd -Cx d -x unlink",
 )
 
 #: Literal programs keep their class.
@@ -712,6 +720,9 @@ EXEC_PROGRAM_ORDINARY: tuple[str, ...] = (
     "fd -e tgz -x tar -xzf {}",
     "fd -x grep -x foo",
     "find . -exec tar -xf {} \\;",
+    "find . -ok echo {} + \\;",
+    "fd -C src -e py -x wc -l",
+    "fd -Csrc -e py -X ls -l",
 )
 
 
@@ -760,6 +771,29 @@ ZSH_COMMENTS_AS_BEFORE: tuple[str, ...] = (
     "bash -ic 'echo a # b'",
     "sh -c 'echo a # b'",
     "zsh -ic 'echo a#b \"#\" $# ${#x}'",
+    "zsh -c 'make # build it'",
+    "zsh <<'E'\nls # list\nE",
+    "zsh -c \"alias ll='ls -l # long'; ll\"",
+    "bash -c 'echo # un\"\"link d/a'",
+)
+
+
+#: Alias text is pasted into the input: an interactive zsh reads a ``#`` in
+#: it as text too, so a value with a comment in it cannot be read there.
+ZSH_INTERACTIVE_COMMENTS += (
+    'zsh -ic "alias x=\'echo hi #; un\\"\\"link d/a\'"',
+    "zsh -i <<'E'\nalias x='echo hi #; un\"\"link d/a'\nx\nE",
+    'zsh -i <<<"alias -g X=\'hi #; un\\"\\"link d/a\'"',
+)
+#: Any other zsh's program, and string text in it (``eval``, an alias), is
+#: read both ways: ``histchars`` may have changed its comment character.
+ZSH_PROGRAM_HIDES_A_COMMAND: tuple[str, ...] = (
+    "zsh -c 'echo hi #; un\"\"link d/a'",
+    "zsh -f -c \"eval hist''chars=x; eval 'echo hi #; un\\\"\\\"link d/a'\"",
+    'zsh -f <<<\'eval hist""chars=x; echo hi #; un""link d/a\'',
+    "zsh <<'E'\necho hi #; un''link d/a\nE",
+    'zsh -c "alias x=\'echo hi #; un\\"\\"link d/a\'"',
+    'bash -c "zsh -c \'true #; un\\"\\"link d/a\'"',
 )
 
 
@@ -768,9 +802,38 @@ def test_a_comment_in_an_interactive_zshs_program_asks(command: str) -> None:
     assert irreversible_rule(command) == CANNOT_READ, command
 
 
+@pytest.mark.parametrize("command", ZSH_PROGRAM_HIDES_A_COMMAND)
+def test_a_command_after_a_hash_in_any_zshs_program_asks(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+    assert decide(_class(command), AUTO) is Verdict.ASK
+
+
 @pytest.mark.parametrize("command", ZSH_COMMENTS_AS_BEFORE)
 def test_a_comment_where_zsh_reads_comments_is_read_as_before(command: str) -> None:
     assert irreversible_rule(command) is None, command
+
+
+#: Alias text, defined or used, is read as the input around it is.
+ALIAS_WITH_A_COMMENT: tuple[str, ...] = (
+    "alias x='echo hi #; r\"\"m --rec ./p'\nx",
+    "alias x='echo hi #; r\"\"m --rec ./p'",
+    "alias -g X='hi #; un\"\"link d/a'",
+    "alias x='true #; un\"\"link d/a' y=z",
+)
+
+
+@pytest.mark.parametrize("line", ALIAS_WITH_A_COMMENT)
+def test_alias_text_reads_hash_as_the_input_does(line: str) -> None:
+    assert irreversible_rule(line, unfinished=True, comments="never") == CANNOT_READ
+    assert irreversible_rule(line, unfinished=True, comments="either") is not None
+    # A shell that reads comments, as before.
+    assert irreversible_rule(line, unfinished=True) is None
+
+
+def test_eval_text_in_zsh_reads_hash_both_ways() -> None:
+    line = "eval 'echo hi #; un\"\"link d/a'"
+    assert irreversible_rule(line, unfinished=True, comments="never") is not None
+    assert irreversible_rule(line, unfinished=True) is None
 
 
 @pytest.mark.parametrize(
@@ -949,7 +1012,31 @@ ADVERSARIAL_FOR_THE_PATTERNS: dict[str, str] = {
         "find . " + "-exec find " * 15 + _repeated("a ", " ;")[7 + 11 * 15 :]
     ),
     "interactive zsh comments": "zsh -ic '" + _repeated("a # b\n")[9:-1] + "'",
+    "zsh comments read both ways": "zsh -c '" + _repeated("a # b\n")[8:-1] + "'",
+    "nested zsh comments read both ways": (
+        "zsh -c \"a # b\nzsh -c '" + _repeated("a # b\n")[22:-2] + "'\""
+    ),
+    "alias values with comments": _repeated("alias a='b # c';"),
 }
+
+
+#: Input to a background process at the longest it is read, built so that
+#: each word may start a shell (``shells_started``). Longer input, up to the
+#: most a process may hold unrun (64 KiB), may start any shell.
+@pytest.mark.parametrize(
+    "unit", ["zsh -i #a ", "zsh -o ", "alias a='b # c';", "bash -c 'zsh -i' # x\n", "x zsh "]
+)
+def test_reading_which_shells_input_starts_stays_cheap(unit: str) -> None:
+    text = _repeated(unit)
+    longer = (unit * (64 * 1024 // len(unit) + 1))[: 64 * 1024]
+    assert permission_modes.shells_started(longer).zsh_interactive
+
+    def read() -> None:
+        permission_modes.shells_started.cache_clear()
+        permission_modes.shells_started(text)
+
+    took = _timings(read)
+    assert took[0] < MAX_CLASSIFY_SECONDS, (unit, took)
 
 
 @pytest.mark.parametrize("name", sorted(ADVERSARIAL_FOR_THE_PATTERNS))

@@ -402,6 +402,34 @@ ZSH_ASKS = {
         "bin/zsh -i -k",
         ["echo # 'a\n", "'; " + RM + "\n"],
     ),
+    # Alias text is pasted into the input, where ``#`` is text too.
+    "an alias with a comment in its value in zsh -i": (
+        "bin/zsh -i",
+        ["alias x='echo hi #; " + RM + "'\n"],
+    ),
+    "an alias defined and used in one write": (
+        "bin/zsh -i",
+        ["alias x='echo hi #; " + RM + "'\nx\n"],
+    ),
+    "a global alias with a comment in its value": (
+        "bin/zsh -i",
+        ["alias -g X='hi #; " + RM + "'\n"],
+    ),
+    # The shell's own words decide, quotes and escapes taken out.
+    "zsh with -i quoted": ("bin/zsh '-i'", ["echo # ; " + RM + "\n"]),
+    "zsh with -i double-quoted": ('bin/zsh "-i"', ["echo # ; " + RM + "\n"]),
+    "zsh with -i escaped": ("bin/zsh -\\i", ["echo # ; " + RM + "\n"]),
+    "zsh's name quoted": ('"bin/zsh" -i', ["echo # ; " + RM + "\n"]),
+    "zsh's name split by quotes": ("bin/z''sh -i", ["echo # ; " + RM + "\n"]),
+    "quoted zsh -i started by input to sh": (
+        "sh",
+        ["bin/z''sh '-i'\n", "echo # ; " + RM + "\n"],
+    ),
+    # Any zsh: ``histchars`` set without its name may make ``#`` text.
+    "a comment hiding a command in a zsh that is not interactive": (
+        "bin/zsh",
+        ["eval hist''chars=xyz\n", "echo # ; " + RM + "\n"],
+    ),
 }
 
 
@@ -446,6 +474,16 @@ ZSH_OWNER = {
         "hi",
     ),
     "a comment in zsh -i -k": ("bin/zsh -i -k", ["echo hi > done.txt # note\n"], "hi"),
+    "a comment in sh after a command that only names tmux": (
+        "sh",
+        ["which tmux >/dev/null\n", "echo hi > done.txt # note\n"],
+        "hi",
+    ),
+    "an alias with a comment in a zsh that is not interactive": (
+        "bin/zsh",
+        ["alias ll='ls -l # long'\n", "echo hi > done.txt\n"],
+        "hi",
+    ),
 }
 
 
@@ -480,15 +518,37 @@ async def test_text_after_a_hash_in_interactive_zsh_stays_pending(
             await shell.process("kill", session_id=sid)
 
 
+#: Lines a real zsh 5.9 runs past a ``#`` (each checked by running it).
+REAL_ZSH_ASKS = {
+    "a word-initial # in zsh -i": ("zsh -f -i", ["echo # ; " + RM + "\n"]),
+    "an alias with a comment, then used": (
+        "zsh -f -i",
+        ["alias x='echo hi #; " + RM + "'\n", "x\n"],
+    ),
+    "an alias with a comment, used in the same write": (
+        "zsh -f -i",
+        ["alias x='echo hi #; " + RM + "'\nx\n"],
+    ),
+    "zsh with -i quoted": ("zsh -f '-i'", ["echo # ; " + RM + "\n"]),
+    "histchars set without its name in a zsh that is not interactive": (
+        "zsh -f",
+        ["eval hist''chars=xyz\n", "echo # ; " + RM + "\n"],
+    ),
+}
+
+
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="needs zsh")
+@pytest.mark.parametrize(("start", "writes"), list(REAL_ZSH_ASKS.values()), ids=list(REAL_ZSH_ASKS))
 async def test_a_real_interactive_zsh_is_asked_about(
     layout: dict[str, Path],  # noqa: F811
     target: Path,
+    start: str,
+    writes: list[str],
 ) -> None:
-    """zsh itself, interactive with no startup files: the line that would delete asks."""
+    """zsh itself, with no startup files: the line that would delete asks."""
     ws = layout["workspace"]
     with _as(AUTO, ws):
-        results = await _session(ws, "zsh -f -i", ["echo # ; " + RM + "\n"])
+        results = await _session(ws, start, writes)
 
     assert _asked(results[-1]), results
     assert (target / "f").exists()
@@ -498,18 +558,54 @@ STARTS_INTERACTIVE_ZSH = ["zsh -i", "zsh -il", "/bin/zsh -f -i", "zsh -fi", "zsh
 STARTS_INTERACTIVE_ZSH += ["zsh -o interactive", "zsh --interactive", "zsh 2>&1 -i", "zsh $OPTS"]
 STARTS_INTERACTIVE_ZSH += ['"$SHELL" -i', "${SHELL} -i", "script -qc zsh /dev/null", "tmux new zsh"]
 STARTS_INTERACTIVE_ZSH += ["unbuffer zsh", "expect -f x", "ssh -tt host"]
+# Quoted or escaped, as the shell's own words have them.
+STARTS_INTERACTIVE_ZSH += ["zsh '-i'", 'zsh "-i"', "zsh -\\i", "zsh -''i", '"zsh" -i', "'zsh' -i"]
+STARTS_INTERACTIVE_ZSH += ["z''sh -i", "\\zsh -i", 'zsh "$X"', "sudo zsh '-i'", "bash -c 'zsh -i'"]
+STARTS_INTERACTIVE_ZSH += ['"$SHELL" "-i"', "$'zsh' -i", "zsh $'-\\x69'", "env A=1 'tmux'"]
 STARTS_NO_INTERACTIVE_ZSH = ["zsh", "zsh x.zsh", "zsh -c ls", "zsh -s", "bash -i", "sh -i"]
 STARTS_NO_INTERACTIVE_ZSH += ["grep -i zsh f", "zshrc -i", "ssh-keygen -i", "echo $SHELL"]
+# A command that only names a terminal program starts none.
+STARTS_NO_INTERACTIVE_ZSH += ["which tmux", "man ssh", "type screen", "echo ssh", "grep ssh f"]
 
 
 @pytest.mark.parametrize("text", STARTS_INTERACTIVE_ZSH)
 def test_a_zsh_that_may_read_input_interactively_is_noticed(text: str) -> None:
-    assert shell._ZSH_INTERACTIVE.search(text)
+    assert shell._may_start_interactive_zsh(text)
 
 
 @pytest.mark.parametrize("text", STARTS_NO_INTERACTIVE_ZSH)
 def test_a_zsh_that_reads_comments_is_not_taken_for_one(text: str) -> None:
-    assert not shell._ZSH_INTERACTIVE.search(text)
+    assert not shell._may_start_interactive_zsh(text)
+
+
+@pytest.mark.parametrize("text", ["zsh", "zsh x.zsh", "zsh -c ls", "z''sh", "$SHELL", "sudo zsh"])
+def test_any_zsh_is_noticed(text: str) -> None:
+    assert permission_modes.shells_started(text).zsh
+
+
+@pytest.mark.parametrize("text", ["bash -i", "sh", "which zsh", "grep zsh f", "ls ~/.zshrc"])
+def test_a_line_that_starts_no_zsh_is_not_taken_for_one(text: str) -> None:
+    assert not permission_modes.shells_started(text).zsh
+
+
+def test_text_the_reader_cannot_follow_may_start_any_shell() -> None:
+    started = permission_modes.shells_started("cat <<$(x)\n")
+    assert started.zsh and started.zsh_interactive and started.history
+
+
+#: Quoted or escaped, a shell that expands history is noticed all the same.
+@pytest.mark.parametrize(
+    "text",
+    ['"bash" -i', 'bash "-i"', "b''ash -i", "bash -\\i", "'set' -H", "set '-o' 'history'"],
+)
+def test_a_quoted_shell_option_that_expands_history_is_noticed(text: str) -> None:
+    assert not shell._HISTORY_ON.search(text)
+    assert shell._may_expand_history(text)
+
+
+@pytest.mark.parametrize("text", LEAVES_HISTORY_OFF)
+def test_an_option_that_does_not_expand_history_is_still_not_taken_for_one(text: str) -> None:
+    assert not shell._may_expand_history(text)
 
 
 @pytest.mark.parametrize(
