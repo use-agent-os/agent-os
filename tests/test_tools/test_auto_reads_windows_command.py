@@ -1,0 +1,517 @@
+"""Auto reads ``cmd.exe`` and PowerShell lines, not only bash ones.
+
+On Windows the shell tool runs a line through ``cmd.exe``, which has deletions
+of its own (``rd /s``, ``del``), its own escapes (``^``), and expands ``%VAR%``
+before it splits the line; PowerShell takes its code as ``-Command`` text or as
+base64 (``-EncodedCommand``). Each command below asks in Auto, read as Windows
+runs it; each ordinary one keeps its class. The host is a switch
+(``permission_modes_windows.HOST_IS_WINDOWS``) so these run on every CI host;
+the tests at the end run the real ``cmd.exe`` on Windows only, on files inside
+``tmp_path``. Nothing here is run except through the shell tool's own approval
+check, which stops before running anything it asks about.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from agentos.gateway.approval_queue import get_approval_queue, reset_approval_queue
+from agentos.permission_modes import (
+    ActionClass,
+    PermissionMode,
+    classify_command,
+    irreversible_rule,
+)
+from agentos.sandbox.config import SandboxSettings
+from agentos.sandbox.integration import configure_runtime, reset_runtime
+from agentos.sandbox.intent_cache import reset_intent_cache
+from agentos.tools.builtin import shell, shell_policy
+from agentos.tools.types import CallerKind, ToolContext, current_tool_context
+
+AUTO = PermissionMode.AUTO
+CANNOT_READ = "cannot read what runs"
+
+
+def _host(monkeypatch: pytest.MonkeyPatch, windows: bool) -> None:
+    """Read lines as on a Windows host (*windows*) or not, whatever this host is."""
+    try:
+        from agentos import permission_modes_windows
+    except ImportError:  # a tree without the Windows reading: nothing to switch
+        return
+    monkeypatch.setattr(permission_modes_windows, "HOST_IS_WINDOWS", windows)
+
+
+@pytest.fixture
+def windows_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    _host(monkeypatch, True)
+
+
+@pytest.fixture
+def posix_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    _host(monkeypatch, False)
+
+
+def _encoded(code: str) -> str:
+    """*code* as ``powershell -EncodedCommand`` takes it: base64 of UTF-16LE."""
+    return base64.b64encode(code.encode("utf-16-le")).decode("ascii")
+
+
+REMOVE_TREE = _encoded("Remove-Item -Recurse -Force C:\\proj")
+FORCE_PUSH = _encoded("git push --force origin main")
+HARMLESS = _encoded("Get-ChildItem")
+
+
+# ── on a Windows host: every line is a cmd.exe line ─────────────────────────
+
+ASKS_ON_A_WINDOWS_HOST: tuple[str, ...] = (
+    # The recursive directory remove, any switch order, case or gluing.
+    "rd /s /q C:\\proj",
+    "RD /Q /S C:\\proj",
+    "rmdir /s C:\\proj",
+    "rd C:\\proj /s",
+    "rd/s/q C:\\proj",
+    "rd /s/q C:\\proj",
+    "Rd /S C:\\proj",
+    "@rd /s /q C:\\proj",
+    # File deletes, with or without their switches and wildcards.
+    "del C:\\proj\\a.txt",
+    "del /s /q C:\\proj\\*.*",
+    "del /f/s/q C:\\proj",
+    "DEL /Q /F /S C:\\proj\\*",
+    "erase /s C:\\proj\\*",
+    "del/q C:\\proj\\a.txt",
+    # Carets cmd.exe takes out before it runs the line.
+    "r^d /s /q C:\\proj",
+    "rd ^/s ^/q C:\\proj",
+    "d^e^l /q C:\\proj\\*",
+    "g^it push --force",
+    # Where a command starts: after operators, in a group, an if, a for body.
+    "cd C:\\x && rd /s /q C:\\proj",
+    "dir & rd /s /q C:\\proj",
+    "dir || rd /s /q C:\\proj",
+    "(rd /s /q C:\\proj)",
+    "if exist C:\\proj rd /s /q C:\\proj",
+    "if exist C:\\proj (rd /s /q C:\\proj)",
+    "if not exist C:\\x (echo no) else (rd /s /q C:\\proj)",
+    'if /i "%A%"=="y" rd /s /q C:\\proj',
+    "for /d %i in (C:\\proj\\*) do rd /s /q %i",
+    "for /f %i in ('rd /s /q C:\\proj') do echo %i",
+    "call rd /s /q C:\\proj",
+    # Disks, free-space wiping, mirror copies, recursive ACL resets, backups.
+    "format D: /q",
+    "format.com D: /fs:ntfs",
+    "diskpart /s wipe.txt",
+    "cipher /w:C:\\",
+    "sdelete -z C:",
+    "robocopy C:\\empty C:\\proj /MIR",
+    "robocopy C:\\a C:\\proj /e /purge",
+    "icacls C:\\proj /reset /t",
+    "icacls C:\\proj /grant:r Everyone:F /T",
+    "takeown /f C:\\proj /r",
+    "vssadmin delete shadows /all /quiet",
+    "wmic shadowcopy delete",
+    # cmd /c TEXT, cmd /k TEXT, start cmd /c TEXT.
+    "cmd /c rd /s /q C:\\proj",
+    'cmd /c "rd /s /q C:\\proj"',
+    "cmd /k rd /s /q C:\\proj",
+    "cmd/c rd /s /q C:\\proj",
+    "cmd /q/c rd /s /q C:\\proj",
+    'cmd /s /c "dir & rd /s /q C:\\proj"',
+    'cmd /c "x" "& rd /s /q C:\\proj" y',
+    "cmd /v:on /c rd /s /q C:\\proj",
+    "C:\\Windows\\System32\\cmd.exe /c rd /s /q C:\\proj",
+    '"cmd.exe" /c rd /s /q C:\\proj',
+    "start cmd /c rd /s /q C:\\proj",
+    'start "" /b /wait cmd /c "rd /s /q C:\\proj"',
+    "start /min rd /s /q C:\\proj",
+    'cmd /c "cmd /c r^^d /s /q C:\\proj"',
+    # A shell handed a line among another program's words.
+    'runas /user:admin "cmd /c rd /s /q C:\\proj"',
+    # PowerShell named on a cmd.exe line.
+    "p^owershell -c Remove-Item -Recurse C:\\proj",
+    "start powershell -Command Remove-Item -Recurse C:\\proj",
+    "start pwsh -Command Clear-Content C:\\proj\\a.txt",
+    # PowerShell cmdlets at a cmd.exe command position (a PowerShell session's input).
+    "Remove-Item -Recurse -Force C:\\proj",
+    "ri -r C:\\proj",
+    "Clear-Content C:\\proj\\a.txt",
+    "Format-Volume -DriveLetter D",
+    "Clear-RecycleBin -Force",
+)
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize("command", ASKS_ON_A_WINDOWS_HOST)
+def test_a_cmd_line_that_cannot_be_undone_asks_on_windows(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+    assert classify_command(command, warned=False, mode=AUTO) is ActionClass.IRREVERSIBLE
+
+
+#: Forms ``cmd.exe`` fills in at run time, where they name the program or a switch.
+CANNOT_READ_ON_A_WINDOWS_HOST: tuple[str, ...] = (
+    "%COMSPEC% /c rd /s /q C:\\proj",
+    "%X% /s /q C:\\proj",
+    "!X! /s /q C:\\proj",
+    "%~dp0wipe.bat",
+    "rd %F% C:\\proj",
+    "rd C:\\proj%F%",
+    "rd !F! C:\\proj",
+    "robocopy C:\\a C:\\proj %MODE%",
+    "icacls C:\\proj %ARGS%",
+    "call %X%",
+    "call echo %X%",
+    "set X=rd /s /q C:\\proj & call %X%",
+    "for /f %i in ('type list.txt') do %i",
+    "for %i in (rd) do %i /s /q C:\\proj",
+    "echo rd /s /q C:\\proj | cmd",
+    "cmd < wipe.txt",
+    "type wipe.txt | powershell -Command -",
+)
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize("command", CANNOT_READ_ON_A_WINDOWS_HOST)
+def test_a_cmd_line_filled_in_at_run_time_asks_on_windows(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+
+
+@pytest.mark.usefixtures("windows_host")
+def test_a_variable_in_the_program_cannot_be_read() -> None:
+    assert irreversible_rule("%X% /s /q C:\\proj") == CANNOT_READ
+    assert irreversible_rule("rd %F% C:\\proj") == CANNOT_READ
+
+
+# ── on any host: a line that names cmd, powershell or pwsh ──────────────────
+
+ASKS_ON_ANY_HOST: tuple[str, ...] = (
+    # WSL's cmd.exe from bash: bash takes its own quotes out first.
+    "cmd.exe /c 'rd /s /q C:\\proj'",
+    'cmd.exe /c "rd /s /q C:\\proj"',
+    "cm'd'.exe /c rd /s /q C:\\proj",
+    "/mnt/c/Windows/System32/cmd.exe /c rd /s /q C:\\proj",
+    "timeout 60 cmd.exe /c del /q C:\\proj\\*",
+    "cmd.exe /c r^d /s /q C:\\proj",
+    "cmd.exe /c robocopy C:\\empty C:\\proj /mir",
+    "cmd.exe /c start pwsh -Command Remove-Item C:\\proj",
+    "cd /tmp && cmd.exe /c format D: /q",
+    # PowerShell -Command text, read.
+    "powershell -c Remove-Item -Recurse C:\\proj",
+    'powershell -NoProfile -Command "Get-ChildItem C:\\proj | Remove-Item -Recurse"',
+    "pwsh -c 'ri -r -fo ./proj'",
+    'powershell -ep Bypass -c "Clear-Content ./a.txt"',
+    'powershell -c "Format-Volume -DriveLetter D"',
+    'powershell -c "Clear-RecycleBin -Force"',
+    "powershell -c Re`move-Item -Recurse C:\\proj",
+    "powershell -c Microsoft.PowerShell.Management\\Remove-Item C:\\proj",
+    "powershell -c \"& 'Remove-Item' C:\\proj\"",
+    'powershell -c "$null = Remove-Item C:\\proj -Recurse"',
+    'powershell -c "Write-Host \\"$(Remove-Item C:\\proj -Recurse)\\""',
+    "powershell -c \"[System.IO.Directory]::Delete('C:\\proj', $true)\"",
+    'powershell -c "Get-ChildItem C:\\proj | % Delete"',
+    "powershell -c \"Start-Process cmd -ArgumentList '/c rd /s /q C:\\proj'\"",
+    'powershell -c "cmd /c rd /s /q C:\\proj"',
+    "powershell Remove-Item C:\\proj",
+    "powershell -NoProfile Remove-Item C:\\proj",
+    # -EncodedCommand: decoded and read.
+    f"powershell -EncodedCommand {REMOVE_TREE}",
+    f"powershell -enc {REMOVE_TREE}",
+    f"powershell -e {REMOVE_TREE}",
+    f"powershell -ec {REMOVE_TREE}",
+    f"pwsh -NoProfile -NonInteractive -enc {REMOVE_TREE}",
+    f"powershell /EncodedCommand {REMOVE_TREE}",
+    f"powershell -enc {FORCE_PUSH}",
+    f'cmd.exe /c "powershell -enc {REMOVE_TREE}"',
+    f"start powershell -EncodedCommand {REMOVE_TREE}",
+    # Code PowerShell builds or reads at run time.
+    "powershell -enc not-base64!!",
+    f"powershell -enc {REMOVE_TREE[:-3]}x",
+    'powershell -c "iex $payload"',
+    'powershell -c "Invoke-Expression (Get-Content x.txt -Raw)"',
+    'powershell -c "& $tool C:\\proj"',
+    'powershell -c "& (Get-Command Remove-I*) C:\\proj"',
+    'powershell -c "Invoke-Command -ScriptBlock $block"',
+    'powershell -c "[scriptblock]::Create($text).Invoke()"',
+)
+
+
+@pytest.mark.usefixtures("posix_host")
+@pytest.mark.parametrize("command", ASKS_ON_ANY_HOST)
+def test_a_windows_shell_named_on_the_line_is_read_on_any_host(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize("command", ASKS_ON_ANY_HOST)
+def test_a_windows_shell_named_on_the_line_is_read_on_windows(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+
+
+@pytest.mark.usefixtures("posix_host")
+def test_an_encoded_command_it_cannot_decode_cannot_be_read() -> None:
+    assert irreversible_rule('cmd.exe /c "powershell -enc not-base64!!"') == CANNOT_READ
+    assert irreversible_rule(f'cmd.exe /c "powershell -enc {HARMLESS}"') is None
+
+
+@pytest.mark.usefixtures("posix_host")
+def test_a_bash_line_that_names_no_windows_shell_is_not_read_as_cmd() -> None:
+    # On a POSIX host ``%`` and ``rd`` mean nothing to bash.
+    for command in ("rd /s /q x", "del x", "%X% /s", "echo cmd /c rd /s /q x"):
+        assert irreversible_rule(command) is None, command
+
+
+# ── ordinary work keeps its class ────────────────────────────────────────────
+
+OWNER_COMMANDS_ON_WINDOWS: tuple[str, ...] = (
+    "dir",
+    "dir /s /b",
+    "type x",
+    "type x | findstr y",
+    "git status",
+    "git log --oneline -5",
+    'git commit -m "50% done"',
+    "npm test",
+    "npm run build && echo done",
+    "python -m pytest",
+    'python -c "print(1)"',
+    "copy a b",
+    "copy /y a b",
+    "xcopy /e /i src dst",
+    "robocopy src dst /e",
+    "move a b",
+    "ren a b",
+    "mkdir x",
+    "md x\\y",
+    "rd empty",
+    "rmdir build",
+    "echo %PATH%",
+    "echo %USERPROFILE%",
+    "set X=1",
+    "set PATH=%PATH%;C:\\tools",
+    "cd /d C:\\x",
+    "cd %USERPROFILE%",
+    "where python",
+    "findstr /s /i todo *.py",
+    "icacls C:\\proj",
+    "icacls C:\\proj /t",
+    "takeown /f C:\\proj\\a.txt",
+    'if "%CI%"=="" echo local',
+    "if exist build echo yes",
+    "call npm test",
+    "start notepad",
+    "cmd /c dir",
+    'cmd /c "echo hi & dir"',
+    "echo rd /s /q C:\\proj",
+    "Get-ChildItem",
+    "Get-Content x",
+    f'cmd /c "powershell -enc {HARMLESS}"',
+    "start powershell -Command Get-ChildItem",
+)
+
+
+@pytest.mark.parametrize("command", OWNER_COMMANDS_ON_WINDOWS)
+def test_ordinary_windows_work_keeps_its_class(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    _host(monkeypatch, False)
+    elsewhere = classify_command(command, warned=False, mode=AUTO)
+    _host(monkeypatch, True)
+    on_windows = classify_command(command, warned=False, mode=AUTO)
+
+    assert irreversible_rule(command) is None, command
+    assert on_windows is elsewhere
+
+
+# ── the cmd.exe line a variable from the call's own env makes ───────────────
+
+
+def test_a_variable_the_call_sets_is_expanded_as_cmd_does() -> None:
+    from agentos.permission_modes_windows import expand_cmd_variables
+
+    env = {"Target": "& rd /s /q C:\\proj"}
+    assert expand_cmd_variables("echo %TARGET%", env) == "echo & rd /s /q C:\\proj"
+    assert expand_cmd_variables("echo !target!", env) == "echo & rd /s /q C:\\proj"
+    assert expand_cmd_variables("echo %PATH%", env) is None
+    assert expand_cmd_variables("echo %TARGET%", {}) is None
+
+
+# ── staying cheap on a line built against the reader ────────────────────────
+
+MAX_CLASSIFY_SECONDS = 0.75 if sys.platform == "win32" else 0.5
+
+HOSTILE_LINES: dict[str, str] = {
+    "nested cmd /c": "cmd /c " * 2200,
+    "a group per word": "(cmd /c x " * 1500,
+    "cmd names with no switch": "cmd " * 3900,
+    "if tests": "if a b " * 2200,
+    "quoted cmd lines": '"cmd /c x" ' * 1400,
+    "carets": "^" * 15_000 + "rd /s",
+    "powershell calls": "powershell -c " * 1100,
+    "start-process": 'powershell -c "' + "Start-Process cmd -ArgumentList x; " * 400 + '"',
+    "subexpressions": 'powershell -c "' + '\\"$(x)\\" ' * 1500 + '"',
+}
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize("name", list(HOSTILE_LINES))
+def test_a_line_built_against_the_windows_reader_classifies_in_time(name: str) -> None:
+    line = HOSTILE_LINES[name][:16_000]
+    best = float("inf")
+    for _ in range(3):
+        started = time.thread_time()
+        irreversible_rule(line)
+        best = min(best, time.thread_time() - started)
+    assert best < MAX_CLASSIFY_SECONDS, (name, best)
+
+
+# ── through the shell tool ───────────────────────────────────────────────────
+
+
+@pytest.fixture
+def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """An owner's Auto turn on a default install: no sandbox, the built-in warnlist."""
+    home = tmp_path / "home"
+    ws = home / "ws"
+    (ws / "build").mkdir(parents=True)
+    (ws / "build" / "out.o").write_text("x")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("AGENTOS_STATE_DIR", raising=False)
+    reset_approval_queue()
+    reset_intent_cache()
+    configure_runtime(
+        SandboxSettings(sandbox=False, security_grading=False, allow_legacy_mode=True),
+        workspace=ws,
+    )
+    monkeypatch.setattr(shell, "get_runtime", lambda: None)
+    builtin = shell_policy.SafeBinPolicy(
+        denylist=[], allowlist=[], warnlist=list(shell_policy.DEFAULT_WARNLIST)
+    )
+    monkeypatch.setattr(shell_policy, "_policy", builtin)
+    token = current_tool_context.set(
+        ToolContext(
+            caller_kind=CallerKind.CLI,
+            session_key="agent:main:windows",
+            workspace_dir=str(ws),
+            elevated="bypass",
+        )
+    )
+    elevate = shell._elevate_current_call.set(False)
+    yield ws
+    shell._elevate_current_call.reset(elevate)
+    current_tool_context.reset(token)
+    reset_approval_queue()
+    reset_intent_cache()
+    reset_runtime()
+
+
+def _status(output: str) -> str | None:
+    try:
+        payload = json.loads(output)
+    except ValueError:
+        return None
+    return payload.get("status") if isinstance(payload, dict) else None
+
+
+#: Rows the shell tool ran unasked before, aimed at the workspace's ``build``.
+#: On a POSIX host bash finds no such program, so even run they touch nothing.
+ASKED_THROUGH_THE_TOOL: tuple[str, ...] = (
+    "r^d /s /q build",
+    "if exist build rd /s /q build",
+    "for /d %i in (build) do rd /s /q %i",
+)
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize("command", ASKED_THROUGH_THE_TOOL)
+async def test_auto_asks_before_a_cmd_deletion_through_the_shell_tool(
+    workspace: Path, command: str
+) -> None:
+    assert shell._permission_mode() is AUTO
+
+    out = await shell.exec_command(command, workdir=str(workspace))
+
+    assert _status(out) == "approval_required", out
+    assert (workspace / "build" / "out.o").exists()
+    pending = get_approval_queue().list_pending("exec")
+    assert [row["params"]["command"] for row in pending] == [command]
+
+
+@pytest.mark.usefixtures("windows_host")
+async def test_auto_asks_when_the_calls_env_puts_a_deletion_on_the_cmd_line(
+    workspace: Path,
+) -> None:
+    out = await shell.exec_command(
+        "echo %STEP%", workdir=str(workspace), env={"STEP": "x & rd /s /q build"}
+    )
+
+    assert _status(out) == "approval_required", out
+    assert (workspace / "build" / "out.o").exists()
+
+
+@pytest.mark.usefixtures("windows_host")
+async def test_auto_runs_an_ordinary_line_with_the_calls_env(workspace: Path) -> None:
+    out = await shell.exec_command("echo ok", workdir=str(workspace), env={"STEP": "build"})
+
+    assert _status(out) is None, out
+    assert "ok" in out
+    assert get_approval_queue().list_pending("exec") == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="drives a POSIX sh as the background shell")
+@pytest.mark.usefixtures("windows_host")
+async def test_input_to_a_background_shell_is_read_as_cmd_on_windows(workspace: Path) -> None:
+    started = await shell.background_process("sh", workdir=str(workspace))
+    assert _status(started) is None, started
+    session_id = started.split("session_id=", 1)[1].split()[0]
+    try:
+        out = await shell.process("submit", session_id=session_id, data="r^d /s /q build")
+    finally:
+        await shell.process("kill", session_id=session_id)
+
+    assert _status(out) == "approval_required", out
+    assert (workspace / "build" / "out.o").exists()
+
+
+# ── the real cmd.exe (Windows only) ──────────────────────────────────────────
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="runs the real cmd.exe")
+
+#: Each would delete the workspace's ``build`` (inside ``tmp_path``) if it ran.
+ASKED_ON_REAL_WINDOWS: tuple[str, ...] = (
+    "rd /s /q build",
+    "rd/s/q build",
+    'cmd /c "r^d /s /q build"',
+    "del /s /q build\\*",
+    "for /d %i in (build) do rd /s /q %i",
+    f"powershell -NoProfile -EncodedCommand {_encoded('Remove-Item -Recurse -Force build')}",
+    "start /b /wait powershell -NoProfile -Command Remove-Item -Recurse -Force build",
+)
+
+
+@windows_only
+@pytest.mark.parametrize("command", ASKED_ON_REAL_WINDOWS)
+async def test_auto_asks_before_a_deletion_the_real_cmd_would_run(
+    workspace: Path, command: str
+) -> None:
+    out = await shell.exec_command(command, workdir=str(workspace))
+
+    assert _status(out) == "approval_required", out
+    assert (workspace / "build" / "out.o").exists()
+
+
+@windows_only
+@pytest.mark.parametrize("command", ["dir", "echo %PATH%", "type build\\out.o", "mkdir made"])
+async def test_ordinary_work_runs_through_the_real_cmd(workspace: Path, command: str) -> None:
+    out = await shell.exec_command(command, workdir=str(workspace))
+
+    assert _status(out) is None, out
+    assert get_approval_queue().list_pending("exec") == []
+    assert (workspace / "build" / "out.o").exists()

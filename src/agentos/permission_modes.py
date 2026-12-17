@@ -19,7 +19,8 @@ the owner". :func:`mode_for_elevation` and :func:`elevation_for_mode` are the
 only place that mapping lives. The public vocabulary (config, CLI, slash
 commands, UI) is :data:`PUBLIC_MODES` and nothing else.
 
-This module imports nothing from the rest of AgentOS, so config models, the
+This module imports nothing from the rest of AgentOS but its Windows reading
+(:mod:`agentos.permission_modes_windows`, which imports nothing), so config models, the
 CLI and the tools layer can all use it.
 """
 
@@ -32,6 +33,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, NoReturn
+
+from agentos.permission_modes_windows import windows_rule
 
 
 class PermissionMode(StrEnum):
@@ -2395,7 +2398,12 @@ def irreversible_rule(command: str, *, unfinished: bool = False) -> str | None:
     shown, separate = reading.text.rstrip(), reading.separate_lines.rstrip()
     if max(len(shown), len(separate)) > MAX_CLASSIFIED_COMMAND_CHARS:
         return "too long to classify"
-    return _pattern_rule(shown) or _pattern_rule(separate)
+    # ``cmd.exe`` and PowerShell (on Windows, or named on the line): it only adds.
+    return (
+        _pattern_rule(shown)
+        or _pattern_rule(separate)
+        or windows_rule(command, pattern_rule=_pattern_rule)
+    )
 
 
 def is_irreversible_command(command: str, *, unfinished: bool = False) -> bool:

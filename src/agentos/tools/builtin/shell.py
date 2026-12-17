@@ -24,6 +24,7 @@ from typing import IO, Any, cast
 
 import structlog
 
+from agentos import permission_modes_windows
 from agentos.gateway.agent_surface import AGENT_TOKEN_ENV, get_agent_surface
 from agentos.gateway.approval_queue import (
     REPOSITORY_COMMAND_SOURCE,
@@ -38,6 +39,7 @@ from agentos.permission_modes import (
     classify_command,
     decide,
     irreversible_rule,
+    is_irreversible_command,
     leaves_shell_waiting,
     mode_for_elevation,
 )
@@ -2420,6 +2422,19 @@ async def command_permission(
         _restore_approval_elevation(prior)
 
 
+def _cmd_env_expands_to_irreversible(command: str, env: dict[str, str] | None) -> bool:
+    """Whether ``cmd.exe`` would run something Auto asks about once *env* is expanded.
+
+    ``cmd.exe`` replaces ``%NAME%`` before it splits the line, so a value the
+    call's own *env* sets (``&`` and a command) is part of the line it runs.
+    Only where :mod:`agentos.permission_modes_windows` reads the line.
+    """
+    if not env or not permission_modes_windows.applies(command):
+        return False
+    expanded = permission_modes_windows.expand_cmd_variables(command, env)
+    return expanded is not None and is_irreversible_command(expanded)
+
+
 def _command_action(
     command: str,
     result: Any,
@@ -2435,6 +2450,8 @@ def _command_action(
     # warnlist the owner wrote (``AGENTOS_SAFE_BIN_WARN``) still counts.
     warned = bool(result.needs_approval) and (mode is None or not get_policy().warnlist_is_builtin)
     action = classify_command(command, warned=warned, mode=mode, secret=secret is not None)
+    if action is not ActionClass.IRREVERSIBLE and _cmd_env_expands_to_irreversible(command, env):
+        action = ActionClass.IRREVERSIBLE
     if secret is not None:
         return action, f"touches a protected path: {secret}"
     if warned or (result.needs_approval and action is ActionClass.IRREVERSIBLE):
