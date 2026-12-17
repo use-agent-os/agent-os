@@ -40,6 +40,7 @@ from starlette.routing import Route
 from agentos.gateway.auth_rate_limit import AuthGuard, retry_after_seconds
 from agentos.gateway.devices import (
     DEVICE_COOKIE,
+    MAX_ASSERTION_SIGNATURE_CHARS,
     SESSION_MAX_MS,
     DevicePairingError,
     DeviceRegistryLockedError,
@@ -169,7 +170,7 @@ def device_pairing_routes(
             return _error(
                 400,
                 "devices.key_format",
-                "This browser's passkey is not a P-256 key. Use a platform passkey "
+                "This browser's passkey is neither a P-256 nor an RSA key. Use a platform passkey "
                 "(Face ID, Touch ID, Windows Hello, a phone).",
             )
         if (
@@ -241,7 +242,7 @@ def device_pairing_routes(
         challenge = _b64decode(body.get("challenge"), max_chars=128)
         authenticator_data = _b64decode(body.get("authenticatorData"), max_chars=2048)
         client_data = _b64decode(body.get("clientDataJSON"), max_chars=8192)
-        signature = _b64decode(body.get("signature"), max_chars=256)
+        signature = _b64decode(body.get("signature"), max_chars=MAX_ASSERTION_SIGNATURE_CHARS)
         registry = get_device_registry()
         found = None
         # The challenge is spent whatever the assertion turns out to be.
