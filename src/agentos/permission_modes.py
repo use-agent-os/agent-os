@@ -34,10 +34,18 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, NoReturn
 
+from agentos import permission_modes_windows
 from agentos.permission_modes_windows import (
     MAX_INVOCATIONS as _MAX_WINDOWS_INVOCATIONS,
 )
-from agentos.permission_modes_windows import names_windows_shell, windows_rule
+from agentos.permission_modes_windows import (
+    TEXT_FILTERS as _WINDOWS_TEXT_FILTERS,
+)
+from agentos.permission_modes_windows import (
+    invokes_windows_shell,
+    names_windows_shell,
+    windows_rule,
+)
 
 
 class PermissionMode(StrEnum):
@@ -2146,12 +2154,17 @@ def _check_shell_in_arguments(
     that input. A ``cmd``, ``powershell`` or ``pwsh`` named there is kept to
     be read as Windows reads it (:attr:`_Reading.windows_invocations`). A
     program that only filters text (:data:`_TEXT_FILTERS`: ``ps aux | grep
-    bash``) runs nothing it names.
+    bash``) runs nothing it names; nor, for the Windows shells it names, does
+    one ``cmd.exe`` runs on a Windows host (:func:`_is_windows_text_filter`).
     """
     if _program_name(words[0]) in _TEXT_FILTERS:
         return
+    # ``dir | findstr cmd`` on Windows: text, not a Windows shell it runs.
+    filters = _is_windows_text_filter(words[0], depth)
     for index in range(1, len(words)):
-        if names_windows_shell(words[index].text):
+        if filters:
+            pass
+        elif names_windows_shell(words[index].text):
             # ``find -exec cmd.exe /c …``: read as ``cmd.exe`` reads it.
             _record_windows_invocation(words[index:], cmd, reading)
         elif _COMMAND_STRING.search(words[index].text):
@@ -2171,6 +2184,21 @@ def _check_shell_in_arguments(
             _check_shell(words[index:], cmd, depth, reading)
         if inline or cmd.stdin_unknown:
             return  # a heredoc read, later shell names are still looked at
+
+
+def _is_windows_text_filter(word: _Word, depth: int) -> bool:
+    """Whether *word* is a Windows text filter (``findstr``, ``find``, ``clip``) ``cmd.exe`` runs.
+
+    Claim: on a Windows host the line itself (*depth* 0) is ``cmd.exe``'s,
+    whose ``find``/``findstr``/``more``/``sort``/``clip`` only read text, so
+    ``dir | findstr cmd`` runs no ``cmd``. Deeper, or on a POSIX host,
+    ``find`` is POSIX ``find``, which runs what ``-exec`` names; ``findstr``
+    and ``clip`` are Windows' own anywhere (through WSL too).
+    """
+    name = re.split(r"[\\/]", word.text)[-1].lower().removesuffix(".exe")
+    if name in ("findstr", "clip"):
+        return True  # Windows-only programs, the same through WSL
+    return not depth and permission_modes_windows.HOST_IS_WINDOWS and name in _WINDOWS_TEXT_FILTERS
 
 
 #: An argument that may be a command line of its own: more than one word, or a statement.
@@ -2201,7 +2229,13 @@ def _read_windows_invocations_in(word: _Word, depth: int, reading: _Reading) -> 
     rest of that line is not asked about here, so an argument that is only
     text keeps its class unless a Windows shell starts a command in it.
     """
-    if depth >= _MAX_PAYLOAD_DEPTH or len(reading.windows_invocations) > _MAX_WINDOWS_INVOCATIONS:
+    if len(reading.windows_invocations) > _MAX_WINDOWS_INVOCATIONS:
+        return
+    if depth >= _MAX_PAYLOAD_DEPTH:
+        if invokes_windows_shell(word.text):
+            # Too deep to read: a Windows shell named there is kept as one
+            # whose input cannot be read, which asks.
+            reading.windows_invocations.append((["cmd"], True))
         return
     inner = _Reading()
     try:

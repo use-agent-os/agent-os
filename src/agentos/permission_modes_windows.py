@@ -101,6 +101,9 @@ _TEXT_FILTERS = frozenset(
     {"echo", "rem", "findstr", "find", "type", "more", "title", "where", "help", "write-host",
      "write-output", "select-string", "sls", "out-host", "write-verbose", "write-debug"}
 )  # fmt: skip
+#: What ``cmd.exe`` runs that only filters text it is piped: a shell name
+#: among their words is text (``dir | findstr cmd``).
+TEXT_FILTERS: frozenset[str] = frozenset({"findstr", "find", "more", "sort", "clip"})
 
 #: PowerShell's Remove-Item, by its names and aliases.
 _PS_REMOVE = frozenset({"remove-item", "ri", "rm", "rmdir", "rd", "del", "erase"})
@@ -131,13 +134,40 @@ _PS_RUNS_BUILT_TEXT = re.compile(
     # ``Start-Process`` by its .NET name: its arguments are values made at run time.
     # A ``Process`` made with ``::new()`` or ``New-Object`` is started with ``.Start()``.
     r"|\bprocess\s*\]\s*::\s*(?:start|new)\b|\bprocessstartinfo\b"
-    r"|\bnew-object\b[^;|\n]*\bdiagnostics\.process\b"
+    # Tokens, not call shapes: a script block from text by any name
+    # (``[System.Management.Automation.ScriptBlock]``, ``[type]'scriptblock'``),
+    # any ``.…Invoke…(`` (``BeginInvoke``, ``InvokeAsync``, ``InvokeReturnAsIs``),
+    # a runspace given text, and the provider API that makes functions. (The
+    # member name is looked ahead once, then taken whole: linear in the line.)
+    r"|\bscriptblock\b|\.\s*(?=\w*invoke)\w++\s*\(|\baddscript\b|\bcreatepipeline\b"
+    r"|\binvokeprovider\b"
+    # ``Diagnostics.Process`` however it is reached (a variable, ``[type]'…'``,
+    # ``[Type]::GetType``, assembly-qualified, a hashtable cast), but for the
+    # calls that only list processes; an instance made by ``Activator``; a
+    # type named at run time.
+    r"|\bdiagnostics\.process\b"
+    r"(?!\s*\]\s*::\s*(?:getcurrentprocess|getprocesses\w*|getprocessbyid)\b)"
+    r"|\bprocess\s*,\s*system\.diagnostics\b|\bactivator\b"
+    r"|\[\s*(?:system\.)?type\s*\]\s*(?:::\s*gettype\b|[$(])"
+    r"|\bnew-object\s+(?:-\w+[:\s]\s*)?[$(@]"
+    # COM launchers: ``WScript.Shell`` ``Run``/``Exec``, ``Shell.Application``
+    # ``ShellExecute``.
+    r"|\bwscript\.|\bshell\.application\b|\bshellexecute\b|\bcreateobject\b"
 )
 #: PowerShell commands that make a new name for a command.
 _PS_ALIASES = frozenset({"set-alias", "new-alias", "sal", "nal"})
 #: PowerShell commands that make or set a provider item: with a ``function:``
 #: or ``alias:`` path, a command made from text.
 _PS_ITEM_SETTERS = frozenset({"new-item", "ni", "set-item", "si"})
+#: Commands whose path, made at run time, may be ``function:`` or ``alias:``
+#: too: what they write there is a command (``Set-Content``), or a later
+#: relative ``New-Item`` lands there (``Set-Location``).
+_PS_PATH_TAKERS = frozenset(
+    {"set-content", "add-content", "sc", "ac", "set-location", "sl", "cd", "chdir",
+     "push-location", "pushd"}
+)  # fmt: skip
+#: ``New-Object``, whose type or COM class named at run time may start a process.
+_PS_NEW_OBJECT = frozenset({"new-object"})
 #: Their parameters that name the item, and those of theirs that take no value.
 _PS_ITEM_PATH_PARAMETERS = ("path", "literalpath", "pspath", "lp")
 _PS_ITEM_SWITCHES = ("force", "passthru", "whatif", "confirm", "verbose", "debug")
@@ -296,7 +326,9 @@ ENV_VALUE_SPECIALS = re.compile(r"[&|<>^()%!\"\r\n]")
 #: (:func:`env_value_specials`).
 _ENV_VALUE_SPECIALS_OUTSIDE_BLOCKS = re.compile(r"[&|<>^%!\"\r\n]")
 #: A ``%NAME:…%`` / ``!NAME:…!`` substring or replacement, or what may be one.
-_REFERENCE_MODIFIER = re.compile(r"[%!][^%!\r\n]*:[^%!\r\n]*[%!]")
+#: Matched as its start only (a ``%``/``!``, then a ``:`` before the next
+#: mark), which may find more and never backtracks: linear in the line.
+_REFERENCE_MODIFIER = re.compile(r"[%!][^%!:\r\n]*:")
 
 
 def env_value_specials(command: str) -> re.Pattern[str]:
@@ -1215,8 +1247,13 @@ def _check_pwsh_statement(statement: _Statement, text: str, depth: int, reading:
     if name in _PS_RUNS_TEXT or name in _PS_ALIASES:
         reading.ask(CANNOT_READ)  # text run as code, or a name made for a command
         return
-    if name in _PS_ITEM_SETTERS and _item_path_is_unknown(args, statement):
+    if (name in _PS_ITEM_SETTERS or name in _PS_PATH_TAKERS) and _item_path_is_unknown(
+        args, statement
+    ):
         reading.ask(CANNOT_READ)  # ``Set-Item ('fun'+'ction:f') '…'``: maybe a function
+        return
+    if name in _PS_NEW_OBJECT and _new_object_type_is_unknown(args, statement):
+        reading.ask(CANNOT_READ)  # ``New-Object $t``, ``New-Object -Strict -Com ('W'+…)``
         return
     if name in _PS_ADD_TYPE and not _loads_assembly_by_name(args):
         reading.ask(CANNOT_READ)  # C# compiled from text, or code loaded from a file
@@ -1273,6 +1310,36 @@ def _item_path_is_unknown(args: list[str], statement: _Statement) -> bool:
         else:
             index += 2
     return statement.closer == "(" or statement.fed
+
+
+def _new_object_type_is_unknown(args: list[str], statement: _Statement) -> bool:
+    """Whether ``New-Object`` names its type or COM class with something not literal.
+
+    Claim: the type is ``-TypeName``/``-ComObject`` (or a prefix of either)
+    or the first word that is not a parameter; ``-Strict`` takes no value and
+    any other parameter takes the next word. A name with ``$``, ``@`` or
+    ``(`` in it is made when it runs. So is one not among the words: the
+    statement ends at an ``(…)`` expression before one is found.
+    """
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        name = _parameter(arg) if arg.startswith(("-", "\u2013")) else None
+        if name is None:
+            return _not_literal(arg)  # the positional type name
+        names_type = bool(name) and ("typename".startswith(name) or "comobject".startswith(name))
+        colon = arg.find(":")
+        if colon > 0:
+            if names_type:
+                return _not_literal(arg[colon + 1 :])
+            index += 1
+        elif name and "strict".startswith(name):
+            index += 1
+        elif names_type:
+            return index + 1 >= len(args) or _not_literal(args[index + 1])
+        else:
+            index += 2
+    return statement.closer == "("
 
 
 def _not_literal(word: str) -> bool:
@@ -1337,6 +1404,7 @@ def _read_start_process(args: list[str], depth: int, reading: _Reading) -> None:
 
 __all__ = [
     "HOST_IS_WINDOWS",
+    "TEXT_FILTERS",
     "applies",
     "expand_cmd_variables",
     "invokes_windows_shell",

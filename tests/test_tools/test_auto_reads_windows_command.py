@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shlex
 import sys
 import time
 import tracemalloc
@@ -1362,3 +1363,303 @@ def test_a_line_of_shell_names_reads_in_linear_memory_and_time(program: str) -> 
     assert rule == CANNOT_READ
     assert peak < 8_000_000, peak
     assert best < MAX_CLASSIFY_SECONDS, best
+
+
+# ── round three of the review ───────────────────────────────────────────────
+
+# R3-1: the env step's scan for a ``%X:…%`` modifier is linear, and a line past
+# the classified length is not scanned at all (it already asks).
+
+#: A ``%`` then many ``:`` with no closing mark: what made the old scan quadratic.
+_COLONS_AFTER_A_PERCENT = "echo cmd %" + ":" * 15_000
+
+
+@pytest.mark.usefixtures("posix_host", "workspace")
+@pytest.mark.parametrize("line", [_COLONS_AFTER_A_PERCENT, "echo cmd !" + ": " * 7_500])
+def test_the_env_steps_modifier_scan_is_linear(line: str) -> None:
+    best = float("inf")
+    for _ in range(3):
+        started = time.thread_time()
+        action = shell._cmd_env_action(line, {"A": "b"}, ActionClass.COMMAND)
+        best = min(best, time.thread_time() - started)
+        if best < 0.05:
+            break
+
+    assert action is ActionClass.COMMAND
+    assert best < 0.05, best
+
+
+@pytest.mark.usefixtures("posix_host", "workspace")
+def test_the_env_step_does_not_scan_a_line_too_long_to_classify() -> None:
+    line = "echo cmd %" + ":" * 60_000
+    best = float("inf")
+    for _ in range(3):
+        started = time.thread_time()
+        action = shell._cmd_env_action(line, {"A": "b"}, ActionClass.COMMAND)
+        best = min(best, time.thread_time() - started)
+        if best < 0.05:
+            break
+
+    assert action is ActionClass.IRREVERSIBLE  # too long to classify asks
+    assert best < 0.05, best
+
+
+@pytest.mark.usefixtures("posix_host")
+async def test_the_calls_env_costs_the_shell_tool_no_quadratic_scan(workspace: Path) -> None:
+    """Through the tool (CPU time, best of three): the env adds no more than a
+    small share to the line's own handling. The line is a harmless ``echo``
+    under the classified length, so it runs both times."""
+
+    async def cpu(env: dict[str, str] | None) -> tuple[float, str]:
+        best, out = float("inf"), ""
+        for _ in range(3):
+            started = time.thread_time()
+            out = await shell.exec_command(_COLONS_AFTER_A_PERCENT, workdir=str(workspace), env=env)
+            best = min(best, time.thread_time() - started)
+            reset_approval_queue()
+        return best, out
+
+    without, out_without = await cpu(None)
+    with_env, out_with = await cpu({"A": "b"})
+
+    assert _status(out_with) == _status(out_without), (out_with[:200], out_without[:200])
+    assert with_env < 2 * without + 0.15, (with_env, without)
+
+
+#: PowerShell text built against the token patterns: each scans in linear time.
+_HOSTILE_POWERSHELL_TEXT: dict[str, str] = {
+    "new-object tokens": "new-object x " * 1300,
+    "invoke in one long member name": "." + "invoke" * 2700,
+    "invoke without a call": ". invokex" * 1800,
+}
+
+
+@pytest.mark.parametrize("name", list(_HOSTILE_POWERSHELL_TEXT))
+def test_the_powershell_token_patterns_scan_in_linear_time(name: str) -> None:
+    from agentos.permission_modes_windows import _PS_RUNS_BUILT_TEXT
+
+    text = _HOSTILE_POWERSHELL_TEXT[name][:16_000]
+    best = float("inf")
+    for _ in range(3):
+        started = time.thread_time()
+        _PS_RUNS_BUILT_TEXT.search(text)
+        best = min(best, time.thread_time() - started)
+    assert best < 0.04, (name, best)
+
+
+# R3-2: PowerShell's other spellings of the forms already asked about. Tokens
+# are matched, not call shapes.
+
+ROUND_THREE_POWERSHELL: dict[str, tuple[str, ...]] = {
+    "a script block from text, by any name": (
+        "$s=[System.Management.Automation.ScriptBlock]::Create('Remove-Item d -Recurse');"
+        " 1 | Where-Object $s",
+        "$s=[System.Management.Automation.ScriptBlock]::Create('Remove-Item d -Recurse');"
+        " 1 | Sort-Object $s",
+        "$s=[System.Management.Automation.ScriptBlock]::Create('Remove-Item d -Recurse');"
+        " $s.InvokeReturnAsIs()",
+        "$s=[System.Management.Automation.ScriptBlock]::Create('Remove-Item d -Recurse');"
+        " 1 | Select-Object @{n='x';e=$s}",
+        "$s=[scriptblock] ::Create('Remove-Item d -Recurse'); 1 | Where-Object $s",
+        "$s=([type]'scriptblock')::Create('Remove-Item d -Recurse'); 1 | Where-Object $s",
+        "$s=[System.Management.Automation.ScriptBlock]::Create('ri d -r');"
+        " Register-EngineEvent PowerShell.Exiting -Action $s",
+        "New-Module -ScriptBlock ([System.Management.Automation.ScriptBlock]::Create('ri d -r'))",
+    ),
+    "a process, however its type is reached": (
+        "$t=[Diagnostics.Process]; $t::Start('cmd','/c rd /s /q d')",
+        "$p=[Activator]::CreateInstance([Diagnostics.Process]); $p.StartInfo.FileName='cmd';"
+        " $p.StartInfo.Arguments='/c rd /s /q d'; $p.Start()",
+        "$p=[Diagnostics.Process]@{StartInfo=@{FileName='cmd';Arguments='/c rd /s /q d'}};"
+        " $p.Start()",
+        "$p=New-Object -TypeName ('Diagnostics.'+'Process'); $p.StartInfo.FileName='cmd';"
+        " $p.StartInfo.Arguments='/c rd /s /q d'; $p.Start()",
+        "$n='System.Diagnostics.Process'; $p=New-Object $n; $p.StartInfo.FileName='cmd';"
+        " $p.StartInfo.Arguments='/c rd /s /q d'; $p.Start()",
+        "$n='Diagnostics.Pro'+'cess'; $p=New-Object -Strict -TypeName $n; $p.Start()",
+        "[System.Diagnostics.Process, System.Diagnostics.Process, Version=8.0.0.0]::Start("
+        "'cmd','/c rd /s /q d')",
+        "([type]'System.Diagnostics.Process')::Start('cmd','/c rd /s /q d')",
+        "[Type]::GetType('System.Diagnostics.Process')::Start('cmd','/c rd /s /q d')",
+    ),
+    "text handed to a runspace": (
+        "$p=[PowerShell]::Create().AddScript('Remove-Item d -Recurse'); $h=$p.BeginInvoke();"
+        " $p.EndInvoke($h)",
+        "[PowerShell]::Create().AddScript('Remove-Item d -Recurse').InvokeAsync().Wait()",
+        "$r=[runspacefactory]::CreateRunspace(); $r.Open();"
+        " $q=$r.CreatePipeline('Remove-Item d -Recurse'); $q.InvokeAsync()",
+    ),
+    "a function or alias from text": (
+        "$ExecutionContext.InvokeProvider.Item.Set(('fun'+'ction:x'),'Remove-Item d -Recurse'); x",
+        "Set-Location ('fun'+'ction:'); New-Item -Name x -Value 'Remove-Item d -Recurse'; c:; x",
+        "cd ('ali'+'as:'); ni x -Value Remove-Item; c:; x d -Recurse",
+        "Set-Content ('fun'+'ction:x') 'Remove-Item d -Recurse'; x",
+        "Set-Content -Path ('ali'+'as:x') -Value Remove-Item; x d -Recurse",
+    ),
+    "COM launchers": (
+        "(New-Object -ComObject WScript.Shell).Run('cmd /c rd /s /q d')",
+        "(New-Object -ComObject WScript.Shell).Run('cm'+'d /c r'+'d /s /q d')",
+        "(New-Object -ComObject Shell.Application).ShellExecute('cmd','/c rd /s /q d')",
+        "(New-Object -ComObject Shell.Application).ShellExecute('cmd','/c r'+'d /s /q d')",
+        "$w=New-Object -ComObject WScript.Shell; $w.Exec('cmd /c r'+'d /s /q d')",
+        "$c=('WScr'+'ipt.Sh'+'ell'); (New-Object -Strict -ComObject $c).Run('cmd')",
+    ),
+    # R3-5: ``ProcessStartInfo`` is the only token in this row.
+    "process start info": ("$i=[System.Diagnostics.ProcessStartInfo]::new('cmd','/c rd /s /q d')",),
+}
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    "code", [code for rows in ROUND_THREE_POWERSHELL.values() for code in rows]
+)
+def test_a_powershell_form_the_third_review_found_asks(code: str) -> None:
+    command = _wrapped(code)
+    assert irreversible_rule(command) is not None, code
+    assert classify_command(command, warned=False, mode=AUTO) is ActionClass.IRREVERSIBLE
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    "code",
+    [
+        "[Diagnostics.Process]::GetCurrentProcess().Id",
+        "[System.Diagnostics.Process]::GetProcesses() | Select-Object -First 1",
+        "Get-ChildItem -Recurse | Select-Object Name",
+        "cmd /c echo me@example.com",
+        "Add-Type -AssemblyName System.Windows.Forms",
+        "New-Object System.Net.WebClient",
+        "New-Object PSObject -Property @{a=1}",
+        "Set-Content -Path out.txt -Value hello",
+        "Set-Location C:\\proj; Get-ChildItem",
+        "Invoke-WebRequest https://example.com -OutFile x.html",
+    ],
+)
+def test_the_plain_forms_of_the_third_powershell_rows_do_not_ask(code: str) -> None:
+    assert irreversible_rule(_wrapped(code)) is None, code
+
+
+@pytest.mark.usefixtures("windows_host")
+async def test_auto_asks_before_a_process_started_by_a_type_in_a_variable(
+    workspace: Path,
+) -> None:
+    command = _wrapped("$t=[Diagnostics.Process]; $t::Start('cmd','/c rd /s /q build')")
+    out = await shell.exec_command(command, workdir=str(workspace))
+
+    assert _status(out) == "approval_required", out
+    assert (workspace / "build" / "out.o").exists()
+
+
+# R3-3: a Windows shell nested in quoted arguments past the reading depth.
+
+_NESTING_WRAPPERS = ("su -c {} me", "script -qc {} /dev/null", "tmux new -d {}", "watch -n1 {}",
+                     "sg grp -c {}")  # fmt: skip
+
+
+def _nested(line: str, depth: int) -> str:
+    for wrapper in _NESTING_WRAPPERS[:depth]:
+        line = wrapper.format(shlex.quote(line))
+    return line
+
+
+@pytest.mark.usefixtures("posix_host")
+@pytest.mark.parametrize("depth", [1, 2, 3, 4, 5])
+def test_a_windows_shell_nested_in_quoted_arguments_asks_at_any_depth(depth: int) -> None:
+    command = _nested("cmd.exe /c rd /s /q C:\\proj", depth)
+    assert irreversible_rule(command) is not None, command
+    assert classify_command(command, warned=False, mode=AUTO) is ActionClass.IRREVERSIBLE
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize("depth", [4, 5])
+def test_a_deeply_nested_windows_shell_through_wsl_asks(depth: int) -> None:
+    command = "wsl " + _nested("cmd.exe /c rd /s /q C:\\proj", depth)
+    assert irreversible_rule(command) is not None, command
+
+
+@pytest.mark.usefixtures("posix_host")
+@pytest.mark.parametrize("depth", [4, 5])
+def test_deeply_nested_text_without_a_windows_shell_keeps_its_class(depth: int) -> None:
+    command = _nested("ls -la", depth)
+    assert irreversible_rule(command) is None, command
+
+
+# R3-4: on a Windows host, cmd.exe's text filters run no shell they name.
+
+WINDOWS_TEXT_FILTER_LINES: tuple[str, ...] = (
+    "git status | findstr cmd",
+    "dir /s /b | findstr cmd",
+    'dir | find "cmd"',
+    "sc query | findstr cmd",
+    "type log.txt | sort | findstr cmd",
+    "echo cmd | clip",
+    "git log | more",
+)
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize("command", WINDOWS_TEXT_FILTER_LINES)
+def test_a_windows_text_filter_naming_a_shell_keeps_its_class(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash -c \"find . -exec cmd.exe /c rd /s /q C:\\proj ';'\"",
+        "wsl find . -exec cmd.exe /c rd /s /q C:\\proj ;",
+        "tasklist | findstr powershell & rd /s /q C:\\proj",
+    ],
+)
+def test_posix_find_under_a_windows_host_still_runs_what_it_names(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+
+
+@pytest.mark.usefixtures("posix_host")
+def test_posix_find_still_runs_the_windows_shell_it_names() -> None:
+    assert irreversible_rule("find . -exec cmd.exe /c rd /s /q C:\\proj \\;") is not None
+
+
+# R3-5: the env step keeps a stricter class, and the invocation loop stops early.
+
+#: Lines whose env surely takes the env step to its raised class.
+_ENV_RAISES: tuple[tuple[str, dict[str, str]], ...] = (
+    ("echo %X%", {"X": "x & rd /s /q build"}),
+    ("echo %X:~0%", {"X": "a^"}),
+    ("echo cmd %" + ":" * 20_000, {"X": "1"}),
+)
+
+
+@pytest.mark.usefixtures("windows_host", "workspace")
+@pytest.mark.parametrize("action", list(ActionClass))
+@pytest.mark.parametrize(("command", "env"), _ENV_RAISES)
+def test_the_env_step_raises_to_irreversible_and_keeps_a_stricter_class(
+    command: str, env: dict[str, str], action: ActionClass
+) -> None:
+    after = shell._cmd_env_action(command, env, action)
+
+    assert _no_more_lenient(after, action), (command, action, after)
+    if action in (ActionClass.SECRET, ActionClass.PROTECTED, ActionClass.MONEY):
+        assert after is action, (command, action, after)
+    else:
+        assert after is ActionClass.IRREVERSIBLE, (command, action, after)
+
+
+@pytest.mark.usefixtures("posix_host")
+def test_the_invocations_stop_once_one_asks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentos import permission_modes_windows
+
+    lines: list[str] = []
+    read_cmd = permission_modes_windows._read_cmd
+
+    def counted(text: str, depth: int, reading: object, *, fed: bool = False) -> str:
+        if depth == 0:
+            lines.append(text)
+        return read_cmd(text, depth, reading, fed=fed)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(permission_modes_windows, "_read_cmd", counted)
+    line = "cmd.exe /c rd /s /q C:\\proj ; " + "cmd.exe /c dir ; " * 30
+
+    assert irreversible_rule(line) is not None
+    assert len(lines) <= 2, lines

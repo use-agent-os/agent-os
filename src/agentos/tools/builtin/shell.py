@@ -2479,6 +2479,8 @@ def _cmd_env_action(command: str, env: dict[str, str] | None, action: ActionClas
         return action
     # A class that asks or refuses more than ``irreversible`` keeps its own.
     raised = action if action in _ABOVE_IRREVERSIBLE else ActionClass.IRREVERSIBLE
+    if len(command) > MAX_CLASSIFIED_COMMAND_CHARS:
+        return raised  # too long to classify already asks; nothing is scanned
     specials = permission_modes_windows.env_value_specials(command)
     if "%" in command and any(specials.search(str(value)) for value in env.values()):
         return raised
