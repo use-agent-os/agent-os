@@ -759,6 +759,8 @@ STARTS_INTERACTIVE_ZSH = ["zsh -i", "zsh -il", "/bin/zsh -f -i", "zsh -fi", "zsh
 STARTS_INTERACTIVE_ZSH += ["zsh -o interactive", "zsh --interactive", "zsh 2>&1 -i", "zsh $OPTS"]
 STARTS_INTERACTIVE_ZSH += ['"$SHELL" -i', "${SHELL} -i", "script -qc zsh /dev/null", "tmux new zsh"]
 STARTS_INTERACTIVE_ZSH += ["unbuffer zsh", "expect -f x", "ssh -tt host"]
+STARTS_INTERACTIVE_ZSH += ["byobu", "zellij", "tmate", "abduco -c s zsh", "asciinema rec"]
+STARTS_INTERACTIVE_ZSH += ["mosh host", "autossh -M 0 host", "slogin host"]
 # Quoted or escaped, as the shell's own words have them.
 STARTS_INTERACTIVE_ZSH += ["zsh '-i'", 'zsh "-i"', "zsh -\\i", "zsh -''i", '"zsh" -i', "'zsh' -i"]
 STARTS_INTERACTIVE_ZSH += ["z''sh -i", "\\zsh -i", 'zsh "$X"', "sudo zsh '-i'", "bash -c 'zsh -i'"]
@@ -824,6 +826,13 @@ MAY_RUN_AN_ARGUMENT += ['sort "$F"', 'sort --compress-program="$Z" f', 'man -P "
 MAY_RUN_AN_ARGUMENT += ['rg --pre "$X" p', "rg --pre zsh p", 'rg pat "$D"']
 
 
+# A variable set at run time for git (``GIT_DIR`` picks the config, whose
+# hooks and helpers run programs).
+MAY_RUN_AN_ARGUMENT += ['GIT_DIR="$D" git status "$Z"', 'X="$V" git commit -m "$M"']
+# ag and ack run the program --pager names (any unique start of it).
+MAY_RUN_AN_ARGUMENT += ["ag --pager=zsh x", "ack --pa zsh x", 'ag "$X" f', 'ack x "$D"']
+
+
 @pytest.mark.parametrize("text", RUNS_NO_ARGUMENT)
 def test_a_program_that_runs_no_argument_starts_no_zsh(text: str) -> None:
     assert not permission_modes.shells_started(text).zsh
@@ -832,6 +841,73 @@ def test_a_program_that_runs_no_argument_starts_no_zsh(text: str) -> None:
 @pytest.mark.parametrize("text", MAY_RUN_AN_ARGUMENT)
 def test_a_program_that_may_run_an_argument_may_start_a_zsh(text: str) -> None:
     assert permission_modes.shells_started(text).zsh
+
+
+def test_git_with_a_subcommand_filled_in_at_run_time_may_run_an_argument() -> None:
+    """Whatever its text reads as, a subcommand filled in at run time may be any."""
+    git, filled_in = permission_modes._Word(text="git"), permission_modes._Word(text="diff")
+    assert permission_modes._runs_no_argument([git, filled_in], env_filled_in=False)
+    filled_in.unknown = True
+    assert not permission_modes._runs_no_argument([git, filled_in], env_filled_in=False)
+
+
+#: An alias for a name trusted to run no argument: the name may now run one.
+ALIASES_A_TRUSTED_NAME = ["alias cp=exec", "alias git=flock", "alias cat='flock ./l'"]
+ALIASES_A_TRUSTED_NAME += ["alias diff=exec", "builtin alias mv=exec", "alias -g cd=exec"]
+ALIASES_A_TRUSTED_NAME += ["alias ll='ls -l' rm=exec", "eval alias echo=exec"]
+#: Other aliases, and ``alias NAME`` (which only prints it), start no shell.
+ALIASES_NO_TRUSTED_NAME = ["alias ll='ls -l'", "alias gs='git status'", "alias cp", "alias"]
+
+
+@pytest.mark.parametrize("text", ALIASES_A_TRUSTED_NAME)
+def test_an_alias_for_a_name_trusted_to_run_no_argument_may_start_any_shell(text: str) -> None:
+    started = permission_modes.shells_started(text)
+    assert started.zsh and started.zsh_interactive and started.history
+
+
+@pytest.mark.parametrize("text", ALIASES_NO_TRUSTED_NAME)
+def test_an_alias_for_another_name_starts_no_shell(text: str) -> None:
+    assert permission_modes.shells_started(text) == permission_modes.ShellsStarted()
+
+
+#: A run-time zsh given to a name the reader trusts to run no argument, after
+#: an alias made it run one: the line hidden from that zsh asks.
+ALIAS_ASKS = {
+    "an alias for cp in sh": (
+        "sh",
+        ["Z=bin/zsh\n", "alias cp=exec\n", 'cp "$Z" -f -i\n', "echo hi #; " + RM + "\n"],
+    ),
+    "an alias for cp in bash with aliases on": (
+        "bash",
+        [
+            "shopt -s expand_aliases\n",
+            "alias cp=exec\n",
+            "Z=bin/zsh\n",
+            'cp "$Z" -f -i\n',
+            "echo hi #; " + RM + "\n",
+        ],
+    ),
+    "an alias for cp defined and used in one write": (
+        "sh",
+        ['Z=bin/zsh; alias cp=exec\ncp "$Z" -f -i\n', "echo hi #; " + RM + "\n"],
+    ),
+}
+
+
+@pytest.mark.parametrize(("start", "writes"), list(ALIAS_ASKS.values()), ids=list(ALIAS_ASKS))
+async def test_an_alias_that_makes_a_trusted_name_start_zsh_asks(
+    layout: dict[str, Path],  # noqa: F811
+    target: Path,
+    zsh_stand_in: Path,
+    start: str,
+    writes: list[str],
+) -> None:
+    ws = layout["workspace"]
+    with _as(AUTO, ws):
+        results = await _session(ws, start, writes)
+
+    assert _asked(results[-1]), results
+    assert (target / "f").exists()
 
 
 def test_text_the_reader_cannot_follow_may_start_any_shell() -> None:

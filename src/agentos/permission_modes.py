@@ -2510,11 +2510,18 @@ def _read_command(
         reading.ask(_CANNOT_READ)
     if not run_by and not program.quoted and program.text in reading.aliases:
         # The alias's text stands where its name was, the arguments after it.
-        # As in bash, an alias is not expanded again inside its own text.
+        # As in bash, an alias is not expanded again inside its own text. An
+        # argument filled in at run time stays so: shown, it would read as
+        # its literal text (``alias x=command``, then ``x "$Z"``), so the
+        # expanded text cannot be read.
         value = reading.aliases.pop(program.text)
         expanded = " ".join([value, *(_shown(word.text) for word in core[1:])])
         _read_payload(
-            _Word(text=expanded), depth, reading, whole=True, comments=reading.line_comments
+            _Word(text=expanded, unknown=any(_runtime_word(word) for word in core[1:])),
+            depth,
+            reading,
+            whole=True,
+            comments=reading.line_comments,
         )
         reading.aliases[program.text] = value
     elif _shell_name(program) is not None:
@@ -2747,8 +2754,11 @@ def leaves_shell_waiting(text: str, *, comments: CommentRule = "always") -> bool
 #: Programs that give what they run a terminal, so a shell they start (zsh,
 #: or the user's shell) reads its input interactively (:func:`shells_started`).
 _TERMINAL_PROGRAMS: frozenset[str] = frozenset(
-    {"script", "unbuffer", "expect", "screen", "tmux", "ssh", "socat"}
-)
+    {
+        "script", "unbuffer", "expect", "screen", "tmux", "ssh", "socat", "byobu",
+        "zellij", "tmate", "abduco", "asciinema", "mosh", "autossh", "slogin",
+    }
+)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -2816,8 +2826,8 @@ def _shells_started(text: str) -> ShellsStarted:
 
 #: Programs that only show text but run a program an option of theirs names
 #: (``sort --compress-program``, ``man -P``/``--pager``/``-H``/``--html``,
-#: ``rg --pre``): see :func:`_names_a_program`.
-_TEXT_FILTERS_RUNNING_A_PROGRAM: frozenset[str] = frozenset({"sort", "man", "rg"})
+#: ``rg --pre``, ``ag``/``ack --pager``): see :func:`_names_a_program`.
+_TEXT_FILTERS_RUNNING_A_PROGRAM: frozenset[str] = frozenset({"sort", "man", "rg", "ag", "ack"})
 #: Programs that run none of their arguments as a program, whatever they are:
 #: those that only show text (:data:`_TEXT_FILTERS`, but for
 #: :data:`_TEXT_FILTERS_RUNNING_A_PROGRAM`), builtins that set or test
@@ -2851,6 +2861,11 @@ _GIT_RUNS_NO_ARGUMENT: frozenset[str] = frozenset(
 )  # fmt: skip
 
 
+#: Names :func:`_runs_no_argument` trusts to be the program they name: an
+#: alias for one (``alias cp=exec``, ``alias git=flock``) may start any shell.
+_ALIASED_NAMES_TRUSTED: frozenset[str] = _RUNS_NO_ARGUMENT | {"git"}
+
+
 def _runtime_word(word: _Word) -> bool:
     """Whether *word* is filled in when the command runs, so it may name any program."""
     return word.unknown or word.globs or (word.tilde and "/" not in word.text)
@@ -2863,6 +2878,9 @@ def _runs_no_argument(core: list[_Word], *, env_filled_in: bool) -> bool:
     any script), and is one of :data:`_RUNS_NO_ARGUMENT`, or ``git`` (after
     any ``-C dir``) with one of :data:`_GIT_RUNS_NO_ARGUMENT` spelled out and
     no variable set for it at run time (``GIT_EDITOR="$E" git commit``).
+    The name is trusted to be that program: an alias for it counts by itself
+    (:func:`_core_starts`); a function or a script earlier on ``PATH`` is not
+    followed.
     """
     program = core[0]
     if "/" in program.text or _runtime_word(program):
@@ -2887,7 +2905,9 @@ def _names_a_program(core: list[_Word]) -> bool:
     ``--compress-program`` starts ``--co``; ``man`` runs a pager or browser
     given by ``-P``/``-H`` (in a cluster too) or ``--pager``/``--html``
     (counted from ``--pa``/``--ht``, which ``--path`` shares: it counts too);
-    ``rg`` runs ``--pre``'s program. Such a command may start any shell. A
+    ``rg`` runs ``--pre``'s program; ``ag`` and ``ack`` take a unique start
+    of a long option too, and run ``--pager``'s program (counted from
+    ``--pa``). Such a command may start any shell. A
     word filled in at run time may be any of these options: it counts by
     itself (:func:`_core_starts`).
     """
@@ -2897,6 +2917,8 @@ def _names_a_program(core: list[_Word]) -> bool:
         if name == "sort" and text.startswith("--co"):
             return True
         if name == "rg" and (text == "--pre" or text.startswith("--pre=")):
+            return True
+        if name in ("ag", "ack") and text.startswith("--pa"):
             return True
         if name == "man" and (
             text.startswith(("--pa", "--ht"))
@@ -2926,6 +2948,12 @@ def _core_starts(core: list[_Word], *, env_filled_in: bool = False) -> ShellsSta
         and not shows_text
         and any(_program_name(word) in _TERMINAL_PROGRAMS for word in core[1:])
     ):
+        return _ANY_SHELL
+    if name == "alias" and any(
+        "=" in word.text and word.text.partition("=")[0] in _ALIASED_NAMES_TRUSTED
+        for word in core[1:]
+    ):
+        # ``alias cp=exec``: a name trusted to run no argument may now run one.
         return _ANY_SHELL
     if name == "set":
         history = any(

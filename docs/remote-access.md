@@ -932,7 +932,8 @@ the start of a word as text, not a comment, unless `interactive_comments` is
 set: in a zsh that may read its input interactively (`zsh -i`, zsh given `-o`
 or a long option, `$SHELL -i` or another program filled in at run time, or a
 program that gives what it runs a terminal: `script`, `tmux`, `screen`,
-`expect`, `unbuffer`, `ssh`, `socat`), input with a comment in it asks, and so
+`expect`, `unbuffer`, `ssh`, `socat`, `byobu`, `zellij`, `tmate`, `abduco`,
+`asciinema`, `mosh`, `autossh`, `slogin`), input with a comment in it asks, and so
 does an alias value with one. The shell and its options are read as the shell
 reads them, quotes and escapes taken out, and a command that only names one
 (`which tmux`, `man ssh`) starts none. After `setopt interactive_comments` (or
@@ -956,8 +957,11 @@ file tools (`cp`, `mv`, `rm`, `ln`, `mkdir`, `chmod`, `diff`, `du`), and `git`
 with a subcommand that takes no command or program (`add`, `commit`, `diff`,
 `log`, `status`, `checkout`, …), named without a directory. Everything else
 counts, `npm run`, `make`, `docker run`, `ssh`, `env` and `timeout` included.
-`sort`, `man` and `rg` show text but run a program an option names
-(`--compress-program`, `-P`/`--pager`, `--pre`): such an option makes the
+Such a name is trusted to be that program: an `alias` that names one of them
+(`alias cp=…`, `alias git=…`) counts as starting any shell, but a shell
+function or a script earlier on `PATH` under that name is not followed.
+`sort`, `man`, `rg`, `ag` and `ack` show text but run a program an option names
+(`--compress-program`, `-P`/`--pager`, `--pre`, `--pager`): such an option makes the
 command count as starting any shell, and a word filled in at run time among
 their arguments counts. Input the reader
 cannot follow (it asks) may have started any shell, so input after it is read as

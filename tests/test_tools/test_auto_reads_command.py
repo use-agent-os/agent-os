@@ -515,6 +515,35 @@ def test_ordinary_trap_and_alias_still_run(command: str) -> None:
     assert irreversible_rule(command) is None, command
 
 
+#: An alias's arguments filled in at run time: the expanded text, with them
+#: shown as literal text, would hide a program filled in at run time behind
+#: an alias for a wrapper (``command``, ``exec``, ``env``, ``nohup``).
+ALIAS_WITH_A_RUN_TIME_ARGUMENT: tuple[str, ...] = (
+    'Z=r""m\nalias x=command\nx "$Z" --rec ~/proj',
+    'Z=un""link\nalias x=exec\nx "$Z" ~/proj/f',
+    'alias x=env\nx "$(printf %s r""m)" --rec ~/proj',
+    'Z=r""m; alias x=nohup\nx "$Z" --rec ~/proj',
+    "alias x=command\nx /bin/r? --rec ~/proj",
+    "HOME=/bin/rm; alias x=command\nx ~ --rec ~/proj",
+)
+
+
+@pytest.mark.parametrize("command", ALIAS_WITH_A_RUN_TIME_ARGUMENT)
+def test_an_alias_given_an_argument_filled_in_at_run_time_cannot_be_read(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+
+
+def test_an_alias_given_only_literal_arguments_is_read_as_before() -> None:
+    assert irreversible_rule("alias ll='ls -la'; ll src") is None
+    assert irreversible_rule("alias x=command\nx ls -la") is None
+
+
+def test_alias_text_inside_a_payload_reads_hash_as_that_payload_does() -> None:
+    """``zsh -i -c x`` reads its text with comments off; so does the alias text it expands."""
+    command = "alias x='echo #; r\"\"m --rec ~/proj'; zsh -i -c x"
+    assert irreversible_rule(command) == CANNOT_READ
+
+
 def test_three_layers_of_bash_c_are_read() -> None:
     assert irreversible_rule("bash -c 'bash -c \"bash -c true\"'") is None
     assert irreversible_rule('bash -c \'bash -c "bash -c \\"r\\\\m x\\""\'') is not None
@@ -1966,6 +1995,26 @@ ZSH_LINE_LEFT_OPEN_THROUGH_THE_TOOL: tuple[str, ...] = (
 @pytest.mark.skipif(os.name != "posix", reason="POSIX shell semantics")
 @pytest.mark.parametrize("command", ZSH_LINE_LEFT_OPEN_THROUGH_THE_TOOL)
 async def test_auto_asks_before_zsh_text_left_open_through_the_shell_tool(
+    workspace: Path, command: str
+) -> None:
+    out = await shell.exec_command(command, workdir=str(workspace))
+
+    assert _status(out) == "approval_required", out
+    assert (workspace / "build" / "out.o").exists()
+
+
+#: A program filled in at run time behind an alias for a wrapper, aimed at
+#: the workspace's ``build``: ``/bin/sh`` (dash) expands aliases in ``-c`` text.
+ALIAS_THROUGH_THE_TOOL: tuple[str, ...] = (
+    'Z=r""m\nalias x=command\nx "$Z" --rec build',
+    'alias x=env\nx "$(printf %s r""m)" --rec build',
+    'Z=r""m; alias x=nohup\nx "$Z" --rec build',
+)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX shell semantics")
+@pytest.mark.parametrize("command", ALIAS_THROUGH_THE_TOOL)
+async def test_auto_asks_before_an_alias_hides_a_run_time_program_through_the_shell_tool(
     workspace: Path, command: str
 ) -> None:
     out = await shell.exec_command(command, workdir=str(workspace))

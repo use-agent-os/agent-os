@@ -203,6 +203,9 @@ the command line:
   - `env` sets a name the shell cannot (an exported function,
     `BASH_FUNC_name%%`), an `alias` value ends in a blank, or a variable is
     set to text holding `$(` or a backtick that a later expansion may run;
+  - a command named by an alias the same line defines is given an argument
+    filled in at run time (a variable, `$(…)`, a glob, a `~`): the alias
+    text with it may run a program the line does not spell;
   - `env -S` text holds `$`, `\c` or an escape GNU `env` does not know;
   - a word expands into more than 64 words;
   - the layers go deeper than three, or a `$'…'` cannot be decoded;
@@ -249,6 +252,8 @@ no pattern for or does not read into:
   clause's arguments, which the shell may split into an action of its own
   (`find . $X`, or `"$X"` holding `-delete`);
 - a deleting tool under another name (a copy or link of `rm`);
+- an alias defined by an earlier command or an earlier write to a running
+  shell: only aliases the same command or write defines are read;
 - an inline program that starts a process (`os.system`, `subprocess`,
   `child_process`, `system`) with a name it builds, or calls a file API by a
   computed name, and interpreters not named above (`awk`'s `system`, `tclsh`,
