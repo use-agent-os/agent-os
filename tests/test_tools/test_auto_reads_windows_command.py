@@ -692,6 +692,44 @@ def test_the_reader_stops_once_the_line_asks(name: str, monkeypatch: pytest.Monk
     assert len(payloads) <= 2 * permission_modes_windows._MAX_DEPTH + 2, len(payloads)
 
 
+def test_nested_find_clauses_of_plain_words_skip_the_windows_checks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each nested ``fd -x`` clause is read again: with no word that could be
+    or hold a Windows shell, none of its arguments is checked for one, so the
+    line costs what it did before those checks (independent of host speed).
+    """
+    from agentos import permission_modes
+    from agentos.permission_modes import MAX_CLASSIFIED_COMMAND_CHARS
+
+    checked: list[str] = []
+    names = permission_modes.names_windows_shell
+    read_in = permission_modes._read_windows_invocations_in
+
+    def counted_names(word: str) -> bool:
+        checked.append(word)
+        return names(word)
+
+    def counted_read_in(word: object, depth: int, reading: object) -> None:
+        checked.append("line")
+        read_in(word, depth, reading)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(permission_modes, "names_windows_shell", counted_names)
+    monkeypatch.setattr(permission_modes, "_read_windows_invocations_in", counted_read_in)
+    filler = "a " * MAX_CLASSIFIED_COMMAND_CHARS
+    line = ("fd " + "-x fd " * 15 + filler)[:MAX_CLASSIFIED_COMMAND_CHARS]
+
+    irreversible_rule(line)
+    # Only each clause's own program (``fd``) is looked at, not its arguments.
+    assert set(checked) <= {"fd"} and len(checked) <= 16, len(checked)
+
+    # The same nesting with a Windows shell at the end is still read, however spelled.
+    for shell_word in ("c'm'd", '"C:/Windows/CMD.EXE"', "PwSh.exe"):
+        nested = "fd " + "-x fd " * 15 + "-x " + shell_word + " /c rd /s /q x"
+        assert irreversible_rule(nested) is not None, nested
+    assert irreversible_rule("fd " + "-x fd " * 15 + "-x su -c \"c'm'd /c rd /s /q x\"")
+
+
 # ── through the shell tool ───────────────────────────────────────────────────
 
 

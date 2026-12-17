@@ -2284,8 +2284,13 @@ def _check_shell_in_arguments(
     filters = _is_windows_text_filter(words[0], depth) and not any(
         word.text.lower() in _FIND_RUNS for word in words[1:]
     )
+    # Every nested ``find -exec`` / ``fd -x`` clause is read again from here,
+    # so the per-word Windows checks below run only when a word could need
+    # them (:func:`_may_start_windows_shell`): a line of plain words stays
+    # as cheap as it was before they were added.
+    skip_windows = filters or not _may_start_windows_shell(words[1:])
     for index in range(1, len(words)):
-        if filters:
+        if skip_windows:
             pass
         elif names_windows_shell(words[index].text):
             # ``find -exec cmd.exe /c …``: read as ``cmd.exe`` reads it.
@@ -2322,6 +2327,23 @@ def _is_windows_text_filter(word: _Word, depth: int) -> bool:
     if name in ("findstr", "clip"):
         return True  # Windows-only programs, the same through WSL
     return not depth and permission_modes_windows.HOST_IS_WINDOWS and name in _WINDOWS_TEXT_FILTERS
+
+
+def _may_start_windows_shell(words: list[_Word]) -> bool:
+    """Whether :func:`_check_shell_in_arguments` could keep a Windows shell from *words*.
+
+    Claim: ``False`` only when no word is one :func:`names_windows_shell`
+    accepts (each of those holds ``cmd``, ``pwsh`` or ``powershell`` once
+    lowered) and none is a command string (:data:`_COMMAND_STRING`). Both
+    are tested on the words as the POSIX shell passes them, joined with a
+    NUL that neither test matches, so a split spelling (``c'm'd``) already
+    reads ``cmd`` here; one more match only costs the per-word checks.
+    """
+    joined = "\0".join(word.text for word in words)
+    lowered = joined.lower()
+    if "cmd" in lowered or "pwsh" in lowered or "powershell" in lowered:
+        return True
+    return _COMMAND_STRING.search(joined) is not None
 
 
 #: The options with which POSIX ``find`` runs a command; Windows' ``find`` takes none.
