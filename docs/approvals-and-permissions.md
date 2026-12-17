@@ -192,6 +192,45 @@ the command line:
   `fish -c '…'` ask in Auto.
   `bash <<'EOF'` with its program in the heredoc, `bash script.sh`,
   `python3 - <<'EOF'` and `mkdir -p src/{a,b}` run unasked.
+- **Windows `cmd.exe` and PowerShell.** On Windows the shell tool runs a line
+  through `cmd.exe`, so there the line is also read as `cmd.exe` reads it:
+  carets (`^`) taken out outside quotes, split at `&`, `&&`, `||`, `|` and
+  newlines, a command found at the start, after `@`, `(`, `do`, `else`, an
+  `if` test, `call` and `start`. On any host, a line that names `cmd`,
+  `powershell` or `pwsh` (WSL's `cmd.exe`, PowerShell on Linux) has those
+  invocations read the same way. This only adds to the list above. Auto asks
+  before:
+  - `rd`/`rmdir` with `/s` (any order, case or gluing: `rd/s/q`); `del` or
+    `erase` with any switches or none (like `rm x`); `format`, `diskpart`,
+    `cipher /w`, `sdelete`; `robocopy` with `/mir` or `/purge`; `icacls … /t`
+    with a change (`/reset`, `/grant`, `/deny`, `/remove`, `/inheritance`,
+    `/setowner`, …), `takeown /r`, `cacls /t`; `vssadmin`/`wbadmin delete`,
+    `wmic shadowcopy delete`;
+  - in PowerShell: `Remove-Item` by any of its names (`ri`, `rm`, `del`,
+    `erase`, `rd`, `rmdir`), `Clear-Content`, `Format-Volume`, `Clear-Disk`,
+    `Initialize-Disk`, `Remove-Partition`, `Clear-RecycleBin`, and the .NET
+    `[IO.File]::Delete` / `.Delete()` calls;
+  - the text `cmd /c`, `/k` or `/r` runs (also `start cmd /c …`, with the
+    quotes `cmd.exe` may strip read both ways), `powershell`/`pwsh`
+    `-Command` text (or the words after its parameters), and the base64
+    UTF-16LE of `-EncodedCommand` (`-enc`, `-e`, `-ec`), decoded; up to four
+    layers;
+  - what `cmd.exe` fills in at run time where it names the program or a
+    switch (the rule `cannot read what runs`): `%VAR%`, `!VAR!`, `%~dp0`, a
+    `for` variable as the program, a variable among the words of `rd`,
+    `robocopy`, `cipher`, `icacls`, `takeown`; `call` with a `%` on its line;
+    `cmd` or PowerShell reading a pipe or `<`; `-EncodedCommand` text that is
+    not base64 of UTF-16LE; PowerShell's `iex`, `& $x`, `& (…)`,
+    `Invoke-Command`/`Start-Job` without a `{…}` block, `[scriptblock]::Create`;
+  - a line where a `%NAME%` the call's own `env` sets would, once `cmd.exe`
+    expands it, be any of the above (`cmd.exe` expands it before it splits
+    the line).
+
+  `move`, `ren`, `copy`, `xcopy` and `robocopy` without `/mir`/`/purge` run
+  unasked, as `mv` and `cp` do; so do `rd` of an empty directory (no `/s`),
+  `echo %PATH%`, `set X=1`, `cd /d C:\x`, `icacls x` and `takeown /f x`. On a
+  Windows host, a line with `%`, `!VAR!` or `^` does not get the `/tmp` cleanup
+  exception for `rm`.
 - **Anything on a warnlist you wrote** (`AGENTOS_SAFE_BIN_WARN`). The built-in
   warnlist does not add to this list for your own turns: the entries above
   cover what it names, without its false alarms (`docker run --rm`, a commit
