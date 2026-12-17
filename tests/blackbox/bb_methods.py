@@ -113,6 +113,7 @@ READS: dict[str, str] = {
     "trading.status": OK,
     "trading.limits": "wallet.not_initialized",
     "trading.history": OK,
+    "trading.approvals.list": OK,
     "trading.orders.list": OK,
     "trading.orders.get": INVALID,
     "trading.bracket.get": "trading.bracket.invalid",

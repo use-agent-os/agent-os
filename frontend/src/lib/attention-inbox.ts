@@ -1,7 +1,7 @@
 /**
  * The attention inbox: everything that is waiting on the operator, in one
  * list. Approvals of every namespace (from the approval monitor's store),
- * trade orders parked for the owner (waiting-trades.ts),
+ * trades and automations the engine holds for the owner (trade-approvals.ts),
  * pending `ask_user` questions (pending-questions.ts), the gateway's unread
  * activity (activity-inbox.ts: ended subagent / coding-agent runs, failed or
  * held-back scheduled runs) and typed runtime issues (runtime-issues.ts).
@@ -17,8 +17,7 @@ import type { AskQuestion } from '@/lib/ask-questions'
 import type { PendingQuestion } from '@/lib/pending-questions'
 import type { IssueSeverity, RuntimeIssue } from '@/lib/runtime-issues'
 import type { SetupProposal } from '@/lib/setup-proposals-store'
-import { tradeDecisionId } from '@/lib/waiting-trades'
-import type { Order } from '@/views/trading/types'
+import { tradeApprovalKey, type TradeApproval } from '@/lib/trade-approvals'
 
 export type AttentionKind = 'approval' | 'trade' | 'setup' | 'question' | 'child' | 'cron' | 'issue'
 
@@ -30,7 +29,7 @@ export interface AttentionMember {
   approval?: Approval
   question?: PendingQuestion
   setup?: SetupProposal
-  trade?: Order
+  trade?: TradeApproval
   activity?: ActivityItem
 }
 
@@ -52,8 +51,8 @@ export interface AttentionItem {
   issue?: RuntimeIssue
   /** Setup items: the proposal an agent filed (one item per proposal). */
   setup?: SetupProposal
-  /** Trade items: the parked order (a multisend's first leg stands for all of it). */
-  trade?: Order
+  /** Trade items: one decision the trading engine waits for. */
+  trade?: TradeApproval
   /** Child and cron items: the gateway's item, marked read rather than answered. */
   activity?: ActivityItem
 }
@@ -64,8 +63,8 @@ export interface AttentionInput {
   issues: readonly RuntimeIssue[]
   /** Setup proposals still waiting for a decision (never grouped: each is its own decision). */
   setups?: readonly SetupProposal[]
-  /** Trade orders parked for the owner, one per decision (never grouped). */
-  trades?: readonly Order[]
+  /** What the trading engine holds for the owner, one per decision (never grouped). */
+  trades?: readonly TradeApproval[]
   /** Dismissed issue ids (session-scoped). Approvals and questions cannot be dismissed. */
   dismissed?: readonly string[]
   /** Unread ended children and failed / held-back runs (`activity.inbox`), each its own item. */
@@ -158,14 +157,14 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
   }
 
   for (const trade of input.trades ?? []) {
-    const id = `trade:${tradeDecisionId(trade)}`
+    const id = `trade:${tradeApprovalKey(trade)}`
     const sessionKey = trade.sessionKey || null
     add({
       id,
       kind: 'trade',
       severity: 'warn',
-      // The host words the row from the order itself (its kind, its amounts).
-      title: trade.kind ?? 'swap',
+      // The host words the row from the item itself (its kind, its amounts).
+      title: trade.kind,
       detail: '',
       members: [{ id, sessionKey, createdAt: trade.createdAt, trade }],
       sessions: distinct([sessionKey]),
