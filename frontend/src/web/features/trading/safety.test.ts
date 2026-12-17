@@ -42,6 +42,7 @@ describe('trading read guard', () => {
   it('lists only the reads checked against the gateway', () => {
     expect([...TRADING_READ_METHODS].sort()).toEqual(
       [
+        'trading.approvals.list',
         'trading.bracket.list',
         'trading.chart',
         'trading.dca.list',

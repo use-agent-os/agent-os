@@ -2332,6 +2332,17 @@ async def _trading_orders_list(params: dict | None, ctx: RpcContext) -> dict[str
         raise _raise(exc) from exc
 
 
+@_d.method("trading.approvals.list")
+async def _trading_approvals_list(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """Every decision waiting on the owner: orders, DCA plans, triggers, brackets."""
+    _params(params)
+    service = _service(ctx)
+    try:
+        return await service.approvals()
+    except Exception as exc:
+        raise _raise(exc) from exc
+
+
 @_d.method("trading.orders.get")
 async def _trading_orders_get(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     p = _params(params)

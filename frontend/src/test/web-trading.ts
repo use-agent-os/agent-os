@@ -1,6 +1,7 @@
 // Fake trading engine answers for the web console's Trading page tests: a
 // FakeRpc that answers every read of the page's allow-list with small,
 // realistic figures, each overridable per test.
+import type { TradeApproval } from '@/lib/trade-approvals'
 import type {
   Bracket,
   ChainRead,
@@ -466,6 +467,75 @@ export function bracket(over: Partial<Bracket> = {}): Bracket {
 }
 
 const ENVELOPE = { version: 1, fetchedAt: '2026-11-23T10:00:00Z', warnings: [] }
+
+/** A USDC / WETH deposit an agent proposed, as the engine plans it. */
+export function lpAddOrder(over: Partial<Order> = {}): Order {
+  const side = (human: string, raw: string, usd: number) => ({ human, raw, usd })
+  return order({
+    orderId: 'lp1',
+    kind: 'lp_add',
+    status: 'awaiting_approval',
+    // What the engine files on an LP order: the position's raw liquidity.
+    amountIn: '0.0000281172',
+    expectedOut: null,
+    minOut: null,
+    valueUsd: 50,
+    priceImpactPct: null,
+    slippagePct: 1,
+    plan: {
+      op: 'add',
+      tokenId: null,
+      pool: { poolId: TX_HASH, tick: 0, feePct: '1%', hook: null },
+      token: { address: ETH.address, symbol: 'WETH', decimals: 18, priceUsd: 2500 },
+      quote: { address: USDC.address, symbol: 'USDC', decimals: 6, priceUsd: 1 },
+      range: {
+        tickLower: -100,
+        tickUpper: 100,
+        priceLower: 2000,
+        priceUpper: 3000,
+        mcapLower: null,
+        mcapUpper: null,
+      },
+      liquidity: '28117200000000',
+      expected: {
+        base: side('0.01', '10000000000000000', 25),
+        quote: side('25', '25000000', 25),
+        usd: 50,
+      },
+      bounds: { base: '10100000000000000', quote: '25250000' },
+      approvals: [
+        {
+          token: USDC.address,
+          symbol: 'USDC',
+          step: 'erc20->permit2',
+          amountRaw: '25250000',
+          needed: true,
+        },
+      ],
+      oneSided: null,
+    },
+    ...over,
+  })
+}
+
+/** One entry of `trading.approvals.list`, built from the item as the engine does. */
+export function tradeApproval<K extends TradeApproval['kind']>(
+  kind: K,
+  item: Extract<TradeApproval, { kind: K }>['item'],
+): TradeApproval {
+  const row = item as Order & Mandate
+  const ms = (v: number | string | null) => (typeof v === 'string' ? Date.parse(v) : v)
+  return {
+    kind,
+    id: kind === 'order' ? row.orderId : row.id,
+    sessionKey: row.sessionKey,
+    createdAt: ms(row.createdAt) ?? 0,
+    expiresAt: ms(row.expiresAt),
+    digest: row.approval?.digest ?? null,
+    legs: (row.approval as Order['approval'])?.legCount ?? 1,
+    item,
+  } as TradeApproval
+}
 
 /** A FakeRpc answering every read of the Trading page with a healthy engine. */
 export function tradingRpc(): FakeRpc {

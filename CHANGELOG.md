@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- Gateway method `trading.approvals.list`: everything the trading engine holds
+  for the owner's decision in one list, whatever its kind.
+
+### Fixed
+- **Web console: every trading approval shows in the chat and the Inbox**, not
+  only orders: an agent's DCA plan, price trigger or bracket now docks above the
+  composer and counts in the Inbox badge, with its terms, **Approve** and
+  **Reject**.
+- The web card of a liquidity order shows the position, deposit, limits and range.
+  It showed the position's raw liquidity as if it were a token amount.
+- **A browser on Windows can pair with Windows Hello where it has no ES256**
+  (no usable TPM, or Windows before 11 22H2). The console asked for an ES256
+  passkey only, so the prompt failed there; it now takes an RS256 one too, for
+  pairing, signing in and signed requests.
+
 ## [2026.12.17] - 2026-12-17
 
 ### Added

@@ -172,8 +172,8 @@ export const webChat = defineNamespace('webChat', {
 
   // Approval dock
   dockTitle: 'Approval needed: {tool}',
-  tradeDockTitle_one: '{count} trade waiting for your approval',
-  tradeDockTitle_other: '{count} trades waiting for your approval',
+  tradeDockTitle_one: '{count} trading request waiting for your approval',
+  tradeDockTitle_other: '{count} trading requests waiting for your approval',
 
   // Cards
   askTitle: 'The agent has a question',
