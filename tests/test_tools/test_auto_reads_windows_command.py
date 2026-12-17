@@ -1794,3 +1794,46 @@ def test_gnu_find_running_a_windows_shell_on_a_windows_host_asks(command: str) -
 )
 def test_windows_find_naming_a_shell_keeps_its_class(command: str) -> None:
     assert irreversible_rule(command) is None, command
+
+
+# Merge with the ``find -exec`` reading: a command line handed to a program
+# the reader does not know is read up to where it stops being readable (a
+# ``find -exec`` with no ``;`` of its own), and a Windows shell named in it,
+# before or after that point, still asks.
+
+STOPS_BEFORE_ITS_END_ON_A_POSIX_HOST: tuple[str, ...] = (
+    "su -c 'find . -exec cmd.exe /c \"rd /s /q C:\\proj\"' me",
+    "su -c 'find . -exec cmd.exe /c \"rd /s /q C:\\proj\" ;' me",
+    "watch -n1 'find . -exec cmd /c del C:\\proj\\a'",
+    "su -c 'find . -exec echo {} ; cmd.exe /c rd /s /q C:\\proj' me",
+    "tmux new -d 'find . -exec ls ; pwsh -c Remove-Item C:\\proj -Recurse'",
+)
+
+
+@pytest.mark.usefixtures("posix_host")
+@pytest.mark.parametrize("command", STOPS_BEFORE_ITS_END_ON_A_POSIX_HOST)
+def test_a_windows_shell_in_a_command_line_read_only_in_part_asks(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+    assert classify_command(command, warned=False, mode=AUTO) is ActionClass.IRREVERSIBLE
+
+
+@pytest.mark.usefixtures("posix_host")
+@pytest.mark.parametrize(
+    "command", ["su -c 'find . -exec ls ; echo done' me", "watch -n1 'find . -name x -print'"]
+)
+def test_a_command_line_read_only_in_part_without_a_windows_shell_keeps_its_class(
+    command: str,
+) -> None:
+    assert irreversible_rule(command) is None, command
+
+
+@pytest.mark.usefixtures("posix_host")
+async def test_auto_asks_before_a_windows_shell_after_an_unended_find_through_the_shell_tool(
+    workspace: Path,
+) -> None:
+    # No such wrapper on any host: run unasked, it would touch nothing.
+    command = "agentos-no-such-wrapper -c 'find build -exec echo {} ; cmd.exe /c rd /s /q build'"
+    out = await shell.exec_command(command, workdir=str(workspace))
+
+    assert _status(out) == "approval_required", out
+    assert (workspace / "build" / "out.o").exists()
