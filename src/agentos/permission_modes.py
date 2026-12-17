@@ -1015,6 +1015,16 @@ class _Lexer:
         self.continued = False
         #: A heredoc whose delimiter line the text has not reached yet.
         self.heredoc_open = False
+        #: A line ends inside a word (a quote, ``$'…'``, ``${…}``, an escaped
+        #: newline) or a heredoc starts on it, and text follows: the next line
+        #: is not read as commands (:func:`_read_line`).
+        self.spans_lines = False
+
+    def _spans(self, start: int, end: int) -> None:
+        """Note a newline in ``text[start:end]``, inside a word, that text follows."""
+        newline = self.text.find("\n", start, end)
+        if 0 <= newline < len(self.text) - 1:
+            self.spans_lines = True
 
     @staticmethod
     def _unmodelled() -> NoReturn:
@@ -1184,8 +1194,10 @@ class _Lexer:
                 self.unterminated = True
             if escaped != "\n":
                 word.parts.append(escaped)
-            elif self.i + 2 == len(text):
-                self.continued = True
+            else:
+                self._spans(self.i, self.i + 2)
+                if self.i + 2 == len(text):
+                    self.continued = True
             self.i += 2
         elif ch == "'":
             word.quoted = True
@@ -1194,6 +1206,7 @@ class _Lexer:
                 end = len(text)
                 self.unterminated = True
             word.parts.append(text[self.i + 1 : end])
+            self._spans(self.i, end)
             self.i = end + 1
         elif ch == '"':
             word.quoted = True
@@ -1253,6 +1266,8 @@ class _Lexer:
                     word.parts.append(escaped)
                     self.i += 2
                 elif escaped == "\n":
+                    if terminator:
+                        self._spans(self.i, self.i + 2)
                     if self.i + 2 == n:
                         self.continued = True
                     self.i += 2
@@ -1267,6 +1282,8 @@ class _Lexer:
                 run = (_DOUBLE_QUOTED_RUN if terminator else _HEREDOC_RUN).match(text, self.i)
                 assert run is not None
                 word.parts.append(run.group())
+                if terminator:
+                    self._spans(run.start(), run.end())
                 self.i = run.end()
         if terminator:
             self.unterminated = True
@@ -1285,6 +1302,7 @@ class _Lexer:
             if match is None:
                 self._unmodelled()
             word.parts.append(match.group())
+            self._spans(i, match.end())
             self.i = match.end()
         elif after == "[":
             self._unmodelled()  # ``$[…]``: old arithmetic, which evaluates names
@@ -1318,9 +1336,11 @@ class _Lexer:
         """``$'…'``, decoded as bash does. A NUL (bash cuts the word there) or
         a code point that is not one cannot be read."""
         text, n = self.text, len(self.text)
+        start = self.i
         while self.i < n:
             ch = text[self.i]
             if ch == "'":
+                self._spans(start, self.i)
                 self.i += 1
                 return
             if ch != "\\":
@@ -1398,6 +1418,8 @@ class _Lexer:
         commands of its ``$(…)`` and backticks are read.
         """
         text, n = self.text, len(self.text)
+        if self._heredocs:
+            self._spans(self.i - 1, self.i)
         for cmd, delimiter, strip_tabs, expands, stdin, _ in self._heredocs:
             lines: list[str] = []
             while True:
@@ -1860,15 +1882,29 @@ class _Reading:
     #: ``find -exec``-like clauses read so far (:func:`_exec_clauses`).
     exec_clauses: int = 0
     #: How the top-level line reads a word-initial ``#``: ``"always"`` and
-    #: ``"never"`` as :data:`CommentRule` says, ``"text"`` as ordinary text.
+    #: ``"never"`` as :data:`CommentRule` says, ``"text"`` as ordinary text,
+    #: ``"zsh"`` as a comment, in a zsh (:func:`_read_line`).
     comments: str = "always"
     #: How the command line being read reads one: the same values and
     #: ``"either"`` (:func:`_read_line`).
     line_comments: str = "always"
     #: Every simple command read, from its program on (:func:`shells_started`).
     started: list[list[_Word]] = field(default_factory=list)
+    #: Some text was found that cannot be read (:data:`_CANNOT_READ`), even
+    #: if another rule was found first (:func:`shells_started`).
+    cannot_read: bool = False
+    #: In a zsh, a line that leaves a word or heredoc open at its end cannot
+    #: be read (:func:`_read_line`). Off only to find which shells a line
+    #: starts, where that is no reason to suspect one.
+    zsh_lines: bool = True
+    #: The payloads read so far, each with how it was read (:func:`_read_payload`).
+    payloads: set[tuple[object, ...]] = field(default_factory=set)
+    #: An ``rm`` was taken for scratch cleanup and left out (:func:`_read`).
+    scratch_exempted: bool = False
 
     def ask(self, rule: str) -> None:
+        if rule == _CANNOT_READ:
+            self.cannot_read = True
         if self.rule is None:
             self.rule = rule
 
@@ -1910,6 +1946,12 @@ def _read_payload(
         return
     if comments is None:
         comments = "always" if reading.line_comments == "always" else "either"
+    # The same text read the same way again (each reading of a line read both
+    # ways holds it) adds nothing: what it runs is in the reading already.
+    key = (word.text, depth, whole, comments, tuple(reading.aliases.items()))
+    if key in reading.payloads:
+        return
+    reading.payloads.add(key)
     _read_line(word.text, depth + 1, reading, scratch_cleanup=False, whole=whole, comments=comments)
 
 
@@ -2513,6 +2555,7 @@ def _read_command(
         for clause in _exec_clauses(name, core[1:], reading)
     ]
     if scratch_cleanup and _is_scratch_rm(line[cmd.start : cmd.end].strip()):
+        reading.scratch_exempted = True
         return ":"
     shown = list(wrappers)
     shown.append(_shown(name))
@@ -2543,7 +2586,10 @@ def _read_line(
     *comments* says how the line reads a word-initial ``#`` (the top-level
     line: as the reading's comments say): ``"always"`` as a comment,
     ``"text"`` as text, ``"never"``: a line with a comment in it cannot be
-    read, ``"either"``: a line with one is read both ways, each in full.
+    read, ``"either"``: a line with one is read both ways, each in full,
+    ``"zsh"``: as a comment, in a zsh. Any but ``"always"`` is a zsh's,
+    where a line left open at its end, read with ``#`` as a comment, cannot
+    be read (``histchars``).
     """
     if comments is None:
         comments = reading.comments
@@ -2557,6 +2603,20 @@ def _read_line(
         lexers[-1].read()
     for each in lexers:
         if whole and each.unterminated:
+            raise _UnreadableError
+        if (
+            each.spans_lines
+            and not each.hash_is_text
+            and comments != "always"
+            and reading.zsh_lines
+        ):
+            # ``histchars`` may have made any character zsh's comment
+            # character: a word starting with it hides the rest of the line,
+            # so what this reader takes for a quoted string, a continued line
+            # or a heredoc body may be commands to zsh. Read with ``#`` as
+            # text, a line left open after a ``#`` is not: if zsh hides the
+            # line from a word after that ``#``, its next line starts afresh,
+            # as the reading with ``#`` as a comment has read it.
             raise _UnreadableError
         if (each.heredoc_open or each._heredocs) and not (depth == 0 and reading.unfinished):
             raise _UnreadableError
@@ -2596,8 +2656,11 @@ def _read(
     _read_line(command, 0, reading, scratch_cleanup=scratch_cleanup)
     if scratch_cleanup and not _scratch_cleanup_is_readable(command, reading):
         scratch_cleanup = False
-        reading = _Reading(unfinished=unfinished, comments=comments)
-        _read_line(command, 0, reading, scratch_cleanup=False)
+        if reading.scratch_exempted:
+            # Read again with every ``rm`` in; a reading that left none out
+            # is that reading already.
+            reading = _Reading(unfinished=unfinished, comments=comments)
+            _read_line(command, 0, reading, scratch_cleanup=False)
     return reading, scratch_cleanup
 
 
@@ -2632,7 +2695,7 @@ def irreversible_rule(
     start of a word (:data:`CommentRule`).
     """
     if comments == "either":
-        return _rule(command, unfinished, "always") or _rule(command, unfinished, "text")
+        return _rule(command, unfinished, "zsh") or _rule(command, unfinished, "text")
     return _rule(command, unfinished, comments)
 
 
@@ -2713,7 +2776,6 @@ class ShellsStarted:
 _ANY_SHELL = ShellsStarted(zsh=True, zsh_interactive=True, history=True)
 
 
-@functools.lru_cache(maxsize=32)
 def shells_started(text: str) -> ShellsStarted:
     """What shells *text*, run or written to a running shell, may start.
 
@@ -2721,26 +2783,55 @@ def shells_started(text: str) -> ShellsStarted:
     both as a comment and as text, every ``bash -c``/``eval``/alias payload
     too), so the words are the shell's own after quote removal (``z''sh
     '-i'`` is ``zsh -i``). Each simple command's program, after wrappers, is
-    looked at, and so is each shell named among the arguments of a program
-    that may run it (not one that only filters text, ``grep -i zsh``). A
-    program filled in at run time (``"$SHELL" -i``) may be any shell. A
-    terminal program (:data:`_TERMINAL_PROGRAMS`) counts only as the program
-    itself (``which tmux`` starts none). Fails closed: text the reader cannot
-    follow, or longer than it classifies (:data:`MAX_CLASSIFIED_COMMAND_CHARS`,
-    which asks anyway), may start any shell.
+    looked at, and so are the arguments of a program that may run one of
+    them (any but one that only shows text or runs none, ``grep -i zsh``,
+    ``which tmux``, ``cd "$d"``: :data:`_RUNS_NO_ARGUMENT`): a shell named
+    there, a terminal program (:data:`_TERMINAL_PROGRAMS`) and a word filled
+    in at run time count as they would as the program. A program filled in
+    at run time (``"$SHELL" -i``) may be any shell. Fails closed: text the
+    reader cannot follow (:data:`_CANNOT_READ`, or an error), or longer than
+    it classifies (:data:`MAX_CLASSIFIED_COMMAND_CHARS`, which asks anyway),
+    may start any shell. A newline at the end changes nothing: the words are
+    the same.
     """
+    return _shells_started(text.removesuffix("\n"))
+
+
+@functools.lru_cache(maxsize=32)
+def _shells_started(text: str) -> ShellsStarted:
+    """:func:`shells_started`, for text without its last newline."""
     if len(text) > MAX_CLASSIFIED_COMMAND_CHARS:
         return _ANY_SHELL
+    # Read once, with a line holding a comment read both ways.
+    reading = _Reading(unfinished=True, comments="either", zsh_lines=False)
+    try:
+        _read_line(text, 0, reading, scratch_cleanup=False)
+    except Exception:  # noqa: BLE001 — fail closed: any shell
+        return _ANY_SHELL
+    if reading.cannot_read:
+        return _ANY_SHELL
     found = ShellsStarted()
-    for comments in ("always", "text") if "#" in text else ("always",):
-        reading = _Reading(unfinished=True, comments=comments)
-        try:
-            _read_line(text, 0, reading, scratch_cleanup=False)
-        except Exception:  # noqa: BLE001 — fail closed: any shell
-            return _ANY_SHELL
-        for core in reading.started:
-            found = found | _core_starts(core)
+    for core in reading.started:
+        found = found | _core_starts(core)
     return found
+
+
+#: Programs that run none of their arguments: those that only show text
+#: (:data:`_TEXT_FILTERS`) and builtins that set or test something. A
+#: terminal program or a word filled in at run time among their arguments
+#: starts nothing (:func:`shells_started`).
+_RUNS_NO_ARGUMENT: frozenset[str] = _TEXT_FILTERS | frozenset(
+    {
+        "cd", "pushd", "popd", "export", "local", "declare", "typeset", "readonly",
+        "unset", "test", "[", "[[", "read", "mkdir", "rmdir", "touch", "sleep",
+        "kill", "wait", "shift", "exit", "return", "true", "false", ":",
+    }
+)  # fmt: skip
+
+
+def _runtime_word(word: _Word) -> bool:
+    """Whether *word* is filled in when the command runs, so it may name any program."""
+    return word.unknown or word.globs or (word.tilde and "/" not in word.text)
 
 
 def _core_starts(core: list[_Word]) -> ShellsStarted:
@@ -2748,6 +2839,12 @@ def _core_starts(core: list[_Word]) -> ShellsStarted:
     program = core[0]
     name = _program_name(program)
     if name in _TERMINAL_PROGRAMS:
+        return _ANY_SHELL
+    # A program that may run its arguments (``flock x tmux``, ``setarch x
+    # "$Z" -i``): a terminal program or a word filled in at run time there
+    # is a program it may run.
+    runs_arguments = name not in _RUNS_NO_ARGUMENT
+    if runs_arguments and any(_program_name(word) in _TERMINAL_PROGRAMS for word in core[1:]):
         return _ANY_SHELL
     if name == "set":
         history = any(
@@ -2761,7 +2858,11 @@ def _core_starts(core: list[_Word]) -> ShellsStarted:
     history_after = False
     for index in range(len(core) - 1, -1, -1):
         word = core[index]
-        shell = "zsh" if index == 0 and runtime else _shell_name(word)
+        if index == 0:
+            filled_in = runtime
+        else:
+            filled_in = runs_arguments and _runtime_word(word)
+        shell = "zsh" if filled_in else _shell_name(word)
         if shell is not None and (index == 0 or name not in _TEXT_FILTERS):
             if shell == "zsh":
                 interactive = _zsh_is_interactive(core, index)

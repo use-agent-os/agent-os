@@ -385,8 +385,18 @@ async def test_an_ask_about_input_not_yet_run_says_how_to_reset_it(
 def zsh_stand_in(layout: dict[str, Path]) -> Path:  # noqa: F811
     """``bin/zsh`` in the workspace: ``sh`` under zsh's name, whatever its options."""
     path = layout["workspace"] / "bin" / "zsh"
-    path.parent.mkdir()
+    path.parent.mkdir(exist_ok=True)
     path.write_text("#!/bin/sh\nexec sh\n")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture
+def wrapper(layout: dict[str, Path]) -> Path:  # noqa: F811
+    """``bin/w`` in the workspace: runs its arguments, a program the reader does not know."""
+    path = layout["workspace"] / "bin" / "w"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text('#!/bin/sh\nexec "$@"\n')
     path.chmod(0o755)
     return path
 
@@ -430,6 +440,57 @@ ZSH_ASKS = {
         "bin/zsh",
         ["eval hist''chars=xyz\n", "echo # ; " + RM + "\n"],
     ),
+    # A zsh started by input is kept in mind for the writes after it.
+    "a zsh started by input to sh, histchars set in a later write": (
+        "sh",
+        ["bin/zsh -f\n", "eval hist''chars=xyz\n", "echo # ; " + RM + "\n"],
+    ),
+    # A zsh -i named only in a heredoc's substitution, after a ``#`` it
+    # reads as text: the input itself holds a comment.
+    "zsh -i in a heredoc's substitution after a #": (
+        "sh",
+        ["cat <<E\n$(echo # ; bin/z''sh -i\n)\nE\n"],
+    ),
+    # A program the reader does not know runs its arguments: a word filled
+    # in at run time there may be zsh, a terminal program may start one.
+    "a run-time zsh behind an unknown program": (
+        "sh",
+        ["Z=bin/zsh\n", 'bin/w "$Z" -f -i\n', "echo # ; " + RM + "\n"],
+    ),
+    "a run-time zsh behind an unknown program, after a fixed argument": (
+        "sh",
+        ["Z=bin/zsh\n", 'bin/w -- "$Z" -f -i\n', "echo # ; " + RM + "\n"],
+    ),
+    "a globbed zsh behind an unknown program": (
+        "sh",
+        ["bin/w bin/z?h -f -i\n", "echo # ; " + RM + "\n"],
+    ),
+    "a terminal program behind an unknown program": (
+        "sh",
+        ["Z=bin/zsh\n", 'bin/w script -qc "$Z -f" /dev/null\n', "echo # ; " + RM + "\n"],
+    ),
+    # ``histchars`` may make a quote, a backslash or any letter zsh's comment
+    # character: a line left open hides the next one from this reader.
+    "histchars with a quote, then a line left open in a quote": (
+        "bin/zsh -f",
+        ["eval hist''chars=\\\"xy\\'\\\"\n", "echo hi 'x\n", RM + "\n"],
+    ),
+    "histchars with a backslash, then a continued line": (
+        "bin/zsh -f",
+        ["eval hist''chars=xy\\\\\\\\\n", "echo \\\n", RM + "\n"],
+    ),
+    "histchars with a letter, then a line left open in a quote": (
+        "bin/zsh -f",
+        ["eval hist''chars=xye\n", "echo hi 'x\n", RM + "\n"],
+    ),
+    "histchars with a letter, then a heredoc": (
+        "bin/zsh -f",
+        ["eval hist''chars=xyc\n", "cat <<E\n", RM + "\n"],
+    ),
+    "histchars with a letter, then a heredoc, all in one write": (
+        "bin/zsh -f",
+        ["eval hist''chars=xyc\ncat <<E\n" + RM + "\nE\n"],
+    ),
 }
 
 
@@ -438,6 +499,7 @@ async def test_input_an_interactive_zsh_may_read_another_way_asks(
     layout: dict[str, Path],  # noqa: F811
     target: Path,
     zsh_stand_in: Path,
+    wrapper: Path,
     start: str,
     writes: list[str],
 ) -> None:
@@ -483,6 +545,21 @@ ZSH_OWNER = {
         "bin/zsh",
         ["alias ll='ls -l # long'\n", "echo hi > done.txt\n"],
         "hi",
+    ),
+    "a comment in sh after a builtin given a word filled in at run time": (
+        "sh",
+        ['test -n "$HOME"\n', "echo hi > done.txt # note\n"],
+        "hi",
+    ),
+    "a comment with a quote in it in a zsh that is not interactive": (
+        "bin/zsh",
+        ["# don't\n", "echo hi > done.txt\n"],
+        "hi",
+    ),
+    "a quote on one line in a zsh that is not interactive": (
+        "bin/zsh",
+        ["echo 'a b' > done.txt\n"],
+        "a b",
     ),
 }
 
@@ -534,6 +611,26 @@ REAL_ZSH_ASKS = {
         "zsh -f",
         ["eval hist''chars=xyz\n", "echo # ; " + RM + "\n"],
     ),
+    "histchars set in a zsh started by input to sh": (
+        "sh",
+        ["zsh -f\n", "eval hist''chars=xyz\n", "echo # ; " + RM + "\n"],
+    ),
+    "a run-time zsh behind an unknown program": (
+        "sh",
+        ["Z=zsh\n", 'bin/w "$Z" -f -i\n', "echo # ; " + RM + "\n"],
+    ),
+    "histchars with a quote, then a line left open in a quote": (
+        "zsh -f",
+        ["eval hist''chars=\\\"xy\\'\\\"\n", "echo hi 'x\n", RM + "\n"],
+    ),
+    "histchars with a backslash, then a continued line": (
+        "zsh -f",
+        ["eval hist''chars=xy\\\\\\\\\n", "echo \\\n", RM + "\n"],
+    ),
+    "histchars with a letter, then a heredoc": (
+        "zsh -f",
+        ["eval hist''chars=xyc\n", "cat <<E\n", RM + "\n"],
+    ),
 }
 
 
@@ -542,6 +639,7 @@ REAL_ZSH_ASKS = {
 async def test_a_real_interactive_zsh_is_asked_about(
     layout: dict[str, Path],  # noqa: F811
     target: Path,
+    wrapper: Path,
     start: str,
     writes: list[str],
 ) -> None:
@@ -562,10 +660,16 @@ STARTS_INTERACTIVE_ZSH += ["unbuffer zsh", "expect -f x", "ssh -tt host"]
 STARTS_INTERACTIVE_ZSH += ["zsh '-i'", 'zsh "-i"', "zsh -\\i", "zsh -''i", '"zsh" -i', "'zsh' -i"]
 STARTS_INTERACTIVE_ZSH += ["z''sh -i", "\\zsh -i", 'zsh "$X"', "sudo zsh '-i'", "bash -c 'zsh -i'"]
 STARTS_INTERACTIVE_ZSH += ['"$SHELL" "-i"', "$'zsh' -i", "zsh $'-\\x69'", "env A=1 'tmux'"]
+# Behind a program the reader does not know: a word filled in at run time, a
+# glob, or a terminal program among its arguments.
+STARTS_INTERACTIVE_ZSH += ['w "$Z" -f -i', 'flock x "$Z" -i', "setarch x86_64 z*h -i"]
+STARTS_INTERACTIVE_ZSH += ["flock x script -q /dev/null", "w tmux", 'w ssh "$H"']
 STARTS_NO_INTERACTIVE_ZSH = ["zsh", "zsh x.zsh", "zsh -c ls", "zsh -s", "bash -i", "sh -i"]
 STARTS_NO_INTERACTIVE_ZSH += ["grep -i zsh f", "zshrc -i", "ssh-keygen -i", "echo $SHELL"]
 # A command that only names a terminal program starts none.
 STARTS_NO_INTERACTIVE_ZSH += ["which tmux", "man ssh", "type screen", "echo ssh", "grep ssh f"]
+# A program that runs none of its arguments, given a word filled in at run time.
+STARTS_NO_INTERACTIVE_ZSH += ['cd "$d"', 'test -n "$X" -o -i', 'echo "$X" -i', "ls *.zsh -i"]
 
 
 @pytest.mark.parametrize("text", STARTS_INTERACTIVE_ZSH)
@@ -593,6 +697,30 @@ def test_text_the_reader_cannot_follow_may_start_any_shell() -> None:
     assert started.zsh and started.zsh_interactive and started.history
 
 
+#: Text the reader reads without an error but cannot follow (it asks): once
+#: the owner lets it in, what it started is not known.
+UNREADABLE_INPUT = ['eval "$X"', 'sh -c "$X"', 'bash -c "$(cat f)"', "tcsh -f", "echo -i; sh"]
+UNREADABLE_INPUT += ["sh & grep -i x f", "sh |& grep -i x"]
+
+
+@pytest.mark.parametrize("text", UNREADABLE_INPUT)
+def test_text_the_reader_cannot_read_may_start_any_shell(text: str) -> None:
+    assert permission_modes.irreversible_rule(text, unfinished=True) == "cannot read what runs"
+    started = permission_modes.shells_started(text)
+    assert started.zsh and started.zsh_interactive and started.history
+
+
+def test_a_zsh_in_a_heredocs_substitution_after_a_hash_is_noticed() -> None:
+    """The heredoc body is read with ``#`` as text too, as the line around it is."""
+    assert permission_modes.shells_started("cat <<E\n$(echo # ; z''sh -i\n)\nE\n").zsh_interactive
+    assert not shell._ZSH_INTERACTIVE.search("z''sh -i")
+
+
+def test_which_shells_text_starts_does_not_depend_on_its_last_newline() -> None:
+    for text in ("bin/zsh -i", 'w "$Z"', "ls", "bash -"):
+        assert permission_modes.shells_started(text) == permission_modes.shells_started(text + "\n")
+
+
 #: Quoted or escaped, a shell that expands history is noticed all the same.
 @pytest.mark.parametrize(
     "text",
@@ -603,7 +731,7 @@ def test_a_quoted_shell_option_that_expands_history_is_noticed(text: str) -> Non
     assert shell._may_expand_history(text)
 
 
-@pytest.mark.parametrize("text", LEAVES_HISTORY_OFF)
+@pytest.mark.parametrize("text", [t for t in LEAVES_HISTORY_OFF if t not in UNREADABLE_INPUT])
 def test_an_option_that_does_not_expand_history_is_still_not_taken_for_one(text: str) -> None:
     assert not shell._may_expand_history(text)
 

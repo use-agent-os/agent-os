@@ -935,10 +935,19 @@ reads them, quotes and escapes taken out, and a command that only names one
 `set -k`, `zsh -k`) that input is read both ways, with the `#` as a comment and
 as text, and asks if either reading does, since the line that set it may have
 gone to another program. Any other zsh (no option, a script, `-c`) reads input
-both ways too: setting `histchars` can make another character its comment
-character, so a line asks if it would with its `#` read as text. A quote after
-such a `#` keeps the input pending until it closes. Plain `sh` and bash read
-comments as before. A
+both ways too. Setting `histchars` can make any character zsh's comment
+character (a quote, a backslash, a letter), which hides the rest of the line
+from a word starting with it, so in any zsh, input with a line left open at its
+end, read with `#` as a comment, asks: a quote or `$'…'` across lines, a
+backslash before the newline, a heredoc. A quote after a `#` keeps the input
+pending until it closes. A program that may run its arguments (any but one that
+only shows text or sets something: `grep`, `which`, `man`, `cd`, `test`) counts
+as starting a zsh when a word filled in at run time is among them, and a
+terminal when one of the programs above is (`flock x tmux`). Input the reader
+cannot follow (it asks) may have started any shell, so input after it is read as
+for an interactive zsh. Plain `sh` and bash read comments as before, unless input
+to them started one of these or a one-shot terminal command (`ssh host uptime`,
+`tmux ls`). A
 heredoc whose delimiter is not
 a plain word (`<<$(…)`, `<< <(…)`) asks, and so does one a command never closes,
 or input still holding one at end of input. A complete line that cannot be

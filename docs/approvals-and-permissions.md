@@ -193,8 +193,12 @@ the command line:
     with a comment in it, or an alias value with one is defined or used where
     the line itself is read so: interactive zsh may read a `#` at the start of
     a word as text. Any other zsh program (`zsh -c` text, a heredoc, `eval`
-    text in it) with a comment is read both ways, since setting `histchars`
-    can change zsh's comment character, and asks if either reading does;
+    text in it) with a comment is read both ways, and asks if either reading
+    does. Setting `histchars` can make any character zsh's comment
+    character (a quote, a backslash, a letter), which hides the rest of a
+    line from a word starting with it, so in any zsh program a line left
+    open at its end (a quote or `$'…'` across lines, a backslash before the
+    newline, a heredoc) cannot be read;
   - `env` sets a name the shell cannot (an exported function,
     `BASH_FUNC_name%%`), an `alias` value ends in a blank, or a variable is
     set to text holding `$(` or a backtick that a later expansion may run;

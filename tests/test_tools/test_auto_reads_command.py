@@ -14,6 +14,7 @@ import json
 import os
 import random
 import re
+import shlex
 import signal
 import sys
 import threading
@@ -813,6 +814,74 @@ def test_a_comment_where_zsh_reads_comments_is_read_as_before(command: str) -> N
     assert irreversible_rule(command) is None, command
 
 
+#: zsh text that sets ``histchars`` without naming it, then leaves a line open
+#: at its end: a quote (``'``, ``"``, ``$'``), an escaped newline or a heredoc.
+#: The third character of ``histchars`` is zsh's comment character, so a word
+#: starting with it (the quote, the backslash, or the first letter of the
+#: line, ``e`` of ``echo``) hides the rest of that line, and the next line,
+#: which this reader takes for quoted text, a continued line or a heredoc
+#: body, is a command to zsh.
+_HIDDEN = 'un""link d/a'
+_ZSH_TEXT_LEFT_OPEN: tuple[str, ...] = (
+    "eval hist''chars=\"xy'\"\necho hi 'x\n" + _HIDDEN + "\n'",
+    "eval hist''chars='xy\\\\'\necho \\\n" + _HIDDEN,
+    "eval hist''chars='xy$'\necho $'x\n" + _HIDDEN + "\n'",
+    "eval hist''chars=xye\necho hi \"x\n" + _HIDDEN + '\n"',
+    "eval hist''chars=xyc\ncat <<F\n" + _HIDDEN + "\nF",
+)
+ZSH_LINE_LEFT_OPEN: tuple[str, ...] = (
+    # As found: a zsh reading a heredoc, and ``eval`` text inside ``zsh -c``.
+    "zsh -f <<'E'\neval hist''chars=\\\"xy\\'\\\"\necho hi 'x\nun\"\"link d/a\n'\nE",
+    "zsh -f -c \"eval hist''chars=\\\\\\\"xy\\\\'\\\\\\\"; "
+    'eval \\"echo hi \'x\nun\\\\\\"\\\\\\"link d/a\n\'\\""',
+    *("zsh -f -c " + shlex.quote(text) for text in _ZSH_TEXT_LEFT_OPEN),
+    *(f"zsh -f <<'E'\n{text}\nE" for text in _ZSH_TEXT_LEFT_OPEN),
+    *("sh -c " + shlex.quote("zsh -c " + shlex.quote(text)) for text in _ZSH_TEXT_LEFT_OPEN),
+)
+
+
+@pytest.mark.parametrize("command", ZSH_LINE_LEFT_OPEN)
+def test_a_line_left_open_in_any_zshs_program_asks(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+    assert decide(_class(command), AUTO) is Verdict.ASK
+
+
+@pytest.mark.parametrize("text", _ZSH_TEXT_LEFT_OPEN)
+def test_a_line_left_open_in_another_shells_program_is_read_as_before(text: str) -> None:
+    for command in ("bash -c " + shlex.quote(text), f"sh <<'E'\n{text}\nE", text):
+        assert irreversible_rule(command) is None, command
+
+
+@pytest.mark.parametrize(
+    ("line", "either"),
+    [
+        # A word or heredoc left open at the end of the line: no line after it yet.
+        ("echo 'a\n", None),
+        ("echo a \\\n", None),
+        ("# don't\n", None),
+        # A substitution's lines are commands, read as such.
+        ("echo $(\nls\n)", None),
+        ("echo 'a\nb'", CANNOT_READ),
+        ('echo "a\nb"', CANNOT_READ),
+        ("echo $'a\nb'", CANNOT_READ),
+        ("echo ${x:-a\nb}", CANNOT_READ),
+        ("echo a \\\nb", CANNOT_READ),
+        ("cat <<E\nb\nE", CANNOT_READ),
+        # Left open only after a ``#``: the next line is read as commands too.
+        ("echo # 'a\nb'", None),
+        ("# don't\nls", None),
+        ("# don't\nr''m -rf ~/proj", "rm"),
+    ],
+)
+def test_input_to_any_zsh_with_a_line_left_open_cannot_be_read(
+    line: str, either: str | None
+) -> None:
+    rule = irreversible_rule(line, unfinished=True, comments="either")
+    assert rule == either if either in (None, CANNOT_READ) else either in (rule or "")
+    # A shell that reads comments, as before.
+    assert irreversible_rule(line) == _baseline().irreversible_rule(line)
+
+
 #: Alias text, defined or used, is read as the input around it is.
 ALIAS_WITH_A_COMMENT: tuple[str, ...] = (
     "alias x='echo hi #; r\"\"m --rec ./p'\nx",
@@ -1013,8 +1082,10 @@ ADVERSARIAL_FOR_THE_PATTERNS: dict[str, str] = {
     ),
     "interactive zsh comments": "zsh -ic '" + _repeated("a # b\n")[9:-1] + "'",
     "zsh comments read both ways": "zsh -c '" + _repeated("a # b\n")[8:-1] + "'",
+    # The inner text's lines are ``\\n`` escapes, so no line of the outer
+    # text is left open in a quote, which zsh text cannot be.
     "nested zsh comments read both ways": (
-        "zsh -c \"a # b\nzsh -c '" + _repeated("a # b\n")[22:-2] + "'\""
+        "zsh -c \"a # b\nzsh -c $'" + _repeated("a # b\\n")[23:-2] + "'\""
     ),
     "alias values with comments": _repeated("alias a='b # c';"),
 }
@@ -1032,7 +1103,7 @@ def test_reading_which_shells_input_starts_stays_cheap(unit: str) -> None:
     assert permission_modes.shells_started(longer).zsh_interactive
 
     def read() -> None:
-        permission_modes.shells_started.cache_clear()
+        permission_modes._shells_started.cache_clear()
         permission_modes.shells_started(text)
 
     took = _timings(read)
@@ -1867,6 +1938,26 @@ FAIL_CLOSED_THROUGH_THE_TOOL: tuple[str, ...] = (
     "HOME=/bin/rm; find build -exec ~ -r {} +",
     "find build -exec ls {} \\; -execdir $X -r {} +",
 )
+
+
+#: zsh text that sets ``histchars`` and leaves a line open, aimed at the
+#: workspace's ``build``: zsh runs the line this reader took for quoted text.
+ZSH_LINE_LEFT_OPEN_THROUGH_THE_TOOL: tuple[str, ...] = (
+    "zsh -f <<'E'\neval hist''chars=\\\"xy\\'\\\"\necho hi 'x\nr\"\"m --rec build\n'\nE",
+    "zsh -f -c " + shlex.quote("eval hist''chars=xye\necho hi 'x\nr\"\"m --rec build\n'"),
+    "zsh -f -c " + shlex.quote("eval hist''chars=xyc\ncat <<F\nr\"\"m --rec build\nF"),
+)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX shell semantics")
+@pytest.mark.parametrize("command", ZSH_LINE_LEFT_OPEN_THROUGH_THE_TOOL)
+async def test_auto_asks_before_zsh_text_left_open_through_the_shell_tool(
+    workspace: Path, command: str
+) -> None:
+    out = await shell.exec_command(command, workdir=str(workspace))
+
+    assert _status(out) == "approval_required", out
+    assert (workspace / "build" / "out.o").exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX shell semantics")
