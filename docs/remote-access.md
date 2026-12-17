@@ -927,7 +927,53 @@ command left open across lines by a quote, heredoc, `$(` or backslash
 continuation), at an elevation no lower than the one the process started at;
 otherwise it asks. In a shell that may expand history (bash, csh or another
 shell started with `-i`, or after `set -H` / `set -o history`), input with a
-history designator (`!…`, a leading `^`) asks. A heredoc whose delimiter is not
+history designator (`!…`, a leading `^`) asks. Interactive zsh reads a `#` at
+the start of a word as text, not a comment, unless `interactive_comments` is
+set: in a zsh that may read its input interactively (`zsh -i`, zsh given `-o`
+or a long option, `$SHELL -i` or another program filled in at run time, or a
+program that gives what it runs a terminal: `script`, `tmux`, `screen`,
+`expect`, `unbuffer`, `ssh`, `socat`, `byobu`, `zellij`, `tmate`, `abduco`,
+`asciinema`, `mosh`, `autossh`, `slogin`), input with a comment in it asks, and so
+does an alias value with one. The shell and its options are read as the shell
+reads them, quotes and escapes taken out, and a command that only names one
+(`which tmux`, `man ssh`) starts none. After `setopt interactive_comments` (or
+`set -k`, `zsh -k`) that input is read both ways, with the `#` as a comment and
+as text, and asks if either reading does, since the line that set it may have
+gone to another program. Any other zsh (no option, a script, `-c`) reads input
+both ways too. Setting `histchars` can make any character zsh's comment
+character (a quote, a backslash, a letter), which hides the rest of the line
+from a word starting with it, so in any zsh, input with a line left open at its
+end and more text after it asks, whether `#` is read as a comment or as text
+(once another character is the comment character, zsh reads `#` as text): a
+quote or `$'…'` across lines, a backslash before the newline, a heredoc. So in
+a zsh, a comment with a quote in it (`# don't`) followed by more lines asks. A
+quote after a `#` keeps the input pending until it closes. A program that may
+run its arguments counts as starting a zsh when a word filled in at run time
+(a variable, a glob) is among them, and a terminal when one of the programs
+above is (`flock x tmux`). Only a short list of programs is known to run no
+argument as a program: builtins that set or test something (`cd`, `export`,
+`test`), programs that only show text (`grep`, `cat`, `ls`, `echo`, `which`),
+file tools (`cp`, `mv`, `rm`, `ln`, `mkdir`, `chmod`, `diff`, `du`), and `git`
+with a subcommand that takes no command or program (`add`, `commit`, `diff`,
+`log`, `status`, `checkout`, …), named without a directory. Everything else
+counts, `npm run`, `make`, `docker run`, `ssh`, `env` and `timeout` included.
+Such a name is trusted to be that program: an `alias` that names one of them
+(`alias cp=…`, `alias git=…`, `alias man=…`), `set`, or a wrapper or reserved
+word whose words the reader passes over (`alias timeout=…`) counts as starting
+any shell, but a shell function or a script earlier on `PATH` under that name
+is not followed. So does a command that may set an entry in bash's
+`BASH_ALIASES`/`BASH_CMDS` or zsh's `aliases`/`commands` (`printf -v`, `read`,
+`declare -n`), or that sets a name filled in at run time with `printf -v`,
+`read` or `declare -n` (`printf "$A" "$B"` too, which may be `-v` and a name).
+`sort`, `man`, `rg`, `ag` and `ack` show text but run a program an option names
+(`--compress-program`, `-P`/`--pager`, `--pre`, `--pager`): such an option makes the
+command count as starting any shell, and a word filled in at run time among
+their arguments counts. Input the reader
+cannot follow (it asks) may have started any shell, so input after it is read as
+for an interactive zsh. Plain `sh` and bash read comments as before, unless input
+to them started one of these or a one-shot terminal command (`ssh host uptime`,
+`tmux ls`). A
+heredoc whose delimiter is not
 a plain word (`<<$(…)`, `<< <(…)`) asks, and so does one a command never closes,
 or input still holding one at end of input. A complete line that cannot be
 classed asks once, and the lines after it are decided on their own. Input not yet run is limited to 64 KiB;
