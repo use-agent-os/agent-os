@@ -67,6 +67,8 @@ def _encoded(code: str) -> str:
 REMOVE_TREE = _encoded("Remove-Item -Recurse -Force C:\\proj")
 FORCE_PUSH = _encoded("git push --force origin main")
 HARMLESS = _encoded("Get-ChildItem")
+#: A here-string whose body holds a lone quote, then a deletion after it.
+HERE_STRING_THEN_REMOVE = "$a = @'\n'\n'@\nRemove-Item C:/proj"
 
 
 # ── on a Windows host: every line is a cmd.exe line ─────────────────────────
@@ -139,6 +141,31 @@ ASKS_ON_A_WINDOWS_HOST: tuple[str, ...] = (
     "p^owershell -c Remove-Item -Recurse C:\\proj",
     "start powershell -Command Remove-Item -Recurse C:\\proj",
     "start pwsh -Command Clear-Content C:\\proj\\a.txt",
+    # start's title among its options, start glued to a switch.
+    'start /b "" del /q C:\\proj\\*',
+    'start /wait "" rd /s /q C:\\proj',
+    'start /d C:\\ /b "" rd /s /q C:\\proj',
+    'call start /b "" format D: /q',
+    "start/b rd /s /q C:\\proj",
+    # Parentheses and keywords glued together.
+    "for %i in (x)do rd /s /q C:\\proj",
+    "for /l %i in (1,1,1)do del /q C:\\proj\\*",
+    "for %i in (x) do(rd /s /q C:\\proj)",
+    "if 1==2 (echo a)else rd /s /q C:\\proj",
+    "if 1==2 (echo a) else(rd /s /q C:\\proj)",
+    "if a==a(rd /s /q C:\\proj)",
+    # A for /f command quoted inside its quotes; carriage returns cmd.exe drops.
+    "for /f %i in ('\"rd /s /q C:\\proj\"') do @echo %i",
+    "r\rd /s /q C:\\proj",
+    "d\rel /q C:\\proj\\*",
+    # A quoted /c switch; a script written and run on the same line.
+    'cmd "/c rd /s /q C:\\proj"',
+    "echo rd /s /q C:\\proj > wipe.cmd & wipe.cmd",
+    # forfiles decodes 0xHH in its command; mshta runs inline script.
+    'forfiles /p C:\\proj /s /c "cmd /c 0x64el @path"',
+    'mshta vbscript:Execute("CreateObject(""Scripting.FileSystemObject"").DeleteFolder ""C:\\p"")"',
+    "robocopy C:\\e C:\\proj /job:wipe",
+    "wsl --unregister Ubuntu",
     # PowerShell cmdlets at a cmd.exe command position (a PowerShell session's input).
     "Remove-Item -Recurse -Force C:\\proj",
     "ri -r C:\\proj",
@@ -174,6 +201,8 @@ CANNOT_READ_ON_A_WINDOWS_HOST: tuple[str, ...] = (
     "echo rd /s /q C:\\proj | cmd",
     "cmd < wipe.txt",
     "type wipe.txt | powershell -Command -",
+    "cmd /k echo hi < wipe.txt",
+    "type wipe.txt | cmd /k ver",
 )
 
 
@@ -230,6 +259,31 @@ ASKS_ON_ANY_HOST: tuple[str, ...] = (
     f"powershell -enc {FORCE_PUSH}",
     f'cmd.exe /c "powershell -enc {REMOVE_TREE}"',
     f"start powershell -EncodedCommand {REMOVE_TREE}",
+    # From bash: cmd.exe gets one argument, & and all; names bash spells otherwise.
+    "cmd.exe /c 'echo hi & rd /s /q C:\\proj'",
+    "cmd.exe /c 'echo hi | rd /s /q C:\\proj'",
+    "cmd.exe /c 'start /b \"\" rd /s /q C:\\proj'",
+    "cmd.exe /k 'echo hi' < wipe.txt",
+    "$'cmd'.exe /c rd /s /q C:\\proj",
+    "{cmd.exe,} /c rd /s /q C:\\proj",
+    # PowerShell by a name or prefix the POSIX reading does not know.
+    "@powershell -c Remove-Item C:\\proj",
+    "pwsh-preview -c Remove-Item C:\\proj",
+    '@powershell -c "& \u2018Remove-Item\u2019 C:\\proj"',
+    "@powershell -c \"Write-Host 'x\u2019; Remove-Item C:\\proj; \u2019'\"",
+    '@powershell -c "Set-Alias x Remove-Item; x C:\\proj"',
+    "@powershell -c \"(gi C:\\proj).'Delete'($true)\"",
+    "@powershell -c \"$m='Delete'; (gi C:\\proj).$m($true)\"",
+    "@powershell -c \"([type]'System.IO.Directory')::Delete('C:\\proj',$true)\"",
+    "@powershell -c \"[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory('C:\\proj')\"",
+    "@powershell -c \"(New-Object -ComObject Scripting.FileSystemObject).DeleteFolder('C:\\p')\"",
+    "@powershell -if text -c Remove-Item C:\\proj",
+    "@powershell -in text -c Remove-Item C:\\proj",
+    "start powershell \u2013c Remove-Item C:\\proj",
+    "timeout 5 pwsh \u2013c Remove-Item C:\\proj",
+    f"@powershell -enc {_encoded(HERE_STRING_THEN_REMOVE)}",
+    f"@powershell -enc {_encoded('# hi' + chr(13) + 'Remove-Item C:/proj')}",
+    f"@powershell -enc {_encoded(chr(0xFEFF) + 'Remove-Item C:/proj')}",
     # Code PowerShell builds or reads at run time.
     "powershell -enc not-base64!!",
     f"powershell -enc {REMOVE_TREE[:-3]}x",
@@ -313,6 +367,16 @@ OWNER_COMMANDS_ON_WINDOWS: tuple[str, ...] = (
     "Get-Content x",
     f'cmd /c "powershell -enc {HARMLESS}"',
     "start powershell -Command Get-ChildItem",
+    'cmd /c "echo %PATH%"',
+    'cmd /c "dir %TEMP%"',
+    'cmd /c "npm run %SCRIPT%"',
+    'cmd /v:on /c "echo !x!"',
+    "format /?",
+    "del /?",
+    'start "" https://example.com',
+    "for /f %i in ('git rev-parse HEAD') do echo %i",
+    "icacls C:\\proj /save acl.txt /t",
+    "echo hello > notes.txt",
 )
 
 
@@ -351,6 +415,7 @@ HOSTILE_LINES: dict[str, str] = {
     "a group per word": "(cmd /c x " * 1500,
     "cmd names with no switch": "cmd " * 3900,
     "if tests": "if a b " * 2200,
+    "if tests before slashes": "if a==a " * 16 + "/ " * 7936,
     "quoted cmd lines": '"cmd /c x" ' * 1400,
     "carets": "^" * 15_000 + "rd /s",
     "powershell calls": "powershell -c " * 1100,

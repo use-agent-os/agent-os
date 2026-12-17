@@ -205,11 +205,15 @@ the command line:
     `cipher /w`, `sdelete`; `robocopy` with `/mir` or `/purge`; `icacls … /t`
     with a change (`/reset`, `/grant`, `/deny`, `/remove`, `/inheritance`,
     `/setowner`, …), `takeown /r`, `cacls /t`; `vssadmin`/`wbadmin delete`,
-    `wmic shadowcopy delete`;
+    `wmic shadowcopy delete`; `wsl --unregister`; the command `forfiles /c`
+    runs (with its `0xHH` decoded); text `echo` writes to a `.cmd`, `.bat` or
+    `.ps1` file on the same line;
   - in PowerShell: `Remove-Item` by any of its names (`ri`, `rm`, `del`,
     `erase`, `rd`, `rmdir`), `Clear-Content`, `Format-Volume`, `Clear-Disk`,
-    `Initialize-Disk`, `Remove-Partition`, `Clear-RecycleBin`, and the .NET
-    `[IO.File]::Delete` / `.Delete()` calls;
+    `Initialize-Disk`, `Remove-Partition`, `Clear-RecycleBin`, and a .NET or
+    COM delete (`::Delete`, `.Delete()`, `DeleteFile`, `DeleteFolder`,
+    `DeleteDirectory`); curly quotes and en/em dashes read as PowerShell
+    reads them;
   - the text `cmd /c`, `/k` or `/r` runs (also `start cmd /c …`, with the
     quotes `cmd.exe` may strip read both ways), `powershell`/`pwsh`
     `-Command` text (or the words after its parameters), and the base64
@@ -221,7 +225,9 @@ the command line:
     `robocopy`, `cipher`, `icacls`, `takeown`; `call` with a `%` on its line;
     `cmd` or PowerShell reading a pipe or `<`; `-EncodedCommand` text that is
     not base64 of UTF-16LE; PowerShell's `iex`, `& $x`, `& (…)`,
-    `Invoke-Command`/`Start-Job` without a `{…}` block, `[scriptblock]::Create`;
+    `Invoke-Command`/`Start-Job` without a `{…}` block, `[scriptblock]::Create`,
+    a method named by a variable, `Set-Alias`/`New-Alias`; `mshta` with an
+    inline script; `robocopy /job:` (its switches come from a file);
   - a line where a `%NAME%` the call's own `env` sets would, once `cmd.exe`
     expands it, be any of the above (`cmd.exe` expands it before it splits
     the line).
