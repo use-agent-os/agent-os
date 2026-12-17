@@ -42,7 +42,15 @@ from tests.test_gateway.test_signed_requests import (  # noqa: F401
     _Key,
     clock,
 )
-from tests.test_gateway.test_webauthn_devices import NEIGHBOUR, ORIGIN, RP_ID, UP, Passkey, _b64url
+from tests.test_gateway.test_webauthn_devices import (
+    NEIGHBOUR,
+    ORIGIN,
+    RP_ID,
+    UP,
+    Passkey,
+    RsaPasskey,
+    _b64url,
+)
 
 _SEAL = b"s" * 32
 
@@ -165,6 +173,28 @@ async def test_a_request_signed_by_the_passkey_is_carried_out_and_recorded(
     assert set(kept) == {"signature", "authenticatorData", "clientDataJSON"}
     assert kept["signature"] == request["signed"]["signature"]
     assert PASSWORD not in json.dumps(row)
+
+
+async def test_a_request_signed_by_an_rsa_passkey_is_carried_out(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+    browser: Browser,
+) -> None:
+    """Windows Hello without ES256 signs RS256: a longer signature, the same checks."""
+    await _locked(ctx, stack)
+    browser.passkey = RsaPasskey()
+    browser.id = browser.registry.add(
+        label="pc",
+        pubkey=browser.passkey.spki,
+        key_format="webauthn",
+        credential_id=browser.passkey.credential_id,
+    ).device_id
+    stranger = browser.envelope("wallet.unlock", {}, passkey=Passkey())
+    res = await call("wallet.unlock", stranger, browser.context())
+    assert res.ok is False and res.error.code == "device.signature_invalid"
+    request = browser.envelope("wallet.unlock", {}, secrets={"password": PASSWORD})
+    res = await call("wallet.unlock", request, browser.context())
+    assert res.ok, res.error
 
 
 async def test_a_secret_swapped_beside_a_passkey_signature_is_refused(
