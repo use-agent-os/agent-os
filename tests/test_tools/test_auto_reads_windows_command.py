@@ -21,6 +21,8 @@ import time
 import tracemalloc
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -509,7 +511,7 @@ NEW_PROMPTS_ON_WINDOWS: tuple[str, ...] = (
     'cmd /c "npm run %SCRIPT%"',
     'start "" "%ProgramFiles%\\app\\app.exe"',
     # PowerShell fed by a pipe, whatever its parameters.
-    "git log | powershell -c Get-Date",
+    'cmd /c "git log | powershell -c Get-Date"',
 )
 
 
@@ -560,13 +562,13 @@ def test_a_wsl_cmd_where_a_command_starts_is_read(command: str) -> None:
 
 
 def _env_action(command: str, env: dict[str, str]) -> ActionClass:
-    action = classify_command(command, warned=False, mode=AUTO)
-    return shell._cmd_env_action(
-        command, env, action, lambda line: classify_command(line, warned=False, mode=AUTO)
-    )
+    """The class the shell tool gives *command* run with *env* (an Auto turn: :func:`workspace`)."""
+    unflagged = SimpleNamespace(needs_approval=False, reason="")
+    action, _ = shell._command_action(command, unflagged, env=env)
+    return cast(ActionClass, action)
 
 
-@pytest.mark.usefixtures("windows_host")
+@pytest.mark.usefixtures("windows_host", "workspace")
 @pytest.mark.parametrize(
     ("command", "env"),
     [
@@ -581,7 +583,7 @@ def test_a_value_from_the_calls_env_with_cmd_syntax_asks(command: str, env: dict
     assert _env_action(command, env) is ActionClass.IRREVERSIBLE
 
 
-@pytest.mark.usefixtures("windows_host")
+@pytest.mark.usefixtures("windows_host", "workspace")
 def test_a_reread_variable_the_calls_env_sets_to_plain_text_is_read() -> None:
     # The first cmd.exe puts the value in: the second reads plain text.
     assert _env_action("cmd /c echo %NAME%", {"NAME": "hello"}) is ActionClass.COMMAND
@@ -590,26 +592,30 @@ def test_a_reread_variable_the_calls_env_sets_to_plain_text_is_read() -> None:
     assert _env_action("cmd /c %NAME% /s /q C:\\proj", {"NAME": "rd"}) is ActionClass.IRREVERSIBLE
 
 
+@pytest.mark.usefixtures("windows_host", "workspace")
 def test_expanding_the_calls_env_stops_past_the_classified_length() -> None:
     from agentos.permission_modes import MAX_CLASSIFIED_COMMAND_CHARS
     from agentos.permission_modes_windows import expand_cmd_variables
 
     env = {"X": "a" * 100_000}
-    command = "cmd /c echo " + "%X% " * 2_000
+    command = "cmd /c echo " + "%X% " * 2_000  # 200 MB, expanded whole
     tracemalloc.start()
     try:
-        started = time.thread_time()
-        expanded = expand_cmd_variables(command, env, limit=MAX_CLASSIFIED_COMMAND_CHARS)
         action = _env_action(command, env)
-        spent = time.thread_time() - started
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
+    best = float("inf")
+    for _ in range(3):
+        started = time.thread_time()
+        expanded = expand_cmd_variables(command, env, limit=MAX_CLASSIFIED_COMMAND_CHARS)
+        best = min(best, time.thread_time() - started)
 
-    assert expanded is not None and len(expanded) > MAX_CLASSIFIED_COMMAND_CHARS
     assert action is ActionClass.IRREVERSIBLE
-    assert peak < 4_000_000, peak  # the whole expansion would be 200 MB
-    assert spent < 0.5, spent
+    assert peak < 4_000_000, peak
+    assert expanded is not None
+    assert MAX_CLASSIFIED_COMMAND_CHARS < len(expanded) <= MAX_CLASSIFIED_COMMAND_CHARS + 100_000
+    assert best < 0.05, best
 
 
 def test_a_substring_or_a_name_with_blanks_is_expanded_whole() -> None:

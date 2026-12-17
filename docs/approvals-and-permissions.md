@@ -196,10 +196,12 @@ the command line:
   through `cmd.exe`, so there the line is also read as `cmd.exe` reads it:
   carets (`^`) taken out outside quotes, split at `&`, `&&`, `||`, `|` and
   newlines, a command found at the start, after `@`, `(`, `do`, `else`, an
-  `if` test, `call` and `start`. On any host, a line that names `cmd`,
-  `powershell` or `pwsh` (WSL's `cmd.exe`, PowerShell on Linux) has those
-  invocations read the same way. This only adds to the list above. Auto asks
-  before:
+  `if` test, `call` and `start`. On any host, a `cmd`, `powershell` or
+  `pwsh` (WSL's `cmd.exe`, PowerShell on Linux) where a command starts (after
+  a pipe or a wrapper, `exec`, inside `$(…)`, or run by a program like
+  `find -exec`) is read the same way; one that is only a word of `grep`,
+  `tee` and the like is text (`ps aux | grep cmd` runs unasked). This only
+  adds to the list above. Auto asks before:
   - `rd`/`rmdir` with `/s` (any order, case or gluing: `rd/s/q`); `del` or
     `erase` with any switches or none (like `rm x`); `format`, `diskpart`,
     `cipher /w`, `sdelete`; `robocopy` with `/mir` or `/purge`; `icacls … /t`
@@ -207,7 +209,7 @@ the command line:
     `/setowner`, …), `takeown /r`, `cacls /t`; `vssadmin`/`wbadmin delete`,
     `wmic shadowcopy delete`; `wsl --unregister`; the command `forfiles /c`
     runs (with its `0xHH` decoded); text `echo` writes to a `.cmd`, `.bat` or
-    `.ps1` file on the same line;
+    `.ps1` file on the same line (`forfiles -c` read as `/c`);
   - in PowerShell: `Remove-Item` by any of its names (`ri`, `rm`, `del`,
     `erase`, `rd`, `rmdir`), `Clear-Content`, `Format-Volume`, `Clear-Disk`,
     `Initialize-Disk`, `Remove-Partition`, `Clear-RecycleBin`, and a .NET or
@@ -217,20 +219,32 @@ the command line:
   - the text `cmd /c`, `/k` or `/r` runs (also `start cmd /c …`, with the
     quotes `cmd.exe` may strip read both ways), `powershell`/`pwsh`
     `-Command` text (or the words after its parameters), and the base64
-    UTF-16LE of `-EncodedCommand` (`-enc`, `-e`, `-ec`), decoded; up to four
+    UTF-16LE of `-EncodedCommand` (`-enc`, `-e`, `-ec`), decoded, also with
+    the value glued on (`-Command:…`); `cmd x/c` read as `cmd /c`; up to four
     layers;
   - what `cmd.exe` fills in at run time where it names the program or a
     switch (the rule `cannot read what runs`): `%VAR%`, `!VAR!`, `%~dp0`, a
     `for` variable as the program, a variable among the words of `rd`,
     `robocopy`, `cipher`, `icacls`, `takeown`; `call` with a `%` on its line;
-    `cmd` or PowerShell reading a pipe or `<`; `-EncodedCommand` text that is
-    not base64 of UTF-16LE; PowerShell's `iex`, `& $x`, `& (…)`,
+    any `%NAME%` in text a second `cmd.exe` reads (`cmd /c`, `cmd /k`, a
+    `for /f` command, `start`, `forfiles /c`), since the line may set it by
+    then; `cmd` or PowerShell reading a pipe or `<` (PowerShell whatever its
+    parameters, and `-`, `-File -`); `-EncodedCommand` text that is not
+    base64 of UTF-16LE; PowerShell's `iex`, `& $x`, `& (…)`,
     `Invoke-Command`/`Start-Job` without a `{…}` block, `[scriptblock]::Create`,
-    a method named by a variable, `Set-Alias`/`New-Alias`; `mshta` with an
-    inline script; `robocopy /job:` (its switches come from a file);
+    a method named by a variable, a string or an expression, a function made
+    from text (`function:`), `Set-Alias`/`New-Alias`, a variable or
+    `(…)` handed to `cmd`, `powershell` or `Start-Process`; `ForEach-Object`
+    calling a member named by a wildcard, a variable or an expression; `mshta`
+    with anything but an `.hta` file or an http(s) page; `robocopy /job:`
+    (its switches come from a file);
   - a line where a `%NAME%` the call's own `env` sets would, once `cmd.exe`
     expands it, be any of the above (`cmd.exe` expands it before it splits
-    the line).
+    the line; `%X:~0,4%`, `%X:a=b%` and names with blanks count by their
+    name), and a line with a `%` when a value the call's `env` sets holds
+    `&`, `|`, `<`, `>`, `^`, `(`, `)`, `%`, `!`, a quote or a newline. A `%NAME%`
+    a second `cmd.exe` reads runs unasked when the call's own `env` sets it
+    to plain text.
 
   `move`, `ren`, `copy`, `xcopy` and `robocopy` without `/mir`/`/purge` run
   unasked, as `mv` and `cp` do; so do `rd` of an empty directory (no `/s`),
