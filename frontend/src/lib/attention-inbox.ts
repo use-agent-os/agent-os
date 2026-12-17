@@ -1,6 +1,7 @@
 /**
  * The attention inbox: everything that is waiting on the operator, in one
  * list. Approvals of every namespace (from the approval monitor's store),
+ * trade orders parked for the owner (waiting-trades.ts),
  * pending `ask_user` questions (pending-questions.ts), the gateway's unread
  * activity (activity-inbox.ts: ended subagent / coding-agent runs, failed or
  * held-back scheduled runs) and typed runtime issues (runtime-issues.ts).
@@ -16,8 +17,10 @@ import type { AskQuestion } from '@/lib/ask-questions'
 import type { PendingQuestion } from '@/lib/pending-questions'
 import type { IssueSeverity, RuntimeIssue } from '@/lib/runtime-issues'
 import type { SetupProposal } from '@/lib/setup-proposals-store'
+import { tradeDecisionId } from '@/lib/waiting-trades'
+import type { Order } from '@/views/trading/types'
 
-export type AttentionKind = 'approval' | 'setup' | 'question' | 'child' | 'cron' | 'issue'
+export type AttentionKind = 'approval' | 'trade' | 'setup' | 'question' | 'child' | 'cron' | 'issue'
 
 export interface AttentionMember {
   /** The member's own stable id (`approval:<ns>:<id>`, `question:<session>`, issue id). */
@@ -27,6 +30,7 @@ export interface AttentionMember {
   approval?: Approval
   question?: PendingQuestion
   setup?: SetupProposal
+  trade?: Order
   activity?: ActivityItem
 }
 
@@ -48,6 +52,8 @@ export interface AttentionItem {
   issue?: RuntimeIssue
   /** Setup items: the proposal an agent filed (one item per proposal). */
   setup?: SetupProposal
+  /** Trade items: the parked order (a multisend's first leg stands for all of it). */
+  trade?: Order
   /** Child and cron items: the gateway's item, marked read rather than answered. */
   activity?: ActivityItem
 }
@@ -58,6 +64,8 @@ export interface AttentionInput {
   issues: readonly RuntimeIssue[]
   /** Setup proposals still waiting for a decision (never grouped: each is its own decision). */
   setups?: readonly SetupProposal[]
+  /** Trade orders parked for the owner, one per decision (never grouped). */
+  trades?: readonly Order[]
   /** Dismissed issue ids (session-scoped). Approvals and questions cannot be dismissed. */
   dismissed?: readonly string[]
   /** Unread ended children and failed / held-back runs (`activity.inbox`), each its own item. */
@@ -149,6 +157,23 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
     })
   }
 
+  for (const trade of input.trades ?? []) {
+    const id = `trade:${tradeDecisionId(trade)}`
+    const sessionKey = trade.sessionKey || null
+    add({
+      id,
+      kind: 'trade',
+      severity: 'warn',
+      // The host words the row from the order itself (its kind, its amounts).
+      title: trade.kind ?? 'swap',
+      detail: '',
+      members: [{ id, sessionKey, createdAt: trade.createdAt, trade }],
+      sessions: distinct([sessionKey]),
+      createdAt: trade.createdAt,
+      trade,
+    })
+  }
+
   for (const proposal of input.setups ?? []) {
     add({
       id: `setup:${proposal.id}`,
@@ -227,18 +252,20 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
     })
   }
 
-  // Approvals block a running agent, so they lead; then setup proposals, then questions; then
-  // finished work and scheduled runs; then issues, errors before warnings. Oldest first within
-  // approvals/questions (the longest wait first); newest first within finished work and runs.
+  // Approvals block a running agent, so they lead; then trades, which expire; then setup
+  // proposals, then questions; then finished work and scheduled runs; then issues, errors before
+  // warnings. Oldest first within approvals/trades/questions (the longest wait first); newest
+  // first within finished work and runs.
   const RANK: Partial<Record<AttentionKind, number>> = {
     approval: 0,
-    setup: 1,
-    question: 2,
-    child: 3,
-    cron: 4,
+    trade: 1,
+    setup: 2,
+    question: 3,
+    child: 4,
+    cron: 5,
   }
   const rank = (item: AttentionItem): number =>
-    RANK[item.kind] ?? (item.severity === 'error' ? 5 : 6)
+    RANK[item.kind] ?? (item.severity === 'error' ? 6 : 7)
   const newestFirst = (item: AttentionItem): boolean =>
     item.kind === 'child' || item.kind === 'cron'
   return order
