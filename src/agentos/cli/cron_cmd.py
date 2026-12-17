@@ -116,6 +116,13 @@ _DELEGATION_HELP = (
 )
 
 
+_BROWSER_HELP = (
+    "Give this agent_turn job the browser tool. A scheduled run has no browser "
+    "otherwise. It drives pages (and, in attach mode, your own Chrome) with nobody "
+    "watching, so it is yours to grant: refused from an agent's session. Off by default."
+)
+
+
 _ACP_HELP = (
     "Let this agent_turn job drive ACP coding harnesses: a comma-separated list of "
     "harness ids (e.g. codex,claude). Its run may start those, and only those, with "
@@ -918,6 +925,11 @@ def cron_add(
         "--delegation/--no-delegation",
         help=_DELEGATION_HELP,
     ),
+    browser: bool | None = typer.Option(
+        None,
+        "--browser/--no-browser",
+        help=_BROWSER_HELP,
+    ),
     acp: str | None = typer.Option(None, "--acp", help=_ACP_HELP),
     acp_mode: str | None = typer.Option(None, "--acp-mode", help=_ACP_MODE_HELP),
     no_acp: bool = typer.Option(
@@ -1072,6 +1084,8 @@ def cron_add(
     # OptionInfo default through, which means "not given".
     if isinstance(delegation, bool):
         params["delegation"] = delegation
+    if isinstance(browser, bool):
+        params["browser"] = browser
     resolved_acp = _resolve_acp(acp, acp_mode, no_acp)
     if resolved_acp is not None:
         params["acp"] = resolved_acp
@@ -1215,6 +1229,11 @@ def cron_update(
         "--delegation/--no-delegation",
         help=_DELEGATION_HELP,
     ),
+    browser: bool | None = typer.Option(
+        None,
+        "--browser/--no-browser",
+        help=_BROWSER_HELP,
+    ),
     acp: str | None = typer.Option(None, "--acp", help=_ACP_HELP),
     acp_mode: str | None = typer.Option(None, "--acp-mode", help=_ACP_MODE_HELP),
     no_acp: bool = typer.Option(
@@ -1316,6 +1335,8 @@ def cron_update(
     # OptionInfo default through, which means "not given".
     if isinstance(delegation, bool):
         params["delegation"] = delegation
+    if isinstance(browser, bool):
+        params["browser"] = browser
     resolved_acp = _resolve_acp(acp, acp_mode, no_acp)
     if resolved_acp is not None:
         params["acp"] = resolved_acp

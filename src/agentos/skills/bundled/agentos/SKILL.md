@@ -1218,6 +1218,10 @@ agentos cron add --every 6h --agent main --mode auto --name "LP check" --text ".
 agentos cron add --cron "0 7 * * *" --agent coordinator --job-kind agent_turn \
   --delegation --timeout 2700 --name daily-brief --text "Write the brief, have the reviewer check it."
 agentos cron update <id> --no-delegation
+# A cron turn has no browser tool (read-only allowlist: the log says tool_filtered
+# tool=browser reason=not_allowed) unless the job has --browser (agent_turn only, off
+# by default, owner-only like --delegation). Needs [browser] enabled as usual.
+agentos cron update <id> --browser      # or --no-browser
 # A scheduled run cannot start a coding harness (runtime="acp" is refused there)
 # unless the owner granted the job harnesses: --acp <ids> [--acp-mode
 # approve-all|approve-reads|deny-all] (agent_turn only; default approve-all =

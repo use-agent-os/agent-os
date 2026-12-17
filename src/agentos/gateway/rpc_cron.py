@@ -24,10 +24,12 @@ from agentos.permissions import (
     cron_dev_grants,
     cron_missing_grants,
     cron_tool_policy_acp,
+    cron_tool_policy_browser,
     cron_tool_policy_delegation,
     cron_tool_policy_elevated,
     default_cron_elevation,
     normalize_cron_acp,
+    normalize_cron_browser,
     normalize_cron_delegation,
     normalize_cron_elevated,
 )
@@ -176,6 +178,8 @@ def _job_to_wire(j: Any) -> dict[str, Any]:
         "permissionMode": public_mode_name(effective_elevated),
         # Whether the job's turn may start subagents and wait for them.
         "delegation": cron_tool_policy_delegation(d.get("tool_policy")),
+        # Whether the job's turn has the browser tool.
+        "browser": cron_tool_policy_browser(d.get("tool_policy")),
         # The coding harnesses the job's run may start, and their fixed
         # permission mode; null when the job has no such grant.
         "acp": cron_tool_policy_acp(d.get("tool_policy")),
@@ -296,6 +300,10 @@ def _normalize_tool_policy(raw: Any, *, strict: bool = False) -> dict[str, Any]:
         enabled = normalize_cron_delegation(delegation) if strict else delegation is True
         if enabled:
             result["delegation"] = True
+    if "browser" in raw:
+        browser = raw.get("browser")
+        if normalize_cron_browser(browser) if strict else browser is True:
+            result["browser"] = True
     if "acp" in raw:
         grant = normalize_cron_acp(raw.get("acp")) if strict else cron_tool_policy_acp(raw)
         if grant is not None:
@@ -375,6 +383,11 @@ def _tool_policy_from_params(params: dict[str, Any]) -> dict[str, Any]:
             policy["delegation"] = True
         else:
             policy.pop("delegation", None)
+    if "browser" in params:
+        if normalize_cron_browser(params.get("browser")):
+            policy["browser"] = True
+        else:
+            policy.pop("browser", None)
     if "acp" in params:
         grant = normalize_cron_acp(params.get("acp"))
         if grant is None:
@@ -398,6 +411,8 @@ def _tool_policy_to_wire(policy: Any) -> dict[str, Any]:
         wire["elevated"] = normalized["elevated"]
     if normalized.get("delegation"):
         wire["delegation"] = True
+    if normalized.get("browser"):
+        wire["browser"] = True
     if normalized.get("acp"):
         wire["acp"] = normalized["acp"]
     return wire
@@ -860,6 +875,8 @@ def _job_grants(tool_policy: Any, payload: Any) -> list[str]:
     grants: list[str] = []
     if cron_tool_policy_delegation(tool_policy):
         grants.append("delegation")
+    if cron_tool_policy_browser(tool_policy):
+        grants.append("browser")
     if cron_tool_policy_elevated(tool_policy):
         grants.append("elevated")
     if isinstance(tool_policy, dict) and tool_policy.get("acp"):
@@ -877,6 +894,8 @@ def _update_grants(params: dict[str, Any]) -> list[str]:
     policy = raw_policy if isinstance(raw_policy, dict) else {}
     if params.get("delegation") is True or policy.get("delegation") is True:
         grants.append("delegation")
+    if params.get("browser") is True or policy.get("browser") is True:
+        grants.append("browser")
     elevated = [params["elevated"]] if "elevated" in params else []
     if "elevated" in policy:
         elevated.append(policy["elevated"])
@@ -1441,7 +1460,7 @@ def _updated_tool_policy(current: Any, params: dict[str, Any]) -> dict[str, Any]
     """
     if "toolPolicy" in params or "tool_policy" in params:
         return _tool_policy_from_params(params)
-    if "elevated" not in params and "delegation" not in params and "acp" not in params:
+    if not any(k in params for k in ("elevated", "delegation", "browser", "acp")):
         return None
     merged = dict(current or {})
     if "elevated" in params:
@@ -1455,6 +1474,11 @@ def _updated_tool_policy(current: Any, params: dict[str, Any]) -> dict[str, Any]
             merged["delegation"] = True
         else:
             merged.pop("delegation", None)
+    if "browser" in params:
+        if normalize_cron_browser(params["browser"]):
+            merged["browser"] = True
+        else:
+            merged.pop("browser", None)
     if "acp" in params:
         sent = params["acp"]
         stored = cron_tool_policy_acp(current)
@@ -1481,6 +1505,8 @@ def _policy_grants_more(new: dict[str, Any], current: dict[str, Any], config: An
     if _elevation_rank(new, config) > _elevation_rank(current, config):
         return True
     if cron_tool_policy_delegation(new) and not cron_tool_policy_delegation(current):
+        return True
+    if cron_tool_policy_browser(new) and not cron_tool_policy_browser(current):
         return True
     return cron_acp_grants_more(cron_tool_policy_acp(new), cron_tool_policy_acp(current))
 

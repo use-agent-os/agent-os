@@ -9,6 +9,7 @@ from typing import Any
 from agentos.permissions import (
     CRON_ELEVATED_MODES,
     normalize_cron_acp,
+    normalize_cron_browser,
     normalize_cron_delegation,
     normalize_cron_elevated,
 )
@@ -101,6 +102,17 @@ def _normalized_tool_policy(
                     "tool policy"
                 )
             policy["delegation"] = True
+    if "browser" in policy:
+        # Stored only when on. Same handler rule: only an ``agent_run`` turn
+        # reads the job's tool policy.
+        if normalize_cron_browser(policy.pop("browser")):
+            if handler_key != "agent_run":
+                raise ValueError(
+                    "cron browser access is only supported for agent_turn jobs; reminder, "
+                    "system_event and script jobs never run an agent turn with the job's "
+                    "tool policy"
+                )
+            policy["browser"] = True
     if "acp" in policy:
         # Stored only when set, normalized. Same handler rule again: the grant
         # is read by the job's own agent turn and nothing else.
@@ -489,6 +501,7 @@ class SchedulerOps:
             job.tool_policy.get("elevated")
             or job.tool_policy.get("delegation")
             or job.tool_policy.get("acp")
+            or job.tool_policy.get("browser")
         ) and job.handler_key != "agent_run":
             # A kind conversion can strand elevation or delegation on a handler
             # that never runs an agent turn — a shape `add` refuses to create.
@@ -498,7 +511,7 @@ class SchedulerOps:
             job.tool_policy = {
                 k: v
                 for k, v in job.tool_policy.items()
-                if k not in ("elevated", "delegation", "acp")
+                if k not in ("elevated", "delegation", "acp", "browser")
             }
         job.delivery = _normalize_delivery_for_target(
             session_target=job.session_target,

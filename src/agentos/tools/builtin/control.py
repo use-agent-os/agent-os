@@ -835,6 +835,8 @@ def _creator_authority_policy(tool_policy: Any, ctx: Any) -> dict[str, Any]:
     # Delegation is the operator's grant too: a job a chat created or edited
     # does not start subagents, whatever the job it was derived from carried.
     policy.pop("delegation", None)
+    # And the browser, which can drive pages and the owner's Chrome.
+    policy.pop("browser", None)
     # So is a coding-harness grant.
     policy.pop("acp", None)
     deny = _policy_deny(policy)

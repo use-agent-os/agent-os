@@ -120,6 +120,30 @@ def cron_tool_policy_delegation(tool_policy: Any) -> bool:
     return isinstance(tool_policy, Mapping) and tool_policy.get("delegation") is True
 
 
+def normalize_cron_browser(value: Any) -> bool | None:
+    """Validate a cron job's browser opt-in. Write-side, strict.
+
+    ``True`` puts the ``browser`` tool on the job's turn, which a scheduled run
+    does not have otherwise. ``None`` means the key was not given. Only a real
+    boolean is accepted, like :func:`normalize_cron_delegation`.
+    """
+
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    raise ValueError("cron browser must be true or false")
+
+
+def cron_tool_policy_browser(tool_policy: Any) -> bool:
+    """Read the browser opt-in out of a persisted cron tool policy. Never raises.
+
+    Lenient on the read side: anything but a literal ``True`` reads as off.
+    """
+
+    return isinstance(tool_policy, Mapping) and tool_policy.get("browser") is True
+
+
 #: Permission modes a job's coding-harness grant may fix. ``ask`` is not one of
 #: them: a scheduled run has nobody to answer a prompt.
 CRON_ACP_PERMISSION_MODES = ("approve-reads", "approve-all", "deny-all")

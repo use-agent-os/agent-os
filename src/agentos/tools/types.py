@@ -396,6 +396,11 @@ CRON_DELEGATION_EXTRA_ALLOW: frozenset[str] = frozenset({"sessions_spawn", "sess
 # (``tools/builtin/sessions.py``, ``acp_spawn.py``).
 CRON_ACP_EXTRA_ALLOW: frozenset[str] = CRON_DELEGATION_EXTRA_ALLOW
 
+# What a cron job gains when the owner opts it in to the browser
+# (``tool_policy["browser"]``). The browser drives pages and, in attach mode,
+# the owner's own Chrome, so it is never part of the read-only baseline.
+CRON_BROWSER_EXTRA_ALLOW: frozenset[str] = frozenset({"browser"})
+
 
 # How calls to one tool may overlap with other calls in the same model turn.
 #

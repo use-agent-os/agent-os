@@ -14,6 +14,7 @@ from agentos.channels.types import IncomingMessage
 from agentos.permissions import (
     CRON_ELEVATED_MODES,
     OWNER_DM_ELEVATED_MODES,
+    cron_tool_policy_browser,
     cron_tool_policy_delegation,
     cron_tool_policy_elevated,
     cron_tool_policy_owner_dm,
@@ -40,6 +41,7 @@ from agentos.tools.types import (
     CRON_ACP_EXTRA_ALLOW,
     CRON_AGENT_ALLOW,
     CRON_AGENT_DENY,
+    CRON_BROWSER_EXTRA_ALLOW,
     CRON_DELEGATION_EXTRA_ALLOW,
     CRON_ELEVATED_ALLOW,
     CRON_ELEVATED_DENY,
@@ -624,6 +626,17 @@ def tool_context_from_envelope(
             cron_baseline_deny = cron_baseline_deny - CRON_DELEGATION_EXTRA_ALLOW
             log.info(
                 "cron_delegation_tool_surface",
+                job_id=envelope.metadata.get("job_id"),
+                job_name=envelope.metadata.get("job_name"),
+                agent_id=envelope.agent_id,
+            )
+        if cron_tool_policy_browser(tool_policy):
+            # The operator let this job use the browser tool; see
+            # ``CRON_BROWSER_EXTRA_ALLOW``.
+            cron_baseline_allow = cron_baseline_allow | CRON_BROWSER_EXTRA_ALLOW
+            cron_baseline_deny = cron_baseline_deny - CRON_BROWSER_EXTRA_ALLOW
+            log.info(
+                "cron_browser_tool_surface",
                 job_id=envelope.metadata.get("job_id"),
                 job_name=envelope.metadata.get("job_name"),
                 agent_id=envelope.agent_id,

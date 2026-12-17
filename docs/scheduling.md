@@ -270,6 +270,25 @@ mode it can drive real shell commands, in `auto` and `bypass` with no approval
 prompt for ordinary ones: use `--no-elevated` or `--mode ask` whenever a
 pre-run script reads the open internet.
 
+## Give a Job the Browser
+
+A scheduled `agent_turn` job has no `browser` tool by default: its tool surface is
+a read-only allowlist, so the tool is filtered out even when `[browser]` is
+enabled. Add `--browser` to opt one job in:
+
+```sh
+agentos cron update <job-id> --browser
+agentos cron update <job-id> --no-browser
+agentos cron list --json          # each job carries "browser": true | false
+```
+
+The job gets `browser` and nothing else new. The usual browser rules still
+apply (`[browser] enabled`, a resolvable `agent-browser`, and
+`attach_confirmed` in attach mode). Like `--delegation`, it is the owner's grant:
+an agent's shell is refused with `cron.operator_required`, and a job created or
+edited from a chat does not keep it. In the RPC API it is `tool_policy.browser` /
+`browser`.
+
 ## Delegate to Subagents
 
 A scheduled `agent_turn` job runs one turn with a narrow tool surface, and by

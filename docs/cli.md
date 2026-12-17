@@ -2171,6 +2171,13 @@ another agent must be named in the job agent's `subagents.allow_agents`, and
 subagents still running at the job's `--timeout` are stopped. `cron list --json`
 shows it as `delegation`. See [`scheduling.md`](scheduling.md#delegate-to-subagents).
 
+`--browser` / `--no-browser` (agent-turn jobs only, off by default) gives the
+job's turn the `browser` tool, which a scheduled run does not have otherwise.
+It drives pages (in attach mode, your own Chrome) with nobody watching, so it is
+yours to grant: refused from an agent's session and never kept on a job a chat
+creates. `cron list --json` shows it as `browser`. It also needs `[browser]
+enabled = true` and a resolvable `agent-browser`.
+
 `--acp <harness ids>` (agent-turn jobs only) grants the job ACP coding
 harnesses: a comma-separated list such as `codex,claude`. The job's run may
 start those, and only those, with `sessions_spawn(runtime="acp")`, in a managed

@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **A scheduled job can use the browser.** A cron run has a read-only tool
+  allowlist, so `browser` was filtered out of every job (`tool_filtered
+  tool=browser reason=not_allowed`) however `[browser]` was configured.
+  `agentos cron add|update --browser` (`tool_policy.browser`, agent-turn jobs
+  only, off by default) puts the browser tool on that job's turn and nothing
+  else. It is the owner's grant, like `--delegation`: refused from an agent's
+  shell, and dropped from jobs a chat creates.
+
 ## [2026.12.16.post2] - 2026-12-16
 
 ### Added
