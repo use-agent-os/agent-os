@@ -454,9 +454,10 @@ announced to screen readers:
   (`sessions.questions`), so the inbox and its badge list them after a reload
   without opening each session; after that new questions arrive live. A
   question whose session was deleted disappears.
-- **Trades**: orders the trading engine holds until you approve them, whoever
-  placed them, with the same card as in the chat and **Open session**. A
-  multisend is one item: one decision covers every transfer.
+- **Trading**: everything the trading engine holds until you approve it (orders,
+  liquidity changes, DCA plans, price triggers, brackets), whoever asked, with
+  the same card as in the chat and **Open session**. A multisend is one item:
+  one decision covers every transfer.
 - **Finished work**: subagent and coding-agent runs that ended (done or
   failed) in the last 7 days and that you have not read, newest first, each
   with the start of its last reply (shown as plain text: it is the agent's
@@ -478,8 +479,8 @@ Approvals come from the same store as Settings › Approvals, which the gateway
 keeps current with `approval.requested` / `approval.resolved` events (one
 backfill per connect), and the list updates when that store changes; the
 inbox adds no timer and no polling of its own for them (**Re-check** asks for one
-backfill). Trades are read from the engine on every connect, when it reports a
-change, and once a minute. Items show when they started waiting ("since
+backfill). Trading requests are read from the engine on every connect, when it
+reports a change, and once a minute. Items show when they started waiting ("since
 11:32"). An empty inbox says "All caught up" only while the console is
 connected.
 
@@ -1400,13 +1401,21 @@ When the open session's turn needs an approval, the request docks above the
 composer with the decisions it allows, and the turn shows **Waiting for
 approval**. Requests from other sessions appear in the approval tray.
 
-A trade order the chat placed that waits for you (a swap over the approval
-threshold, any send, bridge or liquidity change) docks there too, with what
-leaves, what arrives at least, the price impact, the fee and the time left
-before it expires. On a [paired browser](remote-access.md#signed-requests) it
-has **Approve**, which shows the terms and asks for the passkey as in Trading ›
-Orders, and **Reject**. On any other connection it says to decide in the
-desktop app. Orders from other chats are in the Inbox.
+Anything the chat's agent asked the trading engine for that waits for you docks
+there too, each with its own terms and the time left to decide:
+
+- **Orders**: a swap over the approval threshold, any send or bridge, with what
+  leaves, what arrives at least, the price impact and the fee.
+- **Liquidity**: adding, removing or collecting fees, with the position, what is
+  deposited or received and its limit, the price range, and a warning when the
+  position is burned, one-sided or in a pool that runs a hook.
+- **DCA plans, price triggers and brackets**: the schedule or price lines, the
+  amounts and caps, and whether its trades will ask you again.
+
+On a [paired browser](remote-access.md#signed-requests) each has **Approve**,
+which shows the terms and asks for the passkey as on the Trading page, and
+**Reject**. On any other connection it says to decide in the desktop app. What
+other chats asked for is in the Inbox.
 
 ### Locked and unlocked chats (paired browser)
 

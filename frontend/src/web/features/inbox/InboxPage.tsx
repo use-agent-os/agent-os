@@ -53,13 +53,12 @@ import {
   type OverviewTone,
   type Presence,
 } from '@/web/features/home/overview-ui'
-import { kindLabel } from '@/web/features/trading/parts'
-import { clampSym, useMask } from '@/web/features/trading/safety'
-import { TradeOrderCard } from '@/web/features/trading/TradeOrderCard'
+import { useMask } from '@/web/features/trading/safety'
+import { approvalLine, approvalTitle } from '@/web/features/trading/approval-words'
+import { TradeApprovalCard } from '@/web/features/trading/TradeApprovalCard'
 import { ApprovalCard } from '@/web/shell/ApprovalTray'
 import { SetupProposalCard } from '@/web/features/setup/SetupProposalCard'
 import { sessionKeyToPath } from '@/web/shell/session-url'
-import { formatAmount } from '@/views/trading/logic'
 import { StatusGlyph, activityStateLabel, type ActivityState } from '@/views/activity/StatusGlyph'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import '@/web/styles/page-inbox.css'
@@ -339,27 +338,20 @@ function TradeItem({ item, open, onToggle }: RowProps) {
   const mask = useMask()
   const trade = item.trade
   if (!trade) return null
-  const batch = (trade.batchId && trade.approval?.legCount) || 0
-  const amount = batch > 1 ? (trade.approval?.total ?? null) : trade.amountIn
-  const symbol = clampSym(trade.tokenIn.symbol)
-  const into =
-    trade.kind === 'send' || trade.kind === 'revoke' || trade.expectedOut === null
-      ? ''
-      : ` → ${clampSym(trade.tokenOut.symbol)}`
   return (
     <ItemRow
-      item={{ ...item, title: kindLabel(trade.kind) }}
+      item={{ ...item, title: approvalTitle(trade) }}
       icon={<ArrowLeftRight />}
       kind={t('webPagesOverview.inboxKindTrade')}
       tone="warn"
       state="needs_you"
-      preview={`${amount === null ? '' : `${mask(formatAmount(amount))} `}${symbol}${into}`}
+      preview={approvalLine(trade, mask)}
       open={open}
       onToggle={onToggle}
     >
       <ul role="list">
-        <TradeOrderCard
-          order={trade}
+        <TradeApprovalCard
+          approval={trade}
           showSession
           className="rounded-control border-0 bg-transparent p-0 shadow-none"
         />

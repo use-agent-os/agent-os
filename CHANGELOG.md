@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- Gateway method `trading.approvals.list`: everything the trading engine holds
+  for the owner's decision in one list, whatever its kind.
+
+### Fixed
+- **Web console: every trading approval shows in the chat and the Inbox**, not
+  only orders: an agent's DCA plan, price trigger or bracket now docks above the
+  composer and counts in the Inbox badge, with its terms, **Approve** and
+  **Reject**.
+- The web card of a liquidity order shows the position, deposit, limits and range.
+  It showed the position's raw liquidity as if it were a token amount.
+
 ## [2026.12.17] - 2026-12-17
 
 ### Added

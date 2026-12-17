@@ -25,6 +25,7 @@ import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -509,6 +510,44 @@ class _AuthPause:
     pauses: int = 0
     until: float = 0.0
     reason: str = ""
+
+
+#: What the engine parks for the owner, and the RPC family that decides it
+#: (``<family>.approve`` / ``<family>.reject``). :meth:`TradingService.approvals`
+#: reads ``_waiting_<kind>`` for each; a test holds this to the approve
+#: methods the gateway registers, so a new one cannot be left out.
+APPROVAL_KINDS: dict[str, str] = {
+    "order": "trading.orders",
+    "dca": "trading.dca",
+    "trigger": "trading.trigger",
+    "bracket": "trading.bracket",
+}
+
+
+def _epoch_ms(value: Any) -> int | None:
+    """Orders say times in ms, automations in ISO 8601; a decision says ms."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1000)
+    return int(value)
+
+
+def _approval_entry(kind: str, item: dict[str, Any]) -> dict[str, Any]:
+    """One waiting decision, the same shape for every kind."""
+    approval = item.get("approval") or {}
+    return {
+        "kind": kind,
+        "id": item["orderId"] if kind == "order" else item["id"],
+        "sessionKey": item.get("sessionKey"),
+        "createdAt": _epoch_ms(item.get("createdAt")) or 0,
+        "expiresAt": _epoch_ms(item.get("expiresAt")),
+        # What approve must echo; null for a multisend, whose digest comes
+        # only with every leg (``trading.orders.batch``).
+        "digest": approval.get("digest"),
+        "legs": int(approval.get("legCount") or 1),
+        "item": item,
+    }
 
 
 class TradingService:
@@ -3248,6 +3287,46 @@ class TradingService:
             ],
             "pendingApprovals": self.ledger.count_orders("awaiting_approval"),
         }
+
+    async def approvals(self) -> dict[str, Any]:
+        """Every decision waiting on the owner, whatever its kind, the longest wait first.
+
+        The one answer to "what needs a yes": a client that reads it shows a
+        new kind as soon as :data:`APPROVAL_KINDS` has it, instead of
+        knowing each list. A multisend is one decision, and so are the two
+        legs of a bracket. ``item`` is what the kind's own ``get`` serves;
+        only what waits is built, so an engine with many live automations
+        reads no prices for this.
+        """
+        found: list[dict[str, Any]] = []
+        for kind in APPROVAL_KINDS:
+            for item in await getattr(self, f"_waiting_{kind}")():
+                found.append(_approval_entry(kind, item))
+        found.sort(key=lambda entry: entry["createdAt"])
+        return {"approvals": found, "count": len(found)}
+
+    async def _waiting_order(self) -> list[dict[str, Any]]:
+        rows = self.list_orders(status="awaiting_approval", limit=500)["orders"]
+        # Newest first, so the leg kept for a multisend is its first one.
+        return list({str(o["batchId"] or o["orderId"]): o for o in rows}.values())
+
+    async def _waiting_dca(self) -> list[dict[str, Any]]:
+        rows = self.ledger.list_mandates(statuses=["awaiting_approval"])
+        return [(await self._dca_build(row))[0] for row in rows]
+
+    async def _waiting_trigger(self) -> list[dict[str, Any]]:
+        # Legs are left out: a bracket is decided whole.
+        rows = self.ledger.list_triggers(statuses=["awaiting_approval"])
+        return [(await self._trigger_build(row))[0] for row in rows]
+
+    async def _waiting_bracket(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for group_id in self.ledger.list_groups(statuses=["awaiting_approval"]):
+            with contextlib.suppress(TradingError):
+                bracket, _warnings = await self._bracket_build(*self._bracket_legs(group_id))
+                if bracket["approval"] is not None:  # both legs still wait
+                    out.append(bracket)
+        return out
 
     def batch(self, batch_id: str) -> list[dict[str, Any]]:
         """Every leg of a multisend, oldest first."""
