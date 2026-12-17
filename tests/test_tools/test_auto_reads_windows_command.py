@@ -669,6 +669,28 @@ def test_a_line_built_against_the_windows_reader_classifies_in_time(name: str) -
     assert best < MAX_CLASSIFY_SECONDS, (name, best)
 
 
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize("name", ["a group per word", "nested cmd /c"])
+def test_the_reader_stops_once_the_line_asks(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each group's ``cmd /c`` payload runs to the end of the line: once the
+    line asks, reading the rest of them cannot change why, and is not done.
+    """
+    from agentos import permission_modes_windows
+
+    payloads: list[int] = []
+    read_text = permission_modes_windows._read_cmd_text
+
+    def counted(payload: str, depth: int, reading: object) -> None:
+        payloads.append(len(payload))
+        read_text(payload, depth, reading)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(permission_modes_windows, "_read_cmd_text", counted)
+    line = HOSTILE_LINES[name][:16_000]
+
+    assert irreversible_rule(line) == CANNOT_READ
+    assert len(payloads) <= 2 * permission_modes_windows._MAX_DEPTH + 2, len(payloads)
+
+
 # ── through the shell tool ───────────────────────────────────────────────────
 
 

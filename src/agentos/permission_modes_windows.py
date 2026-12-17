@@ -279,6 +279,8 @@ def windows_rule(
     if len(invocations) > _MAX_INVOCATIONS:
         reading.ask(CANNOT_READ)
     for words, fed in invocations[:_MAX_INVOCATIONS]:
+        if reading.rule is not None:
+            break
         for line in dict.fromkeys((subprocess.list2cmdline(words), " ".join(words))):
             _read_cmd(line, 0, reading, fed=fed)
     if reading.rule is not None:
@@ -539,6 +541,8 @@ def _read_cmd(text: str, depth: int, reading: _Reading, *, fed: bool = False) ->
     Each command in it is checked (:func:`_check_cmd_command`). *fed*: a
     pipe or ``<`` feeds the line's first command.
     """
+    if reading.rule is not None:
+        return text  # the line already asks; reading on cannot change why
     if depth > _MAX_DEPTH:
         reading.ask(CANNOT_READ)
         return text
@@ -549,7 +553,7 @@ def _read_cmd(text: str, depth: int, reading: _Reading, *, fed: bool = False) ->
     lexer.statements[0].fed |= fed
     for statement in lexer.statements:
         words = statement.words
-        if not words:
+        if not words or reading.rule is not None:
             continue
         # A command starts the statement, after ``do`` or ``else``, and after ``(``.
         starts = [0]
@@ -559,6 +563,8 @@ def _read_cmd(text: str, depth: int, reading: _Reading, *, fed: bool = False) ->
                 starts.append(index)
         starts.append(len(words))
         for first, last in zip(starts, starts[1:], strict=False):
+            if reading.rule is not None:
+                break
             _check_cmd_command(words[first:last], statement, normalised, depth, reading)
     return normalised
 
@@ -1132,6 +1138,8 @@ def _pwsh_name(word: str) -> str:
 
 def _read_pwsh(code: str, depth: int, reading: _Reading) -> None:
     """Read a PowerShell script (:class:`_PwshLexer`): each statement's command is checked."""
+    if reading.rule is not None:
+        return  # the line already asks; reading on cannot change why
     if depth > _MAX_DEPTH:
         reading.ask(CANNOT_READ)
         return
@@ -1147,6 +1155,8 @@ def _read_pwsh(code: str, depth: int, reading: _Reading) -> None:
     for body in lexer.subexpressions:
         _read_pwsh(body, depth + 1, reading)
     for statement in lexer.statements:
+        if reading.rule is not None:
+            break
         _check_pwsh_statement(statement, normalised, depth, reading)
 
 
