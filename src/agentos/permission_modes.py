@@ -1832,6 +1832,8 @@ class _Reading:
     #: The top-level line is input a running shell is still reading: a
     #: heredoc it leaves open may yet get its delimiter line.
     unfinished: bool = False
+    #: ``find -exec``-like clauses read so far (:func:`_exec_clauses`).
+    exec_clauses: int = 0
 
     def ask(self, rule: str) -> None:
         if self.rule is None:
@@ -2209,6 +2211,87 @@ def _check_inline_programs(words: list[_Word], cmd: _Command, reading: _Reading)
             reading.ask(_INLINE_PROGRAM_DELETES)
 
 
+#: ``find`` and the programs that take its expression, and the actions in it
+#: that run a program: ``-exec PROG ARGS… ;`` (or ``{} +``).
+_FINDS: frozenset[str] = frozenset({"find", "gfind", "bfs"})
+_FIND_ACTIONS: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+#: ``fd`` (``fdfind`` on Debian) and its options that run a program: ``-x PROG
+#: ARGS…`` up to a ``;`` or the end of the command.
+_FDS: frozenset[str] = frozenset({"fd", "fdfind"})
+_FD_ACTIONS: frozenset[str] = frozenset({"-x", "--exec", "-X", "--exec-batch"})
+#: How many ``-exec``-like clauses one line may hold; more cannot be read.
+_MAX_EXEC_CLAUSES = 64
+
+
+def _filled_in(word: _Word) -> bool:
+    """Whether the shell fills *word* in at run time (a variable, ``~``, a glob, ``<(…)``)."""
+    return word.unknown or word.tilde or word.globs or word.process
+
+
+def _exec_clauses(name: str, args: list[_Word], reading: _Reading) -> list[list[_Word]]:
+    """The command lines ``find`` (or ``fd``) *args* hand to a program it runs.
+
+    Claim: for ``find``, each of :data:`_FIND_ACTIONS` takes the words after it
+    up to a ``;`` (however quoted: ``\\;``, ``';'``), or up to a ``+`` right after
+    ``{}``, as a program and its arguments; with no such end, the command
+    cannot be read. A word in a clause that is filled in at run time may be
+    that end itself, so an action after one is read as a clause too. For
+    ``fd``, each of :data:`_FD_ACTIONS` (or an option cluster ending in ``x``
+    or ``X``) takes the words after it up to a ``;`` or the end, and the path
+    found after them when they hold no ``{…}`` placeholder; ``--exec=``,
+    or a cluster with ``x``/``X`` and a value joined to it, cannot be read.
+    More than :data:`_MAX_EXEC_CLAUSES` clauses on the line (*reading*) cannot be read.
+    """
+    clauses: list[list[_Word]] = []
+
+    def add(clause: list[_Word]) -> None:
+        reading.exec_clauses += 1
+        if reading.exec_clauses > _MAX_EXEC_CLAUSES:
+            raise _UnreadableError
+        clauses.append(clause)
+
+    if name in _FINDS:
+        i = 0
+        while i < len(args):
+            if args[i].text not in _FIND_ACTIONS:
+                i += 1
+                continue
+            start = j = i + 1
+            resume = -1
+            while j < len(args):
+                text = args[j].text
+                if text == ";" or (text == "+" and j > start and args[j - 1].text == "{}"):
+                    break
+                if resume < 0 and _filled_in(args[j]):
+                    resume = j + 1
+                j += 1
+            else:
+                raise _UnreadableError  # ``-exec`` with no ``;`` or ``{} +`` after it
+            add(args[start:j])
+            i = j + 1 if resume < 0 else resume
+    elif name in _FDS:
+        i = 0
+        while i < len(args):
+            text = args[i].text
+            if text.startswith(("--exec=", "--exec-batch=")):
+                raise _UnreadableError
+            cluster = text.startswith("-") and not text.startswith("--")
+            if text in _FD_ACTIONS or (cluster and text[-1] in "xX"):
+                j = i + 1
+                while j < len(args) and args[j].text != ";":
+                    j += 1
+                clause = args[i + 1 : j]
+                if not any("{" in word.text for word in clause):
+                    clause = [*clause, _Word(text="{}")]  # fd adds the path found
+                add(clause)
+                i = j + 1
+                continue
+            if cluster and ("x" in text or "X" in text) and len(text) > 2:
+                raise _UnreadableError  # ``-xrm``: a value joined to the option
+            i += 1
+    return [clause for clause in clauses if clause]
+
+
 def _shown(text: str) -> str:
     """*text* as one word on a command line: bare when that is safe, else quoted.
 
@@ -2220,7 +2303,13 @@ def _shown(text: str) -> str:
 
 
 def _read_command(
-    cmd: _Command, line: str, depth: int, reading: _Reading, *, scratch_cleanup: bool
+    cmd: _Command,
+    line: str,
+    depth: int,
+    reading: _Reading,
+    *,
+    scratch_cleanup: bool,
+    run_by: str = "",
 ) -> str:
     """One simple command as the shell runs it, checked and shown for the patterns.
 
@@ -2230,6 +2319,11 @@ def _read_command(
     it) cannot be read. The command is
     shown as ``program args…`` with every word quoted the way ``shlex`` would,
     redirections kept, so the patterns read it like a command typed plainly.
+
+    The command lines ``find -exec`` and ``fd -x`` run (:func:`_exec_clauses`)
+    are read the same way, each shown after it as a command of its own.
+    *run_by* names the program that runs *cmd* that way: no alias applies to
+    it, and a program with ``{`` in it (``{}``, the file found) cannot be read.
     """
     args = [word for word in cmd.words if not word.redirect]
     redirects = [word for word in cmd.words if word.redirect]
@@ -2259,9 +2353,10 @@ def _read_command(
         or (program.tilde and "/" not in program.text)
         or (program.globs and program.text not in ("[", "[["))
         or program.text.startswith(_SELF_EXEC_PATHS)
+        or (run_by and (program.braces or "{" in program.text))
     ):
         reading.ask(_CANNOT_READ)
-    if not program.quoted and program.text in reading.aliases:
+    if not run_by and not program.quoted and program.text in reading.aliases:
         # The alias's text stands where its name was, the arguments after it.
         # As in bash, an alias is not expanded again inside its own text.
         value = reading.aliases.pop(program.text)
@@ -2289,6 +2384,24 @@ def _read_command(
     else:
         _check_shell_in_arguments(core, cmd, depth, reading)
     _check_inline_programs(core, cmd, reading)
+    runs = [
+        _read_command(
+            _Command(
+                words=clause,
+                start=cmd.start,
+                end=cmd.end,
+                stdin_redirect=cmd.stdin_redirect,
+                piped=cmd.piped,
+                inputs=cmd.inputs,
+            ),
+            line,
+            depth,
+            reading,
+            scratch_cleanup=False,
+            run_by=name,
+        )
+        for clause in _exec_clauses(name, core[1:], reading)
+    ]
     if scratch_cleanup and _is_scratch_rm(line[cmd.start : cmd.end].strip()):
         return ":"
     shown = list(wrappers)
@@ -2297,7 +2410,7 @@ def _read_command(
     shown.extend(
         word.text if word.text == word.redirect else _shown(word.text) for word in redirects
     )
-    return " ".join(shown)
+    return ";\n".join([" ".join(shown), *(run for run in runs if run)])
 
 
 def _read_line(

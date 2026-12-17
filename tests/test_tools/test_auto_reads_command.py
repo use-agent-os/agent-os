@@ -608,6 +608,115 @@ def test_a_read_only_command_is_still_a_read(command: str) -> None:
     assert _class(command) is ActionClass.READ
 
 
+# ── what find -exec and fd -x run ─────────────────────────────────────────────
+
+#: ``find -exec``/``-execdir``/``-ok``/``-okdir`` and ``fd -x``/``-X`` hand a
+#: program the words after the action; one the shell fills in at run time is
+#: not known from the text, so it cannot be read.
+EXEC_PROGRAM_FILLED_IN: tuple[str, ...] = (
+    "find p -exec ~ -r {} +",
+    "find p -exec ~m {} +",
+    "find p -exec $X -r {} +",
+    'find p -execdir "$X" -r {} \\;',
+    'find p -exec "${X}" {} +',
+    "find p -exec * {} +",
+    "find p -exec /bin/r? -r {} +",
+    "find p -ok ~ {} ';'",
+    "find p -okdir $X {} \\;",
+    "find p -exec {} \\;",
+    "find p -exec ./{} \\;",
+    "find p -exec env $X {} +",
+    "find p -exec nice ~ {} +",
+    "find p -exec env -S'$X' {} +",
+    # Several clauses in one find, each read.
+    "find p -exec ls {} \\; -exec $X {} +",
+    "find p -exec ls {} + -exec ~ {} +",
+    "find p -exec ls '{}' ';' -okdir ~ {} \\;",
+    # A word filled in at run time may end the clause before a later action.
+    "find p -exec ls $Y -exec ~ {} +",
+    # Behind wrappers, sudo and xargs, by another name or spelling.
+    "timeout 5 find p -exec $X {} +",
+    "xargs find p -exec $X {} +",
+    "busybox find p -exec ~ {} +",
+    "/usr/bin/find p -exec ~ {} +",
+    "f''ind p -exec ~ {} +",
+    "gfind p -exec ~ {} +",
+    "bfs p -exec $X {} +",
+    "bash -c 'find p -exec ~ {} +'",
+    # fd: -x/--exec and -X/--exec-batch, in a cluster, or with the value joined.
+    "fd -x $X",
+    "fd . -X ~ \\;",
+    "fd --exec ~",
+    "fd --exec-batch $X",
+    "fd -Hx $X",
+    "fdfind -x ~",
+    "fd -x wc \\; -X ~",
+    "fd --exec=rm",
+    "fd -xrm",
+)
+
+#: A clause with no end: find refuses it, and what the line then runs is not read.
+EXEC_CLAUSE_UNENDED: tuple[str, ...] = (
+    "find p -exec ls {}",
+    "find p -exec ls {} +x",
+    "find p -exec",
+)
+
+#: A program that deletes asks inside ``find -exec`` or ``fd -x`` as it does alone.
+EXEC_PROGRAM_DELETES: tuple[str, ...] = (
+    "find p -exec unlink {} \\;",
+    "find . -name x -execdir unlink {} +",
+    "find . -exec /usr/bin/srm {} \\;",
+    "fd -e tmp -x rm",
+    "fd -e tmp -X rm",
+    "fd -e tmp --exec r''m",
+    "fd -e tmp -x unlink {} \\;",
+)
+
+#: Literal programs keep their class.
+EXEC_PROGRAM_ORDINARY: tuple[str, ...] = (
+    "find . -name '*.py' -exec grep -n foo {} +",
+    "find . -type f -exec chmod 644 {} \\;",
+    "find . -exec ls -l {} +",
+    "find . -name '*.sh' -exec sh -c 'shellcheck \"$1\"' _ {} \\;",
+    "find . -exec sh {} \\;",
+    "find . -name '*.md' -exec wc -l {} + -exec ls {} +",
+    "find . -exec ls + -exec ls {} +",
+    "find . -exec ~/bin/tool {} +",
+    "find src -type f -execdir sed -n 1p {} \\;",
+    'find "$DIR" -name "$PAT" -exec grep -l "$WORD" {} +',
+    "find . -ok echo {} \\;",
+    "fd -e py -x wc -l",
+    "fd -e py -X ls -l",
+    "fd -tx foo",
+    "fd -e rs --exec cargo fmt -- {} \\;",
+)
+
+
+@pytest.mark.parametrize("command", EXEC_PROGRAM_FILLED_IN + EXEC_CLAUSE_UNENDED)
+def test_a_program_find_or_fd_runs_that_is_filled_in_at_run_time_asks(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+    assert decide(_class(command), AUTO) is Verdict.ASK
+
+
+@pytest.mark.parametrize("command", EXEC_PROGRAM_DELETES)
+def test_a_program_find_or_fd_runs_that_deletes_asks(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+    assert decide(_class(command), AUTO) is Verdict.ASK
+
+
+@pytest.mark.parametrize("command", EXEC_PROGRAM_ORDINARY)
+def test_a_literal_program_find_or_fd_runs_keeps_its_class(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+    assert irreversible_rule(command) == _baseline().irreversible_rule(command)
+
+
+def test_find_clauses_past_the_limit_cannot_be_read() -> None:
+    command = "find . " + "-exec ls {} + " * (permission_modes._MAX_EXEC_CLAUSES + 1)
+    assert irreversible_rule(command) == CANNOT_READ
+    assert irreversible_rule("find . " + "-exec ls {} + " * 8) is None
+
+
 # ── cost ─────────────────────────────────────────────────────────────────────
 
 #: Most CPU time a line built against the classifier may take, best of five
@@ -753,6 +862,10 @@ ADVERSARIAL_FOR_THE_PATTERNS: dict[str, str] = {
     "interpreter options": "python3 " + _repeated("-W x ")[8:],
     "shell options behind a program": "flock x sh " + _repeated("-e ")[11:],
     "payloads read apart": _repeated("bash -c 'rm' ;"),
+    "find -exec clauses": "find . " + _repeated("-exec a {} + ")[7:],
+    "find -exec clauses with words filled in": "find . " + _repeated("-exec a $X ")[7:],
+    "one long find -exec clause": "find . -exec a " + _repeated("$X ")[15:],
+    "fd -x clauses": "fd " + _repeated("-x a ; ")[3:],
 }
 
 
@@ -1420,6 +1533,10 @@ OWNER_COMMANDS: tuple[str, ...] = (
     "source ~/.bashrc",
     "cat ~/.ssh/config",
     "cp dist/app.tgz ~/backup/",
+    "find . -name '*.py' -exec grep -n foo {} +",
+    "find . -type f -exec chmod 644 {} \\;",
+    "find . -exec ls -l {} +",
+    "fd -e py -x wc -l",
 )
 #: The only owner commands that ask now and did not at c50910f2: where the
 #: output goes depends on a command's output, which is not read; and a
@@ -1571,6 +1688,10 @@ FAIL_CLOSED_THROUGH_THE_TOOL: tuple[str, ...] = (
     "mapfile -C eval -c 1 a <<< ';r\"\"m --rec build'",
     "HOME='r\"\"m --rec build'; eval ~",
     "HOME='r\"\"m --rec build'; bash -c ~",
+    # find -exec with a program filled in at run time.
+    "X=/bin/rm; find build -exec $X -r {} +",
+    "HOME=/bin/rm; find build -exec ~ -r {} +",
+    "find build -exec ls {} \\; -execdir $X -r {} +",
 )
 
 
