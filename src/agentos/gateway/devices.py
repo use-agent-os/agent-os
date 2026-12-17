@@ -85,6 +85,12 @@ DEVICE_COOKIE = "__Host-agentos-device"
 WEBAUTHN_CHALLENGE_TTL_MS = 120_000
 MAX_WEBAUTHN_CHALLENGES = 256
 KEY_FORMATS = ("p256-raw", "webauthn")
+#: The RSA passkeys taken: what Windows Hello makes on a machine where it has
+#: no ES256 (no usable TPM, or Windows before 11 22H2).
+PASSKEY_RSA_BITS = (2048, 4096)
+PASSKEY_RSA_EXPONENT = 65537
+#: Base64 characters an assertion's signature may take: RSA-4096 is 684 padded.
+MAX_ASSERTION_SIGNATURE_CHARS = 700
 MAX_DEVICES = 32
 #: A device session ends this long after it was last used...
 SESSION_IDLE_MS = 12 * 60 * 60 * 1000
@@ -175,23 +181,34 @@ def verify_p256(pubkey: bytes, message: bytes, signature: bytes) -> bool:
 
 
 def import_passkey(spki_der: bytes) -> Any | None:
-    """The P-256 key in a passkey's SubjectPublicKeyInfo DER, or ``None``.
+    """The P-256 or RSA key in a passkey's SubjectPublicKeyInfo DER, or ``None``.
 
     What ``AuthenticatorAttestationResponse.getPublicKey()`` hands the page:
     no CBOR to parse and no attestation to trust, the pairing code is what
-    says this key is the owner's.
+    says this key is the owner's. The key's own type decides how its
+    signatures are checked (ES256 or RS256), never what a request says.
     """
-    if not isinstance(spki_der, bytes) or not 60 <= len(spki_der) <= 256:
+    # An RSA-4096 SubjectPublicKeyInfo is 550 bytes.
+    if not isinstance(spki_der, bytes) or not 60 <= len(spki_der) <= 600:
         return None
-    try:
-        from Crypto.PublicKey import ECC
+    from Crypto.PublicKey import ECC, RSA
 
+    try:
         key = ECC.import_key(spki_der)
     except (ValueError, TypeError, IndexError):
+        pass
+    else:
+        if key.has_private() or key.curve not in ("NIST P-256", "p256", "P-256", "prime256v1"):
+            return None
+        return key
+    try:
+        rsa = RSA.import_key(spki_der)
+    except (ValueError, TypeError, IndexError):
         return None
-    if key.has_private() or key.curve not in ("NIST P-256", "p256", "P-256", "prime256v1"):
+    low, high = PASSKEY_RSA_BITS
+    if rsa.has_private() or not low <= rsa.size_in_bits() <= high or rsa.e != PASSKEY_RSA_EXPONENT:
         return None
-    return key
+    return rsa
 
 
 #: Flags byte of WebAuthn authenticator data.
@@ -291,15 +308,16 @@ def verify_webauthn_assertion(
 ) -> int | None:
     """The flags byte of a valid passkey assertion over *challenge*, or ``None``.
 
-    ES256, DER, over ``authenticatorData || SHA-256(clientDataJSON)``. Checked:
-    the client data's type, origin and challenge; the RP ID hash; that a
-    person was present **and verified**. The signature counter is not read:
+    ES256 (DER) for a P-256 passkey, RS256 (PKCS#1 v1.5) for an RSA one, over
+    ``authenticatorData || SHA-256(clientDataJSON)``. Checked: the client
+    data's type, origin and challenge; the RP ID hash; that a person was
+    present **and verified**. The signature counter is not read:
     a synced passkey reports zero.
     """
     key = import_passkey(spki_der)
     if key is None or not isinstance(authenticator_data, bytes) or not isinstance(signature, bytes):
         return None
-    if not 37 <= len(authenticator_data) <= 1024 or not 8 <= len(signature) <= 80:
+    if not 37 <= len(authenticator_data) <= 1024 or not 8 <= len(signature) <= 512:
         return None
     if not _client_data(client_data_json, kind="webauthn.get", challenge=challenge, rp=rp):
         return None
@@ -311,10 +329,14 @@ def verify_webauthn_assertion(
         return None
     try:
         from Crypto.Hash import SHA256
-        from Crypto.Signature import DSS
+        from Crypto.PublicKey import RSA
+        from Crypto.Signature import DSS, pkcs1_15
 
-        signed = authenticator_data + hashlib.sha256(client_data_json).digest()
-        DSS.new(key, "fips-186-3", encoding="der").verify(SHA256.new(signed), signature)
+        digest = SHA256.new(authenticator_data + hashlib.sha256(client_data_json).digest())
+        if isinstance(key, RSA.RsaKey):
+            pkcs1_15.new(key).verify(digest, signature)
+        else:
+            DSS.new(key, "fips-186-3", encoding="der").verify(digest, signature)
     except (ValueError, TypeError):
         return None
     return flags
@@ -744,7 +766,7 @@ class DeviceRegistry:
             if import_passkey(pubkey) is None:
                 raise DevicePairingError(
                     "devices.key_format",
-                    "a passkey's public key is a P-256 SubjectPublicKeyInfo",
+                    "a passkey's public key is a P-256 or RSA-2048 to 4096 SubjectPublicKeyInfo",
                 )
             cleaned = clean_credential_id(credential_id)
             if cleaned is None:

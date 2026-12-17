@@ -485,12 +485,16 @@ that cannot be paired is refused without spending the code, so the same code
 still works for the next try within its two minutes: `devices.already_paired`
 (this passkey, or another key under the same credential id, is paired
 already; revoke it first), `devices.full`, `devices.vault_locked`,
-`devices.key_format` (not a P-256 passkey), `devices.key_revoked` (delete
+`devices.key_format` (neither a P-256 nor an RSA passkey), `devices.key_revoked` (delete
 the passkey in the device's password manager and pair again: the browser
 makes a new one). `devices.not_saved` is the one refusal that comes after the
 code is spent; ask for a new code once the gateway can write its file.
 
-The gateway does not check a passkey's attestation: any P-256 key a browser
+The browser is asked for an ES256 (P-256) passkey, or an RS256 (RSA, 2048 to
+4096 bits) one where the device has no ES256: Windows Hello on a machine
+without a usable TPM, or before Windows 11 22H2.
+
+The gateway does not check a passkey's attestation: any such key a browser
 presents can be paired. What vouches for the device is the pairing code,
 which only you can make, not the make of the authenticator.
 
