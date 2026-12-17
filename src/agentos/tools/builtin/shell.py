@@ -33,6 +33,7 @@ from agentos.gateway.approval_queue import (
     get_approval_queue,
 )
 from agentos.permission_modes import (
+    MAX_CLASSIFIED_COMMAND_CHARS,
     ActionClass,
     PermissionMode,
     Verdict,
@@ -2422,17 +2423,48 @@ async def command_permission(
         _restore_approval_elevation(prior)
 
 
-def _cmd_env_expands_to_irreversible(command: str, env: dict[str, str] | None) -> bool:
-    """Whether ``cmd.exe`` would run something Auto asks about once *env* is expanded.
+def _cmd_env_action(
+    command: str,
+    env: dict[str, str] | None,
+    action: ActionClass,
+    classify: Callable[[str], ActionClass],
+) -> ActionClass:
+    """*command*'s class once ``cmd.exe`` has expanded the call's own *env* into it.
 
-    ``cmd.exe`` replaces ``%NAME%`` before it splits the line, so a value the
-    call's own *env* sets (``&`` and a command) is part of the line it runs.
-    Only where :mod:`agentos.permission_modes_windows` reads the line.
+    Claim: ``cmd.exe`` replaces ``%NAME%`` before it splits the line, so a
+    value the call's own *env* sets is part of the line it runs. Only where
+    :mod:`agentos.permission_modes_windows` reads the line. A value with a
+    character that starts a command, escapes, quotes or names another
+    variable (``& | < > ^ ( ) % ! "`` or a newline), on a line with a ``%``,
+    cannot be read: what a substring (``%X:~2%``) makes of it is not worked
+    out. Otherwise the expanded line (:func:`expand_cmd_variables`, stopped
+    past :data:`MAX_CLASSIFIED_COMMAND_CHARS`, which then asks) is classified
+    too; when it asks, so does *command*. When every value is plain text and
+    no ``%`` is left once they are in, the expanded line is the one
+    ``cmd.exe`` runs: a line that could not be read only for its ``%NAME%``
+    (``cmd /c echo %X%``) takes the expanded line's class.
     """
     if not env or not permission_modes_windows.applies(command):
-        return False
-    expanded = permission_modes_windows.expand_cmd_variables(command, env)
-    return expanded is not None and is_irreversible_command(expanded)
+        return action
+    specials = permission_modes_windows.ENV_VALUE_SPECIALS
+    plain = not any(specials.search(str(value)) for value in env.values())
+    if "%" in command and not plain:
+        return ActionClass.IRREVERSIBLE
+    expanded = permission_modes_windows.expand_cmd_variables(
+        command, env, limit=MAX_CLASSIFIED_COMMAND_CHARS
+    )
+    if expanded is None:
+        return action
+    if len(expanded) > MAX_CLASSIFIED_COMMAND_CHARS or is_irreversible_command(expanded):
+        return ActionClass.IRREVERSIBLE
+    if (
+        action is ActionClass.IRREVERSIBLE
+        and plain
+        and "%" not in expanded
+        and irreversible_rule(command) == permission_modes_windows.CANNOT_READ
+    ):
+        return classify(expanded)
+    return action
 
 
 def _command_action(
@@ -2450,8 +2482,12 @@ def _command_action(
     # warnlist the owner wrote (``AGENTOS_SAFE_BIN_WARN``) still counts.
     warned = bool(result.needs_approval) and (mode is None or not get_policy().warnlist_is_builtin)
     action = classify_command(command, warned=warned, mode=mode, secret=secret is not None)
-    if action is not ActionClass.IRREVERSIBLE and _cmd_env_expands_to_irreversible(command, env):
-        action = ActionClass.IRREVERSIBLE
+    action = _cmd_env_action(
+        command,
+        env,
+        action,
+        lambda line: classify_command(line, warned=warned, mode=mode, secret=secret is not None),
+    )
     if secret is not None:
         return action, f"touches a protected path: {secret}"
     if warned or (result.needs_approval and action is ActionClass.IRREVERSIBLE):

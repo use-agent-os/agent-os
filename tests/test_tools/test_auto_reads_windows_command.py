@@ -18,6 +18,7 @@ import json
 import os
 import sys
 import time
+import tracemalloc
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -367,9 +368,6 @@ OWNER_COMMANDS_ON_WINDOWS: tuple[str, ...] = (
     "Get-Content x",
     f'cmd /c "powershell -enc {HARMLESS}"',
     "start powershell -Command Get-ChildItem",
-    'cmd /c "echo %PATH%"',
-    'cmd /c "dir %TEMP%"',
-    'cmd /c "npm run %SCRIPT%"',
     'cmd /v:on /c "echo !x!"',
     "format /?",
     "del /?",
@@ -406,6 +404,224 @@ def test_a_variable_the_call_sets_is_expanded_as_cmd_does() -> None:
     assert expand_cmd_variables("echo %TARGET%", {}) is None
 
 
+# ── round one of the review: forms the first reading let through ──────────
+#
+# PowerShell rows are wrapped as ``cmd /c "powershell -enc …"``: a top-level
+# ``powershell -c`` already asks in the POSIX reading, the wrapped one did not.
+
+
+def _wrapped(code: str) -> str:
+    return f'cmd /c "powershell -enc {_encoded(code)}"'
+
+
+#: Each ran unasked at the first reading, on a Windows host.
+ROUND_ONE_ASKS_ON_A_WINDOWS_HOST: dict[str, tuple[str, ...]] = {
+    # A ``%NAME%`` in text a second cmd.exe reads, set earlier on the same line.
+    "reread %": (
+        "set X=x^&rd /s /q C:\\proj& cmd /c echo %X%",
+        'set "X=x&rd /s /q C:\\proj"& cmd /k echo %X%',
+        "set X=x^&rd /s /q C:\\proj& for /f %i in ('echo %X%') do @echo %i",
+        'set "X=x&robocopy e C:\\proj /mir"& start /b cmd /c echo %X%',
+        'set "X=x&rd /s /q C:\\proj"& start "" echo %X%',
+        'set "X=x&rd /s /q C:\\proj"& forfiles /m x /c "cmd /c echo %X%"',
+    ),
+    # PowerShell handing a value or an expression to a shell or Start-Process.
+    "ps value to a shell": (
+        _wrapped("$s='rd /s /q C:\\proj'; cmd /c $s"),
+        _wrapped("$s='Remove-Item -Recurse C:\\proj'; powershell -c $s"),
+        _wrapped("cmd /c ('r'+'d /s /q C:\\proj')"),
+        _wrapped("cmd /c @('rd /s /q C:\\proj')"),
+        _wrapped("$a='/c rd /s /q C:\\proj'; Start-Process cmd -ArgumentList $a"),
+        _wrapped("& cmd /c $env:X"),
+    ),
+    # Code from standard input.
+    "stdin code": (
+        'cmd /c "echo Remove-Item -Recurse -Force C:\\proj | powershell -NoProfile -File -"',
+        'cmd /c "echo Remove-Item -Recurse -Force C:\\proj | powershell -"',
+        'cmd /c "type cmds.txt | pwsh -NoProfile -"',
+        'cmd /c "type cmds.txt | powershell -c Get-Date"',
+        'cmd /c "powershell -File:- < cmds.txt"',
+    ),
+    # A function made from text.
+    "function provider": (
+        _wrapped("New-Item -Path function:f -Value 'Remove-Item -Recurse C:\\proj'; f"),
+        _wrapped("${function:f} = 'Remove-Item -Recurse C:\\proj'; f"),
+        _wrapped("Set-Item function:f 'Remove-Item -Recurse C:\\proj'; f"),
+    ),
+    # A member named by a wildcard, a variable or an expression.
+    "dynamic member": (
+        _wrapped("gi C:\\proj | % Del* $true"),
+        _wrapped("gi C:\\proj | % ('De'+'lete') $true"),
+        _wrapped("gi C:\\proj | ForEach-Object -MemberName Dele* -ArgumentList $true"),
+        _wrapped("gi C:\\proj | foreach -m:$m $true"),
+        _wrapped('(gi C:\\proj)."Del$()ete"($true)'),
+        _wrapped("(gi C:\\proj).('De'+'lete')($true)"),
+    ),
+    # mshta handed anything but an .hta file or a web page.
+    "mshta": (
+        'mshta "about:<script>close()</script>"',
+        'mshta vbscript:Close(Execute("x"))',
+        "mshta javascript:close()",
+    ),
+    # Forms whose Windows behaviour is not checked here: read as the documented ones.
+    "unverified": (
+        "cmd x/c rd /s /q C:\\proj",
+        'forfiles /p . /m x -c "cmd /c 0x72d /s /q C:\\proj"',
+        'cmd /c "powershell -Command:Remove-Item -NoProfile"',
+        f'cmd /c "powershell -EncodedCommand:{REMOVE_TREE}"',
+    ),
+}
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    "command",
+    [line for rows in ROUND_ONE_ASKS_ON_A_WINDOWS_HOST.values() for line in rows],
+)
+def test_a_form_the_first_reading_missed_asks_on_windows(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+    assert classify_command(command, warned=False, mode=AUTO) is ActionClass.IRREVERSIBLE
+
+
+#: The documented forms of the rows above still do what they did.
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    "command",
+    [
+        'cmd /c "powershell -enc ' + HARMLESS + '"',
+        _wrapped("Get-ChildItem | % { $_.Name }"),
+        _wrapped("foreach ($f in Get-ChildItem) { $f.Name }"),
+        _wrapped("Get-ChildItem | ForEach-Object Name"),
+        _wrapped("cmd /c dir"),
+        "mshta C:\\tools\\app.hta",
+        "mshta https://example.com/app.hta",
+    ],
+)
+def test_the_plain_forms_of_those_rows_do_not_ask(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+
+
+#: Lines that ask now and did not, on a Windows host; each names its reason.
+NEW_PROMPTS_ON_WINDOWS: tuple[str, ...] = (
+    # A ``%NAME%`` a second cmd.exe expands may be one the line set by then.
+    'cmd /c "echo %PATH%"',
+    'cmd /c "dir %TEMP%"',
+    'cmd /c "npm run %SCRIPT%"',
+    'start "" "%ProgramFiles%\\app\\app.exe"',
+    # PowerShell fed by a pipe, whatever its parameters.
+    "git log | powershell -c Get-Date",
+)
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize("command", NEW_PROMPTS_ON_WINDOWS)
+def test_a_line_that_asks_now_is_one_cmd_reads_a_second_time(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+
+
+#: On a POSIX host a shell's name is text unless a command starts there.
+POSIX_OWNER_LINES: dict[str, ActionClass] = {
+    "ps aux | grep cmd": ActionClass.READ,
+    "ps aux | grep -i powershell": ActionClass.READ,
+    "ls | grep cmd": ActionClass.READ,
+    "cat x | grep -c cmd": ActionClass.READ,
+    "git log --oneline | grep 'cmd /c'": ActionClass.READ,
+    "history | grep pwsh": ActionClass.COMMAND,
+    "go test ./... 2>&1 | tee cmd.log": ActionClass.COMMAND,
+    "kubectl get pods | grep powershell": ActionClass.COMMAND,
+    "go build ./cmd/server": ActionClass.COMMAND,
+}
+
+
+@pytest.mark.usefixtures("posix_host")
+@pytest.mark.parametrize("command", list(POSIX_OWNER_LINES))
+def test_a_shell_name_a_text_filter_is_handed_keeps_its_class(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+    assert classify_command(command, warned=False, mode=AUTO) is POSIX_OWNER_LINES[command]
+
+
+#: WSL: cmd.exe where a command starts, though not first on the line.
+@pytest.mark.usefixtures("posix_host")
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo $(cmd.exe /c rd /s /q C:\\proj)",
+        "find . -maxdepth 0 -exec cmd.exe /c rd /s /q C:\\proj \\;",
+        "exec cmd.exe /c rd /s /q C:\\proj",
+        "ls | xargs cmd.exe /c rd /s /q C:\\proj",
+        "echo rd /s /q C:\\proj | cmd.exe",
+    ],
+)
+def test_a_wsl_cmd_where_a_command_starts_is_read(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+
+
+# ── the call's own env: modifiers, odd names, and size ──────────────────────
+
+
+def _env_action(command: str, env: dict[str, str]) -> ActionClass:
+    action = classify_command(command, warned=False, mode=AUTO)
+    return shell._cmd_env_action(
+        command, env, action, lambda line: classify_command(line, warned=False, mode=AUTO)
+    )
+
+
+@pytest.mark.usefixtures("windows_host")
+@pytest.mark.parametrize(
+    ("command", "env"),
+    [
+        ("echo %X:~0%", {"X": "x&rd /s /q C:\\proj"}),
+        ("echo %X:a=a%", {"X": "x&rd /s /q C:\\proj"}),
+        ("echo %A B%", {"A B": "x&rd /s /q C:\\proj"}),
+        ("echo %X:~2,4%", {"X": "ab&rd /s /q C:\\proj"}),
+        ("echo %X%", {"X": "a^", "Y": "x"}),
+    ],
+)
+def test_a_value_from_the_calls_env_with_cmd_syntax_asks(command: str, env: dict[str, str]) -> None:
+    assert _env_action(command, env) is ActionClass.IRREVERSIBLE
+
+
+@pytest.mark.usefixtures("windows_host")
+def test_a_reread_variable_the_calls_env_sets_to_plain_text_is_read() -> None:
+    # The first cmd.exe puts the value in: the second reads plain text.
+    assert _env_action("cmd /c echo %NAME%", {"NAME": "hello"}) is ActionClass.COMMAND
+    assert _env_action("cmd /c echo %NAME%", {}) is ActionClass.IRREVERSIBLE
+    assert _env_action("cmd /c echo %NAME% %OTHER%", {"NAME": "x"}) is ActionClass.IRREVERSIBLE
+    assert _env_action("cmd /c %NAME% /s /q C:\\proj", {"NAME": "rd"}) is ActionClass.IRREVERSIBLE
+
+
+def test_expanding_the_calls_env_stops_past_the_classified_length() -> None:
+    from agentos.permission_modes import MAX_CLASSIFIED_COMMAND_CHARS
+    from agentos.permission_modes_windows import expand_cmd_variables
+
+    env = {"X": "a" * 100_000}
+    command = "cmd /c echo " + "%X% " * 2_000
+    tracemalloc.start()
+    try:
+        started = time.thread_time()
+        expanded = expand_cmd_variables(command, env, limit=MAX_CLASSIFIED_COMMAND_CHARS)
+        action = _env_action(command, env)
+        spent = time.thread_time() - started
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert expanded is not None and len(expanded) > MAX_CLASSIFIED_COMMAND_CHARS
+    assert action is ActionClass.IRREVERSIBLE
+    assert peak < 4_000_000, peak  # the whole expansion would be 200 MB
+    assert spent < 0.5, spent
+
+
+def test_a_substring_or_a_name_with_blanks_is_expanded_whole() -> None:
+    from agentos.permission_modes_windows import expand_cmd_variables
+
+    env = {"X": "& rd", "A B": "& del"}
+    assert expand_cmd_variables("echo %X:~0,1%", env) == "echo & rd"
+    assert expand_cmd_variables("echo %X:a=b%", env) == "echo & rd"
+    assert expand_cmd_variables("echo %a b%", env) == "echo & del"
+    assert expand_cmd_variables("echo 50% %X%", env) == "echo 50% & rd"
+
+
 # ── staying cheap on a line built against the reader ────────────────────────
 
 MAX_CLASSIFY_SECONDS = 0.75 if sys.platform == "win32" else 0.5
@@ -421,6 +637,10 @@ HOSTILE_LINES: dict[str, str] = {
     "powershell calls": "powershell -c " * 1100,
     "start-process": 'powershell -c "' + "Start-Process cmd -ArgumentList x; " * 400 + '"',
     "subexpressions": 'powershell -c "' + '\\"$(x)\\" ' * 1500 + '"',
+    "foreach members": 'cmd /c "powershell -c ' + "gi x | % -m:a -c -d " * 700 + '"',
+    "glued parameters": "powershell " + "-x:y " * 3000,
+    "percent pairs": "cmd /c echo " + "%a " * 5000,
+    "switches past text": "cmd " + "x/y " * 3900,
 }
 
 
@@ -522,6 +742,33 @@ async def test_auto_asks_when_the_calls_env_puts_a_deletion_on_the_cmd_line(
 
 
 @pytest.mark.usefixtures("windows_host")
+async def test_auto_asks_when_the_calls_env_is_cut_by_a_substring(workspace: Path) -> None:
+    out = await shell.exec_command(
+        "echo %STEP:~0%", workdir=str(workspace), env={"STEP": "x & rd /s /q build"}
+    )
+
+    assert _status(out) == "approval_required", out
+    assert (workspace / "build" / "out.o").exists()
+
+
+@pytest.mark.usefixtures("windows_host")
+async def test_auto_asks_before_a_variable_cmd_reads_a_second_time(workspace: Path) -> None:
+    command = "set X=x^&rd /s /q build& cmd /c echo %X%"
+    out = await shell.exec_command(command, workdir=str(workspace))
+
+    assert _status(out) == "approval_required", out
+    assert (workspace / "build" / "out.o").exists()
+
+
+@pytest.mark.usefixtures("posix_host")
+async def test_auto_runs_a_grep_for_a_shell_name_unasked(workspace: Path) -> None:
+    out = await shell.exec_command("echo cmd | grep cmd", workdir=str(workspace))
+
+    assert _status(out) is None, out
+    assert get_approval_queue().list_pending("exec") == []
+
+
+@pytest.mark.usefixtures("windows_host")
 async def test_auto_runs_an_ordinary_line_with_the_calls_env(workspace: Path) -> None:
     out = await shell.exec_command("echo ok", workdir=str(workspace), env={"STEP": "build"})
 
@@ -558,6 +805,11 @@ ASKED_ON_REAL_WINDOWS: tuple[str, ...] = (
     "for /d %i in (build) do rd /s /q %i",
     f"powershell -NoProfile -EncodedCommand {_encoded('Remove-Item -Recurse -Force build')}",
     "start /b /wait powershell -NoProfile -Command Remove-Item -Recurse -Force build",
+    # Forms read as the documented ones, whatever the real programs make of them.
+    "cmd x/c rd /s /q build",
+    'forfiles /p . /m build -c "cmd /c rd /s /q @path"',
+    'powershell -NoProfile -Command:"Remove-Item -Recurse -Force build"',
+    "set X=x^&rd /s /q build& cmd /c echo %X%",
 )
 
 

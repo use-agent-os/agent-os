@@ -11,9 +11,12 @@ adds to what the POSIX reading asks: its answer is consulted when that one
 found nothing.
 
 Where it applies: on a Windows host (:data:`HOST_IS_WINDOWS`), where every
-line is a ``cmd.exe`` line, and on any host for a line that names ``cmd``,
-``powershell`` or ``pwsh`` (WSL's ``cmd.exe``, PowerShell on Linux). There only
-those invocations are read.
+line is a ``cmd.exe`` line, and on any host for a ``cmd``, ``powershell`` or
+``pwsh`` the POSIX reading finds where a command starts (WSL's ``cmd.exe``,
+PowerShell on Linux): after a pipe, a wrapper, ``exec``, in ``$(…)``, or
+among the words of a program that may run it (``find -exec``). There only
+those invocations are read; a shell's name as a word of ``grep`` or ``tee``
+is text.
 
 This module imports nothing from AgentOS: the caller hands in the POSIX
 patterns (*pattern_rule*), which are searched in every text read here as well.
@@ -24,8 +27,9 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 #: Whether the shell tool runs command lines through ``cmd.exe`` on this host.
@@ -47,6 +51,9 @@ RULE_RECYCLE_BIN = "empties the recycle bin"
 RULE_WSL = "deletes a WSL distribution (wsl --unregister)"
 #: Files a written script is run from (``echo … > x.cmd``).
 _SCRIPT_SUFFIXES = (".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".js", ".wsf")
+#: What ``mshta`` may be handed and still run only a file or a page: a plain
+#: ``.hta`` path (lower case) or an http(s) address.
+_PLAIN_HTA = re.compile(r"https?://[^\s\"'<>^`]+|(?:[a-z]:)?[\w .\\/~()+,=-]*\.hta")
 
 #: How many ``cmd /c`` / ``powershell -Command`` layers are read; one more cannot be.
 _MAX_DEPTH = 4
@@ -55,13 +62,17 @@ _BUDGET_PER_CHAR = 8
 _BUDGET_BASE = 4096
 #: ``if``, ``call`` and ``start`` read one inside another in one command.
 _MAX_HOPS = 16
-#: Shell invocations read in one statement of a line read only for them.
-_MAX_INVOCATIONS = 8
+#: Windows shell invocations read in one line on another host; past it, it cannot be read.
+_MAX_INVOCATIONS = 32
 
 #: A line that names one of the Windows shells, however a POSIX shell or
 #: ``cmd.exe`` spells the name (quotes, ``\``, ``^`` and backticks taken out).
 _INVOKES = re.compile(
     r"(?i)(?<![\w.-])(?:cmd|powershell|pwsh)(?:-?[\d.]+|-preview)?(?:\.exe)?(?![\w-])"
+)
+#: A program word that is one of the Windows shells (:func:`names_windows_shell`).
+_WINDOWS_SHELL_WORD = re.compile(
+    r"(?:cmd|powershell(?:-?[\d.]+)?|pwsh(?:-?[\d.]+|-preview)?)(?:\.exe)?"
 )
 _SPELLING = re.compile(r"[\"'^`$]")
 _SPELLING_AND_ESCAPES = re.compile(r"[\"'^`$\\]")
@@ -70,6 +81,10 @@ _BRACES = str.maketrans("{},", "   ")
 #: What ``cmd.exe`` expands before or while it runs a line: ``%VAR%``, ``%~dp0``,
 #: ``%1``, a ``for`` variable (``%i``, ``%%i``), and ``!VAR!`` (delayed expansion).
 _CMD_VARIABLE = re.compile(r"%[^%\s]*%|%~|%%?[A-Za-z0-9*]|![^!\s]+!")
+#: A ``%NAME%`` in text a second ``cmd.exe`` reads (``cmd /c``, ``for /f``,
+#: ``start``, ``forfiles /c``): one the first left as written, a name the line
+#: itself may set by then (``set X=…& cmd /c echo %X%``), is expanded there.
+_REREAD_VARIABLE = re.compile(r"%[^%\r\n]+%")
 #: A character that makes ``cmd.exe`` run a line other than as written.
 _CMD_REWRITES = re.compile(r"\^|" + _CMD_VARIABLE.pattern)
 #: Word delimiters ``cmd.exe`` uses besides blanks.
@@ -104,6 +119,10 @@ _PS_DOTNET_DELETES = re.compile(
 _PS_RUNS_BUILT_TEXT = re.compile(
     r"(?i)\.invoke\s*\(|\binvoke(?:command|script)\b|\[scriptblock\]::create|\bnewscriptblock\b"
     r"|(?:\.|::)\s*\$\w+\s*\("
+    # A method named by a string or an expression: ``."Del$()ete"(``, ``.('De'+'lete')(``.
+    r"|(?:\.|::)\s*(?:\"[^\"]*\"|'[^']*'|\([^()]*\))\s*\("
+    # A function made from text: ``New-Item function:f -Value '…'``, ``${function:f} = '…'``.
+    r"|\bfunction:"
 )
 #: PowerShell commands that make a new name for a command.
 _PS_ALIASES = frozenset({"set-alias", "new-alias", "sal", "nal"})
@@ -185,6 +204,17 @@ def invokes_windows_shell(text: str) -> bool:
     )
 
 
+def names_windows_shell(word: str) -> bool:
+    """Whether the program word *word* is ``cmd``, ``powershell`` or ``pwsh``.
+
+    *word* as the POSIX shell passes it. Its directory, an ``@`` or ``(``
+    before it and ``.exe`` after it are taken off:
+    ``/mnt/c/Windows/System32/cmd.exe`` is ``cmd``, ``cmd.log`` is not.
+    """
+    name = re.split(r"[\\/]", word.lstrip("@("))[-1].lower()
+    return bool(_WINDOWS_SHELL_WORD.fullmatch(name))
+
+
 def applies(command: str, *, windows: bool | None = None) -> bool:
     """Whether :func:`windows_rule` reads *command* at all."""
     host = HOST_IS_WINDOWS if windows is None else windows
@@ -196,6 +226,7 @@ def windows_rule(
     *,
     pattern_rule: Callable[[str], str | None],
     windows: bool | None = None,
+    invocations: Sequence[tuple[Sequence[str], bool]] = (),
 ) -> str | None:
     """Why Auto asks about *command* as ``cmd.exe`` and PowerShell run it, or ``None``.
 
@@ -203,55 +234,86 @@ def windows_rule(
     (:func:`_read_cmd`): carets taken out outside quotes, split at ``&``,
     ``&&``, ``||``, ``|`` and newlines, each command's program found after
     ``@``, ``(``, ``if``, ``for … do``, ``else``, ``call`` and ``start``. On
-    another host only the ``cmd``/``powershell``/``pwsh`` invocations in the
-    line are read, once as written and once with the POSIX shell's quotes and
-    escapes taken out. Every text read (each payload, the line without its
+    another host only *invocations* are read: the words the POSIX reading
+    found a ``cmd``/``powershell``/``pwsh`` starting with (as the POSIX shell
+    passes them, its quotes and escapes taken out), each with whether a pipe
+    or ``<`` feeds it, joined into the command line Windows hands the program
+    (:func:`subprocess.list2cmdline`) and, in case it quotes otherwise, with
+    blanks alone. Every text read (each payload, the line without its
     carets) is also searched with *pattern_rule*, the POSIX patterns. A line
     where ``cmd.exe`` expands or escapes something is searched whole, without
     the POSIX reading's ``/tmp`` cleanup exemption.
     """
     host = HOST_IS_WINDOWS if windows is None else windows
-    if not host and not invokes_windows_shell(command):
+    if not host and not invocations:
         return None
     reading = _Reading(budget=_BUDGET_PER_CHAR * len(command) + _BUDGET_BASE)
     if host:
-        normalised = _read_cmd(command, 0, reading, rules=True)
+        normalised = _read_cmd(command, 0, reading)
         if normalised != command or _CMD_REWRITES.search(command):
             reading.texts.append(command)
             reading.texts.append(normalised)
     else:
-        _read_cmd(command, 0, reading, rules=False)
-        _read_cmd(re.sub(r"['\\]", "", command), 0, reading, rules=False)
+        if len(invocations) > _MAX_INVOCATIONS:
+            reading.ask(CANNOT_READ)
+        for words, fed in invocations[:_MAX_INVOCATIONS]:
+            for line in dict.fromkeys((subprocess.list2cmdline(words), " ".join(words))):
+                _read_cmd(line, 0, reading, fed=fed)
     if reading.rule is not None:
         return reading.rule
     texts = [text for text in reading.texts if text.strip()]
     return pattern_rule(";\n".join(texts)) if texts else None
 
 
-def expand_cmd_variables(command: str, env: Mapping[str, str]) -> str | None:
+#: What may make an expanded ``%NAME%`` value a command of its own, or a new
+#: reference: a value holding one of these is not plain text.
+ENV_VALUE_SPECIALS = re.compile(r"[&|<>^()%!\"\r\n]")
+
+
+def expand_cmd_variables(
+    command: str, env: Mapping[str, str], *, limit: int | None = None
+) -> str | None:
     """*command* with each ``%NAME%`` / ``!NAME!`` that *env* sets replaced by its value.
 
     ``cmd.exe`` expands ``%NAME%`` before it splits the line, so a value
     holding ``&`` starts a command the text does not show. *env* is what the
     tool call itself sets (names compared without case, as Windows does);
-    the gateway's own environment is the owner's. ``None`` when nothing is
-    replaced.
+    the gateway's own environment is the owner's. A name may hold blanks
+    (``%A B%``), and a substring or replacement after it (``%X:~0,4%``,
+    ``%X:a=b%``) is taken off and the whole value put in: what is cut or
+    replaced is not worked out here. Read left to right as ``cmd.exe`` does: a
+    ``%`` that starts no name *env* sets stays, and the scan goes on after it.
+    ``None`` when nothing is replaced. *limit*: once the result is longer
+    than that, it is returned there, longer than *limit*, and no more is built.
     """
     if not env:
         return None
     values = {str(name).upper(): str(value) for name, value in env.items()}
     changed = False
-
-    def replace(match: re.Match[str]) -> str:
-        nonlocal changed
-        value = values.get((match.group(1) or match.group(2)).upper())
-        if value is None:
-            return match.group(0)
-        changed = True
-        return value
-
-    expanded = re.sub(r"%([^%\s]+)%|!([^!\s]+)!", replace, command)
-    return expanded if changed else None
+    text = command
+    for mark in "%!":
+        pieces: list[str] = []
+        size = start = i = 0
+        while True:
+            i = text.find(mark, i)
+            close = text.find(mark, i + 1) if i >= 0 else -1
+            if close < 0:
+                break
+            value = values.get(text[i + 1 : close].split(":", 1)[0].upper())
+            if value is None or "\n" in text[i:close]:
+                i += 1
+                continue
+            pieces += (text[start:i], value)
+            size += i - start + len(value)
+            start = i = close + 1
+            changed = True
+            if limit is not None and size > limit:
+                return "".join(pieces)
+        pieces.append(text[start:])
+        text = "".join(pieces)
+        if limit is not None and len(text) > limit:
+            return text[: limit + 1]
+    return text if changed else None
 
 
 # --- cmd.exe ----------------------------------------------------------------
@@ -267,19 +329,16 @@ class _CmdLexer:
     nothing is special. Words are split at blanks and at ``,``, ``;`` and
     ``=``; ``(`` and ``)`` are words of their own (``)do(``, ``a==a(rd``); a
     redirect (``>x``, ``2>&1``, ``<in``) and its target are not words, the
-    target is kept in :attr:`_Statement.targets`. *posix*: a POSIX line read
-    for its invocations only, where ``;`` ends a command too and ``'…'`` quotes.
+    target is kept in :attr:`_Statement.targets`.
     """
 
-    def __init__(self, text: str, *, posix: bool = False) -> None:
+    def __init__(self, text: str) -> None:
         self.text = text
         self.out: list[str] = []
         self.statements: list[_Statement] = []
         self._current = _Statement()
         self._word_start = -1
         self._skip_target = False
-        self._separators = "&|\n;" if posix else "&|\n"
-        self._quotes = "\"'" if posix else '"'
 
     def read(self) -> str:
         text, n, i = self.text, len(self.text), 0
@@ -306,7 +365,7 @@ class _CmdLexer:
                 else:
                     i += 1
                 continue
-            if ch in self._quotes:
+            if ch == '"':
                 self._char(ch)
                 quote = ch
                 i += 1
@@ -315,7 +374,7 @@ class _CmdLexer:
                 self._char(ch)
                 self._end_word()
                 i += 1
-            elif ch in self._separators:
+            elif ch in "&|\n":
                 separator = ch * 2 if ch in "&|" and text[i + 1 : i + 2] == ch else ch
                 self._end_statement(separator)
                 i += len(separator)
@@ -431,32 +490,23 @@ _GLUED_CMD = re.compile(r'[@("]*(?:[^\s/]*\\)?cmd(?:\.exe)?"?(?=/)')
 _GLUED_S = re.compile(r"(?i)/s\b")
 
 
-def _read_cmd(text: str, depth: int, reading: _Reading, *, rules: bool) -> str:
+def _read_cmd(text: str, depth: int, reading: _Reading, *, fed: bool = False) -> str:
     """Read one ``cmd.exe`` line (:class:`_CmdLexer`); return it with its carets taken out.
 
-    *rules*: the line is one ``cmd.exe`` runs, so each command in it is
-    checked (:func:`_check_cmd_command`). Without it (a POSIX line on another
-    host), only the ``cmd``/``powershell`` invocations in it are read.
+    Each command in it is checked (:func:`_check_cmd_command`). *fed*: a
+    pipe or ``<`` feeds the line's first command.
     """
     if depth > _MAX_DEPTH:
         reading.ask(CANNOT_READ)
         return text
     if not reading.spend(text):
         return text
-    lexer = _CmdLexer(text, posix=not rules)
+    lexer = _CmdLexer(text)
     normalised = lexer.read()
+    lexer.statements[0].fed |= fed
     for statement in lexer.statements:
         words = statement.words
         if not words:
-            continue
-        if not rules:
-            if _names(words[0].text)[0] & _TEXT_FILTERS:
-                continue  # ``echo cmd /c …``: text
-            invocations = [i for i, w in enumerate(words) if _shell_of(_names(w.text)[0])]
-            if len(invocations) > _MAX_INVOCATIONS:
-                reading.ask(CANNOT_READ)
-            for index in invocations[:_MAX_INVOCATIONS]:
-                _check_cmd_command(words[index:], statement, normalised, depth, reading)
             continue
         # A command starts the statement, after ``do`` or ``else``, and after ``(``.
         starts = [0]
@@ -552,18 +602,26 @@ def _check_cmd_command(
     if keyword == "start":
         options = [_Word(glued, words[0].end, words[0].end), *words[1:]] if glued else words[1:]
         started = _skip_start_options(options)
+        if started and _REREAD_VARIABLE.search(text[started[0].start : statement.end]):
+            reading.ask(CANNOT_READ)  # the new window's ``cmd.exe`` expands it again
+            return
         _check_cmd_command(started, statement, text, depth, reading, hops + 1)
         return
     _check_by_name(words, statement, text, depth, reading, names=names, args=args)
 
 
 def _skip_start_options(words: list[_Word]) -> list[_Word]:
-    """``start``'s title (a quoted word, before or among the options) and options."""
+    """``start``'s title (its first quoted word, before or among the options) and options.
+
+    A quoted word after the title is the program (``start "" "C:\\x\\app.exe"``).
+    """
     index = 0
+    titled = False
     while index < len(words):
         option = words[index].text.lower()
-        if option.startswith('"'):
+        if option.startswith('"') and not titled:
             index += 1  # the window title
+            titled = True
         elif option.startswith("/"):
             index += 1
             if option in ("/d", "/node", "/affinity", "/machine") and index < len(words):
@@ -616,7 +674,7 @@ def _check_by_name(
     ):
         # ``echo … > x.cmd``: the text written is a script; read it as one.
         written = text[words[0].end : statement.end]
-        _read_cmd(written, depth + 1, reading, rules=True)
+        _read_cmd(written, depth + 1, reading)
         _read_pwsh(written, depth + 1, reading)
     switches = _switches(args)
     expands = any(_CMD_VARIABLE.search(arg) for arg in args)
@@ -648,14 +706,20 @@ def _check_native(
     lowered = [_unquoted(arg).lower() for arg in args]
     if "forfiles" in names:
         # ``forfiles /c "cmd /c …"`` runs its command with ``0xHH`` decoded.
+        # ``-c`` is read as ``/c``: Windows programs often take either.
         for index, arg in enumerate(lowered[:-1]):
-            if arg == "/c":
+            if arg in ("/c", "-c"):
                 command = _unquoted(args[index + 1])
                 decoded = re.sub(r"0x([0-9a-fA-F]{2})", lambda m: chr(int(m[1], 16)), command)
-                _read_cmd(decoded, depth + 1, reading, rules=True)
+                if _REREAD_VARIABLE.search(decoded):
+                    reading.ask(CANNOT_READ)
+                _read_cmd(decoded, depth + 1, reading)
     elif "mshta" in names:
-        if any("script:" in arg for arg in lowered):
-            reading.ask(CANNOT_READ)  # an inline VBScript or JScript program
+        target = next((arg for arg in lowered if arg), None)
+        if target is not None and not _PLAIN_HTA.fullmatch(target):
+            # Anything but an ``.hta`` file or a web page: inline VBScript or
+            # JScript (``vbscript:``, ``javascript:``, ``about:<script>``).
+            reading.ask(CANNOT_READ)
     elif "wsl" in names:
         if any(arg.startswith("--unregister") for arg in lowered):
             reading.ask(RULE_WSL)
@@ -715,7 +779,7 @@ def _read_shells_in_arguments(
             return
         inner = _unquoted(word.text).strip()
         if " " in inner and _shell_of(_names(inner.split()[0])[0]) is not None:
-            _read_cmd(inner, depth + 1, reading, rules=True)
+            _read_cmd(inner, depth + 1, reading)
 
 
 def _read_cmd_payload(
@@ -736,8 +800,10 @@ def _read_cmd_payload(
             # ``cmd/c …``: a switch glued to the name.
             name = _GLUED_CMD.match(lowered)
             offset = name.end() if name else len(lowered)
-        elif lowered.lstrip('"').startswith("/"):
-            offset = len(lowered) - len(lowered.lstrip('"'))  # ``cmd "/c …"``
+        elif "/" in lowered:
+            # ``cmd /c``, ``cmd "/c …"``, and ``cmd x/c``: ``cmd.exe`` looks
+            # for its switch past other text.
+            offset = 0
         else:
             continue
         while True:
@@ -757,7 +823,10 @@ def _read_cmd_payload(
 
 
 def _read_cmd_text(payload: str, depth: int, reading: _Reading) -> None:
+    """A line a second ``cmd.exe`` reads; a ``%NAME%`` in it cannot be read."""
     payload = payload.lstrip(" \t")
+    if _REREAD_VARIABLE.search(payload):
+        reading.ask(CANNOT_READ)
     variants = [payload]
     for quote in "\"'":
         if payload.startswith(quote):
@@ -766,7 +835,7 @@ def _read_cmd_text(payload: str, depth: int, reading: _Reading) -> None:
             last = payload.rfind(quote)
             variants.append(payload[1:last] + payload[last + 1 :] if last > 0 else payload[1:])
     for variant in variants:
-        reading.texts.append(_read_cmd(variant, depth + 1, reading, rules=True))
+        reading.texts.append(_read_cmd(variant, depth + 1, reading))
 
 
 # --- PowerShell ---------------------------------------------------------------
@@ -795,49 +864,61 @@ def _read_pwsh_invocation(
     not a parameter starts the code, which runs to the end of the statement;
     ``-EncodedCommand`` (``-enc``, ``-e``, ``-ec``) is followed by base64 of
     UTF-16LE code, which is decoded and read; anything it cannot decode
-    cannot be read. ``-File`` runs a script file, not read here. Code read
-    from standard input (``-Command -``, or no code with a pipe or ``<``
-    feeding it) cannot be read.
+    cannot be read. ``-File`` runs a script file, not read here. A value may
+    be glued on with ``:`` (``-Command:TEXT``). Code read from standard input
+    (``-Command -``, ``-File -``, a code word ``-``) cannot be read, nor can
+    any invocation a pipe or ``<`` feeds, whatever its parameters say.
     """
+    if statement.fed:
+        reading.ask(CANNOT_READ)
     index = 1
     while index < len(words):
-        name = _parameter(words[index].text)
+        word = words[index]
+        name = _parameter(word.text)
         if name is None:
-            _read_pwsh_text(text[words[index].start : statement.end], depth, reading, cmd_line)
+            if _unquoted(word.text).strip() == "-":
+                reading.ask(CANNOT_READ)  # the code is standard input
+                return
+            _read_pwsh_text(text[word.start : statement.end], depth, reading, cmd_line)
             return
         index += 1
         if name == "":
             reading.ask(CANNOT_READ)
             return
+        colon = word.text.find(":")
+        # ``-Command:TEXT``: the value glued on, from just after the colon.
+        glued = colon > 0 and bool(word.text[colon + 1 :])
+        value: _Word | None = None
+        if glued:
+            value = _Word(word.text[colon + 1 :], word.start + colon + 1, word.end)
+        elif index < len(words):
+            value = words[index]
         if "command".startswith(name) or name == "c":
-            if index >= len(words) or _unquoted(words[index].text) == "-":
+            if value is None or _unquoted(value.text).strip() == "-":
                 reading.ask(CANNOT_READ)
                 return
-            _read_pwsh_text(text[words[index].start : statement.end], depth, reading, cmd_line)
+            _read_pwsh_text(text[value.start : statement.end], depth, reading, cmd_line)
             return
         if "encodedcommand".startswith(name) or name == "ec":
-            if index >= len(words):
-                reading.ask(CANNOT_READ)
-                return
-            decoded = _decode(words[index].text)
+            decoded = None if value is None else _decode(value.text)
             if decoded is None:
                 reading.ask(CANNOT_READ)
                 return
             _read_pwsh(decoded, depth + 1, reading)
             return
         if name in ("f", "file") or "file".startswith(name) and len(name) > 1:
+            if value is not None and _unquoted(value.text).strip() == "-":
+                reading.ask(CANNOT_READ)  # ``-File -``: the script is standard input
             return
-        if not any(flag.startswith(name) for flag in _PWSH_FLAGS) or any(
-            value.startswith(name) for value in _PWSH_VALUE_PARAMETERS
+        if not glued and (
+            not any(flag.startswith(name) for flag in _PWSH_FLAGS)
+            or any(parameter.startswith(name) for parameter in _PWSH_VALUE_PARAMETERS)
         ):
             # It may take the next word as its value, or that word may start
             # the code: read it both ways.
-            if index < len(words):
-                start = words[index].start
-                _read_pwsh_text(text[start : statement.end], depth, reading, cmd_line)
+            if value is not None:
+                _read_pwsh_text(text[value.start : statement.end], depth, reading, cmd_line)
             index += 1
-    if statement.fed:
-        reading.ask(CANNOT_READ)
 
 
 def _decode(word: str) -> str | None:
@@ -1061,6 +1142,13 @@ def _check_pwsh_statement(statement: _Statement, text: str, depth: int, reading:
         reading.ask(CANNOT_READ)
         return
     shell = _shell_of({name})
+    if (shell is not None or name in _PS_START) and (
+        statement.closer == "(" or any("$" in arg or "@(" in arg for arg in args)
+    ):
+        # ``cmd /c $s``, ``powershell -c $s``, ``cmd /c ('r'+'d …')``,
+        # ``Start-Process cmd -ArgumentList $a``: words made when it runs.
+        reading.ask(CANNOT_READ)
+        return
     if shell == "cmd":
         _read_cmd_payload(words, statement, text, depth, reading)
         return
@@ -1077,6 +1165,9 @@ def _check_pwsh_statement(statement: _Statement, text: str, depth: int, reading:
     if name in _PS_FOREACH and "delete" in lowered:
         reading.ask(INLINE_PROGRAM_DELETES)  # ``… | % Delete``: each item's Delete()
         return
+    if name in _PS_FOREACH and _foreach_member_is_unknown(name, args, statement):
+        reading.ask(INLINE_PROGRAM_DELETES)  # ``% Del*``, ``% ('De'+'lete')``: any method
+        return
     if name in _PS_RUNS_BLOCK and statement.closer != "{":
         if not any(arg.startswith("-file") for arg in lowered):
             reading.ask(CANNOT_READ)  # a script block from a variable
@@ -1092,6 +1183,36 @@ def _check_pwsh_statement(statement: _Statement, text: str, depth: int, reading:
         _read_shells_in_arguments(words, statement, text, depth, reading)
 
 
+def _foreach_member(args: list[str]) -> str | None:
+    """The member ``ForEach-Object`` calls: ``-MemberName X`` or its first positional word."""
+    index = 0
+    while index < len(args):
+        name = _parameter(args[index]) if args[index].startswith(("-", "\u2013")) else None
+        if name is None:
+            return args[index]
+        colon = args[index].find(":")
+        if name and "membername".startswith(name):
+            if colon > 0:
+                return args[index][colon + 1 :]
+            return args[index + 1] if index + 1 < len(args) else None
+        switch = name in ("confirm", "whatif", "usenewrunspace", "asjob")
+        index += 1 if colon > 0 or switch else 2
+    return None
+
+
+def _foreach_member_is_unknown(name: str, args: list[str], statement: _Statement) -> bool:
+    """``ForEach-Object`` calling a member this does not know by name.
+
+    A wildcard (``% Del*`` calls ``Delete``), a variable, or an expression in
+    ``(…)`` (the statement ends at its ``(``; the ``foreach`` keyword's own
+    ``(`` is not one unless a pipe feeds it, where ``foreach`` is the alias).
+    """
+    member = _foreach_member(args)
+    if member is None:
+        return statement.closer == "(" and (name != "foreach" or statement.fed)
+    return bool(re.search(r"[*?\[$(]", _unquoted(member)))
+
+
 def _read_start_process(args: list[str], depth: int, reading: _Reading) -> None:
     """``Start-Process FILE -ArgumentList …``: the program and its arguments, read as a line."""
     kept: list[str] = []
@@ -1104,7 +1225,7 @@ def _read_start_process(args: list[str], depth: int, reading: _Reading) -> None:
         elif any(value.startswith(name) for value in _PS_START_VALUE_PARAMETERS):
             index += 1
     if kept:
-        _read_cmd(" ".join(kept), depth + 1, reading, rules=True)
+        _read_cmd(" ".join(kept), depth + 1, reading)
 
 
 __all__ = [

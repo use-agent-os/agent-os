@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, NoReturn
 
-from agentos.permission_modes_windows import windows_rule
+from agentos.permission_modes_windows import names_windows_shell, windows_rule
 
 
 class PermissionMode(StrEnum):
@@ -1835,6 +1835,10 @@ class _Reading:
     #: The top-level line is input a running shell is still reading: a
     #: heredoc it leaves open may yet get its delimiter line.
     unfinished: bool = False
+    #: Each ``cmd``/``powershell``/``pwsh`` run where a command starts, or by
+    #: a program that may run its arguments: its words, and whether a pipe or
+    #: ``<`` feeds it (:func:`agentos.permission_modes_windows.windows_rule`).
+    windows_invocations: list[tuple[list[str], bool]] = field(default_factory=list)
 
     def ask(self, rule: str) -> None:
         if self.rule is None:
@@ -2136,12 +2140,18 @@ def _check_shell_in_arguments(
     or one in a command with a heredoc or here-string (``flock x sh <<E``), is
     read as that shell, and a shell or interpreter name in a command whose
     standard input is a pipe or redirect cannot be read: its program may be
-    that input. A program that only filters text
-    (:data:`_TEXT_FILTERS`: ``ps aux | grep bash``) runs nothing it names.
+    that input. A ``cmd``, ``powershell`` or ``pwsh`` named there is kept to
+    be read as Windows reads it (:attr:`_Reading.windows_invocations`). A
+    program that only filters text (:data:`_TEXT_FILTERS`: ``ps aux | grep
+    bash``) runs nothing it names.
     """
     if _program_name(words[0]) in _TEXT_FILTERS:
         return
     for index in range(1, len(words)):
+        if names_windows_shell(words[index].text):
+            # ``find -exec cmd.exe /c …``: read as ``cmd.exe`` reads it.
+            invocation = [word.text for word in words[index:]]
+            reading.windows_invocations.append((invocation, cmd.stdin_unknown))
         if _shell_name(words[index]) is None:
             if cmd.stdin_unknown and _INTERPRETER.fullmatch(_program_name(words[index])):
                 reading.ask(_CANNOT_READ)
@@ -2257,6 +2267,8 @@ def _read_command(
         return ""
     program = core[0]
     name = _program_name(program)
+    if names_windows_shell(program.text):
+        reading.windows_invocations.append(([word.text for word in core], cmd.stdin_unknown))
     if (
         program.unknown
         or (program.tilde and "/" not in program.text)
@@ -2402,7 +2414,9 @@ def irreversible_rule(command: str, *, unfinished: bool = False) -> str | None:
     return (
         _pattern_rule(shown)
         or _pattern_rule(separate)
-        or windows_rule(command, pattern_rule=_pattern_rule)
+        or windows_rule(
+            command, pattern_rule=_pattern_rule, invocations=reading.windows_invocations
+        )
     )
 
 
