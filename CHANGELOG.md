@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.17] - 2026-12-17
+
 ### Added
 - **Web console: approve a trade from the chat that placed it.** An order the
   trading engine holds for you now shows above the chat's composer and in the
