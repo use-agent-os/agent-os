@@ -6,7 +6,7 @@ import { useDeviceGate } from '@/lib/device-gate'
 import { SECRET_PARAM_NAMES } from '@/lib/sign-terms'
 import type { WsRpcClient } from '@/lib/ws-rpc'
 import { errorText } from '@/views/trading/logic'
-import { TRADING_ROOT, WAITING_TRADES_KEY } from './data'
+import { TRADING_ROOT, TRADE_APPROVALS_KEY } from './data'
 
 // What the Trading page may change, and from where. The page reads for
 // anyone (`data.ts`); it writes only on a paired browser's connection
@@ -162,7 +162,11 @@ export function isSignCancelled(err: unknown): boolean {
   return (err as { name?: unknown } | null)?.name === 'SignCancelled'
 }
 
-/** What approves and rejects each thing that waits for the owner, and how it is named. */
+/**
+ * What approves and rejects each thing that waits for the owner, and how it is
+ * named. Held to the engine's own kinds by
+ * `tests/test_gateway/test_rpc_trading_approvals.py`.
+ */
 export const DECISIONS = {
   order: { id: 'orderId', approve: 'trading.orders.approve', reject: 'trading.orders.reject' },
   dca: { id: 'mandateId', approve: 'trading.dca.approve', reject: 'trading.dca.reject' },
@@ -210,7 +214,7 @@ export function useTradingWrite() {
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: [TRADING_ROOT] })
-      void queryClient.invalidateQueries({ queryKey: WAITING_TRADES_KEY })
+      void queryClient.invalidateQueries({ queryKey: TRADE_APPROVALS_KEY })
     },
   })
 }
