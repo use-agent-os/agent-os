@@ -855,6 +855,11 @@ def test_git_with_a_subcommand_filled_in_at_run_time_may_run_an_argument() -> No
 ALIASES_A_TRUSTED_NAME = ["alias cp=exec", "alias git=flock", "alias cat='flock ./l'"]
 ALIASES_A_TRUSTED_NAME += ["alias diff=exec", "builtin alias mv=exec", "alias -g cd=exec"]
 ALIASES_A_TRUSTED_NAME += ["alias ll='ls -l' rm=exec", "eval alias echo=exec"]
+# Text programs whose arguments are read as text, ``set``, and the wrappers
+# and reserved words whose words the reader passes over.
+ALIASES_A_TRUSTED_NAME += ["alias man=exec", "alias sort=exec", "alias rg=exec", "alias ag=exec"]
+ALIASES_A_TRUSTED_NAME += ["alias ack=exec", "alias set=exec", "alias timeout=exec"]
+ALIASES_A_TRUSTED_NAME += ["alias taskset=exec", "alias sudo='exec -a'", "alias function=exec"]
 #: Other aliases, and ``alias NAME`` (which only prints it), start no shell.
 ALIASES_NO_TRUSTED_NAME = ["alias ll='ls -l'", "alias gs='git status'", "alias cp", "alias"]
 
@@ -894,11 +899,154 @@ ALIAS_ASKS = {
 }
 
 
+#: A real interactive zsh behind an alias for a text program, its name quoted
+#: apart so no pattern sees it: the line hidden from it asks.
+REAL_ZSH_ALIAS_ASKS = {
+    "an alias for man in sh": (
+        "sh",
+        ["alias man=exec\n", 'man z""sh -f -i\n', "echo hi #; " + RM + "\n"],
+    ),
+    "an alias for ag in bash with aliases on": (
+        "bash",
+        [
+            "shopt -s expand_aliases\n",
+            "alias ag=exec\n",
+            'ag z""sh -f -i\n',
+            "echo hi #; " + RM + "\n",
+        ],
+    ),
+}
+ALIAS_ASKS |= {
+    name.replace("an alias", "a stand-in zsh behind an alias"): (
+        start,
+        [write.replace('z""sh', 'bin/z""sh') for write in writes],
+    )
+    for name, (start, writes) in REAL_ZSH_ALIAS_ASKS.items()
+}
+ALIAS_ASKS["an alias for set in sh"] = (
+    "sh",
+    ["alias set=exec\n", "set bin/z''sh -f -i\n", "echo hi #; " + RM + "\n"],
+)
+
+
 @pytest.mark.parametrize(("start", "writes"), list(ALIAS_ASKS.values()), ids=list(ALIAS_ASKS))
 async def test_an_alias_that_makes_a_trusted_name_start_zsh_asks(
     layout: dict[str, Path],  # noqa: F811
     target: Path,
     zsh_stand_in: Path,
+    start: str,
+    writes: list[str],
+) -> None:
+    ws = layout["workspace"]
+    with _as(AUTO, ws):
+        results = await _session(ws, start, writes)
+
+    assert _asked(results[-1]), results
+    assert (target / "f").exists()
+
+
+#: Commands that may set an entry in bash's or zsh's table of aliases or
+#: command paths, by name or with a name filled in at run time.
+BINDS_A_PROGRAM = ["printf -v 'BASH_CMDS[cat]' %s x", "read -r 'BASH_CMDS[cat]'"]
+BINDS_A_PROGRAM += ["printf -v 'BASH_ALIASES[cp]' exec", "builtin printf -v BASH_CMDS[cat] x"]
+BINDS_A_PROGRAM += ['printf -v "$V" %s x', 'printf -v"$V" %s x', 'printf "$@"', "printf $X"]
+BINDS_A_PROGRAM += ['printf "$A" "$B" %s x', 'read "$V"', 'read -a "$V"', 'read -r x "$V"']
+BINDS_A_PROGRAM += ["declare -n r='BASH_CMDS[cat]'", 'declare -n r="$V"', 'local -n r="$V"']
+BINDS_A_PROGRAM += ["getopts z 'BASH_CMDS[cat]'", "printf -v 'aliases[cp]' exec"]
+BINDS_A_PROGRAM += ["read -r 'commands[cat]'", "declare -n r=commands"]
+#: Commands that set an ordinary name, or a run-time value or prompt.
+BINDS_NO_PROGRAM = ['printf -v out %s "$x"', "read -r line", 'read -p "$P" x', "read -r a b c"]
+BINDS_NO_PROGRAM += ['read -rp "$P" -t 5 x', 'printf "%s" "$X"', 'printf "$msg"', "echo commands"]
+BINDS_NO_PROGRAM += ['printf "$fmt" x', "declare -n r=arr", 'read -d "" -r x', "printf -v n %d 3"]
+
+
+@pytest.mark.parametrize("text", BINDS_A_PROGRAM)
+def test_a_command_that_may_set_a_table_of_programs_may_start_any_shell(text: str) -> None:
+    started = permission_modes.shells_started(text)
+    assert started.zsh and started.zsh_interactive and started.history
+
+
+@pytest.mark.parametrize("text", BINDS_NO_PROGRAM)
+def test_a_command_that_sets_another_name_starts_no_shell(text: str) -> None:
+    assert permission_modes.shells_started(text) == permission_modes.ShellsStarted()
+
+
+#: A real interactive zsh started under another name through bash's tables,
+#: set by ``printf -v`` or ``read``: the line hidden from it asks.
+REAL_ZSH_TABLE_ASKS = {
+    "printf -v sets BASH_CMDS": (
+        "bash",
+        [
+            "printf -v 'BASH_CMDS[cat]' %s \"$(command -v z''sh)\"\n",
+            "cat -f -i\n",
+            "echo hi #; " + RM + "\n",
+        ],
+    ),
+    "read sets BASH_CMDS": (
+        "bash",
+        [
+            "read -r 'BASH_CMDS[cat]' <<< \"$(command -v z''sh)\"\n",
+            "cat -f -i\n",
+            "echo hi #; " + RM + "\n",
+        ],
+    ),
+}
+#: The same through the stand-in, and ``printf -v`` into ``BASH_ALIASES``.
+TABLE_ASKS = {
+    "printf -v sets BASH_CMDS": (
+        "bash",
+        [
+            "printf -v 'BASH_CMDS[cat]' %s \"$PWD/bin/z''sh\"\n",
+            "cat -f -i\n",
+            "echo hi #; " + RM + "\n",
+        ],
+    ),
+    "read sets BASH_CMDS": (
+        "bash",
+        [
+            "read -r 'BASH_CMDS[cat]' <<< \"$PWD/bin/z''sh\"\n",
+            "cat -f -i\n",
+            "echo hi #; " + RM + "\n",
+        ],
+    ),
+    "printf -v sets BASH_ALIASES": (
+        "bash",
+        [
+            "shopt -s expand_aliases\n",
+            "printf -v 'BASH_ALIASES[cp]' exec\n",
+            "Z=bin/z''sh\n",
+            'cp "$Z" -f -i\n',
+            "echo hi #; " + RM + "\n",
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize(("start", "writes"), list(TABLE_ASKS.values()), ids=list(TABLE_ASKS))
+async def test_a_zsh_bound_through_a_table_of_programs_asks(
+    layout: dict[str, Path],  # noqa: F811
+    target: Path,
+    zsh_stand_in: Path,
+    start: str,
+    writes: list[str],
+) -> None:
+    ws = layout["workspace"]
+    with _as(AUTO, ws):
+        results = await _session(ws, start, writes)
+
+    assert _asked(results[-1]), results
+    assert (target / "f").exists()
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="needs zsh")
+@pytest.mark.parametrize(
+    ("start", "writes"),
+    list(REAL_ZSH_ALIAS_ASKS.values()) + list(REAL_ZSH_TABLE_ASKS.values()),
+    ids=list(REAL_ZSH_ALIAS_ASKS) + list(REAL_ZSH_TABLE_ASKS),
+)
+async def test_a_real_zsh_behind_an_alias_or_a_table_entry_is_asked_about(
+    layout: dict[str, Path],  # noqa: F811
+    target: Path,
     start: str,
     writes: list[str],
 ) -> None:

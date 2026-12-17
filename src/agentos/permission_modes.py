@@ -2861,9 +2861,24 @@ _GIT_RUNS_NO_ARGUMENT: frozenset[str] = frozenset(
 )  # fmt: skip
 
 
-#: Names :func:`_runs_no_argument` trusts to be the program they name: an
-#: alias for one (``alias cp=exec``, ``alias git=flock``) may start any shell.
-_ALIASED_NAMES_TRUSTED: frozenset[str] = _RUNS_NO_ARGUMENT | {"git"}
+#: Names the reader trusts to be the program they name: an alias for one
+#: (``alias cp=exec``, ``alias man=exec``, ``alias set=exec``, ``alias
+#: timeout=exec``) may start any shell. Those whose arguments it trusts to run
+#: no program (:func:`_runs_no_argument`, ``git``), show as text
+#: (:data:`_TEXT_FILTERS`) or reads as options (``set``), and the wrappers
+#: and reserved words whose words it passes over (:func:`_skip_wrappers`).
+_ALIASED_NAMES_TRUSTED: frozenset[str] = (
+    _RUNS_NO_ARGUMENT
+    | _TEXT_FILTERS
+    | frozenset(_WRAPPERS)
+    | _KEYWORDS
+    | {"git", "set", "function", "coproc"}
+)
+#: bash's tables of aliases and command paths, and zsh's: an entry set there
+#: makes a name run any program (``BASH_CMDS[cat]=…``, ``aliases[cp]=exec``).
+_PROGRAM_TABLES: frozenset[str] = frozenset(
+    {"BASH_ALIASES", "BASH_CMDS", "aliases", "galiases", "saliases", "commands"}
+)
 
 
 def _runtime_word(word: _Word) -> bool:
@@ -2955,6 +2970,10 @@ def _core_starts(core: list[_Word], *, env_filled_in: bool = False) -> ShellsSta
     ):
         # ``alias cp=exec``: a name trusted to run no argument may now run one.
         return _ANY_SHELL
+    if _binds_a_program(core):
+        # ``printf -v 'BASH_CMDS[cat]' …``, ``read "$V"``: a table of aliases
+        # or command paths may now name any program.
+        return _ANY_SHELL
     if name == "set":
         history = any(
             word.unknown or word.text in ("history", "histexpand") or _cluster_has(word, "H")
@@ -2980,6 +2999,59 @@ def _core_starts(core: list[_Word], *, env_filled_in: bool = False) -> ShellsSta
                 found = found | ShellsStarted(history=True)
         history_after = history_after or word.unknown or _cluster_has(word, "iH")
     return found
+
+
+def _sets_a_table(word: _Word) -> bool:
+    """Whether *word*, as the name a command sets, is an entry of :data:`_PROGRAM_TABLES`."""
+    return _runtime_word(word) or word.text.partition("[")[0] in _PROGRAM_TABLES
+
+
+def _binds_a_program(core: list[_Word]) -> bool:
+    """Whether the command *core* may set an entry of :data:`_PROGRAM_TABLES`.
+
+    Claim: a word naming ``BASH_ALIASES`` or ``BASH_CMDS`` anywhere may be the
+    name of one of their entries (``printf -v``, ``read``, ``declare -n``,
+    ``getopts``). The names ``printf -v`` (or ``-vNAME``) and ``read`` set
+    (any word but an option or the value of ``-d``/``-i``/``-n``/``-N``/
+    ``-p``/``-t``/``-u``), and the target of a ``declare``/``local``/
+    ``typeset -n`` reference, may be one when they are filled in at run time
+    or name a zsh table. So may ``printf``'s first argument, filled in at run
+    time, when it may be several words or one filled in at run time follows
+    it (``printf "$A" "$B"``: ``-v`` and a name).
+    """
+    if any("BASH_ALIASES" in word.text or "BASH_CMDS" in word.text for word in core):
+        return True
+    name, args = core[0].text, core[1:]
+    if name == "printf" and args:
+        first = args[0]
+        if first.text == "-v":
+            return len(args) > 1 and _sets_a_table(args[1])
+        if first.text.startswith("-v"):
+            return _sets_a_table(_Word(text=first.text[2:], unknown=first.unknown))
+        return _runtime_word(first) and (
+            not first.quoted
+            or "@" in first.text
+            or "*" in first.text
+            or (len(args) > 1 and _runtime_word(args[1]))
+        )
+    if name == "read":
+        value_next = False
+        for word in args:
+            text = word.text
+            if not value_next and (not text.startswith("-") or word.unknown):
+                if _sets_a_table(word):
+                    return True
+            value_next = (
+                not value_next and text.startswith("-") and len(text) > 1
+                and text[-1] in "dinNptu"
+            )  # fmt: skip
+        return False
+    if name in _DECLARATIONS and any(_cluster_has(word, "n") for word in args):
+        return any(
+            _runtime_word(word) or word.text.partition("=")[2].partition("[")[0] in _PROGRAM_TABLES
+            for word in args
+        )
+    return False
 
 
 def _cluster_has(word: _Word, letters: str) -> bool:

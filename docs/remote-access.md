@@ -958,8 +958,13 @@ with a subcommand that takes no command or program (`add`, `commit`, `diff`,
 `log`, `status`, `checkout`, …), named without a directory. Everything else
 counts, `npm run`, `make`, `docker run`, `ssh`, `env` and `timeout` included.
 Such a name is trusted to be that program: an `alias` that names one of them
-(`alias cp=…`, `alias git=…`) counts as starting any shell, but a shell
-function or a script earlier on `PATH` under that name is not followed.
+(`alias cp=…`, `alias git=…`, `alias man=…`), `set`, or a wrapper or reserved
+word whose words the reader passes over (`alias timeout=…`) counts as starting
+any shell, but a shell function or a script earlier on `PATH` under that name
+is not followed. So does a command that may set an entry in bash's
+`BASH_ALIASES`/`BASH_CMDS` or zsh's `aliases`/`commands` (`printf -v`, `read`,
+`declare -n`), or that sets a name filled in at run time with `printf -v`,
+`read` or `declare -n` (`printf "$A" "$B"` too, which may be `-v` and a name).
 `sort`, `man`, `rg`, `ag` and `ack` show text but run a program an option names
 (`--compress-program`, `-P`/`--pager`, `--pre`, `--pager`): such an option makes the
 command count as starting any shell, and a word filled in at run time among
