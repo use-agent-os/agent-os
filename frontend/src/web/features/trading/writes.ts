@@ -6,7 +6,7 @@ import { useDeviceGate } from '@/lib/device-gate'
 import { SECRET_PARAM_NAMES } from '@/lib/sign-terms'
 import type { WsRpcClient } from '@/lib/ws-rpc'
 import { errorText } from '@/views/trading/logic'
-import { TRADING_ROOT } from './data'
+import { TRADING_ROOT, WAITING_TRADES_KEY } from './data'
 
 // What the Trading page may change, and from where. The page reads for
 // anyone (`data.ts`); it writes only on a paired browser's connection
@@ -208,7 +208,10 @@ export function useTradingWrite() {
     onError: (err, request) => {
       if (!request.quiet && !isSignCancelled(err)) toast.error(errorText(err))
     },
-    onSettled: () => void queryClient.invalidateQueries({ queryKey: [TRADING_ROOT] }),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: [TRADING_ROOT] })
+      void queryClient.invalidateQueries({ queryKey: WAITING_TRADES_KEY })
+    },
   })
 }
 

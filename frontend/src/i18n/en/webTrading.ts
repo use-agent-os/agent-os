@@ -554,6 +554,18 @@ export const webTrading = defineNamespace('webTrading', {
   lpStaked: 'Staked',
   lpShare: '{share} of pool',
   lpRewards: 'Rewards',
+  // One waiting order, above the chat's composer and in the Inbox
+  cardEstimate: 'est.',
+  cardLegs: '{count} transfers, one decision',
+  cardWallet: 'From',
+  cardTo: 'To',
+  cardSpender: 'Spender',
+  cardLeast: 'At least',
+  cardImpact: 'Price impact',
+  cardFee: 'Est. fee',
+  cardExpires: 'Expires in {time}',
+  cardOpenSession: 'Open session',
+
   outOfRange_one: '{count} position out of range',
   outOfRange_other: '{count} positions out of range',
 } as const)

@@ -82,7 +82,7 @@ describe('trading read guard', () => {
       ...TRADING_TICKET_METHODS,
     ])
     const events =
-      /^(trading\.(changed|order\.finished|(dca|trigger|bracket)\.changed|trigger\.fired))$/
+      /^(trading\.(changed|order\.finished|approval\.requested|(dca|trigger|bracket)\.changed|trigger\.fired))$/
     // Engine error codes the page reads (an ambiguous symbol's candidates), not methods.
     const errorCodes = /^trading\.invalid$/
     const offenders: string[] = []

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Web console: approve a trade from the chat that placed it.** An order the
+  trading engine holds for you now shows above the chat's composer and in the
+  Inbox (with its badge), with its amounts, price impact, fee and time left. A
+  paired browser approves or rejects it there with the passkey; any other
+  connection is told to decide in the desktop app. Before, it showed only
+  under Trading › Orders.
+
 ## [2026.12.16.post2] - 2026-12-16
 
 ### Added
