@@ -1215,7 +1215,10 @@ For contributors. The design in one place:
   the device nodes that hold nothing (`/dev/null`, `/dev/zero`,
   `/dev/random`, `/dev/urandom`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr`,
   `/dev/tty`, `/dev/fd/N`) are not, however a command names them
-  (`> /dev/null`, `curl -o /dev/null`, `--log /dev/stderr`).
+  (`> /dev/null`, `curl -o /dev/null`, `--log /dev/stderr`). A listed path
+  is matched where it starts a path, not inside a longer one: `projects/dev`,
+  `./dev` and `R=/repo; ls $R/dev` are not `/dev`. A variable the command
+  does not assign may be unset, so `$UNSET/dev` and `../dev` still count.
 - **Why it asked.** Every approval it queues logs `shell_approval_requested`
   with the class (`irreversible`, `secret`, ...), the reason shown on the
   card (a protected path names its marker) and, for a command that cannot be
