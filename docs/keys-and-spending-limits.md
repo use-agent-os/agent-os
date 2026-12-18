@@ -66,7 +66,7 @@ code; the model cannot change or skip them.
 | --- | --- | --- |
 | `approval_threshold_usd` | `100.0` | An order the agent places above this waits for approval. |
 | `daily_cap_usd` | `1000.0` | Per wallet, per local calendar day, agent-initiated swaps only. An order over the cap is rejected, not queued. `0` switches agent swaps off; there is no "unlimited" value. |
-| `agent_max_price_impact_pct` | `5.0` | An agent order above this price impact waits for approval even under the threshold. |
+| `agent_max_price_impact_pct` | `5.0` | An agent order above $1 (`agent_price_impact_floor_usd`) and above this price impact waits for approval even under the threshold. |
 | `approval_ttl_seconds` | `900` | An approval nobody answers within 15 minutes expires. |
 
 ```toml
@@ -74,7 +74,7 @@ code; the model cannot change or skip them.
 approval_threshold_usd = 100.0       # agent orders above this wait for approval
 daily_cap_usd = 1000.0               # per wallet, agent-initiated swaps only; 0 = agent swaps off
 approval_ttl_seconds = 900           # unanswered approvals expire
-agent_max_price_impact_pct = 5.0     # agent orders above this wait for approval even under the threshold
+agent_max_price_impact_pct = 5.0     # agent orders above $1 and above this wait for approval even under the threshold
 ```
 
 Why the model cannot override them:
@@ -95,15 +95,17 @@ in [Configuration](features/trading.md#configuration).
 
 ## When does an order wait for my approval?
 
-An order waits when the agent places it in chat above $100, when its price
+An order waits when the agent places it in a chat turn or in a mission above
+$100, when it is above $1 (`agent_price_impact_floor_usd`) and its price
 impact is above 5%, and always for agent bridges and for liquidity (LP)
 writes. A DCA mandate, price trigger or bracket the agent proposes waits for
 you once.
 
 | Action | What happens |
 | --- | --- |
-| Agent swap in a chat turn above `approval_threshold_usd` ($100) | Waits for approval. |
-| Agent swap with price impact above 5%, or with no usable price | Waits for approval, even under the threshold. |
+| Agent swap in a chat turn or in a mission above `approval_threshold_usd` ($100): every agent order that is not a DCA, trigger or bracket fire | Waits for approval. |
+| Agent swap above $1 (`agent_price_impact_floor_usd`) with price impact above 5%, or of any amount with no usable price | Waits for approval, even under the threshold. |
+| Agent swap of $1 or less | Skips the price-impact check. The threshold and the daily cap still apply. |
 | Agent swap that would pass the daily cap | Rejected outright, not queued. |
 | Agent bridge | Always waits, whatever the amount, and counts toward the daily cap. See [Policy](bridge.md#policy). |
 | LP write (collect, remove, add) | Always waits, from the agent and from you. See [LP writes](lp-write.md). |
@@ -193,6 +195,8 @@ for a worked setup with small amounts.
   and approval prompts for the agent's other tools.
 - [AgentOS vs OpenClaw vs Hermes](agentos-vs-openclaw-vs-hermes.md) - how the
   key custody and limits compare.
+- [Stock Token markets](markets.md) - the tokens and pools that trade against
+  a Stock Token on Robinhood Chain.
 
 ---
 

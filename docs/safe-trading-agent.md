@@ -143,9 +143,10 @@ token address that the token search marks as verified. Sources:
 
 | Action | Waits for approval? |
 | --- | --- |
-| Agent swap at or under `approval_threshold_usd`, inside the daily cap, price impact at or under 5% | No. It runs on its own. |
+| Agent swap at or under `approval_threshold_usd`, inside the daily cap, with price impact at or under 5% or worth $1 or less | No. It runs on its own. |
 | Agent swap above `approval_threshold_usd` | Yes. |
-| Agent swap with price impact above 5%, or with no usable price | Yes, even under the threshold. |
+| Agent swap above $1 (`agent_price_impact_floor_usd`) with price impact above 5%, or of any amount with no usable price | Yes, even under the threshold. |
+| Agent swap of $1 or less | It skips the price-impact check. The threshold and the daily cap still apply. |
 | Agent swap that would pass `daily_cap_usd`, or any agent swap with the cap at `0` | No. It is rejected outright, not queued. |
 | Agent swap asking for more than 5% slippage | No. It is refused; nothing is queued. |
 | Agent send or bridge | Yes, always. It also counts toward the daily cap. |
