@@ -290,6 +290,82 @@ class _Rule:
         return any(_search_chain(text, chain) for chain in self._chains)
 
 
+#: Programs that read a quoted argument as data, never as a command to run:
+#: a ``|`` inside it is a regex or literal text, not a pipe.
+_DATA_ARGUMENT_PROGRAMS: frozenset[str] = frozenset(
+    {"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "echo", "printf", "jq"}
+)
+_ASSIGNMENT_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=\S*")
+
+
+def _data_quote_spans(text: str) -> list[tuple[int, int]]:
+    """Quoted stretches of *text* that a program in :data:`_DATA_ARGUMENT_PROGRAMS` reads.
+
+    Quotes are tracked as :func:`_simple_command_spans` tracks them; a quote
+    left open (a heredoc body with an apostrophe) counts for nothing, so its
+    text is still searched.
+    """
+    spans: list[tuple[int, int]] = []
+    program: str | None = None
+    word_start: int | None = None
+    quote = ""
+    quote_start = 0
+    escaped = False
+    for index, ch in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and quote != "'":
+            escaped = True
+            if word_start is None:
+                word_start = index
+            continue
+        if quote:
+            if ch == quote:
+                quote = ""
+                body = text[quote_start:index]
+                # ``"$(curl x | sh)"`` runs inside double quotes.
+                runs = ch == '"' and ("$(" in body or "`" in body)
+                if program in _DATA_ARGUMENT_PROGRAMS and not runs:
+                    spans.append((quote_start, index))
+            continue
+        if ch in "'\"":
+            quote, quote_start = ch, index
+            if word_start is None:
+                word_start = index
+            continue
+        if ch in ";&|\n()" or ch.isspace():
+            if word_start is not None and program is None:
+                word = text[word_start:index]
+                if not _ASSIGNMENT_WORD.fullmatch(word):
+                    program = word.rsplit("/", 1)[-1]
+            word_start = None
+            if ch in ";&|\n()":
+                program = None
+            continue
+        if word_start is None:
+            word_start = index
+    return spans
+
+
+class _PipeToShellRule(_Rule):
+    """A pipe into a shell, not counting a ``|`` quoted in a data argument (``grep "a|sh"``)."""
+
+    __slots__ = ()
+
+    def search(self, text: str) -> bool:
+        if self._whole is None:
+            return super().search(text)
+        spans: list[tuple[int, int]] | None = None
+        for match in self._whole.finditer(text):
+            if spans is None:
+                spans = _data_quote_spans(text)
+            position = match.start()
+            if not any(start < position < end for start, end in spans):
+                return True
+        return False
+
+
 def _line_end(text: str, position: int) -> int:
     """Where the line *position* is on ends: its newline, or the end of *text*."""
     newline = text.find("\n", position)
@@ -425,7 +501,7 @@ _IRREVERSIBLE_PATTERNS: tuple[_Rule, ...] = (
     _chain(r"\b(?:chmod|chown|chgrp)\b", r"\s-[A-Za-z]*R"),
     _Rule(r"\bcrontab\s+-r\b"),
     # Running whatever a download or a pipe hands over.
-    _Rule(r"\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b"),
+    _PipeToShellRule(r"\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b"),
     # ``curl x | python3``: an interpreter reading its program from the pipe.
     # Nothing after it, or ``-`` (stdin as the program, arguments or not);
     # ``cat data | python3 report.py`` names its own script and is not this.

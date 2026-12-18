@@ -25,6 +25,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `ls projects/dev`, `ls ./dev` and `R=/repo; ls $R/dev` were read as the
   system's `/dev` and stopped for approval. A variable the command does not
   assign still counts as possibly empty, so `ls $UNSET/dev` still asks.
+- **Auto mode no longer reads a quoted `|sh` in a search pattern as piping into
+  a shell.** `grep "a\|bash -c" f` stopped for approval as a command that
+  cannot be undone. A quoted pipe in `grep`, `rg`, `echo`, `printf` or `jq` is
+  now text; one that `bash -c`, `eval`, `ssh`, `awk` or `$(…)` may run still asks.
 
 ## [2026.12.17] - 2026-12-17
 
