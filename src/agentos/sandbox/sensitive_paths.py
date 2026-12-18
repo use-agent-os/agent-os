@@ -807,7 +807,12 @@ def _continues_a_path(text: str, start: int) -> bool:
     if param is not None:
         name = param.group("braced") or param.group("bare")
         before = text[: param.start()]
-        return re.search(rf"(?:^|[\s;&|(]){name}=", before) is not None
+        assignments = re.findall(rf"(?:^|[\s;&|(]){name}=([^\s;&|)]*)", before)
+        if not assignments:
+            return False
+        # ``R=`` and ``R=/`` make ``$R/dev`` the rooted ``/dev`` (or ``//dev``).
+        value = assignments[-1].strip("'\"")
+        return bool(value) and (value[-1].isalnum() or value[-1] in "._-")
     segment_start = start
     while segment_start > 0 and text[segment_start - 1] not in _TOKEN_EDGE_CHARS + "/=:@":
         segment_start -= 1
