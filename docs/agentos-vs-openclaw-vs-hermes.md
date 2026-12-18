@@ -1,4 +1,6 @@
-# AgentOS vs OpenClaw vs Hermes
+# AgentOS vs OpenClaw vs Hermes: which agent for trading?
+
+AgentOS is built for onchain trading: keys stay in a local encrypted vault and the gateway enforces limits. The page says when OpenClaw or Hermes fits better.
 
 This page compares AgentOS with two other open-source, self-hosted agents:
 OpenClaw and Hermes Agent. AgentOS is built for trading: it swaps, bridges, DCAs
