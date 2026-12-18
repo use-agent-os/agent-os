@@ -619,3 +619,4 @@ serves its own price snapshots (one per held token per sync).
 - [`agentic-trading.md`](agentic-trading.md) — the Robinhood MCP and partner skills.
 - [`../cli.md`](../cli.md) — `agentos wallet` / `agentos trade`.
 - [`../approvals-and-permissions.md`](../approvals-and-permissions.md).
+- [`../keys-and-spending-limits.md`](../keys-and-spending-limits.md) — key custody, local signing and the default limits as short answers.
