@@ -21,6 +21,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (no usable TPM, or Windows before 11 22H2). The console asked for an ES256
   passkey only, so the prompt failed there; it now takes an RS256 one too, for
   pairing, signing in and signed requests.
+- **Auto mode no longer asks about `/dev` for a path that only ends in `dev`.**
+  `ls projects/dev`, `ls ./dev` and `R=/repo; ls $R/dev` were read as the
+  system's `/dev` and stopped for approval. A variable the command does not
+  assign still counts as possibly empty, so `ls $UNSET/dev` still asks.
 
 ## [2026.12.17] - 2026-12-17
 
