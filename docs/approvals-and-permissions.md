@@ -128,7 +128,11 @@ the command line:
   whose program is written in the command (`python3 -c '…'`, `bash -c '…'`,
   `node -e`, `perl -e`, `ruby -e`, a heredoc) is not this:
   `curl -o a.json … ; python3 -c 'json.load(open("a.json"))'` reads the
-  download as data and runs unasked.
+  download as data and runs unasked. A `|` quoted in an argument of a
+  program that reads it as data (`grep`, `rg`, `ag`, `ack`, `echo`,
+  `printf`, `jq`) is not a pipe: `grep "a\|bash -c" f` runs unasked. A
+  quoted pipe another program may run (`bash -c`, `eval`, `ssh`, `awk`,
+  `sed`, or `$(…)` inside double quotes) still asks.
 - **Disks:** `dd of=`, `mkfs`, `wipefs`, `diskutil erase…`.
 - **Infrastructure:** `terraform|tofu|pulumi|cdk destroy` (and `apply
   -destroy`; a `plan -destroy` only plans), `kubectl delete`,
