@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.19] - 2026-12-19
+
 ### Added
 - Gateway method `trading.approvals.list`: everything the trading engine holds
   for the owner's decision in one list, whatever its kind.
