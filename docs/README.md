@@ -24,11 +24,14 @@ root release README with task-oriented guides.
 9. [`agentos-vs-openclaw-vs-hermes.md`](agentos-vs-openclaw-vs-hermes.md) - how
    AgentOS compares with OpenClaw and Hermes Agent, with trading first and
    where each wins.
-10. [`migrate-from-openclaw.md`](migrate-from-openclaw.md) - move an existing
+10. [`keys-and-spending-limits.md`](keys-and-spending-limits.md) - who holds
+    the wallet keys, where transactions are signed, the default spending
+    limits, and when an order waits for your approval.
+11. [`migrate-from-openclaw.md`](migrate-from-openclaw.md) - move an existing
     OpenClaw home into AgentOS.
-11. [`migrate-from-hermes.md`](migrate-from-hermes.md) - move an existing
+12. [`migrate-from-hermes.md`](migrate-from-hermes.md) - move an existing
     Hermes Agent home into AgentOS.
-12. [`glossary.md`](glossary.md) - user-facing terminology.
+13. [`glossary.md`](glossary.md) - user-facing terminology.
 
 ## Feature Guides
 
@@ -48,6 +51,9 @@ root release README with task-oriented guides.
   position, one leg cancels the other (OCO).
 - [`markets.md`](markets.md) - every pool a Robinhood Chain Stock Token
   trades in, including memecoins quoted in the stock.
+- [`safe-trading-agent.md`](safe-trading-agent.md) - step-by-step: a separate
+  wallet with a small budget, tight limits, a first small order, what waits
+  for approval, and how to stop.
 - [`features/agentos-router.md`](features/agentos-router.md) - model routing.
 - [`features/router-and-prompt-cache.md`](features/router-and-prompt-cache.md) -
   how routing keeps the prompt cache warm across tier changes.

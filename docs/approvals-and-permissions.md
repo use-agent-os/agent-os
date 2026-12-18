@@ -43,6 +43,9 @@ What each mode does with each kind of action:
 in the web console or desktop app, by push notification, or with buttons in
 [your own direct message](#your-own-direct-message).
 
+See also: the trading engine's own spending limits and order approvals, in
+[Does the agent hold my keys? Spending limits and local signing](keys-and-spending-limits.md).
+
 ### What Ask covers
 
 Ask asks before the agent changes a file or runs a command that is not
