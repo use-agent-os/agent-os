@@ -1950,6 +1950,9 @@ class _Reading:
     runs_inline_shell: bool = False
     #: ``alias NAME=VALUE`` defined on the line: NAME -> VALUE.
     aliases: dict[str, str] = field(default_factory=dict)
+    #: The top-level line's variables that hold one known path
+    #: (:func:`_constant_programs`): NAME -> path.
+    constants: dict[str, str] = field(default_factory=dict)
     #: The top-level line's command when it is its only one (``sh``), else ``None``.
     lone_command: _Command | None = None
     #: The top-level line is input a running shell is still reading: a
@@ -1994,6 +1997,140 @@ class _Reading:
     def separate_lines(self) -> str:
         """The same commands, each command line read starting a command of its own."""
         return ";\n".join(self.lines)
+
+
+# --- a program named by a variable the line sets first -----------------------
+#
+# ``P=/opt/venv/bin/python; for q in a b; do $P search.py "$q"; done`` names its
+# program as plainly as the path written out would, and an agent writes it so
+# whenever the path is long. It is read as that path, but only where nothing
+# the line can do leaves ``$P`` holding anything else when it runs.
+
+#: ``NAME=/absolute/path`` and the ``;`` or newline that ends it, at the start
+#: of the line or after another one. The value is letters, digits and
+#: ``_ . / -`` only: no quote, expansion, glob or ``~`` the shell would
+#: replace, and nothing an unquoted ``$NAME`` would be split at.
+_CONSTANT_ASSIGNMENT = re.compile(
+    r"[ \t\n]*([A-Za-z_][A-Za-z0-9_]*)=(/[A-Za-z0-9_./-]*)[ \t]*(?:;(?![;&|])|\n)"
+)
+#: A word that is one such variable and nothing else: ``$P``, ``"$P"``.
+_CONSTANT_USE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
+#: Text that may change a variable, or how its value is split into words,
+#: without spelling a name: arithmetic, which assigns to a name put together
+#: when it runs (``$((${A}Y=1))``, ``[[ ${A}Y=1 -eq 0 ]]``), and ``IFS``.
+_CONSTANT_BLIND_SPOTS = re.compile(r"\(\(|\[\[|(?<![A-Za-z0-9_])IFS(?![A-Za-z0-9_])")
+#: Builtins of bash, zsh, dash and ksh, less the ones that set no variable of
+#: the caller's choosing (``echo``, ``test``, ``cd``, ``command``, ``exit``, …).
+#: A builtin is the only thing that can set a shell variable besides an
+#: assignment, and many take the name as an operand that may be filled in when
+#: the line runs (``read "$N"``, ``printf -v``, ``export "$N=…"``, ``unset``,
+#: ``eval``). Listed whole rather than by what each one is known to do, so a
+#: builtin nobody thought of is on it.
+_MAY_SET_A_VARIABLE: frozenset[str] = frozenset(
+    """
+    . alias autoload bg bind bindkey builtin bye caller compadd comparguments
+    compcall compctl compdescribe compfiles compgen compgroups complete compopt
+    compquote compset comptags comptry compvalues coproc declare dirs disable
+    disown echotc echoti emulate enable eval exec export fc fg float functions
+    getln getopts hash help history integer jobs let limit local log logout
+    mapfile nameref noglob popd print printf private pushd pushln r read
+    readarray readonly rehash sched select set setopt setvar shift shopt source
+    suspend trap ttyctl typeset unalias unfunction unhash unlimit unset
+    unsetopt vared wait zcompile zformat zle zmodload zparseopts zregexparse
+    zstyle
+    """.split()
+)
+#: Variables a shell sets by itself (``cd`` sets ``PWD``, ``read`` sets
+#: ``REPLY``, a match sets ``MATCH``) or ties to another (zsh's ``path`` and
+#: ``PATH``), by name or by how the name starts.
+_SHELL_SET_VARIABLES: frozenset[str] = frozenset(
+    """
+    ARGC CDPATH COLUMNS COPROC CPUTYPE DIRSTACK EGID ENV EPOCHREALTIME
+    EPOCHSECONDS ERRNO EUID FIGNORE FPATH FUNCNAME FUNCNEST GID GROUPS
+    HISTCHARS HISTCMD HISTSIZE HOME HOST HOSTNAME HOSTTYPE IFS INFOPATH
+    KEYBOARD_HACK KEYTIMEOUT LANG LINENO LINES LISTMAX LOGNAME MACHTYPE
+    MAILCHECK MAILPATH MANPATH MAPFILE MATCH MBEGIN MEND MODULE_PATH NULLCMD
+    OLDPWD OPTARG OPTERR OPTIND OSTYPE PATH PIPESTATUS PPID PROMPT PROMPT2
+    PROMPT3 PROMPT4 PS1 PS2 PS3 PS4 PSVAR PWD RANDOM READNULLCMD REPLY SAVEHIST
+    SECONDS SHELL SHELLOPTS SHLVL SPROMPT SRANDOM TERM TIMEFMT TMPPREFIX
+    TRY_BLOCK_ERROR TRY_BLOCK_INTERRUPT TTY TTYIDLE UID USER USERNAME VENDOR
+    WATCH WORDCHARS aliases argv builtins cdpath commands dirstack fignore
+    fpath funcfiletrace funcsourcetrace funcstack functions functrace galiases
+    histchars history historywords infopath jobdirs jobstates jobtexts keymaps
+    mailpath manpath match mbegin mend module_path modules nameddirs options
+    parameters patchars path pipestatus prompt psvar reply reswords saliases
+    signals status termcap terminfo userdirs usergroups watch widgets
+    """.split()
+)
+_SHELL_SET_PREFIXES = ("_", "BASH", "ZSH", "zsh", "COMP", "LC_", "dis_", "functions_")
+
+
+def _constant_programs(line: str, commands: list[_Command]) -> dict[str, str]:
+    """The variables of *line* that hold one known path wherever the line uses them.
+
+    Claim: a shell runs the assignments a line starts with, each ended by
+    ``;`` or a newline, before anything else and in the shell that runs the
+    rest, so a name set there (:data:`_CONSTANT_ASSIGNMENT`) holds its path
+    from then on unless the line sets it again. Only an assignment or a
+    builtin can. An assignment spells the name, so the name must appear
+    nowhere else on the line except as ``$NAME`` (with ``\\``-newlines
+    joined, as the shell joins them before it reads a name); that also rules
+    out ``for NAME in``, ``${NAME:=…}`` and a function that sets it. A builtin
+    may be handed the name at run time, so no word of any command may be one
+    that could set a variable (:data:`_MAY_SET_A_VARIABLE`), however it is
+    spelled or wrapped; a word filled in at run time cannot stand for one
+    unseen, since a program named that way is asked about already. A name the
+    shell sets itself (:data:`_SHELL_SET_VARIABLES`) and a line with
+    arithmetic or ``IFS`` in it (:data:`_CONSTANT_BLIND_SPOTS`) are left out;
+    arithmetic a ``test`` or ``[`` operand runs can leave only a number there.
+    What a child process does (``bash -c``, ``xargs``, a pipeline's parts)
+    cannot reach this shell's variables.
+    """
+    found: list[tuple[str, str]] = []
+    at = 0
+    while match := _CONSTANT_ASSIGNMENT.match(line, at):
+        found.append((match.group(1), match.group(2)))
+        at = match.end()
+    joined = line.replace("\\\n", "")
+    if not found or _CONSTANT_BLIND_SPOTS.search(joined):
+        return {}
+    for (name, value), cmd in zip(found, commands, strict=False):
+        # The lexer must read the same assignments there, each a command of its own.
+        word = cmd.words[0] if len(cmd.words) == 1 else None
+        if word is None or word.text != f"{name}={value}" or word.quoted or _runtime_word(word):
+            return {}
+    if len(commands) <= len(found):
+        return {}
+    if any(word.text in _MAY_SET_A_VARIABLE for cmd in commands for word in cmd.words):
+        return {}
+    constants: dict[str, str] = {}
+    for name, value in found:
+        named = re.findall(rf"(?<![A-Za-z0-9_$]){name}(?![A-Za-z0-9_])", joined)
+        if (
+            len(named) == 1
+            and name not in _SHELL_SET_VARIABLES
+            and not name.startswith(_SHELL_SET_PREFIXES)
+        ):
+            constants[name] = value
+    return constants
+
+
+def _constant_program(program: _Word, reading: _Reading) -> _Word:
+    """*program*, or the path it stands for when it is one of the line's constants."""
+    match = _CONSTANT_USE.fullmatch(program.text)
+    if (
+        match is None
+        or not program.unknown
+        or program.runs
+        or program.globs
+        or program.tilde
+        or program.braces
+        or program.process
+        or program.redirect
+    ):
+        return program
+    value = reading.constants.get(match.group(1))
+    return program if value is None else _Word(text=value)
 
 
 #: How a separator is shown to the patterns. The ``)`` that ends a group or a
@@ -2542,7 +2679,8 @@ def _read_command(
     Claim: the program is the first word after wrappers (:func:`_skip_wrappers`)
     with its quotes, escapes and directory taken out, and a program the text
     does not spell (``$X``, ``$(…)``, a glob, a ``~`` with no ``/`` after
-    it) cannot be read. The command is
+    it) cannot be read, unless it is a variable the line set first to one path
+    (:func:`_constant_programs`). The command is
     shown as ``program args…`` with every word quoted the way ``shlex`` would,
     redirections kept, so the patterns read it like a command typed plainly.
 
@@ -2573,6 +2711,9 @@ def _read_command(
         reading.ask(_CANNOT_READ)
     if not core:
         return ""
+    if depth == 0 and not run_by:
+        # ``$P`` where the line began with ``P=/a/path;``: read as that path.
+        core = [_constant_program(core[0], reading), *core[1:]]
     reading.started.append((core, env_filled_in))
     program = core[0]
     name = _program_name(program)
@@ -2703,6 +2844,9 @@ def _read_line(
             raise _UnreadableError
     if depth == 0:
         reading.lone_command = lexer.commands[0] if len(lexer.commands) == 1 else None
+        # Only in a line a new shell runs from its start, read one way.
+        plain = comments == "always" and not reading.unfinished
+        reading.constants = _constant_programs(line, lexer.commands) if plain else {}
     outer, reading.line_comments = reading.line_comments, comments
     for each in lexers:
         own: list[str] = []

@@ -86,6 +86,10 @@ class Connection(AbstractAsyncContextManager["Connection"], Protocol):
         self, sql: str, seq_of_params: Iterable[Iterable[Any]]
     ) -> CursorContext: ...
 
+    async def execute_fetchall(
+        self, sql: str, parameters: Iterable[Any] | None = None
+    ) -> list[Any]: ...
+
     async def executescript(self, script: str) -> None: ...
 
     async def commit(self) -> None: ...
@@ -225,6 +229,16 @@ class _AsyncConnection:
 
     def executemany(self, sql: str, seq_of_params: Iterable[Iterable[Any]]) -> _CursorProxy:
         return _CursorProxy(self._executemany(sql, seq_of_params))
+
+    async def execute_fetchall(
+        self, sql: str, parameters: Iterable[Any] | None = None
+    ) -> list[Any]:
+        # Mirror aiosqlite.Connection.execute_fetchall: run the query and
+        # return every row, closing the cursor afterwards. The native backend
+        # exposes this helper, so the sqlite3 fallback must too (the protocol
+        # declares it) or callers that use it break on the fallback.
+        async with self.execute(sql, tuple(parameters) if parameters is not None else ()) as cur:
+            return await cur.fetchall()
 
     async def executescript(self, script: str) -> None:
         async with self._locked:

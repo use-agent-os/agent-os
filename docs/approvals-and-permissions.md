@@ -150,7 +150,16 @@ the command line:
 - **A command whose program it cannot read** (the rule `cannot read what
   runs`):
   - the program is a variable or another command's output (`$X …`,
-    `"$(…)" …`, a glob such as `/bin/r?`);
+    `"$(…)" …`, a glob such as `/bin/r?`). One variable is read: a line
+    that starts by setting it to a plain absolute path, each such
+    assignment ended by `;` or a newline
+    (`P=/opt/venv/bin/python; for q in a b; do $P search.py "$q"; done`),
+    runs `$P` or `"$P"` as that path. That holds only when nothing on the
+    line could change it: the name appears nowhere else except as `$P`, and
+    the line has no builtin that sets a variable (`read`, `printf`,
+    `export`, `declare`, `unset`, `eval`, `source`, `set`, …), no `((` or
+    `[[`, and no `IFS`. A path with a space, quote, `~`, glob or `$` in it,
+    and a name the shell sets itself (`PWD`, `REPLY`, `PATH`), still ask;
   - a `bash -c`, `eval`, `trap`, `alias`, `mapfile`/`readarray -C` or
     `compgen`/`complete -C`/`-F` is handed text the shell fills in when it
     runs (`bash -c "$CMD"`, `eval "$(…)"`, `alias "$x"`, `alias *`), or text
