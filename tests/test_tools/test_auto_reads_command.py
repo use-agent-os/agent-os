@@ -633,6 +633,104 @@ def test_ordinary_work_runs_unasked(command: str) -> None:
     assert decide(_class(command), AUTO) is Verdict.ALLOW
 
 
+# ── a program named by a variable the line itself sets ────────────────────────
+
+_PY = "/opt/uv/tools/use-agent-os/bin/python"
+_SEARCH = "/opt/uv/tools/use-agent-os/lib/python3.12/site-packages/s/search.py"
+
+CONSTANT_PROGRAM_IS_READ: tuple[str, ...] = (
+    "P=/usr/bin/python3; $P script.py",
+    'P=/usr/bin/python3\n"$P" script.py',
+    "  P=/usr/bin/python3 ;\n\n$P script.py",
+    "P=/usr/bin/python3; S=/tmp/s.py; timeout 60 $P $S --json",
+    # What an agent writes to run a skill's script once per query.
+    f"P={_PY}; S={_SEARCH}\n"
+    'for q in "one two" "three"; do echo "=== $q"; '
+    '$P $S --query "$q" --engines auto --limit 8 --json 2>&1 '
+    "| jq -c '{engines, results:[.results[]|{title,url}]}' | head -c 6000; done",
+    "P=/usr/bin/python3; if [ -f x.py ]; then $P x.py; else echo none; fi",
+    "P=/usr/bin/python3; echo $($P -V)",
+)
+
+
+@pytest.mark.parametrize("command", CONSTANT_PROGRAM_IS_READ)
+def test_a_program_in_a_variable_the_line_sets_first_is_read(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+    assert decide(_class(command), AUTO) is Verdict.ALLOW
+
+
+CONSTANT_PROGRAM_STILL_ASKS: tuple[str, ...] = (
+    "R=/bin/rm; $R -rf ~/proj",
+    'R=/bin/rm\n"$R" -rf ~/proj',
+    "B=/bin/bash; $B -c 'rm -rf ~/proj'",
+    "G=/usr/bin/git; $G push --force",
+)
+
+
+@pytest.mark.parametrize("command", CONSTANT_PROGRAM_STILL_ASKS)
+def test_a_program_in_a_variable_is_read_as_the_program_it_names(command: str) -> None:
+    assert irreversible_rule(command) not in (None, CANNOT_READ), command
+
+
+VARIABLE_PROGRAM_CANNOT_BE_READ: tuple[str, ...] = (
+    # Not set by the line, or not to a plain absolute path.
+    "$P script.py",
+    "P=python3; $P script.py",
+    "P=~/bin/python3; $P script.py",
+    'P="/opt/my tools/python3"; $P script.py',
+    "P=/opt/py*/python3; $P script.py",
+    "P=$(which python3); $P script.py",
+    "P=/proc/self/exe; $P script.py",
+    # Not set first, not in this shell, or not for certain.
+    "cd /tmp; P=/bin/echo; $P -rf ~/proj",
+    "(P=/bin/echo); $P -rf ~/proj",
+    "(P=/bin/echo; true); $P -rf ~/proj",
+    "true && P=/bin/echo; $P -rf ~/proj",
+    "P=/bin/echo && $P -rf ~/proj",
+    "P=/bin/echo | cat; $P -rf ~/proj",
+    "P=/bin/echo & $P -rf ~/proj",
+    "P=/bin/echo $P -rf ~/proj",
+    "P=/bin/echo; bash -c '$P -rf ~/proj'",
+    # Named again anywhere on the line: it may be set again.
+    "P=/bin/echo; P=/opt/wipe; $P -rf ~/proj",
+    "P=/bin/echo; P=/opt/wipe $P -rf ~/proj",
+    "P=/bin/echo; for P in /opt/wipe; do $P -rf ~/proj; done",
+    "P=/bin/echo; : ${P:=/opt/wipe}; $P -rf ~/proj",
+    "P=/bin/echo; f() { P=/opt/wipe; }; f; $P -rf ~/proj",
+    "PY=/bin/echo; P\\\nY=/opt/wipe; $PY -rf ~/proj",
+    "P=/bin/echo; ${P} -rf ~/proj",
+    "P=/bin/echo; $P$Q -rf ~/proj",
+    # A builtin that sets a variable, whose name it may be handed at run time.
+    "P=/bin/echo; read P < f; $P -rf ~/proj",
+    "PY=/bin/echo; A=P; read ${A}Y < f; $PY -rf ~/proj",
+    "PY=/bin/echo; printf -v P%s /opt/wipe Y; $PY -rf ~/proj",
+    "PY=/bin/echo; A=P; export ${A}Y=/opt/wipe; $PY -rf ~/proj",
+    "PY=/bin/echo; A=P; unset ${A}Y; $PY -rf ~/proj",
+    "PY=/bin/echo; A=P; command declare ${A}Y=/opt/wipe; $PY -rf ~/proj",
+    "PY=/bin/echo; A=P; 'ev'al ${A}Y=/opt/wipe; $PY -rf ~/proj",
+    "PY=/bin/echo; . ./env.sh; $PY -rf ~/proj",
+    "PY=/bin/echo; A=PY; : $((${A}=1)); $PY -rf ~/proj",
+    "PY=/bin/echo; A=P; B=Y=7; [[ $A$B -eq 0 ]]; $PY -rf ~/proj",
+    "PY=/bin/echo; A=PY; : ${(P)A::=/opt/wipe}; $PY -rf ~/proj",
+    "PY=/bin/echo; A=P; {read,} ${A}Y < f; $PY -rf ~/proj",
+    "PY=/bin/echo; A=P; re\\\nad ${A}Y < f; $PY -rf ~/proj",
+    "PY=/bin/echo; find . -exec $PY {} \\;",
+    # A variable the shell itself sets, or one that changes how words split.
+    "PWD=/bin/echo; cd /bin; $PWD -rf ~/proj",
+    "REPLY=/bin/echo; $REPLY -rf ~/proj",
+    "P=/bin/echo; IFS=/; $P -rf ~/proj",
+)
+
+
+@pytest.mark.parametrize("command", VARIABLE_PROGRAM_CANNOT_BE_READ)
+def test_a_program_in_a_variable_that_may_hold_anything_else_asks(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+
+
+def test_a_variable_set_in_input_to_a_running_shell_is_not_read() -> None:
+    assert irreversible_rule("P=/usr/bin/python3; $P x.py", unfinished=True) == CANNOT_READ
+
+
 @pytest.mark.parametrize("command", ["git status", "ls -la", "cat README.md | head -20"])
 def test_a_read_only_command_is_still_a_read(command: str) -> None:
     assert _class(command) is ActionClass.READ
@@ -1872,9 +1970,11 @@ def _no_downgrade_lines() -> list[str]:
     return lines
 
 
-#: The one deliberate change since c50910f2: a shell that is the whole line,
+#: A deliberate change since c50910f2: a shell that is the whole line,
 #: nothing on it feeding its input, reads only later ``process`` input
 #: (:data:`SHELL_WITH_NOTHING_FED`). These are the generated lines of that shape.
+#: The other one is a program named by a variable the line sets first to one
+#: path (:data:`CONSTANT_PROGRAM_IS_READ`).
 LONE_SHELL_LINES = frozenset({
     "))\nbash ", "bash", "bash\n#${!x} ${!x}`", "bash ", "bash --norc", "bash -delete\n",
     "bash -deletefind", "bash -i", "sh", "sh ", "sh  -rfsh  --hard  -fdxunlink ", "sh # -W",
@@ -1887,7 +1987,8 @@ def test_nothing_asks_less_often_than_at_c50910f2() -> None:
     lines = _no_downgrade_lines()
     assert len(lines) > 8000
     for line in lines:
-        if baseline.irreversible_rule(line) is not None and line not in LONE_SHELL_LINES:
+        deliberate = line in LONE_SHELL_LINES or line in CONSTANT_PROGRAM_IS_READ
+        if baseline.irreversible_rule(line) is not None and not deliberate:
             assert irreversible_rule(line) is not None, line
     for line in LONE_SHELL_LINES:
         assert irreversible_rule(line) is None, line
