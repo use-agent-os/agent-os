@@ -219,3 +219,66 @@ def test_minimal_mode_omits_gated_sections_regardless_of_flags() -> None:
     for section in _CHANNEL_SECTIONS:
         assert section not in prompt
     assert "## Silent Replies" not in prompt
+
+
+_CODE_TOOLS = [
+    "exec_command",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "apply_patch",
+    "grep_search",
+    "glob_search",
+    "git_diff",
+]
+
+
+def test_working_with_code_covers_reading_changing_verifying_and_reviewing() -> None:
+    prompt = _full_prompt(_CODE_TOOLS)
+
+    assert "## Working With Code" in prompt
+    # Read before acting, and look for the other uses of what changes.
+    assert "Do not describe or change code you have not read" in prompt
+    assert "search for its other uses" in prompt
+    assert "Never assume a library, helper, command, or file exists" in prompt
+    # Scope and convention discipline.
+    assert "Make the smallest change that fully solves the task" in prompt
+    assert "Match the file you are in" in prompt
+    assert "delete or weaken a test to make a check pass" in prompt
+    assert "Change existing files with `edit_file` (or `apply_patch`" in prompt
+    # The verification the ledger can only notice the absence of.
+    assert "run the checks that cover it with `exec_command`" in prompt
+    assert "Never claim tests pass that you did not run" in prompt
+    # Review: evidence, not opinions.
+    assert "When asked to review code:" in prompt
+    assert "`git_diff`, with `base`" in prompt
+    assert "Confirm each finding against the code before reporting it" in prompt
+
+
+def test_working_with_code_is_absent_without_code_tools() -> None:
+    assert "## Working With Code" not in _full_prompt()
+    assert "## Working With Code" not in _full_prompt(tools=None)
+    assert "## Working With Code" not in _full_prompt(["web_fetch", "memory_search"])
+
+
+def test_working_with_code_for_a_read_only_agent_keeps_review_drops_editing() -> None:
+    prompt = _full_prompt(["read_file", "grep_search", "glob_search"])
+
+    assert "## Working With Code" in prompt
+    assert "Do not describe or change code you have not read" in prompt
+    assert "When asked to review code:" in prompt
+    assert "Change carefully:" not in prompt
+    assert "Verify before you say it works:" not in prompt
+    # No tool the agent lacks is named.
+    assert "`git_diff`" not in prompt
+    assert "`exec_command`" not in prompt
+    assert "`edit_file`" not in prompt
+
+
+def test_working_with_code_is_absent_in_minimal_mode() -> None:
+    prompt = assemble_system_prompt(
+        AgentProfile(agent_id="main", prompt_mode="minimal"),
+        tools=_CODE_TOOLS,
+    )
+
+    assert "## Working With Code" not in prompt

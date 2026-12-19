@@ -21,7 +21,7 @@ import pytest
 from agentos.sandbox.config import SandboxSettings
 from agentos.sandbox.integration import configure_runtime, reset_runtime
 from agentos.tools.builtin import git
-from agentos.tools.types import ToolContext, current_tool_context
+from agentos.tools.types import SafeToolError, ToolContext, current_tool_context
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -281,3 +281,74 @@ async def test_fingerprint_argv_matches_the_executed_argv(
     # successful; the diff itself is the last one.
     assert seen[-1] == expected
     assert git._git_diff_argv(kwargs) == expected
+
+
+# ── base= : a branch against where it forked ───────────────────────────────
+
+
+@pytest.fixture
+def branch_repo(empty_repo: Path) -> Path:
+    """``main`` moves on after ``feature`` forks; feature has a commit and an edit."""
+    (empty_repo / "shared.txt").write_text("base\n", encoding="utf-8", newline="\n")
+    _git(empty_repo, "add", "-A")
+    _git(empty_repo, "commit", "-qm", "init")
+    _git(empty_repo, "checkout", "-qb", "feature")
+    (empty_repo / "feature.txt").write_text("committed on feature\n", encoding="utf-8")
+    _git(empty_repo, "add", "-A")
+    _git(empty_repo, "commit", "-qm", "feature work")
+    _git(empty_repo, "checkout", "-q", "main")
+    (empty_repo / "main_only.txt").write_text("landed on main later\n", encoding="utf-8")
+    _git(empty_repo, "add", "-A")
+    _git(empty_repo, "commit", "-qm", "main moves on")
+    _git(empty_repo, "checkout", "-q", "feature")
+    (empty_repo / "shared.txt").write_text("base\nuncommitted\n", encoding="utf-8", newline="\n")
+    return empty_repo
+
+
+async def test_base_diff_is_the_branch_since_its_fork_point(branch_repo: Path) -> None:
+    """Committed and uncommitted branch work, and nothing main gained afterwards."""
+    out = await git.git_diff(base="main")
+
+    assert "+committed on feature" in out
+    assert "+uncommitted" in out
+    # A plain ``git diff main`` would report this as deleted by the branch.
+    assert "main_only.txt" not in out
+
+
+async def test_base_diff_stat_and_path_narrow_the_view(branch_repo: Path) -> None:
+    stat = await git.git_diff(base="main", stat=True)
+    assert "feature.txt" in stat and "shared.txt" in stat
+    assert "+committed on feature" not in stat
+
+    one = await git.git_diff(base="main", path="feature.txt")
+    assert "+committed on feature" in one
+    assert "shared.txt" not in one
+
+
+async def test_stat_without_base_summarises_uncommitted_work(repo: Path) -> None:
+    stat = await git.git_diff(stat=True)
+    assert "added.txt" in stat and "tracked.txt" in stat
+    assert "+brand new" not in stat
+
+
+@pytest.mark.parametrize("base", ["--output=/tmp/x", "-p", "main..feature", "a b", "main;id", ""])
+async def test_base_must_name_one_revision(branch_repo: Path, base: str) -> None:
+    """The value is one git argument: never an option, a range or shell text."""
+    if base == "":
+        # Empty means "not given": the default uncommitted view.
+        assert "+uncommitted" in await git.git_diff(base=base)
+        return
+    with pytest.raises(SafeToolError, match="Invalid base"):
+        await git.git_diff(base=base)
+
+
+def test_diff_fingerprint_describes_a_base_diff() -> None:
+    assert git._git_diff_argv({"base": "origin/main", "stat": True, "path": "src"}) == (
+        "git",
+        "diff",
+        "--stat",
+        "--merge-base",
+        "origin/main",
+        "--",
+        "src",
+    )

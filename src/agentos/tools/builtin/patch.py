@@ -22,6 +22,7 @@ from agentos.sandbox.integration import sandboxed
 from agentos.tools.authority import approval_reaches_owner, mark_answer_offers, mark_owner_turn
 from agentos.tools.path_aliases import resolve_workspace_alias
 from agentos.tools.path_policy import reject_foreign_host_path
+from agentos.tools.read_tracking import record_file_seen
 from agentos.tools.registry import tool
 from agentos.tools.types import (
     InteractionMode,
@@ -1203,7 +1204,9 @@ def _apply_ops(ops: list[PatchOp], root: Path | None = None) -> tuple[int, int, 
     name="apply_patch",
     description=(
         "Apply a structured patch to files. Supports adding, modifying, and deleting files "
-        "using Begin Patch / End Patch markers."
+        "using Begin Patch / End Patch markers. Use it for a change that spans several "
+        "files or several places in one file: the whole patch applies or none of it does. "
+        "For one small change in one file, edit_file is simpler."
     ),
     params={
         "patch": {
@@ -1248,6 +1251,11 @@ async def apply_patch(patch: str, approval_id: str | None = None) -> str:
         None, contextvars.copy_context().run, _run
     )
     _record_workspace_file_writes(ops, root)
+    # A patched file is one the session now knows the content of, so a
+    # follow-up edit_file does not have to re-read it.
+    for op in ops:
+        if isinstance(op, (AddFile, UpdateFile)):
+            record_file_seen(_validate_path(op.path, root))
     _notify_memory_source_writes(ops, root)
     _notify_bootstrap_source_writes(ops, root)
     parts = []

@@ -33,7 +33,9 @@ from agentos.tools.fuzzy_match import (
     fuzzy_find_and_replace,
 )
 from agentos.tools.path_policy import reject_foreign_host_path
+from agentos.tools.read_tracking import record_file_seen, staleness
 from agentos.tools.registry import tool
+from agentos.tools.search_ignore import IgnoreRules, walk
 from agentos.tools.types import (
     SafeToolError,
     ToolError,
@@ -216,35 +218,79 @@ def _read_binary_sample(p: Path, size: int = 8192) -> bytes:
         return fh.read(size)
 
 
+# A read with no ``limit`` stops here. One call on a 4,000-line module used to
+# return all of it -- some 200,000 characters -- whether the model wanted the
+# file or one function in it; the footer says how to ask for the rest.
+READ_FILE_DEFAULT_LIMIT = 2000
+# A single line longer than this (minified bundles, data blobs) is cut.
+READ_FILE_MAX_LINE_CHARS = 2000
+
+
 def _stream_numbered_lines_from_file(
     p: Path,
     original_path: str,
     *,
     offset: int | None = None,
     limit: int | None = None,
-) -> str:
+) -> tuple[str, str]:
     """Read a numbered UTF-8 line window without loading the whole file.
+
+    Returns ``(window, footer)``. The footer is empty when the window is the
+    whole file; otherwise it names the lines shown, the total, and the offset
+    that continues the read, so a partial view is never mistaken for the file.
 
     Counting offsets still requires decoding prior lines; invalid UTF-8 before
     the selected window therefore raises the same text/binary error style.
+    Lines after the window are only counted, not decoded.
     """
 
     start_line = offset if offset and offset > 0 else 1
+    max_lines = limit if limit is not None and limit >= 0 else READ_FILE_DEFAULT_LIMIT
     selected: list[str] = []
-    emitted = 0
+    total = 0
+    cut_lines = 0
     try:
         with p.open("rb") as fh:
             for lineno, raw_line in enumerate(fh, start=1):
+                total = lineno
+                if lineno >= start_line + max_lines:
+                    continue
                 line = raw_line.decode("utf-8")
                 if lineno < start_line:
                     continue
-                if limit is not None and emitted >= limit:
-                    break
+                body = line.rstrip("\r\n")
+                if len(body) > READ_FILE_MAX_LINE_CHARS:
+                    cut_lines += 1
+                    line = (
+                        body[:READ_FILE_MAX_LINE_CHARS]
+                        + f"… [line cut: {len(body)} chars]"
+                        + line[len(body) :]
+                    )
                 selected.append(f"{lineno}\t{line}")
-                emitted += 1
     except UnicodeDecodeError as exc:
         raise _binary_file_error(original_path, p, reason="not valid UTF-8") from exc
-    return "".join(selected)
+
+    notes: list[str] = []
+    if not selected:
+        if total and start_line > total:
+            noun = "line" if total == 1 else "lines"
+            notes.append(
+                f"{original_path} has {total} {noun}; offset {start_line} is past the end."
+            )
+    else:
+        last = start_line + len(selected) - 1
+        if start_line > 1 or last < total:
+            note = f"Showing lines {start_line}-{last} of {total}."
+            if last < total:
+                note += f" Use offset={last + 1} to continue."
+            notes.append(note)
+    if cut_lines:
+        notes.append(
+            f"{cut_lines} long line(s) cut at {READ_FILE_MAX_LINE_CHARS} chars;"
+            " do not edit a cut line from this view."
+        )
+    footer = f"({' '.join(notes)})" if notes else ""
+    return "".join(selected), footer
 
 
 def _is_outside_workspace(resolved: Path) -> bool:
@@ -582,7 +628,13 @@ async def _gate_out_of_workspace_write(
     concurrency="parallel",
     read_only=True,
     description=(
-        "Read UTF-8 text file contents with line numbers. Supports offset and limit. "
+        "Read a UTF-8 text file. Each line is returned as '<line number><TAB><text>'; "
+        "the number and tab are not part of the file, so leave them out of edits. "
+        f"Returns at most {READ_FILE_DEFAULT_LIMIT} lines per call unless limit says "
+        "otherwise; when the file is longer a final '(Showing lines A-B of N ...)' line "
+        "says so and gives the offset that continues. For a large file, find the part "
+        "you need with grep_search, then read around it with offset and limit. Read a "
+        "file before changing it with edit_file or write_file. "
         "For CSV/TSV/Excel workbook data, use read_spreadsheet."
     ),
     params={
@@ -591,7 +643,10 @@ async def _gate_out_of_workspace_write(
             "type": "integer",
             "description": "Line offset to start reading from (1-indexed).",
         },
-        "limit": {"type": "integer", "description": "Maximum number of lines to read."},
+        "limit": {
+            "type": "integer",
+            "description": f"Maximum number of lines to read (default {READ_FILE_DEFAULT_LIMIT}).",
+        },
         "approval_id": {
             "type": "string",
             "description": (
@@ -621,18 +676,25 @@ async def read_file(
     loop = asyncio.get_running_loop()
     sample: bytes = await loop.run_in_executor(None, _read_binary_sample, p)
     if not sample:
+        record_file_seen(p)
         return ""
 
     binary_reason = _looks_binary(sample, p)
     if binary_reason:
         raise _binary_file_error(path, p, reason=binary_reason)
 
-    return await loop.run_in_executor(
-        None,
-        lambda: redact_file_output(
-            _stream_numbered_lines_from_file(p, path, offset=offset, limit=limit), path=p
-        ),
-    )
+    def _read() -> str:
+        window, footer = _stream_numbered_lines_from_file(p, path, offset=offset, limit=limit)
+        shown = redact_file_output(window, path=p)
+        if not footer:
+            return shown
+        if shown and not shown.endswith("\n"):
+            shown += "\n"
+        return shown + footer
+
+    result = await loop.run_in_executor(None, _read)
+    record_file_seen(p)
+    return result
 
 
 @tool(
@@ -985,7 +1047,14 @@ def _format_spreadsheet(
 
 @tool(
     name="write_file",
-    description="Write content to a file, creating directories as needed.",
+    description=(
+        "Create a file, or replace the whole content of an existing one; parent "
+        "directories are created as needed. Use it for new files and full rewrites. "
+        "To change part of an existing file use edit_file (or apply_patch for several "
+        "files at once) instead of resending the whole file. An existing file must "
+        "have been read with read_file in this session first, and is refused if it "
+        "changed on disk since, so an overwrite never discards content you have not seen."
+    ),
     params={
         "path": {"type": "string", "description": "Absolute path to write to."},
         "content": {"type": "string", "description": "File content to write."},
@@ -1006,6 +1075,8 @@ async def write_file(path: str, content: str, approval_id: str | None = None) ->
     approval = await _gate_out_of_workspace_write("write_file", p, path, approval_id)
     if approval is not None:
         return json.dumps(approval)
+    if p.is_file():
+        _require_current_view("write_file", p, path)
 
     loop = asyncio.get_running_loop()
 
@@ -1022,10 +1093,30 @@ async def write_file(path: str, content: str, approval_id: str | None = None) ->
         return len(data)
 
     written = await loop.run_in_executor(None, _write)
+    record_file_seen(p)
     record_workspace_file_write(p)
     _notify_memory_source_write(p)
     _notify_bootstrap_source_write(p)
     return f"Written {written} bytes to {p}"
+
+
+def _require_current_view(tool_name: str, p: Path, path: str) -> None:
+    """Refuse to change a file the session has not read as it is now.
+
+    ``SafeToolError`` so the instruction reaches the model: the remedy is one
+    ``read_file`` call, and a generic failure would not say so.
+    """
+    state = staleness(p)
+    if state == "unread":
+        raise SafeToolError(
+            f"{path} has not been read in this session; nothing was written. Read it with"
+            f" read_file first, then retry {tool_name}."
+        )
+    if state == "changed":
+        raise SafeToolError(
+            f"{path} changed on disk since it was last read; nothing was written. Read it"
+            f" again with read_file, then retry {tool_name} against the current content."
+        )
 
 
 def _read_raw_text(p: Path) -> str:
@@ -1061,18 +1152,29 @@ def _normalise_newlines(raw: str) -> str:
     return raw.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _splice_edit(raw: str, normalised: str, match: FuzzyMatchResult) -> str:
+def _splice_edit(
+    raw: str, normalised: str, match: FuzzyMatchResult, new_text: str
+) -> tuple[str, int, int]:
     """Apply *match* (found in *normalised*) to *raw*, keeping untouched endings.
 
     The matcher sees LF-only text because the model writes LF-separated
     old_text; its offsets are mapped back onto the raw text, so every line the
     edit did not name keeps its own ending byte-for-byte. The replacement
     takes the file's dominant convention.
+
+    Returns the new raw text and the raw offsets, in it, of the first region
+    written -- what the result shows back to the model.
     """
-    ((start, end),) = match.spans
-    replacement = match.updated[start : len(match.updated) - (len(normalised) - end)]
     newline = _dominant_newline(raw)
-    replacement = _NEWLINE_RE.sub(newline, replacement)
+    if len(match.spans) == 1:
+        ((start, end),) = match.spans
+        # Read the replacement out of the matcher's result rather than using
+        # new_text: a fuzzy strategy may have re-indented it to fit the file.
+        replacement = match.updated[start : len(match.updated) - (len(normalised) - end)]
+        pieces = [(start, end, replacement)]
+    else:
+        # Several regions only happen under replace_all, which matches exactly.
+        pieces = [(start, end, new_text) for start, end in sorted(match.spans)]
 
     # Folding CRLF to LF drops one character per CRLF (a lone CR folds in
     # place), so a normalised offset is behind the raw one by the number of
@@ -1083,10 +1185,68 @@ def _splice_edit(raw: str, normalised: str, match: FuzzyMatchResult) -> str:
     def to_raw(offset: int) -> int:
         return offset + bisect.bisect_left(folded, offset)
 
-    return raw[: to_raw(start)] + replacement + raw[to_raw(end) :]
+    out: list[str] = []
+    cursor = 0
+    written = 0
+    first: tuple[int, int] | None = None
+    for start, end, replacement in pieces:
+        raw_start = to_raw(start)
+        text = _NEWLINE_RE.sub(newline, replacement)
+        out.append(raw[cursor:raw_start])
+        written += raw_start - cursor
+        if first is None:
+            first = (written, written + len(text))
+        out.append(text)
+        written += len(text)
+        cursor = to_raw(end)
+    out.append(raw[cursor:])
+    assert first is not None  # a match always has at least one span
+    return "".join(out), first[0], first[1]
 
 
-def _locate_edit(original: str, old_text: str, new_text: str, *, path: str) -> FuzzyMatchResult:
+# Lines of the edited file shown back around the change, and the most of them.
+_EDIT_SNIPPET_CONTEXT = 3
+_EDIT_SNIPPET_MAX_LINES = 40
+
+
+def _edit_snippet(updated: str, start: int, end: int, p: Path) -> str:
+    """The edited region as ``read_file`` would number it, with a little context.
+
+    Showing the result is what lets the model check an edit -- indentation, a
+    fuzzy match that landed somewhere unexpected -- and chain the next one
+    without re-reading the file.
+    """
+    lines = split_lines(updated)
+    if not lines:
+        return ""
+    first = updated.count("\n", 0, start) + updated.count("\r", 0, start)
+    first -= updated.count("\r\n", 0, start)
+    span = updated[start:end]
+    breaks = span.count("\n") + span.count("\r") - span.count("\r\n")
+    # A span ending on a line break stops before the next line, not on it.
+    touched = max(1, breaks if span.endswith(("\n", "\r")) else breaks + 1)
+    lo = max(0, first - _EDIT_SNIPPET_CONTEXT)
+    hi = min(len(lines), first + touched + _EDIT_SNIPPET_CONTEXT)
+    cut = hi - lo > _EDIT_SNIPPET_MAX_LINES
+    if cut:
+        hi = lo + _EDIT_SNIPPET_MAX_LINES
+    body = "".join(
+        f"{number}\t{line.rstrip(chr(13) + chr(10))}\n"
+        for number, line in enumerate(lines[lo:hi], start=lo + 1)
+    )
+    shown = redact_file_output(body, path=p).rstrip("\n")
+    more = " (more changed lines follow)" if cut else ""
+    return f"Lines {lo + 1}-{hi} now read{more}:\n{shown}"
+
+
+def _locate_edit(
+    original: str,
+    old_text: str,
+    new_text: str,
+    *,
+    path: str,
+    replace_all: bool = False,
+) -> FuzzyMatchResult:
     """Find *old_text* in *original*, tolerating whitespace and quote drift.
 
     Exact equality is tried first and costs nothing extra. The fallback chain
@@ -1099,13 +1259,28 @@ def _locate_edit(original: str, old_text: str, new_text: str, *, path: str) -> F
     closest-match hint discarded (#2888).
     """
 
+    if replace_all:
+        # Every occurrence is only safe to rewrite when each one is the text
+        # the model sent: a similarity match applied file-wide is a guess
+        # repeated. So replace_all matches exactly, or not at all.
+        try:
+            return fuzzy_find_and_replace(
+                original, old_text, new_text, replace_all=True, strategies=("exact",)
+            )
+        except FuzzyMatchError as exc:
+            raise SafeToolError(
+                f"old_text not found in {path}. replace_all only matches the exact text;"
+                " copy it from read_file output, or drop replace_all to edit one place."
+            ) from exc
+
     try:
         return fuzzy_find_and_replace(original, old_text, new_text)
     except AmbiguousMatchError as exc:
         lines = ", ".join(str(line) for line in exc.lines)
         raise SafeToolError(
             f"old_text matches {exc.match_count} locations in {path} (lines {lines});"
-            " be more specific"
+            " add surrounding lines to old_text to pick one, or set replace_all=true"
+            " to change every occurrence"
         ) from exc
     except EscapeDriftError as exc:
         literals = ", ".join(exc.literals)
@@ -1125,14 +1300,24 @@ def _locate_edit(original: str, old_text: str, new_text: str, *, path: str) -> F
 @tool(
     name="edit_file",
     description=(
-        "Edit a file by replacing old_text with new_text. Matching tolerates"
-        " indentation, whitespace and smart-quote drift; text appearing more"
-        " than once is rejected rather than guessed."
+        "Change part of a file by replacing old_text with new_text. The preferred way"
+        " to modify an existing file: send only the lines that change plus enough"
+        " surrounding lines to make old_text unique. Read the file with read_file"
+        " first -- an unread file, or one that changed on disk since it was read, is"
+        " refused -- and copy old_text from it without the line-number prefix,"
+        " keeping the file's indentation. Matching tolerates indentation, whitespace"
+        " and smart-quote drift; text appearing more than once is rejected rather"
+        " than guessed, unless replace_all is true (exact matches only, e.g. to"
+        " rename a symbol within the file). The result shows the edited lines."
     ),
     params={
         "path": {"type": "string", "description": "Absolute path to the file to edit."},
         "old_text": {"type": "string", "description": "Text to find and replace."},
         "new_text": {"type": "string", "description": "Replacement text."},
+        "replace_all": {
+            "type": "boolean",
+            "description": "Replace every exact occurrence of old_text (default false).",
+        },
         "approval_id": {
             "type": "string",
             "description": "Approval record to consume for edits outside the workspace.",
@@ -1145,13 +1330,20 @@ def _locate_edit(original: str, old_text: str, new_text: str, *, path: str) -> F
     argv_factory=lambda a: ("fs.edit", str(a.get("path", ""))),
     record_payload=False,
 )
-async def edit_file(path: str, old_text: str, new_text: str, approval_id: str | None = None) -> str:
+async def edit_file(
+    path: str,
+    old_text: str,
+    new_text: str,
+    approval_id: str | None = None,
+    replace_all: bool = False,
+) -> str:
     p = _resolve_path(path)
     approval = await _gate_out_of_workspace_write("edit_file", p, path, approval_id)
     if approval is not None:
         return json.dumps(approval)
     if not p.exists():
         raise FileNotFoundError(f"File not found: {path}")
+    _require_current_view("edit_file", p, path)
 
     loop = asyncio.get_running_loop()
     raw = await loop.run_in_executor(None, _read_raw_text, p)
@@ -1165,21 +1357,29 @@ async def edit_file(path: str, old_text: str, new_text: str, approval_id: str | 
     # executor so a slow match costs a worker thread, never the event loop.
     match = await loop.run_in_executor(
         None,
-        functools.partial(_locate_edit, original, old_text, new_text, path=path),
+        functools.partial(
+            _locate_edit, original, old_text, new_text, path=path, replace_all=replace_all
+        ),
     )
-    updated = _splice_edit(raw, original, match)
+    updated, shown_start, shown_end = _splice_edit(raw, original, match, new_text)
 
     def _write() -> None:
         with p.open("w", encoding="utf-8", newline="") as handle:
             handle.write(updated)
 
     await loop.run_in_executor(None, _write)
+    record_file_seen(p)
     # Same bookkeeping as write_file / apply_patch: an edited deliverable is
     # still a workspace write, and artifact delivery only sees the ones recorded.
     record_workspace_file_write(p)
     _notify_memory_source_write(p)
     _notify_bootstrap_source_write(p)
     summary = f"replaced {len(old_text)} chars with {len(new_text)} chars"
+    if len(match.spans) > 1:
+        summary += f" at {len(match.spans)} locations (first shown)"
+    snippet = _edit_snippet(updated, shown_start, shown_end, p)
+    if snippet:
+        summary += "\n" + snippet
     if match.strategy == "exact":
         return f"Edited {p}: {summary}"
     # Surface the fallback: an edit that landed via similarity deserves a
@@ -1252,18 +1452,55 @@ async def list_dir(path: str) -> str:
     return "\n".join(entries)
 
 
+GLOB_SEARCH_DEFAULT_MAX_RESULTS = 200
+GREP_SEARCH_MAX_LINE_CHARS = 400
+_GREP_OUTPUT_MODES = ("content", "files", "count")
+_IGNORED_HINT = (
+    " (version-control, dependency, cache and .gitignore'd paths were skipped;"
+    " pass include_ignored=true to search them too)"
+)
+
+
+def _pattern_names_skipped_dir(pattern: str) -> bool:
+    """True when a glob spells out a directory the search would otherwise skip."""
+    from agentos.tools.search_ignore import ALWAYS_SKIPPED_DIRS
+
+    return any(part in ALWAYS_SKIPPED_DIRS for part in re.split(r"[\\/]", pattern))
+
+
 @tool(
     name="glob_search",
     concurrency="parallel",
     read_only=True,
-    description="Find files matching a glob pattern.",
+    description=(
+        "Find files by name with a glob pattern (e.g. '**/*.py', 'src/**/test_*.ts'). "
+        "Use it to locate files when you know part of the name; use grep_search to "
+        "find files by what they contain. Version-control, dependency and cache "
+        "directories (.git, node_modules, virtualenvs, ...) and .gitignore'd paths "
+        "are skipped unless include_ignored is true. Returns absolute paths, sorted."
+    ),
     params={
         "pattern": {"type": "string", "description": "Glob pattern (e.g. '**/*.py')."},
         "path": {"type": "string", "description": "Base directory to search from (default: cwd)."},
+        "max_results": {
+            "type": "integer",
+            "description": (
+                f"Maximum number of paths to return (default {GLOB_SEARCH_DEFAULT_MAX_RESULTS})."
+            ),
+        },
+        "include_ignored": {
+            "type": "boolean",
+            "description": "Also return paths in skipped and .gitignore'd directories.",
+        },
     },
     required=["pattern"],
 )
-async def glob_search(pattern: str, path: str | None = None) -> str:
+async def glob_search(
+    pattern: str,
+    path: str | None = None,
+    max_results: int = GLOB_SEARCH_DEFAULT_MAX_RESULTS,
+    include_ignored: bool = False,
+) -> str:
     base = _resolve_base(path)
     blocked = _sensitive_access_block("glob_search", base, path or str(base))
     if blocked is not None:
@@ -1281,26 +1518,42 @@ async def glob_search(pattern: str, path: str | None = None) -> str:
     workspace_root = _workspace_root()
 
     normalized_pattern = pattern.lstrip("/\\") or "*"
+    # A pattern that names a skipped directory ('node_modules/foo/*.js') was
+    # aimed there; filtering its own target out would answer "no files".
+    filtered = not include_ignored and not _pattern_names_skipped_dir(normalized_pattern)
+    cap = max(1, max_results)
 
-    def _glob() -> list[str]:
+    def _glob() -> tuple[list[str], int, int]:
+        rules = IgnoreRules(base) if filtered else None
         matches: list[str] = []
+        total = 0
+        skipped = 0
         for candidate in sorted(base.glob(normalized_pattern), key=lambda item: str(item)):
+            if rules is not None and rules.skips_anywhere(candidate, is_dir=candidate.is_dir()):
+                skipped += 1
+                continue
             marker = _workspace_strict_candidate_marker(
                 "glob_search",
                 candidate,
                 strict_roots=strict_roots,
             )
-            if marker is not None:
-                matches.append(marker)
+            if marker is None and _is_sensitive_access_path(
+                candidate.resolve(strict=False), workspace=workspace_root
+            ):
                 continue
-            if _is_sensitive_access_path(candidate.resolve(strict=False), workspace=workspace_root):
-                continue
-            matches.append(str(candidate))
-        return matches
+            total += 1
+            if total <= cap:
+                matches.append(marker if marker is not None else str(candidate))
+        return matches, total, skipped
 
-    matches = await loop.run_in_executor(None, _glob)
+    matches, total, skipped = await loop.run_in_executor(None, _glob)
     if not matches:
-        return f"No files matched pattern '{pattern}' in {base}"
+        hint = _IGNORED_HINT if skipped else ""
+        return f"No files matched pattern '{pattern}' in {base}{hint}"
+    if total > cap:
+        matches.append(
+            f"(Showing {cap} of {total} paths. Narrow the pattern or path, or raise max_results.)"
+        )
     return "\n".join(matches)
 
 
@@ -1328,11 +1581,27 @@ def _include_matches(fp: Path, base: Path, include: str) -> bool:
     return "**/" in include and fnmatch.fnmatch(relative, include.replace("**/", ""))
 
 
+def _clip_grep_line(line: str) -> str:
+    text = line.rstrip()
+    if len(text) > GREP_SEARCH_MAX_LINE_CHARS:
+        return text[:GREP_SEARCH_MAX_LINE_CHARS] + f"… [line cut: {len(text)} chars]"
+    return text
+
+
 @tool(
     name="grep_search",
     concurrency="parallel",
     read_only=True,
-    description="Search file contents for a regex pattern.",
+    description=(
+        "Search file contents with a regular expression (Python 're' syntax), line by "
+        "line. This is the way to find where something is defined or used: search for "
+        "the symbol, then read_file around the reported line numbers. Version-control, "
+        "dependency and cache directories (.git, node_modules, virtualenvs, ...) and "
+        ".gitignore'd paths are skipped unless include_ignored is true. output_mode "
+        "'content' (default) returns '<path>:<line>: <text>' per match, 'files' returns "
+        "only the paths of files that match, 'count' returns '<path>: <matches>'. "
+        "Start broad questions with 'files', then narrow with path or include."
+    ),
     params={
         "pattern": {"type": "string", "description": "Regex pattern to search for."},
         "path": {"type": "string", "description": "File or directory to search (default: cwd)."},
@@ -1345,7 +1614,27 @@ def _include_matches(fp: Path, base: Path, include: str) -> bool:
         },
         "max_results": {
             "type": "integer",
-            "description": "Maximum number of matches to return (default 100).",
+            "description": (
+                "Maximum number of matches (or files, in 'files' and 'count' modes) "
+                "to return (default 100)."
+            ),
+        },
+        "ignore_case": {"type": "boolean", "description": "Match case-insensitively."},
+        "context": {
+            "type": "integer",
+            "description": (
+                "Lines of context to show before and after each match, as "
+                "'<path>-<line>- <text>' (content mode only, default 0)."
+            ),
+        },
+        "output_mode": {
+            "type": "string",
+            "enum": list(_GREP_OUTPUT_MODES),
+            "description": "What to return: 'content' (default), 'files' or 'count'.",
+        },
+        "include_ignored": {
+            "type": "boolean",
+            "description": "Also search skipped and .gitignore'd directories.",
         },
     },
     required=["pattern"],
@@ -1355,6 +1644,10 @@ async def grep_search(
     path: str | None = None,
     include: str | None = None,
     max_results: int = 100,
+    ignore_case: bool = False,
+    context: int = 0,
+    output_mode: str = "content",
+    include_ignored: bool = False,
 ) -> str:
     base = _resolve_base(path)
     blocked = _sensitive_access_block("grep_search", base, path or str(base))
@@ -1367,14 +1660,20 @@ async def grep_search(
     # it as "the symbol does not exist" and stops looking.
     if not base.exists():
         raise FileNotFoundError(f"Path not found: {path or base}")
+    if output_mode not in _GREP_OUTPUT_MODES:
+        raise SafeToolError(
+            f"Invalid output_mode '{output_mode}'; use one of: {', '.join(_GREP_OUTPUT_MODES)}"
+        )
 
     loop = asyncio.get_running_loop()
     strict_roots = _strict_read_roots()
     workspace_root = _workspace_root()
+    cap = max(1, max_results)
+    around = max(0, context) if output_mode == "content" else 0
 
-    def _search() -> list[str]:
+    def _search() -> tuple[list[str], bool, int]:
         try:
-            regex = re.compile(pattern)
+            regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
         except re.error as e:
             # SafeToolError so the parser's diagnostic reaches the model
             # (#2890). It describes the model's own ``pattern`` argument --
@@ -1383,10 +1682,12 @@ async def grep_search(
             raise SafeToolError(f"Invalid regex pattern: {e}") from e
 
         results: list[str] = []
+        # Entries that count against the cap: matches in content mode, files
+        # otherwise. One past the cap is enough to know the list was cut.
+        counted = 0
 
         def search_file(fp: Path) -> None:
-            if _is_sensitive_access_path(fp.resolve(strict=False), workspace=workspace_root):
-                return
+            nonlocal counted
             try:
                 if _looks_binary(_read_binary_sample(fp), fp):
                     return
@@ -1399,20 +1700,60 @@ async def grep_search(
                 # reports.
                 with fp.open("r", encoding="utf-8", errors="replace", newline="") as handle:
                     text = handle.read()
-                for lineno, line in enumerate(split_lines(text), 1):
-                    if regex.search(line):
-                        shown = redact_file_output(line.rstrip(), path=fp)
-                        results.append(f"{fp}:{lineno}: {shown}")
-                        if len(results) >= max_results:
-                            return
             except (PermissionError, OSError):
-                pass
+                return
+            lines = split_lines(text)
+            hits = [index for index, line in enumerate(lines) if regex.search(line)]
+            if not hits:
+                return
+            # The protected-path check costs milliseconds per file (it resolves
+            # every listed prefix), which over a whole tree was most of a
+            # search's time. It gates what is disclosed, so it runs before
+            # anything about this file -- a line, its name, a count -- is
+            # reported, and only for the files that would report something.
+            if _is_sensitive_access_path(fp.resolve(strict=False), workspace=workspace_root):
+                return
+            if output_mode != "content":
+                counted += 1
+                if counted <= cap:
+                    results.append(str(fp) if output_mode == "files" else f"{fp}: {len(hits)}")
+                return
 
+            def shown(index: int) -> str:
+                return redact_file_output(_clip_grep_line(lines[index]), path=fp)
+
+            last_printed = -1
+            hit_set = set(hits)
+            for hit in hits:
+                counted += 1
+                if counted > cap:
+                    return
+                if not around:
+                    results.append(f"{fp}:{hit + 1}: {shown(hit)}")
+                    continue
+                start = max(hit - around, last_printed + 1)
+                end = min(hit + around, len(lines) - 1)
+                if results and start > last_printed + 1:
+                    results.append("--")
+                for index in range(start, end + 1):
+                    if index in hit_set:
+                        if index > hit:
+                            # A later match inside this one's trailing context
+                            # is printed, and counted, on its own turn.
+                            end = index - 1
+                            break
+                        results.append(f"{fp}:{index + 1}: {shown(index)}")
+                    else:
+                        results.append(f"{fp}-{index + 1}- {shown(index)}")
+                last_printed = max(last_printed, end)
+
+        skipped = 0
         if base.is_file():
             search_file(base)
         else:
-            for fp in base.rglob("*"):
-                if len(results) >= max_results:
+            rules = None if include_ignored else IgnoreRules(base)
+            for fp, is_dir in walk(base, rules):
+                if counted > cap:
                     break
                 marker = _workspace_strict_candidate_marker(
                     "grep_search",
@@ -1422,15 +1763,24 @@ async def grep_search(
                 if marker is not None:
                     results.append(marker)
                     continue
-                if not fp.is_file():
+                if is_dir or not fp.is_file():
                     continue
                 if include and not _include_matches(fp, base, include):
                     continue
                 search_file(fp)
+            if rules is not None:
+                skipped = rules.skipped
 
-        return results
+        return results, counted > cap, skipped
 
-    matches = await loop.run_in_executor(None, _search)
+    matches, truncated, skipped = await loop.run_in_executor(None, _search)
     if not matches:
-        return f"No matches for '{pattern}'"
+        hint = _IGNORED_HINT if skipped else ""
+        return f"No matches for '{pattern}'{hint}"
+    if truncated:
+        unit = "matches" if output_mode == "content" else "files"
+        matches.append(
+            f"(Showing the first {cap} {unit}; there are more. Narrow the pattern, path or"
+            " include, or raise max_results.)"
+        )
     return "\n".join(matches)
