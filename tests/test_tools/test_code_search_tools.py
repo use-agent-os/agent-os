@@ -10,6 +10,7 @@ asked for, results are capped with a notice, and a partial read says so.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -39,7 +40,8 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _rel(output: str, repo: Path) -> list[str]:
-    return [line.replace(str(repo) + "/", "") for line in output.splitlines()]
+    """Result lines with the repo prefix dropped and ``/`` separators on every OS."""
+    return [line.replace(str(repo) + os.sep, "").replace("\\", "/") for line in output.splitlines()]
 
 
 # ── what a search skips ────────────────────────────────────────────────────
@@ -194,7 +196,7 @@ async def test_grep_rejects_an_unknown_output_mode(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_read_file_whole_small_file_has_no_footer(tmp_path: Path) -> None:
     target = tmp_path / "small.txt"
-    target.write_text("a\nb\n")
+    target.write_bytes(b"a\nb\n")
     assert await fs.read_file(str(target)) == "1\ta\n2\tb\n"
 
 
@@ -216,7 +218,7 @@ async def test_read_file_defaults_to_a_bounded_window(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_read_file_window_footer_and_past_the_end(tmp_path: Path) -> None:
     target = tmp_path / "f.txt"
-    target.write_text("a\nb\nc\nd")  # no trailing newline
+    target.write_bytes(b"a\nb\nc\nd")  # no trailing newline
     assert await fs.read_file(str(target), offset=2, limit=2) == (
         "2\tb\n3\tc\n(Showing lines 2-3 of 4. Use offset=4 to continue.)"
     )
