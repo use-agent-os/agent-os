@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ from agentos.sandbox.policy import build_policy, select_level
 from agentos.tools.authority import sandbox_requirement_unmet
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
-from agentos.tools.types import ToolError, current_tool_context
+from agentos.tools.types import SafeToolError, ToolError, current_tool_context
 
 
 def _effective_workdir(workdir: str | None) -> str | None:
@@ -199,15 +200,35 @@ async def _empty_tree(cwd: str | None) -> str | None:
     return _EMPTY_TREES.get(object_format.strip())
 
 
+# A revision the model names is passed to git as one argument. It must not be
+# readable as an option (a leading "-"), and nothing outside the characters
+# git's own revision syntax uses is needed to name a branch, tag or commit.
+_REVISION_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./@^~{}-]*")
+
+
+def _validate_revision(revision: str) -> None:
+    if not _REVISION_RE.fullmatch(revision) or ".." in revision:
+        raise SafeToolError(
+            f"Invalid base {revision!r}: name one branch, tag or commit (e.g. 'main',"
+            " 'origin/main', 'v1.2.0', 'HEAD~3')."
+        )
+
+
 def _git_diff_argv(a: dict[str, Any]) -> tuple[str, ...]:
     # Mirrors the ``git_diff`` body (#614). ``HEAD`` is spelled unconditionally
     # here because the fingerprint is derived before the repository is
     # inspected; the body swaps it out in a repository without a first commit,
     # which is the one case this argv describes more precisely than it runs.
     argv = ["git", "diff"]
+    if a.get("stat"):
+        argv.append("--stat")
     if a.get("staged"):
         argv.append("--cached")
-    argv.append("HEAD")
+    base = a.get("base")
+    if base:
+        argv += ["--merge-base", str(base)]
+    else:
+        argv.append("HEAD")
     path = a.get("path")
     if path:
         argv += ["--", str(path)]
@@ -218,12 +239,30 @@ def _git_diff_argv(a: dict[str, Any]) -> tuple[str, ...]:
     name="git_diff",
     concurrency="parallel",
     read_only=True,
-    description="Show git diff against HEAD (staged + unstaged changes).",
+    description=(
+        "Show a git diff. By default: uncommitted changes against HEAD (staged + "
+        "unstaged). With base (a branch, tag or commit, e.g. 'main' or 'origin/main'): "
+        "everything the current branch changed since it forked from base, committed and "
+        "uncommitted -- the change set to read when reviewing a branch or pull request. "
+        "For a large change, call with stat=true first to see which files changed, then "
+        "diff them one path at a time."
+    ),
     params={
         "path": {"type": "string", "description": "Limit diff to this path."},
         "staged": {
             "type": "boolean",
             "description": "Show only staged changes (omit for staged + unstaged).",
+        },
+        "base": {
+            "type": "string",
+            "description": (
+                "Branch, tag or commit to compare against, from the point the current "
+                "branch forked from it (its merge base with HEAD)."
+            ),
+        },
+        "stat": {
+            "type": "boolean",
+            "description": "Return the per-file summary of changed lines instead of the diff.",
         },
         "workdir": {"type": "string", "description": "Git repository directory (default: cwd)."},
     },
@@ -238,8 +277,25 @@ async def git_diff(
     path: str | None = None,
     staged: bool = False,
     workdir: str | None = None,
+    base: str | None = None,
+    stat: bool = False,
 ) -> str:
     cwd = _effective_workdir(workdir)
+    if base:
+        # ``--merge-base`` diffs against the commit the branch forked from, so
+        # work that landed on *base* afterwards does not show up as this
+        # branch's deletions the way a plain ``git diff <base>`` reports it.
+        _validate_revision(base)
+        args = ["diff"]
+        if stat:
+            args.append("--stat")
+        if staged:
+            args.append("--cached")
+        args += ["--merge-base", base]
+        if path:
+            _reject_foreign_git_path(path)
+            args += ["--", path]
+        return await _run_git(*args, cwd=cwd)
     # Bare ``git diff`` compares the working tree against the *index*, so every
     # staged hunk — and every staged new file — is invisible in the output the
     # description promises. On a tree the caller has just ``git add -A``-ed
@@ -254,6 +310,8 @@ async def git_diff(
         # against the empty tree before the first commit.
         revision = await _empty_tree(cwd)
     args = ["diff"]
+    if stat:
+        args.append("--stat")
     if staged or revision is None:
         args.append("--cached")
     if revision is not None:

@@ -29,6 +29,54 @@ For a focused permissions guide, see
 | Channels/platforms | messaging, chat, and media helpers across supported channel adapters. |
 | User interaction | `ask_user` — structured questions with 2-4 options each. Presenting the question ends the turn; the answer arrives as the next user message. The Web UI renders a clickable card; the CLI and channels render a numbered list you answer by typing. Hidden on surfaces with nobody to reply (cron, subagents, heartbeats); channel DMs count as having a responder. |
 
+## Reading, Searching and Editing Code
+
+The filesystem and git tools are built for working in a source checkout.
+
+**Searching.** `grep_search` and `glob_search` skip what is not the project's
+own source: version-control stores and tool caches (`.git`, `.hg`, `.svn`,
+`node_modules`, `__pycache__`, `.venv`, `venv`, `.tox`, `.mypy_cache`,
+`.ruff_cache`, `.pytest_cache`) and anything a `.gitignore` excludes, from the
+repository root down to the directory searched.
+
+- `include_ignored=true` searches everything. So does aiming the search at a
+  skipped directory (`path="node_modules/foo"`), or a glob that names one.
+- When a search finds nothing and something was skipped, the answer says so.
+- `grep_search` takes `ignore_case`, `context` (lines before and after each
+  match) and `output_mode`: `content` (default, `path:line: text`), `files`
+  (paths only) or `count` (`path: matches`). Results stop at `max_results`
+  (100; 200 paths for `glob_search`) with a line saying more exist. Lines
+  longer than 400 characters are cut.
+- The `.gitignore` reading is best-effort: `core.excludesFile` and
+  `.git/info/exclude` are not consulted. It decides what a search skips and is
+  not an access control; protected paths are still refused or masked.
+
+**Reading.** `read_file` returns at most 2000 lines per call unless `limit`
+says otherwise. When the window is not the whole file, a last line reads
+`(Showing lines A-B of N. Use offset=B+1 to continue.)`. A line longer than
+2000 characters is cut and marked.
+
+**Editing.** `edit_file` and `write_file` refuse to change an existing file the
+session has not read with `read_file`, or one that changed on disk since the
+session last read or wrote it; the error names the fix (read it again). A file
+the session created or just edited needs no re-read, and neither does one
+`apply_patch` wrote. The record is kept in memory per session, so after a
+gateway restart a file is read once more before its next edit. Calls with no
+session (library callers) are not checked.
+
+- `edit_file` with `replace_all=true` changes every occurrence of `old_text`.
+  It matches the exact text only; the indentation- and quote-tolerant matching
+  applies to single edits.
+- A successful edit returns the edited lines, numbered as `read_file` numbers
+  them, with three lines of context.
+
+**Reviewing.** `git_diff` with `base` (a branch, tag or commit) shows what the
+current branch changed since it forked from it, committed and uncommitted
+(`git diff --merge-base`, git 2.30+). `stat=true` returns the per-file summary
+instead of the diff. The bundled `code-review` skill walks a review through
+scoping, reading each hunk in context, and verifying a finding before
+reporting it.
+
 ## Permission Modes
 
 One setting, `permissions.mode`, decides what runs without asking for work

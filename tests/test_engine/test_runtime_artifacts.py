@@ -21,6 +21,7 @@ from agentos.session.manager import SessionManager
 from agentos.session.storage import SessionStorage
 from agentos.tools.builtin import filesystem
 from agentos.tools.builtin import patch as patch_tools
+from agentos.tools.read_tracking import record_file_seen
 from agentos.tools.registry import ToolRegistry, ToolSpec
 from agentos.tools.types import CallerKind, ToolContext, ToolError, current_tool_context
 
@@ -837,6 +838,16 @@ async def test_turn_runner_auto_publishes_deliverable_file_when_model_omits_publ
 
 
 @pytest.mark.asyncio
+def _mark_read(path: Any, session_key: str) -> None:
+    """Stand in for the session having read *path*: an unread file is not overwritten."""
+    reader = ToolContext(caller_kind=CallerKind.WEB, session_key=session_key)
+    token = current_tool_context.set(reader)
+    try:
+        record_file_seen(path)
+    finally:
+        current_tool_context.reset(token)
+
+
 async def test_turn_runner_auto_publishes_overwritten_deliverable_file(tmp_path) -> None:
     storage = SessionStorage(":memory:")
     await storage.connect()
@@ -849,6 +860,7 @@ async def test_turn_runner_auto_publishes_overwritten_deliverable_file(tmp_path)
     (workspace / "manual-big-write.html").write_text(
         "<!doctype html><title>Old</title>", encoding="utf-8"
     )
+    _mark_read(workspace / "manual-big-write.html", session_key)
 
     runner = TurnRunner(
         provider_selector=_ProviderSelector(_OmittedPublishProvider()),
@@ -905,6 +917,7 @@ async def test_turn_runner_auto_publishes_deliverable_file_edited_in_place(tmp_p
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "config.json").write_text("{\"enabled\": false}\n", encoding="utf-8")
+    _mark_read(workspace / "config.json", session_key)
     runner = TurnRunner(
         provider_selector=_ProviderSelector(_EditedConfigProvider()),
         tool_registry=_edit_file_registry(),

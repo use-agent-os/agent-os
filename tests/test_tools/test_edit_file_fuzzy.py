@@ -43,8 +43,11 @@ async def test_exact_edit_keeps_the_original_result_wording(tmp_path: Path) -> N
     with tool_context(tmp_path):
         result = await edit_file(str(target), "value = 1", "value = 2")
 
-    # No marker on the exact path — the common case reads exactly as before.
-    assert result == f"Edited {target}: replaced 9 chars with 9 chars"
+    # No marker on the exact path — the common case reads exactly as before,
+    # followed by the edited lines as read_file would number them.
+    assert result == (
+        f"Edited {target}: replaced 9 chars with 9 chars\nLines 1-1 now read:\n1\tvalue = 2"
+    )
     assert target.read_text(encoding="utf-8") == "value = 2\n"
 
 

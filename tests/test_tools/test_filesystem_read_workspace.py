@@ -74,7 +74,7 @@ async def test_read_file_binary_detection_samples_first_8192_bytes(tmp_path: Pat
     later_nul = tmp_path / "later.txt"
     later_nul.write_bytes(("ok\n" * 4100).encode("utf-8") + b"\x00tail\n")
     output = await fs.read_file(str(later_nul), offset=1, limit=1)
-    assert output == "1\tok\n"
+    assert output == "1\tok\n(Showing lines 1-1 of 4101. Use offset=2 to continue.)"
 
 
 @pytest.mark.asyncio

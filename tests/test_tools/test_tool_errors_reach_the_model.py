@@ -60,6 +60,13 @@ async def _failure(ctx: ToolContext, tool_name: str, arguments: dict[str, Any]) 
     return envelope
 
 
+async def _read(ctx: ToolContext, path: str) -> None:
+    """Read *path* as the model would: edit_file refuses a file the session has not read."""
+    handler = build_tool_handler(get_default_registry(), ctx)
+    result = await handler(_call("read_file", {"path": path}))
+    assert result.is_error is False, result.content
+
+
 def _workspace_ctx(workspace: Path) -> ToolContext:
     return ToolContext(
         caller_kind=CallerKind.CLI,
@@ -78,6 +85,7 @@ async def test_edit_file_closest_match_hint_reaches_the_model(tmp_path: Path) ->
     target = tmp_path / "sample.py"
     target.write_text("def calculate_total(items):\n    return 0\n", encoding="utf-8")
 
+    await _read(_workspace_ctx(tmp_path), "sample.py")
     envelope = await _failure(
         _workspace_ctx(tmp_path),
         "edit_file",
@@ -99,6 +107,7 @@ async def test_edit_file_closest_match_hint_reaches_the_model(tmp_path: Path) ->
 async def test_edit_file_ambiguous_line_numbers_reach_the_model(tmp_path: Path) -> None:
     (tmp_path / "dup.py").write_text("x = 1\ny = 0\nx = 1\n", encoding="utf-8")
 
+    await _read(_workspace_ctx(tmp_path), "dup.py")
     envelope = await _failure(
         _workspace_ctx(tmp_path),
         "edit_file",
@@ -115,6 +124,7 @@ async def test_edit_file_hint_is_still_redacted_on_the_way_out(tmp_path: Path) -
     secret = "sk-proj-" + "A" * 24
     (tmp_path / "config.py").write_text(f'OPENAI_API_KEY = "{secret}"\n', encoding="utf-8")
 
+    await _read(_workspace_ctx(tmp_path), "config.py")
     envelope = await _failure(
         _workspace_ctx(tmp_path),
         "edit_file",

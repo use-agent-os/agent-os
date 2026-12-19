@@ -10,6 +10,7 @@ NOTICES = ROOT / "THIRD_PARTY_NOTICES.md"
 ORIGINALS = {
     "advanced-dubbing-studio",
     "agentos",
+    "code-review",
     "cron",
     "cron-watchers",
     "debate",
