@@ -323,10 +323,11 @@ describe('Settings › Learning', () => {
     })
     expect(within(card).getByText('Workflow draft')).toBeInTheDocument()
     const steps = within(card).getByRole('list', { name: 'Steps, in order' })
-    expect(within(steps).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
-      'web_search',
-      'summarize',
-    ])
+    expect(
+      within(steps)
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual(['web_search', 'summarize'])
     expect(within(card).getByText(/not installed and never runs/)).toBeInTheDocument()
 
     await user.click(within(card).getByRole('button', { name: 'Export markdown' }))
@@ -377,11 +378,11 @@ describe('Settings › Learning', () => {
     })
     expect(within(card).getByText('Correction')).toBeInTheDocument()
     const steps = within(card).getByRole('list', { name: 'Steps, in order' })
-    expect(within(steps).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
-      'web_search',
-      'fetch',
-      'summarize',
-    ])
+    expect(
+      within(steps)
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual(['web_search', 'fetch', 'summarize'])
     expect(within(card).getByText(/not installed and never runs/)).toBeInTheDocument()
     expect(within(card).getByText('Skill draft')).toBeInTheDocument()
     expect(within(card).getByRole('button', { name: 'Export markdown' })).toBeInTheDocument()

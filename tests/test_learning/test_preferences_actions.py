@@ -490,6 +490,59 @@ def test_evidence_and_sequences_are_bounded(learner, monkeypatch):
     assert all(len(v) <= prefs_mod.MAX_SESSIONS_PER_KEY for v in agent["evidence"].values())
 
 
+def _loose_patterns(agent: dict) -> list[str]:
+    held = {raw["pref_id"] for raw in agent["items"].values()}
+    return [
+        k
+        for k in agent["evidence"]
+        if k.startswith(("behavior:", "workflow:")) and k not in held
+    ]
+
+
+def test_folding_into_a_workflow_keeps_the_pattern_cap(learner, monkeypatch):
+    # Regression (#4466): eviction ran before a new workflow folded the pending
+    # suggestions inside it, so their released evidence overflowed the cap.
+    # Fixed salt; no eviction happens before the fold, so the failure on the
+    # old order does not depend on the hash seed either.
+    ids = iter(range(1, 1000))
+    monkeypatch.setattr(
+        prefs_mod.secrets,
+        "token_hex",
+        lambda n=16: "5a" * n if n == 16 else f"{next(ids):0{2 * n}x}",
+    )
+    monkeypatch.setattr(prefs_mod, "MAX_PATTERNS_PER_AGENT", 4)
+    learner.enable()
+    (rf,) = _sessions(learner, "review it and give feedback", ["a1", "a2", "a3"])
+    (dr,) = _sessions(learner, "Delegate the coding to Codex, then review it", ["b1", "b2", "b3"])
+    assert {rf.pref_id, dr.pref_id} == {
+        "workflow:review:result>feedback:result",
+        "workflow:delegate:code>review:result",
+    }
+    (flow,) = _sessions(learner, EN_FLOW, ["c1", "c2", "c3"])
+    assert flow.pref_id == WORKFLOW_KEY and flow.count == 3
+    agent = learner.load()["agents"]["main"]
+    assert list(agent["items"]) == [WORKFLOW_KEY]  # both folded into it
+    # Was 5 before the fix: both folded suggestions released their evidence.
+    assert len(_loose_patterns(agent)) <= 4
+    # Eviction: one of the least seen (6 each) goes, the first in stored order;
+    # the held workflow keeps its evidence and the most seen step survives.
+    assert {k: len(v) for k, v in agent["evidence"].items()} == {
+        "behavior:feedback:result": 6,
+        "behavior:review:result": prefs_mod.MAX_SESSIONS_PER_KEY,
+        "workflow:delegate:code>review:result": 6,
+        "workflow:review:result>feedback:result": 6,
+        WORKFLOW_KEY: 3,
+    }
+    assert len(agent["evidence"]["behavior:review:result"]) == prefs_mod.MAX_SESSIONS_PER_KEY
+    # Suppression: declining the workflow silences it and everything inside it,
+    # and the cap still holds while more sessions come in.
+    learner.dismiss(flow.id)
+    assert _sessions(learner, EN_FLOW, ["d1", "d2", "d3"]) == []
+    agent = learner.load()["agents"]["main"]
+    assert WORKFLOW_KEY in agent["suppressed"] and agent["items"] == {}
+    assert len(_loose_patterns(agent)) <= 4
+
+
 def test_dismissed_workflow_also_silences_its_parts(learner):
     learner.enable()
     (item,) = _sessions(learner, EN_FLOW, ["s1", "s2", "s3"])

@@ -64,13 +64,7 @@ const THRESHOLD = 3
 
 export type LearningKind = 'preference' | 'behavior' | 'workflow' | 'correction'
 export type LearningAction =
-  | 'enable'
-  | 'disable'
-  | 'clear'
-  | 'accept'
-  | 'dismiss'
-  | 'revoke'
-  | 'edit'
+  'enable' | 'disable' | 'clear' | 'accept' | 'dismiss' | 'revoke' | 'edit'
 
 export interface LearningItem {
   id: string
@@ -391,9 +385,7 @@ function StatusCard({
         <span id={labelId} className="font-medium">
           {t('webSetLearning.toggleLabel')}
         </span>
-        {toggling ? (
-          <Loader2 className="size-4 animate-spin text-text-muted" aria-hidden />
-        ) : null}
+        {toggling ? <Loader2 className="size-4 animate-spin text-text-muted" aria-hidden /> : null}
         {state.enabled && state.activatedAt ? (
           <span className="text-small text-text-muted sm:ml-auto">
             {t('webSetLearning.activeSince', { date: formatDate(state.activatedAt) })}

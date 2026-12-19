@@ -1150,7 +1150,9 @@ class PreferenceLearner:
         items = agent["items"]
         by_key = {str(raw.get("pref_id")): raw for raw in items.values()}
         ready: list[tuple[str, ...]] = []
-        for steps in patterns:
+        # Sorted, so which equally-seen pattern is the oldest (and evicted
+        # first) never depends on the interpreter's hash seed.
+        for steps in sorted(patterns):
             key = _learned_key(steps)
             if key in agent["suppressed"]:
                 continue
@@ -1169,7 +1171,6 @@ class PreferenceLearner:
                 continue
             if count >= MIN_SESSIONS:
                 ready.append(steps)
-        self._evict_patterns(agent)
 
         raised: list[Item] = []
         # Longest first: a workflow is raised, the patterns inside it are not.
@@ -1204,6 +1205,10 @@ class PreferenceLearner:
                         del items[slot]
                         raised = [i for i in raised if i.id != other.get("id")]
             raised.append(_item(agent_id, raw))
+        # Only now: a new suggestion holds its own evidence (never evicted
+        # before it is raised), and suggestions folded into a new workflow
+        # release theirs, which must count against the cap again.
+        self._evict_patterns(agent)
         return raised
 
     @staticmethod
