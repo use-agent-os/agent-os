@@ -1,0 +1,406 @@
+{
+  "module": "learning",
+  "methods": {
+    "learning.preferences.list": {
+      "params": {
+        "additionalProperties": true,
+        "description": "Params of a method that reads none (any object is accepted).",
+        "properties": {},
+        "title": "NoParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "PreferenceItem": {
+            "additionalProperties": true,
+            "properties": {
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "agentId": {
+                "title": "Agentid",
+                "type": "string"
+              },
+              "preference": {
+                "title": "Preference",
+                "type": "string"
+              },
+              "variant": {
+                "title": "Variant",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "pending",
+                  "accepted"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "reason": {
+                "title": "Reason",
+                "type": "string"
+              },
+              "instruction": {
+                "title": "Instruction",
+                "type": "string"
+              },
+              "createdAt": {
+                "title": "Createdat",
+                "type": "string"
+              },
+              "decidedAt": {
+                "title": "Decidedat",
+                "type": "string"
+              },
+              "variants": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Variants",
+                "type": "array"
+              },
+              "count": {
+                "title": "Count",
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "preference",
+                  "behavior",
+                  "workflow",
+                  "correction"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "supersedes": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Supersedes"
+              },
+              "draft": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Draft"
+              },
+              "steps": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Steps"
+              }
+            },
+            "required": [
+              "id",
+              "agentId",
+              "preference",
+              "variant",
+              "status",
+              "reason",
+              "instruction",
+              "createdAt",
+              "decidedAt",
+              "variants",
+              "count",
+              "kind"
+            ],
+            "title": "PreferenceItem",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "activatedAt": {
+            "title": "Activatedat",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/$defs/PreferenceItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "suppressed": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Suppressed",
+            "type": "object"
+          }
+        },
+        "required": [
+          "enabled",
+          "activatedAt",
+          "revision",
+          "items",
+          "suppressed"
+        ],
+        "title": "PreferencesView",
+        "type": "object"
+      }
+    },
+    "learning.preferences.update": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "action": {
+            "enum": [
+              "enable",
+              "disable",
+              "clear",
+              "accept",
+              "dismiss",
+              "revoke",
+              "edit"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Variant"
+          },
+          "confirmed": {
+            "const": true,
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "confirmed",
+          "revision"
+        ],
+        "title": "PreferencesUpdateParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "PreferenceItem": {
+            "additionalProperties": true,
+            "properties": {
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "agentId": {
+                "title": "Agentid",
+                "type": "string"
+              },
+              "preference": {
+                "title": "Preference",
+                "type": "string"
+              },
+              "variant": {
+                "title": "Variant",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "pending",
+                  "accepted"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "reason": {
+                "title": "Reason",
+                "type": "string"
+              },
+              "instruction": {
+                "title": "Instruction",
+                "type": "string"
+              },
+              "createdAt": {
+                "title": "Createdat",
+                "type": "string"
+              },
+              "decidedAt": {
+                "title": "Decidedat",
+                "type": "string"
+              },
+              "variants": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Variants",
+                "type": "array"
+              },
+              "count": {
+                "title": "Count",
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "preference",
+                  "behavior",
+                  "workflow",
+                  "correction"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "supersedes": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Supersedes"
+              },
+              "draft": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Draft"
+              },
+              "steps": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Steps"
+              }
+            },
+            "required": [
+              "id",
+              "agentId",
+              "preference",
+              "variant",
+              "status",
+              "reason",
+              "instruction",
+              "createdAt",
+              "decidedAt",
+              "variants",
+              "count",
+              "kind"
+            ],
+            "title": "PreferenceItem",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "activatedAt": {
+            "title": "Activatedat",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/$defs/PreferenceItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "suppressed": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Suppressed",
+            "type": "object"
+          }
+        },
+        "required": [
+          "enabled",
+          "activatedAt",
+          "revision",
+          "items",
+          "suppressed"
+        ],
+        "title": "PreferencesView",
+        "type": "object"
+      }
+    }
+  }
+}

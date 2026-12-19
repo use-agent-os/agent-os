@@ -86,6 +86,10 @@ MAX_STEPS: Final = 4
 MAX_ACTIONS_PER_TEXT: Final = 8
 #: Accepted items rendered into the system context at most.
 MAX_CONTEXT_ITEMS: Final = 16
+#: Suggestions (corrections included) waiting for review per agent at most.
+#: Past it nothing new is raised; the evidence keeps counting, so a held-back
+#: suggestion is raised on its next sighting once the owner decided one.
+MAX_PENDING_PER_AGENT: Final = 16
 
 PENDING: Final = "pending"
 ACCEPTED: Final = "accepted"
@@ -933,6 +937,10 @@ class PreferenceLearner:
     def is_enabled(self) -> bool:
         return self.load().get("enabled") is True
 
+    def revision(self) -> str:
+        """The current revision, to pass back as ``expected_revision``."""
+        return _revision(self.load())
+
     # -- consent ------------------------------------------------------------
 
     def enable(self, *, expected_revision: str | None = None) -> dict[str, Any]:
@@ -1073,7 +1081,7 @@ class PreferenceLearner:
                     pending["count"] = count
                     pending["reason"] = _correction_reason(pending, current, count)
                 return None
-            if count < MIN_SESSIONS:
+            if count < MIN_SESSIONS or not _room(agent):
                 return None
             raw = _new_item(pref_id, variant, CORRECTION, count, "")
             raw["supersedes"] = current.get("id", "")
@@ -1084,7 +1092,7 @@ class PreferenceLearner:
             current["count"] = count
             current["reason"] = _reason(pref, v, count)
             return None
-        if count < MIN_SESSIONS:
+        if count < MIN_SESSIONS or not _room(agent):
             return None
         raw = _new_item(pref_id, variant, PREFERENCE, count, _reason(pref, v, count))
         items[pref_id] = raw
@@ -1183,27 +1191,31 @@ class PreferenceLearner:
             target = self._correction_target(agent, step_list)
             if target is not None:
                 slot = _CORRECTION_SLOT + str(target.get("pref_id"))
-                if slot in agent["suppressed"] or slot in items:
+                if slot in agent["suppressed"] or slot in items or not _room(agent):
                     continue
                 raw = _new_item(key, WORKFLOW_VARIANTS[0], CORRECTION, count, "")
                 raw["supersedes"] = target.get("id", "")
                 raw["reason"] = _correction_reason(raw, target, count)
                 items[slot] = raw
             else:
+                # Suggestions inside the new workflow are folded into it, so
+                # they make room for it.
+                folded = [
+                    slot
+                    for slot, other, held in self._learned_items(agent)
+                    if other.get("status") == PENDING
+                    and other.get("kind") != CORRECTION
+                    and _contains(step_list, held)
+                ]
+                if not _room(agent, freed=len(folded)):
+                    continue
+                for slot in folded:
+                    other = items.pop(slot)
+                    raised = [i for i in raised if i.id != other.get("id")]
                 variant = BEHAVIOR_VARIANTS[0] if len(steps) == 1 else WORKFLOW_VARIANTS[0]
                 kind = BEHAVIOR if len(steps) == 1 else WORKFLOW
                 raw = _new_item(key, variant, kind, count, _learned_reason(step_list, count))
                 items[key] = raw
-                # Suggestions inside the new workflow are folded into it.
-                for slot, other, held in self._learned_items(agent):
-                    if (
-                        other is not raw
-                        and other.get("status") == PENDING
-                        and other.get("kind") != CORRECTION
-                        and _contains(step_list, held)
-                    ):
-                        del items[slot]
-                        raised = [i for i in raised if i.id != other.get("id")]
             raised.append(_item(agent_id, raw))
         # Only now: a new suggestion holds its own evidence (never evicted
         # before it is raised), and suggestions folded into a new workflow
@@ -1325,7 +1337,12 @@ class PreferenceLearner:
         return self._drop(item_id, status=PENDING, expected_revision=expected_revision)
 
     def revoke(self, item_id: str, *, expected_revision: str | None = None) -> Item:
-        """Stop applying an accepted preference; it is not suggested again."""
+        """Stop applying an accepted preference; it is not suggested again.
+
+        A correction still waiting to replace it goes with it: with nothing
+        left to replace it could never be accepted, only dismissed. It is not
+        declined (not suppressed); its steps may be suggested afresh.
+        """
         return self._drop(item_id, status=ACCEPTED, expected_revision=expected_revision)
 
     def _drop(self, item_id: str, *, status: str, expected_revision: str | None = None) -> Item:
@@ -1335,10 +1352,20 @@ class PreferenceLearner:
             snapshot = dict(raw)
             snapshot["status"] = "dismissed" if status == PENDING else "revoked"
             snapshot["decided_at"] = now_iso()
-            del agent["items"][slot]
+            items = agent["items"]
+            del items[slot]
             # A declined correction keeps the accepted one and is not proposed again.
             agent["suppressed"][slot] = snapshot["decided_at"]
             _drop_evidence(agent, str(raw["pref_id"]))
+            if status == ACCEPTED:
+                for other_slot, other in list(items.items()):
+                    if (
+                        other.get("kind") == CORRECTION
+                        and other.get("status") == PENDING
+                        and other.get("supersedes") == item_id
+                    ):
+                        del items[other_slot]
+                        _drop_evidence(agent, str(other.get("pref_id")))
         return _item(aid, snapshot)
 
     def _reload(self, agent_id: str, item_id: str) -> Item:
@@ -1399,6 +1426,18 @@ def _new_item(pref_id: str, variant: str, kind: str, count: int, reason: str) ->
         "created_at": now_iso(),
         "decided_at": "",
     }
+
+
+def _room(agent: dict[str, Any], *, freed: int = 0) -> bool:
+    """Whether one more suggestion fits under :data:`MAX_PENDING_PER_AGENT`.
+
+    *freed* pending suggestions leave as it arrives (folded into it).
+    """
+    pending = sum(1 for raw in agent["items"].values() if raw.get("status") == PENDING)
+    if pending - freed < MAX_PENDING_PER_AGENT:
+        return True
+    log.info("learning.preferences_pending_cap", pending=pending)
+    return False
 
 
 def _drop_evidence(agent: dict[str, Any], pref_id: str) -> None:

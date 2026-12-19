@@ -206,13 +206,18 @@ def _find_preference(learner: Any, item_id: str, json_output: bool) -> Any:
     return item
 
 
+_CHANGED = "preferences changed since they were shown; nothing was changed, run it again"
+
+
 def _preference_action(item_id: str, action: str, json_output: bool, **kwargs: Any) -> None:
-    from agentos.learning.preferences import PreferenceError
+    from agentos.learning.preferences import PreferenceConflictError, PreferenceError
 
     learner = _learner()
     item = _find_preference(learner, item_id, json_output)
     try:
         result = getattr(learner, action)(item.id, **kwargs)
+    except PreferenceConflictError:
+        _fail(_CHANGED, json_output)
     except PreferenceError as exc:
         _fail(str(exc), json_output)
     if json_output:
@@ -285,9 +290,11 @@ def preferences_enable(
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
 ) -> None:
     """Start counting preferences you repeat (needs an interactive terminal)."""
-    from agentos.learning.preferences import MIN_SESSIONS
+    from agentos.learning.preferences import MIN_SESSIONS, PreferenceConflictError
 
     learner = _learner()
+    # Taken before the list below: enabling applies exactly what was listed.
+    revision = learner.revision()
     if not json_output:
         console.print(
             "AgentOS will count, per agent, catalog preferences you type in your own "
@@ -310,7 +317,10 @@ def preferences_enable(
                     highlight=False,
                 )
     _require_owner("Turn on preference learning", yes, json_output)
-    state = learner.enable()
+    try:
+        state = learner.enable(expected_revision=revision)
+    except PreferenceConflictError:
+        _fail(_CHANGED, json_output)
     if json_output:
         print_json({"enabled": True, "activatedAt": state.get("activated_at", "")})
         return
@@ -476,13 +486,15 @@ def preferences_accept(
 ) -> None:
     """Accept a suggestion (needs an interactive terminal; applies while learning is on)."""
     learner = _learner()
+    # Taken before anything is shown: what the owner confirms is what is accepted.
+    revision = learner.revision()
     item = _find_preference(learner, item_id, json_output)
     if not learner.is_enabled():
         _fail("preference learning is off; enable it first", json_output)
     if not json_output:
         console.print(f"Adds to the agent's context: {escape(item.instruction)}", highlight=False)
     _require_owner(f"Accept {item.pref_id}={item.variant}", yes, json_output)
-    _preference_action(item.id, "accept", json_output)
+    _preference_action(item.id, "accept", json_output, expected_revision=revision)
 
 
 @preferences_app.command("dismiss")
@@ -499,7 +511,10 @@ def preferences_revoke(
     item_id: str = typer.Argument(..., help="Accepted preference id"),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
 ) -> None:
-    """Stop applying an accepted preference; it is not suggested again until `clear`."""
+    """Stop applying an accepted preference; it is not suggested again until `clear`.
+
+    A correction still waiting to replace it is removed with it.
+    """
     _preference_action(item_id, "revoke", json_output)
 
 

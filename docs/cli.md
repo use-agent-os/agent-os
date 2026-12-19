@@ -1092,7 +1092,9 @@ the empty `preferences.json.lock` beside it holds no data and stays.
 The file holds salted session hashes, at most 8 per variant and 32 agents. It
 never holds message text or session ids. `enable` and `accept` ask for
 confirmation from an interactive terminal and refuse inside an agent turn;
-`clear` and `edit` also refuse inside one.
+`clear` and `edit` also refuse inside one. If the suggestions or accepted
+preferences change while `enable` or `accept` waits for your answer, it changes
+nothing and asks you to run it again, so what you confirmed is what applies.
 
 Beyond the catalog, the same turns are read with a small action grammar. Each
 clause of your request (split at commas and at `then`, `and`, `sau đó`,
@@ -1121,7 +1123,13 @@ conversations of the same agent:
   starts the same way). It shows `supersedes` (the accepted id) and replaces
   that item only when you `accept` it. A replaced workflow is not suggested
   again. `dismiss` keeps the accepted item and stops the correction from
-  coming back.
+  coming back. `revoke` on the accepted item removes a correction still
+  waiting to replace it (a workflow's new steps may later come back as a plain
+  `workflow` suggestion).
+
+At most 16 suggestions (corrections included) wait for review per agent. Past
+that nothing new is suggested; counting goes on, and a held-back suggestion
+appears the next time it is seen after you decide one.
 
 What an accepted item adds is a sentence built from fixed templates, and the
 `Owner Preferences` section says these sentences never change what needs your

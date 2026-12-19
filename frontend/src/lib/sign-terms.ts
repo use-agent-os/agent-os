@@ -1783,7 +1783,9 @@ function learningLines(
         reason: 'turn on learning from your conversations on your AgentOS gateway',
         lines: [
           'Turn on learning: the gateway starts noting habits that repeat across your own conversations.',
-          'Nothing it learns reaches an agent until you accept it.',
+          'Nothing new it learns reaches an agent until you accept it.',
+          // Turning off keeps accepted preferences, inert; turning on revives them.
+          'Preferences you accepted earlier and did not revoke apply again at once.',
         ],
       }
     case 'disable':
@@ -1823,7 +1825,10 @@ function learningLines(
       const which = id('id')
       return {
         reason: `revoke the learned preference ${which}`,
-        lines: [`Revoke the learned preference ${which}: it no longer reaches the agent.`],
+        lines: [
+          `Revoke the learned preference ${which}: it no longer reaches the agent.`,
+          'A correction waiting to replace it, if any, is removed too.',
+        ],
       }
     }
     case 'edit': {

@@ -12,7 +12,9 @@ describe('a learning decision', () => {
       reason: 'turn on learning from your conversations on your AgentOS gateway',
       lines: [
         'Turn on learning: the gateway starts noting habits that repeat across your own conversations.',
-        'Nothing it learns reaches an agent until you accept it.',
+        'Nothing new it learns reaches an agent until you accept it.',
+        // Review (#4470): re-enabling reactivates what was accepted before.
+        'Preferences you accepted earlier and did not revoke apply again at once.',
       ],
     })
     expect(describeRequest(M, { action: 'disable', ...base }, null)).toEqual({
@@ -50,7 +52,10 @@ describe('a learning decision', () => {
     expect(describeRequest(M, { action: 'revoke', id: 'a1', ...base }, null)).toEqual({
       ok: true,
       reason: 'revoke the learned preference a1',
-      lines: ['Revoke the learned preference a1: it no longer reaches the agent.'],
+      lines: [
+        'Revoke the learned preference a1: it no longer reaches the agent.',
+        'A correction waiting to replace it, if any, is removed too.',
+      ],
     })
     expect(
       describeRequest(M, { action: 'edit', id: 'w1', variant: 'search>summarize', ...base }, null),
@@ -63,7 +68,7 @@ describe('a learning decision', () => {
 
   it('shows whatever else the request carries', () => {
     const extra = describeRequest(M, { action: 'enable', id: 'x', ...base }, null)
-    expect(extra.ok && extra.lines.slice(2)).toEqual(['Also in the request:', 'id = "x"'])
+    expect(extra.ok && extra.lines.slice(3)).toEqual(['Also in the request:', 'id = "x"'])
   })
 
   it('has no words for a decision that is not one', () => {

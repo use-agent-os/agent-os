@@ -565,7 +565,8 @@ fixed VI/EN catalog (review before merge, concise or bullet reports, reply
 language) in the owner's own typed turns only. After 3 separate conversations
 it suggests one; nothing applies until the owner accepts it. An accepted one
 appears as the `## Owner Preferences` system-prompt section, only in the owner's
-private sessions and only while learning is on. `enable`, `accept`, `edit` and
+private sessions and only while learning is on (re-enabling applies earlier
+accepted ones again). `enable`, `accept`, `edit` and
 `clear` refuse to run from inside an agent turn, so tell the owner the command instead
 of running it. State: `<state>/learning/preferences.json`.
 

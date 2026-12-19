@@ -46,6 +46,11 @@ export const webSetLearning = defineNamespace('webSetLearning', {
   enableBody:
     'AgentOS will count habits that repeat across your own private conversations. It never stores what you wrote, never calls a model or the network to learn, and adds nothing to an agent until you accept it here.',
   enableConfirm: 'Turn on learning',
+  // Turning off keeps accepted preferences, inert; turning on revives them.
+  enableKept_one: '{count} preference you accepted earlier applies again',
+  enableKept_other: '{count} preferences you accepted earlier apply again',
+  enableKeptBody:
+    'They reach their agents again as soon as learning is on. Revoke any you no longer want under In use.',
   disableTitle: 'Turn off learning?',
   disableBody:
     'All suggestions waiting for review are deleted, along with the progress toward new ones; if you turn learning back on, counting starts over. Accepted preferences are kept, but agents stop using them until learning is on again. This cannot be undone.',
@@ -118,6 +123,8 @@ export const webSetLearning = defineNamespace('webSetLearning', {
   dismissBody: 'It is removed and the same pattern is not suggested again.',
   revokeTitle: 'Revoke this preference?',
   revokeBody: 'The agent stops using it, and the same pattern is not suggested again.',
+  revokeCorrectionBody:
+    'The agent stops using it, and the same pattern is not suggested again. The correction waiting to replace it is removed too.',
 
   // Results.
   doneEnable: 'Learning is on',

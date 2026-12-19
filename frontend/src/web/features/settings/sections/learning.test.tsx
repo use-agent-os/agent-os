@@ -138,6 +138,37 @@ describe('Settings › Learning', () => {
     expect(await screen.findByRole('switch', { name: 'Learn from my conversations' })).toBeChecked()
   })
 
+  it('turning learning back on lists the accepted preferences that apply again', async () => {
+    // Review (#4470): the CLI listed them; the console's confirmation did not.
+    const user = userEvent.setup()
+    const kept = item({ ...accepted, id: 'a2', agentId: 'ops', instruction: 'Reply in English.' })
+    const rpc = await openLearning(learningRpc(state({ enabled: false, items: [accepted, kept] })))
+    await user.click(await screen.findByRole('switch', { name: 'Learn from my conversations' }))
+    const confirm = await screen.findByRole('alertdialog')
+    const list = within(confirm).getByRole('list', {
+      name: '2 preferences you accepted earlier apply again',
+    })
+    expect(
+      within(list)
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual(['main: Give detailed answers.', 'ops: Reply in English.'])
+    expect(within(confirm).getByText(/revoke any you no longer want/i)).toBeInTheDocument()
+    await user.click(within(confirm).getByRole('button', { name: 'Turn on learning' }))
+    await waitFor(() =>
+      expect(rpc.callsTo(UPDATE)).toEqual([{ action: 'enable', confirmed: true, revision: 'r1' }]),
+    )
+  })
+
+  it('a first opt-in has nothing to list', async () => {
+    const user = userEvent.setup()
+    await openLearning(learningRpc(state({ enabled: false, items: [] })))
+    await user.click(await screen.findByRole('switch', { name: 'Learn from my conversations' }))
+    const confirm = await screen.findByRole('alertdialog')
+    expect(within(confirm).queryByRole('list')).toBeNull()
+    expect(within(confirm).queryByText(/apply again/i)).toBeNull()
+  })
+
   it('cancelling the opt-in sends nothing', async () => {
     const user = userEvent.setup()
     const rpc = await openLearning(learningRpc(state({ enabled: false, items: [] })))
@@ -434,14 +465,28 @@ describe('Settings › Learning', () => {
     const card = within(inUse).getByRole('article', { name: 'Give detailed answers.' })
     expect(within(card).queryByRole('button', { name: 'Review' })).toBeNull()
     await user.click(within(card).getByRole('button', { name: 'Revoke' }))
-    await user.click(
-      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Revoke' }),
-    )
+    const confirm = await screen.findByRole('alertdialog')
+    // c1 waits to replace a1: revoking a1 removes it too (review #4470).
+    expect(
+      within(confirm).getByText(/correction waiting to replace it is removed too/i),
+    ).toBeInTheDocument()
+    await user.click(within(confirm).getByRole('button', { name: 'Revoke' }))
     await waitFor(() =>
       expect(rpc.callsTo(UPDATE)).toEqual([
         { action: 'revoke', id: 'a1', confirmed: true, revision: 'r1' },
       ]),
     )
+  })
+
+  it('revoking a preference with no correction waiting says nothing about one', async () => {
+    const user = userEvent.setup()
+    await openLearning(learningRpc(state({ items: [accepted] })))
+    const inUse = await screen.findByRole('region', { name: 'In use' })
+    const card = within(inUse).getByRole('article', { name: 'Give detailed answers.' })
+    await user.click(within(card).getByRole('button', { name: 'Revoke' }))
+    const confirm = await screen.findByRole('alertdialog')
+    expect(within(confirm).getByText(/agent stops using it/i)).toBeInTheDocument()
+    expect(within(confirm).queryByText(/correction/i)).toBeNull()
   })
 
   it('clears everything after confirming', async () => {

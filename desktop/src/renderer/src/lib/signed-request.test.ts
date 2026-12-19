@@ -42,6 +42,8 @@ describe('signsRequest', () => {
   it('is for a paired connection and the methods its gateway wants signed', () => {
     expect(signsRequest('trading.orders.approve')).toBe(true)
     expect(signsRequest('wallet.export')).toBe(true)
+    expect(signsRequest('learning.preferences.update')).toBe(true)
+    expect(signsRequest('learning.preferences.list')).toBe(false)
     expect(signsRequest('trading.orders.reject')).toBe(false)
     expect(signsRequest('trading.swap')).toBe(false)
     useDeviceAccess.setState({ proved: false })

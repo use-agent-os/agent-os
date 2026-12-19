@@ -383,9 +383,89 @@ def test_accepting_a_correction_whose_target_changed_is_refused(learner):
     (concise,) = _sessions(learner, "keep it short", ["s1", "s2", "s3"])
     learner.accept(concise.id)
     (fix,) = _sessions(learner, "use bullet points", ["s4", "s5", "s6"])
-    learner.revoke(concise.id)
+    # A state written before revoke removed such corrections: the target is
+    # gone, the correction still waits. Accepting it is refused; dismissing works.
+    state = json.loads(learner.path.read_text(encoding="utf-8"))
+    del state["agents"]["main"]["items"]["reporting.style"]
+    learner.path.write_text(json.dumps(state), encoding="utf-8")
     with pytest.raises(PreferenceError, match="no longer accepted"):
         learner.accept(fix.id)
+    assert learner.dismiss(fix.id).status == "dismissed"
+    assert learner.items() == []
+
+
+def test_revoking_drops_the_catalog_correction_waiting_on_it(learner):
+    # Review (#4470): a correction to a revoked preference could only be dismissed.
+    learner.enable()
+    (concise,) = _sessions(learner, "keep it short", ["s1", "s2", "s3"])
+    learner.accept(concise.id)
+    (fix,) = _sessions(learner, "use bullet points", ["s4", "s5", "s6"])
+    learner.revoke(concise.id)
+    assert learner.items() == []
+    agent = learner.load()["agents"]["main"]
+    # The revoke is the owner's decision; the correction was never declined.
+    assert sorted(agent["suppressed"]) == ["reporting.style"]
+    assert not any(k.startswith("reporting.style") for k in agent["evidence"])
+    # A revoked preference is not suggested again, in any variant.
+    assert _sessions(learner, "use bullet points", ["s7", "s8", "s9"]) == []
+
+
+def test_revoking_drops_the_workflow_correction_waiting_on_it(learner):
+    learner.enable()
+    (old,) = _sessions(learner, EN_FLOW, ["s1", "s2", "s3"])
+    learner.accept(old.id)
+    new_flow = "delegate the coding, then run the tests, then review the result"
+    (fix,) = _sessions(learner, new_flow, ["s4", "s5", "s6"])
+    assert fix.supersedes == old.id
+    revoked = learner.revoke(old.id)
+    assert revoked.status == "revoked"
+    assert learner.items() == []
+    agent = learner.load()["agents"]["main"]
+    assert sorted(agent["suppressed"]) == [WORKFLOW_KEY]
+    assert fix.pref_id not in agent["evidence"]
+    # The new steps are no correction any more: seen again, they come back as
+    # a plain workflow suggestion, replacing nothing.
+    _sessions(learner, new_flow, ["s7", "s8", "s9"])
+    assert [(i.pref_id, i.kind, i.supersedes) for i in learner.items()] == [
+        (fix.pref_id, "workflow", "")
+    ]
+
+
+def test_pending_suggestions_are_capped_per_agent(learner, monkeypatch):
+    # Review (#4470): evidence was bounded, waiting suggestions were not.
+    monkeypatch.setattr(prefs_mod, "MAX_PENDING_PER_AGENT", 1)
+    learner.enable()
+    (summary,) = _sessions(learner, "Summarize the results for me", ["s1", "s2", "s3"])
+    assert _sessions(learner, "keep it short", ["s4", "s5", "s6"]) == []
+    assert [i.id for i in learner.items()] == [summary.id]
+    # Another agent has its own room.
+    (other,) = _sessions(learner, "keep it short", ["o1", "o2", "o3"], "ops")
+    assert other.agent_id == "ops"
+    # A decision frees room (accepted items do not count); the held-back
+    # preference is raised on its next sighting, with all its evidence.
+    learner.accept(summary.id)
+    (short,) = _sessions(learner, "keep it short", ["s7"])
+    assert (short.kind, short.count) == ("preference", 4)
+    learner.accept(short.id)
+    # Corrections obey the cap too.
+    (flow,) = _sessions(learner, EN_FLOW, ["t1", "t2", "t3"])
+    assert _sessions(learner, "use bullet points", ["t4", "t5", "t6"]) == []
+    assert [i.id for i in learner.items(status="pending", agent_id="main")] == [flow.id]
+    learner.dismiss(flow.id)
+    (fix,) = _sessions(learner, "use bullet points", ["t7"])
+    assert (fix.kind, fix.supersedes, fix.count) == ("correction", short.id, 4)
+
+
+def test_a_workflow_that_folds_waiting_suggestions_fits_under_the_cap(learner, monkeypatch):
+    monkeypatch.setattr(prefs_mod, "MAX_PENDING_PER_AGENT", 2)
+    learner.enable()
+    _sessions(learner, "review it and give feedback", ["a1", "a2", "a3"])
+    _sessions(learner, "Delegate the coding to Codex, then review it", ["b1", "b2", "b3"])
+    assert len(learner.items(status="pending")) == 2
+    # At the cap, but the new workflow replaces both suggestions inside it.
+    (flow,) = _sessions(learner, EN_FLOW, ["c1", "c2", "c3"])
+    assert flow.pref_id == WORKFLOW_KEY
+    assert [i.pref_id for i in learner.items()] == [WORKFLOW_KEY]
 
 
 # -- revisions, migration, bounds -------------------------------------------------------

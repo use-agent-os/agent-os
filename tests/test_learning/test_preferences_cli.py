@@ -117,6 +117,48 @@ def test_accept_refuses_without_a_terminal_or_while_off(learner, at_terminal, mo
     assert _run("accept", item_id, "--yes").exit_code == 1
 
 
+def test_accept_refuses_a_suggestion_that_changed_while_confirming(
+    learner, at_terminal, monkeypatch
+):
+    # Review (#4470): accept confirmed the shown text, then accepted whatever
+    # was there by then.
+    learner.enable()
+    item_id = _suggest(learner)
+
+    def edit_meanwhile(prompt: str, default: bool = False) -> bool:
+        learner.edit(item_id, "bullets")
+        return True
+
+    monkeypatch.setattr(learning_cmd.typer, "confirm", edit_meanwhile)
+    out = _run("accept", item_id)
+    assert out.exit_code == 1
+    assert "changed since" in " ".join(out.output.split())
+    (item,) = learner.items()
+    assert (item.status, item.variant) == ("pending", "bullets")
+    assert learner.context_block("main") is None
+    # Confirming what is there now accepts it.
+    monkeypatch.setattr(learning_cmd.typer, "confirm", lambda prompt, default=False: True)
+    out = _run("accept", item_id, "--json")
+    assert out.exit_code == 0, out.output
+    assert json.loads(out.output)["variant"] == "bullets"
+
+
+def test_reenable_refuses_when_the_listed_preferences_changed(learner, at_terminal, monkeypatch):
+    learner.enable()
+    item_id = _suggest(learner)
+    learner.accept(item_id)
+    learner.disable()
+
+    def revoke_meanwhile(prompt: str, default: bool = False) -> bool:
+        learner.revoke(item_id)
+        return True
+
+    monkeypatch.setattr(learning_cmd.typer, "confirm", revoke_meanwhile)
+    out = _run("enable")
+    assert out.exit_code == 1 and "changed since" in " ".join(out.output.split())
+    assert learner.is_enabled() is False
+
+
 def test_dismiss_then_unknown_ids(learner, at_terminal):
     learner.enable()
     item_id = _suggest(learner)

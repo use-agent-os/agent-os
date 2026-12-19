@@ -310,6 +310,8 @@ type Decide = ReturnType<typeof useDecide>
 interface Confirmation {
   title: string
   body: string
+  /** What the decision brings back into use, listed under the body. */
+  list?: { label: string; lines: string[]; note: string }
   confirm: string
   danger: boolean
   decision: Decision
@@ -341,9 +343,19 @@ function StatusCard({
 
   const toggle = (on: boolean) => {
     if (on) {
+      // While off only accepted items are kept, and turning on applies them
+      // again at once: name each one before the owner confirms.
+      const kept = state.items.filter((i) => i.status === 'accepted')
       onConfirm({
         title: t('webSetLearning.enableTitle'),
         body: t('webSetLearning.enableBody'),
+        list: kept.length
+          ? {
+              label: tPlural('webSetLearning.enableKept', kept.length),
+              lines: kept.map((i) => `${i.agentId}: ${i.instruction || i.preference || i.id}`),
+              note: t('webSetLearning.enableKeptBody'),
+            }
+          : undefined,
         confirm: t('webSetLearning.enableConfirm'),
         danger: false,
         decision: { action: 'enable' },
@@ -487,6 +499,7 @@ function hasWorkflow(item: LearningItem): boolean {
 function ItemCard({
   item,
   replaced,
+  correction,
   write,
   reasonId,
   decider,
@@ -497,6 +510,8 @@ function ItemCard({
   item: LearningItem
   /** The accepted item a correction replaces, when it is still there. */
   replaced: LearningItem | null
+  /** The correction waiting to replace this accepted item; revoking removes it. */
+  correction: LearningItem | null
   write: Gate
   reasonId: string
   decider: Decide
@@ -641,7 +656,9 @@ function ItemCard({
             onClick={() =>
               onConfirm({
                 title: t('webSetLearning.revokeTitle'),
-                body: t('webSetLearning.revokeBody'),
+                body: correction
+                  ? t('webSetLearning.revokeCorrectionBody')
+                  : t('webSetLearning.revokeBody'),
                 confirm: t('webSetLearning.revoke'),
                 danger: true,
                 decision: { action: 'revoke', id: item.id },
@@ -702,6 +719,11 @@ function ItemList({
               item={item}
               replaced={
                 item.supersedes ? (all.find((other) => other.id === item.supersedes) ?? null) : null
+              }
+              correction={
+                item.status === 'accepted'
+                  ? (all.find((o) => o.status === 'pending' && o.supersedes === item.id) ?? null)
+                  : null
               }
               {...rest}
             />
@@ -915,6 +937,8 @@ function ConfirmDialog({
   decider: Decide
   onClose: () => void
 }) {
+  const listId = useId()
+  const list = confirmation?.list
   return (
     <AlertDialog
       open={confirmation !== null}
@@ -927,6 +951,22 @@ function ConfirmDialog({
               <AlertDialogTitle>{confirmation.title}</AlertDialogTitle>
               <AlertDialogDescription>{confirmation.body}</AlertDialogDescription>
             </AlertDialogHeader>
+            {list ? (
+              <div className="flex flex-col gap-2 text-small">
+                <p id={listId} className="font-medium">
+                  {list.label}
+                </p>
+                <ul
+                  aria-labelledby={listId}
+                  className="flex list-disc flex-col gap-1 pl-5 text-pretty"
+                >
+                  {list.lines.map((line, n) => (
+                    <li key={n}>{line}</li>
+                  ))}
+                </ul>
+                <p className="text-pretty text-text-muted">{list.note}</p>
+              </div>
+            ) : null}
             <AlertDialogFooter>
               <AlertDialogCancel>{t('webSetLearning.cancel')}</AlertDialogCancel>
               <AlertDialogAction

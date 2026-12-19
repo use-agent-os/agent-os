@@ -20,6 +20,7 @@ import { useDeviceAccess } from '~/stores/device-access'
 /** What the gateway refuses unsigned from a device (`rpc/device_classes.py`). */
 export const DEVICE_SIGNED_METHODS: ReadonlySet<string> = new Set([
   'devices.pair.mint',
+  'learning.preferences.update',
   'trading.orders.approve',
   'trading.dca.approve',
   'trading.dca.resume',
