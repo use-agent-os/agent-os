@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Auto no longer asks about a program named by a variable the line sets
+  first**: `P=/path/to/python; for q in a b; do $P script.py "$q"; done` is
+  read as that path, so running a skill's script in a loop runs unasked. Any
+  line that could change the variable, or that sets it to anything but a plain
+  absolute path, still asks.
+
 ## [2026.12.19] - 2026-12-19
 
 ### Added
