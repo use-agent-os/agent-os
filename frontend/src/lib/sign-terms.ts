@@ -1760,6 +1760,93 @@ function bracketCreateLines(params: Row, used: Set<string>): string[] | null {
  * A signed request that is not an approval, from its own params. Null for a
  * method, or params, there are no words for here.
  */
+/**
+ * A decision about what the gateway learned from the owner's conversations
+ * (`learning.preferences.update`). Every action carries `confirmed: true` and
+ * the revision the console reviewed: a guard, not a term, so it is not shown.
+ * The text an accept adds was shown in full by the console before this.
+ */
+function learningLines(
+  params: Row,
+  used: Set<string>,
+  id: (field: string) => string,
+): SignTerms | null {
+  if (params.confirmed !== true || typeof params.revision !== 'string' || !params.revision) {
+    return null
+  }
+  used.add('action')
+  used.add('confirmed')
+  used.add('revision')
+  switch (params.action) {
+    case 'enable':
+      return {
+        reason: 'turn on learning from your conversations on your AgentOS gateway',
+        lines: [
+          'Turn on learning: the gateway starts noting habits that repeat across your own conversations.',
+          'Nothing new it learns reaches an agent until you accept it.',
+          // Turning off keeps accepted preferences, inert; turning on revives them.
+          'Preferences you accepted earlier and did not revoke apply again at once.',
+        ],
+      }
+    case 'disable':
+      return {
+        reason: 'turn off learning on your AgentOS gateway and delete its waiting suggestions',
+        lines: [
+          'Turn off learning: the gateway stops noting new habits.',
+          'Delete every suggestion waiting for review and the progress toward new ones; turning learning back on starts counting from zero.',
+          'Accepted preferences are kept, but agents stop using them while learning is off.',
+        ],
+      }
+    case 'clear':
+      return {
+        reason: 'delete everything learning recorded on your AgentOS gateway',
+        lines: [
+          'Delete every suggestion, accepted preference and dismissed pattern that learning recorded.',
+        ],
+      }
+    case 'accept': {
+      const which = id('id')
+      return {
+        reason: `accept the learned suggestion ${which}`,
+        lines: [
+          `Accept the learned suggestion ${which}: its text, as reviewed, reaches that agent's context on your own turns.`,
+          'A correction replaces the preference it names.',
+        ],
+      }
+    }
+    case 'dismiss': {
+      const which = id('id')
+      return {
+        reason: `dismiss the learned suggestion ${which}`,
+        lines: [`Dismiss the learned suggestion ${which}: it is not suggested again.`],
+      }
+    }
+    case 'revoke': {
+      const which = id('id')
+      return {
+        reason: `revoke the learned preference ${which}`,
+        lines: [
+          `Revoke the learned preference ${which}: it no longer reaches the agent.`,
+          'A correction waiting to replace it, if any, is removed too.',
+        ],
+      }
+    }
+    case 'edit': {
+      const which = id('id')
+      const variant = params.variant
+      if (typeof variant !== 'string' || !variant.trim()) return null
+      used.add('variant')
+      // As JSON, escaped to ASCII: a quote or a newline in it cannot end the line.
+      return {
+        reason: `change the learned suggestion ${which}`,
+        lines: [`Change the learned suggestion ${which} to the variant ${shown(variant, 200)}.`],
+      }
+    }
+    default:
+      return null
+  }
+}
+
 function describeOther(method: string, params: Row): SignTerms | null {
   const used = new Set<string>()
   // The thing a request acts on, by its id. One that names none (or not as
@@ -2157,6 +2244,12 @@ function describeOther(method: string, params: Row): SignTerms | null {
           'No money moves.',
         ],
       }
+      break
+    }
+    case 'learning.preferences.update': {
+      const described = learningLines(params, used, id)
+      if (!described) return null
+      terms = described
       break
     }
     case 'config.set':

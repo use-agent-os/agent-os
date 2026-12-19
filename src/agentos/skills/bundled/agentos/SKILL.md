@@ -138,7 +138,7 @@ than reading a version out of `uv tool list` or `pip show`.
 | `env` | `list [--missing] [--category]`, `get <NAME> [--reveal] [-y]`, `set <NAME> --stdin`, `import <NAME>`, `unset <NAME> [-y]` — from an agent's session `set`/`unset`/`import` accept only a skill's or built-in tool's declared credential (e.g. `FIRECRAWL_API_KEY`; never a hot-wallet key such as `UNIV4_LP_PRIVATE_KEY`) and `--reveal` refuses every secret — any name a provider, tool or skill calls secret, and every credential-shaped (`*_KEY`, `*_TOKEN`, `*PASSWORD*`, …), `AGENTOS_*` or gateway-reserved name whatever a skill declares (`env list` masks the same ones): anything else fails with `env.protected`, ask the user |
 | `providers` | `list`, `status [id]`, `configure <id> [-m MODEL] [-k API_KEY] [--base-url] [--proxy]` — `claude_cli` / `codex_cli` run turns on the installed, logged-in Claude Code / Codex CLI (a subscription instead of an API key; `-m` is the CLI's own model name, no key or base URL; each has its own Pilot Router tier profile, `claude_cli` `haiku`/`sonnet`/`opus`, `codex_cli` `gpt-6-luna`..`gpt-6.3-astra`, and an agent or session model the CLI cannot run, e.g. `gpt-6.2-sol` on `claude_cli`, is skipped for the router's pick or `llm.model`); `status <id> --json` then carries `cli.found`, `cli.version`, `cli.loggedIn`, and the user logs in with `claude auth login` / `codex login`, never through AgentOS |
 | `models` | `list [--provider] [--capability/-c] [--json]` |
-| `skills` | `init`, `list`, `search`, `view`, `install`, `uninstall`, `update`, `publish`, `tap add/list/remove`, `learned [show/apply/reject/undo]`, `stale`, `archive`, `restore`, `pin` |
+| `skills` | `init`, `list`, `search`, `view`, `install`, `uninstall`, `update`, `publish`, `tap add/list/remove`, `learned [show/apply/reject/undo]`, `learned preferences [enable/disable/clear/show/edit/accept/dismiss/revoke/export]`, `stale`, `archive`, `restore`, `pin` |
 | `sessions` | `list`, `show`, `rename`, `pin`, `unpin`, `resume`, `abort`, `delete` (`-y`), `export` (`--format md\|json`, `--output`/`-o`; default file `<session-id>.<format>`) |
 | `checkpoints` | `list` (`--session`, `--workspace`, `--json`; numbered, newest first), `diff N [PATH]`, `restore N [PATH]` (`--yes`; saves the current state as a new checkpoint first), `prune` — file snapshots taken before file-changing tool calls; in chat `/rollback` (`list`, `diff N`, `N [PATH] --yes`) |
 | `acp` | `list` (`--local`, `--json`; every harness id, launch source `override`/`installed`/`package-exec`, missing CLIs, allowed), `doctor [ID]` (`--probe` spawns the harness and runs ACP initialize, 30 s cap; `--local`; exits 1 when ID cannot launch), `run ID "PROMPT"` (`--cwd`, `--mode <harness session mode>`, `--oneshot`, `--resume <acp-session-id>`, `--model`, `--timeout`, `--permissions approve-reads\|approve-all\|deny-all` (default approve-reads: reads allowed, everything else rejected), `--verbose`, `--json`; local, no gateway; reply on stdout, `Stats:` line on stderr; exit 1 on error/refusal, 130 cancelled), `sessions` (`--local`, `--limit`, `--json`; gateway, else `<state>/acp/sessions/`), `cancel KEY`, `close KEY [--discard]` (gateway only). `list`/`doctor`/`sessions` ask the gateway (`acp.agents`/`acp.doctor`/`acp.sessions`) and fall back to local data |
@@ -541,6 +541,11 @@ agentos skills uninstall <name>
 agentos skills learned                 # changes the background learning review proposed
 agentos skills learned apply <id>      # apply a draft (previous version kept)
 agentos skills learned undo <id>       # revert an applied one
+agentos skills learned preferences     # opt-in repeated-preference learning: status + suggestions
+agentos skills learned preferences show|edit --variant|dismiss|revoke <id>
+agentos skills learned preferences export <id> [-o draft.md]   # inert workflow skill draft
+agentos skills learned preferences export <id> --portable [-o file.md]   # accepted workflow, name+description only
+agentos skills learned preferences disable | clear   # stop applying / delete all its state
 agentos skills stale                   # local skills unused past [learning.curator] stale_days
 agentos skills archive <name>          # reversible move to <state>/skills-archive
 agentos skills restore <name>
@@ -553,6 +558,36 @@ Background learning review: `[learning] mode = "off" | "propose" | "auto"`
 it runs; `[learning.curator]` (`enabled`, `stale_days` 30, `interval_hours` 24)
 archives local skills nobody has used. Bundled skills, pinned skills and skills
 named in a cron job are never archived.
+
+Preference learning (`agentos skills learned preferences`) is separate. It is
+off by default and makes no model call. Once the owner turns it on, it counts a
+fixed VI/EN catalog (review before merge, concise or bullet reports, reply
+language) in the owner's own typed turns only. After 3 separate conversations
+it suggests one; nothing applies until the owner accepts it. An accepted one
+appears as the `## Owner Preferences` system-prompt section, only in the owner's
+private sessions and only while learning is on (re-enabling applies earlier
+accepted ones again). `enable`, `accept`, `edit` and
+`clear` refuse to run from inside an agent turn, so tell the owner the command instead
+of running it. State: `<state>/learning/preferences.json`.
+
+It also reads the owner's requests as ordered actions from a fixed VI/EN list
+(e.g. `delegate:code > review:result > feedback:result`). From those it
+suggests three kinds of item:
+
+- **`behavior`**: a single recurring action.
+- **`workflow`**: 2 to 4 actions in order, with a skill draft.
+- **`correction`**: a different choice repeated after one was accepted. It
+  replaces the accepted item only when the owner accepts it.
+
+`export` only prints or writes the draft (with `disable-model-invocation: true`).
+It never installs it, and neither should you, unless the owner asks.
+`export --portable` (accepted workflows only; pending ones are refused) drops
+that guard for validators that reject it: frontmatter is only `name` and
+`description`, and a hand-installed copy may be invoked automatically. It never
+overwrites a file or writes a `SKILL.md`. The console
+uses the owner-only RPCs `learning.preferences.list` and
+`learning.preferences.update`. An agent's connection is refused
+(`learning.operator_required`).
 
 **Before concluding a skill is missing, run `skill_list`.** A skill that
 declares `requires` is dropped from your prompt until its binary and variables

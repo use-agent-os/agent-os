@@ -74,7 +74,10 @@ describe('settings hub', () => {
       ['General', ['Appearance', 'Notifications']],
       ['Connections', ['Gateway', 'Channels']],
       ['Agents', ['Agents', 'Approvals']],
-      ['Capabilities', ['Providers & Routers', 'Web search', 'Skills', 'MCP', 'Memory', 'Media']],
+      [
+        'Capabilities',
+        ['Providers & Routers', 'Web search', 'Skills', 'MCP', 'Memory', 'Learning', 'Media'],
+      ],
       ['Security', ['Environment & secrets']],
       ['System', ['Updates', 'Advanced', 'About']],
       ['Diagnostics', ['Health', 'Logs', 'Debug']],

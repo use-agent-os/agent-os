@@ -759,6 +759,7 @@ edited. Appearance and other browser-only preferences apply at once.
 | Capabilities | Skills | Installed, partner and community skills; install, remove, update, dependencies, missing env keys. |
 | Capabilities | MCP | The runtime toggle, servers, connect and disconnect, OAuth. |
 | Capabilities | Memory | Curated memory, the knowledge base, raw sources, search, reindex, embeddings. |
+| Capabilities | Learning | Owner-only review of habits learned from your own conversations: the on/off consent, suggestions waiting for review (accept, edit to a fixed variant, dismiss), accepted preferences (revoke), corrections, workflow skill drafts for download, and **Clear everything**. A paired device signs every change. |
 | Capabilities | Media | Image generation and audio. |
 | Security | Environment & secrets | Set, unset, reveal and import environment variables and API keys. |
 | System | Updates | Check for and apply updates, with the preflight. |

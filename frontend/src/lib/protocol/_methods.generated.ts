@@ -22,6 +22,7 @@ import type { EnvMethods } from './env.generated'
 import type { FlowsMethods } from './flows.generated'
 import type { GatewayMethods } from './gateway.generated'
 import type { GoalsMethods } from './goals.generated'
+import type { LearningMethods } from './learning.generated'
 import type { LogsMethods } from './logs.generated'
 import type { McpMethods } from './mcp.generated'
 import type { MemoryMethods } from './memory.generated'
@@ -67,6 +68,7 @@ export type RpcMethods =
   & FlowsMethods
   & GatewayMethods
   & GoalsMethods
+  & LearningMethods
   & LogsMethods
   & McpMethods
   & MemoryMethods

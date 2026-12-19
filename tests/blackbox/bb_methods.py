@@ -56,6 +56,7 @@ READS: dict[str, str] = {
     "setup.approvers.list": "setup.operator_required",
     "setup.proposals.get": INVALID,  # rejects {} before the expiry sweep
     "setup.proposals.code": "setup.operator_required",  # refused before a code is minted
+    "learning.preferences.list": "learning.operator_required",  # owner-only review
     "push.web.vapid_public_key": OK,  # boot already created the key; this reads it
     # Sessions and chat
     "sessions.list": OK,
@@ -220,6 +221,7 @@ NOT_CALLED: frozenset[str] = frozenset(
         "flows.stop",
         "flows.upload",
         "gateway.restart",
+        "learning.preferences.update",
         "mcp.connect",
         "mcp.disconnect",
         "mcp.oauth.clear",

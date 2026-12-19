@@ -33,6 +33,8 @@ export const webSettings = defineNamespace('webSettings', {
   mcpDescription: 'MCP servers, connections and OAuth',
   memory: 'Memory',
   memoryDescription: 'Curated memory, knowledge base and embeddings',
+  learning: 'Learning',
+  learningDescription: 'Habits learned from your conversations, reviewed before use',
   media: 'Media',
   mediaDescription: 'Image generation and audio',
   approvals: 'Approvals',

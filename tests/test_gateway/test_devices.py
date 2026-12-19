@@ -358,9 +358,11 @@ def test_every_registered_method_is_classified_for_device_connections() -> None:
     validate_device_classes(methods)
     table = DEVICE_METHOD_CLASSES["device"]
     assert set(table) == set(methods)
-    # What releases money or a key, or pairs another device, needs a signed request.
+    # What releases money or a key, pairs another device, or changes what
+    # reaches the owner's system context needs a signed request.
     assert {m for m, c in table.items() if c == "signed"} == {
         "devices.pair.mint",
+        "learning.preferences.update",
         "trading.bracket.approve",
         "trading.bracket.resume",
         "trading.dca.approve",

@@ -88,6 +88,8 @@ export const REQUIRED_METHODS: readonly string[] = [
   'gateway.restart',
   'health',
   'last-heartbeat',
+  'learning.preferences.list',
+  'learning.preferences.update',
   'logs.status',
   'logs.tail',
   'mcp.connect',

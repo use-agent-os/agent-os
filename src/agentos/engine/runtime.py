@@ -201,7 +201,12 @@ _ROUTER_CONTEXT_WINDOW_ENTRIES: Final[int] = 128
 _CONTEXT_SUMMARY_MARKER: Final[str] = "[Context Summary]"
 # Extra-context keys whose value is fixed for the life of a session (or changes
 # only on an explicit edit); rendered into the cached system prompt.
-_SESSION_FROZEN_EXTRA_CONTEXT_KEYS: Final[frozenset[str]] = frozenset({"Subagent Task Protocol"})
+#: ``agentos.learning.preferences.CONTEXT_SECTION``: accepted owner preferences
+#: are system-prompt context, never trailing text of (and persisted with) a user turn.
+_OWNER_PREFERENCES_CONTEXT_KEY: Final[str] = "Owner Preferences"
+_SESSION_FROZEN_EXTRA_CONTEXT_KEYS: Final[frozenset[str]] = frozenset(
+    {"Subagent Task Protocol", _OWNER_PREFERENCES_CONTEXT_KEY}
+)
 _COMPACTION_SUMMARY_CONTEXT_HEADER: Final[str] = "[Compacted Session Summaries]"
 _COMPACTION_SUMMARY_CONTEXT_MAX_CHARS: Final[int] = 16_000
 _DEFAULT_PREFLIGHT_COMPACT_RATIO: Final[float] = 0.85
@@ -2071,7 +2076,9 @@ class TurnRunner:
     def extra_context_for(self, ctx: ToolContext | None) -> dict[str, str]:
         # Imported lazily to avoid a runtime → turn_runner → runtime cycle.
 
-        return self._extra_context_for_tool_context(ctx)
+        extra = self._extra_context_for_tool_context(ctx)
+        preferences = self._owner_preference_context(ctx)
+        return {**extra, **preferences} if preferences else extra
 
     def merge(
         self,
@@ -2713,6 +2720,17 @@ class TurnRunner:
         run_kind: str,
         no_memory_capture: bool,
     ) -> None:
+        # Before memory capture's own gates: preference learning has its own
+        # consent and does not depend on memory capture being configured.
+        await self._note_turn_for_preferences(
+            agent_id=agent_id,
+            session_key=session_key,
+            input_mode=input_mode,
+            tool_context=tool_context,
+            input_provenance=input_provenance,
+            run_kind=run_kind,
+            no_memory_capture=no_memory_capture,
+        )
         await self._capture_turn_memory(
             agent_id=agent_id,
             session_key=session_key,
@@ -2844,6 +2862,99 @@ class TurnRunner:
             )
         except Exception as exc:  # noqa: BLE001 - a review must never fail the turn
             log.warning("learning.note_turn_failed", error=str(exc))
+
+    # -- Recurring owner preferences ----------
+    # Opt-in and model-free (agentos.learning.preferences). Counts only the
+    # text a proved owner turn typed, once per conversation, and adds accepted
+    # preferences to the turn's system context only for the owner's own turns
+    # in a private session.
+
+    # Turn origins that are not the owner speaking, whatever the config says.
+    _PREFERENCE_EXCLUDED_PROVENANCE: frozenset[str] = frozenset(
+        {
+            "recall",
+            "tool_result",
+            "memory_injected",
+            "internal_system",
+            "inter_session",
+            "external_user",
+            "runtime_send",
+            "subagent_task",
+            "system",
+        }
+    )
+
+    def _preference_learner(self) -> Any:
+        learner = getattr(self, "_preference_learner_instance", None)
+        if learner is None:
+            from agentos.learning.preferences import PreferenceLearner
+
+            learner = PreferenceLearner()
+            self._preference_learner_instance = learner
+        return learner
+
+    async def _note_turn_for_preferences(
+        self,
+        *,
+        agent_id: str,
+        session_key: str,
+        input_mode: str,
+        tool_context: ToolContext | None,
+        input_provenance: dict[str, Any] | None,
+        run_kind: str,
+        no_memory_capture: bool,
+    ) -> None:
+        try:
+            learner = self._preference_learner()
+            if not learner.is_enabled():
+                return
+            if no_memory_capture or input_mode != "user" or run_kind != "default":
+                return
+            memory_cfg = getattr(self._config, "memory", None)
+            excluded = self._PREFERENCE_EXCLUDED_PROVENANCE | set(
+                getattr(memory_cfg, "capture_excluded_provenance_kinds", None) or []
+            )
+            if self._input_provenance_kind(input_provenance) in excluded:
+                return
+            from agentos.permission_judge import owner_request_from_context
+            from agentos.session.keys import allows_private_memory_prompt_injection
+
+            if not allows_private_memory_prompt_injection(session_key):
+                return
+            # Only what the owner typed to start this very turn, on a surface the
+            # gateway proved: queued, merged, woken, cron, subagent and peer
+            # turns have none, and assistant or tool text is never in it.
+            owner_text = owner_request_from_context(tool_context)
+            if owner_text is None or self._session_manager is None:
+                return
+            session = await self._session_manager.get_session(session_key)
+            session_id = getattr(session, "session_id", "") if session is not None else ""
+            if not isinstance(session_id, str) or not session_id:
+                return
+            # observe() may take a blocking file lock and fsync: keep it off the loop.
+            await asyncio.to_thread(
+                learner.observe, agent_id=agent_id, session_id=session_id, text=owner_text
+            )
+        except Exception as exc:  # noqa: BLE001 - learning must never fail the turn
+            log.warning("learning.preferences_note_failed", error=str(exc))
+
+    def _owner_preference_context(self, ctx: ToolContext | None) -> dict[str, str]:
+        if ctx is None:
+            return {}
+        try:
+            from agentos.learning.preferences import CONTEXT_SECTION
+            from agentos.permission_judge import owner_turn
+            from agentos.session.keys import allows_private_memory_prompt_injection
+
+            if not owner_turn(ctx) or not allows_private_memory_prompt_injection(
+                ctx.session_key
+            ):
+                return {}
+            block = self._preference_learner().context_block(ctx.agent_id)
+            return {CONTEXT_SECTION: block} if block else {}
+        except Exception as exc:  # noqa: BLE001 - never fail a turn over this
+            log.warning("learning.preferences_context_failed", error=str(exc))
+            return {}
 
     async def _note_and_maybe_review(
         self,
@@ -5575,6 +5686,8 @@ class TurnRunner:
             key: value
             for key, value in (extra_context or {}).items()
             if key in _SESSION_FROZEN_EXTRA_CONTEXT_KEYS
+            # Owner preferences are private context, like USER.md above.
+            and (private_memory_allowed or key != _OWNER_PREFERENCES_CONTEXT_KEY)
         }
         turn_extra = {
             key: value

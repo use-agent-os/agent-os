@@ -1018,6 +1018,16 @@ agentos skills learned show <id>
 agentos skills learned apply <id>
 agentos skills learned reject <id>
 agentos skills learned undo <id> [--force]
+agentos skills learned preferences [--json]
+agentos skills learned preferences enable [--yes] [--json]
+agentos skills learned preferences disable [--json]
+agentos skills learned preferences clear [--yes] [--json]
+agentos skills learned preferences show <id> [--json]
+agentos skills learned preferences edit <id> --variant <variant> [--json]
+agentos skills learned preferences accept <id> [--yes] [--json]
+agentos skills learned preferences dismiss <id> [--json]
+agentos skills learned preferences revoke <id> [--json]
+agentos skills learned preferences export <id> [--portable] [--output <file>] [--json]
 agentos skills stale [--json]
 agentos skills archive <name> [--force]
 agentos skills restore <name>
@@ -1051,6 +1061,113 @@ draft. `agentos skills stale` lists local skills unused past
 the newest archive back, and `pin` exempts a skill from archiving. These work
 on files, with or without a gateway. See
 [`features/skills.md`](features/skills.md#learned-skills-and-the-curator).
+
+`agentos skills learned preferences` is opt-in learning of preferences you
+repeat across conversations. It is separate from the review above: it makes no
+model call, and the review's `[learning] mode` (including `auto`) never applies
+one. It is off until you run `enable`. While it is on, the gateway checks what
+you typed in your own turns: a proved console, desktop or CLI connection, or
+your verified direct message, in a private session. It matches that text against
+a fixed English/Vietnamese catalog: `workflow.review_before_merge` (`required`),
+`reporting.style` (`concise`, `bullets`) and `reporting.language` (`vi`, `en`).
+Quoted text, code and negated requests do not count. Nor do queued, merged,
+cron, subagent, other-session, webhook or API turns, or the assistant's or
+tools' text.
+
+When one variant has been seen in 3 separate conversations of the same agent,
+you get one pending suggestion with the count and a reason. The bare command
+shows status, suggestions and what was declined. `show` prints the variants
+and the exact sentence that would be added. `edit --variant` picks another
+catalog variant; free text is never accepted.
+
+After you `accept`, the catalog sentence is added as an `## Owner Preferences`
+section of the system prompt. It applies to your own turns in private sessions
+of that agent, and only while learning is on. It is never written to `USER.md`
+and never sent as a message. `dismiss` and `revoke` stop the suggestion for good
+(until `clear`). `disable` stops counting, drops counts and open suggestions,
+and stops applying accepted ones (it keeps them for a later `enable`, which
+lists them before it asks). `clear` deletes `<state>/learning/preferences.json`;
+the empty `preferences.json.lock` beside it holds no data and stays.
+
+The file holds salted session hashes, at most 8 per variant and 32 agents. It
+never holds message text or session ids. `enable` and `accept` ask for
+confirmation from an interactive terminal and refuse inside an agent turn;
+`clear` and `edit` also refuse inside one. If the suggestions or accepted
+preferences change while `enable` or `accept` waits for your answer, it changes
+nothing and asks you to run it again, so what you confirmed is what applies.
+
+Beyond the catalog, the same turns are read with a small action grammar. Each
+clause of your request (split at commas and at `then`, `and`, `sau đó`,
+`rồi`, …) becomes at most one `verb:object` token from a fixed English/Vietnamese
+list. The verbs are `delegate`, `plan`, `research`, `write`, `fix`, `test`,
+`review`, `feedback`, `update`, `summarize` and `commit`. The objects are
+`code`, `tests`, `docs`, `plan`, `task` and `result`. So "Delegate the coding to
+Codex, then review it and give feedback" and "Giao việc code cho Codex, sau đó
+xem lại rồi góp ý" both read as `delegate:code`, `review:result`,
+`feedback:result`. Questions, negated, quoted and catalog requests give no
+token, and no other word is kept. For each conversation the last 6 tokens are
+kept under its session hash (at most 16 conversations per agent), so a sequence
+spread over several turns counts as well. At most 64 patterns are counted per
+agent.
+
+These patterns produce three new kinds of suggestion, each after 3 separate
+conversations of the same agent:
+
+- **`behavior`**: one action. Its variants are `offer` (the default) and
+  `always`.
+- **`workflow`**: an ordered run of 2 to 4 actions. Only the longest run is
+  suggested, never the parts inside it. Its variants are `ordered` (the
+  default), `confirm` (check with you before each step) and `suggest`.
+- **`correction`**: after you accepted one variant or workflow, you keep asking
+  for another (bullets instead of concise, or a different set of steps that
+  starts the same way). It shows `supersedes` (the accepted id) and replaces
+  that item only when you `accept` it. A replaced workflow is not suggested
+  again. `dismiss` keeps the accepted item and stops the correction from
+  coming back. `revoke` on the accepted item removes a correction still
+  waiting to replace it (a workflow's new steps may later come back as a plain
+  `workflow` suggestion).
+
+At most 16 suggestions (corrections included) wait for review per agent. Past
+that nothing new is suggested; counting goes on, and a held-back suggestion
+appears the next time it is seen after you decide one.
+
+What an accepted item adds is a sentence built from fixed templates, and the
+`Owner Preferences` section says these sentences never change what needs your
+approval. `edit --variant` picks one of the item's listed variants; it never
+takes free text.
+
+`export <id>` prints a workflow's skill draft, or writes it with `--output` to a
+new file. It never overwrites a file and never writes a `SKILL.md`. The draft is
+markdown built only from the fixed list. Its frontmatter sets
+`disable-model-invocation: true`, and it is never installed or run: install it
+yourself if you want it.
+
+Some skill validators reject `disable-model-invocation`. For those,
+`export <id> --portable` writes the same steps with only `name` and
+`description` in the frontmatter, under the same rules (stdout or a new file,
+never a `SKILL.md`, never installed or run). It works only for a workflow you
+have accepted; a pending one is refused, so nothing you have not reviewed is
+exported this way. Without the guard, installing the file by hand may let an
+agent invoke it automatically: the command prints that warning (on stderr when
+the skill goes to stdout; as `warning` with `"portable": true` in `--json`,
+where the markdown is `skill`). The default export is unchanged.
+
+The console reviews the same state over two owner-only RPC methods:
+
+- `learning.preferences.list {}` returns
+  `{enabled, activatedAt, revision, items, suppressed}`.
+- `learning.preferences.update {action, id?, variant?, confirmed: true, revision}`
+  takes `action` `enable|disable|clear|accept|dismiss|revoke|edit` and returns
+  the same shape.
+
+A connection the gateway recognizes as an agent's, or one that proved no
+operator standing, is refused with `learning.operator_required`. Every change
+needs `confirmed: true` and the `revision` from the list call. A changed state
+is refused with `learning.stale_revision`, and nothing is written. Unknown
+fields are refused too, so there is no free-text instruction. A paired device
+reads with its session but must sign `update`. Items carry `kind`
+(`preference|behavior|workflow|correction`), and may also carry `steps`,
+`supersedes` and `draft`.
 
 The `skills list` table is unchanged: name, layer, eligible, description.
 `--json` carries more, and now reports the same facts the Web UI shows for the
