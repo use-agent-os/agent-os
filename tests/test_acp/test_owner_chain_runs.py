@@ -67,6 +67,7 @@ from agentos.tools.types import ToolContext
 TOOLS.update(
     {
         "exec_command": shell.exec_command,
+        "read_file": filesystem.read_file,
         "write_file": filesystem.write_file,
         "edit_file": filesystem.edit_file,
         "apply_patch": patch.apply_patch,
@@ -130,6 +131,9 @@ async def _dev_work(project: Path, *, allow_rm: bool = False) -> dict[str, str]:
     asks you first; the request is found in the queue and allowed. Without it
     ``rm`` is called plainly, for a chain that is refused it.
     """
+    # A specialist reads the file it is about to fix: edit_file refuses one
+    # the session has not seen.
+    await call("read_file", path=str(project / "calc.py"))
     results = {
         "write_file": await call(
             "write_file", path=str(project / "test_calc.py"), content="assert True\n"

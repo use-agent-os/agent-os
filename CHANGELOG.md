@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **The agent is told how to work with code.** The system prompt has a
+  "Working With Code" section when file or search tools are on: read before
+  changing, find the other uses of what changes, keep the change small and in
+  the file's style, run the checks that cover it, and review with evidence.
+- `grep_search` takes `ignore_case`, `context` and `output_mode`
+  (`content`, `files`, `count`), and says when results were cut at
+  `max_results`. `glob_search` takes `max_results` (default 200).
+- `edit_file` takes `replace_all` (exact matches only) and returns the edited
+  lines with context.
+- `git_diff` takes `base` (the branch since it forked from a branch, tag or
+  commit) and `stat` (the per-file summary).
+- Bundled skill `code-review`: scope the change, read each hunk in context,
+  verify a finding before reporting it, report by severity with `path:line`.
+
+### Changed
+- **`grep_search` and `glob_search` skip `.git`, `node_modules`, virtualenvs,
+  caches and `.gitignore`'d paths.** A search from the root of a large
+  checkout took minutes and returned copies of a file from other worktrees.
+  Pass `include_ignored=true`, or aim the search at the directory, to search
+  them.
+- **`read_file` returns at most 2000 lines per call** unless `limit` is given,
+  and says which lines of how many it showed.
+- **`edit_file` and `write_file` refuse an existing file the session has not
+  read**, or one that changed on disk since. The error tells the model to read
+  it again.
+
 ### Fixed
 - **Auto no longer asks about a program named by a variable the line sets
   first**: `P=/path/to/python; for q in a b; do $P script.py "$q"; done` is
