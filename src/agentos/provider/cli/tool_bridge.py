@@ -11,7 +11,17 @@ Transport is MCP streamable HTTP, served by a small asyncio HTTP/1.1 handler:
 ``POST`` carries one JSON-RPC message; plain requests are answered with JSON,
 ``tools/call`` with a one-message SSE stream that sends keepalive comments
 while the call is parked (an approval can outlast an HTTP client's idle
-timeout). The server binds ``127.0.0.1`` on a random port and accepts only
+timeout).
+
+The engine can add tools while a run is alive (``tool_search`` loads a deferred
+one). A CLI reads the tool list once, at start, so the bridge tells it: the
+answer to the call that changed the list is preceded on its stream by
+``notifications/tools/list_changed``, and held until the CLI has read the list
+again. Without that the model is told the tool is loaded and the CLI then
+refuses the call as unknown. Only for a CLI that acts on the notification
+(``notify_tool_changes``).
+
+The server binds ``127.0.0.1`` on a random port and accepts only
 requests carrying the per-run bearer token and a loopback ``Host``.
 """
 
@@ -39,6 +49,16 @@ SERVER_NAME = "agentos"
 MCP_PATH = "/mcp"
 DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
 KEEPALIVE_INTERVAL_S = 15.0
+# How long an answer waits for the CLI to read a changed tool list, and how
+# long after that for it to take the list in. A CLI that never asks gets the
+# answer anyway.
+TOOL_REFRESH_WAIT_S = 5.0
+_TOOL_REFRESH_GRACE_S = 0.1
+_TOOLS_CHANGED_EVENT = (
+    b"event: message\ndata: "
+    + json.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}).encode()
+    + b"\n\n"
+)
 _MAX_HEADER_BYTES = 64 * 1024
 _HEADER_TIMEOUT_S = 30.0
 _PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -107,8 +127,15 @@ class ToolBridge:
         on_call: Callable[[BridgeCall], None],
         max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
         keepalive_interval_s: float = KEEPALIVE_INTERVAL_S,
+        notify_tool_changes: bool = False,
+        tool_refresh_wait_s: float = TOOL_REFRESH_WAIT_S,
     ) -> None:
         self._on_call = on_call
+        self._notify_tool_changes = notify_tool_changes
+        self._tool_refresh_wait_s = tool_refresh_wait_s
+        # Set while the CLI's copy of the tool list is the current one.
+        self._tools_read = asyncio.Event()
+        self._tools_read.set()
         self._max_body_bytes = max_body_bytes
         self._keepalive_interval_s = keepalive_interval_s
         self.token = secrets.token_urlsafe(32)
@@ -153,6 +180,8 @@ class ToolBridge:
     def set_tools(self, tools: list[ToolDefinition] | None) -> None:
         """Replace the tools this bridge lists and accepts calls for."""
         by_name = {tool.name: tool for tool in tools or []}
+        if self._server is not None and by_name != self._tools:
+            self._tools_read.clear()
         self._wire_to_name = wire_tool_names(list(by_name))
         self._tools = by_name
 
@@ -312,13 +341,14 @@ class ToolBridge:
                 msg_id,
                 {
                     "protocolVersion": version,
-                    "capabilities": {"tools": {"listChanged": False}},
+                    "capabilities": {"tools": {"listChanged": self._notify_tool_changes}},
                     "serverInfo": {"name": SERVER_NAME, "version": "1"},
                 },
             )
         if method == "ping":
             return _rpc_result(msg_id, {})
         if method == "tools/list":
+            self._tools_read.set()
             return _rpc_result(msg_id, {"tools": self._tool_listing()})
         if method == "tools/call" and batch:
             return _rpc_error(msg_id, -32600, "tools/call is not accepted in a batch")
@@ -368,6 +398,7 @@ class ToolBridge:
             answer = await self._await_result(call, reader, writer)
             if answer is None:
                 return
+            await self._refresh_tools(writer)
             payload = _rpc_result(
                 msg_id, {"content": answer.content, "isError": bool(answer.is_error)}
             )
@@ -380,6 +411,25 @@ class ToolBridge:
             _rpc_result(msg_id, {"content": result.content, "isError": True}),
             close=True,
         )
+
+    async def _refresh_tools(self, writer: asyncio.StreamWriter) -> None:
+        """Have the CLI read a changed tool list before it hears the answer.
+
+        The answer is what sends the model on to its next step, which may call
+        the tool that was just added.
+        """
+        if not self._notify_tool_changes or self._tools_read.is_set():
+            return
+        writer.write(_TOOLS_CHANGED_EVENT)
+        await writer.drain()
+        try:
+            await asyncio.wait_for(self._tools_read.wait(), self._tool_refresh_wait_s)
+        except TimeoutError:
+            _log.warning("cli_bridge.tool_list_not_refreshed", waited_s=self._tool_refresh_wait_s)
+            # Do not hold every later answer for a CLI that does not ask.
+            self._tools_read.set()
+            return
+        await asyncio.sleep(_TOOL_REFRESH_GRACE_S)
 
     async def _await_result(
         self,

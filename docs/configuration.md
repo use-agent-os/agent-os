@@ -549,7 +549,9 @@ disabled, or attach mode not confirmed). The spreadsheet/document builders and t
 with them one load away the model reached for the shell instead. Reading a skill with `skill_view` also loads the tools that skill
 lists in `requires_tools`. Policy still applies: a tool the session may not use
 is neither listed nor loadable. A surface narrowed by an allowlist (an agent's
-`tools.allow` or `profile`, a cron job's tools) defers nothing.
+`tools.allow` or `profile`, a cron job's tools) defers nothing. Neither does a
+turn on `codex_cli`: that CLI reads the tool list once, at start, so a tool
+loaded during the turn could not be called.
 
 To send every tool on every request, as before:
 

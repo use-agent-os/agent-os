@@ -593,7 +593,8 @@ enabled = true
 # browser, x_search, http_request, ...) out of each request.
 # The model loads the ones a task needs with the tool_search tool; they stay
 # loaded for the rest of the session. Set false to send every tool on every
-# request. A surface narrowed by an allowlist or profile defers nothing.
+# request. A surface narrowed by an allowlist or profile defers nothing, and
+# neither does a turn on codex_cli (it cannot take a new tool mid-turn).
 defer_loading = true
 
 # Ask the model for several independent tool calls in one response

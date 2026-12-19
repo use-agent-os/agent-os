@@ -67,6 +67,7 @@ class ClaudeCliBackend:
     default_command = "claude"
     auth_status_args: tuple[str, ...] = ("auth", "status")
     login_hint = "claude auth login"
+    refreshes_tools = True
 
     def build_launch(self, request: RunRequest) -> Launch:
         scratch = Path(request.scratch_dir)

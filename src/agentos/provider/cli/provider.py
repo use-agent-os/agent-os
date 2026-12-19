@@ -63,6 +63,17 @@ def backend_for(provider_id: str) -> CliBackend:
         raise ValueError(f"not a CLI provider: {provider_id!r}") from exc
 
 
+def tools_fixed_for_turn(provider_id: str) -> bool:
+    """True when *provider_id* runs a CLI that cannot take a new tool mid-turn.
+
+    Such a CLI reads the tool list when it starts and never again, so a tool
+    ``tool_search`` loads during the turn would be refused as unknown. The
+    engine gives it every tool up front instead.
+    """
+    factory = _BACKENDS.get(str(provider_id or "").strip().lower())
+    return factory is not None and not factory().refreshes_tools
+
+
 def resolve_command(backend: CliBackend, settings: CliProviderSettings) -> str | None:
     """Absolute path of the CLI binary, or ``None`` when it is not installed."""
     command = settings.command or backend.default_command

@@ -138,7 +138,11 @@ class LiveRun:
     async def open_bridge(self, tools: list[ToolDefinition] | None) -> ToolBridge | None:
         if not tools:
             return None
-        self._bridge = ToolBridge(tools, on_call=self._on_bridge_call)
+        self._bridge = ToolBridge(
+            tools,
+            on_call=self._on_bridge_call,
+            notify_tool_changes=self.backend.refreshes_tools,
+        )
         await self._bridge.start()
         return self._bridge
 

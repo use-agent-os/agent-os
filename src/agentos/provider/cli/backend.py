@@ -213,6 +213,9 @@ class CliBackend(Protocol):
     # ``<command> <args>`` that exits 0 only when the CLI is logged in.
     auth_status_args: tuple[str, ...]
     login_hint: str
+    # Whether the CLI reads the tool list again when told it changed. One that
+    # does not is given every tool up front (``tools_fixed_for_turn``).
+    refreshes_tools: bool
 
     def child_env(
         self, settings: CliProviderSettings, extra: dict[str, str] | None = None

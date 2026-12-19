@@ -11,6 +11,8 @@ The plan is the last line of the prompt that is a JSON object with a
 - ``{"say": "text"}``          assistant text
 - ``{"think": "text"}``        reasoning text
 - ``{"call": [{"name": ..., "args": {...}}, ...]}``  call bridge tools
+- ``{"strict_tools": true}``  from here on refuse a tool that is not on the
+  list read from the bridge, as the real CLIs do
 - ``{"say_results": true}``    assistant text quoting every tool result so far
 - ``{"fail": "message"}``      end the turn with the dialect's error event
 - ``{"exit": 3, "stderr": "..."}``  die without finishing the turn
@@ -92,11 +94,17 @@ def find_plan(prompt: str) -> list[dict]:
 class Mcp:
     """Minimal MCP streamable-HTTP client."""
 
-    def __init__(self, url: str, token: str) -> None:
+    def __init__(self, url: str, token: str, *, refreshes_tools: bool = False) -> None:
         self.url = url
         self.token = token
         self._next_id = 0
         self.tools: list[str] = []
+        # Claude Code reads the list again on ``notifications/tools/list_changed``;
+        # Codex ignores it.
+        self.refreshes_tools = refreshes_tools
+        # Like the real CLIs: a tool that is not on the list it read is refused
+        # without asking the server.
+        self.strict = False
 
     def _post(self, payload: dict) -> dict | None:
         request = urllib.request.Request(
@@ -114,8 +122,16 @@ class Mcp:
             if "text/event-stream" in content_type:
                 for raw in response:
                     line = raw.decode("utf-8").rstrip("\r\n")
-                    if line.startswith("data:"):
-                        return json.loads(line[5:].strip())
+                    if not line.startswith("data:"):
+                        continue
+                    message = json.loads(line[5:].strip())
+                    if "id" in message:
+                        return message
+                    if (
+                        message.get("method") == "notifications/tools/list_changed"
+                        and self.refreshes_tools
+                    ):
+                        self.list_tools()
                 return None
             body = response.read()
             return json.loads(body) if body else None
@@ -137,10 +153,16 @@ class Mcp:
             },
         )
         self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self.list_tools()
+
+    def list_tools(self) -> None:
         listing = self.request("tools/list", {}).get("result", {})
         self.tools = [tool["name"] for tool in listing.get("tools", [])]
 
     def call(self, name: str, args: dict, meta: dict | None = None) -> dict:
+        if self.strict and name not in self.tools:
+            text = f"No such tool available: {name}"
+            return {"content": [{"type": "text", "text": text}], "isError": True}
         params: dict = {"name": name, "arguments": args}
         if meta:
             params["_meta"] = meta
@@ -190,7 +212,11 @@ def run_claude(argv: list[str]) -> int:
     mcp_file = flag_value(argv, "--mcp-config")
     if mcp_file:
         server = json.load(open(mcp_file, encoding="utf-8"))["mcpServers"]["agentos"]
-        mcp = Mcp(server["url"], server["headers"]["Authorization"].split(" ", 1)[1])
+        mcp = Mcp(
+            server["url"],
+            server["headers"]["Authorization"].split(" ", 1)[1],
+            refreshes_tools=True,
+        )
         mcp.connect()
 
     record(
@@ -285,6 +311,9 @@ def run_claude(argv: list[str]) -> int:
             say("text", "results: " + " ; ".join(results))
         elif "unannounced" in step:
             announce = False
+        elif "strict_tools" in step:
+            assert mcp is not None
+            mcp.strict = True
         elif "call" in step:
             assert mcp is not None, "plan calls a tool but no MCP server was configured"
             calls = [(f"toolu_{uuid.uuid4().hex[:12]}", c) for c in step["call"]]
@@ -423,6 +452,9 @@ def run_codex(argv: list[str]) -> int:
             item("item.completed", {"id": next_id(), "type": "agent_message", "text": text})
         elif "unannounced" in step:
             announce = False
+        elif "strict_tools" in step:
+            assert mcp is not None
+            mcp.strict = True
         elif "call" in step:
             assert mcp is not None, "plan calls a tool but no MCP server was configured"
             for call in step["call"]:

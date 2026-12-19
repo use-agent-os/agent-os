@@ -518,6 +518,32 @@ def test_tools_that_change_the_loaded_set_run_alone() -> None:
     assert resolve_tool_concurrency(search.spec, {}).mode == "exclusive"
 
 
+@pytest.mark.parametrize(
+    ("provider_id", "deferred_expected"),
+    [("", True), ("openai", True), ("claude_cli", True), ("codex_cli", False)],
+)
+def test_a_provider_that_cannot_take_a_tool_mid_turn_gets_them_all(
+    provider_id: str, deferred_expected: bool
+) -> None:
+    """Codex reads the tool list once, at start: a tool loaded during the turn
+    would be refused as unknown, so nothing is deferred for it."""
+    registry = _registry()
+    assert (
+        surface_for_turn(registry, _ctx(), provider_id=provider_id) is not None
+    ) is deferred_expected
+
+    runner = TurnRunner(
+        provider_selector=SimpleNamespace(primary_provider_id=provider_id),
+        tool_registry=registry,
+        session_manager=object(),
+        config=SimpleNamespace(tools=ToolsConfig()),
+    )
+    names = _names(runner._build_tools(_ctx())[0])
+    assert ("voice_maker" not in names) is deferred_expected
+    assert (TOOL_SEARCH_NAME in names) is deferred_expected
+    assert bool(deferred_tool_names(SESSION)) is deferred_expected
+
+
 def test_disabled_tools_clear_a_stale_surface() -> None:
     registry = _registry()
     assert DeferredToolSurface.build(registry, _ctx()) is not None
@@ -535,6 +561,19 @@ def test_disabled_tools_clear_a_stale_surface() -> None:
     assert deferred_tool_names(SESSION) == []
     tools, deferred_names = prompt_tool_names(defs, SESSION)
     assert (tools, deferred_names) == ([], {})
+
+
+@pytest.mark.parametrize(("provider_id", "deferring"), [("openai", True), ("codex_cli", False)])
+def test_agentos_context_prices_what_the_provider_is_sent(
+    monkeypatch: pytest.MonkeyPatch, provider_id: str, deferring: bool
+) -> None:
+    from agentos.cli import context_cmd
+    from agentos.gateway.config import GatewayConfig
+
+    config = SimpleNamespace(tools=ToolsConfig(), llm=SimpleNamespace(provider=provider_id))
+    monkeypatch.setattr(GatewayConfig, "load", classmethod(lambda cls: config))
+
+    assert context_cmd._defer_loading_configured() is deferring
 
 
 def test_agentos_context_honours_defer_loading(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -5225,6 +5225,7 @@ class TurnRunner:
             ctx,
             config=self._config,
             session_manager=self._session_manager,
+            provider_id=str(getattr(self._provider_selector, "primary_provider_id", "") or ""),
         )
         tool_defs = (
             deferred_surface.tool_definitions()

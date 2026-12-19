@@ -28,6 +28,7 @@ from cli_provider_helpers import (
 from agentos.provider import StopReason
 from agentos.provider.cli import CliProvider, live_run_count
 from agentos.provider.cli import runs as runs_module
+from agentos.provider.cli.provider import tools_fixed_for_turn
 from agentos.provider.cli.sessions import SessionBindingStore
 from agentos.provider.failures import ProviderFailureKind, classify_provider_error
 from agentos.provider.types import (
@@ -36,6 +37,8 @@ from agentos.provider.types import (
     ContentBlockText,
     ContentBlockToolResult,
     Message,
+    ToolDefinition,
+    ToolInputSchema,
 )
 
 pytestmark = pytest.mark.parametrize("provider_id", DIALECTS)
@@ -616,3 +619,47 @@ async def test_results_for_another_providers_run_start_a_new_run(
     assert "<conversation_history>" in takeover["prompt"]
     assert "[result of `echo`]" in takeover["prompt"]
     assert live_run_count() == 0
+
+
+LATE_TOOL = ToolDefinition(
+    name="late", description="Loaded mid-turn.", input_schema=ToolInputSchema()
+)
+
+
+async def test_a_tool_added_during_the_turn(
+    provider_id: str, make_provider: Callable[..., CliProvider]
+) -> None:
+    """``tool_search`` adds a tool while the CLI is alive. Claude Code is told
+    and reads the list again; Codex keeps the list it started with, which is
+    why the engine defers nothing for it (``tools_fixed_for_turn``)."""
+    provider = make_provider(provider_id)
+    messages = [
+        Message(
+            role="user",
+            content=plan(
+                {"strict_tools": True},
+                {"call": [{"name": "echo", "args": {"text": "load it"}}]},
+                {"call": [{"name": "late", "args": {}}]},
+                {"say_results": True},
+            ),
+        )
+    ]
+    tools = list(ECHO_TOOLS)
+
+    first = await chat_step(provider, messages, tools=tools, config=_session("late"))
+    assert [c.tool_name for c in first.tool_calls] == ["echo"]
+    append_assistant(messages, first)
+    append_results(messages, first, ["loaded late"])
+    tools.append(LATE_TOOL)
+    second = await chat_step(provider, messages, tools=tools, config=_session("late"))
+
+    assert tools_fixed_for_turn(provider_id) is (provider_id == "codex_cli")
+    if provider_id == "codex_cli":
+        assert second.tool_calls == []
+        assert "No such tool available: late" in second.text
+        return
+    assert [c.tool_name for c in second.tool_calls] == ["late"]
+    append_assistant(messages, second)
+    append_results(messages, second, ["LATE RAN"])
+    third = await chat_step(provider, messages, tools=tools, config=_session("late"))
+    assert third.text == "results: loaded late ; LATE RAN"
