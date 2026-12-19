@@ -43,6 +43,9 @@ What each mode does with each kind of action:
 in the web console or desktop app, by push notification, or with buttons in
 [your own direct message](#your-own-direct-message).
 
+See also: the trading engine's own spending limits and order approvals, in
+[Does the agent hold my keys? Spending limits and local signing](keys-and-spending-limits.md).
+
 ### What Ask covers
 
 Ask asks before the agent changes a file or runs a command that is not
@@ -125,7 +128,11 @@ the command line:
   whose program is written in the command (`python3 -c '…'`, `bash -c '…'`,
   `node -e`, `perl -e`, `ruby -e`, a heredoc) is not this:
   `curl -o a.json … ; python3 -c 'json.load(open("a.json"))'` reads the
-  download as data and runs unasked.
+  download as data and runs unasked. A `|` quoted in an argument of a
+  program that reads it as data (`grep`, `rg`, `ag`, `ack`, `echo`,
+  `printf`, `jq`) is not a pipe: `grep "a\|bash -c" f` runs unasked. A
+  quoted pipe another program may run (`bash -c`, `eval`, `ssh`, `awk`,
+  `sed`, or `$(…)` inside double quotes) still asks.
 - **Disks:** `dd of=`, `mkfs`, `wipefs`, `diskutil erase…`.
 - **Infrastructure:** `terraform|tofu|pulumi|cdk destroy` (and `apply
   -destroy`; a `plan -destroy` only plans), `kubectl delete`,
@@ -1294,7 +1301,10 @@ For contributors. The design in one place:
   the device nodes that hold nothing (`/dev/null`, `/dev/zero`,
   `/dev/random`, `/dev/urandom`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr`,
   `/dev/tty`, `/dev/fd/N`) are not, however a command names them
-  (`> /dev/null`, `curl -o /dev/null`, `--log /dev/stderr`).
+  (`> /dev/null`, `curl -o /dev/null`, `--log /dev/stderr`). A listed path
+  is matched where it starts a path, not inside a longer one: `projects/dev`,
+  `./dev` and `R=/repo; ls $R/dev` are not `/dev`. A variable the command
+  does not assign may be unset, so `$UNSET/dev` and `../dev` still count.
 - **Why it asked.** Every approval it queues logs `shell_approval_requested`
   with the class (`irreversible`, `secret`, ...), the reason shown on the
   card (a protected path names its marker) and, for a command that cannot be
