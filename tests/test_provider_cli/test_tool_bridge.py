@@ -298,3 +298,101 @@ def test_wire_names_are_safe_unique_and_reversible() -> None:
     for wire in mapping:
         assert len("mcp__agentos__" + wire) <= 64
         assert all(c.isalnum() or c in "_-" for c in wire)
+
+
+# -- a tool list that changes while the run is alive -------------------------
+
+LATE = ToolDefinition(name="late", description="Loaded mid-turn.", input_schema=ToolInputSchema())
+_CHANGED = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+
+
+@pytest.fixture
+async def notifying() -> Any:
+    calls: list[BridgeCall] = []
+    instance = ToolBridge(
+        TOOLS,
+        on_call=calls.append,
+        keepalive_interval_s=60,
+        notify_tool_changes=True,
+        tool_refresh_wait_s=0.2,
+    )
+    instance.calls = calls  # type: ignore[attr-defined]
+    await instance.start()
+    yield instance
+    await instance.close()
+
+
+async def _open_call(bridge: ToolBridge) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Send a ``tools/call`` and return the open stream, parked."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", bridge.port)
+    body = json.dumps(_rpc("tools/call", {"name": "echo", "arguments": {"text": "x"}})).encode()
+    writer.write(
+        (
+            f"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{bridge.port}\r\n"
+            f"Authorization: Bearer {bridge.token}\r\nContent-Length: {len(body)}\r\n\r\n"
+        ).encode()
+        + body
+    )
+    await reader.readuntil(b"\r\n\r\n")
+    while not bridge.calls:  # type: ignore[attr-defined]
+        await asyncio.sleep(0)
+    return reader, writer
+
+
+async def _next_message(reader: asyncio.StreamReader) -> dict[str, Any]:
+    event = (await reader.readuntil(b"\n\n")).decode()
+    return json.loads(next(line for line in event.splitlines() if line.startswith("data:"))[5:])
+
+
+async def test_only_a_bridge_that_notifies_says_so(bridge: ToolBridge, notifying: Any) -> None:
+    for instance, expected in ((bridge, False), (notifying, True)):
+        _, _, data = await _http(instance, body=_rpc("initialize"))
+        assert json.loads(data)["result"]["capabilities"] == {"tools": {"listChanged": expected}}
+
+
+async def test_a_changed_tool_list_is_read_before_the_answer(notifying: Any) -> None:
+    """The answer sends the model on to its next step, which may call the tool
+    that was just added: a CLI that still holds the old list refuses it."""
+    reader, writer = await _open_call(notifying)
+    (call,) = notifying.calls
+    notifying.set_tools([*TOOLS, LATE])
+    call.resolve(BridgeResult(content=[{"type": "text", "text": "loaded"}]))
+
+    assert await _next_message(reader) == _CHANGED
+    answer = asyncio.ensure_future(_next_message(reader))
+    await asyncio.sleep(0.05)
+    assert not answer.done()  # held until the CLI has read the list
+
+    _, _, data = await _http(notifying, body=_rpc("tools/list"))
+    assert [t["name"] for t in json.loads(data)["result"]["tools"]][-1] == "late"
+    assert (await answer)["result"]["content"][0]["text"] == "loaded"
+    writer.close()
+
+
+async def test_a_cli_that_never_reads_the_list_still_gets_its_answers(notifying: Any) -> None:
+    reader, writer = await _open_call(notifying)
+    notifying.set_tools([*TOOLS, LATE])
+    notifying.calls[0].resolve(BridgeResult(content=[{"type": "text", "text": "one"}]))
+
+    assert await _next_message(reader) == _CHANGED
+    assert (await _next_message(reader))["result"]["content"][0]["text"] == "one"
+    writer.close()
+
+    # The next answer is not held again for the same change.
+    reader, writer = await _open_call(notifying)
+    notifying.calls[1].resolve(BridgeResult(content=[{"type": "text", "text": "two"}]))
+    assert (await _next_message(reader))["result"]["content"][0]["text"] == "two"
+    writer.close()
+
+
+@pytest.mark.parametrize("change", [True, False], ids=["silent-bridge", "same-list"])
+async def test_no_notification_without_a_reason(
+    bridge: ToolBridge, notifying: Any, change: bool
+) -> None:
+    instance = bridge if change else notifying
+    reader, writer = await _open_call(instance)
+    instance.set_tools([*TOOLS, LATE] if change else list(TOOLS))
+    instance.calls[0].resolve(BridgeResult(content=[{"type": "text", "text": "plain"}]))
+
+    assert (await _next_message(reader))["result"]["content"][0]["text"] == "plain"
+    writer.close()

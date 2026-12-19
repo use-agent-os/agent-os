@@ -23,9 +23,11 @@ def _defer_loading_configured() -> bool:
 
     try:
         from agentos.gateway.config import GatewayConfig
-        from agentos.tools.deferred import defer_loading_enabled
+        from agentos.tools.deferred import defer_loading_enabled, tools_fixed_for_turn
 
-        return defer_loading_enabled(GatewayConfig.load())
+        config = GatewayConfig.load()
+        # A provider that cannot take a new tool mid-turn is sent them all.
+        return defer_loading_enabled(config) and not tools_fixed_for_turn(config.llm.provider)
     except Exception:  # noqa: BLE001 - an unreadable config keeps the default
         return True
 

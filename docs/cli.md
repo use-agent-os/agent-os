@@ -2327,7 +2327,8 @@ for the session, so narrowing it does not disturb the prompt cache. `--top <n>`
 leaves out deferred tools (`tools.defer_loading`, on by default): the long tail
 the model loads on demand through `tool_search`, which the command counts on
 its own line. `agentos config set tools.defer_loading false` sends every tool
-on every request again.
+on every request again. With `llm.provider = "codex_cli"` nothing is deferred
+whatever the setting, and the command prices that.
 
 Two turn-speed switches, both on by default. The first stops asking
 api.openai.com and OpenRouter for parallel tool calls; the second keeps each

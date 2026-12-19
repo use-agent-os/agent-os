@@ -104,6 +104,8 @@ class CodexCliBackend:
     default_command = "codex"
     auth_status_args: tuple[str, ...] = ("login", "status")
     login_hint = "codex login"
+    # Codex reads the tool list at start and ignores a change notification.
+    refreshes_tools = False
 
     def build_launch(self, request: RunRequest) -> Launch:
         scratch = Path(request.scratch_dir)

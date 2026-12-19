@@ -153,6 +153,10 @@ with its own tools. Here the CLI answers as the model of the AgentOS agent:
   any other: tool policy, approvals, hooks, sandbox, transcript. The result
   goes back to the same CLI process, which was waiting, and it carries on.
   Each tool call the CLI makes is one model step in the transcript.
+- [Deferred tools](configuration.md#deferred-tools): a CLI reads the tool list
+  once, when it starts. Claude Code is told when `tool_search` adds a tool and
+  reads the list again, so the tool can be called in the same turn. Codex
+  ignores that notice, so a `codex_cli` turn is given every tool up front.
 - Follow-up turns resume the CLI's own session, so only the new message is
   sent. A gateway restart does not change that. After a turn that failed or
   was cancelled, a compaction, an edited or forked history, a model change,

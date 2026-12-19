@@ -39,6 +39,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   read as that path, so running a skill's script in a loop runs unasked. Any
   line that could change the variable, or that sets it to anything but a plain
   absolute path, still asks.
+- **A tool loaded with `tool_search` can be called in the same turn on the
+  subscription CLI providers.** Both CLIs read the tool list once, at start, so
+  `x_search`, `http_request` and every other deferred tool was refused as
+  unknown right after `tool_search` reported it loaded; a subagent, which has
+  one turn, never reached them. On `claude_cli` the CLI is now told when the
+  list changes and reads it again before it gets the `tool_search` result. On
+  `codex_cli`, which ignores that notice, nothing is deferred: a request
+  carries every tool, as with `tools.defer_loading = false`.
 
 ## [2026.12.19] - 2026-12-19
 

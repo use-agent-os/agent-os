@@ -581,14 +581,16 @@ def surface_for_turn(
     *,
     config: Any = None,
     session_manager: Any = None,
+    provider_id: str = "",
 ) -> DeferredToolSurface | None:
     """Build the turn's surface, or ``None`` to send every tool as before.
 
     ``None`` when ``tools.defer_loading`` is off, there is no tool context or
-    session, or the session's policy leaves nothing to defer.
+    session, the session's policy leaves nothing to defer, or the turn runs on
+    a provider that cannot take a new tool mid-turn (*provider_id*).
     """
 
-    if ctx is None or not defer_loading_enabled(config):
+    if ctx is None or not defer_loading_enabled(config) or tools_fixed_for_turn(provider_id):
         forget_surface(ctx.session_key if ctx is not None else None)
         return None
     key = _key(ctx.session_key)
@@ -600,6 +602,15 @@ def surface_for_turn(
         else None
     )
     return DeferredToolSurface.build(registry, ctx, persist=persist)
+
+
+def tools_fixed_for_turn(provider_id: str) -> bool:
+    """True when a turn on *provider_id* cannot be given a tool once it has started."""
+    if not provider_id:
+        return False
+    from agentos.provider.cli import provider as cli_provider
+
+    return cli_provider.tools_fixed_for_turn(provider_id)
 
 
 def forget_surface(session_key: str | None) -> None:
@@ -665,4 +676,5 @@ __all__ = [
     "summarize_description",
     "surface_for",
     "surface_for_turn",
+    "tools_fixed_for_turn",
 ]
