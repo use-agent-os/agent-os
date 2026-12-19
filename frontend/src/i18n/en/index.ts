@@ -27,6 +27,7 @@ import { webSession } from './webSession'
 import { webSetAccess } from './webSetAccess'
 import { webSetCapabilities } from './webSetCapabilities'
 import { webSetConfig } from './webSetConfig'
+import { webSetLearning } from './webSetLearning'
 import { webSetSystem } from './webSetSystem'
 import { webSettings } from './webSettings'
 import { webSetup } from './webSetup'
@@ -79,6 +80,7 @@ export const en = {
   webSetAccess,
   webSetCapabilities,
   webSetConfig,
+  webSetLearning,
   webSetSystem,
   webSettings,
   webSetup,

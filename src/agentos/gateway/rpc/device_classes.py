@@ -171,6 +171,8 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "goal.get",
         "health",
         "last-heartbeat",
+        # Reads the owner's learned preferences; deciding one is signed.
+        "learning.preferences.list",
         "logs.status",
         "logs.tail",
         "logs.trace",
@@ -387,6 +389,8 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
 _DEVICE_SIGNED: frozenset[str] = frozenset(
     {
         "devices.pair.mint",
+        # Turns on learning, or changes what reaches the owner's system context.
+        "learning.preferences.update",
         "trading.bracket.approve",
         "trading.bracket.resume",
         "trading.dca.approve",
@@ -512,6 +516,7 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "goal.get",
         "health",
         "last-heartbeat",
+        "learning.preferences.list",
         "logs.status",
         "logs.tail",
         "logs.trace",
@@ -698,6 +703,9 @@ _BROWSER_SIGNED: frozenset[str] = frozenset(
         "exec.approvals.node.set",
         "exec.approvals.set",
         "gateway.restart",
+        # Consent to learning, and what an accepted preference adds to the
+        # owner's system context.
+        "learning.preferences.update",
         "mcp.connect",
         "mcp.oauth.clear",
         "mcp.oauth.complete",
