@@ -19,7 +19,8 @@ the owner". :func:`mode_for_elevation` and :func:`elevation_for_mode` are the
 only place that mapping lives. The public vocabulary (config, CLI, slash
 commands, UI) is :data:`PUBLIC_MODES` and nothing else.
 
-This module imports nothing from the rest of AgentOS, so config models, the
+This module imports nothing from the rest of AgentOS but its Windows reading
+(:mod:`agentos.permission_modes_windows`, which imports nothing), so config models, the
 CLI and the tools layer can all use it.
 """
 
@@ -33,6 +34,19 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any, Literal, NoReturn
+
+from agentos import permission_modes_windows
+from agentos.permission_modes_windows import (
+    MAX_INVOCATIONS as _MAX_WINDOWS_INVOCATIONS,
+)
+from agentos.permission_modes_windows import (
+    TEXT_FILTERS as _WINDOWS_TEXT_FILTERS,
+)
+from agentos.permission_modes_windows import (
+    invokes_windows_shell,
+    names_windows_shell,
+    windows_rule,
+)
 
 
 class PermissionMode(StrEnum):
@@ -1955,6 +1969,10 @@ class _Reading:
     #: The top-level line is input a running shell is still reading: a
     #: heredoc it leaves open may yet get its delimiter line.
     unfinished: bool = False
+    #: Each ``cmd``/``powershell``/``pwsh`` run where a command starts, or by
+    #: a program that may run its arguments: its words, and whether a pipe or
+    #: ``<`` feeds it (:func:`agentos.permission_modes_windows.windows_rule`).
+    windows_invocations: list[tuple[list[str], bool]] = field(default_factory=list)
     #: ``find -exec``-like clauses read so far (:func:`_exec_clauses`).
     exec_clauses: int = 0
     #: How the top-level line reads a word-initial ``#``: ``"always"`` and
@@ -2329,12 +2347,33 @@ def _check_shell_in_arguments(
     or one in a command with a heredoc or here-string (``flock x sh <<E``), is
     read as that shell, and a shell or interpreter name in a command whose
     standard input is a pipe or redirect cannot be read: its program may be
-    that input. A program that only filters text
-    (:data:`_TEXT_FILTERS`: ``ps aux | grep bash``) runs nothing it names.
+    that input. A ``cmd``, ``powershell`` or ``pwsh`` named there is kept to
+    be read as Windows reads it (:attr:`_Reading.windows_invocations`). A
+    program that only filters text (:data:`_TEXT_FILTERS`: ``ps aux | grep
+    bash``) runs nothing it names; nor, for the Windows shells it names, does
+    one ``cmd.exe`` runs on a Windows host (:func:`_is_windows_text_filter`).
     """
     if _program_name(words[0]) in _TEXT_FILTERS:
         return
+    # ``dir | findstr cmd`` on Windows: text, not a Windows shell it runs.
+    # GNU ``find`` (Git's ``usr/bin``) on a Windows host still runs what ``-exec`` names.
+    filters = _is_windows_text_filter(words[0], depth) and not any(
+        word.text.lower() in _FIND_RUNS for word in words[1:]
+    )
+    # Every nested ``find -exec`` / ``fd -x`` clause is read again from here,
+    # so the per-word Windows checks below run only when a word could need
+    # them (:func:`_may_start_windows_shell`): a line of plain words stays
+    # as cheap as it was before they were added.
+    skip_windows = filters or not _may_start_windows_shell(words[1:])
     for index in range(1, len(words)):
+        if skip_windows:
+            pass
+        elif names_windows_shell(words[index].text):
+            # ``find -exec cmd.exe /c …``: read as ``cmd.exe`` reads it.
+            _record_windows_invocation(words[index:], cmd, reading)
+        elif _COMMAND_STRING.search(words[index].text):
+            # ``su -c '…'``, ``tmux new '…'``, ``watch '…'``: a line it may run.
+            _read_windows_invocations_in(words[index], depth, reading)
         if _shell_name(words[index]) is None:
             if cmd.stdin_unknown and _INTERPRETER.fullmatch(_program_name(words[index])):
                 reading.ask(_CANNOT_READ)
@@ -2349,6 +2388,90 @@ def _check_shell_in_arguments(
             _check_shell(words[index:], cmd, depth, reading)
         if inline or cmd.stdin_unknown:
             return  # a heredoc read, later shell names are still looked at
+
+
+def _is_windows_text_filter(word: _Word, depth: int) -> bool:
+    """Whether *word* is a Windows text filter (``findstr``, ``find``, ``clip``) ``cmd.exe`` runs.
+
+    Claim: on a Windows host the line itself (*depth* 0) is ``cmd.exe``'s,
+    whose ``find``/``findstr``/``more``/``sort``/``clip`` only read text, so
+    ``dir | findstr cmd`` runs no ``cmd``. Deeper, or on a POSIX host,
+    ``find`` is POSIX ``find``, which runs what ``-exec`` names; ``findstr``
+    and ``clip`` are Windows' own anywhere (through WSL too).
+    """
+    name = re.split(r"[\\/]", word.text)[-1].lower().removesuffix(".exe")
+    if name in ("findstr", "clip"):
+        return True  # Windows-only programs, the same through WSL
+    return not depth and permission_modes_windows.HOST_IS_WINDOWS and name in _WINDOWS_TEXT_FILTERS
+
+
+def _may_start_windows_shell(words: list[_Word]) -> bool:
+    """Whether :func:`_check_shell_in_arguments` could keep a Windows shell from *words*.
+
+    Claim: ``False`` only when no word is one :func:`names_windows_shell`
+    accepts (each of those holds ``cmd``, ``pwsh`` or ``powershell`` once
+    lowered) and none is a command string (:data:`_COMMAND_STRING`). Both
+    are tested on the words as the POSIX shell passes them, joined with a
+    NUL that neither test matches, so a split spelling (``c'm'd``) already
+    reads ``cmd`` here; one more match only costs the per-word checks.
+    """
+    joined = "\0".join(word.text for word in words)
+    lowered = joined.lower()
+    if "cmd" in lowered or "pwsh" in lowered or "powershell" in lowered:
+        return True
+    return _COMMAND_STRING.search(joined) is not None
+
+
+#: The options with which POSIX ``find`` runs a command; Windows' ``find`` takes none.
+_FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+
+#: An argument that may be a command line of its own: more than one word, or a statement.
+_COMMAND_STRING = re.compile(r"[\s;&|]")
+
+
+def _record_windows_invocation(words: list[_Word], cmd: _Command, reading: _Reading) -> None:
+    """Keep the ``cmd``/``powershell``/``pwsh`` *words* start with, to be read as Windows reads it.
+
+    Fed when a pipe, a redirect, a heredoc or a here-string is its standard
+    input (``cmd.exe <<E``): what it runs is then that input. Past one more
+    than :data:`~agentos.permission_modes_windows.MAX_INVOCATIONS`, which
+    already cannot be read, no more are kept, so a line of shell names costs
+    no more than that many copies.
+    """
+    if len(reading.windows_invocations) > _MAX_WINDOWS_INVOCATIONS:
+        return
+    fed = cmd.stdin_unknown or bool(cmd.inputs)
+    reading.windows_invocations.append(([word.text for word in words], fed))
+
+
+def _read_windows_invocations_in(word: _Word, depth: int, reading: _Reading) -> None:
+    """Keep each Windows shell the command line *word* starts where a command starts.
+
+    Claim: a program the reader does not know may run an argument as a
+    command line (``su -c``, ``sg``, ``tmux new``, ``watch``, ``script -c``,
+    ``expect -c 'spawn …'``). Only the Windows shells found are kept: the
+    rest of that line is not asked about here, so an argument that is only
+    text keeps its class unless a Windows shell starts a command in it.
+    """
+    if len(reading.windows_invocations) > _MAX_WINDOWS_INVOCATIONS:
+        return
+    if depth >= _MAX_PAYLOAD_DEPTH:
+        if invokes_windows_shell(word.text):
+            # Too deep to read: a Windows shell named there is kept as one
+            # whose input cannot be read, which asks.
+            reading.windows_invocations.append((["cmd"], True))
+        return
+    inner = _Reading()
+    try:
+        _read_line(word.text, depth + 1, inner, scratch_cleanup=False)
+    except _UnreadableError:
+        # Read only up to where it stopped (``find -exec`` with no ``;``):
+        # what was found is kept, and a Windows shell named in it, maybe in
+        # the part not read, is kept as one whose input cannot be read.
+        if invokes_windows_shell(word.text):
+            inner.windows_invocations.append((["cmd"], True))
+    room = _MAX_WINDOWS_INVOCATIONS + 1 - len(reading.windows_invocations)
+    reading.windows_invocations += inner.windows_invocations[:room]
 
 
 def _check_assignment(word: _Word, cmd: _Command, depth: int, reading: _Reading) -> None:
@@ -2576,6 +2699,8 @@ def _read_command(
     reading.started.append((core, env_filled_in))
     program = core[0]
     name = _program_name(program)
+    if names_windows_shell(program.text):
+        _record_windows_invocation(core, cmd, reading)
     if (
         program.unknown
         or (program.tilde and "/" not in program.text)
@@ -2797,7 +2922,14 @@ def _rule(command: str, unfinished: bool, comments: str) -> str | None:
     shown, separate = reading.text.rstrip(), reading.separate_lines.rstrip()
     if max(len(shown), len(separate)) > MAX_CLASSIFIED_COMMAND_CHARS:
         return "too long to classify"
-    return _pattern_rule(shown) or _pattern_rule(separate)
+    # ``cmd.exe`` and PowerShell (on Windows, or named on the line): it only adds.
+    return (
+        _pattern_rule(shown)
+        or _pattern_rule(separate)
+        or windows_rule(
+            command, pattern_rule=_pattern_rule, invocations=reading.windows_invocations
+        )
+    )
 
 
 def is_irreversible_command(
