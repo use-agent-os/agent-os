@@ -79,8 +79,9 @@ LOADED_STATE_PROVIDER = "portable"
 #: and calling them directly once they were in the request.
 #:
 #: Deferred: tools a typical turn does not touch and whose absence the model
-#: can always repair with one ``tool_search`` call. 35 names, all visible on a
-#: stock gateway, whose request drops from 74 to 40 schemas.
+#: can always repair with one ``tool_search`` call. 30 names, all visible on a
+#: stock gateway, whose request drops from 70 to 41 schemas (69 to 40 while
+#: ``browser`` is hidden for want of a binary or of the attach consent).
 #: ``test_deferred_tools`` pins these numbers.
 DEFERRED_BUILTIN_TOOLS: frozenset[str] = frozenset(
     {
@@ -107,9 +108,11 @@ DEFERRED_BUILTIN_TOOLS: frozenset[str] = frozenset(
         # Stopping another session's turn or taking back a queued message:
         # rare next to ``sessions_send``, which stays loaded and names it.
         "sessions_cancel",
-        # Niche integrations and admin.
+        # Niche integrations and admin. ``browser`` is not here: it is only
+        # visible once it is configured and installed, and a Claude Code CLI
+        # provider fixes its tool list when it starts, so a tool loaded
+        # mid-turn is refused there and a one-turn subagent never reaches it.
         "agents_list",
-        "browser",
         "env_list",
         # Image Flows: the user's saved node graphs, reached when they name one
         # or ask for an image, and the authoring tools that build and edit them.

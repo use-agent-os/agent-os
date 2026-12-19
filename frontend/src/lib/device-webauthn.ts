@@ -170,8 +170,13 @@ export async function pairPasskey(
           name,
           displayName: name,
         },
-        // ES256 only: the gateway verifies P-256 and nothing else.
-        pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+        // ES256 first. RS256 is for Windows Hello, which has no ES256 on a
+        // machine without a usable TPM or before Windows 11 22H2. The gateway
+        // verifies these two and nothing else.
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -7 },
+          { type: 'public-key', alg: -257 },
+        ],
         authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
         attestation: 'none',
         timeout: 110_000,

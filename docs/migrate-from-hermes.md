@@ -1,4 +1,6 @@
-# Migrate from Hermes Agent
+# Migrate from Hermes Agent to AgentOS
+
+Move your Hermes Agent home (~/.hermes) to AgentOS: persona, memory and skills are copied, crypto wallets are not, and your Hermes home is left in place.
 
 This guide moves an existing Hermes Agent home (`~/.hermes`) into AgentOS, step
 by step. It is a short walkthrough; [`../MIGRATION.md`](../MIGRATION.md) is the

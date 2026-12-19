@@ -35,12 +35,14 @@ import json
 import os
 import shutil
 import time
+from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from typing import Any
 
 import structlog
 
 from agentos.redact import redact_cdp_url
+from agentos.tools import browser_indicator
 from agentos.tools.env_passthrough import build_subprocess_env
 
 log = structlog.get_logger(__name__)
@@ -61,10 +63,12 @@ _active_enabled: bool = True
 _active_headless: bool = True
 _active_binary_path: str = ""
 _active_cdp_port: int = 0
+_active_attach_confirmed: bool = False
 _active_persist_profile: bool = False
 _active_session_ttl_minutes: int = DEFAULT_SESSION_TTL_MINUTES
 _active_max_sessions: int = DEFAULT_MAX_SESSIONS
 _active_allowed_domains: tuple[str, ...] = ()
+_active_tab_indicator: bool = True
 
 #: Cached binary resolution.
 _resolved_binary: str | None = None
@@ -75,7 +79,8 @@ def configure_browser(config: Any | None = None) -> None:
     """Apply a ``BrowserConfig``-shaped object to process-wide runtime state."""
     global _active_enabled, _active_headless, _active_binary_path, _active_cdp_port
     global _active_persist_profile, _active_session_ttl_minutes, _active_max_sessions
-    global _active_allowed_domains, _resolved_binary, _binary_resolved
+    global _active_allowed_domains, _active_tab_indicator, _resolved_binary, _binary_resolved
+    global _active_attach_confirmed
 
     def _get(name: str, default: Any) -> Any:
         if config is None:
@@ -91,6 +96,7 @@ def configure_browser(config: Any | None = None) -> None:
     _active_headless = bool(_get("headless", True))
     _active_binary_path = str(_get("binary_path", "")).strip()
     _active_cdp_port = int(_get("cdp_port", 0) or 0)
+    _active_attach_confirmed = bool(_get("attach_confirmed", False))
     _active_persist_profile = bool(_get("persist_profile", False))
     _active_session_ttl_minutes = max(
         1, int(_get("session_ttl_minutes", DEFAULT_SESSION_TTL_MINUTES))
@@ -98,6 +104,8 @@ def configure_browser(config: Any | None = None) -> None:
     _active_max_sessions = max(1, int(_get("max_sessions", DEFAULT_MAX_SESSIONS)))
     domains = _get("allowed_domains", ()) or ()
     _active_allowed_domains = tuple(str(d).strip().lower() for d in domains if str(d).strip())
+
+    _active_tab_indicator = bool(_get("tab_indicator", True))
 
     # Binary path may have changed; drop the resolution cache.
     _resolved_binary = None
@@ -248,10 +256,15 @@ def browser_available() -> bool:
 
     Called every time the tool surface is rebuilt (see
     :mod:`agentos.tools.policy_runtime`), so it stays local: enabled + a
-    resolvable binary. A broken binary surfaces as a call error, better than a
-    tool that vanishes mid-session.
+    resolvable binary, and in attach mode (``browser.cdp_port`` set) the
+    operator's ``browser.attach_confirmed`` consent. Without that consent every
+    call would be refused, so the tool is hidden instead; the operator's
+    browser view and ``agentos doctor`` name the setting. A broken binary
+    surfaces as a call error, better than a tool that vanishes mid-session.
     """
     if not _active_enabled:
+        return False
+    if _active_cdp_port > 0 and not _active_attach_confirmed:
         return False
     try:
         return resolve_binary() is not None
@@ -266,6 +279,11 @@ def is_attach_mode() -> bool:
 
 def configured_cdp_port() -> int:
     return _active_cdp_port
+
+
+def attach_confirmed() -> bool:
+    """Whether the operator consented to driving their own Chrome (attach mode)."""
+    return _active_attach_confirmed
 
 
 def persist_profile_enabled() -> bool:
@@ -284,6 +302,7 @@ def browser_doctor_status() -> dict[str, Any]:
         "binaryPresent": binary is not None,
         "binaryPath": binary or "",
         "attachMode": is_attach_mode(),
+        "attachConfirmed": _active_attach_confirmed,
         "cdpPort": _active_cdp_port,
         "installHint": _install_hint(),
     }
@@ -361,6 +380,8 @@ class BrowserSession:
     created_at: float = field(default_factory=time.time)
     last_used_at: float = field(default_factory=time.time)
     first_open_done: bool = False
+    marked: bool = False  # a tab may carry this session's control sign
+    sign_id: str = ""  # the sign last drawn or renewed (see browser_indicator)
 
     def cdp_endpoint(self) -> str | None:
         """CDP endpoint the supervisor can attach to, if known.
@@ -611,7 +632,121 @@ async def run_command(
         session.last_used_at = time.time()
     if command in {"open", "goto", "navigate"}:
         session.first_open_done = True
-    return result
+    # A marked tab's title carries our prefix. It is there for the person
+    # looking at the tab strip, not for the model or the operator's view. Always
+    # stripped: in a shared Chrome another session may have marked the tab.
+    stripped: dict[str, Any] = browser_indicator.strip_title_prefix(result)
+    return stripped
+
+
+# ---------------------------------------------------------------------------
+# The sign on a tab AgentOS is driving (see browser_indicator)
+# ---------------------------------------------------------------------------
+
+#: A mark is decoration: an engine slower than this is not waited for.
+_INDICATOR_TIMEOUT = 3.0
+
+#: Keeps the background clears referenced until they finish.
+_indicator_tasks: set[asyncio.Task[None]] = set()
+
+
+def indicator_enabled() -> bool:
+    """True when tabs are marked: switched on, and in a browser someone can see."""
+    return _active_tab_indicator and (is_attach_mode() or not _active_headless)
+
+
+async def mark_tab(session_key: str, *, max_timeout: float | None = None) -> bool:
+    """Put the sign on the session's active tab, or renew it. Never fails the caller.
+
+    True when the sign is on another page than last time. That page may be in
+    another tab, so the caller follows up with :func:`clear_left_tabs`.
+    """
+    if not indicator_enabled():
+        return False
+    session = get_or_create_session(session_key)
+    # Before the command: one that timed out may still have drawn the sign.
+    session.marked = True
+    result = await run_command(
+        session_key,
+        "eval",
+        browser_indicator.mark_args(session.engine_session_name),
+        timeout=_INDICATOR_TIMEOUT,
+        max_timeout=max_timeout,
+    )
+    sign = (result.get("data") or {}).get("result") if result.get("success") else None
+    if not isinstance(sign, str) or not sign:
+        return False
+    previous, session.sign_id = session.sign_id, sign
+    return bool(previous) and previous != sign
+
+
+async def hide_mark(session_key: str) -> None:
+    """Hide the frame on the active tab, for a screenshot. :func:`mark_tab` shows it again."""
+    if indicator_enabled():
+        await run_command(
+            session_key, "eval", browser_indicator.HIDE_ARGS, timeout=_INDICATOR_TIMEOUT
+        )
+
+
+async def clear_tab(session_key: str) -> None:
+    """Take the session's sign down wherever it is. Never starts a browser."""
+    session = get_session(session_key)
+    if session is None or not session.marked:
+        return
+    # First, so a turn that starts meanwhile and marks again is not forgotten.
+    session.marked = False
+    session.sign_id = ""
+    await run_command(
+        session_key,
+        "eval",
+        browser_indicator.clear_args(session.engine_session_name),
+        timeout=_INDICATOR_TIMEOUT,
+        create=False,
+        touch=False,
+    )
+    await _clear_pages(session)
+
+
+async def _clear_pages(session: BrowserSession) -> None:
+    """Take the session's sign off every tab but the one it is working in.
+
+    The engine only reaches its active tab, and that one changes: a link opens a
+    new tab, or the operator picks another. The supervisor is attached to all of
+    them. Without one the sign left behind expires by itself.
+    """
+    from agentos.tools.browser_supervisor import SUPERVISOR_REGISTRY
+
+    supervisor = SUPERVISOR_REGISTRY.get(session.session_key)
+    if supervisor is None or not supervisor.active:
+        return
+    script = browser_indicator.clear_js(session.engine_session_name, keep=session.sign_id)
+    # Side by side: a tab Chrome has frozen does not answer until the timeout.
+    await asyncio.gather(
+        *(
+            asyncio.to_thread(supervisor.run_on_page, page, script, _INDICATOR_TIMEOUT)
+            for page in supervisor.page_sessions()
+        )
+    )
+
+
+def _in_background(work: Coroutine[Any, Any, None]) -> None:
+    task = asyncio.get_running_loop().create_task(work)
+    _indicator_tasks.add(task)
+    task.add_done_callback(_indicator_tasks.discard)
+
+
+def clear_left_tabs(session_key: str) -> None:
+    """Clear the tabs the session has moved on from, without holding the action up."""
+    session = get_session(session_key)
+    if session is not None:
+        _in_background(_clear_pages(session))
+
+
+def turn_ended(session_key: str) -> None:
+    """The session's turn is over: take its sign down without holding the turn up."""
+    session = get_session(session_key)
+    if session is not None and session.marked:
+        _in_background(clear_tab(session_key))
 
 
 def _command_line(
@@ -729,20 +864,27 @@ async def _suppress_wait(proc: asyncio.subprocess.Process) -> None:
 
 __all__ = [
     "BrowserSession",
+    "attach_confirmed",
     "browser_available",
     "browser_doctor_status",
+    "clear_left_tabs",
+    "clear_tab",
     "close_all_sessions",
     "close_session",
     "configure_browser",
     "configured_cdp_port",
     "get_or_create_session",
     "get_session",
+    "hide_mark",
+    "indicator_enabled",
     "is_attach_mode",
     "is_loopback_cdp_url",
+    "mark_tab",
     "persist_profile_enabled",
     "reap_idle_sessions",
     "reset_browser_runtime",
     "resolve_binary",
     "resolve_cdp_endpoint",
     "run_command",
+    "turn_ended",
 ]

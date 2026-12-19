@@ -104,7 +104,7 @@ against `[auth.rate_limit]` (`429 AUTH_RATE_LIMITED`).
 | Method | Path | Body | Result |
 | --- | --- | --- | --- |
 | `POST` | `/api/v1/devices/session/begin` | none | `{challenge, rpId, expiresAt}`: a single-use WebAuthn challenge (120 s) for either call below. |
-| `POST` | `/api/v1/devices/enroll/complete` | `code`, `challenge`, `pubkey` (the passkey's P-256 public key, SPKI DER), `clientDataJSON`, `credentialId`, `label?` | `{deviceId, label, gatewayId, epoch}`: spends the pairing code and pairs the passkey. Sets no cookie. `403 devices.code_invalid`, `400 devices.challenge_invalid`, `400 devices.key_format`, `409 devices.vault_locked`. The device's name is the label the code was minted with; `label` is used only when that was empty. A passkey that cannot be paired is refused once the code has matched and before it is spent: `409 devices.already_paired` (this key, or this `credentialId`, is paired already), `409 devices.key_revoked`, `409 devices.full`; `500 devices.not_saved` when the file could not be written. |
+| `POST` | `/api/v1/devices/enroll/complete` | `code`, `challenge`, `pubkey` (the passkey's P-256 or RSA public key, SPKI DER), `clientDataJSON`, `credentialId`, `label?` | `{deviceId, label, gatewayId, epoch}`: spends the pairing code and pairs the passkey. Sets no cookie. `403 devices.code_invalid`, `400 devices.challenge_invalid`, `400 devices.key_format`, `409 devices.vault_locked`. The device's name is the label the code was minted with; `label` is used only when that was empty. A passkey that cannot be paired is refused once the code has matched and before it is spent: `409 devices.already_paired` (this key, or this `credentialId`, is paired already), `409 devices.key_revoked`, `409 devices.full`; `500 devices.not_saved` when the file could not be written. |
 | `POST` | `/api/v1/devices/session/complete` | `challenge`, `credentialId`, `authenticatorData`, `clientDataJSON`, `signature` | `{deviceId, label, expiresAt}` and `Set-Cookie: __Host-agentos-device` (`HttpOnly; Secure; SameSite=Strict`). The assertion must be user-verified. `401 devices.assertion_invalid`. |
 | `POST` | `/api/v1/devices/session/end` | none | `{ended}`: ends the cookie's session and clears the cookie. Every chat that session unlocked locks again ([remote access](remote-access.md#chats-from-a-browser)). |
 
@@ -615,7 +615,9 @@ uses this transport.
    feature names such as `typed-errors`, `challenge-ts`, `auth-rate-limit`,
    `rpc-http`, `supervisor-contract`; treat an unknown one as absent), `policy` and
    `auth.nonce` (the challenge nonce, so a client can check it answered its
-   own challenge).
+   own challenge). `features.events` lists every event name the gateway may
+   send (a connection that may only pair gets none); the same list is
+   exported in `src/agentos/gateway/contract/schema/_events.json`.
 
 Messages before `hello-ok` are capped at 64 KiB: a larger one (plain,
 fragmented or compressed) closes the socket with `1009` before it is read.

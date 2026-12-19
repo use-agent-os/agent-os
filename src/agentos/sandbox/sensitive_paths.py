@@ -785,6 +785,43 @@ def sensitive_path_marker(
     return marker
 
 
+#: A ``$NAME`` / ``${NAME}`` reference (closing quote allowed) ending where a
+#: rooted-path match starts.
+_PARAM_BEFORE_RE = re.compile(
+    r"(?:\$\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)\}|\$(?P<bare>[A-Za-z_][A-Za-z0-9_]*))[\"']?$"
+)
+
+
+def _continues_a_path(text: str, start: int) -> bool:
+    """Whether the rooted-path match at *start* is the tail of a longer path.
+
+    ``projects/dev`` and ``./dev`` are not ``/dev``. Neither is ``$R/dev``
+    once ``R=…`` was assigned earlier in the command; the shell layer
+    (:func:`_shell_marker`) checks what it expands to. A variable the command
+    does not assign may be unset, and then ``$R/dev`` is ``/dev``, so it stays
+    reported. So does ``../dev``, which can climb to ``/dev``.
+    """
+    if start == 0:
+        return False
+    param = _PARAM_BEFORE_RE.search(text, 0, start)
+    if param is not None:
+        name = param.group("braced") or param.group("bare")
+        before = text[: param.start()]
+        assignments = re.findall(rf"(?:^|[\s;&|(]){name}=([^\s;&|)]*)", before)
+        if not assignments:
+            return False
+        # ``R=`` and ``R=/`` make ``$R/dev`` the rooted ``/dev`` (or ``//dev``).
+        value = assignments[-1].strip("'\"")
+        return bool(value) and (value[-1].isalnum() or value[-1] in "._-")
+    segment_start = start
+    while segment_start > 0 and text[segment_start - 1] not in _TOKEN_EDGE_CHARS + "/=:@":
+        segment_start -= 1
+    segment = text[segment_start:start]
+    if not segment or segment == "..":
+        return False
+    return all(char.isalnum() or char in "._-" for char in segment)
+
+
 def _scan_text_for_marker(
     text: str,
     *,
@@ -819,6 +856,8 @@ def _scan_text_for_marker(
         if not candidate or candidate.startswith("//") or "://" in candidate:
             continue
         if start >= 2 and text[max(0, start - 3) : start] == "://":
+            continue
+        if _continues_a_path(text, start):
             continue
         marker = sensitive_path_marker(candidate, workspace=workspace)
         if marker is not None:

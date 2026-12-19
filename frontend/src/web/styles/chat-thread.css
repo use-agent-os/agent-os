@@ -970,7 +970,7 @@
  * its utilities): the inner radius and a softer
  * hairline, a round tool badge, the thread's sans name and a rounded
  * command well, so the dock reads as one piece with the composer. */
-.chat-approval li[data-approval-id] {
+.chat-approval li:is([data-approval-id], [data-trade-id]) {
   gap: 12px;
   padding: 12px 12px 12px 14px;
   border-color: color-mix(in oklab, var(--border), transparent 30%);

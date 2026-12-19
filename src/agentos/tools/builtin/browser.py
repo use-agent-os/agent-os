@@ -131,6 +131,11 @@ _PAGE_ACTIONS = frozenset({"click", "type", "fill", "select", "wait", "press", "
 #: checks after, so inside a batch it gets the guard before it too.
 _SELF_GUARDED = frozenset({"navigate", "snapshot", "get_text", "title", "url", "screenshot"})
 
+#: Actions the control sign is not drawn before: navigate leaves the page (the
+#: one it opens is marked after), a dialog blocks the page's scripts, the
+#: screenshot must not show the sign, and the rest do not touch the page.
+_UNMARKED_ACTIONS = frozenset({"navigate", "dialog", "screenshot", "tabs", "close"})
+
 #: What a batch step may do: the tool's own actions, minus nesting and teardown.
 _BATCH_ACTIONS = frozenset(_ACTIONS) - {"batch", "close"}
 
@@ -144,7 +149,6 @@ _allow_unsafe_evaluate: bool = False
 _snapshot_max_chars: int = _DEFAULT_SNAPSHOT_MAX_CHARS
 _dialog_policy: str = "must_respond"
 _dialog_timeout_s: float = 300.0
-_attach_confirmed: bool = False
 
 #: Sessions that have passed the attach-consent gate this process. Cleared on
 #: reconfigure so flipping ``attach_confirmed`` off re-gates.
@@ -209,7 +213,7 @@ def configure_browser(config: Any | None = None) -> None:
     agent_browser.configure_browser(config)
 
     global _allowed_domains, _restrict_evaluate, _allow_unsafe_evaluate
-    global _snapshot_max_chars, _dialog_policy, _dialog_timeout_s, _attach_confirmed
+    global _snapshot_max_chars, _dialog_policy, _dialog_timeout_s
     global _delta_supported
 
     def _get(name: str, default: Any) -> Any:
@@ -238,7 +242,6 @@ def configure_browser(config: Any | None = None) -> None:
     _dialog_policy, _dialog_timeout_s = parse_dialog_policy(
         _get("dialog_policy", "must_respond"), _get("dialog_timeout_s", 300.0)
     )
-    _attach_confirmed = bool(_get("attach_confirmed", False))
     _attach_acked.clear()
     _views.clear()
     _console_reported.clear()
@@ -593,7 +596,7 @@ def _attach_gate() -> str | None:
     key = _session_key()
     if key in _attach_acked:
         return None
-    if not _attach_confirmed:
+    if not agent_browser.attach_confirmed():
         return (
             "Attach mode is configured (browser.cdp_port is set) but not confirmed. "
             "In attach mode the agent controls YOUR running Chrome, including any "
@@ -664,7 +667,7 @@ def attach_refusal() -> str | None:
     session; the operator's browser view has no tool context, so it only asks
     whether attach mode is configured and unconfirmed.
     """
-    if agent_browser.is_attach_mode() and not _attach_confirmed:
+    if agent_browser.is_attach_mode() and not agent_browser.attach_confirmed():
         return (
             "Attach mode is configured (browser.cdp_port is set) but not confirmed. "
             "Set browser.attach_confirmed = true in config to let AgentOS drive "
@@ -770,6 +773,22 @@ async def _ensure_supervisor(session_key: str) -> Any | None:
     except Exception:  # noqa: BLE001 - supervisor is enrichment, never fatal
         log.debug("browser.supervisor_attach_failed", session_key=session_key, exc_info=True)
         return None
+
+
+async def _mark_tab(session_key: str) -> None:
+    """Show on the tab that AgentOS is driving it, within a running batch's budget."""
+    # A native dialog blocks the page's scripts, so the mark would only time out.
+    if _pending_dialog(session_key):
+        return
+    deadline = _batch_deadline.get()
+    remaining = None if deadline is None else deadline - _now()
+    if remaining is not None and remaining <= 0:
+        return
+    if await agent_browser.mark_tab(session_key, max_timeout=remaining):
+        # The sign is on another page now; only the supervisor reaches the old one
+        # if that was another tab.
+        await _ensure_supervisor(session_key)
+        agent_browser.clear_left_tabs(session_key)
 
 
 def _merge_supervisor(session_key: str, payload: dict[str, Any]) -> None:
@@ -1177,6 +1196,7 @@ async def _do_navigate(session_key: str, url: str) -> dict[str, Any]:
         )
 
     await _ensure_supervisor(session_key)
+    await _mark_tab(session_key)
 
     # `open` returns only {title, url}; read the page in the same call so
     # navigate is a one-call "open and read". A new document always gets the
@@ -1235,6 +1255,8 @@ async def _do_page_action(
     payload: dict[str, Any] = {"success": True, "action": action}
     if view:
         payload.update(await _action_view(session_key, action))
+        if payload.get("page") == "new":
+            await _mark_tab(session_key)
         _merge_supervisor(session_key, payload)
     return payload
 
@@ -1414,6 +1436,7 @@ async def _do_dialog(
 
 
 async def _do_close(session_key: str) -> dict[str, Any]:
+    await agent_browser.clear_tab(session_key)
     # Both stop paths join a thread and close a WebSocket, so they block.
     await asyncio.to_thread(SUPERVISOR_REGISTRY.stop, session_key)
     existed = await asyncio.to_thread(agent_browser.close_session, session_key)
@@ -1435,6 +1458,8 @@ async def _run_step(session_key: str, step: _Step, *, view: bool = True) -> dict
     try:
         _require_fields(step)
         action = step.action
+        if action not in _UNMARKED_ACTIONS:
+            await _mark_tab(session_key)
         if action == "navigate":
             return await _do_navigate(session_key, step.url)
         if action == "snapshot":
@@ -1459,7 +1484,11 @@ async def _run_step(session_key: str, step: _Step, *, view: bool = True) -> dict
             guard = await _private_page_guard(session_key)
             if guard is not None:
                 return _failure(guard)
-            return await _do_simple(session_key, "screenshot", "screenshot", [])
+            if not _pending_dialog(session_key):
+                await agent_browser.hide_mark(session_key)
+            shot = await _do_simple(session_key, "screenshot", "screenshot", [])
+            await _mark_tab(session_key)
+            return shot
         if action == "tabs":
             return await _do_simple(session_key, "tabs", "tab", ["list"])
         if action == "eval":
@@ -1612,6 +1641,8 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
     if view_needed:
         # One look at the end, outside the step budget (its own legs are bounded).
         payload.update(await _action_view(session_key, last_action))
+        if payload.get("page") == "new":
+            await _mark_tab(session_key)
     _merge_supervisor(session_key, payload)
     return payload
 
@@ -1665,7 +1696,6 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
     required=["action"],
     execution_timeout_seconds=_ENGINE_TIMEOUT_CEILING_SECONDS,
     result_budget_class="external",
-    defer_loading=True,
 )
 async def browser(
     action: str,
@@ -1687,15 +1717,17 @@ async def browser(
 ) -> str:
     if action not in _ACTIONS:
         return _fail(f"unknown action {action!r}; valid: {', '.join(_ACTIONS)}")
+    # The consent gate comes first: unconfirmed attach mode also makes
+    # `browser_available()` false, and the caller needs to hear which setting
+    # is missing, not that the engine is.
+    gate = _attach_gate()
+    if gate is not None:
+        return _fail(gate)
     if not browser_available():
         return _fail(
             "The browser engine is not available. Install agent-browser: "
             "npm install -g agent-browser && agent-browser install"
         )
-
-    gate = _attach_gate()
-    if gate is not None:
-        return _fail(gate)
 
     session_key = _session_key()
     try:

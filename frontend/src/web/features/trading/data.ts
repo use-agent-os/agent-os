@@ -40,6 +40,7 @@ export const TRADING_READ_METHODS = [
   'wallet.balances',
   'trading.portfolio',
   'trading.orders.list',
+  'trading.approvals.list',
   'trading.history',
   'trading.chart',
   'trading.markets',
@@ -84,6 +85,13 @@ export const TRADING_EVENTS = [
 const ROOT = 'web-trading'
 /** The prefix of every query on the page: what a write invalidates. */
 export const TRADING_ROOT = ROOT
+
+/**
+ * Everything that waits for the owner, read on every page (`TradeApprovalsSync`).
+ * Outside the page's prefix: that reader has its own events, and the page's
+ * would make it read twice.
+ */
+export const TRADE_APPROVALS_KEY = ['web-trading-approvals'] as const
 
 export const TRADING_KEYS = {
   status: [ROOT, 'status'] as const,

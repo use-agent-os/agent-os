@@ -10,6 +10,7 @@ PENDING: frozenset[str] = frozenset(
     {
         "trading.allowances.list",
         "trading.allowances.revoke",
+        "trading.approvals.list",
         "trading.bracket.approve",
         "trading.bracket.create",
         "trading.bracket.fire",

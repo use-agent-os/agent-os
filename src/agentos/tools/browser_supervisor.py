@@ -435,6 +435,23 @@ class CDPSupervisor:
                 self._recent = self._recent[-RECENT_DIALOGS_MAX:]
         return {"ok": True, "dialog": {"id": dialog.dialog_id, "type": dialog.dialog_type}}
 
+    # ── scripts on every page ────────────────────────────────────────────────
+
+    def page_sessions(self) -> list[str]:
+        """The attached pages whose scripts can run (a native dialog blocks them)."""
+        with self._lock:
+            blocked = {dialog.session_id for dialog in self._pending.values()}
+            return [page for page in self._main_frames if page not in blocked]
+
+    def run_on_page(self, page: str, expression: str, timeout: float) -> None:
+        """Run a script on one page of :meth:`page_sessions`, best effort, no answer."""
+        try:
+            self._transport.call(
+                "Runtime.evaluate", {"expression": expression}, timeout, session_id=page
+            )
+        except Exception:  # noqa: BLE001 - the page may be closing or frozen
+            log.debug("browser_supervisor.run_on_page_failed", exc_info=True)
+
     # ── eval fast path ───────────────────────────────────────────────────────
 
     def evaluate_runtime(self, expression: str, timeout: float = 30.0) -> dict[str, Any]:

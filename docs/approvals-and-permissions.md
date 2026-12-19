@@ -43,6 +43,9 @@ What each mode does with each kind of action:
 in the web console or desktop app, by push notification, or with buttons in
 [your own direct message](#your-own-direct-message).
 
+See also: the trading engine's own spending limits and order approvals, in
+[Does the agent hold my keys? Spending limits and local signing](keys-and-spending-limits.md).
+
 ### What Ask covers
 
 Ask asks before the agent changes a file or runs a command that is not
@@ -82,8 +85,15 @@ that reads its program from stdin (`bash <<EOF`, `sh -s`, `python3 -`,
 `/dev/stdin` as the script, an interpreter given only options), and the
 code a variable hands to a program (`PS4`, `PROMPT_COMMAND`, `EDITOR`,
 `PAGER`, `GIT_EXTERNAL_DIFF`, `GIT_SSH_COMMAND`, `LESSOPEN` and the like are
-read as commands; `BASH_ENV` and `ENV` as the script a shell sources). It
-goes up to three layers deep. The reading fails closed: where it meets shell
+read as commands; `BASH_ENV` and `ENV` as the script a shell sources). The
+program `find -exec`, `-execdir`, `-ok` or `-okdir` runs (the words up to `;`
+or `{} +`, for every such action in the `find`, also `gfind` and `bfs`) and
+the one `fd -x`/`--exec` or `-X`/`--exec-batch` runs (up to `;` or the end,
+with the path found added) are read as a command of their own, the way a
+wrapper's program is. It goes up to three layers deep. A `~` the shell replaces with a directory
+(`~`, `~/x`, `~+`, `~-`, `~user`, `~2`, or after `=` or `:` in an assignment)
+is filled in at run time like `$HOME`: in the text one of these runs, or as a
+program with no `/` after it, the command asks. The reading fails closed: where it meets shell
 syntax it does not model exactly, the command asks (below). Auto asks before
 a command that matches one of these in either reading, wherever it appears in
 the command line:
@@ -91,7 +101,9 @@ the command line:
 - **Deleting files:** `rm` with `-r`, `-f`, `--recursive` or `--force`;
   `rm`, `unlink` or `srm` as a command of its own (at the start, or after
   `;`, `&&`, `|`, `(`, a newline, `then`, `do` or one of the wrappers above);
-  `find -delete`, `xargs rm`, `-exec rm`, `shred`, `rsync --delete`. One exception: an `rm` whose every target is a
+  `find -delete`, `xargs rm`, `-exec rm`, a deleting program `find -exec` or
+  `fd -x` runs (`find … -exec unlink {} \;`, `fd -x rm`), `shred`,
+  `rsync --delete`. One exception: an `rm` whose every target is a
   literal path naming an entry directly in `/tmp` (`/tmp/out.json`,
   `/tmp/build-123`, `/tmp/out_*.json`; not `/tmp` itself, not `/tmp/sub/x` or
   `/tmp/l/../x`, no trailing `/`, no `$VAR`, not `$TMPDIR` or another temp
@@ -116,7 +128,11 @@ the command line:
   whose program is written in the command (`python3 -c '…'`, `bash -c '…'`,
   `node -e`, `perl -e`, `ruby -e`, a heredoc) is not this:
   `curl -o a.json … ; python3 -c 'json.load(open("a.json"))'` reads the
-  download as data and runs unasked.
+  download as data and runs unasked. A `|` quoted in an argument of a
+  program that reads it as data (`grep`, `rg`, `ag`, `ack`, `echo`,
+  `printf`, `jq`) is not a pipe: `grep "a\|bash -c" f` runs unasked. A
+  quoted pipe another program may run (`bash -c`, `eval`, `ssh`, `awk`,
+  `sed`, or `$(…)` inside double quotes) still asks.
 - **Disks:** `dd of=`, `mkfs`, `wipefs`, `diskutil erase…`.
 - **Infrastructure:** `terraform|tofu|pulumi|cdk destroy` (and `apply
   -destroy`; a `plan -destroy` only plans), `kubectl delete`,
@@ -157,7 +173,13 @@ the command line:
     `>(…)`; and `sh -c` with no text after it (`xargs sh -c`). A shell that is
     the whole command, with nothing on it feeding its input (`sh`,
     `bash -i`, started with `background_process`), does not ask: it reads only
-    `process` input, and each line of that is decided as a command of its own;
+    `process` input, and that is decided as the commands the shell runs from
+    it: a command left open across lines (a quote, a heredoc, `$(`, a
+    backslash continuation) is decided whole once its input closes it, and in
+    a shell that may expand history (`-i`, or after `set -H` / `set -o
+    history`) input with a history designator (`!…`, a leading `^`) asks, and
+    in a zsh that may read its input interactively, input with a comment in it
+    asks (see [Remote Access](remote-access.md));
   - a shell with a language of its own (`csh`, `tcsh`, `fish`, `nu`,
     `xonsh`, `elvish`, `pwsh`/`powershell`) runs anything but a script file,
     or a zsh `-c` text has a word starting with `=`;
@@ -167,9 +189,30 @@ the command line:
     `su`, `script`) is handed input;
   - the program is run from `/proc` or `/dev` (`/proc/self/exe` is the
     running shell);
+  - the program `find -exec` (or `-execdir`, `-ok`, `-okdir`) or `fd -x`/`-X`
+    runs is filled in at run time: a variable, a `~`, a glob, braces, or the
+    path found itself (`{}`); the path found is put into a shell's `-c` text,
+    `eval` or `env -S` text (`-exec sh -c 'wc -l {}' \;`; pass it as an
+    argument instead: `-exec sh -c 'wc -l "$1"' _ {} \;`); a `find` action has
+    no `;` after it (or `{} +`, for `-exec` and `-execdir`); `fd --exec=…` or
+    a program joined to `-x`; or a line holds more than 16 such clauses;
+  - an interactive zsh (`zsh -i`, `-o …`, a long option) is handed a program
+    with a comment in it, or an alias value with one is defined or used where
+    the line itself is read so: interactive zsh may read a `#` at the start of
+    a word as text. Any other zsh program (`zsh -c` text, a heredoc, `eval`
+    text in it) with a comment is read both ways, and asks if either reading
+    does. Setting `histchars` can make any character zsh's comment
+    character (a quote, a backslash, a letter), which hides the rest of a
+    line from a word starting with it, so in any zsh program a line left
+    open at its end (a quote or `$'…'` across lines, a backslash before the
+    newline, a heredoc), whether `#` is read as a comment or as text, cannot
+    be read;
   - `env` sets a name the shell cannot (an exported function,
     `BASH_FUNC_name%%`), an `alias` value ends in a blank, or a variable is
     set to text holding `$(` or a backtick that a later expansion may run;
+  - a command named by an alias the same line defines is given an argument
+    filled in at run time (a variable, `$(…)`, a glob, a `~`): the alias
+    text with it may run a program the line does not spell;
   - `env -S` text holds `$`, `\c` or an escape GNU `env` does not know;
   - a word expands into more than 64 words;
   - the layers go deeper than three, or a `$'…'` cannot be decoded;
@@ -211,9 +254,13 @@ no pattern for or does not read into:
   is not read, even when the same line has just written it;
 - a program that runs another and is not one of the wrappers above: `make`,
   `npx`, `parallel`, `systemd-run`, `watch '…'`, `flock -c`, `script -c`,
-  `su -c`, `ssh host '…'`, `git -c alias.x='!…'`, `git rebase -x`, or
-  `find -exec` with a program other than `rm` or a shell's `-c`;
+  `su -c`, `ssh host '…'`, `git -c alias.x='!…'`, `git rebase -x`;
+- a word filled in at run time among `find`'s or `fd`'s own arguments, or a
+  clause's arguments, which the shell may split into an action of its own
+  (`find . $X`, or `"$X"` holding `-delete`);
 - a deleting tool under another name (a copy or link of `rm`);
+- an alias defined by an earlier command or an earlier write to a running
+  shell: only aliases the same command or write defines are read;
 - an inline program that starts a process (`os.system`, `subprocess`,
   `child_process`, `system`) with a name it builds, or calls a file API by a
   computed name, and interpreters not named above (`awk`'s `system`, `tclsh`,
@@ -1172,7 +1219,10 @@ For contributors. The design in one place:
   the device nodes that hold nothing (`/dev/null`, `/dev/zero`,
   `/dev/random`, `/dev/urandom`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr`,
   `/dev/tty`, `/dev/fd/N`) are not, however a command names them
-  (`> /dev/null`, `curl -o /dev/null`, `--log /dev/stderr`).
+  (`> /dev/null`, `curl -o /dev/null`, `--log /dev/stderr`). A listed path
+  is matched where it starts a path, not inside a longer one: `projects/dev`,
+  `./dev` and `R=/repo; ls $R/dev` are not `/dev`. A variable the command
+  does not assign may be unset, so `$UNSET/dev` and `../dev` still count.
 - **Why it asked.** Every approval it queues logs `shell_approval_requested`
   with the class (`irreversible`, `secret`, ...), the reason shown on the
   card (a protected path names its marker) and, for a command that cannot be

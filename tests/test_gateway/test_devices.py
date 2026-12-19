@@ -550,7 +550,7 @@ async def test_the_token_alone_from_another_machine_can_only_redeem_a_code(
                     assert "enroll surface" in refused["error"]["message"]
                 # It is sent no events, not even the ones every connection gets.
                 await get_registry().broadcast("trading.changed", {"x": 1})
-                await get_registry().broadcast_control("approvals.changed", {"x": 1})
+                await get_registry().broadcast_control("approval.requested", {"x": 1})
                 with pytest.raises(TimeoutError):
                     await asyncio.wait_for(ws.recv(), timeout=0.3)
 

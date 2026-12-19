@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -17,8 +18,8 @@ import pytest
 import uvicorn
 import websockets
 from Crypto.Hash import SHA256
-from Crypto.PublicKey import ECC
-from Crypto.Signature import DSS
+from Crypto.PublicKey import ECC, RSA
+from Crypto.Signature import DSS, pkcs1_15
 
 from agentos.gateway import devices as devices_mod
 from agentos.gateway.agent_surface import get_agent_surface
@@ -64,6 +65,9 @@ class Passkey:
         self.spki = self._key.public_key().export_key(format="DER")
         self.credential_id = _b64url(os.urandom(20))
 
+    def sign(self, signed: bytes) -> bytes:
+        return DSS.new(self._key, "fips-186-3", encoding="der").sign(SHA256.new(signed))
+
     def client_data(self, kind: str, challenge: bytes, origin: str, **extra: Any) -> bytes:
         return json.dumps(
             {"type": kind, "challenge": _b64url(challenge), "origin": origin, **extra}
@@ -82,12 +86,30 @@ class Passkey:
         authenticator_data = hashlib.sha256(rp_id.encode()).digest() + bytes([flags]) + b"\0" * 4
         client_data = self.client_data(kind, challenge, origin, **extra)
         signed = authenticator_data + hashlib.sha256(client_data).digest()
-        signature = DSS.new(self._key, "fips-186-3", encoding="der").sign(SHA256.new(signed))
+        signature = self.sign(signed)
         return {
             "authenticator_data": authenticator_data,
             "client_data_json": client_data,
             "signature": signature,
         }
+
+
+@functools.cache
+def _rsa_key(bits: int = 2048, e: int = 65537) -> RSA.RsaKey:
+    """One RSA key per shape for the whole run: making one is slow."""
+    return RSA.generate(bits, e=e)
+
+
+class RsaPasskey(Passkey):
+    """What Windows Hello holds where it has no ES256: an RS256 key."""
+
+    def __init__(self, key: RSA.RsaKey | None = None) -> None:
+        super().__init__()
+        self._rsa = key or _rsa_key()
+        self.spki = self._rsa.public_key().export_key(format="DER")
+
+    def sign(self, signed: bytes) -> bytes:
+        return pkcs1_15.new(self._rsa).sign(SHA256.new(signed))
 
 
 def _config(**gateway: Any) -> GatewayConfig:
@@ -189,6 +211,47 @@ def test_an_assertion_binds_its_challenge_its_key_and_every_byte(
     assert check(authenticator_data=b"short") is None
     # A raw SEC1 point is the other key format, never a passkey.
     assert check(spki=b"\x04" + b"\x01" * 64) is None
+
+
+def test_an_rs256_assertion_is_verified_and_binds_every_byte(
+    rp: devices_mod.RelyingParty,
+) -> None:
+    """Windows Hello without ES256 (no usable TPM, or before 11 22H2)."""
+    passkey = RsaPasskey()
+    challenge = os.urandom(32)
+    answer = passkey.assertion(challenge)
+
+    def check(spki: bytes = passkey.spki, used: bytes = challenge, **over: bytes) -> int | None:
+        return verify_webauthn_assertion(spki, challenge=used, rp=rp, **{**answer, **over})
+
+    assert check() == UP | UV | BE | BS
+    assert check(used=os.urandom(32)) is None
+    data = bytearray(answer["authenticator_data"])
+    data[-1] ^= 1
+    assert check(authenticator_data=bytes(data)) is None
+    assert check(signature=answer["signature"][:-1]) is None
+    assert check(signature=bytes(256)) is None
+    present_only = passkey.assertion(challenge, flags=UP)
+    assert check(**present_only) is None
+    # The key's type decides the algorithm: neither kind's answer passes for the other's.
+    other = Passkey()
+    assert check(spki=other.spki) is None
+    assert check(signature=other.assertion(challenge)["signature"]) is None
+
+
+def test_an_rsa_passkey_is_taken_only_at_a_sound_size_and_exponent() -> None:
+    key = _rsa_key()
+    assert devices_mod.import_passkey(key.public_key().export_key(format="DER")) is not None
+    assert devices_mod.import_passkey(key.export_key(format="DER")) is None  # a private key
+
+    def spki(bits: int, e: int = 65537) -> bytes:
+        modulus = (1 << (bits - 1)) | 1
+        return RSA.construct((modulus, e), consistency_check=False).export_key(format="DER")
+
+    assert devices_mod.import_passkey(spki(4096)) is not None
+    assert devices_mod.import_passkey(spki(1024)) is None
+    assert devices_mod.import_passkey(spki(4104)) is None
+    assert devices_mod.import_passkey(spki(2048, e=3)) is None
 
 
 def test_a_registration_is_held_to_its_page_and_challenge(rp: devices_mod.RelyingParty) -> None:
@@ -659,6 +722,23 @@ async def test_a_passkey_that_cannot_be_paired_does_not_spend_the_code(registry:
         signed_in = await _sign_in(client, passkey)
         assert signed_in.status_code == 200
         assert signed_in.json()["deviceId"] == first.json()["deviceId"]
+
+
+async def test_an_rsa_passkey_pairs_and_signs_in_over_http(registry: Any) -> None:
+    """Its key and signature are several times a P-256 one's: the routes' limits let them by."""
+    passkey = RsaPasskey()
+    async with _gateway(_config()) as host, httpx.AsyncClient(base_url=f"http://{host}") as client:
+        code, _ = get_pairing_codes().mint("Windows PC")
+        paired = await _pair(client, passkey, code)
+        assert paired.status_code == 200, paired.text
+        signed_in = await _sign_in(client, passkey)
+        assert signed_in.status_code == 200, signed_in.text
+        assert signed_in.json()["deviceId"] == paired.json()["deviceId"]
+    # It is read back from the file whole.
+    again = devices_mod.DeviceRegistry(path=registry._file(), seal_key=_Vault())
+    assert again.state() == "verified"
+    reloaded = again.by_credential(passkey.credential_id)
+    assert reloaded is not None and reloaded.pubkey == passkey.spki
 
 
 async def test_a_socket_takes_a_session_only_from_a_passkeys_cookie(registry: Any) -> None:

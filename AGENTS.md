@@ -275,9 +275,18 @@ Docs live in `docs/` (`docs/README.md` is the index); helper scripts in `scripts
   describe fails any test that calls it: change the spec with the handler. A
   method added to `frontend/src/lib/required-methods.ts` or the desktop list
   needs a `PENDING` entry or a spec. After changing a spec, run
-  `uv run python scripts/protocol_schema.py write` and commit the JSON. A field
+  `uv run python scripts/protocol_schema.py write` and commit the JSON and the
+  TypeScript types it writes to `frontend/src/lib/protocol/`. A params field
   the handler reads under two spellings (`taskId` / `task_id`) is listed as
-  two optional fields.
+  two optional fields; a result lists one spelling, so give a model used as
+  both params and result no aliases, or use one model for each.
+- **Gateway events have a registry.** Every event name the gateway sends is
+  in `gateway/contract/events.py`: a fixed name in `FIXED_EVENTS`, or a
+  member of a family (`session.event.<AgentEvent kind>`,
+  `task.<AgentTaskStatus>`, `session.event.task_group.<TaskGroupPhase>`). A
+  new name goes there in the same change; `tests/test_gateway/test_event_registry.py`
+  and strict mode in the suite fail on one that is missing. Then run
+  `uv run python scripts/protocol_schema.py write` and commit `_events.json`.
 
 ## Commits & PRs
 

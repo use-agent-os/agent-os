@@ -799,6 +799,9 @@ def evaluate_browser(payload: dict[str, Any]) -> list[HealthFinding]:
         "binaryPath": payload.get("binaryPath"),
         "attachMode": payload.get("attachMode"),
     }
+    attach_unconfirmed = bool(payload.get("attachMode")) and not payload.get(
+        "attachConfirmed", True
+    )
     if not enabled:
         return [
             HealthFinding(
@@ -829,6 +832,31 @@ def evaluate_browser(payload: dict[str, Any]) -> list[HealthFinding]:
                     FixStep(
                         label="Install agent-browser",
                         command="npm install -g agent-browser && agent-browser install",
+                    ),
+                ],
+            )
+        ]
+    if attach_unconfirmed:
+        return [
+            HealthFinding(
+                id="browser.attach.unconfirmed",
+                severity="warn",
+                surface="browser",
+                title="Browser attach mode is not confirmed",
+                detail=(
+                    "browser.cdp_port is set, so the agent would drive your running "
+                    "Chrome, including its signed-in sessions. Until you consent, the "
+                    "browser tool stays hidden from the model."
+                ),
+                evidence=evidence,
+                fix_steps=[
+                    FixStep(
+                        label="Consent to attach mode",
+                        detail=(
+                            "Set attach_confirmed = true under [browser] in the config, "
+                            "then run agentos config reload. Or set cdp_port = 0 to use "
+                            "the managed browser."
+                        ),
                     ),
                 ],
             )

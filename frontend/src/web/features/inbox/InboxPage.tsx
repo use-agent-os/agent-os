@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Bot,
   CalendarClock,
   CheckCheck,
@@ -52,6 +53,9 @@ import {
   type OverviewTone,
   type Presence,
 } from '@/web/features/home/overview-ui'
+import { useMask } from '@/web/features/trading/safety'
+import { approvalLine, approvalTitle } from '@/web/features/trading/approval-words'
+import { TradeApprovalCard } from '@/web/features/trading/TradeApprovalCard'
 import { ApprovalCard } from '@/web/shell/ApprovalTray'
 import { SetupProposalCard } from '@/web/features/setup/SetupProposalCard'
 import { sessionKeyToPath } from '@/web/shell/session-url'
@@ -112,6 +116,13 @@ const GROUPS: readonly {
     title: () => t('webPagesOverview.inboxApprovals'),
     hint: () => t('webPagesOverview.inboxGroupApprovalsHint'),
     icon: <ShieldAlert />,
+    tone: 'warn',
+  },
+  {
+    kind: 'trade',
+    title: () => t('webPagesOverview.inboxTrades'),
+    hint: () => t('webPagesOverview.inboxGroupTradesHint'),
+    icon: <ArrowLeftRight />,
     tone: 'warn',
   },
   {
@@ -319,6 +330,32 @@ function ApprovalItem({
       >
         {t('webPagesOverview.inboxApprovalSettings')}
       </Link>
+    </ItemRow>
+  )
+}
+
+function TradeItem({ item, open, onToggle }: RowProps) {
+  const mask = useMask()
+  const trade = item.trade
+  if (!trade) return null
+  return (
+    <ItemRow
+      item={{ ...item, title: approvalTitle(trade) }}
+      icon={<ArrowLeftRight />}
+      kind={t('webPagesOverview.inboxKindTrade')}
+      tone="warn"
+      state="needs_you"
+      preview={approvalLine(trade, mask)}
+      open={open}
+      onToggle={onToggle}
+    >
+      <ul role="list">
+        <TradeApprovalCard
+          approval={trade}
+          showSession
+          className="rounded-control border-0 bg-transparent p-0 shadow-none"
+        />
+      </ul>
     </ItemRow>
   )
 }
@@ -797,6 +834,7 @@ export function InboxPage() {
     const onToggle = () => setToggled((prev) => ({ ...prev, [item.id]: !open }))
     if (item.kind === 'approval')
       return <ApprovalItem item={item} highlight={highlight} open={open} onToggle={onToggle} />
+    if (item.kind === 'trade') return <TradeItem item={item} open={open} onToggle={onToggle} />
     if (item.kind === 'setup') return <SetupItem item={item} open={open} onToggle={onToggle} />
     if (item.kind === 'question')
       return <QuestionItem item={item} answer={answer} open={open} onToggle={onToggle} />

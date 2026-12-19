@@ -1,4 +1,6 @@
-# Migrate from OpenClaw
+# Migrate from OpenClaw to AgentOS
+
+Move your OpenClaw home (~/.openclaw) to AgentOS: persona, memory and skills are copied, crypto wallets are not, and your OpenClaw home is left in place.
 
 This guide moves an existing OpenClaw home (`~/.openclaw`) into AgentOS, step by
 step. It is a short walkthrough; [`../MIGRATION.md`](../MIGRATION.md) is the full

@@ -1,0 +1,3 @@
+# Written by scripts/protocol_schema.py; a formatter must not touch them, or
+# the check that they match the contract fails.
+src/lib/protocol/*.generated.ts

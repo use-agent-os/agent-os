@@ -30,6 +30,7 @@ import '@/web/styles/chat.css'
 import '@/web/styles/chat-stage.css'
 import '@/web/styles/workspace-panel.css'
 import { ApprovalDock } from './ApprovalDock'
+import { TradeDock } from './TradeDock'
 import { ChatHeader } from './ChatHeader'
 import { Composer } from './composer/Composer'
 import { enqueueMessage } from './composer/queue'
@@ -288,6 +289,7 @@ function ChatWorkspace({ sessionKey }: { sessionKey: string }) {
                 followSignal={followSignal}
               />
               <ApprovalDock sessionKey={sessionKey} />
+              <TradeDock sessionKey={sessionKey} />
               <Composer
                 sessionKey={sessionKey}
                 running={running}

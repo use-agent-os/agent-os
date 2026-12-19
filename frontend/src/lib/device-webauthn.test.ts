@@ -94,7 +94,7 @@ describe('pairPasskey', () => {
     response: { clientDataJSON: bytes(1, 2), getPublicKey: () => bytes(48, 89, 48) },
   } as unknown as Credential
 
-  it('makes a verified, discoverable P-256 passkey for the gateway and sends its public half', async () => {
+  it('makes a verified, discoverable ES256 or RS256 passkey for the gateway and sends its public half', async () => {
     create.mockResolvedValueOnce(created)
     fetchMock.mockResolvedValueOnce(answer({ deviceId: 'dev-1', label: 'Phone' }))
     await expect(pairPasskey(PREPARED, 'ABCDEFGH', ' Phone ')).resolves.toEqual({
@@ -104,7 +104,10 @@ describe('pairPasskey', () => {
     const options = create.mock.calls[0]![0]!.publicKey!
     expect(new Uint8Array(options.challenge as ArrayBuffer)).toEqual(new Uint8Array([1, 2, 3]))
     expect(options.rp).toEqual({ id: 'box.example', name: 'AgentOS' })
-    expect(options.pubKeyCredParams).toEqual([{ type: 'public-key', alg: -7 }])
+    expect(options.pubKeyCredParams).toEqual([
+      { type: 'public-key', alg: -7 },
+      { type: 'public-key', alg: -257 },
+    ])
     expect(options.authenticatorSelection).toEqual({
       residentKey: 'required',
       userVerification: 'required',

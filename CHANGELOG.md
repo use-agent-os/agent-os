@@ -6,6 +6,77 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.19] - 2026-12-19
+
+### Added
+- Gateway method `trading.approvals.list`: everything the trading engine holds
+  for the owner's decision in one list, whatever its kind.
+
+### Fixed
+- **Web console: every trading approval shows in the chat and the Inbox**, not
+  only orders: an agent's DCA plan, price trigger or bracket now docks above the
+  composer and counts in the Inbox badge, with its terms, **Approve** and
+  **Reject**.
+- The web card of a liquidity order shows the position, deposit, limits and range.
+  It showed the position's raw liquidity as if it were a token amount.
+- **A browser on Windows can pair with Windows Hello where it has no ES256**
+  (no usable TPM, or Windows before 11 22H2). The console asked for an ES256
+  passkey only, so the prompt failed there; it now takes an RS256 one too, for
+  pairing, signing in and signed requests.
+- **Auto mode no longer asks about `/dev` for a path that only ends in `dev`.**
+  `ls projects/dev`, `ls ./dev` and `R=/repo; ls $R/dev` were read as the
+  system's `/dev` and stopped for approval. A variable the command does not
+  assign still counts as possibly empty, so `ls $UNSET/dev` still asks.
+- **Auto mode no longer reads a quoted `|sh` in a search pattern as piping into
+  a shell.** `grep "a\|bash -c" f` stopped for approval as a command that
+  cannot be undone. A quoted pipe in `grep`, `rg`, `echo`, `printf` or `jq` is
+  now text; one that `bash -c`, `eval`, `ssh`, `awk` or `$(…)` may run still asks.
+
+## [2026.12.17] - 2026-12-17
+
+### Added
+- **Web console: approve a trade from the chat that placed it.** An order the
+  trading engine holds for you now shows above the chat's composer and in the
+  Inbox (with its badge), with its amounts, price impact, fee and time left. A
+  paired browser approves or rejects it there with the passkey; any other
+  connection is told to decide in the desktop app. Before, it showed only
+  under Trading › Orders.
+
+## [2026.12.16.post2] - 2026-12-16
+
+### Added
+- **Browser: the tab the agent is working in is marked.** In attach mode, or
+  with `headless = false`, its title starts with `🤖 AgentOS · ` and the page has
+  a frame with a label, until the turn ends. `[browser] tab_indicator = false`
+  turns it off.
+
+### Changed
+- **`hello-ok.features.events` lists the events the gateway really sends**
+  (#4333): the 62 names of the new gateway event registry (the
+  `session.event.*`, `task.*`, `cron.*`, `trading.*`, approval, activity and
+  setup events among them) replace the hand-kept list of 15. `agent`,
+  `session.message`, `presence`, `heartbeat` and `cron` are gone from it:
+  the gateway never sent them. The same list is exported as
+  `src/agentos/gateway/contract/schema/_events.json`. A client that reads the
+  list to decide what to listen for sees the new names.
+- Deferred tool loading. `browser` is no longer deferred: when it is enabled
+  and `agent-browser` is installed it is in the request from the first turn,
+  subagents included. The stock gateway now defers 30 rarely used builtins.
+  This reduces a request from 70 to 41 tool schemas (69 to 40 on a gateway
+  where `browser` is hidden: not installed, disabled, or attach mode not
+  confirmed).
+- **Browser: unconfirmed attach mode hides the tool.** With `browser.cdp_port`
+  set and `attach_confirmed` not, the `browser` tool is no longer offered to
+  the model (every call was refused). `agentos doctor` reports
+  `browser.attach.unconfirmed`, and the web console's Browser tab still names
+  the setting.
+
+### Fixed
+- **Browser: the tool can be called under the Claude Code CLI provider and by
+  subagents.** That CLI keeps the tool list it started with, so `browser`,
+  loaded mid-turn with `tool_search`, was refused with "No such tool"; a
+  subagent has one turn and never reached it.
+
 ## [2026.12.16.post1] - 2026-12-16
 
 ### Added

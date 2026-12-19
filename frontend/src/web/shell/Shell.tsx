@@ -31,6 +31,11 @@ const ConnectionNotices = lazy(async () => ({
 }))
 const ApprovalTray = lazy(async () => ({ default: (await import('./ApprovalTray')).ApprovalTray }))
 
+// Trade orders waiting for the owner, for the Inbox badge and the chats.
+const TradeApprovalsSync = lazy(async () => ({
+  default: (await import('@/web/features/trading/TradeApprovalsSync')).TradeApprovalsSync,
+}))
+
 // The first-run prompt carries the Settings copy; keep it out of the entry.
 const SetupPrompt = lazy(async () => ({ default: (await import('./SetupPrompt')).SetupPrompt }))
 
@@ -202,6 +207,9 @@ function Workspace() {
       ) : null}
       <Suspense fallback={null}>
         <ApprovalTray />
+      </Suspense>
+      <Suspense fallback={null}>
+        <TradeApprovalsSync />
       </Suspense>
       {/* Toasts stack above the docked bar and the tray (shell.css). */}
       <ShellToaster />

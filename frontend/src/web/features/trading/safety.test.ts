@@ -42,6 +42,7 @@ describe('trading read guard', () => {
   it('lists only the reads checked against the gateway', () => {
     expect([...TRADING_READ_METHODS].sort()).toEqual(
       [
+        'trading.approvals.list',
         'trading.bracket.list',
         'trading.chart',
         'trading.dca.list',
@@ -82,7 +83,7 @@ describe('trading read guard', () => {
       ...TRADING_TICKET_METHODS,
     ])
     const events =
-      /^(trading\.(changed|order\.finished|(dca|trigger|bracket)\.changed|trigger\.fired))$/
+      /^(trading\.(changed|order\.finished|approval\.requested|(dca|trigger|bracket)\.changed|trigger\.fired))$/
     // Engine error codes the page reads (an ambiguous symbol's candidates), not methods.
     const errorCodes = /^trading\.invalid$/
     const offenders: string[] = []
