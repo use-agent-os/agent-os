@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, powerMonitor, safeStorage } from 'electron'
+import { app, BrowserWindow, globalShortcut, powerMonitor, safeStorage, session } from 'electron'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -10,6 +10,7 @@ import { VaultKekStore } from './gateway/vault-kek'
 import { registerIpc } from './ipc'
 import { gatewayOriginFor, installGatewayCors } from './loopback-cors'
 import { installAppMenu } from './menu'
+import { installPermissionHandlers } from './permissions'
 import { registerPetScheme, servePets } from './pets/protocol'
 import { QuickAskController } from './quick-ask/controller'
 import { QuickAskPanel } from './quick-ask/panel'
@@ -126,6 +127,8 @@ if (!app.requestSingleInstanceLock()) {
       optimizer.watchWindowShortcuts(win, { zoom: true }),
     )
 
+    // Before any window exists: Electron grants every permission by default.
+    installPermissionHandlers(session.defaultSession, rendererAppOrigin())
     installGatewayCors(rendererAppOrigin(), () =>
       gatewayOriginFor(gatewayUrl(settings.get().gateway)),
     )

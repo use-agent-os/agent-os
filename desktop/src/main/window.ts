@@ -37,10 +37,34 @@ export function appOriginFor(rendererUrl: string | undefined, rendererDir: strin
 }
 
 /**
+ * The local path a `file:` URL's pathname names, percent-decoded and with
+ * `.`/`..` segments resolved, so two spellings of one directory compare
+ * equal: Node escapes a `%` in a directory name as `%25`, while the URL
+ * Electron loads may keep it raw. A lone `%` that starts no escape is taken
+ * literally. `null` for a path no real renderer file has: an encoded `/` or
+ * `\` (Chromium will not load such a file URL either), or a backslash or NUL
+ * after decoding, any of which could hide a `..` from the comparison.
+ */
+export function decodedFilePath(pathname: string): string | null {
+  if (/%2f|%5c/i.test(pathname)) return null
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(pathname.replace(/%(?![0-9a-fA-F]{2})/g, '%25'))
+  } catch {
+    return null
+  }
+  if (decoded.includes('\\') || decoded.includes('\0')) return null
+  return path.posix.normalize(decoded)
+}
+
+/**
  * Is this navigation still inside the app? For a dev-server origin the
  * origin must match exactly; for a packaged renderer the URL must be a
- * `file:` URL under the renderer directory. Anything else — another site,
- * another local file, `javascript:`/`data:` — is not the app.
+ * `file:` URL on the renderer's own host (none for a local install, the
+ * server for one on a `\\server\share` path), under the renderer directory
+ * (both paths decoded before they are compared). Anything else — another
+ * site, another local file, another `file://host/` share, `javascript:`/
+ * `data:` — is not the app.
  */
 export function isAppNavigation(url: string, appOrigin: string): boolean {
   let target: URL
@@ -50,7 +74,11 @@ export function isAppNavigation(url: string, appOrigin: string): boolean {
     return false
   }
   if (appOrigin.startsWith('file:')) {
-    return target.protocol === 'file:' && target.pathname.startsWith(new URL(appOrigin).pathname)
+    const app = new URL(appOrigin)
+    if (target.protocol !== 'file:' || target.host !== app.host) return false
+    const targetPath = decodedFilePath(target.pathname)
+    const appDir = decodedFilePath(app.pathname)
+    return targetPath !== null && appDir !== null && targetPath.startsWith(appDir)
   }
   return target.origin === appOrigin
 }
@@ -134,6 +162,9 @@ export function rendererWebPreferences(): Electron.WebPreferences {
     contextIsolation: true,
     nodeIntegration: false,
     sandbox: true,
+    // No <webview>: the renderer has none, and one would be a second page
+    // inside the window with its own preferences.
+    webviewTag: false,
   }
 }
 
@@ -159,6 +190,9 @@ export function loadRenderer(win: BrowserWindow, hash?: string): void {
   win.webContents.on('will-navigate', (event, url) => {
     if (!isAppNavigation(url, appOrigin)) event.preventDefault()
   })
+
+  // Belt and braces with `webviewTag: false`: a <webview> never attaches.
+  win.webContents.on('will-attach-webview', (event) => event.preventDefault())
 
   // Electron has no right-click menu of its own: give selections, links and
   // text fields the native Copy / Paste menu.
