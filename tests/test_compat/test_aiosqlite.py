@@ -31,3 +31,56 @@ async def test_sqlite3_fallback_execute_supports_await_and_async_context(
         await conn.close()
         monkeypatch.delenv("AGENTOS_FORCE_SQLITE3_BACKEND", raising=False)
         importlib.reload(aiosqlite)
+
+
+@pytest.mark.asyncio
+async def test_sqlite3_fallback_execute_fetchall_matches_native(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sqlite3 fallback must expose execute_fetchall just like aiosqlite.
+
+    Regression: gateway code reads delivery rows with
+    ``conn.execute_fetchall(...)``. Native aiosqlite provides that helper, but
+    the fallback connection did not, so the read raised AttributeError
+    whenever the native backend was unavailable (e.g. on a loaded Windows CI
+    runner). See use-agent-os/agent-os#4339.
+    """
+    # The convenience helper is part of the public Connection contract.
+    assert hasattr(aiosqlite.Connection, "execute_fetchall")
+
+    monkeypatch.setenv("AGENTOS_FORCE_SQLITE3_BACKEND", "1")
+    module = importlib.reload(aiosqlite)
+    conn = await module.connect(":memory:")
+    try:
+        # Simulate the fallback being selected at runtime.
+        assert type(conn).__name__ == "_AsyncConnection"
+        assert hasattr(conn, "execute_fetchall")
+
+        await conn.execute("CREATE TABLE deliveries (id INTEGER PRIMARY KEY, state TEXT NOT NULL)")
+        await conn.execute("INSERT INTO deliveries (state) VALUES (?)", ("pending",))
+        await conn.execute("INSERT INTO deliveries (state) VALUES (?)", ("done",))
+        await conn.commit()
+
+        # No parameters: all rows, in insertion order.
+        rows = await conn.execute_fetchall("SELECT state FROM deliveries ORDER BY id")
+        assert [row[0] for row in rows] == ["pending", "done"]
+
+        # With parameters: positional binding works and returns all matches.
+        rows = await conn.execute_fetchall(
+            "SELECT state FROM deliveries WHERE state = ?", ("pending",)
+        )
+        assert [row[0] for row in rows] == ["pending"]
+
+        # No matches: an empty result, not an error.
+        rows = await conn.execute_fetchall(
+            "SELECT state FROM deliveries WHERE state = ?", ("missing",)
+        )
+        assert rows == []
+
+        # The cursors opened above are closed; the connection stays usable.
+        rows = await conn.execute_fetchall("SELECT COUNT(*) FROM deliveries")
+        assert rows[0][0] == 2
+    finally:
+        await conn.close()
+        monkeypatch.delenv("AGENTOS_FORCE_SQLITE3_BACKEND", raising=False)
+        importlib.reload(aiosqlite)
