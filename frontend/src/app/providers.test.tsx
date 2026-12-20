@@ -222,3 +222,33 @@ describe('AppProviders approval monitor wiring', () => {
     expect(stopMock).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('AppProviders inbox sources wiring', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    onMock.mockClear()
+    callMock.mockClear()
+  })
+
+  /** Every handler the app registered for `event`, called with `args`. */
+  function emit(event: string, ...args: unknown[]) {
+    for (const [name, handler] of onMock.mock.calls) if (name === event) handler(...args)
+  }
+
+  const methodsCalled = () => callMock.mock.calls.map(([method]) => method as string)
+
+  it('reads pairing requests and MCP sign-ins on hello, and pairing again on activity.changed', async () => {
+    stubFetchOk()
+    renderProviders()
+    await waitFor(() => expect(screen.getByText('child')).toBeInTheDocument())
+
+    emit('_hello', {})
+    await waitFor(() => expect(methodsCalled()).toContain('channels.pairing.list'))
+    expect(methodsCalled()).toContain('mcp.status')
+
+    const reads = () => methodsCalled().filter((m) => m === 'channels.pairing.list').length
+    const before = reads()
+    emit('activity.changed', { reasons: ['pairing'] })
+    await waitFor(() => expect(reads()).toBe(before + 1))
+  })
+})

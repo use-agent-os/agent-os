@@ -386,3 +386,39 @@ describe('schedule helpers', () => {
     expect(jobTimesBetween({ ...job, enabled: false }, from, from + day)).toEqual([])
   })
 })
+
+describe('Automations deep link (?job=)', () => {
+  const jobs = [
+    { id: 'job-1', name: 'Nightly', enabled: true, expression: '0 2 * * *' },
+    { id: 'job-2', name: 'Weekly', enabled: true, expression: '0 9 * * 1' },
+  ]
+
+  it('marks the linked job and opens its run history', async () => {
+    const { rpc } = cronRpc(jobs)
+    rpc.handle('cron.runs', {
+      runs: [{ id: 'r1', status: 'error', duration_ms: 300, started_at: Date.now() - 1000 }],
+    })
+    renderShell('/automations?job=job-2', rpc)
+    const sheet = await screen.findByRole('dialog')
+    expect(sheet).toHaveTextContent('Weekly')
+    await waitFor(() => expect(rpc.callsTo('cron.runs')[0]).toMatchObject({ id: 'job-2' }))
+    // The history sheet is modal: the list behind it is out of the a11y tree meanwhile.
+    const list = screen.getByRole('main', { hidden: true })
+    const card = within(list).getByRole('article', { name: 'Weekly', hidden: true })
+    expect(card.closest('li')).toHaveAttribute('aria-current', 'true')
+    expect(
+      within(list).getByRole('article', { name: 'Nightly', hidden: true }).closest('li'),
+    ).not.toHaveAttribute('aria-current')
+  })
+
+  it('says an unknown job no longer exists and still shows the page', async () => {
+    const { rpc } = cronRpc(jobs)
+    renderShell('/automations?job=gone', rpc)
+    expect(
+      await screen.findByText('That job no longer exists. It may have been deleted.'),
+    ).toBeInTheDocument()
+    expect(within(main()).getByRole('article', { name: 'Nightly' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(rpc.callsTo('cron.runs')).toEqual([])
+  })
+})

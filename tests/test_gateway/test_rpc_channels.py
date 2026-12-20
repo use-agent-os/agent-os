@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -16,9 +18,11 @@ from agentos.channels.contract import (
 )
 from agentos.channels.telegram import TelegramChannel, TelegramChannelConfig
 from agentos.channels.types import IncomingMessage
+from agentos.gateway.activity_inbox import ActivityBroadcaster
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.rpc import RpcContext, get_dispatcher
 from agentos.onboarding.mutations import upsert_channel
+from agentos.session.activity_events import add_activity_listener
 
 
 def _read_ctx() -> RpcContext:
@@ -308,3 +312,94 @@ async def test_discord_pairing_rpc_lists_and_approves_when_enabled(tmp_path, mon
     assert store.is_approved("dc", "4242") is True
     # Slack entry without pairing_enabled is not a pairing channel.
     assert refused.error is not None
+
+
+def _telegram_pairing_ctx(tmp_path, monkeypatch) -> RpcContext:
+    monkeypatch.setenv("AGENTOS_STATE_DIR", str(tmp_path / "state"))
+    ctx = _pairing_ctx(tmp_path)
+    configured = upsert_channel(
+        ctx.config,
+        entry_payload={"type": "telegram", "name": "tg", "token": "secret"},
+    )
+    ctx.config = configured.config
+    ctx.config.config_path = str(tmp_path / "agentos.toml")
+    return ctx
+
+
+@pytest.fixture
+def activity_reasons():
+    reasons: list[str] = []
+    remove = add_activity_listener(reasons.append)
+    try:
+        yield reasons
+    finally:
+        remove()
+
+
+@pytest.mark.asyncio
+async def test_pairing_request_approve_and_deny_signal_the_inbox(
+    tmp_path, monkeypatch, activity_reasons
+):
+    """A new, approved or denied pairing request fires activity.changed('pairing')."""
+    ctx = _telegram_pairing_ctx(tmp_path, monkeypatch)
+    store = ChannelPairingStore()
+
+    store.request("tg", "42", profile={"username": "alice"})
+    assert activity_reasons == ["pairing"]
+    # Asking again while pending changes nothing in the inbox.
+    store.request("tg", "42", profile={"username": "alice"})
+    assert activity_reasons == ["pairing"]
+
+    approved = await get_dispatcher().dispatch(
+        "r1", "channels.pairing.approve", {"channel": "tg", "senderId": "42"}, ctx
+    )
+    assert approved.error is None, approved.error
+    assert activity_reasons == ["pairing", "pairing"]
+
+    store.request("tg", "43", profile={"username": "bob"})
+    assert activity_reasons == ["pairing"] * 3
+    denied = await get_dispatcher().dispatch(
+        "r2", "channels.pairing.deny", {"channel": "tg", "senderId": "43"}, ctx
+    )
+    assert denied.error is None, denied.error
+    assert activity_reasons == ["pairing"] * 4
+    assert store.snapshot("tg")["pending"] == []
+
+
+@pytest.mark.asyncio
+async def test_pairing_requests_that_change_nothing_stay_quiet(
+    tmp_path, monkeypatch, activity_reasons
+):
+    ctx = _telegram_pairing_ctx(tmp_path, monkeypatch)
+    store = ChannelPairingStore()
+
+    missing = await get_dispatcher().dispatch(
+        "r1", "channels.pairing.deny", {"channel": "tg", "senderId": "404"}, ctx
+    )
+    assert missing.error is not None
+    assert store.clear_pending("tg") == 0
+    assert activity_reasons == []
+
+    store.request("tg", "42")
+    store.request("tg", "43")
+    assert store.clear_pending("tg") == 2
+    assert activity_reasons == ["pairing"] * 3
+
+
+@pytest.mark.asyncio
+async def test_pairing_changes_reach_control_clients_as_activity_changed(tmp_path, monkeypatch):
+    _telegram_pairing_ctx(tmp_path, monkeypatch)
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def _broadcast(event: str, payload: dict[str, Any]) -> None:
+        sent.append((event, payload))
+
+    broadcaster = ActivityBroadcaster(asyncio.get_running_loop(), _broadcast).install()
+    try:
+        ChannelPairingStore().request("tg", "42", profile={"username": "alice"})
+        await asyncio.sleep(0.01)
+        await broadcaster.drain()
+    finally:
+        broadcaster.uninstall()
+    # The frame names the reason only, never the sender or the code.
+    assert sent == [("activity.changed", {"reasons": ["pairing"]})]

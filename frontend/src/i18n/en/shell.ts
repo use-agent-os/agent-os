@@ -94,6 +94,10 @@ export const shell = defineNamespace('shell', {
   issueActionFixSteps: 'Open doctor fix steps',
   issueActionSettings: 'Open settings',
   issueActionDismiss: 'Dismiss',
+  issueActionMcpSignIn: 'Sign in',
+  issueMcpAuthTitle: 'Sign in to {name}',
+  issueMcpAuthDetail: 'This MCP server needs a browser sign-in before the agent can use its tools.',
+  issueMcpNoAuthUrl: 'The server did not return a sign-in page.',
   issueRestartConfirm:
     'Restart the gateway? Running turns are interrupted and pick up again once it is back.',
 

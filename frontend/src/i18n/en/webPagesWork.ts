@@ -136,6 +136,7 @@ export const webPagesWork = defineNamespace('webPagesWork', {
     'Jobs appear here: reminders, agent tasks and scripts that run on their own, on a schedule or once.',
   automationsSearch: 'Search jobs',
   automationsNoMatch: 'No jobs match your search.',
+  automationJobMissing: 'That job no longer exists. It may have been deleted.',
   templateStandupName: 'Daily standup nudge',
   templateStandupMessage: 'Good morning! Time for standup.',
   templateStandupHint: 'A reminder in chat before the team meets.',

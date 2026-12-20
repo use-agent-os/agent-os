@@ -141,3 +141,48 @@ describe('buildAttentionItems', () => {
     expect(attentionCount(items)).toBe(4)
   })
 })
+
+describe('pairing requests in the attention inbox', () => {
+  const pairing = (senderId: string, createdAt: number, username = '') => ({
+    id: `pairing:tg:${senderId}`,
+    channel: 'tg',
+    channelType: 'telegram',
+    senderId,
+    username,
+    displayName: `User ${senderId}`,
+    createdAt,
+    expiresAt: createdAt + 3_600_000,
+  })
+
+  it('lists each sender as its own item, after setups and before questions', () => {
+    const items = buildAttentionItems({
+      approvals: [approval('a1', 'agent:main:main')],
+      questions: [question('agent:main:main')],
+      issues: [issue('issue:x', 'warn')],
+      setups: [makeProposal()],
+      pairings: [pairing('43', 2_000), pairing('42', 1_000, 'alice')],
+    })
+    expect(items.map((i) => i.kind)).toEqual([
+      'approval',
+      'setup',
+      'pairing',
+      'pairing',
+      'question',
+      'issue',
+    ])
+    // Oldest request first; the title is the sender's handle, else their name.
+    expect(items[2]).toMatchObject({ id: 'pairing:tg:42', title: '@alice', detail: 'tg' })
+    expect(items[3]).toMatchObject({ id: 'pairing:tg:43', title: 'User 43' })
+    expect(items[2]!.pairing?.senderId).toBe('42')
+    expect(attentionCount(items)).toBe(6)
+  })
+
+  it('leaves the other kinds exactly as before when there are none', () => {
+    const base = {
+      approvals: [approval('a1', 'agent:main:main')],
+      questions: [question('agent:main:main')],
+      issues: [issue('issue:x', 'error')],
+    }
+    expect(buildAttentionItems({ ...base, pairings: [] })).toEqual(buildAttentionItems(base))
+  })
+})

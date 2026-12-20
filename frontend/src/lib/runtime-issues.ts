@@ -11,7 +11,11 @@
 import { create } from 'zustand'
 import { t } from '@/i18n'
 import type { RpcState } from '@/lib/ws-rpc'
-import type { DoctorFinding, RuntimeSignalsState } from '@/lib/runtime-signals'
+import {
+  useRuntimeSignals,
+  type DoctorFinding,
+  type RuntimeSignalsState,
+} from '@/lib/runtime-signals'
 
 export type IssueKind =
   | 'gateway_unreachable'
@@ -23,11 +27,17 @@ export type IssueKind =
   | 'safe_mode'
   | 'update_failed'
   | 'doctor_warning'
+  | 'mcp_auth'
 
 export type IssueSeverity = 'error' | 'warn'
 
 export type IssueActionKind =
-  'restart_gateway' | 'retry_connection' | 'open_fix_steps' | 'open_settings' | 'dismiss'
+  | 'restart_gateway'
+  | 'retry_connection'
+  | 'open_fix_steps'
+  | 'open_settings'
+  | 'mcp_sign_in'
+  | 'dismiss'
 
 /** Where `open_settings` should land; each host maps it to its own screen. */
 export type SettingsTarget = 'connection' | 'providers' | 'channels' | 'updates'
@@ -38,6 +48,8 @@ export interface IssueAction {
   /** Ask before running (restart interrupts running turns). */
   confirm?: string
   settings?: SettingsTarget
+  /** `mcp_sign_in`: the MCP server to sign in to (`mcp.oauth.start`). */
+  server?: string
 }
 
 export interface IssueFixStep {
@@ -80,6 +92,8 @@ export interface IssueInput {
   host?: IssueHost
   /** A failed update the host knows about (the desktop's engine updater). */
   updateError?: string | null
+  /** MCP servers waiting for a browser sign-in (`useMcpSignIn`), by name. */
+  mcpSignIn?: readonly string[]
 }
 
 const MODEL_AUTH_IDS = new Set([
@@ -117,6 +131,7 @@ function action(kind: IssueActionKind, extra: Partial<IssueAction> = {}): IssueA
     retry_connection: t('shell.issueActionRetry'),
     open_fix_steps: t('shell.issueActionFixSteps'),
     open_settings: t('shell.issueActionSettings'),
+    mcp_sign_in: t('shell.issueActionMcpSignIn'),
     dismiss: t('shell.issueActionDismiss'),
   }
   const out: IssueAction = { kind, label: labels[kind], ...extra }
@@ -157,6 +172,8 @@ function actionsFor(kind: IssueKind, host: IssueHost, restartRequired: boolean):
       return [action('open_settings', { settings: 'updates' }), dismiss]
     case 'rate_limited':
       return [action('open_fix_steps'), dismiss]
+    case 'mcp_auth':
+      return [action('mcp_sign_in'), dismiss]
     default:
       return [action('open_fix_steps'), ...(restartRequired ? restart : []), dismiss]
   }
@@ -289,6 +306,22 @@ export function deriveRuntimeIssues(input: IssueInput): RuntimeIssue[] {
         ),
       )
     }
+    // An enabled OAuth server that is not signed in offers none of its tools
+    // until someone signs in through the browser.
+    for (const name of new Set(input.mcpSignIn ?? [])) {
+      issues.push({
+        ...synthetic(
+          'mcp_auth',
+          t('shell.issueMcpAuthTitle', { name }),
+          t('shell.issueMcpAuthDetail'),
+          host,
+          'warn',
+        ),
+        id: `issue:mcp_auth:${name}`,
+        surface: 'mcp',
+        actions: [action('mcp_sign_in', { server: name }), action('dismiss')],
+      })
+    }
   }
 
   const updateDetail = input.updateError ?? signals.updateFailure?.detail ?? null
@@ -350,3 +383,114 @@ export const useDismissedIssues = create<{
     set({ ids: [] })
   },
 }))
+
+// ── MCP servers waiting for a sign-in ─────────────────────────────────────
+
+/** One `mcp.status` server row, as far as a sign-in is concerned. */
+interface McpStatusServer {
+  name?: unknown
+  enabled?: unknown
+  transport?: unknown
+  oauth?: unknown
+  authenticated?: unknown
+  connected?: unknown
+}
+
+/**
+ * The servers an operator has to sign in to: OAuth on, not signed in, not
+ * connected, the server and MCP itself enabled (Settings › MCP shows these as
+ * "Sign-in needed"). Only Streamable HTTP servers can start a sign-in.
+ */
+export function mcpServersNeedingSignIn(status: unknown): string[] {
+  const s = status as { enabled?: unknown; servers?: unknown } | null
+  if (!s || s.enabled === false || !Array.isArray(s.servers)) return []
+  const names: string[] = []
+  for (const raw of s.servers as McpStatusServer[]) {
+    if (!raw || typeof raw !== 'object') continue
+    const name = typeof raw.name === 'string' ? raw.name : ''
+    if (
+      name &&
+      raw.oauth === true &&
+      raw.authenticated !== true &&
+      raw.connected !== true &&
+      raw.enabled !== false &&
+      (raw.transport === undefined || raw.transport === 'streamable_http')
+    ) {
+      names.push(name)
+    }
+  }
+  return names
+}
+
+/** MCP servers waiting for a sign-in, read from `mcp.status`. Empty until read. */
+export const useMcpSignIn = create<{
+  servers: readonly string[]
+  set(servers: readonly string[]): void
+}>((set) => ({
+  servers: [],
+  set: (servers) => set({ servers }),
+}))
+
+interface CallRpc {
+  call<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>
+}
+
+interface EventRpc extends CallRpc {
+  on(event: string, handler: (...args: unknown[]) => void): () => void
+}
+
+/** Read `mcp.status`; a gateway without MCP, or a refusal, lists nothing. */
+export async function loadMcpSignIn(rpc: CallRpc): Promise<void> {
+  try {
+    useMcpSignIn.getState().set(mcpServersNeedingSignIn(await rpc.call('mcp.status')))
+  } catch {
+    useMcpSignIn.getState().set([])
+  }
+}
+
+/**
+ * Keep the list in step with one connection: read on every hello and each
+ * time the runtime signals re-read the doctor (on connect and every couple of
+ * minutes), so no new timer. Returns the disposer.
+ */
+export function bindMcpSignIn(rpc: EventRpc): () => void {
+  const off = rpc.on('_hello', () => void loadMcpSignIn(rpc))
+  const unsubscribe = useRuntimeSignals.subscribe((next, prev) => {
+    if (next.doctor !== prev.doctor && next.doctor !== null) void loadMcpSignIn(rpc)
+  })
+  return () => {
+    off()
+    unsubscribe()
+  }
+}
+
+/** Where the browser goes to sign in; replaced in tests. */
+export const mcpSignInRedirect = {
+  assign(url: string): void {
+    window.location.assign(url)
+  },
+}
+
+/**
+ * Start a server's sign-in (`mcp.oauth.start`). A saved session that still
+ * works connects at once (`'connected'`, and the list is read again);
+ * otherwise the browser leaves for the provider and comes back through
+ * `/mcp/oauth/callback` (`'redirected'`).
+ */
+export async function startMcpSignIn(
+  rpc: CallRpc,
+  name: string,
+  redirectUri: string,
+): Promise<'connected' | 'redirected'> {
+  const result = await rpc.call<{ connected?: boolean; authorizationUrl?: string } | null>(
+    'mcp.oauth.start',
+    { name, redirectUri },
+  )
+  if (result?.connected) {
+    await loadMcpSignIn(rpc)
+    return 'connected'
+  }
+  if (!result?.authorizationUrl) throw new Error(t('shell.issueMcpNoAuthUrl'))
+  mcpSignInRedirect.assign(result.authorizationUrl)
+  return 'redirected'
+}
