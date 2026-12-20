@@ -20,7 +20,7 @@ import pytest
 from agentos import run_kinds
 from agentos.acp.manager import AcpSessionManager, _SessionState
 from agentos.acp.types import AcpSessionHandle, AcpSessionSpec
-from agentos.engine.types import DoneEvent, ToolResultEvent, ToolUseStartEvent
+from agentos.engine.types import DoneEvent, TextDeltaEvent, ToolResultEvent, ToolUseStartEvent
 from agentos.gateway import rpc_acp
 from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.agent_surface import AgentBinding
@@ -319,11 +319,25 @@ async def test_system_runs_are_listed_only_when_asked_for(mgr: SessionManager) -
         {"kinds": "main"},
         {"recentLimit": "ten"},
         {"recentLimit": True},
+        {"recentLimit": 0},
+        {"recentLimit": 201},
     ],
 )
 async def test_bad_params_are_refused(mgr: SessionManager, params: dict[str, Any]) -> None:
     res = await _call(_operator(mgr, _runtime(mgr, _Turns())), params)
     assert not res.ok
+
+
+@pytest.mark.parametrize("limit", [0, 201, -5])
+async def test_an_out_of_range_recent_limit_is_refused_by_the_handler_too(
+    mgr: SessionManager, limit: int
+) -> None:
+    from agentos.gateway.rpc_tasks import _handle_tasks_active
+
+    with pytest.raises(ValueError):
+        await _handle_tasks_active(
+            {"includeRecent": True, "recentLimit": limit}, _operator(mgr, None)
+        )
 
 
 async def test_a_gateway_without_a_runtime_lists_nothing(mgr: SessionManager) -> None:
@@ -333,8 +347,12 @@ async def test_a_gateway_without_a_runtime_lists_nothing(mgr: SessionManager) ->
 # ── Coding-agent harness rows ─────────────────────────────────────────────
 
 
+@pytest.mark.parametrize(
+    ("activity_kind", "shown"),
+    [("execute", "execute"), ("secrets.yaml", "other")],
+)
 async def test_a_harness_row_has_its_activity_and_never_its_process_or_paths(
-    mgr: SessionManager, monkeypatch: pytest.MonkeyPatch
+    mgr: SessionManager, monkeypatch: pytest.MonkeyPatch, activity_kind: str, shown: str
 ) -> None:
     await mgr.create(
         HARNESS,
@@ -356,7 +374,7 @@ async def test_a_harness_row_has_its_activity_and_never_its_process_or_paths(
         status="busy",
     )
     state.activity = f"Run pytest {HOME_PATH}/tests"
-    state.activity_kind = "execute"
+    state.activity_kind = activity_kind
     state.turn_tools = {"t1": None, "t2": None}
     state.turn_started_at = state.last_used
     state.active_turn = SimpleNamespace()  # type: ignore[assignment]
@@ -367,21 +385,34 @@ async def test_a_harness_row_has_its_activity_and_never_its_process_or_paths(
     monkeypatch.setattr(rpc_acp, "_manager", manager)
 
     turns = _Turns()
+    # The harness labels a read step with the bare file name: identifier-shaped.
+    turns.events["go"] = [ToolUseStartEvent(tool_use_id="t1", tool_name="package.json")]
     runtime = _runtime(mgr, turns)
     handle = await runtime.enqueue(
         _envelope(HARNESS, parent_session_key=MAIN), "go", run_kind=run_kinds.ACP
     )
     await _wait(turns._ev(turns.started, "go"))
+    await turns.advance("go")
     (row,) = await _rows(_operator(mgr, runtime))
 
     assert row["kind"] == "acp" and row["cancel"] == "acp"
     assert row["parentSessionKey"] == MAIN
+    assert row["currentTool"] is None and row["toolStartedAt"] is not None
     activity = row["acpActivity"]
-    assert activity["kind"] == "execute" and activity["toolCalls"] == 2
+    assert activity["kind"] == shown and activity["toolCalls"] == 2
     assert activity["live"] is True and activity["agentName"] == "Claude Code"
     assert isinstance(activity["turnElapsedS"], float)
     text = json.dumps(row)
-    for leaked in ("pid", "cwd", str(PID), HOME_PATH, "sk-secret", "argv", "pytest"):
+    for leaked in (
+        "pid",
+        "cwd",
+        str(PID),
+        HOME_PATH,
+        "sk-secret",
+        "argv",
+        "pytest",
+        "package.json",
+    ):
         assert leaked not in text, leaked
     await _finish(runtime, turns, "go", handle.task_id)
 
@@ -607,3 +638,184 @@ async def test_an_observer_that_raises_never_reaches_the_stream() -> None:
         stream(), MAIN, emit, idle_timeout=None, stream_event_sink=sink
     )
     assert seen == ["tool_use_start", "done"]
+
+
+# ── Finished rows: by finish time, in a read bounded by the limit ─────────
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """A clock that moves 10 ms per reading (runtime times and the ledger's ``updated_at``)."""
+    from agentos.gateway import task_runtime
+    from agentos.session import storage
+
+    now = [1_800_000_000_000]
+
+    def _tick() -> int:
+        now[0] += 10
+        return now[0]
+
+    monkeypatch.setattr(task_runtime, "_epoch_time_ms", _tick)
+    monkeypatch.setattr(storage, "_now_ms", _tick)
+    return now
+
+
+async def test_a_long_run_that_ends_after_a_later_short_one_is_listed_first(
+    mgr: SessionManager, clock: list[int]
+) -> None:
+    await mgr.create(MAIN, agent_id="main")
+    await mgr.create(OTHER, agent_id="coder")
+    turns = _Turns()
+    runtime = _runtime(mgr, turns)
+    long = await runtime.enqueue(_envelope(MAIN), "long", run_kind=run_kinds.SESSION_TURN)
+    await _wait(turns._ev(turns.started, "long"))
+    short = await runtime.enqueue(
+        _envelope(OTHER, "coder"), "short", run_kind=run_kinds.SESSION_TURN
+    )
+    await _finish(runtime, turns, "short", short.task_id)
+    await _finish(runtime, turns, "long", long.task_id)
+    # The ledger stamps ``created_at`` with the wall clock: make the order of
+    # queueing explicit (the long run was queued a second earlier).
+    for task_id, created in ((long.task_id, 1_000), (short.task_id, 2_000)):
+        await mgr.storage.conn.execute(
+            "UPDATE agent_tasks SET created_at = ? WHERE task_id = ?", (created, task_id)
+        )
+    await mgr.storage.conn.commit()
+
+    rows = await _rows(_operator(mgr, runtime), {"includeRecent": True})
+    assert [r["taskId"] for r in rows] == [long.task_id, short.task_id]
+    assert rows[0]["finishedAt"] > rows[1]["finishedAt"]
+
+
+async def test_system_runs_filling_the_window_do_not_hide_a_finished_run(
+    mgr: SessionManager, clock: list[int]
+) -> None:
+    await mgr.create(MAIN, agent_id="main")
+    await mgr.create(OTHER, agent_id="main")
+    turns = _Turns()
+    runtime = _runtime(mgr, turns)
+    chat = await runtime.enqueue(_envelope(MAIN), "chat", run_kind=run_kinds.SESSION_TURN)
+    await _finish(runtime, turns, "chat", chat.task_id)
+    for n in range(8):
+        kind = run_kinds.HEARTBEAT if n % 2 else run_kinds.MEMORY_NUDGE
+        handle = await runtime.enqueue(_envelope(OTHER), f"sys{n}", run_kind=kind)
+        await _finish(runtime, turns, f"sys{n}", handle.task_id)
+
+    rows = await _rows(_operator(mgr, runtime), {"includeRecent": True, "recentLimit": 2})
+    assert [r["taskId"] for r in rows] == [chat.task_id]
+    system = await _rows(
+        _operator(mgr, runtime),
+        {"includeRecent": True, "recentLimit": 2, "kinds": ["heartbeat", "memory"]},
+    )
+    assert len(system) == 2 and {r["kind"] for r in system} <= {"heartbeat", "memory"}
+
+
+async def test_the_finished_read_walks_an_index(mgr: SessionManager) -> None:
+    storage = mgr.storage
+    plans = []
+    for status in ("succeeded", "failed", "cancelled", "timeout", "abandoned"):
+        async with storage.conn.execute(
+            "EXPLAIN QUERY PLAN SELECT * FROM agent_tasks WHERE status = ? "
+            "AND run_kind NOT IN (?, ?) ORDER BY updated_at DESC LIMIT ?",
+            [status, "heartbeat", "memory_nudge", 50],
+        ) as cur:
+            plans.append(" ".join(str(row[-1]) for row in await cur.fetchall()))
+    for plan in plans:
+        assert "USING INDEX idx_agent_tasks_status_updated" in plan, plan
+        assert "SCAN" not in plan and "TEMP B-TREE" not in plan, plan
+
+
+async def test_only_finished_rows_when_live_ones_are_not_asked_for(mgr: SessionManager) -> None:
+    await mgr.create(MAIN, agent_id="main")
+    await mgr.create(OTHER, agent_id="main")
+    turns = _Turns()
+    runtime = _runtime(mgr, turns)
+    done = await runtime.enqueue(_envelope(OTHER), "done", run_kind=run_kinds.SESSION_TURN)
+    await _finish(runtime, turns, "done", done.task_id)
+    running = await runtime.enqueue(_envelope(MAIN), "run", run_kind=run_kinds.SESSION_TURN)
+    await _wait(turns._ev(turns.started, "run"))
+
+    rows = await _rows(_operator(mgr, runtime), {"includeLive": False, "includeRecent": True})
+    assert [r["taskId"] for r in rows] == [done.task_id]
+    await _finish(runtime, turns, "run", running.task_id)
+
+
+async def test_a_live_turn_names_the_parent_its_session_row_records(mgr: SessionManager) -> None:
+    await mgr.create(CHILD, agent_id="main", spawned_by=MAIN, parent_session_key=MAIN)
+    turns = _Turns()
+    runtime = _runtime(mgr, turns)
+    # A message typed into a subagent's session: not a child run, its row says whose it is.
+    handle = await runtime.enqueue(_envelope(CHILD), "hi", run_kind=run_kinds.SESSION_TURN)
+    await _wait(turns._ev(turns.started, "hi"))
+    (row,) = await _rows(_operator(mgr, runtime))
+    assert row["parentSessionKey"] == MAIN
+    await _finish(runtime, turns, "hi", handle.task_id)
+
+
+# ── The runtime's own bookkeeping ─────────────────────────────────────────
+
+
+async def test_a_raising_change_listener_never_stops_a_task_from_ending(
+    mgr: SessionManager,
+) -> None:
+    await mgr.create(MAIN, agent_id="main")
+    turns = _Turns()
+    runtime = _runtime(mgr, turns)
+
+    def _broken(_reason: str) -> None:
+        raise RuntimeError("listener broke")
+
+    runtime.add_change_listener(_broken)
+    handle = await runtime.enqueue(_envelope(MAIN), "work", run_kind=run_kinds.SESSION_TURN)
+    await _wait(turns._ev(turns.started, "work"))
+    turns._ev(turns.release, "work").set()
+    record = await runtime.wait(handle.task_id, timeout=2)
+    assert record.status == "succeeded"
+    assert runtime.live_tasks() == []
+
+
+async def test_model_output_clears_a_tool_the_engine_dropped(mgr: SessionManager) -> None:
+    await mgr.create(MAIN, agent_id="main")
+    turns = _Turns()
+    turns.events["work"] = [
+        ToolUseStartEvent(tool_use_id="t1", tool_name="read_file"),
+        # The engine dropped the call (no result): the model speaks again.
+        TextDeltaEvent(text="Let me try that differently."),
+        # A start without an id is not followed.
+        ToolUseStartEvent(tool_use_id="", tool_name="exec_command"),
+    ]
+    runtime = _runtime(mgr, turns)
+    handle = await runtime.enqueue(_envelope(MAIN), "work", run_kind=run_kinds.SESSION_TURN)
+    await _wait(turns._ev(turns.started, "work"))
+    ctx = _operator(mgr, runtime)
+
+    await turns.advance("work")
+    assert (await _rows(ctx))[0]["currentTool"] == "read_file"
+    await turns.advance("work")
+    assert (await _rows(ctx))[0]["currentTool"] is None
+    await turns.advance("work")
+    (row,) = await _rows(ctx)
+    assert row["currentTool"] is None and row["toolStartedAt"] is None
+    await _finish(runtime, turns, "work", handle.task_id)
+
+
+async def test_an_async_or_broken_harness_list_never_fails_the_read(
+    mgr: SessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await mgr.create(HARNESS, agent_id="main", origin={"kind": "acp", "agent_id": "claude"})
+    turns = _Turns()
+    runtime = _runtime(mgr, turns)
+    handle = await runtime.enqueue(_envelope(HARNESS), "go", run_kind=run_kinds.ACP)
+    await _wait(turns._ev(turns.started, "go"))
+
+    async def _async_list() -> list[dict[str, Any]]:
+        return [{"session_key": HARNESS, "activity_kind": "edit", "turn_tool_calls": 1}]
+
+    monkeypatch.setattr(rpc_acp, "_manager", SimpleNamespace(list_sessions=_async_list))
+    (row,) = await _rows(_operator(mgr, runtime))
+    assert row["acpActivity"]["kind"] == "edit"
+
+    monkeypatch.setattr(rpc_acp, "_manager", SimpleNamespace(list_sessions=lambda: 42))
+    (row,) = await _rows(_operator(mgr, runtime))
+    assert row["kind"] == "acp" and row.get("acpActivity") is None
+    await _finish(runtime, turns, "go", handle.task_id)

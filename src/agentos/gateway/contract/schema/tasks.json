@@ -5,6 +5,18 @@
       "params": {
         "additionalProperties": true,
         "properties": {
+          "includeLive": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Includelive"
+          },
           "includeRecent": {
             "anyOf": [
               {
@@ -20,6 +32,8 @@
           "recentLimit": {
             "anyOf": [
               {
+                "maximum": 200,
+                "minimum": 1,
                 "type": "integer"
               },
               {

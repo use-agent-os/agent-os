@@ -26,7 +26,7 @@ import re
 import time
 import weakref
 from collections import OrderedDict, deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any, cast
@@ -536,12 +536,26 @@ class _RuntimeTask:
     open_tools: dict[str, tuple[str | None, int]] = field(default_factory=dict)
 
     def note_stream_event(self, event: Any) -> bool:
-        """Follow the turn's tool calls from its stream; True when the current tool changed."""
+        """Follow the turn's tool calls from its stream; True when the current tool changed.
+
+        Model output (text or thinking) means no tool is in flight: tools run
+        between model calls, so a call the engine dropped without a result
+        (a repetition stop, an interrupted stream) is forgotten there. A
+        call without an id is not followed.
+        """
         kind = getattr(event, "kind", None)
+        before = (self.current_tool, self.tool_started_ms)
+        if kind in ("text_delta", "thinking"):
+            if not self.open_tools:
+                return False
+            self.open_tools.clear()
+            self.current_tool = self.tool_started_ms = None
+            return before != (None, None)
         if kind not in ("tool_use_start", "tool_result"):
             return False
         tool_use_id = str(getattr(event, "tool_use_id", "") or "")
-        before = (self.current_tool, self.tool_started_ms)
+        if not tool_use_id:
+            return False
         if kind == "tool_use_start":
             name = tool_identifier(getattr(event, "tool_name", None))
             self.open_tools.pop(tool_use_id, None)
@@ -1517,6 +1531,20 @@ class TaskRuntime:
                 newest_first=True,
                 **extra,
             ),
+        )
+
+    async def list_finished(
+        self, *, limit: int, exclude_run_kinds: Iterable[str] = ()
+    ) -> builtins.list[AgentTaskRecord]:
+        """The *limit* tasks that ended last, the latest first, in a read bounded
+        by *limit* (``SessionStorage.list_finished_agent_tasks``); ``[]`` on a
+        store without it."""
+        reader = getattr(self._storage, "list_finished_agent_tasks", None)
+        if not callable(reader):
+            return []
+        return cast(
+            builtins.list[AgentTaskRecord],
+            await reader(limit=limit, exclude_run_kinds=exclude_run_kinds),
         )
 
     async def cancel(

@@ -2,6 +2,7 @@
 // Regenerate with `uv run python scripts/protocol_schema.py write`.
 
 export type TasksActiveParams = {
+  includeLive?: boolean | null
   includeRecent?: boolean | null
   recentLimit?: number | null
   kinds?: ('main' | 'channel' | 'subagent' | 'acp' | 'cron' | 'heartbeat' | 'memory')[] | null

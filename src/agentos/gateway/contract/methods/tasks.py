@@ -4,16 +4,20 @@ from __future__ import annotations
 
 from typing import Literal
 
+from pydantic import Field
+
 from agentos.gateway.contract.spec import MethodSpec, WireModel
 
 TaskKind = Literal["main", "channel", "subagent", "acp", "cron", "heartbeat", "memory"]
 
 
 class TasksActiveParams(WireModel):
-    #: Also list finished tasks, newest first.
+    #: List the queued and running tasks (default true).
+    includeLive: bool | None = None  # noqa: N815 - wire name
+    #: Also list the tasks that finished last, the latest first.
     includeRecent: bool | None = None  # noqa: N815 - wire name
-    #: How many finished tasks (default 50, at most 200).
-    recentLimit: int | None = None  # noqa: N815 - wire name
+    #: How many finished tasks (default 50).
+    recentLimit: int | None = Field(default=None, ge=1, le=200)  # noqa: N815 - wire name
     #: Only these kinds. Without it every kind but ``heartbeat`` and ``memory``.
     kinds: list[TaskKind] | None = None
 
@@ -54,7 +58,8 @@ class TaskRow(WireModel):
     parentSessionKey: str | None = None  # noqa: N815 - wire name
     #: The session's name, when it has one.
     title: str | None = None
-    #: The tool a running turn is in (a tool's registered name), and since when.
+    #: The tool a running turn is in, as its identifier (``exec_command``), and
+    #: since when. Never set on a coding-agent (``acp``) row: see ``acpActivity``.
     currentTool: str | None = None  # noqa: N815 - wire name
     toolStartedAt: int | None = None  # noqa: N815 - wire name
     acpActivity: AcpActivity | None = None  # noqa: N815 - wire name
@@ -65,8 +70,8 @@ class TaskRow(WireModel):
 
 
 class TasksActiveResult(WireModel):
-    #: Queued and running tasks first (oldest first), then finished ones
-    #: (newest first) when asked for.
+    #: Queued and running tasks first (oldest first), then, when asked for,
+    #: the ones that finished last (the latest first).
     tasks: list[TaskRow]
     #: The gateway's clock (epoch ms), for elapsed times.
     now: int

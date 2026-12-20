@@ -7,9 +7,14 @@ and, for a coding-agent harness, a few words on what it is doing.
 
 It is the operator's own view across every session: an agent's connection is
 refused (``tasks.operator_required``), whichever way the gateway recognized
-it. A row never carries a process id, a working directory, a command, a
-tool's arguments or any other path: a harness's activity is reduced to its
-ACP tool kind, and a tool name is kept only when it is a tool identifier.
+it. A row never carries a process id, a working directory, a command or a
+tool's arguments. A coding-agent (ACP) row has no ``currentTool`` (its
+harness names steps with free-text labels, which can be a file name): its
+activity is reduced to the ACP step kind. Any other row's ``currentTool`` is
+the tool's identifier (``exec_command``, ``mcp__server__tool``), never a label.
+
+Finished rows are the ones that ended last, read in a cost bounded by
+``recentLimit`` (``SessionStorage.list_finished_agent_tasks``).
 
 Stopping goes through the existing methods each row names in ``cancel``:
 ``sessions.abort`` (with ``taskId``) or ``acp.cancel``.
@@ -17,6 +22,7 @@ Stopping goes through the existing methods each row names in ``cancel``:
 
 from __future__ import annotations
 
+import inspect
 import time
 from typing import Any
 
@@ -33,9 +39,6 @@ _d = get_dispatcher()
 
 DEFAULT_RECENT_LIMIT = 50
 MAX_RECENT_LIMIT = 200
-#: Finished rows read per row asked for: ``System`` runs and rows of other
-#: kinds are dropped after the read, so read more than will be shown.
-_RECENT_OVERREAD = 3
 
 KINDS = ("main", "channel", "subagent", "acp", "cron", "heartbeat", "memory")
 #: Runs the gateway starts for itself, listed only when asked for by ``kinds``.
@@ -52,6 +55,8 @@ _KIND_OF_RUN = {
 }
 
 _LIVE_STATUSES = frozenset({AgentTaskStatus.QUEUED.value, AgentTaskStatus.RUNNING.value})
+#: Run kinds whose kind a coding-agent session does not change (``_kind``).
+_FIXED_RUN_KINDS = frozenset({run_kinds.HEARTBEAT, run_kinds.MEMORY_NUDGE, run_kinds.ACP})
 
 #: ``activity_kind`` values a harness row may show; anything else is ``other``.
 _ACP_ACTIVITY_KINDS = frozenset(
@@ -88,7 +93,22 @@ def _recent_limit_param(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError("params.recentLimit is a whole number")
     limit: int = value
-    return max(1, min(limit, MAX_RECENT_LIMIT))
+    if not 1 <= limit <= MAX_RECENT_LIMIT:
+        raise ValueError(f"params.recentLimit is between 1 and {MAX_RECENT_LIMIT}")
+    return limit
+
+
+def _excluded_run_kinds(kinds: frozenset[str]) -> frozenset[str]:
+    """Run kinds whose finished rows cannot be shown for *kinds*, skipped by the read.
+
+    Any run in a coding-agent session lists as ``acp``, so while ``acp`` is
+    asked for only the run kinds a session does not change are skipped.
+    """
+    return frozenset(
+        run_kind
+        for run_kind, kind in _KIND_OF_RUN.items()
+        if kind not in kinds and (run_kind in _FIXED_RUN_KINDS or "acp" not in kinds)
+    )
 
 
 def _is_acp_row(session: Any) -> bool:
@@ -97,7 +117,7 @@ def _is_acp_row(session: Any) -> bool:
 
 
 def _kind(run_kind: str, session: Any) -> str:
-    if _is_acp_row(session):
+    if run_kind not in _FIXED_RUN_KINDS and _is_acp_row(session):
         # A message typed into a coding-agent session runs in its harness too.
         return "acp"
     return _KIND_OF_RUN.get(run_kind, "main")
@@ -153,47 +173,62 @@ def _acp_activity(described: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _acp_states(ctx: RpcContext) -> dict[str, dict[str, Any]]:
+async def _acp_states(ctx: RpcContext) -> dict[str, dict[str, Any]]:
     """The ACP manager's status of each harness session, by session key."""
     from agentos.gateway.rpc_acp import get_acp_manager
 
+    states: dict[str, dict[str, Any]] = {}
     try:
         manager = get_acp_manager(ctx)
         lister = getattr(manager, "list_sessions", None) if manager is not None else None
         rows = lister() if callable(lister) else []
+        if inspect.isawaitable(rows):
+            rows = await rows
+        for row in rows or []:
+            if isinstance(row, dict) and isinstance(row.get("session_key"), str):
+                states[row["session_key"]] = row
     except Exception:  # noqa: BLE001 - the list still answers, without harness detail
         log.debug("tasks.active.acp_status_failed", exc_info=True)
         return {}
-    states: dict[str, dict[str, Any]] = {}
-    for row in rows or []:
-        if isinstance(row, dict) and isinstance(row.get("session_key"), str):
-            states[row["session_key"]] = row
     return states
 
 
 async def _sessions(storage: Any, keys: list[str]) -> dict[str, Any]:
-    get_session = getattr(storage, "get_session", None)
-    found: dict[str, Any] = {}
-    if not callable(get_session):
-        return found
-    for key in keys:
-        try:
-            found[key] = await get_session(key)
-        except Exception:  # noqa: BLE001 - one unreadable row leaves its totals at zero
-            log.debug("tasks.active.session_read_failed", exc_info=True)
-            found[key] = None
-    return found
+    """The session rows of *keys*: one batched read when the store has it."""
+    if not keys:
+        return {}
+    batch = getattr(storage, "get_sessions_by_keys", None)
+    try:
+        if callable(batch):
+            return dict(await batch(keys))
+        get_session = getattr(storage, "get_session", None)
+        if not callable(get_session):
+            return {}
+        return {key: await get_session(key) for key in keys}
+    except Exception:  # noqa: BLE001 - unreadable rows leave names and totals empty
+        log.debug("tasks.active.session_read_failed", exc_info=True)
+        return {}
 
 
 def _status(value: Any) -> str:
     return str(getattr(value, "value", value))
 
 
+async def _finished(runtime: Any, *, limit: int, kinds: frozenset[str]) -> list[Any]:
+    """The latest finished ledger rows that may be shown, the latest first."""
+    reader = getattr(runtime, "list_finished", None)
+    if not callable(reader):
+        return []
+    rows = await reader(limit=limit, exclude_run_kinds=_excluded_run_kinds(kinds))
+    return [row for row in rows if _status(row.status) not in _LIVE_STATUSES]
+
+
 @_d.method("tasks.active")
 async def _handle_tasks_active(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Queued and running tasks in every session (oldest first), then, with
-    ``includeRecent``, the latest finished ones (``recentLimit``, default 50,
-    at most 200; newest first).
+    ``includeRecent``, the ones that finished last (``recentLimit``, default
+    50, 1 to 200; the latest first). ``includeLive: false`` leaves out the
+    queued and running ones (a client re-reading only what finished).
 
     ``kinds`` keeps only those kinds; without it every kind but the gateway's
     own ``heartbeat`` and ``memory`` runs.
@@ -201,28 +236,28 @@ async def _handle_tasks_active(params: dict | None, ctx: RpcContext) -> dict[str
     _refuse_agent(ctx)
     params = params if isinstance(params, dict) else {}
     kinds = _kinds_param(params.get("kinds"))
+    include_live = params.get("includeLive") is not False
     include_recent = params.get("includeRecent") is True
     recent_limit = _recent_limit_param(params.get("recentLimit"))
 
     runtime = getattr(ctx, "task_runtime", None)
     live_reader = getattr(runtime, "live_tasks", None)
-    live = list(live_reader()) if callable(live_reader) else []
+    live = list(live_reader()) if include_live and callable(live_reader) else []
     live_ids = {view.task_id for view in live}
-
-    recent: list[Any] = []
-    lister = getattr(runtime, "list", None)
-    if include_recent and callable(lister):
-        rows = await lister(limit=recent_limit * _RECENT_OVERREAD)
-        recent = [
-            row
-            for row in reversed(rows)  # the ledger lists oldest first
-            if row.task_id not in live_ids and _status(row.status) not in _LIVE_STATUSES
+    recent = (
+        [
+            r
+            for r in await _finished(runtime, limit=recent_limit, kinds=kinds)
+            if r.task_id not in live_ids
         ]
+        if include_recent
+        else []
+    )
 
     storage = get_session_storage(getattr(ctx, "session_manager", None))
     keys = list(dict.fromkeys([v.session_key for v in live] + [r.session_key for r in recent]))
     sessions = await _sessions(storage, keys)
-    acp = _acp_states(ctx)
+    acp = await _acp_states(ctx) if live else {}
 
     tasks: list[dict[str, Any]] = []
     for view in live:
@@ -241,7 +276,8 @@ async def _handle_tasks_active(params: dict | None, ctx: RpcContext) -> dict[str
             "finishedAt": None,
             "parentSessionKey": view.parent_session_key or _session_parent(session),
             "title": _title(session),
-            "currentTool": view.current_tool,
+            # A harness names its steps with free-text labels: never shown.
+            "currentTool": None if kind == "acp" else view.current_tool,
             "toolStartedAt": view.tool_started_ms,
             "usage": _usage(session),
             "cancel": "acp" if kind == "acp" else "session",
@@ -250,15 +286,11 @@ async def _handle_tasks_active(params: dict | None, ctx: RpcContext) -> dict[str
             row["acpActivity"] = _acp_activity(acp[view.session_key])
         tasks.append(row)
 
-    shown_recent = 0
     for record in recent:
-        if shown_recent >= recent_limit:
-            break
         session = sessions.get(record.session_key)
         kind = _kind(record.run_kind, session)
         if kind not in kinds:
             continue
-        shown_recent += 1
         tasks.append(
             {
                 "taskId": record.task_id,
