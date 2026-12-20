@@ -67,7 +67,7 @@ const InboxPage = lazy(async () => ({
 }))
 // A thin route module: the initial bundle then lists one chunk to preload for
 // this route, not every chunk the page shares (the entry is at its budget).
-const TimelineRoute = lazy(() => import('@/web/features/timeline/TimelineRoute'))
+const TimelineRoute = lazy(() => import('@/web/features/timeline/route'))
 const SessionsPage = lazy(async () => ({
   default: (await import('@/web/features/sessions/SessionsPage')).SessionsPage,
 }))

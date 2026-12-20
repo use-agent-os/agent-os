@@ -889,20 +889,23 @@ async def runtime_timeline(
     if "approval" in kinds:
         approvals = _approval_events(None, known_tool)
         # A tool name is shown only for a session whose row says it is not a
-        # coding-agent session; a row that cannot be read shows none.
-        plain: dict[str, bool] = {}
+        # coding-agent session; rows that cannot be read show none.
+        keys = {
+            approval.payload["sessionKey"]
+            for approval in approvals
+            if approval.label is not None
+            and approval.payload["sessionKey"]
+            and not is_acp_key(approval.payload["sessionKey"])
+        }
+        rows: dict[str, Any] = {}
+        if keys and storage is not None:
+            try:
+                rows = dict(await storage.get_sessions_by_keys(sorted(keys)))
+            except Exception:
+                log.warning("activity.timeline_session_unreadable", exc_info=True)
         for approval in approvals:
-            key = approval.payload["sessionKey"]
-            if approval.label is None or not key or is_acp_key(key):
-                continue
-            if key not in plain:
-                try:
-                    session = await storage.get_session(key) if storage is not None else None
-                except Exception:
-                    log.warning("activity.timeline_session_unreadable", exc_info=True)
-                    session = None
-                plain[key] = session is not None and not is_acp_session(session)
-            if plain[key]:
+            row = rows.get(approval.payload["sessionKey"] or "")
+            if approval.label is not None and row is not None and not is_acp_session(row):
                 approval.payload["title"] = approval.label
         sources.append(_static_source("approvals", approvals))
     return await _page(sources, cursor, limit, now_ms)

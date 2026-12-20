@@ -862,7 +862,11 @@ async def test_a_session_row_that_cannot_be_read_fails_the_call(
     async def _broken(_key: str) -> Any:
         raise RuntimeError("database is locked")
 
+    async def _broken_many(_keys: Any) -> Any:
+        raise RuntimeError("database is locked")
+
     monkeypatch.setattr(mgr.storage, "get_session", _broken)
+    monkeypatch.setattr(mgr.storage, "get_sessions_by_keys", _broken_many)
     res = await _call(_console(mgr), {"sessionKey": MAIN})
     assert not res.ok
     # Across the runtime, an approval whose session row cannot be read shows no tool name.
