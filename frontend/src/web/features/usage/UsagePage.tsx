@@ -22,6 +22,7 @@ import { useRpc } from '@/app/providers'
 import { formatNumber, t, tPlural } from '@/i18n'
 import '@/i18n/en/webPagesOverview'
 import { blockedBecause, gate, requireConnection } from '@/lib/disabled-reason'
+import { useGatewayMethods } from '@/lib/gateway-methods'
 import { retainSessionsSubscription } from '@/lib/session-panel/use-session-children'
 import { cn } from '@/lib/utils'
 import {
@@ -692,6 +693,12 @@ function AgentsTable({ grid }: { grid: AgentGrid }) {
   const [sortCol, setSortCol] = useState<AgentSortColumn>('cost')
   const [sortAsc, setSortAsc] = useState(false)
   const rows = useMemo(() => sortAgents(grid.agents, sortCol, sortAsc), [grid, sortCol, sortAsc])
+  // An agent keeps its colour whichever column sorts the rows: the colour
+  // follows its place in the grid (costliest first), not the row it is on.
+  const seriesOf = useMemo(
+    () => new Map(grid.agents.map((a, index) => [a.agentId, seriesAt(index)] as const)),
+    [grid],
+  )
   const sortBy = (col: AgentSortColumn) => {
     if (col === sortCol) setSortAsc((asc) => !asc)
     else {
@@ -757,28 +764,35 @@ function AgentsTable({ grid }: { grid: AgentGrid }) {
           {rows.map((agent, i) => {
             const path = agentSessionsPath(agent.agentId)
             const name = agentName(agent.agentId)
+            const series = seriesOf.get(agent.agentId) ?? seriesAt(i)
             return (
               <tr
                 key={agent.agentId || 'unattributed'}
+                data-agent={agent.agentId}
                 className="border-t border-border transition-colors duration-[var(--duration-fast)] hover:bg-surface-2"
               >
                 <th scope="row" className={cn(cell, 'max-w-[14rem] font-normal')}>
                   <span className="flex min-w-0 items-center gap-2">
-                    <Swatch series={seriesAt(i)} />
+                    <Swatch series={series} className={path ? undefined : 'mt-1 self-start'} />
                     {path ? (
                       <Link
                         to={path}
                         title={t('webPagesOverview.usageAgentOpenSessions', { agent: name })}
                         className="target inline-flex min-w-0 items-center font-mono text-small text-accent underline-offset-2 hover:underline"
                       >
-                        <span className="truncate">{name}</span>
+                        <span data-agent-name className="truncate">
+                          {name}
+                        </span>
                       </Link>
                     ) : (
-                      <span
-                        className="min-w-0 truncate text-small text-text-muted"
-                        title={t('webPagesOverview.usageAgentUnattributedHint')}
-                      >
-                        {name}
+                      // No link to follow, so the reason is written out, not hidden in a tooltip.
+                      <span className="flex min-w-0 flex-col">
+                        <span data-agent-name className="truncate text-small text-text-muted">
+                          {name}
+                        </span>
+                        <span className="text-small text-text-muted">
+                          {t('webPagesOverview.usageAgentUnattributedHint')}
+                        </span>
                       </span>
                     )}
                   </span>
@@ -788,7 +802,7 @@ function AgentsTable({ grid }: { grid: AgentGrid }) {
                     <Bar
                       index={i}
                       className="h-1.5 min-w-12 flex-1"
-                      segments={[{ pct: agent.sharePct, series: seriesAt(i) }]}
+                      segments={[{ pct: agent.sharePct, series }]}
                     />
                     <span className="w-12 shrink-0 text-right text-small text-text-muted tabular-nums">
                       {grid.totalCost > 0 ? `${agent.sharePct.toFixed(1)}%` : '—'}
@@ -1295,19 +1309,26 @@ export function UsagePage() {
 
   // Live: a session changing is when usage moves. Every session's
   // `sessions.changed` reaches only a connection that asked for them all, so
-  // the page asks while it is on screen; the poll below stays the fallback.
+  // the page asks while it is on screen (on a gateway that offers it); the
+  // poll below stays the fallback. A refresh never cancels one in flight: on
+  // a large gateway `usage.status` can take longer than the throttle window,
+  // and cancelling it would throw away every answer. So a visible tab costs
+  // at most one `usage.status` and one `usage.daily` per 5 s while sessions
+  // change.
+  const methods = useGatewayMethods()
+  const canSubscribe = !methods || methods.includes('sessions.subscribe')
   useEffect(() => {
     if (!visibleTab) return
-    const release = retainSessionsSubscription(rpc)
+    const release = canSubscribe ? retainSessionsSubscription(rpc) : null
     const off = onUsageChanged(rpc, () => {
-      void queryClient.invalidateQueries({ queryKey: USAGE_QUERY_KEY })
-      void queryClient.invalidateQueries({ queryKey: DAILY_QUERY_KEY })
+      void queryClient.invalidateQueries({ queryKey: USAGE_QUERY_KEY }, { cancelRefetch: false })
+      void queryClient.invalidateQueries({ queryKey: DAILY_QUERY_KEY }, { cancelRefetch: false })
     })
     return () => {
       off()
-      release()
+      release?.()
     }
-  }, [rpc, queryClient, visibleTab])
+  }, [rpc, queryClient, visibleTab, canSubscribe])
 
   const dated = range !== 'all'
   const params = dated ? dailyParams(Number(range)) : null

@@ -166,7 +166,7 @@ export const webPagesOverview = defineNamespace('webPagesOverview', {
   usageAgentsColSessions: 'Sessions',
   usageAgentsColCost: 'Cost',
   usageAgentUnattributed: 'Unattributed',
-  usageAgentUnattributedHint: 'Usage recorded without an agent id, by an older version',
+  usageAgentUnattributedHint: 'Recorded without an agent id',
   usageAgentOpenSessions: 'Show the sessions of {agent}',
   usageAgentsEmpty: 'No agent usage in this range',
   usageAgentsEmptyHint: 'An agent shows here once it makes a model call in the range.',

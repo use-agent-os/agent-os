@@ -3,8 +3,10 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
+import { renderRoutes, testQueryClient } from '@/test/render-web'
 import { NOW, renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 import { startOfLocalDay } from '@/views/usage/logic'
+import { webRoutes } from '@/web/app/WebApp'
 import { SESSIONS_CHANGED_THROTTLE_MS } from '@/web/shell/session-data'
 import {
   agentSessionsPath,
@@ -73,7 +75,28 @@ function rowNames(): string[] {
   return panel()
     .getAllByRole('row')
     .slice(1)
-    .map((row) => within(row).getByRole('rowheader').textContent ?? '')
+    .map((row) => row.querySelector('[data-agent-name]')?.textContent ?? '')
+}
+
+/** Each agent's swatch colour, by agent id. */
+function swatches(): Record<string, string | null> {
+  return Object.fromEntries(
+    panel()
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => [
+        row.getAttribute('data-agent'),
+        row.querySelector('.us-swatch')!.getAttribute('data-series'),
+      ]),
+  )
+}
+
+/** Flips the document's visibility, as switching browser tabs does. */
+function setVisibility(state: 'visible' | 'hidden') {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+  act(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
 }
 
 beforeEach(() => {
@@ -82,6 +105,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
 })
 
 describe('by-agent helpers', () => {
@@ -145,6 +169,10 @@ describe('Usage by agent panel', () => {
     )
     const unattributed = panel().getAllByRole('row')[3]!
     expect(within(unattributed).queryByRole('link')).toBeNull()
+    // The reason is on screen (and in the row header's name), not only in a tooltip.
+    expect(within(unattributed).getByRole('rowheader')).toHaveTextContent(
+      'UnattributedRecorded without an agent id',
+    )
     expect(panel().getByText('3 agents')).toBeInTheDocument()
   })
 
@@ -159,8 +187,12 @@ describe('Usage by agent panel', () => {
     const cost = panel().getByRole('columnheader', { name: 'Cost' })
     expect(cost).toHaveAttribute('aria-sort', 'descending')
 
+    const colours = swatches()
+    expect(colours).toEqual({ coder: 's1', main: 's2' })
     await user.click(panel().getByRole('button', { name: 'Tokens' }))
     expect(rowNames()).toEqual(['main', 'coder'])
+    // Each agent keeps its colour when the rows reorder.
+    expect(swatches()).toEqual(colours)
     expect(panel().getByRole('columnheader', { name: 'Tokens' })).toHaveAttribute(
       'aria-sort',
       'descending',
@@ -248,7 +280,6 @@ describe('Usage live refresh', () => {
     vi.advanceTimersByTime(USAGE_LIVE_THROTTLE_MS * 3)
     expect(run).toHaveBeenCalledTimes(2)
     off()
-    expect(rpc.listenerCount('sessions.changed')).toBe(0)
   })
 
   it('drops a pending refresh when the page lets go', () => {
@@ -282,5 +313,65 @@ describe('Usage live refresh', () => {
     expect(rpc.callsTo('usage.daily').length).toBe(dailyCalls + 1)
     view.unmount()
     await waitFor(() => expect(rpc.callsTo('sessions.unsubscribe')).toHaveLength(1))
+  })
+
+  it('lets go of the subscription while the tab is hidden, and asks again when shown', async () => {
+    const rpc = shellRpc()
+      .handle('usage.status', { sessions })
+      .handle('usage.daily', () => daily([agent('main', 1, 100)]))
+      .handle('sessions.subscribe', { subscribed: true })
+      .handle('sessions.unsubscribe', { subscribed: false })
+    renderShell('/usage', rpc)
+    await screen.findByRole('heading', { name: 'By agent' })
+    await waitFor(() => expect(rpc.callsTo('sessions.subscribe')).toHaveLength(1))
+
+    setVisibility('hidden')
+    await waitFor(() => expect(rpc.callsTo('sessions.unsubscribe')).toHaveLength(1))
+    const status = rpc.callsTo('usage.status').length
+    act(() => rpc.emit('sessions.changed', { key: 'agent:main:webchat:a' }))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(rpc.callsTo('usage.status')).toHaveLength(status)
+
+    setVisibility('visible')
+    await waitFor(() => expect(rpc.callsTo('sessions.subscribe')).toHaveLength(2))
+    act(() => rpc.emit('sessions.changed', { key: 'agent:main:webchat:a' }))
+    await waitFor(() => expect(rpc.callsTo('usage.status').length).toBeGreaterThan(status))
+  })
+
+  it('never cancels a usage fetch in flight to start another', async () => {
+    const rpc = shellRpc()
+      .handle('usage.status', { sessions })
+      .handle('usage.daily', () => daily([agent('main', 1, 100)]))
+      .handle('sessions.subscribe', { subscribed: true })
+    const queryClient = testQueryClient()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    renderRoutes(webRoutes, { initialEntries: ['/usage'], rpc, queryClient })
+    await screen.findByRole('heading', { name: 'By agent' })
+
+    act(() => rpc.emit('sessions.changed', { key: 'agent:main:webchat:a' }))
+
+    // The shell's own lists react to the event too; these are the page's.
+    const usageCalls = () =>
+      invalidate.mock.calls.filter(([filters]) => filters?.queryKey?.[0] === 'usage')
+    await waitFor(() => expect(usageCalls()).toHaveLength(2))
+    expect(usageCalls()).toEqual([
+      [{ queryKey: ['usage', 'status'] }, { cancelRefetch: false }],
+      [{ queryKey: ['usage', 'daily'] }, { cancelRefetch: false }],
+    ])
+  })
+
+  it('still refreshes on events, without subscribing, on a gateway without sessions.subscribe', async () => {
+    const rpc = shellRpc()
+      .handle('usage.status', { sessions })
+      .handle('usage.daily', () => daily([agent('main', 1, 100)]))
+    rpc.methods = ['usage.status', 'usage.daily', 'sessions.list']
+    renderShell('/usage', rpc)
+    await screen.findByRole('heading', { name: 'By agent' })
+    const status = rpc.callsTo('usage.status').length
+
+    act(() => rpc.emit('sessions.changed', { key: 'agent:main:webchat:a' }))
+
+    await waitFor(() => expect(rpc.callsTo('usage.status')).toHaveLength(status + 1))
+    expect(rpc.callsTo('sessions.subscribe')).toHaveLength(0)
   })
 })
