@@ -184,13 +184,13 @@ def _acp_cell(row: dict[str, Any]) -> str:
 
 
 _MODE_HELP = (
-    "Permission mode the job runs at: ask (every file change and command asks you "
-    "first), auto "
-    "(ordinary work runs; commands that cannot be undone and protected files ask "
-    "you) or bypass (nothing asks except moving money). A new agent_turn job "
-    "without --mode runs at your own mode, never above auto. What a job asks about "
-    "reaches you at the console, by push and in your own direct message while the "
-    "run waits."
+    "Permission mode the job runs at: ask (every file change and command needs "
+    "approval), auto "
+    "(ordinary work runs; commands that cannot be undone and protected files need "
+    "approval) or bypass (nothing needs it except moving money). A new agent_turn "
+    "job without --mode runs at your own mode, never above auto. Nobody answers a "
+    "job: what would need approval is refused at once, in the run and its "
+    "subagents, and the agent takes another way."
 )
 
 

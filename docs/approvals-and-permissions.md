@@ -488,21 +488,24 @@ A scheduled job of kind `agent_turn` runs at a mode of its own, set with
 `agentos cron add|update --mode ask|auto|bypass`. A new job you create from the
 console, the CLI or RPC without `--mode` runs at your current mode, never above
 `auto`; `bypass` has to be asked for by name. Nobody is at the keyboard when a
-job fires, so what its mode asks about goes to the approval queue (console,
-push, your own direct message) and the run waits for your answer.
+job fires, so a job does not ask: what its mode would ask about is refused at
+once, in the job's own turn and in every subagent its run starts, at any depth.
+Nothing goes to the approval queue and the run does not wait. The agent is told
+the step "requires human approval, but this run is unattended" and to choose
+an operation that does not, so it takes another way or leaves that step out
+and says so in its result.
 
-The wait is three minutes per command. With no answer the command does not
-run: the agent is told the approval is still pending and carries on with the
-rest of its turn, so the run usually ends with that step not done and says so
-in its result. The request stays in the queue; approving it later does not
-start the command, the next run asks again.
+The mode still decides what runs unasked. In `auto` ordinary work runs and only
+[what Auto asks about](#what-auto-asks-about) is refused; in `ask` every file
+change and command is refused, which leaves the job to read and report. A job
+that has to run one of those commands needs `bypass`.
 
 **A job saved before the modes.** A job stored with `--elevated` or
 `--elevated-mode bypass` is an Auto job now. It used to run every command
 unasked; it now asks before the ones in [the list](#what-auto-asks-about)
 (`rm`, `git reset --hard`, `git push --force`, `sudo`, …). A job that runs
-such a command every night will stop at it until you either approve each run
-or move the job to Bypass (`agentos cron update <id> --mode bypass`, from the
+such a command every night now has that command refused each run until you
+move the job to Bypass (`agentos cron update <id> --mode bypass`, from the
 console or CLI), which is what the old behaviour was closest to for commands.
 
 A job with no mode (one created before modes existed and never given
@@ -598,7 +601,7 @@ started its chain, when that turn was yours:
 | --- | --- |
 | You at the console, the desktop app or the CLI | Follows that turn's mode. In `auto` (the default) its edits and ordinary commands run, as they do for the agent you are talking to, and `apply_patch` also accepts files in that agent's workspace (your project). What the mode asks about asks you: the request is in the approval queue, naming the subagent's session, and the subagent waits for the answer. |
 | You in your own direct message | The same, at that chat's mode. The prompt also arrives in that DM with **Approve** / **Deny**. |
-| A scheduled job you gave a mode | Follows the job's mode while that run lasts; what it asks about goes to the approval queue. |
+| A scheduled job you gave a mode | Follows the job's mode while that run lasts, at any depth. What the mode would ask about is refused at once ("requires human approval, but this run is unattended"); nothing waits in the approval queue. |
 | A channel stranger or group, an OpenAI-compatible API request, a connection the gateway knows is an agent's, a scheduled job with no mode, anything after a gateway restart | No mode. A warned command (`rm`, `pip install`) or a write outside its own workspace is refused: "requires human approval, but this run is unattended", as before. |
 
 This holds at any depth (coordinator → specialist), and a subagent never gets

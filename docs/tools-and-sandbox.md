@@ -157,7 +157,8 @@ outside the chat scrollback.
 In a chat, a call that needs approval asks with **Approve** / **Deny** buttons only in your
 own direct message (it follows `permissions.mode`, never above `auto`); anyone
 else's chat and a group have no one to ask, so the call fails as unattended. A
-scheduled job you gave a mode asks through the approval queue and waits. See
+scheduled job, and every subagent its run starts, never asks: what its mode
+would ask about is refused at once, so the agent takes another way. See
 [Your own direct message](approvals-and-permissions.md#your-own-direct-message).
 
 ## How a Tool Call Is Admitted
