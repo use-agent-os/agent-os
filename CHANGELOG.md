@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.20.post1] - 2026-12-20
+
 ### Changed
 - **A scheduled job no longer waits for an approval nobody gives.** What a
   job's mode would ask about (an `rm`, a protected file, any change under
