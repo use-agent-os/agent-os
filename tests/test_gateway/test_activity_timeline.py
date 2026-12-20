@@ -799,7 +799,8 @@ async def test_a_tool_name_that_is_not_an_identifier_is_left_out(mgr: SessionMan
 async def test_a_tool_name_the_gateway_did_not_register_is_left_out(mgr: SessionManager) -> None:
     """The name is what the model emitted: a made-up or token-shaped one is not shown."""
     await mgr.create(MAIN, agent_id="main")
-    token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+    # Shaped like an access token; built here so no such literal is in the tree.
+    token = "gh" + "p_" + "0123456789abcdefghijklmnopqrstuvwxyz"
     await _row(
         mgr,
         MAIN,
