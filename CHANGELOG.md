@@ -6,7 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.20] - 2026-12-20
+
 ### Added
+- **Usage by agent**: the Usage page breaks usage down per agent and refreshes
+  live (#4478).
+- **Learning review**: `agentos learning` and Settings › Learning surface
+  recurring owner preferences and workflows for review (#4470).
 - **The agent is told how to work with code.** The system prompt has a
   "Working With Code" section when file or search tools are on: read before
   changing, find the other uses of what changes, keep the change small and in
