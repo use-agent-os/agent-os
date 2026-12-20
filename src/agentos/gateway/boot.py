@@ -359,6 +359,7 @@ class ServiceContainer:
     _compaction_listener_remove: Callable[[], None] | None = None
     _approval_broadcaster: Any = None
     _activity_broadcaster: Any = None
+    _tasks_broadcaster: Any = None
     turn_hooks: Sequence[Any] | None = None
     compaction_hooks: Sequence[Any] | None = None
     tool_hooks: Sequence[Any] | None = None
@@ -403,6 +404,14 @@ class ServiceContainer:
             except Exception:
                 pass
             self._compaction_listener_remove = None
+
+        tasks_broadcaster = getattr(self, "_tasks_broadcaster", None)
+        if tasks_broadcaster is not None:
+            try:
+                tasks_broadcaster.uninstall()
+            except Exception:
+                log.warning("tasks_broadcast.uninstall_failed", exc_info=True)
+            self._tasks_broadcaster = None
 
         activity_broadcaster = getattr(self, "_activity_broadcaster", None)
         if activity_broadcaster is not None:
@@ -1000,6 +1009,7 @@ async def dispatch_task_runtime_turn(
                 config, "agent_stream_heartbeat_interval_seconds", 15.0
             ),
             stream_event_sink=getattr(run, "stream_event_sink", None),
+            stream_observer=getattr(run, "stream_observer", None),
             show_thinking=bool(getattr(getattr(config, "control_ui", None), "show_thinking", True)),
             run_id=_run_id(run),
             terminal_publications=getattr(run, "terminal_publications", None),
@@ -1029,6 +1039,7 @@ async def dispatch_task_runtime_turn(
             idle_timeout=stream_idle_timeout,
             heartbeat_interval=heartbeat_interval,
             stream_event_sink=getattr(run, "stream_event_sink", None),
+            stream_observer=getattr(run, "stream_observer", None),
             show_thinking=bool(getattr(getattr(config, "control_ui", None), "show_thinking", True)),
             run_id=_run_id(run),
             terminal_publications=getattr(run, "terminal_publications", None),
@@ -1378,11 +1389,16 @@ async def _emit_task_runtime_stream_events(
     idle_timeout: float | None = 180.0,
     heartbeat_interval: float | None = None,
     stream_event_sink: Any = None,
+    stream_observer: Any = None,
     show_thinking: bool = True,
     run_id: str | None = None,
     terminal_publications: Any = None,
 ) -> None:
     """Emit turn events and fail the task if the stream reports an error.
+
+    ``stream_observer`` (the runtime's ``TaskRun.stream_observer``) is called
+    with each event before ``stream_event_sink``; it keeps the tool the turn
+    is in for ``tasks.active``.
 
     ``show_thinking`` mirrors ``control_ui.show_thinking``: when off, model
     reasoning is neither streamed nor carried on the ``done`` event.
@@ -1421,6 +1437,11 @@ async def _emit_task_runtime_stream_events(
         heartbeat_interval=heartbeat_interval,
         heartbeat_message="Agent run is still active",
     ):
+        if stream_observer is not None:
+            try:
+                stream_observer(event)
+            except Exception:  # noqa: BLE001 - bookkeeping never fails a turn
+                log.debug("task_runtime.stream_observer_failed", exc_info=True)
         if stream_event_sink is not None:
             try:
                 result = stream_event_sink(event)
@@ -3829,6 +3850,11 @@ async def start_gateway_server(
         ),
     )
     task_runtime.set_owner_standing(lambda route: console_standing(route, config))
+    # Work queued, started, ended, or a turn's current tool changed:
+    # ``tasks.changed`` (reason words only) tells consoles to read ``tasks.active``.
+    from agentos.gateway.tasks_broadcast import install_tasks_broadcaster
+
+    svc._tasks_broadcaster = install_tasks_broadcaster(task_runtime)
     # Wire task_runtime's short write-lock provider into turn_runner.
     turn_runner.set_session_lock_provider(task_runtime._get_session_lock_for_turn)
     svc.task_runtime = task_runtime
