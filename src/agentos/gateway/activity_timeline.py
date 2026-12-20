@@ -16,21 +16,32 @@ gateway already stores; there is no event store of its own:
 
 An event carries no free text an agent, a tool or a person wrote: never a
 message, a tool's arguments or result, a command, a path, an error message, a
-session or job name. ``title`` is an identifier or nothing: a tool's
-registered name (``exec_command``), an exception class, a compaction trigger.
-A tool name is left out for a coding-agent (ACP) session, whose harness names
-steps with free-text labels, and whenever the session row cannot be read to
-tell. ``ref`` holds ids to open (a task, a child session, an approval) and
-counts.
+session or job name. ``title`` is an identifier or nothing: the name of the
+tool the model called, shown only when it is an identifier *and* a tool the
+gateway has registered (``exec_command``), an exception class, a compaction
+trigger. A tool name is left out for a coding-agent (ACP) session, whose
+harness names steps with free-text labels, and whenever the session row cannot
+be read to tell; ``ref.unnamed`` says why. ``ref`` holds ids to open (a task,
+a child session, an approval) and counts.
+
+A message steered into a running turn is part of that turn and is not listed
+on its own. A turn that never started shows once, as ``phase: "queued"``.
 
 Every read walks an existing index backwards from where the previous page
 stopped and stops after a number of rows that follows ``limit``
 (``SessionStorage.timeline_*``), so a page costs the same however long the
 history is. The cursor (``nextCursor``, passed back as ``before``) is opaque:
-it holds each source's index position, so rows written after the first page
-never show up in, or shift, the older pages. Sources are merged by time; a
-page that reached its row budget before filling ``limit`` says
-``truncated`` and still has a cursor.
+it holds each source's index position, including a source the page read but
+showed nothing of, so a row written after a page was read does not show up on
+the pages after it. A compaction moves rows between the live and the archived
+transcript: one that happens while a client pages can leave the older pages
+out of order or short until the client reads them again from the top.
+
+Sources are merged by time. A source that walked its read budget
+(``MAX_READS_PER_SOURCE`` reads) without an event of the chosen kinds holds
+the page back only at the time of the last row it read: events of other
+sources newer than that are still listed, and the page then stops with
+``truncated`` and a cursor below the rows it walked.
 
 Resolved approvals are not listed: the queue keeps no decision time and drops
 answered prompts after a day.
@@ -96,11 +107,37 @@ _SESSION_STATES = {
 _SYSTEM_RUN_KINDS = frozenset({run_kinds.HEARTBEAT, run_kinds.MEMORY_NUDGE})
 #: An in-progress turn row (``agentos.engine.turn_progress``) has this message id prefix.
 _PROGRESS_MESSAGE_PREFIX = "turn-progress-"
+#: ``terminal_reason`` of a message steered into the turn that was running.
+_STEERED = "steered"
+
+#: Asks whether a tool name is one the gateway registered.
+KnownTool = Callable[[str], bool]
 
 
 def identifier(value: Any) -> str | None:
     """*value* when it is an identifier (see ``_IDENTIFIER``), else ``None``."""
     return value if isinstance(value, str) and _IDENTIFIER.fullmatch(value) else None
+
+
+def tool_name(
+    value: Any, *, labels: bool, known: KnownTool | None
+) -> tuple[str | None, str | None]:
+    """``(title, why it is missing)`` for a tool name the model emitted.
+
+    Shown only for a session known not to be a coding agent's
+    (``labels``), when the name is an identifier and, when *known* is given, a
+    tool the gateway registered. The reason is ``acp`` (a coding agent, or a
+    session that cannot be told apart), ``not_identifier`` or
+    ``unregistered``.
+    """
+    if not labels:
+        return None, "acp"
+    name = identifier(value)
+    if name is None:
+        return None, "not_identifier"
+    if known is not None and not known(name):
+        return None, "unregistered"
+    return name, None
 
 
 def _ref_id(value: Any) -> str | None:
@@ -118,6 +155,9 @@ def _int(value: Any) -> int | None:
 #: A position: a row's index position followed by the event's place in the row.
 Position = tuple[int, ...]
 _MAX_POSITION_VALUE = 2**62
+#: The place that stands for "every event of this row": a source the page read
+#: but showed nothing of is kept at its newest row with this place.
+_ALL_PLACES = _MAX_POSITION_VALUE - 1
 
 
 class CursorError(ValueError):
@@ -233,68 +273,85 @@ def _error_title(row: dict[str, Any]) -> str | None:
 
 
 def _task_events(row: dict[str, Any], kinds: frozenset[str]) -> list[tuple[int, dict[str, Any]]]:
-    """One session's events of a task row, as ``(place in row, event)``: start, end, error."""
+    """One session's events of a task row, as ``(place in row, event)``.
+
+    A turn that ran: its start (0), its end (1) and, when it failed, an error
+    (2). A turn that never started: one ``queued`` event (0) and its error. A
+    message steered into a running turn: nothing (it is part of that turn).
+    """
     task_id = _ref_id(row.get("task_id"))
-    if task_id is None:
+    if task_id is None or row.get("terminal_reason") == _STEERED:
         return []
     status = str(row.get("status") or "")
     run_kind = str(row.get("run_kind") or "")
     kind = _task_kind(run_kind)
     state = _TASK_STATES.get(status, "unknown")
     key = row.get("session_key")
-    started = _int(row.get("started_at")) or _int(row.get("created_at")) or 0
+    created = _int(row.get("created_at")) or 0
+    started = _int(row.get("started_at"))
     finished = _int(row.get("finished_at"))
+    live = status in _LIVE_TASK_STATUSES
+    ended = finished or _int(row.get("updated_at")) or started or created
     ref = {"taskId": task_id, "runKind": identifier(run_kind)}
     out: list[tuple[int, dict[str, Any]]] = []
     if kind in kinds:
-        out.append(
-            (
-                0,
-                _event(
-                    event_id=f"{kind}:{task_id}:start",
-                    ts=started,
-                    kind=kind,
-                    session_key=key,
-                    state=state,
-                    ref={**ref, "phase": "start"},
-                ),
-            )
-        )
-    if status not in _LIVE_TASK_STATUSES:
-        ended = finished or _int(row.get("updated_at")) or started
-        if kind in kinds:
+        if started is None:
             out.append(
                 (
-                    1,
+                    0,
                     _event(
-                        event_id=f"{kind}:{task_id}:end",
-                        ts=ended,
+                        event_id=f"{kind}:{task_id}:queued",
+                        ts=created,
                         kind=kind,
                         session_key=key,
                         state=state,
-                        ref={
-                            **ref,
-                            "phase": "end",
-                            "durationMs": max(0, ended - started) if started else None,
-                        },
+                        ref={**ref, "phase": "queued"},
                     ),
                 )
             )
-        if status in _FAILED_TASK_STATUSES and "error" in kinds:
+        else:
             out.append(
                 (
-                    2,
+                    0,
                     _event(
-                        event_id=f"error:{task_id}",
-                        ts=ended,
-                        kind="error",
+                        event_id=f"{kind}:{task_id}:start",
+                        ts=started,
+                        kind=kind,
                         session_key=key,
-                        state="failed",
-                        title=_error_title(row),
-                        ref=ref,
+                        state=state,
+                        ref={**ref, "phase": "start"},
                     ),
                 )
             )
+            if not live:
+                out.append(
+                    (
+                        1,
+                        _event(
+                            event_id=f"{kind}:{task_id}:end",
+                            ts=ended,
+                            kind=kind,
+                            session_key=key,
+                            state=state,
+                            ref={**ref, "phase": "end", "durationMs": max(0, ended - started)},
+                        ),
+                    )
+                )
+    if status in _FAILED_TASK_STATUSES and "error" in kinds:
+        out.append(
+            (
+                2,
+                _event(
+                    event_id=f"error:{task_id}",
+                    ts=ended,
+                    kind="error",
+                    session_key=key,
+                    state="failed",
+                    title=_error_title(row),
+                    ref=ref,
+                ),
+            )
+        )
     return out
 
 
@@ -304,7 +361,7 @@ def _runtime_task_events(
     """A task row's events across the runtime: one at its last change, and its error."""
     task_id = _ref_id(row.get("task_id"))
     run_kind = str(row.get("run_kind") or "")
-    if task_id is None or run_kind in _SYSTEM_RUN_KINDS:
+    if task_id is None or run_kind in _SYSTEM_RUN_KINDS or row.get("terminal_reason") == _STEERED:
         return []
     status = str(row.get("status") or "")
     if run_kind in run_kinds.CHILD_RUN_KINDS:
@@ -325,6 +382,10 @@ def _runtime_task_events(
     out: list[tuple[int, dict[str, Any]]] = []
     if kind in kinds:
         duration = max(0, finished - started) if finished and started else None
+        if started is None:
+            phase = "queued"
+        else:
+            phase = "end" if status not in _LIVE_TASK_STATUSES else "start"
         out.append(
             (
                 0,
@@ -336,7 +397,7 @@ def _runtime_task_events(
                     state=state,
                     ref={
                         **ref,
-                        "phase": "end" if status not in _LIVE_TASK_STATUSES else "start",
+                        "phase": phase,
                         "durationMs": duration,
                     },
                 ),
@@ -361,12 +422,21 @@ def _runtime_task_events(
 
 
 def _tool_events(
-    row: dict[str, Any], *, session_key: str, labels: bool, archived: bool
+    row: dict[str, Any],
+    *,
+    session_key: str,
+    labels: bool,
+    archived: bool,
+    known: KnownTool | None = None,
+    running_since: int | None = None,
 ) -> list[tuple[int, dict[str, Any]]]:
-    """A transcript row's tool calls: the tool's name (when *labels*) and how it went.
+    """A transcript row's tool calls: the tool's name (see :func:`tool_name`) and how it went.
 
     Reads only each segment's type, id, name and error flag: never its
-    ``input`` or ``result``.
+    ``input`` or ``result``. A call with no result is ``running`` only in the
+    in-progress row of the turn that runs now (written since *running_since*,
+    the start of the session's running task); any other is ``unknown``: its
+    turn ended, or was cut off, before the result was written.
     """
     if row.get("role") != "assistant":
         return []
@@ -377,7 +447,12 @@ def _tool_events(
     for segment in segments:
         if isinstance(segment, dict) and segment.get("type") == "tool_result":
             results[str(segment.get("tool_use_id") or "")] = segment.get("is_error") is True
-    in_progress = str(row.get("message_id") or "").startswith(_PROGRESS_MESSAGE_PREFIX)
+    created = _int(row.get("created_at")) or 0
+    live = (
+        str(row.get("message_id") or "").startswith(_PROGRESS_MESSAGE_PREFIX)
+        and running_since is not None
+        and created >= running_since
+    )
     row_id = int(row["id"])
     prefix = f"tool:a{row_id}" if archived else f"tool:{row_id}"
     out: list[tuple[int, dict[str, Any]]] = []
@@ -387,17 +462,19 @@ def _tool_events(
         if use_id and use_id in results:
             state = "failed" if results[use_id] else "done"
         else:
-            state = "running" if in_progress else "unknown"
+            state = "running" if live else "unknown"
+        title, unnamed = tool_name(segment.get("name"), labels=labels, known=known)
         out.append(
             (
                 index,
                 _event(
                     event_id=f"{prefix}:{index}",
-                    ts=row.get("created_at"),
+                    ts=created,
                     kind="tool",
                     session_key=session_key,
                     state=state,
-                    title=identifier(segment.get("name")) if labels else None,
+                    title=title,
+                    ref={"unnamed": unnamed},
                 ),
             )
         )
@@ -454,9 +531,15 @@ class _Source:
     read: RowReader
     row_pos: Callable[[dict[str, Any]], Position]
     events: Callable[[dict[str, Any]], list[tuple[int, dict[str, Any]]]]
+    #: A row's time, which the source's index order follows.
+    row_ts: Callable[[dict[str, Any]], int] = lambda _row: 0
     buffer: list[_Event] = field(default_factory=list)
     exhausted: bool = False
+    #: The last row read, and its time.
     frontier: Position | None = None
+    frontier_ts: int = 0
+    #: The first row read on this page.
+    top_row: Position | None = None
     reads: int = 0
     consumed: Position | None = None
 
@@ -479,7 +562,10 @@ class _Source:
                     continue  # shown by an earlier page
                 self.buffer.append(_Event(pos, payload))
         if rows:
+            if self.top_row is None:
+                self.top_row = self.row_pos(rows[0])
             self.frontier = self.row_pos(rows[-1])
+            self.frontier_ts = int(self.row_ts(rows[-1]) or 0)
 
 
 def _static_source(name: str, events: list[_Event]) -> _Source:
@@ -492,6 +578,7 @@ def _static_source(name: str, events: list[_Event]) -> _Source:
         name, len(events[0].pos) - 1 if events else 2, _read, lambda r: (), lambda r: []
     )
     source.buffer = sorted(events, key=lambda e: e.pos, reverse=True)
+    source.top_row = source.buffer[0].pos[:-1] if source.buffer else None
     source.exhausted = True
     source.reads = MAX_READS_PER_SOURCE
     return source
@@ -515,20 +602,23 @@ async def _merge(
     events: list[dict[str, Any]] = []
     truncated = False
     while len(events) < limit:
-        stalled = False
         for source in sources:
-            while not source.buffer and not source.exhausted:
-                if source.reads >= MAX_READS_PER_SOURCE:
-                    stalled = True
-                    break
+            while (
+                not source.buffer and not source.exhausted and source.reads < MAX_READS_PER_SOURCE
+            ):
                 await source.fill(cursor.positions.get(source.name), n)
-        if stalled:
-            truncated = True
-            break
+        # A source that walked its budget without an event: what it has not
+        # read is older than its last row, so the others may go on down to it.
+        stalled = [s for s in sources if not s.buffer and not s.exhausted]
+        bound = max((s.frontier_ts for s in stalled), default=None)
         ready = [s for s in sources if s.buffer]
         if not ready:
+            truncated = bool(stalled)
             break
         pick = max(ready, key=lambda s: s.buffer[0].order)
+        if bound is not None and pick.buffer[0].order[0] < bound:
+            truncated = True
+            break
         event = pick.buffer.pop(0)
         pick.consumed = event.pos
         events.append(event.payload)
@@ -536,18 +626,26 @@ async def _merge(
     positions: dict[str, Position | None] = {}
     more = False
     for source in sources:
+        start = cursor.positions.get(source.name)
+        pos: Position | None
         if source.buffer:
-            pos = source.consumed or cursor.positions.get(source.name)
             more = True
+            if source.consumed is not None:
+                pos = source.consumed
+            elif start is not None:
+                pos = start
+            elif source.top_row is not None:
+                # Read but nothing of it shown: keep it at its newest row, so
+                # a row written after this page does not reach the next one.
+                pos = (*source.top_row, _ALL_PLACES)
+            else:
+                continue
         elif source.exhausted:
             pos = None
         else:
             # Every row read so far is shown: the next page starts below them.
-            pos = (*source.frontier, 0) if source.frontier is not None else None
+            pos = (*source.frontier, 0) if source.frontier is not None else start
             more = True
-        if pos is None and source.buffer:
-            # Nothing of it shown yet: start at its top next time.
-            continue
         positions[source.name] = pos
     if not more:
         return events, None, truncated
@@ -557,13 +655,20 @@ async def _merge(
 # ── Views ──────────────────────────────────────────────────────────────────
 
 
-def _approval_events(session_key: str | None) -> list[_Event]:
-    """Pending approvals (of *session_key* only, when given), untitled."""
+def _approval_events(session_key: str | None, known: KnownTool | None = None) -> list[_Event]:
+    """Pending approvals (of *session_key* only, when given), untitled.
+
+    ``label`` is the tool name the title may show once the session is known
+    not to be a coding agent's (see :func:`tool_name`); a coding-agent
+    namespace has none.
+    """
     from agentos.application.approval_queue import get_approval_queue
     from agentos.session.keys import canonicalize_session_key
 
     found: list[_Event] = []
-    for pending in get_approval_queue().list_pending()[:MAX_APPROVALS]:
+    for pending in get_approval_queue().list_pending():
+        if len(found) >= MAX_APPROVALS:
+            break
         approval_id = _ref_id(pending.get("id"))
         namespace = identifier(pending.get("namespace"))
         if approval_id is None or namespace is None:
@@ -590,7 +695,7 @@ def _approval_events(session_key: str | None) -> list[_Event]:
                     state="needs_you",
                     ref={"approvalId": approval_id, "namespace": namespace},
                 ),
-                label=None if _is_acp_namespace(namespace) else identifier(tool),
+                label=tool_name(tool, labels=not _is_acp_namespace(namespace), known=known)[0],
             )
         )
     return found
@@ -608,8 +713,13 @@ async def session_timeline(
     before: str | None,
     limit: int,
     now_ms: int | None = None,
+    known_tool: KnownTool | None = None,
 ) -> dict[str, Any]:
-    """One session's events, the latest first."""
+    """One session's events, the latest first.
+
+    *known_tool* tells a tool the gateway registered; without it any
+    identifier is shown.
+    """
     from agentos.gateway.acp_dispatch import is_acp_session
     from agentos.session.keys import canonicalize_session_key, is_acp_key
 
@@ -635,10 +745,16 @@ async def session_timeline(
 
         sources.append(
             _Source(
-                "tasks", 1, _tasks, lambda r: (int(r["row"]),), lambda r: _task_events(r, kinds)
+                "tasks",
+                1,
+                _tasks,
+                lambda r: (int(r["row"]),),
+                lambda r: _task_events(r, kinds),
+                lambda r: int(r.get("created_at") or 0),
             )
         )
     if "tool" in kinds:
+        running_since = await storage.timeline_running_since(key)
         for name, archived in (("live", False), ("archived", True)):
 
             def _reader(archived: bool = archived) -> RowReader:
@@ -663,7 +779,15 @@ async def session_timeline(
                     1,
                     _reader(),
                     lambda r: (int(r["id"]),),
-                    partial(_tool_events, session_key=key, labels=labels, archived=archived),
+                    partial(
+                        _tool_events,
+                        session_key=key,
+                        labels=labels,
+                        archived=archived,
+                        known=known_tool,
+                        running_since=running_since,
+                    ),
+                    lambda r: int(r.get("created_at") or 0),
                 )
             )
     if "subagent" in kinds:
@@ -687,6 +811,7 @@ async def session_timeline(
                 _children,
                 lambda r: (int(r["created_at"] or 0), int(r["row"])),
                 lambda r: [(0, _child_event(r, key))],
+                lambda r: int(r.get("created_at") or 0),
             )
         )
     if "compaction" in kinds and isinstance(session_id, str) and session_id:
@@ -707,10 +832,11 @@ async def session_timeline(
                 _summaries,
                 lambda r: (int(r["id"]),),
                 lambda r: [(0, _compaction_event(r, key))],
+                lambda r: int(r.get("created_at") or 0),
             )
         )
     if "approval" in kinds:
-        approvals = _approval_events(key)
+        approvals = _approval_events(key, known_tool)
         for approval in approvals:
             approval.payload["title"] = approval.label if labels else None
         sources.append(_static_source("approvals", approvals))
@@ -725,6 +851,7 @@ async def runtime_timeline(
     before: str | None,
     limit: int,
     now_ms: int | None = None,
+    known_tool: KnownTool | None = None,
 ) -> dict[str, Any]:
     """Every session's turns, child runs and pending approvals, the latest change first.
 
@@ -756,10 +883,11 @@ async def runtime_timeline(
                 _tasks,
                 lambda r: (int(r["updated_at"]), int(r["row"])),
                 lambda r: _runtime_task_events(r, kinds),
+                lambda r: int(r.get("updated_at") or 0),
             )
         )
     if "approval" in kinds:
-        approvals = _approval_events(None)
+        approvals = _approval_events(None, known_tool)
         # A tool name is shown only for a session whose row says it is not a
         # coding-agent session; a row that cannot be read shows none.
         plain: dict[str, bool] = {}
@@ -799,6 +927,8 @@ def kinds_param(value: Any, *, runtime: bool) -> frozenset[str]:
         return allowed
     if not isinstance(value, list) or not all(isinstance(k, str) for k in value):
         raise ValueError("params.kinds is a list of event kinds")
+    if not value:
+        raise ValueError("params.kinds names at least one event kind (or is left out)")
     unknown = sorted(set(value) - set(KINDS))
     if unknown:
         raise ValueError(f"Unknown event kinds: {', '.join(unknown[:5])}")

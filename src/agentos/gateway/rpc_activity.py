@@ -150,6 +150,19 @@ def _require_control(ctx: RpcContext) -> None:
         )
 
 
+def _known_tool(ctx: RpcContext) -> activity_timeline.KnownTool:
+    """Whether a name is a tool the gateway registered (built-in, MCP, plugin)."""
+    registry = getattr(ctx, "tool_registry", None)
+    if registry is None:
+        from agentos.tools.registry import get_default_registry
+
+        registry = get_default_registry()
+    getter = getattr(registry, "get", None)
+    if not callable(getter):
+        return lambda _name: False
+    return lambda name: getter(name) is not None
+
+
 @_d.method("activity.timeline")
 async def _handle_activity_timeline(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """What happened, the latest first (see :mod:`agentos.gateway.activity_timeline`).
@@ -159,7 +172,9 @@ async def _handle_activity_timeline(params: dict | None, ctx: RpcContext) -> dic
     turns, child runs, errors and pending approvals. ``kinds`` narrows the
     kinds; ``limit`` (default 100, at most 200); ``before`` is the
     ``nextCursor`` of the previous page, an opaque string (pass the same
-    ``sessionKey`` and ``kinds`` with it). An agent's connection is refused
+    ``sessionKey`` and ``kinds`` with it). A tool is named only when the
+    name the model called is an identifier and a tool this gateway
+    registered. An agent's connection is refused
     (``activity.operator_required``); one session's view also goes through
     the session read check (``authorize_session_read``).
     """
@@ -172,7 +187,9 @@ async def _handle_activity_timeline(params: dict | None, ctx: RpcContext) -> dic
         not isinstance(raw_key, str) or not raw_key.strip() or len(raw_key) > MAX_SESSION_KEY_CHARS
     ):
         raise ValueError("params.sessionKey is a session key")
-    raw_limit = params.get("limit", activity_timeline.DEFAULT_LIMIT)
+    raw_limit = params.get("limit")
+    if raw_limit is None:
+        raw_limit = activity_timeline.DEFAULT_LIMIT
     if isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
         raise ValueError("params.limit is a whole number")
     if not 1 <= raw_limit <= activity_timeline.MAX_LIMIT:
@@ -182,6 +199,7 @@ async def _handle_activity_timeline(params: dict | None, ctx: RpcContext) -> dic
         raise ValueError("params.before is the nextCursor of the previous page")
     kinds = activity_timeline.kinds_param(params.get("kinds"), runtime=raw_key is None)
     storage = _storage(ctx)
+    known_tool = _known_tool(ctx)
     if raw_key is not None:
         from agentos.gateway.session_read_access import authorize_session_read
         from agentos.session.keys import canonicalize_session_key
@@ -191,13 +209,18 @@ async def _handle_activity_timeline(params: dict | None, ctx: RpcContext) -> dic
         if storage is None or not callable(getattr(storage, "timeline_session_tasks", None)):
             raise RpcHandlerError("activity.storage_unsupported", "No gateway database")
         return await activity_timeline.session_timeline(
-            storage=storage, session_key=key, kinds=kinds, before=before, limit=raw_limit
+            storage=storage,
+            session_key=key,
+            kinds=kinds,
+            before=before,
+            limit=raw_limit,
+            known_tool=known_tool,
         )
     _require_control(ctx)
     if storage is not None and not callable(getattr(storage, "timeline_recent_tasks", None)):
         storage = None
     return await activity_timeline.runtime_timeline(
-        storage=storage, kinds=kinds, before=before, limit=raw_limit
+        storage=storage, kinds=kinds, before=before, limit=raw_limit, known_tool=known_tool
     )
 
 

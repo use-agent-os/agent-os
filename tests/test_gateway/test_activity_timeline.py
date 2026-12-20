@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -65,10 +66,27 @@ def _access(**kwargs: Any) -> AccessContext:
     return AccessContext(**base)
 
 
+#: The tools the gateway in these tests registered.
+TOOLS = frozenset(
+    {"exec_command", "read_file", "web_search", "edit_file", "mcp_github_create-issue"}
+)
+
+
+def _tools() -> Any:
+    """A tool registry holding :data:`TOOLS` (only ``get`` is read)."""
+    return SimpleNamespace(get=lambda name: object() if name in TOOLS else None)
+
+
 def _console(mgr: SessionManager) -> RpcContext:
     """The operator's web console on loopback: Control, admitted, an unbound agent binding."""
     access = _access(agent=AgentBinding(via="unbound"), operator_via="file")
-    return RpcContext(conn_id="console", access=access, config=GatewayConfig(), session_manager=mgr)
+    return RpcContext(
+        conn_id="console",
+        access=access,
+        config=GatewayConfig(),
+        session_manager=mgr,
+        tool_registry=_tools(),
+    )
 
 
 def _agent(mgr: SessionManager, via: str = "token", session_key: str = MAIN) -> RpcContext:
@@ -294,6 +312,8 @@ async def test_a_pending_approval_of_the_session_is_listed(mgr: SessionManager) 
 
 async def test_a_running_turns_tool_without_a_result_is_running(mgr: SessionManager) -> None:
     await mgr.create(MAIN, agent_id="main")
+    await _row(mgr, MAIN, 500, _tool_segments(("c", "exec_command", None)))
+    await _task(mgr, MAIN, "live", start=900, status="running")
     await _row(
         mgr,
         MAIN,
@@ -301,13 +321,82 @@ async def test_a_running_turns_tool_without_a_result_is_running(mgr: SessionMana
         _tool_segments(("a", "exec_command", False), ("b", "exec_command", None)),
         message_id="turn-progress-abc",
     )
-    await _row(mgr, MAIN, 2_000, _tool_segments(("c", "exec_command", None)))
     page = await _ok(_console(mgr), {"sessionKey": MAIN, "kinds": ["tool"]})
     assert [(e["id"], e["state"]) for e in page["events"]] == [
-        ("tool:2:0", "unknown"),  # a finished turn's call that never got a result
-        ("tool:1:1", "running"),
-        ("tool:1:0", "done"),
+        ("tool:2:1", "running"),  # the running turn's call, still waiting for its result
+        ("tool:2:0", "done"),
+        ("tool:1:0", "unknown"),  # a finished turn's call that never got a result
     ]
+
+
+async def test_an_interrupted_turns_tool_is_not_running_forever(mgr: SessionManager) -> None:
+    """The process died under the turn: its progress row stays, its task is abandoned."""
+    await mgr.create(MAIN, agent_id="main")
+    await _task(mgr, MAIN, "dead", start=900, end=5_000, status="abandoned")
+    await _row(
+        mgr, MAIN, 1_000, _tool_segments(("a", "exec_command", None)), message_id="turn-progress-x"
+    )
+    page = await _ok(_console(mgr), {"sessionKey": MAIN, "kinds": ["tool"]})
+    assert [(e["id"], e["state"]) for e in page["events"]] == [("tool:1:0", "unknown")]
+    # A turn running now does not make an older turn's leftover row running.
+    await _task(mgr, MAIN, "next", start=6_000, status="running")
+    page = await _ok(_console(mgr), {"sessionKey": MAIN, "kinds": ["tool"]})
+    assert [(e["id"], e["state"]) for e in page["events"]] == [("tool:1:0", "unknown")]
+
+
+async def test_a_steered_message_is_part_of_its_turn(mgr: SessionManager) -> None:
+    await mgr.create(MAIN, agent_id="main")
+    await _task(mgr, MAIN, "turn", start=1_000, end=9_000)
+    await mgr.storage.create_agent_task(
+        AgentTaskRecord(
+            task_id="joined",
+            session_key=MAIN,
+            source_kind="user",
+            queue_mode="steer",
+            run_kind=run_kinds.SESSION_TURN,
+            status=AgentTaskStatus.SUCCEEDED,
+            created_at=4_000,
+            updated_at=4_100,
+            started_at=4_000,
+            finished_at=4_100,
+            terminal_reason="steered",
+        )
+    )
+    session = await _ok(_console(mgr), {"sessionKey": MAIN})
+    assert [e["id"] for e in session["events"]] == ["turn:turn:end", "turn:turn:start"]
+    runtime = await _ok(_console(mgr))
+    assert [e["id"] for e in runtime["events"]] == ["task:turn"]
+
+
+async def test_a_turn_that_never_started_shows_once_as_queued(mgr: SessionManager) -> None:
+    await mgr.create(MAIN, agent_id="main")
+    await mgr.storage.create_agent_task(
+        AgentTaskRecord(
+            task_id="withdrawn",
+            session_key=MAIN,
+            source_kind="user",
+            queue_mode="followup",
+            run_kind=run_kinds.SESSION_TURN,
+            status=AgentTaskStatus.CANCELLED,
+            created_at=2_000,
+            updated_at=2_500,
+            finished_at=2_500,
+        )
+    )
+    await _task(mgr, MAIN, "waiting", start=3_000, status="queued")
+    await mgr.storage.conn.execute(
+        "UPDATE agent_tasks SET started_at = NULL WHERE task_id = 'waiting'"
+    )
+    await mgr.storage.conn.commit()
+    page = await _ok(_console(mgr), {"sessionKey": MAIN})
+    assert [(e["id"], e["state"], e["ref"]["phase"]) for e in page["events"]] == [
+        ("turn:waiting:queued", "queued", "queued"),
+        ("turn:withdrawn:queued", "cancelled", "queued"),
+    ]
+    runtime = await _ok(_console(mgr))
+    by_id = {e["id"]: e for e in runtime["events"]}
+    assert by_id["task:withdrawn"]["ref"]["phase"] == "queued"
+    assert "durationMs" not in by_id["task:withdrawn"]["ref"]
 
 
 async def test_kinds_narrow_the_events(mgr: SessionManager) -> None:
@@ -357,6 +446,7 @@ async def test_the_runtime_view_lists_every_sessions_work_latest_change_first(
     by_id = {e["id"]: e for e in page["events"]}
     assert by_id["task:c1"]["kind"] == "subagent" and by_id["task:c1"]["sessionKey"] == CHILD
     assert by_id["task:t3"]["kind"] == "cron"
+    assert by_id["task:t1"]["ref"]["durationMs"] == 1_000
     assert by_id["task:o1"]["sessionKey"] == OTHER
     # The runtime-wide view reads no transcript: no tool or compaction events,
     # and heartbeat runs are left out.
@@ -475,8 +565,119 @@ async def test_a_source_that_ran_out_is_not_read_again(mgr: SessionManager) -> N
     assert rest[-1] == "tool:1:0"
     # The task ledger ran out and was shown on the first page: later pages
     # do not read it again.
-    assert [sql for sql in ran if "FROM agent_tasks" in sql] == []
+    assert [
+        sql for sql in ran if "FROM agent_tasks" in sql and "SELECT started_at" not in sql
+    ] == []
     assert [sql for sql in ran if "FROM transcript_entries" in sql]
+
+
+async def test_a_source_without_events_does_not_hide_newer_events_of_another(
+    mgr: SessionManager,
+) -> None:
+    """A long chat with no tool call under newer turns: the turns are on page 1."""
+    await mgr.create(MAIN, agent_id="main")
+    for n in range(400):
+        await _row(mgr, MAIN, 1_000 + n, role="user")
+    for n in range(3):
+        await _task(mgr, MAIN, f"t{n}", start=10_000 + n * 100, end=10_000 + n * 100 + 50)
+    first = await _ok(_console(mgr), {"sessionKey": MAIN, "limit": 100})
+    assert [e["id"] for e in first["events"]] == [
+        "turn:t2:end",
+        "turn:t2:start",
+        "turn:t1:end",
+        "turn:t1:start",
+        "turn:t0:end",
+        "turn:t0:start",
+    ]
+    # The chat rows were walked to their budget: the page says so and goes on.
+    assert first["truncated"] is True and first["nextCursor"] is not None
+    rest = await _all_pages(
+        _console(mgr), {"sessionKey": MAIN, "limit": 100, "before": first["nextCursor"]}
+    )
+    assert rest == []
+
+
+async def test_heartbeats_do_not_hide_a_pending_approval(mgr: SessionManager) -> None:
+    """Hours of heartbeat runs, newest in the ledger, under a prompt that waits for you."""
+    import time
+
+    now = int(time.time() * 1000)
+    await mgr.create(MAIN, agent_id="main")
+    for n in range(3):
+        await _task(mgr, MAIN, f"t{n}", start=now - 900_000 + n, end=now - 800_000 + n)
+    for n in range(320):
+        await _task(
+            mgr,
+            OTHER,
+            f"hb{n:03}",
+            start=now - 600_000 + n * 1_000,
+            end=now - 600_000 + n * 1_000 + 10,
+            run_kind=run_kinds.HEARTBEAT,
+        )
+    approval = get_approval_queue().request(
+        namespace="exec",
+        params={"toolName": "exec_command", "command": COMMAND, "sessionKey": MAIN},
+    )
+    first = await _ok(_console(mgr), {"limit": 100})
+    assert [e["id"] for e in first["events"]] == [f"approval:exec:{approval}"]
+    assert first["truncated"] is True
+    ids = [e["id"] for e in first["events"]] + await _all_pages(
+        _console(mgr), {"limit": 100, "before": first["nextCursor"]}
+    )
+    assert ids == [f"approval:exec:{approval}", "task:t2", "task:t1", "task:t0"]
+
+
+async def test_a_row_written_after_a_page_is_not_on_the_next_one(mgr: SessionManager) -> None:
+    """A source the first page read but showed nothing of keeps its place."""
+    await mgr.create(MAIN, agent_id="main")
+    await _summary(mgr, MAIN, 1_000)
+    for n in range(3):
+        await _task(mgr, MAIN, f"t{n}", start=10_000 + n * 100, end=10_000 + n * 100 + 50)
+    params: dict[str, Any] = {"sessionKey": MAIN, "kinds": ["turn", "compaction"], "limit": 2}
+    first = await _ok(_console(mgr), params)
+    assert [e["id"] for e in first["events"]] == ["turn:t2:end", "turn:t2:start"]
+    await _summary(mgr, MAIN, 99_999)  # newer than anything page 1 showed
+    rest = await _all_pages(_console(mgr), {**params, "before": first["nextCursor"]})
+    assert rest == [
+        "turn:t1:end",
+        "turn:t1:start",
+        "turn:t0:end",
+        "turn:t0:start",
+        "compaction:1",
+    ]
+
+
+async def test_pages_go_past_a_shown_approval(mgr: SessionManager) -> None:
+    await mgr.create(MAIN, agent_id="main")
+    queue = get_approval_queue()
+    first_id = queue.request(namespace="exec", params={"toolName": "x", "sessionKey": MAIN})
+    second_id = queue.request(namespace="exec", params={"toolName": "y", "sessionKey": MAIN})
+    ids = await _all_pages(_console(mgr), {"sessionKey": MAIN, "kinds": ["approval"], "limit": 1})
+    assert sorted(ids) == sorted([f"approval:exec:{first_id}", f"approval:exec:{second_id}"])
+
+
+async def test_a_sessions_approvals_are_found_past_other_sessions_prompts(
+    mgr: SessionManager,
+) -> None:
+    """The per-page cap applies to the session's own prompts, not to the whole queue."""
+    await mgr.create(MAIN, agent_id="main")
+    queue = get_approval_queue()
+    for _ in range(activity_timeline.MAX_APPROVALS + 5):
+        queue.request(namespace="exec", params={"toolName": "x", "sessionKey": OTHER})
+    mine = queue.request(namespace="exec", params={"toolName": "x", "sessionKey": MAIN})
+    page = await _ok(_console(mgr), {"sessionKey": MAIN, "kinds": ["approval"]})
+    assert [e["id"] for e in page["events"]] == [f"approval:exec:{mine}"]
+
+
+async def test_a_childs_state_follows_its_session(mgr: SessionManager) -> None:
+    await mgr.create(MAIN, agent_id="main")
+    await mgr.create(CHILD, agent_id="coder", spawned_by=MAIN)
+    done = "agent:main:subagent:c2"
+    await mgr.create(done, agent_id="coder", spawned_by=MAIN)
+    await mgr.finish(done)
+    page = await _ok(_console(mgr), {"sessionKey": MAIN, "kinds": ["subagent"]})
+    states = {e["ref"]["childSessionKey"]: e["state"] for e in page["events"]}
+    assert states == {CHILD: "running", done: "done"}
 
 
 # ── Bounded reads ──────────────────────────────────────────────────────────
@@ -527,7 +728,9 @@ async def test_every_read_walks_an_index_and_stops_at_a_bound(
     else:
         assert tables == {"agent_tasks"}
     for sql in walks:
-        assert sql.rstrip().endswith("LIMIT 4"), sql  # limit + 1
+        # The running turn's start is one row; every other read stops at limit + 1.
+        bound = "LIMIT 1" if sql.startswith("SELECT started_at, created_at") else "LIMIT 4"
+        assert sql.rstrip().endswith(bound), sql
         async with mgr.storage.conn.execute("EXPLAIN QUERY PLAN " + sql) as cur:
             plan = " ".join(str(row[-1]) for row in await cur.fetchall())
         table = next(t for t in _INDEXES if f"FROM {t} " in sql)
@@ -585,7 +788,34 @@ async def test_a_tool_name_that_is_not_an_identifier_is_left_out(mgr: SessionMan
         ),
     )
     page = await _ok(_console(mgr), {"sessionKey": MAIN, "kinds": ["tool"]})
-    assert [e["title"] for e in page["events"]] == [None, "mcp_github_create-issue", None, None]
+    assert [(e["title"], e["ref"].get("unnamed")) for e in page["events"]] == [
+        (None, "not_identifier"),
+        ("mcp_github_create-issue", None),
+        (None, "not_identifier"),
+        (None, "not_identifier"),
+    ]
+
+
+async def test_a_tool_name_the_gateway_did_not_register_is_left_out(mgr: SessionManager) -> None:
+    """The name is what the model emitted: a made-up or token-shaped one is not shown."""
+    await mgr.create(MAIN, agent_id="main")
+    token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+    await _row(
+        mgr,
+        MAIN,
+        1_000,
+        _tool_segments(
+            ("a", "exec_command", False), ("b", "made_up_tool", True), ("c", token, True)
+        ),
+    )
+    get_approval_queue().request(namespace="exec", params={"toolName": token, "sessionKey": MAIN})
+    page = await _ok(_console(mgr), {"sessionKey": MAIN, "kinds": ["tool", "approval"]})
+    assert token not in json.dumps(page)
+    tools = [(e["title"], e["ref"].get("unnamed")) for e in page["events"] if e["kind"] == "tool"]
+    assert tools == [(None, "unregistered"), (None, "unregistered"), ("exec_command", None)]
+    assert [e["title"] for e in page["events"] if e["kind"] == "approval"] == [None]
+    runtime = await _ok(_console(mgr), {"kinds": ["approval"]})
+    assert token not in json.dumps(runtime)
 
 
 @pytest.mark.parametrize("how", ["key", "origin"])
@@ -610,14 +840,18 @@ async def test_a_coding_agent_sessions_tool_events_have_no_name(
     ]
 
 
-async def test_an_acp_namespace_approval_has_no_name(mgr: SessionManager) -> None:
+@pytest.mark.parametrize("namespace", ["acp", "acp_elicitation"])
+async def test_an_acp_namespace_approval_has_no_name(mgr: SessionManager, namespace: str) -> None:
+    """A harness's prompt title is free text, even when it is shaped like a tool name."""
     await mgr.create(MAIN, agent_id="main")
     get_approval_queue().request(
-        namespace="acp",
-        params={"toolName": "edit", "sessionKey": MAIN},
+        namespace=namespace,
+        params={"toolName": "exec_command", "sessionKey": MAIN},
     )
     page = await _ok(_console(mgr), {"sessionKey": MAIN, "kinds": ["approval"]})
     assert [e["title"] for e in page["events"]] == [None]
+    runtime = await _ok(_console(mgr), {"kinds": ["approval"]})
+    assert [e["title"] for e in runtime["events"]] == [None]
 
 
 async def test_a_session_row_that_cannot_be_read_fails_the_call(
@@ -742,6 +976,20 @@ async def test_a_cursor_this_method_did_not_write_is_refused(
     res = await _call(_console(mgr), {"sessionKey": MAIN, "before": before, "limit": 5})
     assert not res.ok
     assert res.error.code in {"INVALID_REQUEST", "CONTRACT_VIOLATION"}
+    # The handler refuses it too, whatever the wire contract would have caught.
+    with pytest.raises(ValueError):
+        await _handle_activity_timeline(
+            {"sessionKey": MAIN, "before": before, "limit": 5}, _console(mgr)
+        )
+
+
+def test_a_long_well_formed_cursor_is_refused() -> None:
+    padded = base64.urlsafe_b64encode(
+        ('{"v": 1, "w": "session", ' + " " * 1100 + '"p": {}}').encode()
+    ).decode()
+    assert len(padded) > activity_timeline.MAX_CURSOR_CHARS
+    with pytest.raises(ValueError):
+        activity_timeline.decode_cursor(padded, view="session", sources={"live": 2})
 
 
 def test_a_cursor_round_trips() -> None:
@@ -761,7 +1009,9 @@ def test_a_cursor_round_trips() -> None:
         {"kinds": "tool"},
         {"sessionKey": ""},
         {"sessionKey": 5},
+        {"sessionKey": "agent:main:webchat:" + "x" * 494},  # 513 characters
         {"before": 5},
+        {"kinds": []},
     ],
 )
 async def test_bad_params_are_refused(mgr: SessionManager, params: dict[str, Any]) -> None:
@@ -770,3 +1020,9 @@ async def test_bad_params_are_refused(mgr: SessionManager, params: dict[str, Any
     assert res.error.code in {"INVALID_REQUEST", "CONTRACT_VIOLATION"}
     with pytest.raises(ValueError):
         await _handle_activity_timeline(params, _console(mgr))
+
+
+async def test_a_null_limit_is_the_default(mgr: SessionManager) -> None:
+    await _seed_main(mgr)
+    page = await _ok(_console(mgr), {"limit": None})
+    assert page["events"]

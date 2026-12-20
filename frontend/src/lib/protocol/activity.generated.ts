@@ -29,7 +29,8 @@ export type TimelineEvent = {
 export type TimelineRef = {
   taskId?: string | null
   runKind?: string | null
-  phase?: 'start' | 'end' | null
+  phase?: 'queued' | 'start' | 'end' | null
+  unnamed?: 'acp' | 'not_identifier' | 'unregistered' | null
   durationMs?: number | null
   agentId?: string | null
   childSessionKey?: string | null

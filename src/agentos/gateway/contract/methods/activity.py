@@ -17,7 +17,7 @@ class ActivityTimelineParams(WireModel):
     #: errors and pending approvals (no tool or compaction events).
     sessionKey: str | None = Field(default=None, max_length=512)  # noqa: N815 - wire name
     #: Only these kinds (default: every kind the view lists).
-    kinds: list[TimelineKind] | None = None
+    kinds: list[TimelineKind] | None = Field(default=None, min_length=1)
     #: The ``nextCursor`` of the previous page: an opaque string.
     before: str | None = Field(default=None, max_length=1024)
     #: Events per page (default 100).
@@ -30,8 +30,12 @@ class TimelineRef(WireModel):
     taskId: str | None = None  # noqa: N815 - wire name
     #: The task's run kind (``session_turn``, ``cron_turn``, ``subagent``, ...).
     runKind: str | None = None  # noqa: N815 - wire name
-    #: ``start`` or ``end`` of a turn.
-    phase: Literal["start", "end"] | None = None
+    #: ``start`` or ``end`` of a turn; ``queued`` for one that never started.
+    phase: Literal["queued", "start", "end"] | None = None
+    #: Why a tool event has no ``title``: a coding-agent session (or one whose
+    #: row cannot be read), a name that is not an identifier, or a name that is
+    #: no tool this gateway registered.
+    unnamed: Literal["acp", "not_identifier", "unregistered"] | None = None
     durationMs: int | None = None  # noqa: N815 - wire name
     agentId: str | None = None  # noqa: N815 - wire name
     childSessionKey: str | None = None  # noqa: N815 - wire name
@@ -52,7 +56,8 @@ class TimelineEvent(WireModel):
     ts: int
     kind: TimelineKind
     sessionKey: str | None = None  # noqa: N815 - wire name
-    #: An identifier or nothing: a tool's registered name (never for a
+    #: An identifier or nothing: the name of the tool the model called, when it
+    #: is an identifier and a tool this gateway registered (never for a
     #: coding-agent session), an exception class, a compaction trigger.
     title: str | None = None
     state: TimelineState
@@ -64,7 +69,8 @@ class ActivityTimelineResult(WireModel):
     events: list[TimelineEvent]
     #: Pass as ``before`` for the next page; ``None`` when there is nothing older.
     nextCursor: str | None = None  # noqa: N815 - wire name
-    #: The page stopped at its read budget before ``limit`` events: follow the cursor.
+    #: A source walked its read budget without an event, so the page stopped at
+    #: the time of the last row it read: follow the cursor.
     truncated: bool
     #: The gateway's clock (epoch ms), for relative times.
     now: int

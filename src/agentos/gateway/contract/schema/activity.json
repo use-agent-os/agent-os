@@ -33,6 +33,7 @@
                   ],
                   "type": "string"
                 },
+                "minItems": 1,
                 "type": "array"
               },
               {
@@ -182,6 +183,7 @@
                 "anyOf": [
                   {
                     "enum": [
+                      "queued",
                       "start",
                       "end"
                     ],
@@ -193,6 +195,23 @@
                 ],
                 "default": null,
                 "title": "Phase"
+              },
+              "unnamed": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "acp",
+                      "not_identifier",
+                      "unregistered"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Unnamed"
               },
               "durationMs": {
                 "anyOf": [

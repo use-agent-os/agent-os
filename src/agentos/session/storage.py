@@ -2742,6 +2742,24 @@ class SessionStorage:
         found.sort(key=lambda row: int(row["row"]), reverse=True)
         return found[:limit]
 
+    async def timeline_running_since(self, session_key: str) -> int | None:
+        """When the session's running turn started, or ``None`` when none runs.
+
+        One read of ``idx_agent_tasks_session_status`` (the newest ``running``
+        row). An in-progress transcript row written before this time belongs
+        to an earlier turn that never finished.
+        """
+        sql = (
+            "SELECT started_at, created_at FROM agent_tasks "
+            "WHERE session_key = ? AND status = ? ORDER BY rowid DESC LIMIT 1"
+        )
+        args = [canonicalize_session_key(session_key), AgentTaskStatus.RUNNING.value]
+        async with self.conn.execute(sql, args) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return int(row[0] if row[0] is not None else row[1])
+
     async def timeline_recent_tasks(
         self,
         *,
