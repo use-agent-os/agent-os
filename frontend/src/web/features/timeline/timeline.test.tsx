@@ -1,4 +1,5 @@
 import '@/test/web'
+import { focusManager } from '@tanstack/react-query'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -176,7 +177,7 @@ describe('Activity timeline', () => {
         .getAllByRole('listitem')
         .map((li) => li.textContent),
     ).toEqual([
-      'A coding agent’s tool calls are not named: its harness names its steps in free text.',
+      'Tool calls of a coding agent, or of a session the gateway has no record of, are not named: a coding agent’s harness names its steps in free text.',
       'Some tool calls are not named: the name the model used is not a plain identifier.',
     ])
     expect(within(items[3]!).queryByText(/not named/)).toBeNull()
@@ -404,21 +405,91 @@ describe('Activity timeline, live', () => {
     await waitFor(() => expect(shownIds()).toEqual([ERROR.id, TURN_END.id]))
   })
 
-  it('keeps older pages when the fresh first page reaches them, and reads only one page', async () => {
-    let first = [TURN_END]
-    const rpc = timelineRpc((params) =>
-      params.before === 'c1'
-        ? { events: [CHILD_STARTED], nextCursor: null }
-        : { events: first, nextCursor: 'c1' },
+  /**
+   * A gateway that pages *rows* (the latest first) by `limit`, with offset
+   * cursors `c<n>`: the shape a real page has, so a live re-read meets pages
+   * of the same size as the loaded ones.
+   */
+  function pagingRpc(rows: () => TimelineEvent[]): FakeRpc {
+    return timelineRpc((params) => {
+      const all = rows()
+      const start = typeof params.before === 'string' ? Number(params.before.slice(1)) : 0
+      const limit = Number(params.limit)
+      const end = start + limit
+      return { events: all.slice(start, end), nextCursor: end < all.length ? `c${end}` : null }
+    })
+  }
+
+  const turns = (n: number, from = 1, top = NOW - 60_000) =>
+    Array.from({ length: n }, (_, i) =>
+      ev({ id: `turn:t${from + i}:end`, kind: 'turn', ts: top - (from + i) * 1_000 }),
     )
+
+  async function twoPagesLoaded(rpc: FakeRpc): Promise<void> {
     await opened('/timeline', rpc)
     await userEvent.click(screen.getByRole('button', { name: 'Load older' }))
-    await waitFor(() => expect(shownIds()).toEqual([TURN_END.id, CHILD_STARTED.id]))
+    await waitFor(() => expect(shownIds()).toHaveLength(150))
+  }
+
+  it('keeps every loaded page when one event is new, reading one page', async () => {
+    let rows = turns(150)
+    const rpc = pagingRpc(() => rows)
+    await twoPagesLoaded(rpc)
     const before = timelineCalls(rpc).length
-    first = [ERROR, TURN_END]
-    act(() => rpc.emit('activity.changed', { reasons: ['cron'] }))
+    const news = ev({ id: 'turn:new:end', kind: 'turn', ts: NOW - 1_000 })
+    rows = [news, ...rows]
+    act(() => rpc.emit('tasks.changed', { reasons: ['finished'] }))
     await settle()
-    await waitFor(() => expect(shownIds()).toEqual([ERROR.id, TURN_END.id, CHILD_STARTED.id]))
+    await waitFor(() => expect(shownIds()).toHaveLength(151))
+    expect(shownIds()).toEqual(rows.map((e) => e.id))
+    expect(timelineCalls(rpc).slice(before)).toEqual([{ limit: 100 }])
+  })
+
+  it('loses no event when the old first page’s last event moved to the top', async () => {
+    let rows = turns(150)
+    const rpc = pagingRpc(() => rows)
+    await twoPagesLoaded(rpc)
+    const moved = { ...rows[99]!, ts: NOW - 1_000, state: 'failed' as const }
+    rows = [moved, ...rows.slice(0, 99), ...rows.slice(100)]
+    act(() => rpc.emit('tasks.changed', { reasons: ['finished'] }))
+    await settle()
+    await waitFor(() => expect(shownIds()[0]).toBe(moved.id))
+    expect(shownIds()).toEqual(rows.map((e) => e.id))
+  })
+
+  it('reads on past more than a page of news, then keeps the loaded pages', async () => {
+    let rows = turns(150)
+    const rpc = pagingRpc(() => rows)
+    await twoPagesLoaded(rpc)
+    const before = timelineCalls(rpc).length
+    rows = [...turns(120, 1_000, NOW + 2_000_000), ...rows] // all newer than the loaded ones
+    act(() => rpc.emit('tasks.changed', { reasons: ['finished'] }))
+    await settle()
+    await waitFor(() => expect(shownIds()).toHaveLength(270))
+    expect(shownIds()).toEqual(rows.map((e) => e.id))
+    expect(timelineCalls(rpc).slice(before)).toEqual([
+      { limit: 100 },
+      { limit: 100, before: 'c100' },
+    ])
+  })
+
+  it('does not read every page again when the tab is focused after a while', async () => {
+    const rpc = pagingRpc(() => turns(150))
+    await twoPagesLoaded(rpc)
+    const before = timelineCalls(rpc).length
+    act(() => {
+      setVisibility('hidden')
+      focusManager.setFocused(false)
+    })
+    await settle(6_000) // longer than the shell's stale time
+    act(() => {
+      setVisibility('visible')
+      focusManager.setFocused(true)
+    })
+    await settle()
+    await settle()
+    focusManager.setFocused(undefined)
+    // The page's own first-page read, and no refetch of both pages.
     expect(timelineCalls(rpc).slice(before)).toEqual([{ limit: 100 }])
   })
 
@@ -439,6 +510,17 @@ describe('Activity timeline, live', () => {
     await settle()
     expect(timelineCalls(rpc).length).toBe(calls)
     view.unmount()
+  })
+
+  it('listens to nothing across sessions while the tab is hidden', async () => {
+    const rpc = timelineRpc(() => ({ events: [TURN_END] }))
+    const before = await opened('/timeline', rpc)
+    expect(rpc.listenerCount('tasks.changed')).toBe(1)
+    act(() => setVisibility('hidden'))
+    await waitFor(() => expect(rpc.listenerCount('tasks.changed')).toBe(0))
+    act(() => rpc.emit('tasks.changed', { reasons: ['finished'] }))
+    await settle()
+    expect(timelineCalls(rpc).length).toBe(before)
   })
 
   it('unsubscribes one session’s stream on leaving and while the tab is hidden', async () => {

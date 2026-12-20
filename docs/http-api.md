@@ -978,7 +978,9 @@ are epoch milliseconds, `state` is `queued`, `running`, `done`, `failed`,
   `ref.tokensBefore`, `ref.tokensAfter`; `title` is the trigger.
 - `approval`: a pending approval (`ref.approvalId`, `ref.namespace`); `title`
   is the tool's name under the same rule as `tool`, and never for a
-  coding-agent namespace (`acp`, `acp_*`).
+  coding-agent namespace (`acp`, `acp_*`). Pending approvals come first,
+  before every other event and whatever their time, in both views; the rest
+  follow, the latest first.
 
 No event carries a tool's arguments or result, a command, a path, a message,
 an error message, or a session or job name. Every read walks an existing index
@@ -1001,6 +1003,7 @@ other sources' events newer than the last row that source read, then stops
 with `truncated: true` and a cursor; `nextCursor` is `null` when there is
 nothing older. Answered approvals and scheduled runs that failed before a
 turn started are not listed.
+
 ### Running work (`tasks.active`, `tasks.changed`)
 
 The Task Manager's read: the work queued and running in every session, and

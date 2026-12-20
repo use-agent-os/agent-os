@@ -7,7 +7,8 @@ import {
   groupByDay,
   headline,
   kindsFromSearch,
-  mergeFirstPage,
+  readLiveHead,
+  spliceLive,
   readPage,
   timelineErrorText,
   timelineParams,
@@ -136,26 +137,92 @@ describe('words', () => {
   })
 })
 
-describe('live first page', () => {
-  const page = (ids: string[], nextCursor: string | null = 'c') => ({
-    events: ids.map((id) => ev({ id, kind: 'turn' })),
+describe('live pages', () => {
+  /** *n* history events, the latest first, ids `e1`.., ts falling from 1 000 000. */
+  const history = (n: number, from = 1, top = 1_000_000) =>
+    Array.from({ length: n }, (_, i) =>
+      ev({ id: `e${from + i}`, kind: 'turn', ts: top - (from + i) }),
+    )
+  const page = (events: TimelineEvent[], nextCursor: string | null = 'c') => ({
+    events,
     nextCursor,
     truncated: false,
     offset: 0,
   })
+  const loaded = (events: TimelineEvent[], size = 100) => ({
+    pages: [page(events.slice(0, size)), page(events.slice(size), null)],
+    pageParams: [null, 'c100'] as (string | null)[],
+  })
+  const ids = (data: { pages: { events: TimelineEvent[] }[] }) =>
+    flattenPages(
+      data.pages.map((p) => ({ ...p, nextCursor: null, truncated: false, offset: 0 })),
+    ).map((e) => e.id)
 
-  it('keeps the older pages when the fresh page still reaches the old first page', () => {
-    const old = { pages: [page(['b', 'c']), page(['d'], null)], pageParams: [null, 'c1'] }
-    const merged = mergeFirstPage(old, page(['a', 'b', 'c']))
-    expect(merged.pages.map((p) => p.events.map((e) => e.id))).toEqual([['a', 'b', 'c'], ['d']])
-    expect(merged.pageParams).toEqual([null, 'c1'])
+  it('keeps every loaded page when one event is new', async () => {
+    const old = loaded(history(150))
+    const fresh = page([ev({ id: 'new', kind: 'turn', ts: 2_000_000 }), ...history(99)])
+    const head = await readLiveHead(old, fresh, async () => {
+      throw new Error('no second read is needed')
+    })
+    const merged = spliceLive(old, head)
+    expect(ids(merged)).toEqual(['new', ...history(150).map((e) => e.id)])
   })
 
-  it('drops the older pages when more is new than a page holds', () => {
-    const old = { pages: [page(['b', 'c']), page(['d'], null)], pageParams: [null, 'c1'] }
-    const merged = mergeFirstPage(old, page(['x', 'y']))
-    expect(merged.pages.map((p) => p.events.map((e) => e.id))).toEqual([['x', 'y']])
-    expect(merged.pageParams).toEqual([null])
+  it('loses no event when a turn that moved up was the old first page’s last', async () => {
+    const events = history(150)
+    const moved = { ...events[99]!, ts: 2_000_000 }
+    const old = loaded(events)
+    const fresh = page([moved, ...events.slice(0, 99)])
+    const merged = spliceLive(old, await readLiveHead(old, fresh, async () => fresh))
+    expect(ids(merged).sort()).toEqual(events.map((e) => e.id).sort())
+    expect(ids(merged)[0]).toBe(moved.id)
+  })
+
+  it('drops a resolved approval and a row that went away above the fresh page’s end', async () => {
+    const events = history(150)
+    const gone = events[5]!
+    const old = loaded([ev({ id: 'approval:exec:a', kind: 'approval', ts: 1 }), ...events])
+    const fresh = page([
+      ev({ id: 'new', kind: 'turn', ts: 2_000_000 }),
+      ...events.slice(0, 99).filter((e) => e !== gone),
+    ])
+    const merged = spliceLive(old, await readLiveHead(old, fresh, async () => fresh))
+    expect(ids(merged)).not.toContain('approval:exec:a')
+    expect(ids(merged)).not.toContain(gone.id)
+    expect(ids(merged)).toContain(events[149]!.id)
+  })
+
+  it('reads on past more than a page of news, then keeps the loaded pages', async () => {
+    const events = history(150)
+    const news = Array.from({ length: 120 }, (_, i) =>
+      ev({ id: `n${i}`, kind: 'turn', ts: 3_000_000 - i }),
+    )
+    const all = [...news, ...events]
+    const old = loaded(events)
+    const asked: string[] = []
+    const head = await readLiveHead(old, page(all.slice(0, 100), 'c100'), async (cursor) => {
+      asked.push(cursor)
+      return page(all.slice(100, 200), 'c200')
+    })
+    expect(asked).toEqual(['c100'])
+    expect(ids(spliceLive(old, head))).toEqual(all.map((e) => e.id))
+  })
+
+  it('keeps only the fresh pages when the news outruns as many reads as pages are loaded', async () => {
+    const events = history(150)
+    const news = Array.from({ length: 300 }, (_, i) =>
+      ev({ id: `n${i}`, kind: 'turn', ts: 3_000_000 - i }),
+    )
+    const old = loaded(events)
+    let reads = 0
+    const head = await readLiveHead(old, page(news.slice(0, 100), 'c100'), async () => {
+      reads += 1
+      return page(news.slice(100, 200), 'c200')
+    })
+    expect(reads).toBe(1) // two pages loaded: one more read at most
+    const merged = spliceLive(old, head)
+    expect(ids(merged)).toEqual(news.slice(0, 200).map((e) => e.id))
+    expect(merged.pages.at(-1)!.nextCursor).toBe('c200')
   })
 })
 
@@ -163,6 +230,14 @@ describe('session keys and unnamed tools', () => {
   it('names a hand-typed session key as the gateway does', () => {
     expect(timelineSessionKey(' agent:Main:webchat:owner ')).toBe('agent:main:webchat:owner')
     expect(timelineSessionKey('agent:default:webchat:x')).toBe('agent:main:webchat:x')
+    expect(timelineSessionKey(' webchat:default ')).toBe('agent:main:webchat:default')
+    expect(timelineSessionKey('subagent:agent:Coder:subagent:x')).toBe(
+      'subagent:agent:coder:subagent:x',
+    )
+    expect(timelineSessionKey(`agent:${'A'.repeat(70)}:webchat:x`)).toBe(
+      `agent:${'a'.repeat(64)}:webchat:x`,
+    )
+    expect(timelineSessionKey('agent:--:webchat:x')).toBe('agent:main:webchat:x')
   })
 
   it('says each reason a tool is unnamed once', () => {

@@ -38,7 +38,8 @@ import {
   kindLabel,
   kindsFor,
   kindsFromSearch,
-  mergeFirstPage,
+  readLiveHead,
+  spliceLive,
   methodMissing,
   readPage,
   relativeTime,
@@ -68,9 +69,10 @@ import {
 // it; the runtime-wide view on `activity.changed`, `approval.*`,
 // `tasks.changed` and `sessions.changed`. Both read it again when the tab is
 // shown again; after a reconnect the shell's cache sync reads every loaded
-// page again (`use-gateway-cache-sync`). Only the first page
-// is read (`mergeFirstPage` keeps the older pages when it still reaches
-// them), so a live burst costs one read however many pages are loaded.
+// page again (`use-gateway-cache-sync`). A change reads the first page, and
+// the pages after it only while it does not yet reach the loaded pages'
+// newest event (`readLiveHead`, at most as many reads as pages are loaded);
+// `spliceLive` then puts the fresh pages in front of the loaded ones.
 
 /** A burst of frames (tool calls in a row) is read once per this long. */
 export const LIVE_SETTLE_MS = 750
@@ -348,6 +350,9 @@ export function TimelinePage() {
     enabled: supported,
     // A kind toggle keeps the events on screen until the new ones come.
     placeholderData: keepPreviousData,
+    // A tab shown again reads the first page itself (below); TanStack's own
+    // focus refetch would read every loaded page again on top of it.
+    refetchOnWindowFocus: false,
     // A coded answer (refused, unknown method) does not change by asking again.
     retry: (count, error) => !(error as { code?: unknown } | null)?.code && count < 2,
   })
@@ -366,9 +371,15 @@ export function TimelinePage() {
       const fresh = readPage(
         await rpc.call('activity.timeline', timelineParams(session, shown, null)),
       )
+      const head = await readLiveHead(
+        queryClient.getQueryData<TimelineData>(key),
+        fresh,
+        async (cursor) =>
+          readPage(await rpc.call('activity.timeline', timelineParams(session, shown, cursor))),
+      )
       // The view changed meanwhile: its own read is under way.
       if (JSON.stringify(latest.current.queryKey) !== JSON.stringify(key)) return
-      queryClient.setQueryData<TimelineData>(key, (old) => mergeFirstPage(old, fresh))
+      queryClient.setQueryData<TimelineData>(key, (old) => spliceLive(old, head))
     })
     reader.current = created
     return () => created.cancel()

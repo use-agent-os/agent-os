@@ -33,21 +33,31 @@ export const RUNTIME_KINDS: readonly TimelineKind[] = [
   'approval',
 ]
 
-/** An agent id as the gateway normalizes it (`normalize_agent_id`). */
+/** An agent id as the gateway normalizes it (`normalize_agent_id`, 64 characters at most). */
 function agentId(raw: string): string {
-  const id = raw.trim().toLowerCase()
-  const normal = id.replace(/[^a-z0-9_-]/g, '-').replace(/^-+|-+$/g, '')
-  return normal && normal !== 'default' ? normal : 'main'
+  const id = raw.trim()
+  if (!id || id.toLowerCase() === 'default') return 'main'
+  const normal = id
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '-')
+    .replace(/^-+|-+$/g, '')
+  const capped = normal ? normal.slice(0, 64) : 'default'
+  return capped === 'default' ? 'main' : capped
 }
 
 /**
  * A `?session=` key as the gateway names it (`canonicalize_session_key`):
- * trimmed, the agent id normalized. The session's stream frames carry that
- * form. Kept here, not imported from the chat's helpers, so the route stays a
- * small entry in the initial bundle's preload list.
+ * trimmed, the `webchat:default` and `subagent:agent:…` aliases resolved, the
+ * agent id normalized. The session's stream frames carry that form. Kept
+ * here, not imported from the chat's helpers, so the route stays a small
+ * entry in the initial bundle's preload list.
  */
 export function timelineSessionKey(raw: string): string {
   const key = raw.trim()
+  if (key === 'webchat:default') return 'agent:main:webchat:default'
+  if (key.startsWith('subagent:agent:')) {
+    return 'subagent:' + timelineSessionKey(key.slice('subagent:'.length))
+  }
   if (!key.startsWith('agent:')) return key
   const parts = key.split(':')
   parts[1] = agentId(parts[1] ?? '')
@@ -359,18 +369,100 @@ export interface TimelineData {
 }
 
 /**
- * The loaded pages with a freshly read first page in place of the old one.
- *
- * The older pages stay when the fresh page still reaches the old first
- * page's last event (nothing in between is missing); otherwise only the fresh
- * page is kept, and "Load older" goes on from it.
+ * Events of the history, as opposed to the pending approvals that lead the
+ * first page whatever their time (they are not in time order with the rest).
  */
-export function mergeFirstPage(old: TimelineData | undefined, fresh: TimelinePage): TimelineData {
-  if (!old || old.pages.length <= 1) return { pages: [fresh], pageParams: [null] }
-  const oldLast = old.pages[0]!.events.at(-1)?.id
-  const reaches = oldLast !== undefined && fresh.events.some((e) => e.id === oldLast)
-  if (!reaches) return { pages: [fresh], pageParams: [null] }
-  return { pages: [fresh, ...old.pages.slice(1)], pageParams: old.pageParams }
+function history(page: TimelinePage): TimelineEvent[] {
+  return page.events.filter((e) => e.kind !== 'approval')
+}
+
+/** The newest history event the loaded pages hold: where a fresh read must reach. */
+function anchorOf(pages: readonly TimelinePage[]): TimelineEvent | undefined {
+  for (const page of pages) {
+    const first = history(page)[0]
+    if (first) return first
+  }
+  return undefined
+}
+
+/** The oldest time the history of *pages* covers; none when they list no history. */
+function oldestTs(pages: readonly TimelinePage[]): number | undefined {
+  let oldest: number | undefined
+  for (const page of pages) {
+    for (const event of history(page)) {
+      if (oldest === undefined || event.ts < oldest) oldest = event.ts
+    }
+  }
+  return oldest
+}
+
+/**
+ * Whether freshly read pages reach *anchor*: they cover down to its time (by
+ * time, never by an id: an event that moved, a turn that changed, keeps its
+ * id), or there is nothing older to read.
+ */
+function reaches(head: readonly TimelinePage[], anchor: TimelineEvent): boolean {
+  if (head.at(-1)?.nextCursor == null) return true
+  const oldest = oldestTs(head)
+  return oldest !== undefined && oldest <= anchor.ts
+}
+
+/**
+ * The freshly read pages a live change needs: the first page, then as many
+ * pages after it as it takes to reach the loaded pages' newest history event
+ * (more than a page of news), at most as many as are loaded.
+ */
+export async function readLiveHead(
+  old: TimelineData | undefined,
+  fresh: TimelinePage,
+  more: (cursor: string) => Promise<TimelinePage>,
+): Promise<TimelinePage[]> {
+  const head = [fresh]
+  const anchor = old && old.pages.length > 1 ? anchorOf(old.pages) : undefined
+  if (!anchor) return head
+  for (let reads = 1; reads < old!.pages.length && !reaches(head, anchor); reads++) {
+    const cursor = head.at(-1)!.nextCursor
+    if (!cursor) break
+    head.push(await more(cursor))
+  }
+  return head
+}
+
+/**
+ * The loaded pages with freshly read ones in front.
+ *
+ * When the fresh pages reach the loaded pages' newest history event, the
+ * older pages stay. Their events newer than the oldest one the fresh pages
+ * list, and that the fresh pages no longer list, are dropped: a turn that
+ * moved up, a row that went away. So is a pending approval the fresh pages
+ * no longer list once they also list history (approvals come first, so they
+ * listed every pending one). An event at exactly that oldest time stays: the
+ * fresh page may have stopped in the middle of a group at one time.
+ * Otherwise (more news than the pages read hold) only the fresh pages stay,
+ * and "Load older" goes on from them.
+ */
+export function spliceLive(old: TimelineData | undefined, head: TimelinePage[]): TimelineData {
+  const params: (string | null)[] = [null]
+  for (const page of head.slice(0, -1)) params.push(page.nextCursor)
+  const fresh = { pages: head, pageParams: params }
+  if (!old || old.pages.length <= 1) return fresh
+  const anchor = anchorOf(old.pages)
+  const last = head.at(-1)!
+  if (!anchor || last.nextCursor == null || !reaches(head, anchor)) return fresh
+  const listed = new Set(head.flatMap((page) => page.events.map((e) => e.id)))
+  const oldest = oldestTs(head)!
+  const kept = old.pages.map((page) => ({
+    ...page,
+    events: page.events.filter((e) => {
+      if (listed.has(e.id)) return false
+      if (e.kind === 'approval') return false
+      return e.ts <= oldest
+    }),
+  }))
+  return {
+    pages: [...head, ...kept],
+    pageParams: [...params, last.nextCursor, ...old.pageParams.slice(1)],
+  }
 }
 
 /** The frames of a session's stream that change its timeline. */

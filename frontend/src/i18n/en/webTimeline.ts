@@ -55,7 +55,7 @@ export const webTimeline = defineNamespace('webTimeline', {
   toolCalled: 'Called',
   toolUnnamed: 'Tool call',
   unnamedAcp:
-    'A coding agent’s tool calls are not named: its harness names its steps in free text.',
+    'Tool calls of a coding agent, or of a session the gateway has no record of, are not named: a coding agent’s harness names its steps in free text.',
   unnamedNotIdentifier:
     'Some tool calls are not named: the name the model used is not a plain identifier.',
   unnamedUnregistered:

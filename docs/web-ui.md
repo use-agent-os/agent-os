@@ -735,7 +735,8 @@ day (`activity.timeline`). Across sessions it shows turns starting and ending,
 scheduled runs, errors (a failed turn, with its exception class such as
 `ProviderError`), subagent and coding-agent runs, and approvals waiting for
 you; each event links to its session's own timeline, and an approval to the
-Inbox. Heartbeat and memory runs are left out.
+Inbox. Approvals that wait for you come first, before every other event and
+whatever their age, in both views. Heartbeat and memory runs are left out.
 
 `/timeline?session=<key>` (a session's events link there) shows one session:
 its turns, each tool call it made with whether it worked, failed, is still
@@ -746,15 +747,17 @@ summarized and the tokens before and after) and its errors and pending
 approvals. A message sent while a turn ran is part of that turn; a turn that
 never started shows once, as queued or never started. **Open chat** opens the
 session; **All sessions** goes back. A key typed by hand is read as the
-gateway names it (the agent id lower-cased).
+gateway names it (`webchat:default` and `subagent:agent:…` resolved, the agent
+id lower-cased and cut to 64 characters).
 
 A tool call is named by the name the model called, and only when that name
 is a plain identifier and a tool this gateway has registered
 (`exec_command`): never its arguments, its result, a command, a path, a
 message, an error message or a session or job name. Otherwise it reads "Tool
-call", and a line above the list says why, once: a coding agent's harness
-names its steps in free text, the name was not an identifier, or it is no
-tool this gateway has.
+call", and a line above the list says why, once: the session is a coding
+agent's (whose harness names its steps in free text) or one the gateway has
+no record of, the name was not an identifier, or it is no tool this gateway
+has.
 
 The kind toggles above the list narrow it (kept in the URL as `?kinds=`);
 turning the last one off shows them all, and the events stay on screen while
@@ -769,11 +772,16 @@ page again when a turn, tool call, error, compaction or subagent changes it;
 the timeline across sessions does so on `activity.changed`,
 `approval.requested` / `approval.resolved`, `tasks.changed` and
 `sessions.changed`. A burst of changes is read once, at most every 750 ms,
-and a change during a read is read once that read ends. Only the first page
-is read again: the older pages stay when it still reaches them, and are
-dropped (load them again) when more changed than a page holds. The page also
-reads again when its tab is shown again; after a reconnect every loaded page
-is read again. While the tab is hidden it holds no subscription. The page is
+and a change during a read is read once that read ends. A change reads the
+first page; when it does not reach the newest event already on screen (more
+news than a page holds), the pages after it are read too, at most as many as
+are loaded. Once the fresh pages reach that event, they go in front of the
+loaded pages, and events above their oldest one that they no longer list (a
+turn that changed, an approval that was answered) leave; the older pages
+stay. If they still do not reach it, only the fresh pages stay and **Load
+older** goes on from them. The page also reads the first page again when its
+tab is shown again (and not every loaded page on top of it); after a
+reconnect every loaded page is read again. While the tab is hidden it holds no subscription. The page is
 the operator's: a connection the gateway recognizes as an agent's is refused.
 
 Not covered: approval history (answered approvals are not kept with their
