@@ -3,7 +3,7 @@ import {
   CalendarClock,
   CandlestickChart,
   ChartColumn,
-  Clock,
+  History,
   House,
   MessagesSquare,
 } from 'lucide-react'
@@ -75,7 +75,7 @@ export const PAGES: readonly PageEntry[] = [
     path: '/timeline',
     titleKey: 'webShell.pageTimeline',
     descriptionKey: 'webShell.pageTimelineDescription',
-    icon: Clock,
+    icon: History,
     group: 'overview',
   },
 ]

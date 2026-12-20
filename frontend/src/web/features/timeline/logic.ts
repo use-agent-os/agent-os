@@ -1,6 +1,5 @@
 import { getLocale, t } from '@/i18n'
 import '@/i18n/en/webTimeline'
-import { formatNum } from '@/views/usage/logic'
 import type { ActivityState } from '@/views/activity/StatusGlyph'
 import { formatDuration } from '@/lib/session-panel/duration'
 import type {
@@ -33,6 +32,34 @@ export const RUNTIME_KINDS: readonly TimelineKind[] = [
   'error',
   'approval',
 ]
+
+/** An agent id as the gateway normalizes it (`normalize_agent_id`). */
+function agentId(raw: string): string {
+  const id = raw.trim().toLowerCase()
+  const normal = id.replace(/[^a-z0-9_-]/g, '-').replace(/^-+|-+$/g, '')
+  return normal && normal !== 'default' ? normal : 'main'
+}
+
+/**
+ * A `?session=` key as the gateway names it (`canonicalize_session_key`):
+ * trimmed, the agent id normalized. The session's stream frames carry that
+ * form. Kept here, not imported from the chat's helpers, so the route stays a
+ * small entry in the initial bundle's preload list.
+ */
+export function timelineSessionKey(raw: string): string {
+  const key = raw.trim()
+  if (!key.startsWith('agent:')) return key
+  const parts = key.split(':')
+  parts[1] = agentId(parts[1] ?? '')
+  return parts.join(':')
+}
+
+/** `1.5K`, `2.0M`: a count in the form the Usage page uses. */
+function count(n: number): string {
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M'
+  if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K'
+  return String(n)
+}
 
 export function kindsFor(sessionKey: string | null): readonly TimelineKind[] {
   return sessionKey ? SESSION_KINDS : RUNTIME_KINDS
@@ -155,8 +182,12 @@ export function stateLabel(state: TimelineEvent['state']): string {
 
 function turnHeadline(event: TimelineEvent): string {
   const cron = event.kind === 'cron'
+  if (event.ref.phase === 'queued') {
+    if (event.state === 'queued')
+      return cron ? t('webTimeline.cronQueued') : t('webTimeline.turnQueued')
+    return cron ? t('webTimeline.cronNeverStarted') : t('webTimeline.turnNeverStarted')
+  }
   if (event.ref.phase !== 'end') {
-    if (event.state === 'queued') return t('webTimeline.turnQueued')
     return cron ? t('webTimeline.cronStarted') : t('webTimeline.turnStarted')
   }
   switch (event.state) {
@@ -230,11 +261,11 @@ export function detail(event: TimelineEvent): string[] {
     parts.push(
       typeof ref.tokensBefore === 'number' && typeof ref.tokensAfter === 'number'
         ? t('webTimeline.compactedDetail', {
-            removed: formatNum(ref.removed),
-            before: formatNum(ref.tokensBefore),
-            after: formatNum(ref.tokensAfter),
+            removed: count(ref.removed),
+            before: count(ref.tokensBefore),
+            after: count(ref.tokensAfter),
           })
-        : t('webTimeline.compactedRemoved', { removed: formatNum(ref.removed) }),
+        : t('webTimeline.compactedRemoved', { removed: count(ref.removed) }),
     )
   }
   return parts
@@ -298,6 +329,48 @@ export function groupByDay(events: readonly TimelineEvent[], now: number): DayGr
     else groups.push({ key, heading: dayHeading(event.ts, now), events: [event] })
   }
   return groups
+}
+
+export type UnnamedReason = NonNullable<TimelineEvent['ref']['unnamed']>
+
+/** Why some tool calls in *events* have no name, each reason once, in a fixed order. */
+export function unnamedReasons(events: readonly TimelineEvent[]): UnnamedReason[] {
+  const found = new Set<UnnamedReason>()
+  for (const event of events) {
+    if (event.kind === 'tool' && !event.title && event.ref.unnamed) found.add(event.ref.unnamed)
+  }
+  return (['acp', 'not_identifier', 'unregistered'] as const).filter((r) => found.has(r))
+}
+
+export function unnamedReasonText(reason: UnnamedReason): string {
+  switch (reason) {
+    case 'acp':
+      return t('webTimeline.unnamedAcp')
+    case 'not_identifier':
+      return t('webTimeline.unnamedNotIdentifier')
+    default:
+      return t('webTimeline.unnamedUnregistered')
+  }
+}
+
+export interface TimelineData {
+  pages: TimelinePage[]
+  pageParams: (string | null)[]
+}
+
+/**
+ * The loaded pages with a freshly read first page in place of the old one.
+ *
+ * The older pages stay when the fresh page still reaches the old first
+ * page's last event (nothing in between is missing); otherwise only the fresh
+ * page is kept, and "Load older" goes on from it.
+ */
+export function mergeFirstPage(old: TimelineData | undefined, fresh: TimelinePage): TimelineData {
+  if (!old || old.pages.length <= 1) return { pages: [fresh], pageParams: [null] }
+  const oldLast = old.pages[0]!.events.at(-1)?.id
+  const reaches = oldLast !== undefined && fresh.events.some((e) => e.id === oldLast)
+  if (!reaches) return { pages: [fresh], pageParams: [null] }
+  return { pages: [fresh, ...old.pages.slice(1)], pageParams: old.pageParams }
 }
 
 /** The frames of a session's stream that change its timeline. */

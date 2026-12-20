@@ -942,47 +942,65 @@ What happened, the latest first, built from what the gateway already stores
 approval queue); there is no event store of its own. The operator's own view:
 a connection the gateway recognises as an agent's is refused
 (`activity.operator_required`, with the binding in `details`), and one
-session's view also goes through the session read check. A channel connection
-is refused. A paired
-device and a browser's passkey session read it without a signature.
-WebSocket only.
+session's view also goes through the session read check. A channel
+connection is refused. A paired device and a browser's passkey session read
+it without a signature. WebSocket only.
 
-Params: `sessionKey` (one session; without it, every session), `kinds` (any
-of `turn`, `tool`, `subagent`, `cron`, `compaction`, `error`, `approval`;
-default all the view lists), `limit` (default 100, at most 200) and `before`
-(the `nextCursor` of the previous page). Answer: `{events, nextCursor,
-truncated, now}`.
+Params: `sessionKey` (one session; without it, every session), `kinds` (one
+or more of `turn`, `tool`, `subagent`, `cron`, `compaction`, `error`,
+`approval`; left out, every kind the view lists; an empty list is refused),
+`limit` (default 100, at most 200; `null` is the default) and `before` (the
+`nextCursor` of the previous page). Answer: `{events, nextCursor, truncated,
+now}`.
 
 An event is `{id, ts, kind, sessionKey, title, state, ref}`; `ts` and `now`
 are epoch milliseconds, `state` is `queued`, `running`, `done`, `failed`,
 `cancelled`, `needs_you` or `unknown`:
 
-- `turn` / `cron`: a turn's start and, once it ended, its end (`ref.phase`,
-  `ref.taskId`, `ref.runKind`, `ref.durationMs`); `cron` for a turn a schedule
-  started. Across sessions, one event per turn at its last change.
+- `turn` / `cron`: a turn's start and, once it ended, its end (`ref.phase`
+  `start` / `end`, `ref.taskId`, `ref.runKind`, `ref.durationMs`); `cron` for
+  a turn a schedule started. A turn that never started is one event,
+  `ref.phase: "queued"`. A message steered into a running turn is part of
+  that turn and is not listed. Across sessions, one event per turn at its
+  last change.
 - `error`: a turn that failed; `title` is its exception class.
-- `tool` (one session only): a tool call and whether it worked; `title` is the
-  tool's registered name, or `null` for a coding-agent (ACP) session and any
-  name that is not an identifier.
+- `tool` (one session only): a tool call and whether it worked. It is
+  `running` only in the in-progress row of the turn that runs now; a call
+  with no result in any other row is `unknown`. `title` is the name the model
+  called, only when it is an identifier and a tool this gateway registered;
+  otherwise `null`, with `ref.unnamed` saying why: `acp` (a coding-agent
+  session, or a session whose row is missing), `not_identifier` or
+  `unregistered`.
 - `subagent`: a session this one spawned (`ref.childSessionKey`,
-  `ref.childKind`: `subagent` / `acp`, `ref.agentId`); across sessions, a
-  child's run.
+  `ref.childKind`: `subagent` / `acp`, `ref.agentId`; `state` from the child
+  session's row); across sessions, a child's run.
 - `compaction` (one session only): `ref.removed`, `ref.kept`,
   `ref.tokensBefore`, `ref.tokensAfter`; `title` is the trigger.
 - `approval`: a pending approval (`ref.approvalId`, `ref.namespace`); `title`
-  is the tool's name under the same rule as `tool`.
+  is the tool's name under the same rule as `tool`, and never for a
+  coding-agent namespace (`acp`, `acp_*`).
 
 No event carries a tool's arguments or result, a command, a path, a message,
 an error message, or a session or job name. Every read walks an existing index
 from where the previous page stopped and stops after a number of rows that
 follows `limit`, so a page costs the same however long the history is.
+Pending approvals are the exception: they are read as `approval.list` reads
+them (every unanswered prompt; the queue expires them), at most 200 of the
+view's own per page.
+
 `nextCursor` is opaque: pass it back unchanged with the same `sessionKey` and
-`kinds`; a cursor the method did not write is refused (`INVALID_REQUEST`).
-Rows written after the first page never appear in, or shift, older pages. A
-page that reached its read budget before `limit` events has `truncated: true`
-and still a cursor; `nextCursor` is `null` when there is nothing older.
-Answered approvals and scheduled runs that failed before a turn started are
-not listed.
+`kinds`; a cursor the method did not write is refused (`INVALID_REQUEST`). It
+holds each source's index position, including a source the page read but
+showed nothing of, so a row written after a page was read does not show up on
+the pages after it (it shows on a new first page). A compaction moves rows
+between the live and the archived transcript: one that happens while a client
+pages can leave the older pages out of order or short until the client reads
+them again from the top. When a source walked its read budget (3 reads of
+`limit + 1` rows) without an event of the chosen kinds, the page still lists
+other sources' events newer than the last row that source read, then stops
+with `truncated: true` and a cursor; `nextCursor` is `null` when there is
+nothing older. Answered approvals and scheduled runs that failed before a
+turn started are not listed.
 
 ### Environment variables (`env.*`)
 

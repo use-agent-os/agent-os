@@ -154,7 +154,7 @@ describe('pages and titles', () => {
       'Usage',
       'Trading',
       'Inbox',
-      'Activity timeline',
+      'Timeline',
       'Settings',
     ])
     expect(group('Work')).toEqual(['Sessions', 'Scheduled jobs'])

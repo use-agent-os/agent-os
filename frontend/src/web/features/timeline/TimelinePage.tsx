@@ -1,6 +1,6 @@
-import { useInfiniteQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, Bell, CornerDownRight, History } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
@@ -38,6 +38,7 @@ import {
   kindLabel,
   kindsFor,
   kindsFromSearch,
+  mergeFirstPage,
   methodMissing,
   readPage,
   relativeTime,
@@ -46,7 +47,11 @@ import {
   timelineErrorText,
   timelineParams,
   timelineQueryKey,
+  timelineSessionKey,
   toolOutcome,
+  unnamedReasonText,
+  unnamedReasons,
+  type TimelineData,
   type TimelineEvent,
   type TimelineKind,
   type TimelinePage,
@@ -58,55 +63,73 @@ import {
 // outcome only), children, compactions, errors and approvals. "Load older"
 // follows the gateway's opaque cursor.
 //
-// Live: one session's view subscribes to that session's stream and reads
-// the loaded pages again when a turn, tool call, error, compaction or child
-// changes it; the runtime-wide view on `activity.changed`, `approval.*`,
-// `tasks.changed` and `sessions.changed`. Reading the pages again follows
-// the cursors of the fresh pages, so no event is shown twice or skipped.
+// Live: one session's view subscribes to that session's stream and reads the
+// first page again when a turn, tool call, error, compaction or child changes
+// it; the runtime-wide view on `activity.changed`, `approval.*`,
+// `tasks.changed` and `sessions.changed`. Both read it again when the tab is
+// shown again; after a reconnect the shell's cache sync reads every loaded
+// page again (`use-gateway-cache-sync`). Only the first page
+// is read (`mergeFirstPage` keeps the older pages when it still reaches
+// them), so a live burst costs one read however many pages are loaded.
 
 /** A burst of frames (tool calls in a row) is read once per this long. */
-const LIVE_SETTLE_MS = 750
+export const LIVE_SETTLE_MS = 750
+
+interface LiveReader {
+  schedule: () => void
+  cancel: () => void
+}
 
 /**
- * Read *queryKey* again without cancelling a read in flight; a change that
- * lands during one is read again once it settles. A burst is read once.
+ * Runs *read* once per burst of changes; a change that lands while a read is
+ * in flight is read again once it settles.
  */
-function rereader(queryClient: QueryClient, queryKey: readonly unknown[]): () => void {
-  let queued = false
+function liveReader(read: () => Promise<void>): LiveReader {
   let timer: ReturnType<typeof setTimeout> | undefined
-  const run = (): void => {
-    if (queryClient.isFetching({ queryKey }) === 0) {
-      void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false })
+  let running = false
+  let again = false
+  let cancelled = false
+  const run = async (): Promise<void> => {
+    if (cancelled) return
+    if (running) {
+      again = true
       return
     }
-    if (queued) return
-    queued = true
-    void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false }).finally(() => {
-      queued = false
-      run()
-    })
+    running = true
+    try {
+      await read()
+    } catch {
+      /* the next change, or a reconnect, reads again */
+    } finally {
+      running = false
+    }
+    if (again) {
+      again = false
+      void run()
+    }
   }
-  return () => {
-    if (timer) return
-    timer = setTimeout(() => {
-      timer = undefined
-      run()
-    }, LIVE_SETTLE_MS)
+  return {
+    schedule() {
+      if (timer || cancelled) return
+      timer = setTimeout(() => {
+        timer = undefined
+        void run()
+      }, LIVE_SETTLE_MS)
+    },
+    cancel() {
+      cancelled = true
+      clearTimeout(timer)
+    },
   }
 }
 
-/** Subscribe to one session's stream while mounted; *onChange* on frames that change it. */
+/** Subscribe to one session's stream while *enabled*; *onChange* on frames that change it. */
 function useSessionStream(
   rpc: WsRpcClient,
   sessionKey: string | null,
   enabled: boolean,
   onChange: () => void,
 ): void {
-  // The filter changes the callback, not the subscription.
-  const latest = useRef(onChange)
-  useEffect(() => {
-    latest.current = onChange
-  }, [onChange])
   useEffect(() => {
     if (!sessionKey || !enabled) return
     const key = sessionKey
@@ -123,8 +146,9 @@ function useSessionStream(
       if (typeof name !== 'string' || !changesSessionTimeline(name)) return
       const frameKey = payload?.session_key ?? payload?.key ?? payload?.sessionKey
       if (frameKey !== key) return
-      latest.current()
+      onChange()
     })
+    // A reconnect drops the subscription; the shell's cache sync reads again.
     const offHello = rpc.on('_hello', () => void subscribe())
     void subscribe()
     return () => {
@@ -132,7 +156,7 @@ function useSessionStream(
       offHello()
       void rpc.call('sessions.messages.unsubscribe', { key }).catch(() => {})
     }
-  }, [rpc, sessionKey, enabled])
+  }, [rpc, sessionKey, enabled, onChange])
 }
 
 function KindFilter({
@@ -223,9 +247,10 @@ function EventRow({
       data-state={event.state}
       className="flex gap-3 py-2.5 pl-1"
     >
+      {/* A tool row says how it went in words; the glyph names any other row's state. */}
       <StatusGlyph
         state={glyphState(event)}
-        label={state}
+        label={outcome ? undefined : state}
         title={state}
         className="mt-1 shrink-0"
       />
@@ -245,9 +270,7 @@ function EventRow({
             <span className={cn('text-small', failed ? 'text-danger' : 'text-text-muted')}>
               {outcome}
             </span>
-          ) : (
-            <span className="sr-only">{state}</span>
-          )}
+          ) : null}
           <Badge tone="neutral" className="ml-auto">
             {kindLabel(event.kind)}
           </Badge>
@@ -265,9 +288,6 @@ function EventRow({
               {part}
             </span>
           ))}
-          {event.kind === 'tool' && !event.title ? (
-            <span title={t('webTimeline.toolUnnamedHint')}>{t('webTimeline.toolUnnamedHint')}</span>
-          ) : null}
           {runtime && event.sessionKey ? (
             <Link
               to={`/timeline?session=${encodeURIComponent(event.sessionKey)}`}
@@ -304,7 +324,9 @@ export function TimelinePage() {
   const visibleTab = useDocumentVisible()
   const methods = useGatewayMethods()
   const [search, setSearch] = useSearchParams()
-  const sessionKey = search.get('session') || null
+  const rawSession = search.get('session')
+  // The gateway's frames carry the canonical key; a hand-typed one is made so.
+  const sessionKey = rawSession ? timelineSessionKey(rawSession) : null
   const all = kindsFor(sessionKey)
   const kinds = kindsFromSearch(search.get('kinds'), sessionKey)
   const supported = !methods || methods.includes('activity.timeline')
@@ -324,16 +346,43 @@ export function TimelinePage() {
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
     enabled: supported,
+    // A kind toggle keeps the events on screen until the new ones come.
+    placeholderData: keepPreviousData,
     // A coded answer (refused, unknown method) does not change by asking again.
     retry: (count, error) => !(error as { code?: unknown } | null)?.code && count < 2,
   })
 
-  // Live: read the loaded pages again (each from the fresh one before it).
-  const keyText = JSON.stringify(queryKey)
-  const refresh = useMemo(
-    () => rereader(queryClient, JSON.parse(keyText) as unknown[]),
-    [queryClient, keyText],
-  )
+  // Live: read the first page again and put it in front of the older pages.
+  const latest = useRef({ queryKey, sessionKey, kinds })
+  useEffect(() => {
+    latest.current = { queryKey, sessionKey, kinds }
+  })
+  const reader = useRef<LiveReader | null>(null)
+  useEffect(() => {
+    const created = liveReader(async () => {
+      const { queryKey: key, sessionKey: session, kinds: shown } = latest.current
+      if (!queryClient.getQueryData(key)) return // the first read is under way
+      await rpc.waitForConnection()
+      const fresh = readPage(
+        await rpc.call('activity.timeline', timelineParams(session, shown, null)),
+      )
+      // The view changed meanwhile: its own read is under way.
+      if (JSON.stringify(latest.current.queryKey) !== JSON.stringify(key)) return
+      queryClient.setQueryData<TimelineData>(key, (old) => mergeFirstPage(old, fresh))
+    })
+    reader.current = created
+    return () => created.cancel()
+  }, [rpc, queryClient])
+  const refresh = useCallback(() => reader.current?.schedule(), [])
+  // Back on screen: what changed while the tab was hidden is read once.
+  const hidden = useRef(false)
+  useEffect(() => {
+    if (!visibleTab) hidden.current = true
+    else if (hidden.current) {
+      hidden.current = false
+      refresh()
+    }
+  }, [visibleTab, refresh])
   useSessionStream(rpc, sessionKey, supported && visibleTab, refresh)
   useEffect(() => {
     if (sessionKey || !supported || !visibleTab) return
@@ -393,12 +442,20 @@ export function TimelinePage() {
     )
   } else {
     const groups = groupByDay(events, now)
+    const unnamed = unnamedReasons(events)
     content = (
       <div className="flex flex-col gap-5">
-        <div role="feed" aria-label={t('webTimeline.listLabel')} aria-busy={query.isFetching}>
-          {groups.map((group) => (
+        {unnamed.length ? (
+          <ul className="flex flex-col gap-0.5 text-small text-text-muted" data-unnamed-hint>
+            {unnamed.map((reason) => (
+              <li key={reason}>{unnamedReasonText(reason)}</li>
+            ))}
+          </ul>
+        ) : null}
+        <div aria-busy={query.isFetching} data-timeline-events>
+          {groups.map((group, index) => (
             <DaySection
-              key={group.key}
+              key={`${index}:${group.key}`}
               heading={group.heading}
               events={group.events}
               now={now}
@@ -456,8 +513,7 @@ export function TimelinePage() {
       {sessionKey ? (
         <div
           className="flex flex-wrap items-center gap-2 rounded-card border border-border bg-surface-1 px-3 py-2 text-small"
-          aria-label={t('webTimeline.sessionFilterLabel', { session: sessionKey })}
-          role="region"
+          data-session-filter
         >
           <span className="text-text-muted">{t('webTimeline.sessionFilter')}</span>
           <code className="min-w-0 truncate font-mono text-[0.8125rem]">{sessionKey}</code>
@@ -496,7 +552,7 @@ function DaySection({
 }) {
   const id = useId()
   return (
-    <section aria-labelledby={id} className="mb-4">
+    <div className="mb-4">
       <h2
         id={id}
         className="sticky top-0 z-[2] -mx-1 mb-1 bg-surface-0/85 px-1 py-1.5 text-label font-medium text-text-muted backdrop-blur"
@@ -512,6 +568,6 @@ function DaySection({
           <EventRow key={event.id} event={event} now={now} runtime={runtime} />
         ))}
       </ol>
-    </section>
+    </div>
   )
 }

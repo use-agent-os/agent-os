@@ -1,11 +1,12 @@
 import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FakeRpc } from '@/test/fake-rpc'
 import { NOW, renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 import { RpcError } from '@/lib/ws-rpc'
 import type { TimelineEvent } from './logic'
+import { LIVE_SETTLE_MS } from './TimelinePage'
 
 const SESSION = 'agent:main:webchat:owner'
 const OTHER = 'agent:main:webchat:other'
@@ -36,7 +37,13 @@ const TOOL_FAILED = ev({
   title: 'read_file',
   state: 'failed',
 })
-const TOOL_UNNAMED = ev({ id: 'tool:8:0', kind: 'tool', ts: NOW - 45_000 })
+const TOOL_UNNAMED = ev({
+  id: 'tool:8:0',
+  kind: 'tool',
+  ts: NOW - 45_000,
+  ref: { unnamed: 'not_identifier' },
+})
+const TOOL_ACP = ev({ id: 'tool:7:0', kind: 'tool', ts: NOW - 46_000, ref: { unnamed: 'acp' } })
 const CHILD_STARTED = ev({
   id: `subagent:${CHILD}`,
   kind: 'subagent',
@@ -86,8 +93,18 @@ function timelineRpc(answer: (params: Record<string, unknown>) => Page): FakeRpc
 
 const timelineCalls = (rpc: FakeRpc) => rpc.callsTo('activity.timeline')
 
-function feed() {
-  return screen.getByRole('feed', { name: /Events, the latest first/ })
+/** The list of events, by day. */
+function feed(): HTMLElement {
+  const el = document.querySelector<HTMLElement>('[data-timeline-events]')
+  if (!el) throw new Error('no event list yet')
+  return el
+}
+
+/** What a page of `activity.timeline` holds right now, by event id. */
+function shownIds(): string[] {
+  return within(feed())
+    .getAllByRole('listitem')
+    .map((li) => li.getAttribute('data-event-id') ?? '')
 }
 
 beforeEach(() => {
@@ -136,12 +153,12 @@ describe('Activity timeline', () => {
 
   it('shows one session’s tool calls by name, never naming an unnamed one', async () => {
     const rpc = timelineRpc(() => ({
-      events: [TURN_END, TOOL_FAILED, TOOL, TOOL_UNNAMED, COMPACTION],
+      events: [TURN_END, TOOL_FAILED, TOOL, TOOL_UNNAMED, COMPACTION, TOOL_ACP],
     }))
     renderShell(`/timeline?session=${encodeURIComponent(SESSION)}`, rpc)
 
     await waitFor(() => feed())
-    expect(screen.getByRole('region', { name: `Showing one session: ${SESSION}` })).toBeVisible()
+    expect(document.querySelector('[data-session-filter]')).toHaveTextContent(SESSION)
     expect(screen.getByRole('link', { name: /Open chat/ })).toHaveAttribute(
       'href',
       '/chat/main/webchat/owner',
@@ -152,6 +169,17 @@ describe('Activity timeline', () => {
     expect(within(items[2]!).getByText('exec_command').tagName).toBe('CODE')
     expect(within(items[2]!).getByText('worked')).toBeVisible()
     expect(within(items[3]!).getByText('Tool call')).toBeVisible()
+    // Why a tool is unnamed is said once above the list, not on every row.
+    const hint = document.querySelector<HTMLElement>('[data-unnamed-hint]')!
+    expect(
+      within(hint)
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual([
+      'A coding agent’s tool calls are not named: its harness names its steps in free text.',
+      'Some tool calls are not named: the name the model used is not a plain identifier.',
+    ])
+    expect(within(items[3]!).queryByText(/not named/)).toBeNull()
     expect(within(items[4]!).getByText('Compacted the transcript')).toBeVisible()
     expect(
       within(items[4]!).getByText('12 messages summarized, 90.0K → 20.0K tokens'),
@@ -226,38 +254,6 @@ describe('Activity timeline', () => {
     expect(rpc.callsTo('sessions.messages.unsubscribe')).toHaveLength(0)
   })
 
-  it('reads the runtime-wide timeline again when activity, approvals or tasks change', async () => {
-    let events = [TURN_END]
-    const rpc = timelineRpc(() => ({ events }))
-    renderShell('/timeline', rpc)
-    await waitFor(() => feed())
-    const before = timelineCalls(rpc).length
-    events = [APPROVAL, TURN_END]
-    act(() => rpc.emit('approval.requested', { id: 'a1' }))
-    act(() => rpc.emit('activity.changed', { reasons: ['approval'] }))
-    expect(
-      await screen.findByText('Waiting for your approval: exec_command', {}, { timeout: 3000 }),
-    ).toBeVisible()
-    // A burst is read once.
-    expect(timelineCalls(rpc).length).toBe(before + 1)
-    act(() => rpc.emit('tasks.changed', { reasons: ['finished'] }))
-    await waitFor(() => expect(timelineCalls(rpc).length).toBe(before + 2), { timeout: 3000 })
-  })
-
-  it('reads one session’s timeline again on its own stream frames only', async () => {
-    let events = [TURN_END]
-    const rpc = timelineRpc(() => ({ events }))
-    renderShell(`/timeline?session=${encodeURIComponent(SESSION)}`, rpc)
-    await waitFor(() => feed())
-    const before = timelineCalls(rpc).length
-    act(() => rpc.emit('session.event.tool_result', { session_key: OTHER }))
-    act(() => rpc.emit('session.event.text_delta', { session_key: SESSION }))
-    events = [TOOL, TURN_END]
-    act(() => rpc.emit('session.event.tool_use_start', { session_key: SESSION }))
-    expect(await screen.findByText('exec_command', {}, { timeout: 3000 })).toBeVisible()
-    expect(timelineCalls(rpc).length).toBe(before + 1)
-  })
-
   it('shows the empty, refused and unsupported states', async () => {
     const empty = timelineRpc(() => ({ events: [] }))
     const view = renderShell('/timeline', empty)
@@ -281,5 +277,213 @@ describe('Activity timeline', () => {
     old.methods = ['sessions.list']
     renderShell('/timeline', old)
     expect(await screen.findByText('Not available on this gateway')).toBeVisible()
+  })
+})
+
+describe('Activity timeline, live', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    setVisibility('visible')
+  })
+
+  /** Let a burst settle: the page reads once per LIVE_SETTLE_MS. */
+  async function settle(ms = LIVE_SETTLE_MS + 50): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  function setVisibility(state: 'visible' | 'hidden'): void {
+    Object.defineProperty(document, 'visibilityState', { value: state, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+
+  async function opened(path: string, rpc: FakeRpc): Promise<number> {
+    renderShell(path, rpc)
+    await waitFor(() => feed())
+    return timelineCalls(rpc).length
+  }
+
+  it('reads the first page again, once per burst, on activity, approvals and tasks', async () => {
+    let events = [TURN_END]
+    const rpc = timelineRpc(() => ({ events }))
+    const before = await opened('/timeline', rpc)
+    events = [APPROVAL, TURN_END]
+    act(() => rpc.emit('approval.requested', { id: 'a1' }))
+    act(() => rpc.emit('activity.changed', { reasons: ['approval'] }))
+    await settle()
+    await waitFor(() => expect(shownIds()).toEqual([APPROVAL.id, TURN_END.id]))
+    expect(timelineCalls(rpc).length).toBe(before + 1)
+    expect(timelineCalls(rpc).at(-1)).toEqual({ limit: 100 })
+    act(() => rpc.emit('tasks.changed', { reasons: ['finished'] }))
+    await settle()
+    await waitFor(() => expect(timelineCalls(rpc).length).toBe(before + 2))
+    act(() => rpc.emit('sessions.changed', { key: SESSION, reason: 'turn_complete' }))
+    await settle()
+    await waitFor(() => expect(timelineCalls(rpc).length).toBe(before + 3))
+  })
+
+  it('reads again after a reconnect', async () => {
+    const rpc = timelineRpc(() => ({ events: [TURN_END] }))
+    const before = await opened('/timeline', rpc)
+    act(() => rpc.emit('_hello'))
+    await settle()
+    await waitFor(() => expect(timelineCalls(rpc).length).toBe(before + 1))
+    await settle()
+    expect(timelineCalls(rpc).length).toBe(before + 1)
+  })
+
+  it('re-subscribes and reads again after a reconnect in one session’s view', async () => {
+    const rpc = timelineRpc(() => ({ events: [TURN_END] }))
+    const before = await opened(`/timeline?session=${encodeURIComponent(SESSION)}`, rpc)
+    await waitFor(() => expect(rpc.callsTo('sessions.messages.subscribe')).toHaveLength(1))
+    act(() => rpc.emit('_hello'))
+    await settle()
+    await waitFor(() => expect(timelineCalls(rpc).length).toBe(before + 1))
+    expect(rpc.callsTo('sessions.messages.subscribe')).toHaveLength(2)
+  })
+
+  it('reads one session’s timeline again on its own frames only', async () => {
+    let events = [TURN_END]
+    const rpc = timelineRpc(() => ({ events }))
+    const before = await opened(`/timeline?session=${encodeURIComponent(SESSION)}`, rpc)
+    act(() => rpc.emit('session.event.tool_result', { session_key: OTHER }))
+    act(() => rpc.emit('session.event.text_delta', { session_key: SESSION }))
+    await settle()
+    expect(timelineCalls(rpc).length).toBe(before)
+    events = [TOOL, TURN_END]
+    act(() => rpc.emit('session.event.tool_use_start', { session_key: SESSION }))
+    await settle()
+    await waitFor(() => expect(shownIds()).toEqual([TOOL.id, TURN_END.id]))
+    expect(timelineCalls(rpc).length).toBe(before + 1)
+  })
+
+  it('follows a hand-typed session key as the gateway names it', async () => {
+    const rpc = timelineRpc(() => ({ events: [TURN_END] }))
+    const before = await opened(
+      '/timeline?session=' + encodeURIComponent(' agent:Main:webchat:owner '),
+      rpc,
+    )
+    expect(timelineCalls(rpc)[0]).toEqual({ limit: 100, sessionKey: SESSION })
+    act(() => rpc.emit('task.running', { session_key: SESSION }))
+    await settle()
+    await waitFor(() => expect(timelineCalls(rpc).length).toBe(before + 1))
+  })
+
+  it('reads again once a change that landed during a read has settled', async () => {
+    let release: (() => void) | null = null
+    let events = [TURN_END]
+    const rpc = timelineRpc(() => ({ events }))
+    const before = await opened('/timeline', rpc)
+    rpc.handle('activity.timeline', async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return { events, nextCursor: null, truncated: false, now: NOW }
+    })
+    act(() => rpc.emit('activity.changed', { reasons: ['child'] }))
+    await settle()
+    expect(timelineCalls(rpc).length).toBe(before + 1) // in flight
+    events = [ERROR, TURN_END]
+    act(() => rpc.emit('activity.changed', { reasons: ['child'] }))
+    await settle()
+    expect(timelineCalls(rpc).length).toBe(before + 1) // waits for the read in flight
+    rpc.handle('activity.timeline', () => ({
+      events,
+      nextCursor: null,
+      truncated: false,
+      now: NOW,
+    }))
+    await act(async () => {
+      release?.()
+    })
+    await waitFor(() => expect(timelineCalls(rpc).length).toBe(before + 2))
+    await waitFor(() => expect(shownIds()).toEqual([ERROR.id, TURN_END.id]))
+  })
+
+  it('keeps older pages when the fresh first page reaches them, and reads only one page', async () => {
+    let first = [TURN_END]
+    const rpc = timelineRpc((params) =>
+      params.before === 'c1'
+        ? { events: [CHILD_STARTED], nextCursor: null }
+        : { events: first, nextCursor: 'c1' },
+    )
+    await opened('/timeline', rpc)
+    await userEvent.click(screen.getByRole('button', { name: 'Load older' }))
+    await waitFor(() => expect(shownIds()).toEqual([TURN_END.id, CHILD_STARTED.id]))
+    const before = timelineCalls(rpc).length
+    first = [ERROR, TURN_END]
+    act(() => rpc.emit('activity.changed', { reasons: ['cron'] }))
+    await settle()
+    await waitFor(() => expect(shownIds()).toEqual([ERROR.id, TURN_END.id, CHILD_STARTED.id]))
+    expect(timelineCalls(rpc).slice(before)).toEqual([{ limit: 100 }])
+  })
+
+  it('lets go of everything when the page closes', async () => {
+    const rpc = timelineRpc(() => ({ events: [TURN_END] }))
+    const view = renderShell('/timeline', rpc)
+    await waitFor(() => feed())
+    expect(rpc.listenerCount('tasks.changed')).toBe(1)
+    expect(rpc.listenerCount('approval.resolved')).toBeGreaterThan(0)
+    const resolvedListeners = rpc.listenerCount('approval.resolved')
+    await waitFor(() => expect(rpc.callsTo('sessions.subscribe')).toHaveLength(1))
+    await userEvent.click(screen.getAllByRole('link', { name: /^Home$/ })[0]!)
+    await waitFor(() => expect(rpc.listenerCount('tasks.changed')).toBe(0))
+    expect(rpc.listenerCount('approval.resolved')).toBe(resolvedListeners - 1)
+    await waitFor(() => expect(rpc.callsTo('sessions.unsubscribe')).toHaveLength(1))
+    const calls = timelineCalls(rpc).length
+    act(() => rpc.emit('activity.changed', { reasons: ['child'] }))
+    await settle()
+    expect(timelineCalls(rpc).length).toBe(calls)
+    view.unmount()
+  })
+
+  it('unsubscribes one session’s stream on leaving and while the tab is hidden', async () => {
+    const rpc = timelineRpc(() => ({ events: [TURN_END] }))
+    const before = await opened(`/timeline?session=${encodeURIComponent(SESSION)}`, rpc)
+    await waitFor(() => expect(rpc.callsTo('sessions.messages.subscribe')).toHaveLength(1))
+    const frameListeners = rpc.listenerCount('*')
+    act(() => setVisibility('hidden'))
+    await waitFor(() =>
+      expect(rpc.callsTo('sessions.messages.unsubscribe')).toEqual([{ key: SESSION }]),
+    )
+    expect(rpc.listenerCount('*')).toBe(frameListeners - 1)
+    act(() => rpc.emit('session.event.tool_result', { session_key: SESSION }))
+    await settle()
+    expect(timelineCalls(rpc).length).toBe(before)
+    // Shown again: subscribed again, and what changed meanwhile is read once.
+    act(() => setVisibility('visible'))
+    await waitFor(() => expect(rpc.callsTo('sessions.messages.subscribe')).toHaveLength(2))
+    await settle()
+    await waitFor(() => expect(timelineCalls(rpc).length).toBe(before + 1))
+    await userEvent.click(screen.getAllByRole('link', { name: /^Home$/ })[0]!)
+    await waitFor(() => expect(rpc.callsTo('sessions.messages.unsubscribe')).toHaveLength(2))
+    const calls = timelineCalls(rpc).length
+    act(() => rpc.emit('session.event.tool_result', { session_key: SESSION }))
+    await settle()
+    expect(timelineCalls(rpc).length).toBe(calls)
+  })
+
+  it('keeps the events on screen while a kind toggle reads', async () => {
+    let release: (() => void) | null = null
+    const rpc = timelineRpc(() => ({ events: [TURN_END] }))
+    await opened('/timeline', rpc)
+    rpc.handle('activity.timeline', async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return { events: [ERROR], nextCursor: null, truncated: false, now: NOW }
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Turns' }))
+    await waitFor(() => expect(timelineCalls(rpc).at(-1)?.kinds).toBeDefined())
+    expect(screen.queryByText('Loading the timeline…')).toBeNull()
+    expect(shownIds()).toEqual([TURN_END.id])
+    await act(async () => {
+      release?.()
+    })
+    await waitFor(() => expect(shownIds()).toEqual([ERROR.id]))
   })
 })

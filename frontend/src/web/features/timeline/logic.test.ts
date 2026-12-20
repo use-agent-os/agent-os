@@ -7,9 +7,12 @@ import {
   groupByDay,
   headline,
   kindsFromSearch,
+  mergeFirstPage,
   readPage,
   timelineErrorText,
   timelineParams,
+  timelineSessionKey,
+  unnamedReasons,
   type TimelineEvent,
 } from './logic'
 
@@ -130,5 +133,57 @@ describe('words', () => {
   it('says why an agent is refused', () => {
     expect(timelineErrorText({ code: 'activity.operator_required' })).toMatch(/gateway owner/)
     expect(timelineErrorText(new Error('boom'))).toBe('boom')
+  })
+})
+
+describe('live first page', () => {
+  const page = (ids: string[], nextCursor: string | null = 'c') => ({
+    events: ids.map((id) => ev({ id, kind: 'turn' })),
+    nextCursor,
+    truncated: false,
+    offset: 0,
+  })
+
+  it('keeps the older pages when the fresh page still reaches the old first page', () => {
+    const old = { pages: [page(['b', 'c']), page(['d'], null)], pageParams: [null, 'c1'] }
+    const merged = mergeFirstPage(old, page(['a', 'b', 'c']))
+    expect(merged.pages.map((p) => p.events.map((e) => e.id))).toEqual([['a', 'b', 'c'], ['d']])
+    expect(merged.pageParams).toEqual([null, 'c1'])
+  })
+
+  it('drops the older pages when more is new than a page holds', () => {
+    const old = { pages: [page(['b', 'c']), page(['d'], null)], pageParams: [null, 'c1'] }
+    const merged = mergeFirstPage(old, page(['x', 'y']))
+    expect(merged.pages.map((p) => p.events.map((e) => e.id))).toEqual([['x', 'y']])
+    expect(merged.pageParams).toEqual([null])
+  })
+})
+
+describe('session keys and unnamed tools', () => {
+  it('names a hand-typed session key as the gateway does', () => {
+    expect(timelineSessionKey(' agent:Main:webchat:owner ')).toBe('agent:main:webchat:owner')
+    expect(timelineSessionKey('agent:default:webchat:x')).toBe('agent:main:webchat:x')
+  })
+
+  it('says each reason a tool is unnamed once', () => {
+    const unnamed = (reason: 'acp' | 'unregistered') =>
+      ev({ id: reason + Math.random(), kind: 'tool', ref: { unnamed: reason } })
+    expect(
+      unnamedReasons([
+        unnamed('unregistered'),
+        unnamed('acp'),
+        unnamed('acp'),
+        ev({ id: 'n', kind: 'tool', title: 'x' }),
+      ]),
+    ).toEqual(['acp', 'unregistered'])
+  })
+
+  it('reads a turn that never started as queued, or as never started', () => {
+    expect(headline(ev({ id: 'q', kind: 'turn', state: 'queued', ref: { phase: 'queued' } }))).toBe(
+      'Turn queued',
+    )
+    expect(
+      headline(ev({ id: 'w', kind: 'cron', state: 'cancelled', ref: { phase: 'queued' } })),
+    ).toBe('Scheduled run never started')
   })
 })
