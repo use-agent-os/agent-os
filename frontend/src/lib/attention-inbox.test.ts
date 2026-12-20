@@ -240,7 +240,7 @@ describe('attention inbox order across every kind', () => {
       expect.stringMatching(/^setup:/),
       'pairing:tg',
       expect.stringMatching(/^question:/),
-      // Finished work and runs: newest first.
+      // Finished work newest first, then scheduled runs.
       'child:new',
       'child:old',
       'cron:r1',

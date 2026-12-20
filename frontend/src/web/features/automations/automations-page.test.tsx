@@ -1,6 +1,7 @@
 import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { usePendingQuestions } from '@/lib/pending-questions'
@@ -435,6 +436,27 @@ describe('Automations deep link (?job=)', () => {
     expect(within(main()).getByRole('article', { name: 'Nightly' })).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(rpc.callsTo('cron.runs')).toEqual([])
+  })
+
+  it("opens the job at once when the cached list is still within the app's staleTime", async () => {
+    // The console's own client trusts data for 5 s, so a remount right after a
+    // run finished would not refetch; a waiting link must still be judged on a
+    // list fetched since the page mounted, without waiting for the 60 s poll.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 5_000 } },
+    })
+    queryClient.setQueryData(['cron', 'jobs'], jobs)
+    const { rpc } = cronRpc(jobs)
+    rpc.handle('cron.runs', { runs: [] })
+    const { router } = renderRoutes(webRoutes, {
+      initialEntries: ['/automations?job=job-2'],
+      rpc,
+      queryClient,
+    })
+    const sheet = await screen.findByRole('dialog')
+    expect(sheet).toHaveTextContent('Weekly')
+    expect(rpc.callsTo('cron.list')).toHaveLength(1)
+    await waitFor(() => expect(router.state.location.search).toBe(''))
   })
 
   it('waits for a fresh list rather than judging the link on cached jobs', async () => {

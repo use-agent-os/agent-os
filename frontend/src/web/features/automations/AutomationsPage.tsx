@@ -144,6 +144,9 @@ export function AutomationsPage() {
     },
     refetchInterval: visibleTab ? JOBS_POLL_MS : false,
     refetchIntervalInBackground: false,
+    // A waiting `?job=` link is judged on a list fetched since mount, so fetch
+    // even when the cached list is still within the client's staleTime.
+    refetchOnMount: wantedJob ? 'always' : true,
   })
 
   // Known recipients per channel. A failure is quiet: the form falls back to

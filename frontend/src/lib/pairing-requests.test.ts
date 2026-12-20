@@ -144,6 +144,7 @@ describe('pairing request sync', () => {
     await loadPairingRequests(rpc)
     const [request] = usePairingRequests.getState().items
     await expect(resolvePairingRequest(rpc, request!, true)).rejects.toThrow('requires a person')
+    await new Promise((resolve) => setTimeout(resolve, 0)) // let the re-read land
     expect(usePairingRequests.getState().hidden).toEqual([])
     expect(waitingPairingRequests(usePairingRequests.getState(), T0 * 1000)).toHaveLength(1)
     // The list was read again: the request is still pending there.

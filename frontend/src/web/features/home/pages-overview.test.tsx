@@ -1021,6 +1021,7 @@ describe('Inbox: channel pairing requests, MCP sign-in and the job link', () => 
     expect(await within(row).findByRole('alert')).toHaveTextContent('locked for one hour')
     // The list was read again and still has the request: the row stays, with its reason.
     await waitFor(() => expect(rpc.callsTo('channels.pairing.list').length).toBeGreaterThan(0))
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0))) // let it land
     expect(screen.getByRole('article', { name: /@alice/ })).toBeInTheDocument()
     expect(within(row).getByRole('alert')).toHaveTextContent('locked for one hour')
   })
