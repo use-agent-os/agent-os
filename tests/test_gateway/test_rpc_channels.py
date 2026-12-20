@@ -9,7 +9,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 import agentos.gateway.rpc_channels  # noqa: F401  ensures registration
-from agentos.channel_pairing import ChannelPairingStore
+from agentos.channel_pairing import (
+    PAIRING_MAX_PENDING,
+    ChannelPairingStore,
+    InvalidPairingCodeError,
+)
 from agentos.channels.contract import (
     ChannelCapabilities,
     ChannelCapabilityProfile,
@@ -384,6 +388,25 @@ async def test_pairing_requests_that_change_nothing_stay_quiet(
     store.request("tg", "43")
     assert store.clear_pending("tg") == 2
     assert activity_reasons == ["pairing"] * 3
+    activity_reasons.clear()
+
+    # Rate limited: 42 asked a moment ago (its request was just cleared).
+    assert store.request("tg", "42").status == "rate_limited"
+    assert activity_reasons == []
+
+    # Pending limit: with the queue full, one more sender adds nothing.
+    for sender in range(PAIRING_MAX_PENDING):
+        assert store.request("tg", f"10{sender}").status == "created"
+    assert activity_reasons == ["pairing"] * PAIRING_MAX_PENDING
+    activity_reasons.clear()
+    assert store.request("tg", "999").status == "pending_limit"
+    assert activity_reasons == []
+
+    # An invalid code is refused, and admits nobody.
+    with pytest.raises(InvalidPairingCodeError):
+        store.approve("tg", "WRONGCDE")
+    assert activity_reasons == []
+    assert len(store.snapshot("tg")["pending"]) == PAIRING_MAX_PENDING
 
 
 @pytest.mark.asyncio

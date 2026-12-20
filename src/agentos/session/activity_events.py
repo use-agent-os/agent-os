@@ -2,10 +2,10 @@
 
 Whatever adds or clears an inbox item calls :func:`notify_activity_changed`
 with a fixed reason word (``approval``, ``child``, ``cron``, ``pairing``,
-``read``); the
-gateway registers a listener that pushes one ``activity.changed`` frame to
-Control connections, so clients re-read the inbox instead of polling. The
-frame carries the reason only, never an item's text.
+``read``); the gateway registers a listener that pushes one
+``activity.changed`` frame to Control connections, so clients re-read the
+inbox instead of polling. The frame carries the reason only, never an item's
+text.
 """
 
 from __future__ import annotations
