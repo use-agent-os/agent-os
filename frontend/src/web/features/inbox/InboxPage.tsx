@@ -33,15 +33,11 @@ import type { AttentionItem, AttentionKind } from '@/lib/attention-inbox'
 import { copyWithFallback } from '@/lib/clipboard'
 import { controlPath } from '@/lib/control-base'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
-import {
-  loadPairingRequests,
-  resolvePairingRequest,
-  type PairingRequest,
-} from '@/lib/pairing-requests'
+import { loadMcpSignIn, startMcpSignIn } from '@/lib/mcp-sign-in'
+import type { PairingRequest } from '@/lib/pairing-requests'
+import { loadPairingRequests, resolvePairingRequest } from '@/lib/pairing-sync'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import {
-  loadMcpSignIn,
-  startMcpSignIn,
   useDismissedIssues,
   type IssueAction,
   type RuntimeIssue,

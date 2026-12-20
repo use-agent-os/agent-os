@@ -7,9 +7,7 @@ import { connectWithOperatorProof } from '@/lib/operator-connect'
 import { initTheme } from '@/stores/theme'
 import { initLocale, t } from '@/i18n'
 import { approvalMonitor } from '@/services/approval-monitor'
-import { bindPairingRequests } from '@/lib/pairing-requests'
 import { bindPendingQuestions, loadPendingQuestions } from '@/lib/pending-questions'
-import { bindMcpSignIn } from '@/lib/runtime-issues'
 import { bindRuntimeSignals } from '@/lib/runtime-signals'
 import { loadOnHello } from '@/lib/load-on-hello'
 import type { RpcState } from '@/lib/ws-rpc'
@@ -77,10 +75,30 @@ export function AppProviders({
     const offQuestionsLoad = rpc.on('_hello', () => void loadPendingQuestions(rpc))
     // People asking to message a pairing channel (read on hello and on
     // `activity.changed` "pairing"), and MCP servers waiting for a sign-in
-    // (read on hello and whenever the doctor is re-read). Web only: the
-    // desktop's attention panel does not list them yet.
-    const unbindPairing = bindPairingRequests(rpc)
-    const unbindMcpSignIn = bindMcpSignIn(rpc)
+    // (read on hello and whenever the doctor is re-read). Loaded on the first
+    // hello like the activity inbox: the initial bundle only holds the stores
+    // the badge reads. Web only: the desktop's attention panel does not list
+    // them yet.
+    let unbindPairing: (() => void) | null = null
+    const offPairing = loadOnHello(
+      rpc,
+      () => import('@/lib/pairing-sync'),
+      (m) => {
+        if (cancelled) return
+        unbindPairing = m.bindPairingRequests(rpc)
+        void m.loadPairingRequests(rpc)
+      },
+    )
+    let unbindMcpSignIn: (() => void) | null = null
+    const offMcpSignIn = loadOnHello(
+      rpc,
+      () => import('@/lib/mcp-sign-in'),
+      (m) => {
+        if (cancelled) return
+        unbindMcpSignIn = m.bindMcpSignIn(rpc)
+        void m.loadMcpSignIn(rpc)
+      },
+    )
     // The gateway's inbox (ended children, failed runs), read on every hello
     // and again on `activity.changed`. Loaded on the first hello, which it
     // then reads for: the initial bundle only holds the store the badge reads.
@@ -138,8 +156,10 @@ export function AppProviders({
       unbindSignals()
       unbindQuestions()
       offQuestionsLoad()
-      unbindPairing()
-      unbindMcpSignIn()
+      offPairing()
+      unbindPairing?.()
+      offMcpSignIn()
+      unbindMcpSignIn?.()
       offActivity()
       unbindActivity?.()
       offSetup()

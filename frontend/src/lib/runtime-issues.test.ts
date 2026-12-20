@@ -2,13 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
 import {
   bindMcpSignIn,
-  classifyFinding,
-  deriveRuntimeIssues,
-  DISMISSED_ISSUES_KEY,
   loadMcpSignIn,
   mcpServersNeedingSignIn,
   mcpSignInRedirect,
   startMcpSignIn,
+} from './mcp-sign-in'
+import {
+  classifyFinding,
+  deriveRuntimeIssues,
+  DISMISSED_ISSUES_KEY,
   useDismissedIssues,
   useMcpSignIn,
   type IssueInput,

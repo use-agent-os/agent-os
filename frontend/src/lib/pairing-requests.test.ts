@@ -1,13 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
+import { usePairingRequests, waitingPairingRequests } from './pairing-requests'
 import {
   bindPairingRequests,
   loadPairingRequests,
   parsePairingList,
   resolvePairingRequest,
-  usePairingRequests,
-  waitingPairingRequests,
-} from './pairing-requests'
+} from './pairing-sync'
 
 const T0 = 1_700_000_000 // seconds, as the pairing store stamps them
 
