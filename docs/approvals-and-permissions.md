@@ -109,9 +109,12 @@ the command line:
   `/tmp/l/../x`, no trailing `/`, no `$VAR`, not `$TMPDIR` or another temp
   directory, a glob only after literal text) is a command cleaning up its own
   scratch files, and runs. The rest of the line is still checked. The
-  exception applies only to a line the shell runs as written: none of `$`
-  (which includes `$'…'`), a backtick, a heredoc, `<(…)`, `eval` or a shell's
-  `-c`. On any other line every `rm` asks.
+  exception applies only to a line the shell runs as written: no `$` other
+  than a plain parameter (`$NAME`, `${NAME}`, `$?`, `$#`, `$$`, `$1`, …),
+  so not `$(…)`, `$'…'`, `${X:-…}`, `$((…))` or `$!`; no backtick, heredoc,
+  `<(…)`, `eval` or shell `-c`. So `curl -H "Authorization: Bearer $KEY" -o
+  /tmp/a.json …; echo "exit=$?"; rm -f /tmp/a.json` runs unasked. On any
+  other line every `rm` asks.
 - **Deleting files from an inline program:** `python3 -c`, `node -e` /
   `--eval`, `bun -e`, `deno eval`, `perl -e`, `ruby -e`, `php -r`, or an
   interpreter fed a heredoc, whose program calls a file API that deletes
@@ -120,13 +123,17 @@ the command line:
   subprocess). `python -c 'print(1)'` runs unasked.
 - **Throwing away work in git:** `git reset --hard`, `git clean -f`,
   `git checkout -- …` / `git restore`, `git stash drop|clear`, `git branch -D`,
-  `git push --force`, deleting a remote branch.
+  `git push --force`, deleting a remote branch. The flag must be in that
+  `git` command itself: in `git push origin main && git branch -d x` the
+  `-d` is `git branch`'s, and the line runs unasked.
 - **Running as root, or running a download:** `sudo`, `curl … | sh`,
   `curl … | python3`, and a download followed by an interpreter that is
   handed a script file or reads its program from stdin
   (`curl -o x.sh … && bash x.sh`, `wget … ; python3 x.py`). An interpreter
-  whose program is written in the command (`python3 -c '…'`, `bash -c '…'`,
-  `node -e`, `perl -e`, `ruby -e`, a heredoc) is not this:
+  whose program is written in the command (`python3 -c '…'`,
+  `python3 -I -c '…'`, `bash -c '…'`, `node -e`, `perl -e`, `ruby -e`, a
+  heredoc) is not this. Flags before `-c` count only if they take no value
+  (not `-m`, `-W`, `-X`, `-o`, `-O`):
   `curl -o a.json … ; python3 -c 'json.load(open("a.json"))'` reads the
   download as data and runs unasked. A `|` quoted in an argument of a
   program that reads it as data (`grep`, `rg`, `ag`, `ack`, `echo`,
@@ -159,7 +166,10 @@ the command line:
     the line has no builtin that sets a variable (`read`, `printf`,
     `export`, `declare`, `unset`, `eval`, `source`, `set`, …), no `((` or
     `[[`, and no `IFS`. A path with a space, quote, `~`, glob or `$` in it,
-    and a name the shell sets itself (`PWD`, `REPLY`, `PATH`), still ask;
+    and a name the shell sets itself (`PWD`, `REPLY`, `PATH`), still ask.
+    A program spelled `"$HOME/…"` (in double quotes) is read as `~/…`: its
+    name is known (`"$HOME/.venv/bin/tool" --help` runs unasked). Unquoted
+    `$HOME/…` still asks, since the shell splits its value into words;
   - a `bash -c`, `eval`, `trap`, `alias`, `mapfile`/`readarray -C` or
     `compgen`/`complete -C`/`-F` is handed text the shell fills in when it
     runs (`bash -c "$CMD"`, `eval "$(…)"`, `alias "$x"`, `alias *`), or text
