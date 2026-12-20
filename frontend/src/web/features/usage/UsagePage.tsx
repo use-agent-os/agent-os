@@ -769,13 +769,13 @@ function AgentsTable({ grid }: { grid: AgentGrid }) {
                       <Link
                         to={path}
                         title={t('webPagesOverview.usageAgentOpenSessions', { agent: name })}
-                        className="target min-w-0 truncate font-mono text-small text-accent underline-offset-2 hover:underline"
+                        className="target inline-flex min-w-0 items-center font-mono text-small text-accent underline-offset-2 hover:underline"
                       >
-                        {name}
+                        <span className="truncate">{name}</span>
                       </Link>
                     ) : (
                       <span
-                        className="min-w-0 truncate text-small text-text-muted italic"
+                        className="min-w-0 truncate text-small text-text-muted"
                         title={t('webPagesOverview.usageAgentUnattributedHint')}
                       >
                         {name}
