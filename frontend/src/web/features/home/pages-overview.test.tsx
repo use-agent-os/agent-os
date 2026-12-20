@@ -184,29 +184,34 @@ describe('Usage', () => {
   it('keeps the loaded data under an error notice when a refresh fails', async () => {
     const user = userEvent.setup()
     let fail = false
-    const rpc = shellRpc().handle('usage.status', () => {
-      if (fail) throw new Error('gateway timed out')
-      return {
-        sessions: [
-          {
-            session: 'agent:main:webchat:a',
-            inputTokens: 1200,
-            outputTokens: 300,
-            costUsd: 0.5,
-            costSource: 'provider_billed',
-            updatedAt: NOW,
-            modelBreakdown: [
-              { model: 'openai/gpt', inputTokens: 1000, outputTokens: 200, costUsd: 0.4 },
-              { model: 'anthropic/claude', inputTokens: 200, outputTokens: 100, costUsd: 0.1 },
-            ],
-          },
-        ],
-      }
-    })
+    const rpc = shellRpc()
+      // A gateway without per-call records: only usage.status can fail here.
+      .handle('usage.daily', () => {
+        throw Object.assign(new Error('unknown method'), { code: 'METHOD_NOT_FOUND' })
+      })
+      .handle('usage.status', () => {
+        if (fail) throw new Error('gateway timed out')
+        return {
+          sessions: [
+            {
+              session: 'agent:main:webchat:a',
+              inputTokens: 1200,
+              outputTokens: 300,
+              costUsd: 0.5,
+              costSource: 'provider_billed',
+              updatedAt: NOW,
+              modelBreakdown: [
+                { model: 'openai/gpt', inputTokens: 1000, outputTokens: 200, costUsd: 0.4 },
+                { model: 'anthropic/claude', inputTokens: 200, outputTokens: 100, costUsd: 0.1 },
+              ],
+            },
+          ],
+        }
+      })
     renderShell('/usage', rpc)
-    const table = () => within(screen.getByRole('table'))
+    const table = () => within(screen.getByRole('table', { name: 'Sessions' }))
     expect(
-      await within(await screen.findByRole('table')).findByRole('link', {
+      await within(await screen.findByRole('table', { name: 'Sessions' })).findByRole('link', {
         name: 'agent:main:webchat:a',
       }),
     ).toBeInTheDocument()
@@ -237,10 +242,12 @@ describe('Usage', () => {
       ],
     })
     renderShell('/usage', rpc)
-    await within(await screen.findByRole('table')).findByRole('link', { name: 'small' })
+    await within(await screen.findByRole('table', { name: 'Sessions' })).findByRole('link', {
+      name: 'small',
+    })
     await user.click(screen.getByRole('button', { name: /^Input/ }))
     const sessionLinks = () =>
-      within(screen.getByRole('table'))
+      within(screen.getByRole('table', { name: 'Sessions' }))
         .getAllByRole('link')
         .map((a) => a.textContent)
     expect(sessionLinks()).toEqual(['large', 'small'])
@@ -257,7 +264,7 @@ describe('Usage', () => {
       ],
     })
     renderShell('/usage', rpc)
-    const table = within(await screen.findByRole('table'))
+    const table = within(await screen.findByRole('table', { name: 'Sessions' }))
     const chart = within(
       (await screen.findByRole('heading', { name: 'Top sessions' })).closest('section')!,
     )
@@ -430,7 +437,7 @@ describe('Usage ranges, chart, models and export', () => {
   it('filters by sessions active in the range and says the figures are lifetime totals', async () => {
     const user = userEvent.setup()
     renderShell('/usage', shellRpc().handle('usage.status', { sessions: rows() }))
-    const table = within(await screen.findByRole('table'))
+    const table = within(await screen.findByRole('table', { name: 'Sessions' }))
     await table.findByRole('link', { name: 'agent:main:webchat:recent' })
     // The default range is the last 7 days: the 40-day-old session is out.
     expect(table.queryByRole('link', { name: 'agent:main:webchat:old' })).toBeNull()
@@ -494,7 +501,7 @@ describe('Usage ranges, chart, models and export', () => {
       download = this.download
     })
     renderShell('/usage', shellRpc().handle('usage.status', { sessions: rows() }))
-    await within(await screen.findByRole('table')).findByRole('link', {
+    await within(await screen.findByRole('table', { name: 'Sessions' })).findByRole('link', {
       name: 'agent:main:webchat:recent',
     })
     await user.click(screen.getByRole('button', { name: 'Export CSV' }))
@@ -506,7 +513,7 @@ describe('Usage ranges, chart, models and export', () => {
       reader.readAsText(blobs[0]!)
     })
     const lines = text.split('\n')
-    expect(lines[0]).toMatch(/^"session","input_tokens"/)
+    expect(lines[0]).toMatch(/^"session","agent","input_tokens"/)
     expect(lines).toHaveLength(3)
     expect(text).toContain('"agent:main:webchat:pricey"')
     expect(text).not.toContain('agent:main:webchat:old')

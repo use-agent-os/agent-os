@@ -117,6 +117,49 @@ turn:
 connection the gateway recognizes as an agent's (its token, a process it
 spawned, an open agent shell) is refused with `usage.operator_required`.
 
+### Usage per agent
+
+The `usage.daily` answer also splits the same window by agent (`agents`): one
+row per agent id with `agentId`, `inputTokens`, `outputTokens`,
+`cacheReadTokens`, `cacheWriteTokens`, `totalTokens`, `costUsd`, `modelCalls`
+and `sessions` (distinct sessions that made a call), costliest first (ties:
+most calls first, then by id). The rows' tokens, calls and cost add up to the
+range's totals (cost up to rounding to 6 decimals per row). A call is recorded
+under the agent its session key names (`agent:<id>:…`, with the id normalized
+as everywhere else: lowercased, other characters turned into `-`). Scheduled-job
+runs (`cron:` keys) and any other key without an `agent:` prefix count as
+`main`, whichever agent runs them, so the `main` row can include another
+agent's scheduled jobs and its Sessions link does not list those runs. A row
+written with no agent id, which only older records or a hand-edited `usage.db`
+can have, is grouped under `agentId` `""` and shown as "Unattributed"; it is
+never dropped, so the split always adds up. The `sessions` figures need not
+sum to the total: a session with both unattributed and attributed rows counts
+under both.
+
+The Usage page shows this as a **By agent** panel: each agent's share of
+spend, tokens, sessions and cost, sortable by any column (spend, highest first,
+by default); each agent keeps its colour when the rows are re-sorted. An
+agent's name links to the Sessions page filtered to that agent
+(`/sessions?agent=<id>`). For All time, the panel groups the sessions in range
+(their lifetime totals) by the agent of each session key instead. The CSV
+export carries an `agent` column, read from each session key the same way.
+
+The page refreshes when a session changes (a turn ends, a run starts or
+stops), at most once every 5 seconds, and still polls every 60 seconds while
+the tab is visible as a fallback. While sessions keep changing, each visible
+Usage tab asks for at most one `usage.status` and one `usage.daily` every 5
+seconds, and a refresh never cancels one still in flight. A hidden tab stops
+listening. Figures move when a model call is recorded, not token by token.
+
+What is not covered:
+
+- Turns run by a coding-agent harness (ACP sessions) update their session's
+  totals but are not yet written to the per-call records, so they are missing
+  from `usage.daily`, the By agent panel and the spend by day (tracked in
+  issue #4477).
+- Process CPU and memory of agents or harness children are not tracked; the
+  Usage page shows tokens and cost only.
+
 ## Report What Routing Saved
 
 ```sh

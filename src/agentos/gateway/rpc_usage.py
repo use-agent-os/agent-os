@@ -1040,6 +1040,12 @@ async def _handle_usage_daily(params: dict | None, ctx: RpcContext) -> dict[str,
     operator's, so a connection the gateway recognizes as an agent's is
     refused. ``recording`` is False when the gateway keeps no history (an
     in-memory tracker); the figures are then empty, not invented.
+
+    The result carries ``days``, ``models``, ``agents`` and ``totals`` for the
+    same window. ``agents`` holds one row per agent id (``agentId``, token and
+    cost sums, ``modelCalls``, ``sessions``), costliest first; usage recorded
+    with no agent id is grouped under ``agentId`` ``""``. Coding-agent
+    harness turns are not recorded per call yet, so they are in none of these.
     """
     from agentos.gateway.agent_surface import recognized_agent
 
@@ -1075,6 +1081,7 @@ async def _handle_usage_daily(params: dict | None, ctx: RpcContext) -> dict[str,
             "recording": False,
             "days": [],
             "models": [],
+            "agents": [],
             "totals": None,
             "recordedSince": None,
         }

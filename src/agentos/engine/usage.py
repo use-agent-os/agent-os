@@ -604,6 +604,13 @@ _SUM_COLUMNS = (
 )
 
 
+UNATTRIBUTED_AGENT_ID = ""
+"""The ``agentId`` that ``daily_usage`` reports for usage recorded with no agent id."""
+
+_AGENT_KEY_SQL = f"COALESCE(NULLIF(TRIM(agent_id), ''), '{UNATTRIBUTED_AGENT_ID}')"
+"""One group key for a missing, empty or blank ``agent_id``."""
+
+
 _global_usage_tracker: UsageTracker | None = None
 
 
@@ -1532,6 +1539,14 @@ class UsageTracker:
         estimate otherwise. ``recordedSince`` is the first row ever written:
         usage from before it was never recorded per call, so it cannot be
         placed on a day.
+
+        ``agents`` splits the same window by the agent each call ran under,
+        costliest first (then most calls, then agent id). Its token, call and
+        cost sums add up to ``totals`` (cost up to the 6-decimal rounding of
+        each row); ``sessions`` counts distinct sessions per agent, so a
+        session with rows under two agent ids counts under both. A row with
+        no agent id (written by an older build, or by hand) is grouped under
+        ``UNATTRIBUTED_AGENT_ID`` (``""``) rather than dropped.
         """
         if not self._db_path:
             return None
@@ -1567,6 +1582,15 @@ class UsageTracker:
                     (low_ms, high_ms),
                 )
             ]
+            agents = [
+                {"agentId": agent_id, **_usage_sums(tuple(sums))} | {"sessions": int(sessions or 0)}
+                for agent_id, *sums, sessions in conn.execute(
+                    f"SELECT {_AGENT_KEY_SQL} AS agent, {_SUM_COLUMNS}, "
+                    f"COUNT(DISTINCT session_key) FROM usage_records {window} GROUP BY agent "
+                    "ORDER BY SUM(" + _EFFECTIVE_COST_SQL + ") DESC, COUNT(*) DESC, agent",
+                    (low_ms, high_ms),
+                )
+            ]
             *total_sums, sessions = conn.execute(
                 f"SELECT {_SUM_COLUMNS}, COUNT(DISTINCT session_key) FROM usage_records {window}",
                 (low_ms, high_ms),
@@ -1578,6 +1602,7 @@ class UsageTracker:
         return {
             "days": [{"date": key, **_usage_sums(tuple(sums))} for key, sums in per_day.items()],
             "models": models,
+            "agents": agents,
             "totals": {**_usage_sums(tuple(total_sums)), "sessions": int(sessions or 0)},
             "recordedSince": int(recorded_since) if recorded_since is not None else None,
             "rangeStartMs": low_ms,
