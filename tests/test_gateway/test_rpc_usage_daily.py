@@ -123,11 +123,46 @@ async def test_bad_params_are_refused(tmp_path: Path, params: dict[str, Any]) ->
         await _handle_usage_daily(params, _ctx(_tracker(tmp_path)))
 
 
-async def test_a_recognized_agent_is_refused(tmp_path: Path) -> None:
-    ctx = _ctx(_tracker(tmp_path), AgentBinding(via="token", agent_id="worker"))
+async def test_the_console_gets_usage_split_by_agent(tmp_path: Path) -> None:
+    tracker = _tracker(tmp_path, "2026-12-01T10:00:00+00:00", "2026-12-02T10:00:00+00:00")
+    conn = sqlite3.connect(tmp_path / "usage.db")
+    with conn:
+        conn.execute(
+            "INSERT INTO usage_records (session_key, agent_id, model, provider, input_tokens,"
+            " output_tokens, billed_cost_usd, created_at) VALUES ('agent:coder:webchat:z',"
+            " 'coder', 'm', 'p', 70, 7, 3.0, ?)",
+            (int(datetime.fromisoformat("2026-12-02T12:00:00+00:00").timestamp() * 1000),),
+        )
+    conn.close()
+
+    result = await _handle_usage_daily(
+        {"startDate": "2026-12-01", "endDate": "2026-12-02"},
+        _ctx(tracker, AgentBinding(via="unbound")),
+    )
+
+    assert [
+        (a["agentId"], a["inputTokens"], a["outputTokens"], a["costUsd"], a["sessions"])
+        for a in result["agents"]
+    ] == [("coder", 70, 7, 3.0, 1), ("main", 20, 2, 1.0, 1)]
+    assert sum(a["totalTokens"] for a in result["agents"]) == result["totals"]["totalTokens"]
+    # The existing figures keep their shape beside the new split.
+    assert [d["inputTokens"] for d in result["days"]] == [10, 80]
+    assert [(m["model"], m["provider"], m["modelCalls"]) for m in result["models"]] == [
+        ("m", "p", 3)
+    ]
+    assert result["totals"]["costUsd"] == 4.0
+
+
+@pytest.mark.parametrize("via", ["token", "process", "window"])
+async def test_a_recognized_agent_is_refused(tmp_path: Path, via: str) -> None:
+    tracker = _tracker(tmp_path, "2026-12-01T10:00:00+00:00")
+    binding = AgentBinding(via=via, session_key="agent:worker:main", agent_id="worker")
+    ctx = _ctx(tracker, binding)
     with pytest.raises(RpcHandlerError) as caught:
-        await _handle_usage_daily({}, ctx)
+        await _handle_usage_daily({"startDate": "2026-12-01", "endDate": "2026-12-01"}, ctx)
     assert caught.value.code == "usage.operator_required"
+    # The refusal names only who was refused: no per-agent split, no figures.
+    assert caught.value.details == binding.to_dict()
 
 
 async def test_the_users_own_unbound_console_is_answered(tmp_path: Path) -> None:
@@ -143,6 +178,7 @@ async def test_an_in_memory_tracker_reports_no_history_rather_than_inventing_one
 
     assert result["recording"] is False
     assert result["days"] == [] and result["totals"] is None
+    assert result["models"] == [] and result["agents"] == []
     assert result["recordedSince"] is None
 
 

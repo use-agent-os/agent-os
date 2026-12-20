@@ -1,4 +1,6 @@
+import type { WsRpcClient } from '@/lib/ws-rpc'
 import type { ModelGrid } from '@/views/usage/logic'
+import { onSessionsChanged } from '@/web/shell/session-data'
 
 // `usage.daily`: usage summed per day from the gateway's per-call records,
 // with days cut at the browser's local midnight. Usage from before the first
@@ -25,6 +27,12 @@ export interface DailyModel extends DailySums {
   sessions: number
 }
 
+export interface DailyAgent extends DailySums {
+  /** The agent the calls ran under; `''` for usage recorded with no agent id. */
+  agentId: string
+  sessions: number
+}
+
 export interface DailyUsage {
   /** False when the gateway keeps no per-call records (in-memory store). */
   recording: boolean
@@ -33,6 +41,8 @@ export interface DailyUsage {
   endDate: string
   days: DailyDay[]
   models: DailyModel[]
+  /** The same window split by agent, costliest first (absent from an older gateway). */
+  agents?: DailyAgent[]
   totals: (DailySums & { sessions: number }) | null
   /** When the first record was written (epoch ms), or null before any. */
   recordedSince: number | null
@@ -142,5 +152,43 @@ export function dailyModelGrid(models: readonly DailyModel[]): ModelGrid {
           sharePct: totalCost > 0 ? (m.costUsd / totalCost) * 100 : 0,
         }
       }),
+  }
+}
+
+/**
+ * The least time between two refreshes the live listener starts. A session
+ * changing (a turn ending, a run starting or stopping) is when its usage
+ * moves; the Usage queries are heavier than the session list, so a busy
+ * gateway refreshes them at most this often, and the 60 s poll stays the
+ * fallback for a connection that misses the events.
+ */
+export const USAGE_LIVE_THROTTLE_MS = 5_000
+
+/**
+ * Run `run` when sessions change, at most once per `throttleMs`: the first
+ * change runs it at once, and the changes inside the next window collapse
+ * into one trailing run when it closes. Built on `onSessionsChanged`, which
+ * already folds a burst of events into one. Returns the unsubscribe, which
+ * also drops a pending run.
+ */
+export function onUsageChanged(
+  rpc: WsRpcClient,
+  run: () => void,
+  throttleMs: number = USAGE_LIVE_THROTTLE_MS,
+): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let pending = false
+  const tick = () => {
+    timer = pending ? setTimeout(tick, throttleMs) : undefined
+    if (pending) run()
+    pending = false
+  }
+  const off = onSessionsChanged(rpc, () => {
+    pending = true
+    if (!timer) tick()
+  })
+  return () => {
+    off()
+    clearTimeout(timer)
   }
 }

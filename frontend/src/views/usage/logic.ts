@@ -664,8 +664,34 @@ export function modelBreakdownGrid(rows: UsageRow[]): ModelGrid {
 
 // ── CSV export ────────────────────────────────────────────
 
+/**
+ * The agent a session's usage is recorded under, read from its key exactly as
+ * the gateway's usage tracker reads it (`parse_session_key_scope` with
+ * `normalize_agent_id`): a `subagent:` prefix is dropped; a key that is not
+ * `agent:<id>:<kind>…` counts as `main` (scheduled-job `cron:` keys among
+ * them, whichever agent runs the job); the id is lowercased, every character
+ * outside `a-z 0-9 _ -` becomes `-`, leading and trailing dashes are dropped,
+ * and it is cut to 64 characters; an id left empty, or `default`, is `main`.
+ * So a normalized id never starts with `=`, `+`, `-` or `@`.
+ */
+export function usageAgentId(sessionKey: unknown): string {
+  let key = typeof sessionKey === 'string' ? sessionKey.trim() : ''
+  if (key.startsWith('subagent:')) key = key.slice('subagent:'.length)
+  const parts = key.split(':')
+  if (parts[0] !== 'agent' || parts.length < 3) return 'main'
+  const raw = (parts[1] ?? '').trim()
+  if (!raw || raw.toLowerCase() === 'default') return 'main'
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '-')
+    .replace(/^-+|-+$/g, '')
+  const id = cleaned ? cleaned.slice(0, 64) : 'default'
+  return id === 'default' ? 'main' : id
+}
+
 const CSV_HEADERS = [
   'session',
+  'agent',
   'input_tokens',
   'output_tokens',
   'cache_read_tokens',
@@ -690,8 +716,10 @@ export function buildCsv(rows: UsageRow[]): string {
     const cost = rowVal(r, 'cost_usd', 'costUsd')
     const billed = rowVal(r, 'billed_cost_usd', 'billedCostUsd')
     const estimated = rowVal(r, 'estimated_cost_usd', 'estimatedCostUsd')
+    const session = rowVal(r, 'session', 'sessionKey', 'key') ?? ''
     return [
-      rowVal(r, 'session', 'sessionKey', 'key') ?? '',
+      session,
+      session === '' ? '' : usageAgentId(session),
       rowVal(r, 'input_tokens', 'inputTokens') ?? '',
       rowVal(r, 'output_tokens', 'outputTokens') ?? '',
       rowVal(r, 'cache_read_tokens', 'cacheReadTokens') ?? '',

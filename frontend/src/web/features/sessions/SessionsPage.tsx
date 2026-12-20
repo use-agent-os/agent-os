@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react'
 import { useId, useMemo, useState, type ReactNode } from 'react'
-import { Link, useHref } from 'react-router'
+import { Link, useHref, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { formatNumber, t, tPlural } from '@/i18n'
@@ -93,7 +93,9 @@ import '@/web/styles/page-sessions.css'
 // search and filter chips (agent, status), rows with a channel tile,
 // inline rename, a row menu, bulk delete, a new-session dialog that
 // can create an agent, and a flag on rows whose agent is no longer
-// registered. Narrow containers turn the rows into cards.
+// registered. Narrow containers turn the rows into cards. `?agent=<id>`
+// (the Usage page's by-agent rows link here) opens the list filtered to that
+// agent; an id no agent or listed session has is ignored.
 
 const PAGE_SIZE = 50
 const ALL = 'all'
@@ -129,7 +131,8 @@ export function SessionsPage() {
   const reasonId = useId()
 
   const [search, setSearch] = useState('')
-  const [agentFilter, setAgentFilter] = useState(ALL)
+  const [searchParams] = useSearchParams()
+  const [agentFilter, setAgentFilter] = useState(() => searchParams.get('agent')?.trim() || ALL)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(ALL)
   const [sortCol, setSortCol] = useState<SortColumn>('updated_at')
   const [sortAsc, setSortAsc] = useState(false)
@@ -146,11 +149,18 @@ export function SessionsPage() {
     [agents.data],
   )
 
+  // A filter from the URL may name an agent nobody has: it filters nothing.
+  const agentKnown =
+    agentFilter === ALL ||
+    agentsById.has(agentFilter) ||
+    rows.some((r) => sessionAgent(r) === agentFilter)
+  const activeAgent = agentKnown ? agentFilter : ALL
+
   const filtered = useMemo(() => {
-    const byAgent = agentFilter === ALL ? rows : rows.filter((r) => sessionAgent(r) === agentFilter)
+    const byAgent = activeAgent === ALL ? rows : rows.filter((r) => sessionAgent(r) === activeAgent)
     const byStatus = byAgent.filter((r) => matchesStatus(r, statusFilter))
     return sortSessions(filterSessions(byStatus, search), sortCol, sortAsc) as SessionRow[]
-  }, [rows, agentFilter, statusFilter, search, sortCol, sortAsc])
+  }, [rows, activeAgent, statusFilter, search, sortCol, sortAsc])
   const visible = filtered.slice(0, limit)
   const stats = useMemo(() => sessionStats(rows), [rows])
   const totals = useSessionsTotal(sessions.data?.length ?? 0)
@@ -162,7 +172,7 @@ export function SessionsPage() {
   const selectable = visible.filter((r) => !r.provisional)
   const allVisibleSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.key))
   const someVisibleSelected = !allVisibleSelected && selectable.some((r) => selected.has(r.key))
-  const filtersActive = !!search.trim() || agentFilter !== ALL || statusFilter !== ALL
+  const filtersActive = !!search.trim() || activeAgent !== ALL || statusFilter !== ALL
   // Rows rise in once, when the list first arrives; never on a refetch. A
   // row that shows up later (created, moved in) rises in on its own.
   const arriving = useArrival(!sessions.isPending)
@@ -335,7 +345,7 @@ export function SessionsPage() {
             <FilterMenu
               label={t('webPagesWork.filterAgent')}
               icon={<Bot />}
-              value={agentFilter}
+              value={activeAgent}
               options={agentOptions}
               onChange={(v) => {
                 setAgentFilter(v)

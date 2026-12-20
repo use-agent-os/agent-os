@@ -17,6 +17,7 @@ import {
   sortSessions,
   sourceCompositionHint,
   undatedHiddenCount,
+  usageAgentId,
   usageMetrics,
   visibleSessions,
   activeSinceCount,
@@ -368,6 +369,40 @@ describe('modelBreakdownGrid', () => {
   })
 })
 
+describe('usageAgentId', () => {
+  it('reads the agent from a session key as the usage tracker does', () => {
+    expect(usageAgentId('agent:coder:webchat:peer')).toBe('coder')
+    expect(usageAgentId('agent:Coder:main')).toBe('coder')
+    expect(usageAgentId('subagent:agent:research:task:1')).toBe('research')
+    expect(usageAgentId('agent:default:main')).toBe('main')
+    expect(usageAgentId('agent:solo')).toBe('main')
+    expect(usageAgentId('cron:nightly')).toBe('main')
+    expect(usageAgentId(undefined)).toBe('main')
+  })
+  it('normalizes the id as the gateway does (pinned against normalize_agent_id)', () => {
+    // Expected values are the Python parser's answers for the same keys.
+    const cases: [string, string][] = [
+      ['agent:Foo.Bar:main', 'foo-bar'],
+      ['agent:my agent:main', 'my-agent'],
+      ['agent:-x-:main', 'x'],
+      ['agent:---:main', 'main'],
+      [`agent:${'a'.repeat(80)}:main`, 'a'.repeat(64)],
+      [`agent:a${'-'.repeat(70)}b:main`, `a${'-'.repeat(63)}`],
+      ['agent:=HYPERLINK("http://x"):main', 'hyperlink--http'],
+      ['agent:+cmd:main', 'cmd'],
+      ['agent:@sum:main', 'sum'],
+      ['agent:DEFAULT:main', 'main'],
+      ['agent:_x_:main', '_x_'],
+      ['agent: Co der :main', 'co-der'],
+      ['subagent:agent:R.x:task:1', 'r-x'],
+      ['agent:ÄÖ:main', 'main'],
+      ['cron:nightly:run:1', 'main'],
+    ]
+    for (const [key, id] of cases) expect([key, usageAgentId(key)]).toEqual([key, id])
+    for (const [key] of cases) expect(usageAgentId(key)).not.toMatch(/^[=+\-@]/)
+  })
+})
+
 describe('buildCsv / csvFilename', () => {
   it('emits the header row and quote-escaped fields with 6-decimal costs', () => {
     const rows: UsageRow[] = [
@@ -387,6 +422,22 @@ describe('buildCsv / csvFilename', () => {
     // quote-escaped embedded quote
     expect(lines[1]).toContain('"agent:main:chat:a""b"')
     expect(lines[1]).toContain('"1.500000"')
+  })
+  it('names the agent of each session in a column after the session', () => {
+    const rows: UsageRow[] = [
+      { session: 'agent:coder:webchat:x', input_tokens: 1 },
+      { session: 'subagent:agent:research:task:y', input_tokens: 2 },
+      { session: 'cron:nightly', input_tokens: 3 },
+      { input_tokens: 4 },
+    ]
+    const lines = buildCsv(rows).split('\n')
+    expect(lines[0]!.startsWith('"session","agent","input_tokens"')).toBe(true)
+    expect(lines.slice(1).map((line) => line.split(',').slice(0, 3))).toEqual([
+      ['"agent:coder:webchat:x"', '"coder"', '"1"'],
+      ['"subagent:agent:research:task:y"', '"research"', '"2"'],
+      ['"cron:nightly"', '"main"', '"3"'],
+      ['""', '""', '"4"'],
+    ])
   })
   it('filename reflects the range', () => {
     expect(csvFilename('all')).toBe('agentos-usage-all.csv')
