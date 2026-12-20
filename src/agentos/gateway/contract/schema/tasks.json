@@ -1,0 +1,327 @@
+{
+  "module": "tasks",
+  "methods": {
+    "tasks.active": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "includeLive": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Includelive"
+          },
+          "includeRecent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Includerecent"
+          },
+          "recentLimit": {
+            "anyOf": [
+              {
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Recentlimit"
+          },
+          "kinds": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "main",
+                    "channel",
+                    "subagent",
+                    "acp",
+                    "cron",
+                    "heartbeat",
+                    "memory"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kinds"
+          }
+        },
+        "title": "TasksActiveParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "AcpActivity": {
+            "additionalProperties": true,
+            "description": "What a coding-agent harness is doing. Never its command, paths or process.",
+            "properties": {
+              "kind": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Kind"
+              },
+              "toolCalls": {
+                "title": "Toolcalls",
+                "type": "integer"
+              },
+              "turnElapsedS": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Turnelapseds"
+              },
+              "live": {
+                "title": "Live",
+                "type": "boolean"
+              },
+              "agentName": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Agentname"
+              }
+            },
+            "required": [
+              "toolCalls",
+              "live"
+            ],
+            "title": "AcpActivity",
+            "type": "object"
+          },
+          "TaskRow": {
+            "additionalProperties": true,
+            "properties": {
+              "taskId": {
+                "title": "Taskid",
+                "type": "string"
+              },
+              "sessionKey": {
+                "title": "Sessionkey",
+                "type": "string"
+              },
+              "agentId": {
+                "title": "Agentid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "main",
+                  "channel",
+                  "subagent",
+                  "acp",
+                  "cron",
+                  "heartbeat",
+                  "memory"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              },
+              "queuedAt": {
+                "title": "Queuedat",
+                "type": "integer"
+              },
+              "startedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Startedat"
+              },
+              "finishedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Finishedat"
+              },
+              "parentSessionKey": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parentsessionkey"
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Title"
+              },
+              "currentTool": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Currenttool"
+              },
+              "toolStartedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Toolstartedat"
+              },
+              "acpActivity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AcpActivity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "usage": {
+                "$ref": "#/$defs/TaskUsage"
+              },
+              "cancel": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "session",
+                      "acp"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Cancel"
+              }
+            },
+            "required": [
+              "taskId",
+              "sessionKey",
+              "agentId",
+              "kind",
+              "status",
+              "queuedAt",
+              "usage"
+            ],
+            "title": "TaskRow",
+            "type": "object"
+          },
+          "TaskUsage": {
+            "additionalProperties": true,
+            "description": "The session's running totals: they move when one of its turns ends.",
+            "properties": {
+              "totalTokens": {
+                "title": "Totaltokens",
+                "type": "integer"
+              },
+              "costUsd": {
+                "title": "Costusd",
+                "type": "number"
+              }
+            },
+            "required": [
+              "totalTokens",
+              "costUsd"
+            ],
+            "title": "TaskUsage",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "tasks": {
+            "items": {
+              "$ref": "#/$defs/TaskRow"
+            },
+            "title": "Tasks",
+            "type": "array"
+          },
+          "now": {
+            "title": "Now",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tasks",
+          "now"
+        ],
+        "title": "TasksActiveResult",
+        "type": "object"
+      }
+    }
+  }
+}

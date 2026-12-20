@@ -33,6 +33,7 @@ import { webSettings } from './webSettings'
 import { webSetup } from './webSetup'
 import { webShell } from './webShell'
 import { webSign } from './webSign'
+import { webTasks } from './webTasks'
 import { webTimeline } from './webTimeline'
 import { webTrading } from './webTrading'
 
@@ -87,6 +88,7 @@ export const en = {
   webSetup,
   webShell,
   webSign,
+  webTasks,
   webTimeline,
   webTrading,
 } as const

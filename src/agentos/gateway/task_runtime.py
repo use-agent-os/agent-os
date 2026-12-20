@@ -22,10 +22,11 @@ import asyncio
 import builtins
 import contextlib
 import functools
+import re
 import time
 import weakref
 from collections import OrderedDict, deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any, cast
@@ -350,6 +351,10 @@ class TaskRun:
     # same live text stream that WebUI already receives without changing
     # the public WS event payload.
     stream_event_sink: TaskStreamEventSink | None = None
+    # The runtime's own look at each event of the turn's stream, before
+    # ``stream_event_sink``: it keeps the tool the turn is in (``tasks.active``).
+    # Called synchronously; the turn handler that streams the turn calls it.
+    stream_observer: Callable[[Any], None] | None = None
     # The runtime's terminal reservation: the turn stream claims the run's
     # ``done`` / ``error`` here before emitting it (see ``terminal_events``).
     terminal_publications: TerminalPublications | None = None
@@ -521,6 +526,76 @@ class _RuntimeTask:
     #: Set once this task's message is no longer all that was said: another
     #: message was collected into it, queued behind it, or steered into it.
     input_watch: TurnInputWatch = field(default_factory=TurnInputWatch)
+    #: When the task reached ``running`` (epoch ms).
+    started_at_ms: int | None = None
+    #: The tool the running turn is in, and since when (epoch ms): the most
+    #: recent of ``open_tools``, read by ``tasks.active``. ``None`` between tools.
+    current_tool: str | None = None
+    tool_started_ms: int | None = None
+    #: Tool calls started and not yet answered: tool use id -> (name, start ms).
+    open_tools: dict[str, tuple[str | None, int]] = field(default_factory=dict)
+
+    def note_stream_event(self, event: Any) -> bool:
+        """Follow the turn's tool calls from its stream; True when the current tool changed.
+
+        Model output (text or thinking) means no tool is in flight: tools run
+        between model calls, so a call the engine dropped without a result
+        (a repetition stop, an interrupted stream) is forgotten there. A
+        call without an id is not followed.
+        """
+        kind = getattr(event, "kind", None)
+        before = (self.current_tool, self.tool_started_ms)
+        if kind in ("text_delta", "thinking"):
+            if not self.open_tools:
+                return False
+            self.open_tools.clear()
+            self.current_tool = self.tool_started_ms = None
+            return before != (None, None)
+        if kind not in ("tool_use_start", "tool_result"):
+            return False
+        tool_use_id = str(getattr(event, "tool_use_id", "") or "")
+        if not tool_use_id:
+            return False
+        if kind == "tool_use_start":
+            name = tool_identifier(getattr(event, "tool_name", None))
+            self.open_tools.pop(tool_use_id, None)
+            self.open_tools[tool_use_id] = (name, _epoch_time_ms())
+        else:
+            self.open_tools.pop(tool_use_id, None)
+        if self.open_tools:
+            self.current_tool, self.tool_started_ms = next(reversed(self.open_tools.values()))
+        else:
+            self.current_tool, self.tool_started_ms = None, None
+        return (self.current_tool, self.tool_started_ms) != before
+
+
+#: A tool's registered name: letters, digits and ``_ . : -``. A stream may
+#: name a tool with a free-text label instead (a coding harness's "Run git
+#: status"), which can carry a command or a path; such a name is not kept.
+_TOOL_IDENTIFIER = re.compile(r"[A-Za-z0-9_.:\-]{1,64}")
+
+
+def tool_identifier(name: Any) -> str | None:
+    """*name* when it is a tool identifier, else ``None`` (see ``_TOOL_IDENTIFIER``)."""
+    if isinstance(name, str) and _TOOL_IDENTIFIER.fullmatch(name):
+        return name
+    return None
+
+
+@dataclass(frozen=True)
+class LiveTaskView:
+    """A queued or running task, as ``tasks.active`` lists it."""
+
+    task_id: str
+    session_key: str
+    agent_id: str
+    run_kind: str
+    status: AgentTaskStatus
+    queued_at_ms: int
+    started_at_ms: int | None
+    parent_session_key: str | None
+    current_tool: str | None
+    tool_started_ms: int | None
 
 
 class _TaskSteeringSource:
@@ -867,6 +942,9 @@ class TaskRuntime:
         # Told about every task as it is admitted (restart recovery cancels a
         # pending resume when the user writes first). Called synchronously.
         self._enqueue_listeners: builtins.list[Callable[[AgentTaskRecord], None]] = []
+        # Told, with a reason word, whenever the set of queued and running work
+        # or a running turn's current tool changes (``tasks.changed``).
+        self._change_listeners: builtins.list[Callable[[str], None]] = []
         # Serializes keyed ``send`` calls so two cannot both miss the other.
         self._idempotent_send_lock = asyncio.Lock()
 
@@ -892,6 +970,58 @@ class TaskRuntime:
     def add_enqueue_listener(self, listener: Callable[[AgentTaskRecord], None]) -> None:
         """Call *listener* with each task record right after it is admitted."""
         self._enqueue_listeners.append(listener)
+
+    def add_change_listener(self, listener: Callable[[str], None]) -> Callable[[], None]:
+        """Call *listener* with a reason word (``queued``, ``running``,
+        ``finished``, ``tool``) when work is queued, starts, ends, or a running
+        turn enters or leaves a tool. Called synchronously; returns the remover."""
+        self._change_listeners.append(listener)
+
+        def _remove() -> None:
+            with contextlib.suppress(ValueError):
+                self._change_listeners.remove(listener)
+
+        return _remove
+
+    def _notify_changed(self, reason: str) -> None:
+        for listener in builtins.list(self._change_listeners):
+            try:
+                listener(reason)
+            except Exception:  # noqa: BLE001 - a listener never blocks the runtime
+                log.debug("task_runtime.change_listener_failed", exc_info=True)
+
+    def live_tasks(self) -> builtins.list[LiveTaskView]:
+        """Every queued and running task, oldest first."""
+        views = [
+            LiveTaskView(
+                task_id=task.task_id,
+                session_key=task.envelope.session_key,
+                agent_id=task.envelope.agent_id,
+                run_kind=task.run_kind,
+                status=task.status,
+                queued_at_ms=task.queued_at_ms,
+                started_at_ms=task.started_at_ms,
+                parent_session_key=_parent_session_of(task),
+                current_tool=task.current_tool,
+                tool_started_ms=task.tool_started_ms,
+            )
+            for task in builtins.list(self._tasks.values())
+            if not task.terminal_emitted
+        ]
+        views.sort(key=lambda view: view.queued_at_ms)
+        return views
+
+    def _observe_stream(self, task: _RuntimeTask, event: Any) -> None:
+        """``TaskRun.stream_observer``: note the tool the turn is in."""
+        if task.terminal_emitted:
+            return
+        try:
+            changed = task.note_stream_event(event)
+        except Exception:  # noqa: BLE001 - bookkeeping never fails a turn
+            log.debug("task_runtime.tool_tracking_failed", exc_info=True)
+            return
+        if changed:
+            self._notify_changed("tool")
 
     @property
     def terminal_publications(self) -> TerminalPublications:
@@ -1095,6 +1225,7 @@ class TaskRuntime:
                 "queue_position": _queue_position,
             },
         )
+        self._notify_changed("queued")
         if queue_mode == PREEMPT_QUEUE_MODE:
             await self.preempt(
                 envelope.session_key,
@@ -1385,15 +1516,40 @@ class TaskRuntime:
         self,
         session_key: str | None = None,
         status: str | AgentTaskStatus | None = None,
+        *,
+        limit: int | None = None,
     ) -> list[AgentTaskRecord]:
+        """The newest tasks (the store's default count, or *limit*), oldest first."""
         if session_key is not None:
             session_key = canonicalize_session_key(session_key)
+        extra: dict[str, Any] = {} if limit is None else {"limit": limit}
         return cast(
             list[AgentTaskRecord],
             await self._storage.list_agent_tasks(
                 session_key=session_key,
                 status=status,
                 newest_first=True,
+                **extra,
+            ),
+        )
+
+    async def list_finished(
+        self,
+        *,
+        limit: int,
+        exclude_run_kinds: Iterable[str] = (),
+        only_run_kinds: Iterable[str] | None = None,
+    ) -> builtins.list[AgentTaskRecord]:
+        """The *limit* tasks that ended last, the latest first, in a read bounded
+        by *limit* (``SessionStorage.list_finished_agent_tasks``); ``[]`` on a
+        store without it."""
+        reader = getattr(self._storage, "list_finished_agent_tasks", None)
+        if not callable(reader):
+            return []
+        return cast(
+            builtins.list[AgentTaskRecord],
+            await reader(
+                limit=limit, exclude_run_kinds=exclude_run_kinds, only_run_kinds=only_run_kinds
             ),
         )
 
@@ -3144,6 +3300,7 @@ class TaskRuntime:
                         persisted_user_message_id=task.persisted_user_message_id,
                         fresh_user_session=task.fresh_user_session,
                         stream_event_sink=task.stream_event_sink,
+                        stream_observer=functools.partial(self._observe_stream, task),
                         terminal_publications=self._terminal_publications,
                         input_watch=task.input_watch,
                     )
@@ -3741,16 +3898,19 @@ class TaskRuntime:
                 )
 
     async def _mark_running(self, task: _RuntimeTask) -> None:
+        started_at = _epoch_time_ms()
         async with self._state_lock:
             task.status = AgentTaskStatus.RUNNING
             task.started = True
+            task.started_at_ms = started_at
             self._remove_pending(task)
             self._running_by_session[task.envelope.session_key] = task
         await self._storage.update_agent_task(
             task.task_id,
             status=AgentTaskStatus.RUNNING,
-            started_at=_epoch_time_ms(),
+            started_at=started_at,
         )
+        self._notify_changed("running")
         await self._emit(
             task.envelope.session_key,
             "task.running",
@@ -3917,6 +4077,9 @@ class TaskRuntime:
                     status=status.value,
                     exc_info=True,
                 )
+        task.open_tools.clear()
+        task.current_tool = task.tool_started_ms = None
+        self._notify_changed("finished")
         payload: dict[str, Any] = {
             "task_id": task.task_id,
             "session_key": task.envelope.session_key,

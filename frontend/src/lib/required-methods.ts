@@ -165,6 +165,7 @@ export const REQUIRED_METHODS: readonly string[] = [
   'skills.uninstall',
   'skills.update',
   'status',
+  'tasks.active',
   'tools.search_provider',
   'trading.allowances.list',
   'trading.allowances.revoke',

@@ -39,6 +39,7 @@ import type { SetupMethods } from './setup.generated'
 import type { SetupChannelsMethods } from './setup_channels.generated'
 import type { SkillsMethods } from './skills.generated'
 import type { SystemMethods } from './system.generated'
+import type { TasksMethods } from './tasks.generated'
 import type { ToolsMethods } from './tools.generated'
 import type { TradingMethods } from './trading.generated'
 import type { UpdatesMethods } from './updates.generated'
@@ -85,6 +86,7 @@ export type RpcMethods =
   & SetupChannelsMethods
   & SkillsMethods
   & SystemMethods
+  & TasksMethods
   & ToolsMethods
   & TradingMethods
   & UpdatesMethods

@@ -22,6 +22,8 @@ export const webShell = defineNamespace('webShell', {
   pageInboxDescription: 'Approvals, questions and runtime issues',
   pageTimeline: 'Timeline',
   pageTimelineDescription: 'What agents did',
+  pageTasks: 'Task Manager',
+  pageTasksDescription: 'Running and recent agent work, with Stop',
   pageSettings: 'Settings',
   pageNotFound: 'Not found',
 

@@ -18,6 +18,7 @@ export type Destination =
   | 'new'
   | 'home'
   | 'sessions'
+  | 'tasks'
   | 'usage'
   | 'trading'
   | 'automations'
@@ -51,6 +52,9 @@ const NewSessionPage = lazy(async () => ({
 }))
 const HomePage = lazy(async () => ({
   default: (await import('@/web/features/home/HomePage')).HomePage,
+}))
+const TaskManagerPage = lazy(async () => ({
+  default: (await import('@/web/features/tasks/TaskManagerPage')).TaskManagerPage,
 }))
 const UsagePage = lazy(async () => ({
   default: (await import('@/web/features/usage/UsagePage')).UsagePage,
@@ -131,6 +135,14 @@ export const DESTINATION_ROUTES: RouteObject[] = [
     'webShell.pageSessions',
     <Lazy>
       <SessionsPage />
+    </Lazy>,
+  ),
+  destination(
+    'tasks',
+    'tasks',
+    'webShell.pageTasks',
+    <Lazy>
+      <TaskManagerPage />
     </Lazy>,
   ),
   destination(
