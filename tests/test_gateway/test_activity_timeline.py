@@ -646,9 +646,12 @@ async def test_a_pending_approval_leads_page_one_whatever_its_age(mgr: SessionMa
             end=now + 1_000 + n * 1_000 + 10,
             run_kind=run_kinds.HEARTBEAT,
         )
-    await _task(mgr, MAIN, "late", start=now + 900_000, end=now + 900_100)
+    # Nothing newer than the heartbeats: their source walks its budget without
+    # an event and stalls above the approval's time, which must not hold it back.
     first = await _ok(_console(mgr), {"limit": 100})
-    assert [e["id"] for e in first["events"]][0] == f"approval:exec:{approval}"
+    assert [e["id"] for e in first["events"]] == [f"approval:exec:{approval}"]
+    assert first["truncated"] is True
+    await _task(mgr, MAIN, "late", start=now + 900_000, end=now + 900_100)
     # One session's own approval leads its page too, ahead of newer turns.
     session = await _ok(_console(mgr), {"sessionKey": MAIN, "limit": 1})
     assert [e["id"] for e in session["events"]] == [f"approval:exec:{approval}"]
