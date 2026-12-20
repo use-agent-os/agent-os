@@ -1019,7 +1019,26 @@ describe('Inbox: channel pairing requests, MCP sign-in and the job link', () => 
     const row = await screen.findByRole('article', { name: /@alice/ })
     await user.click(within(row).getByRole('button', { name: 'Approve' }))
     expect(await within(row).findByRole('alert')).toHaveTextContent('locked for one hour')
+    // The list was read again and still has the request: the row stays, with its reason.
+    await waitFor(() => expect(rpc.callsTo('channels.pairing.list').length).toBeGreaterThan(0))
     expect(screen.getByRole('article', { name: /@alice/ })).toBeInTheDocument()
+    expect(within(row).getByRole('alert')).toHaveTextContent('locked for one hour')
+  })
+
+  it('drops a stale request when answering it fails because it is already gone', async () => {
+    const user = userEvent.setup()
+    usePairingRequests.getState().set([alice])
+    // Approved from the CLI meanwhile: the gateway no longer lists it.
+    const rpc = pairingRpc().handle('channels.pairing.approve', () => {
+      throw new Error('Telegram access request not found: 42')
+    })
+    renderShell('/inbox', rpc)
+    const row = await screen.findByRole('article', { name: /@alice/ })
+    await user.click(within(row).getByRole('button', { name: 'Approve' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: /^Channel access/ })).toBeNull(),
+    )
+    expect(rpc.callsTo('channels.pairing.list').length).toBeGreaterThan(0)
   })
 
   it('shows an MCP server waiting for a sign-in, with a Sign in that starts the OAuth flow', async () => {

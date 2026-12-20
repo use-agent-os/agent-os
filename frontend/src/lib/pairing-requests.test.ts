@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
 import { usePairingRequests, waitingPairingRequests } from './pairing-requests'
 import {
@@ -146,5 +146,21 @@ describe('pairing request sync', () => {
     await expect(resolvePairingRequest(rpc, request!, true)).rejects.toThrow('requires a person')
     expect(usePairingRequests.getState().hidden).toEqual([])
     expect(waitingPairingRequests(usePairingRequests.getState(), T0 * 1000)).toHaveLength(1)
+    // The list was read again: the request is still pending there.
+    expect(rpc.callsTo('channels.pairing.list')).toHaveLength(2)
+  })
+
+  it('drops a request the gateway no longer has after a failed answer', async () => {
+    // Answered from the CLI meanwhile (no event reaches the console), or expired.
+    const rpc = new FakeRpc()
+      .handle('channels.pairing.list', list(alice))
+      .handle('channels.pairing.approve', () => {
+        throw new Error('Telegram access request not found: 42')
+      })
+    await loadPairingRequests(rpc)
+    const [request] = usePairingRequests.getState().items
+    rpc.handle('channels.pairing.list', list())
+    await expect(resolvePairingRequest(rpc, request!, true)).rejects.toThrow('not found')
+    await vi.waitFor(() => expect(usePairingRequests.getState().items).toEqual([]))
   })
 })

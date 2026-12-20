@@ -106,18 +106,25 @@ export function bindPairingRequests(rpc: EventRpc): () => void {
 
 /**
  * Approve or deny one request. Once the gateway has it, the request leaves
- * the list at once and the list is read again; when the gateway refuses, the
- * request stays where it is (so its row can say why) and the error is thrown.
+ * the list at once and the list is read again. When the gateway refuses, the
+ * list is read again too and the error is thrown: a request that is still
+ * pending (a lockout, say) stays where it is so its row can say why, and one
+ * that is gone already (answered from the CLI, or expired) leaves the list.
  */
 export async function resolvePairingRequest(
   rpc: CallRpc,
   request: Pick<PairingRequest, 'id' | 'channel' | 'senderId'>,
   approved: boolean,
 ): Promise<void> {
-  await rpc.call(approved ? 'channels.pairing.approve' : 'channels.pairing.deny', {
-    channel: request.channel,
-    senderId: request.senderId,
-  })
+  try {
+    await rpc.call(approved ? 'channels.pairing.approve' : 'channels.pairing.deny', {
+      channel: request.channel,
+      senderId: request.senderId,
+    })
+  } catch (error) {
+    void loadPairingRequests(rpc)
+    throw error
+  }
   usePairingRequests.getState().hide([request.id])
   await loadPairingRequests(rpc)
 }
