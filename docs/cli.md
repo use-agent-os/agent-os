@@ -2252,9 +2252,11 @@ agentos cron update <job-id> --no-elevated
 
 A new job you create yourself (console, CLI or RPC) without `--mode` runs at
 your current `permissions.mode`, never above `auto`: `bypass` has to be asked
-for by name. Nobody is at the keyboard when a job fires, so what its mode asks
-about goes to the approval queue (the console, a push notification, your own
-direct message) and the run waits for your answer.
+for by name. Nobody is at the keyboard when a job fires, so a job never asks:
+what its mode would ask about is refused at once, in the job's turn and in
+every subagent its run starts, and the agent takes another way or reports the
+step as not done. Nothing waits in the approval queue. In the table below,
+"asks you" means "is refused" for a job.
 
 A job with no mode gets no shell (`exec_command`) and no file writes
 (`write_file`, `edit_file`): a job stored before modes existed without

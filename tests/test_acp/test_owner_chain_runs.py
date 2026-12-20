@@ -428,15 +428,19 @@ async def _run_job(
 async def test_the_subagent_of_a_job_you_elevated_runs_at_the_jobs_elevation(ops: Ops) -> None:
     project = _project(ops, elsewhere=True)
 
-    # Auto: the job's subagent asks about ``rm`` through the queue, like the job would.
-    seen = await _run_job(
-        ops, {"elevated": "bypass", "delegation": True}, project, allow_rm=WARNED_COMMANDS
-    )
+    # Auto: the job's subagent edits unasked. Nobody answers a job, so ``rm``,
+    # which Auto asks about, is refused at once instead of waiting in the queue.
+    seen = await _run_job(ops, {"elevated": "bypass", "delegation": True}, project)
 
     assert seen["job"].elevated == "bypass" and seen["helper"].elevated == "bypass"
     # An elevated job's surface is a shell and file writes (no apply_patch).
     results = seen["results"]
     assert "not offered" in results.pop("apply_patch")
+    refused = results.pop("rm", None)
+    if WARNED_COMMANDS:
+        assert refused is not None and "this run is unattended" in refused, refused
+        assert (project / "old.log").exists()
+    assert get_approval_queue().list_pending("exec") == []
     assert not any(out.startswith("ERROR") for out in results.values()), results
     assert _done(project, results) == {**dict.fromkeys(results, True), "apply_patch": False}
     # Once the run is over its token is dead: a late turn there is not elevated.

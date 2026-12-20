@@ -460,11 +460,12 @@ async def test_with_the_sandbox_on_a_job_from_your_dm_cannot_be_elevated(
         await _add_team_job(_your_dm("bypass"), tool_policy={"elevated": "bypass"})
 
 
-async def test_under_auto_a_job_from_your_dm_asks_before_a_warned_command_like_your_dm(
+async def test_under_auto_a_job_from_your_dm_is_refused_a_warned_command_at_once(
     sched, monkeypatch, exec_env
 ) -> None:
-    """``owner_dm_mode = "bypass"`` is Auto: the job runs ordinary commands unasked
-    and asks its owner, through the queue, before one on the warnlist."""
+    """``owner_dm_mode = "bypass"`` is Auto: the job runs ordinary commands unasked.
+    One on the warnlist, which your DM would ask about, is refused at once: nobody
+    answers a job, so nothing waits in the queue."""
     _set_mode(monkeypatch, "bypass")
     added = await _add_team_job(
         _your_dm("bypass"), tool_policy={"delegation": True, "elevated": "bypass"}
@@ -478,15 +479,13 @@ async def test_under_auto_a_job_from_your_dm_asks_before_a_warned_command_like_y
     # The same as your DM itself does under Auto: an ordinary command, no prompt.
     assert await _warned_command(run, warned=False) is None
     assert exec_env.list_pending("exec") == []
-    # A warned one goes to the queue and waits for you; unanswered, it does not run.
-    monkeypatch.setattr(shell, "_APPROVAL_RETRY_WAIT_SECONDS", 0.05)
+    # A warned one is refused at once: it does not run and nothing is queued.
+    monkeypatch.setattr(shell, "_APPROVAL_RETRY_WAIT_SECONDS", 60.0)
     shell._elevate_current_call.set(False)
-    asked = await _warned_command(run)
-    assert asked is not None and asked["status"] == "approval_pending"
+    with pytest.raises(ToolError, match="this run is unattended"):
+        await _warned_command(run)
     assert shell._elevate_current_call.get() is False
-    assert [row["params"]["command"] for row in exec_env.list_pending("exec")] == [
-        "rm dummy-target.txt"
-    ]
+    assert exec_env.list_pending("exec") == []
 
 
 @pytest.fixture

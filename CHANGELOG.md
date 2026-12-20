@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.20.post1] - 2026-12-20
+
+### Changed
+- **A scheduled job no longer waits for an approval nobody gives.** What a
+  job's mode would ask about (an `rm`, a protected file, any change under
+  `ask`) is refused at once, in the job's own run and in every subagent it
+  starts, at any depth. The agent is told to take another way and the run goes
+  on, instead of a prompt sitting in the approval queue until it times out.
+  Trading approvals are unchanged.
+
 ### Fixed
 - **Auto asks less often by mistake.** Four kinds of command no longer stop
   for approval: deleting a scratch file in `/tmp` on a line that also uses a

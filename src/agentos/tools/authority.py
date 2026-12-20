@@ -769,28 +769,26 @@ def queued_browser_elevation(ceiling: ToolAuthority | None) -> str | None:
 def approval_reaches_owner(ctx: ToolContext | None) -> bool:
     """Whether an action unattended *ctx* must ask about is asked of you, not refused.
 
-    True for work that runs under your permission mode with nobody at the
-    keyboard: a subagent in a chain you started yourself, a browser chat's
-    subagent while that chat is unlocked, a scheduled job you gave a mode, and
-    the subagents of that job's live run. The request goes to
-    the approval queue, which shows it at the console, pushes it to your
-    browser and relays it to the chat the chain started in, where only you may
-    answer. Every other unattended turn has no mode (no elevation), and what
-    it would have to ask about is refused.
+    True for work that runs under your permission mode while you are around to
+    answer: a subagent in a chain you started yourself, and a browser chat's
+    subagent while that chat is unlocked. The request goes to the approval
+    queue, which shows it at the console, pushes it to your browser and relays
+    it to the chat the chain started in, where only you may answer.
+
+    False for every other unattended turn, and what it would have to ask about
+    is refused at once with a result that tells the model to take another way.
+    That includes a scheduled job's run and every subagent under it, at any
+    depth, whatever mode you gave the job: nobody is watching when a job fires,
+    so a prompt there only stalls the run until it times out. The job's mode
+    still decides what runs unasked.
     """
     if ctx is None or context_elevated(ctx) not in _ELEVATION_RANK:
         return False
     if rooted_subagent(ctx) is not None:
         return True
-    if ctx.caller_kind is CallerKind.SUBAGENT and follows_live_unlock(ctx):
-        # A browser chat's subagent while the chat is unlocked: its prompts go
-        # to the queue, where the browser answers them, as the desktop does.
-        return True
-    if ctx.caller_kind is CallerKind.CRON:
-        return True
-    from agentos.tools.job_grants import context_job_run
-
-    return ctx.caller_kind is CallerKind.SUBAGENT and context_job_run(ctx) is not None
+    # A browser chat's subagent while the chat is unlocked: its prompts go to
+    # the queue, where the browser answers them, as the desktop does.
+    return ctx.caller_kind is CallerKind.SUBAGENT and follows_live_unlock(ctx)
 
 
 def unrooted_subagent(ctx: ToolContext | None) -> bool:
