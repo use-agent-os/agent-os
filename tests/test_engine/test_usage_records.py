@@ -260,17 +260,24 @@ def test_daily_splits_the_window_by_agent_and_the_split_adds_up(tmp_path: Path) 
         ("agent:main:webchat:b", "main", "small", 20, 2, 0.1, _ms("2026-12-02T10:00:00+00:00")),
         ("agent:main:webchat:b", "main", "big", 30, 3, 0.2, _ms("2026-12-02T11:00:00+00:00")),
         ("agent:coder:webchat:c", "coder", "big", 400, 40, 2.0, _ms("2026-12-02T12:00:00+00:00")),
+        # Not billed: only the pricing-table estimate below counts.
+        ("agent:research:webchat:r", "research", "small", 6, 1, 0.0, _ms("2026-12-03T09:00:00Z")),
         # Outside the window: counted nowhere.
         ("agent:coder:webchat:d", "coder", "big", 9, 9, 9.0, _ms("2026-11-30T23:59:59+00:00")),
         ("agent:other:webchat:e", "other", "big", 9, 9, 9.0, _ms("2026-12-04T00:00:00+00:00")),
     )
 
+    conn = sqlite3.connect(db)
+    with conn:
+        conn.execute("UPDATE usage_records SET cost_usd = 0.03 WHERE agent_id = 'research'")
+    conn.close()
+
     result = tracker.daily_usage(start=date(2026, 12, 1), end=date(2026, 12, 3), tz=UTC)
 
     assert result is not None
     agents = result["agents"]
-    assert [a["agentId"] for a in agents] == ["coder", "main"]  # costliest first
-    coder, main = agents
+    assert [a["agentId"] for a in agents] == ["coder", "main", "research"]  # costliest first
+    coder, main, research = agents
     assert coder == {
         "agentId": "coder",
         "inputTokens": 400,
@@ -284,10 +291,30 @@ def test_daily_splits_the_window_by_agent_and_the_split_adds_up(tmp_path: Path) 
     }
     assert (main["inputTokens"], main["outputTokens"], main["costUsd"]) == (150, 15, 0.8)
     assert (main["modelCalls"], main["sessions"]) == (3, 2)
+    assert (research["costUsd"], research["totalTokens"]) == (0.03, 7)
     totals = result["totals"]
     for field in ("inputTokens", "outputTokens", "totalTokens", "modelCalls", "sessions"):
         assert sum(a[field] for a in agents) == totals[field]
     assert round(sum(a["costUsd"] for a in agents), 6) == totals["costUsd"]
+
+
+def test_agents_with_equal_spend_are_ordered_by_calls_then_by_id(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    at = _ms("2026-12-01T10:00:00+00:00")
+    _insert_for_agents(
+        db,
+        ("agent:alpha:webchat:a", "alpha", "m", 1, 0, 0.5, at),
+        ("agent:beta:webchat:b", "beta", "m", 1, 0, 0.25, at),
+        ("agent:beta:webchat:b", "beta", "m", 1, 0, 0.25, at),
+        ("agent:delta:webchat:d", "delta", "m", 1, 0, 0.5, at),
+        ("agent:gamma:webchat:g", "gamma", "m", 1, 0, 0.9, at),
+    )
+
+    result = tracker.daily_usage(start=date(2026, 12, 1), end=date(2026, 12, 1), tz=UTC)
+
+    assert result is not None
+    assert [a["agentId"] for a in result["agents"]] == ["gamma", "beta", "alpha", "delta"]
 
 
 def test_usage_with_no_agent_id_is_grouped_under_one_stable_key(tmp_path: Path) -> None:

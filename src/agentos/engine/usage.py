@@ -1541,8 +1541,11 @@ class UsageTracker:
         placed on a day.
 
         ``agents`` splits the same window by the agent each call ran under,
-        costliest first; its sums add up to ``totals``. A row with no agent id
-        (written by an older build, or by hand) is grouped under
+        costliest first (then most calls, then agent id). Its token, call and
+        cost sums add up to ``totals`` (cost up to the 6-decimal rounding of
+        each row); ``sessions`` counts distinct sessions per agent, so a
+        session with rows under two agent ids counts under both. A row with
+        no agent id (written by an older build, or by hand) is grouped under
         ``UNATTRIBUTED_AGENT_ID`` (``""``) rather than dropped.
         """
         if not self._db_path:
