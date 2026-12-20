@@ -4,8 +4,6 @@ import { defineNamespace } from '../registry'
 export const webTasks = defineNamespace('webTasks', {
   title: 'Task Manager',
   subtitle: 'What your agents are running right now, and what just ended',
-  showSystem: 'System runs',
-  showSystemHint: 'Heartbeats and memory reviews the gateway starts on its own',
 
   // "Running now" summary
   runningNow: 'Running now',

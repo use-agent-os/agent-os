@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, Bot, CircleStop, CornerLeftUp, ListChecks } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router'
@@ -34,7 +34,6 @@ import {
   Skeleton,
   StaleBadge,
 } from '@/web/components/ui/states'
-import { Switch } from '@/web/components/ui/switch'
 import { PAGE_CLASS, STAT_CARD, STAT_FIGURE, STAT_LABEL } from '@/web/features/home/overview-ui'
 import { onSessionsChanged, useDocumentVisible } from '@/web/shell/session-data'
 import { sessionKeyToPath } from '@/web/shell/session-url'
@@ -69,16 +68,6 @@ import {
 // clock while something runs. Stop calls the method the row names
 // (`sessions.abort` with the task id, or `acp.cancel`) after a confirmation
 // that says child sessions stop too; there is no other stop path.
-
-const SYSTEM_KEY = 'agentos.tasks.showSystem'
-
-function readShowSystem(): boolean {
-  try {
-    return localStorage.getItem(SYSTEM_KEY) === '1'
-  } catch {
-    return false
-  }
-}
 
 /**
  * Read *queryKey* again without cancelling a read in flight; a change that
@@ -331,30 +320,26 @@ export function TaskManagerPage() {
   const methods = useGatewayMethods()
   const supported = !methods || methods.includes('tasks.active')
   const canSubscribe = !methods || methods.includes('sessions.subscribe')
-  const [showSystem, setShowSystem] = useState(readShowSystem)
   const [confirming, setConfirming] = useState<TaskRow | null>(null)
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set())
 
   // Two reads: the queued and running rows, read again on every change, and
-  // the finished ones, read again only when something finished. Turning
-  // System on keeps the rows shown until the new ones arrive.
+  // the finished ones, read again only when something finished.
   const liveQuery = useQuery({
-    queryKey: [...LIVE_QUERY_KEY, showSystem],
+    queryKey: LIVE_QUERY_KEY,
     queryFn: async () => {
       await rpc.waitForConnection()
-      return readTasks(await rpc.call('tasks.active', liveParams(showSystem)))
+      return readTasks(await rpc.call('tasks.active', liveParams()))
     },
     enabled: supported,
-    placeholderData: keepPreviousData,
   })
   const recentQuery = useQuery({
-    queryKey: [...RECENT_QUERY_KEY, showSystem],
+    queryKey: RECENT_QUERY_KEY,
     queryFn: async () => {
       await rpc.waitForConnection()
-      return readTasks(await rpc.call('tasks.active', recentParams(showSystem)))
+      return readTasks(await rpc.call('tasks.active', recentParams()))
     },
     enabled: supported,
-    placeholderData: keepPreviousData,
   })
 
   // Live: `tasks.changed` (work queued, started, ended, or a tool entered or
@@ -389,15 +374,6 @@ export function TaskManagerPage() {
   // Elapsed times run on the gateway's clock: the rows' times are its own.
   const now = useNow(1000, ticking) + offset
 
-  const pickSystem = (next: boolean) => {
-    setShowSystem(next)
-    try {
-      localStorage.setItem(SYSTEM_KEY, next ? '1' : '0')
-    } catch {
-      // Storage unavailable: the choice holds for this page.
-    }
-  }
-
   const stop = async (row: TaskRow) => {
     const call = stopCall(row)
     if (!call) return
@@ -425,7 +401,6 @@ export function TaskManagerPage() {
   }
   const retrying = liveQuery.isFetching || recentQuery.isFetching
 
-  const systemId = useId()
   let content
   if (!supported) {
     content = (
@@ -506,24 +481,6 @@ export function TaskManagerPage() {
         title={t('webTasks.title')}
         badge={connection !== 'connected' && rows ? <StaleBadge /> : null}
         description={t('webTasks.subtitle')}
-        actions={
-          <label
-            htmlFor={systemId}
-            title={t('webTasks.showSystemHint')}
-            className="inline-flex cursor-pointer items-center gap-2 text-ui"
-          >
-            <Switch
-              id={systemId}
-              checked={showSystem}
-              onCheckedChange={pickSystem}
-              aria-describedby={`${systemId}-hint`}
-            />
-            {t('webTasks.showSystem')}
-            <span id={`${systemId}-hint`} className="sr-only">
-              {t('webTasks.showSystemHint')}
-            </span>
-          </label>
-        }
       />
       {content}
       <AlertDialog

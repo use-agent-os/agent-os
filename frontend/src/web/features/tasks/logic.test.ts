@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  ALL_KINDS,
   elapsedMs,
   changedParts,
   liveParams,
@@ -41,15 +40,9 @@ function taskRow(extra: Partial<TaskRow> = {}): TaskRow {
 }
 
 describe('tasks.active params', () => {
-  it('reads live and finished work apart, and system runs only when System is on', () => {
-    expect(liveParams(false)).toEqual({})
-    expect(liveParams(true)).toEqual({ kinds: [...ALL_KINDS] })
-    expect(recentParams(false)).toEqual({
-      includeLive: false,
-      includeRecent: true,
-      recentLimit: 50,
-    })
-    expect(recentParams(true).kinds).toEqual(expect.arrayContaining(['heartbeat', 'memory']))
+  it('reads live and finished work apart, with the default kinds', () => {
+    expect(liveParams()).toEqual({})
+    expect(recentParams()).toEqual({ includeLive: false, includeRecent: true, recentLimit: 50 })
   })
 
   it('reads a partial or empty answer as no rows, and the gateway clock offset', () => {

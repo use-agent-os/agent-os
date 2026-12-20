@@ -19,34 +19,17 @@ export const RECENT_QUERY_KEY = [...TASKS_QUERY_KEY, 'recent'] as const
 /** Finished rows to show under the live ones. */
 export const RECENT_LIMIT = 50
 
-export const ALL_KINDS: readonly TaskKind[] = [
-  'main',
-  'channel',
-  'subagent',
-  'acp',
-  'cron',
-  'heartbeat',
-  'memory',
-]
-
-/** The kinds to ask for: the gateway's own runs (heartbeat, memory) only with System on. */
-function kindsParam(showSystem: boolean): Pick<TasksActiveParams, 'kinds'> {
-  return showSystem ? { kinds: [...ALL_KINDS] } : {}
-}
+// The page asks for the gateway's default kinds: every kind but heartbeat and
+// memory reviews, which run outside the task runtime today.
 
 /** The queued and running tasks. */
-export function liveParams(showSystem: boolean): TasksActiveParams {
-  return kindsParam(showSystem)
+export function liveParams(): TasksActiveParams {
+  return {}
 }
 
 /** The tasks that finished last, without the live ones. */
-export function recentParams(showSystem: boolean): TasksActiveParams {
-  return {
-    includeLive: false,
-    includeRecent: true,
-    recentLimit: RECENT_LIMIT,
-    ...kindsParam(showSystem),
-  }
+export function recentParams(): TasksActiveParams {
+  return { includeLive: false, includeRecent: true, recentLimit: RECENT_LIMIT }
 }
 
 /**

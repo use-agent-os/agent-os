@@ -950,7 +950,7 @@ passkey session. Times are epoch milliseconds.
 | `includeLive` | List the queued and running tasks (default `true`), oldest first. |
 | `includeRecent` | Also list the tasks that finished last, the latest first. |
 | `recentLimit` | How many finished tasks: 1 to 200, default 50. |
-| `kinds` | Only these kinds: `main`, `channel`, `subagent`, `acp`, `cron`, `heartbeat`, `memory`. Without it every kind but `heartbeat` and `memory`. |
+| `kinds` | Only these kinds: `main`, `channel`, `subagent`, `acp`, `cron`, `heartbeat`, `memory`. Without it every kind but `heartbeat` and `memory`. `heartbeat` and `memory` rows appear only for such runs queued through the task runtime; heartbeats and memory reviews run outside it today, so none are listed. |
 
 Answer: `{tasks, now}` (`now` is the gateway's clock). A row is `{taskId,
 sessionKey, agentId, kind, status, queuedAt, startedAt, finishedAt,
@@ -974,8 +974,13 @@ cancel}`:
   stops with every running subagent and coding agent under its session),
   `acp` (`acp.cancel`), or `null` once it ended.
 
-Finished rows are ordered by when they ended and read in a cost bounded by
-`recentLimit`. There is no paging past them.
+Finished rows are ordered by when they ended, read one end status at a time
+along an index and stopping at `recentLimit` rows each. Without `main` and
+`acp` in `kinds`, the read takes only the run kinds asked for. With `acp` but
+not `main`, any turn typed into a session may be a coding agent's (that is
+decided by its session), so turns are read and the ones that are not
+coding-agent turns are dropped after the read: such a call can return fewer
+than `recentLimit` rows while older matching ones exist. There is no paging.
 
 When work is queued, starts, ends, or a running turn enters or leaves a tool,
 Control connections get one `tasks.changed {reasons}` per burst (250 ms):

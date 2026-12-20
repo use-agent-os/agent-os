@@ -463,25 +463,27 @@ session's totals move when one of its turns ends, not token by token.
 The live rows are read again when work is queued, starts, ends or enters or
 leaves a tool (`tasks.changed`, which carries no session, task, agent or tool
 name), and when a session changes, while the page is on screen; the finished
-rows only when something finished. **System runs** (off by default,
-remembered by the browser) adds the heartbeats and memory reviews the gateway
-starts on its own.
+rows only when something finished.
 
 **Stop** asks first and calls the same methods as the chat's Stop. For a turn
 it calls `sessions.abort` with the task's id: a waiting message is only taken
 out of the queue, and a running turn stops with every running subagent and
 coding agent under its session, as the confirmation says. For a coding agent
 it calls `acp.cancel`, which stops the harness's turn and drops its waiting
-messages. If the run had already ended, the page says so. Finished rows have
-no Stop. The page is the operator's: a connection the gateway recognizes as an
+messages. If the run had already ended, the page says so (also when a
+waiting message was taken into the running turn just before). A waiting
+message that starts while the confirmation is open is stopped as a running
+turn, with everything under its session. Finished rows have no Stop. The page is the operator's: a connection the gateway recognizes as an
 agent's is refused the list. On a loopback gateway that includes a browser
 that connected while an agent's shell was running; the page says to reload once
 the shell has finished.
 
-Not covered: background shell processes a tool started (they are not tasks),
-CPU and memory use, approval history, a team grouped as one unit (its members
-are separate Subagent rows linked by "From …"), the desktop app (web console
-only), and history beyond the latest finished tasks (no paging).
+Not covered: heartbeats and memory reviews (they run outside the task
+runtime, so they are not listed), background shell processes a tool started
+(they are not tasks), CPU and memory use, approval history, a team grouped as
+one unit (its members are separate Subagent rows linked by "From …"), the
+desktop app (web console only), and history beyond the latest finished tasks
+(no paging).
 
 ## Attention inbox
 

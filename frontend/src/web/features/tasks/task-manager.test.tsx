@@ -206,35 +206,12 @@ describe('Task Manager', () => {
     await waitFor(() => expect(rpc.callsTo('tasks.active').length).toBeGreaterThan(before))
   })
 
-  it('asks for system runs only with System on, keeping the rows shown meanwhile', async () => {
-    const user = userEvent.setup()
-    let held: (() => void) | null = null
+  it('asks for the default kinds, and offers no System switch', async () => {
     const rpc = tasksRpc(() => [RUNNING])
-    const base = rpc.handlers.get('tasks.active')!
-    rpc.handle('tasks.active', (params: Record<string, unknown>) =>
-      params.kinds
-        ? new Promise((resolve) => {
-            held = () => resolve(base(params))
-          })
-        : base(params),
-    )
     renderShell('/tasks', rpc)
-    const toggle = await screen.findByRole('switch', { name: /System runs/ })
-    expect(toggle).not.toBeChecked()
     expect(await screen.findByText('Release prep')).toBeVisible()
     for (const params of rpc.callsTo('tasks.active')) expect(params).not.toHaveProperty('kinds')
-
-    await user.click(toggle)
-    await waitFor(() => expect(held).not.toBeNull())
-    // The new read is in flight: the rows stay, no skeleton.
-    expect(screen.getByText('Release prep')).toBeVisible()
-    expect(screen.queryByRole('status', { name: 'Loading tasks' })).toBeNull()
-    const asked = rpc.callsTo('tasks.active').filter((p) => p.kinds)
-    expect(asked.length).toBeGreaterThan(0)
-    for (const params of asked) {
-      expect(params.kinds).toEqual(expect.arrayContaining(['heartbeat', 'memory']))
-    }
-    act(() => held!())
+    expect(screen.queryByRole('switch')).toBeNull()
   })
 
   it('shows the empty state when nothing runs or ran', async () => {
