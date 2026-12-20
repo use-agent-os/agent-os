@@ -150,7 +150,7 @@ describe('pages and titles', () => {
         .getAllByRole('link')
         .map((l) => l.querySelector('[data-page-label]')?.textContent)
     expect(group('Overview')).toEqual(['Home', 'Usage', 'Trading', 'Inbox', 'Settings'])
-    expect(group('Work')).toEqual(['Sessions', 'Scheduled jobs'])
+    expect(group('Work')).toEqual(['Sessions', 'Task Manager', 'Scheduled jobs'])
     expect(within(pages).getAllByRole('link', { name: 'Settings' })).toHaveLength(1)
     // The description is no longer a second line of text: it is the link's
     // accessible description.

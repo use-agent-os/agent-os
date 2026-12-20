@@ -72,6 +72,7 @@ READS: dict[str, str] = {
     "checkpoints.summary": INVALID,
     "router.hold.get": INVALID,
     "activity.inbox": OK,
+    "tasks.active": OK,
     "approval.list": OK,
     "artifacts.download": INVALID,  # rejects {} before minting a grant
     # Agents, models, tools, skills, channels, integrations

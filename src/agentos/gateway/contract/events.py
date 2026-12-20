@@ -61,6 +61,8 @@ FIXED_EVENTS: frozenset[str] = frozenset(
         "session.event.peer_message",
         "session.event.subagent_completion",
         "activity.changed",
+        # Queued and running work (reason words only; read ``tasks.active``).
+        "tasks.changed",
         # Operator queues and settings.
         "approval.requested",
         "approval.resolved",

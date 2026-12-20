@@ -661,6 +661,12 @@ END
 """
 
 _SQLITE_VARIABLE_CHUNK_SIZE = 900
+#: The statuses a task ends in (``list_finished_agent_tasks``).
+_TERMINAL_AGENT_TASK_STATUSES = tuple(
+    status.value
+    for status in AgentTaskStatus
+    if status not in (AgentTaskStatus.QUEUED, AgentTaskStatus.RUNNING)
+)
 
 
 def _now_ms() -> int:
@@ -1696,6 +1702,65 @@ class SessionStorage:
             # on another column and could reorder rows sharing a `created_at`.
             rows = list(reversed(rows))
         return [AgentTaskRecord(**_deserialize_row(dict(row))) for row in rows]
+
+    async def list_finished_agent_tasks(
+        self,
+        *,
+        limit: int,
+        exclude_run_kinds: Iterable[str] = (),
+        only_run_kinds: Iterable[str] | None = None,
+    ) -> list[AgentTaskRecord]:
+        """The *limit* tasks that ended last, the latest first.
+
+        One read per terminal status, each walking ``idx_agent_tasks_status_updated``
+        backwards (the terminal write stamps ``updated_at``) and stopping at
+        *limit* rows, so the cost follows *limit*, not the size of the ledger.
+        Rows of *exclude_run_kinds* are skipped by the read; with
+        *only_run_kinds*, only rows of those run kinds are read. The reads are
+        merged by ``finished_at``.
+        """
+        if limit <= 0:
+            return []
+        clause = ""
+        filter_args: list[str] = []
+        if only_run_kinds is not None:
+            only = sorted(set(only_run_kinds))
+            if not only:
+                return []
+            clause = f" AND run_kind IN ({', '.join('?' for _ in only)})"
+            filter_args = only
+        else:
+            excluded = sorted(set(exclude_run_kinds))
+            if excluded:
+                clause = f" AND run_kind NOT IN ({', '.join('?' for _ in excluded)})"
+                filter_args = excluded
+        found: list[AgentTaskRecord] = []
+        for status in _TERMINAL_AGENT_TASK_STATUSES:
+            sql = (
+                f"SELECT * FROM agent_tasks WHERE status = ?{clause} "
+                "ORDER BY updated_at DESC LIMIT ?"
+            )
+            async with self.conn.execute(sql, [status, *filter_args, limit]) as cur:
+                rows = await cur.fetchall()
+            found.extend(AgentTaskRecord(**_deserialize_row(dict(row))) for row in rows)
+        found.sort(key=lambda r: r.finished_at or r.updated_at or 0, reverse=True)
+        return found[:limit]
+
+    async def get_sessions_by_keys(self, session_keys: Iterable[str]) -> dict[str, SessionNode]:
+        """The rows of *session_keys* that exist, by canonical key, in one read per 900 keys."""
+        keys = list(dict.fromkeys(canonicalize_session_key(key) for key in session_keys))
+        found: dict[str, SessionNode] = {}
+        for index in range(0, len(keys), _SQLITE_VARIABLE_CHUNK_SIZE):
+            chunk = keys[index : index + _SQLITE_VARIABLE_CHUNK_SIZE]
+            placeholders = ", ".join("?" for _ in chunk)
+            async with self.conn.execute(
+                f"SELECT * FROM sessions WHERE session_key IN ({placeholders})", chunk
+            ) as cur:
+                rows = await cur.fetchall()
+            for row in rows:
+                node = SessionNode(**_deserialize_row(dict(row)))
+                found[node.session_key] = node
+        return found
 
     async def latest_agent_task(
         self, session_key: str, *, run_kinds: Iterable[str]
