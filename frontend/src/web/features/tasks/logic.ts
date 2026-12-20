@@ -227,6 +227,16 @@ export function stopConfirmBody(row: TaskRow): string {
   return t('webTasks.stopConfirmBody', { title })
 }
 
+/** Why the list was refused, in words; the error's own message for anything else. */
+export function tasksErrorText(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  if (code === 'tasks.operator_required') {
+    const via = (error as { details?: { via?: unknown } }).details?.via
+    return via === 'window' ? t('webTasks.errAgentWindow') : t('webTasks.errAgent')
+  }
+  return error instanceof Error ? error.message : String(error ?? '')
+}
+
 /** The result of `tasks.active`, tolerant of an older or partial answer. */
 export function readTasks(data: unknown): TaskRow[] {
   const tasks = (data as Partial<TasksActiveResult> | null)?.tasks

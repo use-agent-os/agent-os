@@ -94,6 +94,9 @@ export const webTasks = defineNamespace('webTasks', {
   emptyTitle: 'Nothing is running',
   emptyBody: 'Turns, subagents, coding agents and scheduled runs show up here while they work.',
   errorTitle: 'Could not load tasks',
+  errAgentWindow:
+    'An agent’s shell was running when this page connected, so the gateway gives this connection an agent’s rules and does not list other sessions’ work. Reload the page once the shell has finished.',
+  errAgent: 'This connection belongs to an agent, which cannot list other sessions’ work.',
   unsupportedTitle: 'This gateway does not list tasks',
   unsupportedBody: 'Update AgentOS to see running work here.',
 } as const)

@@ -53,6 +53,7 @@ import {
   taskState,
   taskStep,
   taskTitle,
+  tasksErrorText,
   tasksParams,
   type TaskRow,
 } from './logic'
@@ -374,7 +375,7 @@ export function TaskManagerPage() {
     content = (
       <ErrorState
         title={t('webTasks.errorTitle')}
-        message={errorText(query.error)}
+        message={tasksErrorText(query.error)}
         onRetry={() => void query.refetch()}
         retrying={query.isFetching}
       />
@@ -422,7 +423,7 @@ export function TaskManagerPage() {
     content = query.isError ? (
       <ErrorState
         title={t('webTasks.errorTitle')}
-        message={errorText(query.error)}
+        message={tasksErrorText(query.error)}
         onRetry={() => void query.refetch()}
         retrying={query.isFetching}
       >

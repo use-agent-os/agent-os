@@ -10,6 +10,7 @@ import {
   taskState,
   taskStep,
   taskTitle,
+  tasksErrorText,
   tasksParams,
   type TaskRow,
 } from './logic'
@@ -148,5 +149,18 @@ describe('stop', () => {
     expect(stopConfirmBody(taskRow({ title: 'Prep' }))).toMatch(/child session/i)
     expect(stopConfirmBody(taskRow({ title: 'Prep', cancel: 'acp' }))).toMatch(/child session/i)
     expect(stopConfirmBody(taskRow({ title: 'Prep', status: 'queued' }))).toMatch(/waiting/i)
+  })
+})
+
+describe('errors', () => {
+  it('explains a refusal to a connection the gateway counts as an agent’s', () => {
+    const refused = (via: string) =>
+      Object.assign(new Error('The task list is the gateway owner’s.'), {
+        code: 'tasks.operator_required',
+        details: { via },
+      })
+    expect(tasksErrorText(refused('window'))).toMatch(/Reload the page once the shell has finished/)
+    expect(tasksErrorText(refused('token'))).toMatch(/belongs to an agent/)
+    expect(tasksErrorText(new Error('gateway busy'))).toBe('gateway busy')
   })
 })
