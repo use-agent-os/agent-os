@@ -460,10 +460,6 @@ class _Source:
     reads: int = 0
     consumed: Position | None = None
 
-    @property
-    def size(self) -> int:
-        return self.row_size + 1
-
     async def fill(self, start: Position | None, n: int) -> None:
         """Read the next rows into the buffer, newest event first."""
         if self.frontier is not None:

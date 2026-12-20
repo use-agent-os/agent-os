@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, Bell, CornerDownRight, History } from 'lucide-react'
-import { useEffect, useId, useMemo, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
@@ -102,6 +102,11 @@ function useSessionStream(
   enabled: boolean,
   onChange: () => void,
 ): void {
+  // The filter changes the callback, not the subscription.
+  const latest = useRef(onChange)
+  useEffect(() => {
+    latest.current = onChange
+  }, [onChange])
   useEffect(() => {
     if (!sessionKey || !enabled) return
     const key = sessionKey
@@ -118,7 +123,7 @@ function useSessionStream(
       if (typeof name !== 'string' || !changesSessionTimeline(name)) return
       const frameKey = payload?.session_key ?? payload?.key ?? payload?.sessionKey
       if (frameKey !== key) return
-      onChange()
+      latest.current()
     })
     const offHello = rpc.on('_hello', () => void subscribe())
     void subscribe()
@@ -127,7 +132,7 @@ function useSessionStream(
       offHello()
       void rpc.call('sessions.messages.unsubscribe', { key }).catch(() => {})
     }
-  }, [rpc, sessionKey, enabled, onChange])
+  }, [rpc, sessionKey, enabled])
 }
 
 function KindFilter({

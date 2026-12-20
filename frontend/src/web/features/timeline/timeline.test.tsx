@@ -221,6 +221,9 @@ describe('Activity timeline', () => {
     for (const name of ['Turns', 'Tools', 'Compactions']) {
       expect(screen.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true')
     }
+    // The filter changes what is read, not the session's subscription.
+    expect(rpc.callsTo('sessions.messages.subscribe')).toHaveLength(1)
+    expect(rpc.callsTo('sessions.messages.unsubscribe')).toHaveLength(0)
   })
 
   it('reads the runtime-wide timeline again when activity, approvals or tasks change', async () => {
