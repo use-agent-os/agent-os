@@ -379,6 +379,28 @@ describe('usageAgentId', () => {
     expect(usageAgentId('cron:nightly')).toBe('main')
     expect(usageAgentId(undefined)).toBe('main')
   })
+  it('normalizes the id as the gateway does (pinned against normalize_agent_id)', () => {
+    // Expected values are the Python parser's answers for the same keys.
+    const cases: [string, string][] = [
+      ['agent:Foo.Bar:main', 'foo-bar'],
+      ['agent:my agent:main', 'my-agent'],
+      ['agent:-x-:main', 'x'],
+      ['agent:---:main', 'main'],
+      [`agent:${'a'.repeat(80)}:main`, 'a'.repeat(64)],
+      [`agent:a${'-'.repeat(70)}b:main`, `a${'-'.repeat(63)}`],
+      ['agent:=HYPERLINK("http://x"):main', 'hyperlink--http'],
+      ['agent:+cmd:main', 'cmd'],
+      ['agent:@sum:main', 'sum'],
+      ['agent:DEFAULT:main', 'main'],
+      ['agent:_x_:main', '_x_'],
+      ['agent: Co der :main', 'co-der'],
+      ['subagent:agent:R.x:task:1', 'r-x'],
+      ['agent:ÄÖ:main', 'main'],
+      ['cron:nightly:run:1', 'main'],
+    ]
+    for (const [key, id] of cases) expect([key, usageAgentId(key)]).toEqual([key, id])
+    for (const [key] of cases) expect(usageAgentId(key)).not.toMatch(/^[=+\-@]/)
+  })
 })
 
 describe('buildCsv / csvFilename', () => {

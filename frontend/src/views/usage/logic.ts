@@ -665,18 +665,28 @@ export function modelBreakdownGrid(rows: UsageRow[]): ModelGrid {
 // ── CSV export ────────────────────────────────────────────
 
 /**
- * The agent a session's usage is recorded under, read from its key the way the
- * gateway's usage tracker reads it (`parse_session_key_scope`): a
- * `subagent:` prefix is dropped, `agent:<id>:<kind>…` names the agent, and a
- * key of any other shape (or the legacy id `default`) counts as `main`.
+ * The agent a session's usage is recorded under, read from its key exactly as
+ * the gateway's usage tracker reads it (`parse_session_key_scope` with
+ * `normalize_agent_id`): a `subagent:` prefix is dropped; a key that is not
+ * `agent:<id>:<kind>…` counts as `main` (scheduled-job `cron:` keys among
+ * them, whichever agent runs the job); the id is lowercased, every character
+ * outside `a-z 0-9 _ -` becomes `-`, leading and trailing dashes are dropped,
+ * and it is cut to 64 characters; an id left empty, or `default`, is `main`.
+ * So a normalized id never starts with `=`, `+`, `-` or `@`.
  */
 export function usageAgentId(sessionKey: unknown): string {
   let key = typeof sessionKey === 'string' ? sessionKey.trim() : ''
   if (key.startsWith('subagent:')) key = key.slice('subagent:'.length)
   const parts = key.split(':')
   if (parts[0] !== 'agent' || parts.length < 3) return 'main'
-  const id = (parts[1] ?? '').trim().toLowerCase()
-  return !id || id === 'default' ? 'main' : id
+  const raw = (parts[1] ?? '').trim()
+  if (!raw || raw.toLowerCase() === 'default') return 'main'
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '-')
+    .replace(/^-+|-+$/g, '')
+  const id = cleaned ? cleaned.slice(0, 64) : 'default'
+  return id === 'default' ? 'main' : id
 }
 
 const CSV_HEADERS = [
