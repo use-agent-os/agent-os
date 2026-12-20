@@ -1,8 +1,10 @@
-"""``activity.inbox`` / ``activity.mark_read`` and ``sessions.diff_notes.get`` / ``.set``.
+"""``activity.inbox`` / ``activity.mark_read``, ``activity.timeline`` and
+``sessions.diff_notes.get`` / ``.set``.
 
-The "needs you" inbox (:mod:`agentos.gateway.activity_inbox`) and the
-operator's line notes on a session's changes. Both are the operator's own
-view: an agent's connection is refused (``activity.operator_required``,
+The "needs you" inbox (:mod:`agentos.gateway.activity_inbox`), the activity
+timeline (:mod:`agentos.gateway.activity_timeline`) and the operator's line
+notes on a session's changes. All are the operator's own view: an agent's
+connection is refused (``activity.operator_required``,
 ``sessions.operator_required``), whichever way the gateway recognized it.
 """
 
@@ -15,7 +17,7 @@ from typing import Any
 
 import structlog
 
-from agentos.gateway import activity_inbox
+from agentos.gateway import activity_inbox, activity_timeline
 from agentos.gateway.rpc.registry import (
     RpcContext,
     RpcHandlerError,
@@ -123,6 +125,80 @@ async def _handle_activity_mark_read(params: dict | None, ctx: RpcContext) -> di
         raise RpcHandlerError(
             "activity.needs_input", str(exc), details={"ids": exc.ids[:20]}
         ) from exc
+
+
+MAX_SESSION_KEY_CHARS = 512
+
+
+def _require_control(ctx: RpcContext) -> None:
+    """Refuse a connection the gateway admitted on another surface than Control.
+
+    The dispatcher already refuses one (the method is Control-only); this holds
+    the same line for a handler reached another way.
+    """
+    from agentos.gateway.access import ConnectionSurface
+    from agentos.gateway.protocol import ErrorCode
+
+    access = getattr(ctx, "access", None)
+    if access is None:
+        return  # called in-process, not over a connection
+    if not getattr(access, "admitted", False) or access.surface is not ConnectionSurface.CONTROL:
+        raise RpcHandlerError(
+            ErrorCode.FORBIDDEN,
+            "The activity timeline is only readable from the control surface.",
+            details={"code": "activity.read_forbidden", "reason": "surface"},
+        )
+
+
+@_d.method("activity.timeline")
+async def _handle_activity_timeline(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """What happened, the latest first (see :mod:`agentos.gateway.activity_timeline`).
+
+    ``sessionKey`` lists one session's turns, tool calls, children,
+    compactions, errors and pending approvals; without it, every session's
+    turns, child runs, errors and pending approvals. ``kinds`` narrows the
+    kinds; ``limit`` (default 100, at most 200); ``before`` is the
+    ``nextCursor`` of the previous page, an opaque string (pass the same
+    ``sessionKey`` and ``kinds`` with it). An agent's connection is refused
+    (``activity.operator_required``); one session's view also goes through
+    the session read check (``authorize_session_read``).
+    """
+    _refuse_agent(
+        ctx, "activity.operator_required", "The activity timeline is the gateway owner's."
+    )
+    params = params if isinstance(params, dict) else {}
+    raw_key = params.get("sessionKey")
+    if raw_key is not None and (
+        not isinstance(raw_key, str) or not raw_key.strip() or len(raw_key) > MAX_SESSION_KEY_CHARS
+    ):
+        raise ValueError("params.sessionKey is a session key")
+    raw_limit = params.get("limit", activity_timeline.DEFAULT_LIMIT)
+    if isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
+        raise ValueError("params.limit is a whole number")
+    if not 1 <= raw_limit <= activity_timeline.MAX_LIMIT:
+        raise ValueError(f"params.limit is between 1 and {activity_timeline.MAX_LIMIT}")
+    before = params.get("before")
+    if before is not None and not isinstance(before, str):
+        raise ValueError("params.before is the nextCursor of the previous page")
+    kinds = activity_timeline.kinds_param(params.get("kinds"), runtime=raw_key is None)
+    storage = _storage(ctx)
+    if raw_key is not None:
+        from agentos.gateway.session_read_access import authorize_session_read
+        from agentos.session.keys import canonicalize_session_key
+
+        key = canonicalize_session_key(raw_key.strip())
+        await authorize_session_read(ctx, key)
+        if storage is None or not callable(getattr(storage, "timeline_session_tasks", None)):
+            raise RpcHandlerError("activity.storage_unsupported", "No gateway database")
+        return await activity_timeline.session_timeline(
+            storage=storage, session_key=key, kinds=kinds, before=before, limit=raw_limit
+        )
+    _require_control(ctx)
+    if storage is not None and not callable(getattr(storage, "timeline_recent_tasks", None)):
+        storage = None
+    return await activity_timeline.runtime_timeline(
+        storage=storage, kinds=kinds, before=before, limit=raw_limit
+    )
 
 
 # ── Line notes on a session's changes ──────────────────────────────────────

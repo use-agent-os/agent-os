@@ -73,6 +73,7 @@ READS: dict[str, str] = {
     "router.hold.get": INVALID,
     "activity.inbox": OK,
     "approval.list": OK,
+    "activity.timeline": OK,
     "artifacts.download": INVALID,  # rejects {} before minting a grant
     # Agents, models, tools, skills, channels, integrations
     "agents.list": OK,

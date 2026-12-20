@@ -784,6 +784,14 @@ def _deserialize_row(row: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+#: The ``agent_tasks`` columns an activity timeline event needs (no error
+#: message, no details), with the ``rowid`` as ``row``.
+_TIMELINE_TASK_COLUMNS = (
+    "rowid AS row, task_id, session_key, agent_id, run_kind, status, created_at, "
+    "updated_at, started_at, finished_at, terminal_reason, error_class"
+)
+
+
 class SessionStorage:
     """Low-level async SQLite operations for session persistence."""
 
@@ -2663,6 +2671,161 @@ class SessionStorage:
         async with self.conn.execute(sql, params) as cur:
             rows = await cur.fetchall()
         return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
+
+    # ── Activity timeline reads (``agentos.gateway.activity_timeline``) ──────
+    #
+    # Each read walks one existing index backwards from a position and stops
+    # at *limit* rows, so its cost follows *limit*, not the size of the table.
+    # A position is the last row a page showed: ``before`` excludes that row,
+    # ``at`` includes it (a page that showed only some of a row's events).
+    # Only the columns an event needs are read: never a message's text, a
+    # tool's result text outside ``tool_calls`` or a task's error message.
+
+    async def timeline_transcript_rows(
+        self,
+        session_key: str,
+        *,
+        limit: int,
+        bound: int | None = None,
+        inclusive: bool = False,
+        archived: bool = False,
+    ) -> list[dict[str, Any]]:
+        """A session's transcript rows, the latest first, by ``idx_*_session_key``.
+
+        *archived* reads the rows compaction moved out of the live transcript
+        (``compacted_transcript_entries``). Rows come back as
+        ``{"id", "message_id", "role", "created_at", "tool_calls"}``.
+        """
+        table = "compacted_transcript_entries" if archived else "transcript_entries"
+        args: list[Any] = [canonicalize_session_key(session_key)]
+        where = "session_key = ?"
+        if bound is not None:
+            where += " AND id <= ?" if inclusive else " AND id < ?"
+            args.append(int(bound))
+        sql = (
+            f"SELECT id, message_id, role, created_at, tool_calls FROM {table} "
+            f"WHERE {where} ORDER BY id DESC LIMIT ?"
+        )
+        async with self.conn.execute(sql, [*args, int(limit)]) as cur:
+            rows = await cur.fetchall()
+        return [_deserialize_row(dict(row)) for row in rows]
+
+    async def timeline_session_tasks(
+        self,
+        session_key: str,
+        *,
+        limit: int,
+        bound: int | None = None,
+        inclusive: bool = False,
+    ) -> list[dict[str, Any]]:
+        """A session's task rows, the latest created first (by ``rowid``).
+
+        One read per task status, each walking ``idx_agent_tasks_session_status``
+        (whose entries end in the ``rowid``) and stopping at *limit*; merged by
+        ``rowid``. A row keeps its ``rowid`` when its status changes, so a
+        position stays put while a task runs and ends.
+        """
+        key = canonicalize_session_key(session_key)
+        found: list[dict[str, Any]] = []
+        for status in AgentTaskStatus:
+            args: list[Any] = [key, status.value]
+            where = "session_key = ? AND status = ?"
+            if bound is not None:
+                where += " AND rowid <= ?" if inclusive else " AND rowid < ?"
+                args.append(int(bound))
+            sql = (
+                f"SELECT {_TIMELINE_TASK_COLUMNS} FROM agent_tasks "
+                f"WHERE {where} ORDER BY rowid DESC LIMIT ?"
+            )
+            async with self.conn.execute(sql, [*args, int(limit)]) as cur:
+                found.extend(dict(row) for row in await cur.fetchall())
+        found.sort(key=lambda row: int(row["row"]), reverse=True)
+        return found[:limit]
+
+    async def timeline_recent_tasks(
+        self,
+        *,
+        limit: int,
+        bound: tuple[int, int] | None = None,
+        inclusive: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Every session's task rows, the latest changed first.
+
+        One read per task status, each walking ``idx_agent_tasks_status_updated``
+        (``updated_at``, then ``rowid``) and stopping at *limit*; merged by
+        ``(updated_at, rowid)``. *bound* is such a pair.
+        """
+        found: list[dict[str, Any]] = []
+        for status in AgentTaskStatus:
+            args: list[Any] = [status.value]
+            where = "status = ?"
+            if bound is not None:
+                updated, row = int(bound[0]), int(bound[1])
+                op = ">" if inclusive else ">="
+                where += f" AND updated_at <= ? AND NOT (updated_at = ? AND rowid {op} ?)"
+                args += [updated, updated, row]
+            sql = (
+                f"SELECT {_TIMELINE_TASK_COLUMNS} FROM agent_tasks "
+                f"WHERE {where} ORDER BY updated_at DESC, rowid DESC LIMIT ?"
+            )
+            async with self.conn.execute(sql, [*args, int(limit)]) as cur:
+                found.extend(dict(row) for row in await cur.fetchall())
+        found.sort(key=lambda row: (int(row["updated_at"]), int(row["row"])), reverse=True)
+        return found[:limit]
+
+    async def timeline_children(
+        self,
+        parent_key: str,
+        *,
+        limit: int,
+        bound: tuple[int, int] | None = None,
+        inclusive: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Sessions *parent_key* spawned, the latest spawned first.
+
+        Walks ``idx_sessions_spawned_by`` (``created_at``, then ``rowid``);
+        *bound* is such a pair. ``origin_kind`` is the row's ``origin.kind``
+        (``acp`` for a coding-agent session).
+        """
+        args: list[Any] = [canonicalize_session_key(parent_key)]
+        where = "spawned_by = ?"
+        if bound is not None:
+            created, row = int(bound[0]), int(bound[1])
+            op = ">" if inclusive else ">="
+            where += f" AND created_at <= ? AND NOT (created_at = ? AND rowid {op} ?)"
+            args += [created, created, row]
+        sql = (
+            "SELECT rowid AS row, session_key, agent_id, created_at, ended_at, status, "
+            "CASE WHEN json_valid(origin) THEN json_extract(origin, '$.kind') END AS origin_kind "
+            f"FROM sessions WHERE {where} ORDER BY created_at DESC, rowid DESC LIMIT ?"
+        )
+        async with self.conn.execute(sql, [*args, int(limit)]) as cur:
+            return [dict(row) for row in await cur.fetchall()]
+
+    async def timeline_summaries(
+        self,
+        session_id: str,
+        *,
+        limit: int,
+        bound: int | None = None,
+        inclusive: bool = False,
+    ) -> list[dict[str, Any]]:
+        """A transcript's compactions, the latest first, by ``idx_summaries_session_id``.
+
+        The counts only, never the summary's text.
+        """
+        args: list[Any] = [session_id]
+        where = "session_id = ?"
+        if bound is not None:
+            where += " AND id <= ?" if inclusive else " AND id < ?"
+            args.append(int(bound))
+        sql = (
+            "SELECT id, created_at, trigger_reason, removed_count, kept_count, "
+            "tokens_before, tokens_after FROM session_summaries "
+            f"WHERE {where} ORDER BY id DESC LIMIT ?"
+        )
+        async with self.conn.execute(sql, [*args, int(limit)]) as cur:
+            return [dict(row) for row in await cur.fetchall()]
 
     # ── Transcript CRUD ──────────────────────────────────────────────────────
 

@@ -852,6 +852,7 @@ _UNSIGNED_OPERATOR_METHODS: dict[str, str] = {
     "usage.daily": _READS,
     "usage.quota": _READS,
     "activity.inbox": _READS,
+    "activity.timeline": _READS,
     "sessions.diff_notes.get": _READS,
     "activity.mark_read": _OWN_VIEW,
     "mcp.disconnect": _SAFE,
