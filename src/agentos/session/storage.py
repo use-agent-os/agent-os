@@ -1704,26 +1704,43 @@ class SessionStorage:
         return [AgentTaskRecord(**_deserialize_row(dict(row))) for row in rows]
 
     async def list_finished_agent_tasks(
-        self, *, limit: int, exclude_run_kinds: Iterable[str] = ()
+        self,
+        *,
+        limit: int,
+        exclude_run_kinds: Iterable[str] = (),
+        only_run_kinds: Iterable[str] | None = None,
     ) -> list[AgentTaskRecord]:
         """The *limit* tasks that ended last, the latest first.
 
         One read per terminal status, each walking ``idx_agent_tasks_status_updated``
-        backwards (the terminal write stamps ``updated_at``), so the cost follows
-        *limit*, not the size of the ledger. Rows of *exclude_run_kinds* are
-        skipped by the read. The reads are merged by ``finished_at``.
+        backwards (the terminal write stamps ``updated_at``) and stopping at
+        *limit* rows, so the cost follows *limit*, not the size of the ledger.
+        Rows of *exclude_run_kinds* are skipped by the read; with
+        *only_run_kinds*, only rows of those run kinds are read. The reads are
+        merged by ``finished_at``.
         """
         if limit <= 0:
             return []
-        excluded = sorted(set(exclude_run_kinds))
-        clause = f" AND run_kind NOT IN ({', '.join('?' for _ in excluded)})" if excluded else ""
+        clause = ""
+        filter_args: list[str] = []
+        if only_run_kinds is not None:
+            only = sorted(set(only_run_kinds))
+            if not only:
+                return []
+            clause = f" AND run_kind IN ({', '.join('?' for _ in only)})"
+            filter_args = only
+        else:
+            excluded = sorted(set(exclude_run_kinds))
+            if excluded:
+                clause = f" AND run_kind NOT IN ({', '.join('?' for _ in excluded)})"
+                filter_args = excluded
         found: list[AgentTaskRecord] = []
         for status in _TERMINAL_AGENT_TASK_STATUSES:
             sql = (
                 f"SELECT * FROM agent_tasks WHERE status = ?{clause} "
                 "ORDER BY updated_at DESC LIMIT ?"
             )
-            async with self.conn.execute(sql, [status, *excluded, limit]) as cur:
+            async with self.conn.execute(sql, [status, *filter_args, limit]) as cur:
                 rows = await cur.fetchall()
             found.extend(AgentTaskRecord(**_deserialize_row(dict(row))) for row in rows)
         found.sort(key=lambda r: r.finished_at or r.updated_at or 0, reverse=True)

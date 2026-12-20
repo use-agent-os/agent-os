@@ -1534,7 +1534,11 @@ class TaskRuntime:
         )
 
     async def list_finished(
-        self, *, limit: int, exclude_run_kinds: Iterable[str] = ()
+        self,
+        *,
+        limit: int,
+        exclude_run_kinds: Iterable[str] = (),
+        only_run_kinds: Iterable[str] | None = None,
     ) -> builtins.list[AgentTaskRecord]:
         """The *limit* tasks that ended last, the latest first, in a read bounded
         by *limit* (``SessionStorage.list_finished_agent_tasks``); ``[]`` on a
@@ -1544,7 +1548,9 @@ class TaskRuntime:
             return []
         return cast(
             builtins.list[AgentTaskRecord],
-            await reader(limit=limit, exclude_run_kinds=exclude_run_kinds),
+            await reader(
+                limit=limit, exclude_run_kinds=exclude_run_kinds, only_run_kinds=only_run_kinds
+            ),
         )
 
     async def cancel(

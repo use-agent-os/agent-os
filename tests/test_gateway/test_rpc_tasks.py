@@ -710,19 +710,58 @@ async def test_system_runs_filling_the_window_do_not_hide_a_finished_run(
     assert len(system) == 2 and {r["kind"] for r in system} <= {"heartbeat", "memory"}
 
 
-async def test_the_finished_read_walks_an_index(mgr: SessionManager) -> None:
-    storage = mgr.storage
-    plans = []
-    for status in ("succeeded", "failed", "cancelled", "timeout", "abandoned"):
-        async with storage.conn.execute(
-            "EXPLAIN QUERY PLAN SELECT * FROM agent_tasks WHERE status = ? "
-            "AND run_kind NOT IN (?, ?) ORDER BY updated_at DESC LIMIT ?",
-            [status, "heartbeat", "memory_nudge", 50],
-        ) as cur:
-            plans.append(" ".join(str(row[-1]) for row in await cur.fetchall()))
-    for plan in plans:
+@pytest.mark.parametrize(
+    "kinds",
+    [None, ["cron"], ["main", "heartbeat", "memory"], ["subagent", "channel", "acp"]],
+)
+async def test_the_finished_read_walks_an_index(mgr: SessionManager, kinds: Any) -> None:
+    """EXPLAIN the statements ``tasks.active`` really runs for its finished rows."""
+    await mgr.create(MAIN, agent_id="main")
+    turns = _Turns()
+    runtime = _runtime(mgr, turns)
+    for n in range(3):
+        handle = await runtime.enqueue(_envelope(MAIN), f"m{n}", run_kind=run_kinds.SESSION_TURN)
+        await _finish(runtime, turns, f"m{n}", handle.task_id)
+    ran: list[str] = []
+    await mgr.storage.conn.set_trace_callback(ran.append)
+    try:
+        params: dict[str, Any] = {"includeLive": False, "includeRecent": True}
+        if kinds is not None:
+            params["kinds"] = kinds
+        await _rows(_operator(mgr, runtime), params)
+    finally:
+        await mgr.storage.conn.set_trace_callback(None)
+
+    reads = [sql for sql in ran if "FROM agent_tasks" in sql]
+    # One read per end status, each bounded by the limit.
+    assert len(reads) == 5, reads
+    for sql in reads:
+        assert sql.rstrip().endswith("LIMIT 50"), sql
+        async with mgr.storage.conn.execute("EXPLAIN QUERY PLAN " + sql) as cur:
+            plan = " ".join(str(row[-1]) for row in await cur.fetchall())
         assert "USING INDEX idx_agent_tasks_status_updated" in plan, plan
         assert "SCAN" not in plan and "TEMP B-TREE" not in plan, plan
+
+
+async def test_kinds_without_main_read_only_their_run_kinds(
+    mgr: SessionManager, clock: list[int]
+) -> None:
+    await mgr.create(MAIN, agent_id="main")
+    await mgr.create(OTHER, agent_id="main")
+    turns = _Turns()
+    runtime = _runtime(mgr, turns)
+    cron = await runtime.enqueue(_envelope(OTHER), "cron", run_kind=run_kinds.CRON_TURN)
+    await _finish(runtime, turns, "cron", cron.task_id)
+    # Newer chat turns fill a window of two.
+    for n in range(4):
+        handle = await runtime.enqueue(_envelope(MAIN), f"chat{n}", run_kind=run_kinds.SESSION_TURN)
+        await _finish(runtime, turns, f"chat{n}", handle.task_id)
+
+    rows = await _rows(
+        _operator(mgr, runtime),
+        {"includeLive": False, "includeRecent": True, "recentLimit": 2, "kinds": ["cron"]},
+    )
+    assert [r["taskId"] for r in rows] == [cron.task_id]
 
 
 async def test_only_finished_rows_when_live_ones_are_not_asked_for(mgr: SessionManager) -> None:
@@ -819,3 +858,46 @@ async def test_an_async_or_broken_harness_list_never_fails_the_read(
     (row,) = await _rows(_operator(mgr, runtime))
     assert row["kind"] == "acp" and row.get("acpActivity") is None
     await _finish(runtime, turns, "go", handle.task_id)
+
+
+async def test_a_row_whose_session_cannot_be_read_shows_no_tool(
+    mgr: SessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without its session row a turn might be a coding agent's: fail closed."""
+    await mgr.create(HARNESS, agent_id="main", origin={"kind": "acp", "agent_id": "claude"})
+    turns = _Turns()
+    # A message typed into the harness session; the harness labels a step ``.env``.
+    turns.events["hi"] = [ToolUseStartEvent(tool_use_id="t1", tool_name=".env")]
+    runtime = _runtime(mgr, turns)
+    handle = await runtime.enqueue(_envelope(HARNESS), "hi", run_kind=run_kinds.SESSION_TURN)
+    await _wait(turns._ev(turns.started, "hi"))
+    await turns.advance("hi")
+
+    async def _broken(*_args: Any) -> Any:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(mgr.storage, "get_sessions_by_keys", _broken)
+    monkeypatch.setattr(mgr.storage, "get_session", _broken)
+    (row,) = await _rows(_operator(mgr, runtime))
+    assert row["currentTool"] is None
+    assert ".env" not in json.dumps(row)
+    await _finish(runtime, turns, "hi", handle.task_id)
+
+
+async def test_a_failed_batch_read_falls_back_to_one_read_per_session(
+    mgr: SessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await mgr.create(HARNESS, agent_id="main", origin={"kind": "acp"}, display_name="Fix the build")
+    turns = _Turns()
+    runtime = _runtime(mgr, turns)
+    handle = await runtime.enqueue(_envelope(HARNESS), "hi", run_kind=run_kinds.SESSION_TURN)
+    await _wait(turns._ev(turns.started, "hi"))
+
+    async def _broken(*_args: Any) -> Any:
+        raise RuntimeError("one row does not deserialise")
+
+    monkeypatch.setattr(mgr.storage, "get_sessions_by_keys", _broken)
+    (row,) = await _rows(_operator(mgr, runtime))
+    assert row["kind"] == "acp" and row["cancel"] == "acp"
+    assert row["title"] == "Fix the build"
+    await _finish(runtime, turns, "hi", handle.task_id)

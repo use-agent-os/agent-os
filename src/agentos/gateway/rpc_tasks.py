@@ -111,6 +111,20 @@ def _excluded_run_kinds(kinds: frozenset[str]) -> frozenset[str]:
     )
 
 
+def _only_run_kinds(kinds: frozenset[str]) -> frozenset[str] | None:
+    """With neither ``main`` nor ``acp`` asked for, the only run kinds whose
+    finished rows can be shown, read by name; ``None`` otherwise.
+
+    Turns typed into a session have many run kinds (``session_turn``,
+    ``default``, ...) and any of them lists as ``acp`` in a coding-agent
+    session, so a read that may show ``main`` or ``acp`` rows can only skip
+    the kinds it cannot show (``_excluded_run_kinds``).
+    """
+    if "main" in kinds or "acp" in kinds:
+        return None
+    return frozenset(run_kind for run_kind, kind in _KIND_OF_RUN.items() if kind in kinds)
+
+
 def _is_acp_row(session: Any) -> bool:
     origin = getattr(session, "origin", None) if session is not None else None
     return isinstance(origin, dict) and origin.get("kind") == "acp"
@@ -198,16 +212,21 @@ async def _sessions(storage: Any, keys: list[str]) -> dict[str, Any]:
     if not keys:
         return {}
     batch = getattr(storage, "get_sessions_by_keys", None)
-    try:
-        if callable(batch):
+    if callable(batch):
+        try:
             return dict(await batch(keys))
-        get_session = getattr(storage, "get_session", None)
-        if not callable(get_session):
-            return {}
-        return {key: await get_session(key) for key in keys}
-    except Exception:  # noqa: BLE001 - unreadable rows leave names and totals empty
-        log.debug("tasks.active.session_read_failed", exc_info=True)
-        return {}
+        except Exception:  # noqa: BLE001 - read them one by one instead
+            log.debug("tasks.active.session_batch_read_failed", exc_info=True)
+    get_session = getattr(storage, "get_session", None)
+    found: dict[str, Any] = {}
+    if not callable(get_session):
+        return found
+    for key in keys:
+        try:
+            found[key] = await get_session(key)
+        except Exception:  # noqa: BLE001 - an unreadable row leaves its name and totals empty
+            log.debug("tasks.active.session_read_failed", exc_info=True)
+    return found
 
 
 def _status(value: Any) -> str:
@@ -219,7 +238,11 @@ async def _finished(runtime: Any, *, limit: int, kinds: frozenset[str]) -> list[
     reader = getattr(runtime, "list_finished", None)
     if not callable(reader):
         return []
-    rows = await reader(limit=limit, exclude_run_kinds=_excluded_run_kinds(kinds))
+    rows = await reader(
+        limit=limit,
+        exclude_run_kinds=_excluded_run_kinds(kinds),
+        only_run_kinds=_only_run_kinds(kinds),
+    )
     return [row for row in rows if _status(row.status) not in _LIVE_STATUSES]
 
 
@@ -276,8 +299,9 @@ async def _handle_tasks_active(params: dict | None, ctx: RpcContext) -> dict[str
             "finishedAt": None,
             "parentSessionKey": view.parent_session_key or _session_parent(session),
             "title": _title(session),
-            # A harness names its steps with free-text labels: never shown.
-            "currentTool": None if kind == "acp" else view.current_tool,
+            # A harness names its steps with free-text labels: never shown. A
+            # row whose session could not be read may be a harness's: fail closed.
+            "currentTool": None if kind == "acp" or session is None else view.current_tool,
             "toolStartedAt": view.tool_started_ms,
             "usage": _usage(session),
             "cancel": "acp" if kind == "acp" else "session",
