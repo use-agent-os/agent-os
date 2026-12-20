@@ -3,7 +3,10 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useActivityInbox, type ActivityItem } from '@/lib/activity-inbox'
+import { usePairingRequests, type PairingRequest } from '@/lib/pairing-requests'
 import { usePendingQuestions } from '@/lib/pending-questions'
+import { mcpSignInRedirect } from '@/lib/mcp-sign-in'
+import { useMcpSignIn } from '@/lib/runtime-issues'
 import { normalizeDoctor, useRuntimeSignals } from '@/lib/runtime-signals'
 import { approvalMonitor, useApprovals } from '@/services/approval-monitor'
 import { NOW, renderShell, resetShellState, sessionRow, shellRpc } from '@/test/web-shell'
@@ -936,5 +939,175 @@ describe('Approval card: the gate’s own warning', () => {
     // A harness's own words are shown, as data: never in the gate's warning.
     const said = await screen.findAllByText('Claude Code asks to run the tests')
     expect(said.some((n) => n.getAttribute('role') === 'note')).toBe(false)
+  })
+})
+
+describe('Inbox: channel pairing requests, MCP sign-in and the job link', () => {
+  const alice: PairingRequest = {
+    id: 'pairing:tg:42',
+    channel: 'tg',
+    channelType: 'telegram',
+    senderId: '42',
+    username: 'alice',
+    displayName: 'Alice <b>not markup</b>',
+    createdAt: NOW - 60_000,
+    expiresAt: NOW + 3_540_000,
+  }
+  const pairingRpc = () =>
+    shellRpc()
+      .handle('channels.pairing.list', { channels: [] })
+      .handle('channels.pairing.approve', { channel: 'tg', senderId: '42', status: 'paired' })
+      .handle('channels.pairing.deny', { channel: 'tg', senderId: '42', status: 'denied' })
+
+  it('lists a pairing request and approves it through channels.pairing.approve', async () => {
+    const user = userEvent.setup()
+    usePairingRequests.getState().set([alice])
+    const rpc = pairingRpc()
+    renderShell('/inbox', rpc)
+    const group = await screen.findByRole('region', { name: /^Channel access/ })
+    const row = within(group).getByRole('article', { name: /@alice/ })
+    expect(within(row).getByText('Telegram access')).toBeInTheDocument()
+    expect(within(row).getByText('Sender ID 42')).toBeInTheDocument()
+    // The sender's name is their text, never markup.
+    expect(within(row).getByText('Alice <b>not markup</b>')).toBeInTheDocument()
+    expect(screen.getByText('1 waiting')).toBeInTheDocument()
+
+    await user.click(within(row).getByRole('button', { name: 'Approve' }))
+    await waitFor(() =>
+      expect(rpc.callsTo('channels.pairing.approve')).toEqual([{ channel: 'tg', senderId: '42' }]),
+    )
+    expect(rpc.callsTo('channels.pairing.deny')).toEqual([])
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: /^Channel access/ })).toBeNull(),
+    )
+  })
+
+  it('asks before denying, and denies through channels.pairing.deny', async () => {
+    const user = userEvent.setup()
+    usePairingRequests.getState().set([alice])
+    const rpc = pairingRpc()
+    renderShell('/inbox', rpc)
+    const row = await screen.findByRole('article', { name: /@alice/ })
+
+    await user.click(within(row).getByRole('button', { name: 'Deny' }))
+    let confirm = await screen.findByRole('alertdialog', { name: 'Deny @alice?' })
+    await user.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(rpc.callsTo('channels.pairing.deny')).toEqual([])
+
+    await user.click(within(row).getByRole('button', { name: 'Deny' }))
+    confirm = await screen.findByRole('alertdialog', { name: 'Deny @alice?' })
+    await user.click(within(confirm).getByRole('button', { name: 'Deny request' }))
+    await waitFor(() =>
+      expect(rpc.callsTo('channels.pairing.deny')).toEqual([{ channel: 'tg', senderId: '42' }]),
+    )
+    expect(rpc.callsTo('channels.pairing.approve')).toEqual([])
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: /^Channel access/ })).toBeNull(),
+    )
+  })
+
+  it('keeps the request and says why when the gateway refuses', async () => {
+    const user = userEvent.setup()
+    usePairingRequests.getState().set([alice])
+    const rpc = pairingRpc().handle('channels.pairing.approve', () => {
+      throw new Error('locked for one hour')
+    })
+    rpc.handle('channels.pairing.list', {
+      channels: [
+        {
+          name: 'tg',
+          type: 'telegram',
+          pending: [{ sender_id: '42', username: 'alice', expires_at: NOW / 1000 + 3000 }],
+        },
+      ],
+    })
+    renderShell('/inbox', rpc)
+    const row = await screen.findByRole('article', { name: /@alice/ })
+    await user.click(within(row).getByRole('button', { name: 'Approve' }))
+    expect(await within(row).findByRole('alert')).toHaveTextContent('locked for one hour')
+    // The list was read again and still has the request: the row stays, with its reason.
+    await waitFor(() => expect(rpc.callsTo('channels.pairing.list').length).toBeGreaterThan(0))
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0))) // let it land
+    expect(screen.getByRole('article', { name: /@alice/ })).toBeInTheDocument()
+    expect(within(row).getByRole('alert')).toHaveTextContent('locked for one hour')
+  })
+
+  it('drops a stale request when answering it fails because it is already gone', async () => {
+    const user = userEvent.setup()
+    usePairingRequests.getState().set([alice])
+    // Approved from the CLI meanwhile: the gateway no longer lists it.
+    const rpc = pairingRpc().handle('channels.pairing.approve', () => {
+      throw new Error('Telegram access request not found: 42')
+    })
+    renderShell('/inbox', rpc)
+    const row = await screen.findByRole('article', { name: /@alice/ })
+    await user.click(within(row).getByRole('button', { name: 'Approve' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: /^Channel access/ })).toBeNull(),
+    )
+    expect(rpc.callsTo('channels.pairing.list').length).toBeGreaterThan(0)
+  })
+
+  it('shows an MCP server waiting for a sign-in, with a Sign in that starts the OAuth flow', async () => {
+    const user = userEvent.setup()
+    const assign = vi.spyOn(mcpSignInRedirect, 'assign').mockImplementation(() => {})
+    useMcpSignIn.getState().set(['linear'])
+    const rpc = shellRpc().handle('mcp.oauth.start', {
+      connected: false,
+      authorizationRequired: true,
+      authorizationUrl: 'https://auth.example/authorize?state=s1',
+    })
+    renderShell('/inbox', rpc)
+    const issues = await screen.findByRole('region', { name: /^Issues/ })
+    const row = within(issues).getByRole('article', { name: /Sign in to linear/ })
+    expect(within(row).getByRole('link', { name: 'MCP settings' })).toHaveAttribute(
+      'href',
+      '/settings/mcp',
+    )
+    await user.click(within(row).getByRole('button', { name: 'Sign in' }))
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('https://auth.example/authorize?state=s1'),
+    )
+    const [call] = rpc.callsTo('mcp.oauth.start')
+    expect(call).toMatchObject({ name: 'linear' })
+    expect(String(call!.redirectUri)).toMatch(/^http:\/\/[^/]+(\/[^/]+)*\/mcp\/oauth\/callback$/)
+
+    // Once the server is signed in, mcp.status no longer lists it: the issue goes.
+    act(() => useMcpSignIn.getState().set([]))
+    await waitFor(() => expect(screen.queryByRole('region', { name: /^Issues/ })).toBeNull())
+  })
+
+  it('opens the job a failed scheduled run belongs to', async () => {
+    const user = userEvent.setup()
+    const run: ActivityItem = {
+      id: 'cron:r9',
+      kind: 'cron',
+      state: 'failed',
+      needsInput: false,
+      read: false,
+      createdAt: NOW - 60_000,
+      sessionKey: null,
+      title: 'Nightly digest',
+      preview: 'error: provider timeout',
+      status: 'error',
+      jobId: 'job-7',
+      runId: 'r9',
+    }
+    useActivityInbox.getState().set([run])
+    const rpc = shellRpc()
+      .handle('cron.list', {
+        jobs: [{ id: 'job-7', name: 'Nightly digest', enabled: true, expression: '0 2 * * *' }],
+      })
+      .handle('cron.runs', { runs: [] })
+      .handle('cron.subscribe', { ok: true })
+      .handle('cron.unsubscribe', { ok: true })
+      .handle('channels.deliveryTargets', { targets: {} })
+    renderShell('/inbox', rpc)
+    const runs = await screen.findByRole('region', { name: /^Scheduled runs/ })
+    await user.click(within(runs).getByRole('button', { name: 'Open job' }))
+    const sheet = await screen.findByRole('dialog')
+    expect(sheet).toHaveTextContent('Nightly digest')
+    await waitFor(() => expect(rpc.callsTo('cron.runs')[0]).toMatchObject({ id: 'job-7' }))
   })
 })

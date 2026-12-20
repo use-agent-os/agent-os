@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUp, Loader2, Plus, Search } from 'lucide-react'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useLocation, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { t, tPlural } from '@/i18n'
@@ -52,6 +53,10 @@ export { runNowStatus, type ManualRunResult } from './JobRow'
 // in words, run health and actions (run now, pause and resume, history, edit,
 // delete); the create / edit sheet; a live refresh on `cron.run.finished`.
 // With no jobs the page is a zero state with a gallery of templates.
+// `/automations?job=<id>` (the inbox's link from a failed run) marks that job
+// and opens its run history once the jobs arrive; an id that names no job
+// says so in a toast. The parameter is then dropped, so a reload does not
+// open it again.
 
 const JOBS_QUERY_KEY = ['cron', 'jobs'] as const
 const TARGETS_QUERY_KEY = ['cron', 'deliveryTargets'] as const
@@ -119,6 +124,16 @@ export function AutomationsPage() {
   const reasonId = useId()
   const listId = useId()
   const visibleTab = useDocumentVisible()
+  const [params, setParams] = useSearchParams()
+  const wantedJob = params.get('job')
+  const [selectedJob, setSelectedJob] = useState<string | null>(null)
+  const location = useLocation()
+  const [deepLink, setDeepLink] = useState<{ key: string; found: boolean } | null>(null)
+  const selectedRef = useRef<HTMLLIElement | null>(null)
+  // The deep link the effect below has already acted on: dropping `job`
+  // gives `setParams` a new identity and re-runs the effect, which must not
+  // toast or navigate a second time.
+  const handledLink = useRef<{ key: string; found: boolean } | null>(null)
 
   const jobs = useQuery({
     queryKey: JOBS_QUERY_KEY,
@@ -129,6 +144,9 @@ export function AutomationsPage() {
     },
     refetchInterval: visibleTab ? JOBS_POLL_MS : false,
     refetchIntervalInBackground: false,
+    // A waiting `?job=` link is judged on a list fetched since mount, so fetch
+    // even when the cached list is still within the client's staleTime.
+    refetchOnMount: wantedJob ? 'always' : true,
   })
 
   // Known recipients per channel. A failure is quiet: the form falls back to
@@ -193,6 +211,38 @@ export function AutomationsPage() {
   )
   // Cards rise in once, when the jobs first arrive; never on a poll or a tick.
   const arriving = useArrival(!jobs.isPending)
+
+  // A deep link to one job, handled once per navigation when the list has
+  // been read since this page mounted (a cached list may predate the job, or
+  // still hold one deleted since): the job is marked and its history opened,
+  // during render (no effect cascade); the toast and dropping the parameter
+  // follow in an effect.
+  const freshList = jobs.isSuccess && jobs.isFetchedAfterMount && !jobs.isFetching
+  if (wantedJob && freshList && deepLink?.key !== location.key) {
+    const job = list.find((j) => String(j.id ?? '') === wantedJob)
+    setDeepLink({ key: location.key, found: job !== undefined })
+    setSelectedJob(job ? wantedJob : null)
+    if (job) {
+      setSearch('')
+      setHistory(job)
+    }
+  }
+  useEffect(() => {
+    if (!deepLink || handledLink.current === deepLink) return
+    handledLink.current = deepLink
+    if (!deepLink.found) toast.info(t('webPagesWork.automationJobMissing'))
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete('job')
+        return next
+      },
+      { replace: true },
+    )
+  }, [deepLink, setParams])
+  useEffect(() => {
+    if (selectedJob) selectedRef.current?.scrollIntoView?.({ block: 'center' })
+  }, [selectedJob])
 
   const openCreate = (template: Partial<RawJob> | null) => {
     setSaveError(null)
@@ -347,22 +397,31 @@ export function AutomationsPage() {
             />
           ) : (
             <ul role="list" className={cn('am-list', arriving && 'anim-stagger')}>
-              {visible.map((job, i) => (
-                <li key={String(job.id ?? i)} className="min-w-0">
-                  <JobRow
-                    job={job}
-                    control={control}
-                    onSchedulerError={noteSchedulerError}
-                    onChanged={() => void refresh()}
-                    onEdit={() => {
-                      setSaveError(null)
-                      setEditor({ kind: 'edit', job })
-                    }}
-                    onHistory={() => setHistory(job)}
-                    onDelete={() => setPendingDelete(job)}
-                  />
-                </li>
-              ))}
+              {visible.map((job, i) => {
+                const selected = selectedJob !== null && String(job.id ?? '') === selectedJob
+                return (
+                  <li
+                    key={String(job.id ?? i)}
+                    ref={selected ? selectedRef : undefined}
+                    data-selected={selected || undefined}
+                    aria-current={selected || undefined}
+                    className={cn('min-w-0', selected && 'rounded-card ring-2 ring-accent')}
+                  >
+                    <JobRow
+                      job={job}
+                      control={control}
+                      onSchedulerError={noteSchedulerError}
+                      onChanged={() => void refresh()}
+                      onEdit={() => {
+                        setSaveError(null)
+                        setEditor({ kind: 'edit', job })
+                      }}
+                      onHistory={() => setHistory(job)}
+                      onDelete={() => setPendingDelete(job)}
+                    />
+                  </li>
+                )
+              })}
             </ul>
           )}
         </section>

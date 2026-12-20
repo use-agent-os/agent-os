@@ -26,6 +26,34 @@ export const webActivity = defineNamespace('webActivity', {
   markAllRead: 'Mark all read',
   markReadFailed: 'Could not mark read: {message}',
   agentText: 'Written by the agent',
+  openJob: 'Open job',
+
+  // Channel pairing requests (`channels.pairing.list`).
+  pairingGroup: 'Channel access',
+  pairingGroupHint: 'People asking to message your agent through a channel',
+  pairingKind: '{platform} access',
+  pairingPlatformOther: 'Channel',
+  pairingPreview: 'Wants to message the agent on {channel}',
+  pairingBody:
+    '{name} sent a message to the channel “{channel}” and is waiting to be let in. Approving lets them chat with the agent; denying drops the request.',
+  pairingSender: 'Sender ID {id}',
+  pairingExpires: 'Request expires at {time}',
+  pairingApprove: 'Approve',
+  pairingDeny: 'Deny',
+  pairingDenyTitle: 'Deny {name}?',
+  pairingDenyBody:
+    'The request is dropped. They can ask again later by sending a new message to “{channel}”.',
+  pairingDenyConfirm: 'Deny request',
+  pairingCancel: 'Cancel',
+  pairingApproved: '{name} can now message {channel}',
+  pairingDenied: 'Denied the request from {name}',
+  pairingFailed: 'Could not answer the request: {message}',
+  pairingSettings: 'Channel access settings',
+
+  // MCP servers waiting for a sign-in (a runtime issue with a Sign in action).
+  mcpSettings: 'MCP settings',
+  mcpSignedIn: 'Signed in to {name}',
+  mcpSignInFailed: 'Sign-in did not start: {message}',
 
   // Line notes on a session's changes (views/diff-notes).
   notesTitle: 'Notes',

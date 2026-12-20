@@ -2,6 +2,7 @@ import '@/test/web'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { usePairingRequests } from '@/lib/pairing-requests'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import { useApprovals, type Approval } from '@/services/approval-monitor'
 import { stubMatchMedia } from '@/test/web'
@@ -100,6 +101,36 @@ describe('inbox attention badge', () => {
     // The badge is absolutely positioned in a reserved slot: no rail control
     // changed its classes (and so its box) when it appeared.
     expect([...rail.querySelectorAll('button, a')].map((el) => el.className)).toEqual(before)
+  })
+})
+
+describe('inbox attention badge: pairing requests', () => {
+  it('counts a pending pairing request on a page other than the Inbox', async () => {
+    renderShell('/home')
+    await screen.findByRole('navigation', { name: 'Main navigation' })
+    const badge = screen.getByTestId('inbox-badge')
+    const baseline = Number(badge.textContent)
+
+    act(() =>
+      usePairingRequests.getState().set([
+        {
+          id: 'pairing:tg:42',
+          channel: 'tg',
+          channelType: 'telegram',
+          senderId: '42',
+          username: 'alice',
+          displayName: '',
+          createdAt: NOW - 1000,
+          expiresAt: NOW + 3_600_000,
+        },
+      ]),
+    )
+    await waitFor(() => expect(badge.textContent).toBe(String(baseline + 1)))
+    expect(badge).toHaveClass('visible')
+
+    // Answered elsewhere: the next read drops it, and so does the badge.
+    act(() => usePairingRequests.getState().set([]))
+    await waitFor(() => expect(badge.textContent).toBe(String(baseline)))
   })
 })
 

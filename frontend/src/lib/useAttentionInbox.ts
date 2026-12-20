@@ -1,8 +1,9 @@
 /**
  * React side of the attention inbox: reads the approval monitor's store, the
  * pending questions, the gateway's unread activity (ended children, failed or
- * held-back scheduled runs), the runtime signals and the session-scoped dismissals,
- * and memoises the merged list. Shared by the web inbox view, the web nav
+ * held-back scheduled runs), channel pairing requests, the runtime signals,
+ * MCP servers waiting for a sign-in and the session-scoped dismissals, and
+ * memoises the merged list. Shared by the web inbox view, the web nav
  * badge, the truth badge and the desktop's attention panel.
  *
  * Each input is a store, and the list is recomputed when one changes:
@@ -20,10 +21,12 @@ import { readableActivity, useActivityInbox } from '@/lib/activity-inbox'
 import { useSetupPending } from '@/lib/useSetupPending'
 import { useConnection } from '@/stores/connection'
 import { attentionCount, buildAttentionItems, type AttentionItem } from '@/lib/attention-inbox'
+import { usePairingRequests, waitingPairingRequests } from '@/lib/pairing-requests'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import {
   deriveRuntimeIssues,
   useDismissedIssues,
+  useMcpSignIn,
   type IssueHost,
   type RuntimeIssue,
 } from '@/lib/runtime-issues'
@@ -55,6 +58,7 @@ export function useRuntimeIssues(host?: AttentionHost): RuntimeIssue[] {
       protocol: s.protocol,
     })),
   )
+  const mcpSignIn = useMcpSignIn((s) => s.servers)
   const canRestartGateway = host?.canRestartGateway ?? false
   const updateError = host?.updateError ?? null
   return useMemo(
@@ -64,8 +68,9 @@ export function useRuntimeIssues(host?: AttentionHost): RuntimeIssue[] {
         signals,
         host: { canRestartGateway },
         updateError,
+        mcpSignIn,
       }),
-    [rpcState, signals, canRestartGateway, updateError],
+    [rpcState, signals, canRestartGateway, updateError, mcpSignIn],
   )
 }
 
@@ -78,8 +83,11 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
   const issues = useRuntimeIssues(host)
   const activityItems = useActivityInbox((s) => s.items)
   const hidden = useActivityInbox((s) => s.hidden)
+  const pairingItems = usePairingRequests((s) => s.items)
+  const pairingHidden = usePairingRequests((s) => s.hidden)
   return useMemo(() => {
     const activity = readableActivity({ items: activityItems, hidden })
+    const pairings = waitingPairingRequests({ items: pairingItems, hidden: pairingHidden })
     const items = buildAttentionItems({
       approvals,
       questions,
@@ -88,7 +96,19 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
       setups,
       trades,
       activity,
+      pairings,
     })
     return { items, count: attentionCount(items), issues }
-  }, [approvals, questions, issues, dismissed, setups, trades, activityItems, hidden])
+  }, [
+    approvals,
+    questions,
+    issues,
+    dismissed,
+    setups,
+    trades,
+    activityItems,
+    hidden,
+    pairingItems,
+    pairingHidden,
+  ])
 }

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agentos.paths import default_agentos_home
+from agentos.session.activity_events import notify_activity_changed
 
 PAIRING_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 PAIRING_CODE_LENGTH = 8
@@ -395,7 +396,8 @@ class ChannelPairingStore:
             last_requests[sender_id] = now
             self._write(pending_path, pending_doc)
             self._write(self._control_path, control)
-            return PairingRequestResult(status="created", code=code, created=True)
+        notify_activity_changed("pairing")
+        return PairingRequestResult(status="created", code=code, created=True)
 
     def snapshot(self, channel_name: str) -> dict[str, Any]:
         now = self._now()
@@ -545,7 +547,8 @@ class ChannelPairingStore:
             self._write(pending_path, pending_doc)
             self._write(approved_path, approved_doc)
             self._write(self._control_path, control)
-            return dict(match)
+        notify_activity_changed("pairing")
+        return dict(match)
 
     def deny(self, channel_name: str, sender_id: str) -> dict[str, Any]:
         sender_id = str(sender_id or "").strip()
@@ -566,7 +569,8 @@ class ChannelPairingStore:
                 raise KeyError(f"Pairing request not found: {sender_id}")
             pending_doc["requests"].remove(match)
             self._write(pending_path, pending_doc)
-            return dict(match)
+        notify_activity_changed("pairing")
+        return dict(match)
 
     def revoke(self, channel_name: str, sender_id: str) -> dict[str, Any]:
         sender_id = str(sender_id or "").strip()
@@ -596,7 +600,9 @@ class ChannelPairingStore:
             count = len(pending_doc["requests"])
             pending_doc["requests"] = []
             self._write(pending_path, pending_doc)
-            return count
+        if count:
+            notify_activity_changed("pairing")
+        return count
 
 
 __all__ = [
