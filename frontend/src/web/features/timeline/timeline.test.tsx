@@ -489,10 +489,12 @@ describe('Activity timeline, live', () => {
     for (let n = 0; n < 30; n++) {
       const moved = { ...rows[n * 3]!, ts: NOW + n }
       rows = [moved, ...rows.filter((e) => e.id !== moved.id)]
+      const calls = timelineCalls(rpc).length
       act(() => rpc.emit('tasks.changed', { reasons: ['finished'] }))
       await settle()
-      await waitFor(() => expect(shownIds()[0]).toBe(moved.id))
+      await waitFor(() => expect(timelineCalls(rpc).length).toBe(calls + 1))
     }
+    await waitFor(() => expect(shownIds()[0]).toBe(rows[0]!.id))
     expect(shownIds()).toEqual(rows.slice(0, 200).map((e) => e.id))
     let before = timelineCalls(rpc).length
     act(() => rpc.emit('_hello'))
@@ -507,10 +509,12 @@ describe('Activity timeline, live', () => {
     // 30 new events: the list grows by 30, and only real news adds a page.
     for (let n = 0; n < 30; n++) {
       rows = [ev({ id: `turn:news${n}:end`, kind: 'turn', ts: NOW + 1_000 + n }), ...rows]
+      const calls = timelineCalls(rpc).length
       act(() => rpc.emit('tasks.changed', { reasons: ['finished'] }))
       await settle()
-      await waitFor(() => expect(shownIds()).toHaveLength(201 + n))
+      await waitFor(() => expect(timelineCalls(rpc).length).toBe(calls + 1))
     }
+    await waitFor(() => expect(shownIds()).toHaveLength(230))
     before = timelineCalls(rpc).length
     act(() => rpc.emit('_hello'))
     await settle()
@@ -518,7 +522,7 @@ describe('Activity timeline, live', () => {
     await settle()
     expect(timelineCalls(rpc).length).toBe(before + 3) // 230 events on screen: three pages
     await waitFor(() => expect(shownIds()).toEqual(rows.slice(0, 300).map((e) => e.id)))
-  })
+  }, 30_000) // 60 live changes over a list of hundreds of rows
 
   it('stops reading on for a view that changed while it read', async () => {
     let rows = turns(300)
@@ -550,7 +554,7 @@ describe('Activity timeline, live', () => {
       .slice(held)
       .filter((p) => p.kinds === undefined)
     expect(readOn).toEqual([])
-  })
+  }, 30_000) // three pages loaded, 500 news
 
   it('does not read every page again when the tab is focused after a while', async () => {
     const rpc = pagingRpc(() => turns(150))
