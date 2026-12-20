@@ -1,10 +1,13 @@
 import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { toast } from 'sonner'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
+import { renderRoutes, testQueryClient } from '@/test/render-web'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
+import { webRoutes } from '@/web/app/WebApp'
 import { JOBS_POLL_MS, runNowStatus } from './AutomationsPage'
 import { cronTimesBetween, jobTimesBetween } from './schedule'
 
@@ -411,14 +414,59 @@ describe('Automations deep link (?job=)', () => {
     ).not.toHaveAttribute('aria-current')
   })
 
-  it('says an unknown job no longer exists and still shows the page', async () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('says an unknown job no longer exists, once, and still shows the page', async () => {
+    const info = vi.spyOn(toast, 'info')
     const { rpc } = cronRpc(jobs)
-    renderShell('/automations?job=gone', rpc)
+    const { router } = renderShell('/automations?job=gone', rpc)
     expect(
       await screen.findByText('That job no longer exists. It may have been deleted.'),
     ).toBeInTheDocument()
+    // The parameter is dropped; that re-renders the page, which must not toast again.
+    await waitFor(() => expect(router.state.location.search).toBe(''))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(info).toHaveBeenCalledTimes(1)
+    expect(
+      screen.getAllByText('That job no longer exists. It may have been deleted.'),
+    ).toHaveLength(1)
     expect(within(main()).getByRole('article', { name: 'Nightly' })).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(rpc.callsTo('cron.runs')).toEqual([])
+  })
+
+  it('waits for a fresh list rather than judging the link on cached jobs', async () => {
+    const info = vi.spyOn(toast, 'info')
+    const queryClient = testQueryClient()
+    // What an earlier visit left in the cache: the new job is not in it yet.
+    queryClient.setQueryData(['cron', 'jobs'], [jobs[0]])
+    const { rpc } = cronRpc(jobs)
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    rpc.handle('cron.list', async () => {
+      await gate
+      return { jobs: structuredClone(jobs) }
+    })
+    rpc.handle('cron.runs', { runs: [] })
+    const { router } = renderRoutes(webRoutes, {
+      initialEntries: ['/automations?job=job-2'],
+      rpc,
+      queryClient,
+    })
+    await within(main()).findByRole('article', { name: 'Nightly' })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    // Still fetching: no verdict yet, and the link is kept.
+    expect(info).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(router.state.location.search).toBe('?job=job-2')
+
+    await act(async () => release())
+    const sheet = await screen.findByRole('dialog')
+    expect(sheet).toHaveTextContent('Weekly')
+    expect(info).not.toHaveBeenCalled()
   })
 })

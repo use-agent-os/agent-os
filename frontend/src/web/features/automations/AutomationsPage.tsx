@@ -130,6 +130,10 @@ export function AutomationsPage() {
   const location = useLocation()
   const [deepLink, setDeepLink] = useState<{ key: string; found: boolean } | null>(null)
   const selectedRef = useRef<HTMLLIElement | null>(null)
+  // The deep link the effect below has already acted on: dropping `job`
+  // gives `setParams` a new identity and re-runs the effect, which must not
+  // toast or navigate a second time.
+  const handledLink = useRef<{ key: string; found: boolean } | null>(null)
 
   const jobs = useQuery({
     queryKey: JOBS_QUERY_KEY,
@@ -206,9 +210,12 @@ export function AutomationsPage() {
   const arriving = useArrival(!jobs.isPending)
 
   // A deep link to one job, handled once per navigation when the list has
-  // been read: the job is marked and its history opened, during render (no
-  // effect cascade); the toast and dropping the parameter follow in an effect.
-  if (wantedJob && jobs.isSuccess && deepLink?.key !== location.key) {
+  // been read since this page mounted (a cached list may predate the job, or
+  // still hold one deleted since): the job is marked and its history opened,
+  // during render (no effect cascade); the toast and dropping the parameter
+  // follow in an effect.
+  const freshList = jobs.isSuccess && jobs.isFetchedAfterMount && !jobs.isFetching
+  if (wantedJob && freshList && deepLink?.key !== location.key) {
     const job = list.find((j) => String(j.id ?? '') === wantedJob)
     setDeepLink({ key: location.key, found: job !== undefined })
     setSelectedJob(job ? wantedJob : null)
@@ -218,7 +225,8 @@ export function AutomationsPage() {
     }
   }
   useEffect(() => {
-    if (!deepLink) return
+    if (!deepLink || handledLink.current === deepLink) return
+    handledLink.current = deepLink
     if (!deepLink.found) toast.info(t('webPagesWork.automationJobMissing'))
     setParams(
       (prev) => {
