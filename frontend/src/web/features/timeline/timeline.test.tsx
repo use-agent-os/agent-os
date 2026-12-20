@@ -209,6 +209,20 @@ describe('Activity timeline', () => {
     expect(await screen.findByText('Error: ProviderError')).toBeVisible()
   })
 
+  it('shows every kind again when the last one is turned off', async () => {
+    const rpc = timelineRpc(() => ({ events: [TOOL] }))
+    renderShell(`/timeline?session=${encodeURIComponent(SESSION)}&kinds=tool`, rpc)
+    await waitFor(() => feed())
+    expect(timelineCalls(rpc)[0]).toEqual({ limit: 100, sessionKey: SESSION, kinds: ['tool'] })
+    await userEvent.click(screen.getByRole('button', { name: 'Tools' }))
+    await waitFor(() =>
+      expect(timelineCalls(rpc).at(-1)).toEqual({ limit: 100, sessionKey: SESSION }),
+    )
+    for (const name of ['Turns', 'Tools', 'Compactions']) {
+      expect(screen.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true')
+    }
+  })
+
   it('reads the runtime-wide timeline again when activity, approvals or tasks change', async () => {
     let events = [TURN_END]
     const rpc = timelineRpc(() => ({ events }))

@@ -216,17 +216,13 @@ function EventRow({
       data-event-id={event.id}
       data-kind={event.kind}
       data-state={event.state}
-      className="relative flex gap-3 py-2.5 pl-1"
+      className="flex gap-3 py-2.5 pl-1"
     >
-      <span
-        aria-hidden
-        className="absolute top-0 bottom-0 left-[0.6875rem] w-px bg-border group-last/day:bottom-auto"
-      />
       <StatusGlyph
         state={glyphState(event)}
         label={state}
         title={state}
-        className="relative z-[1] mt-1 shrink-0 rounded-full bg-surface-1"
+        className="mt-1 shrink-0"
       />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -505,7 +501,7 @@ function DaySection({
       <ol
         role="list"
         aria-labelledby={id}
-        className="group/day rounded-card border border-border bg-surface-1 px-3 shadow-card sm:px-4"
+        className="rounded-card border border-border bg-surface-1 px-3 shadow-card sm:px-4"
       >
         {events.map((event) => (
           <EventRow key={event.id} event={event} now={now} runtime={runtime} />
