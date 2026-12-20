@@ -1346,9 +1346,10 @@ async def test_bypass_mode_is_still_refused_the_floor(command: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_auto_cron_asks_its_owner_before_a_warned_command_and_bypass_cron_runs_it() -> None:
-    """A job stored as Auto (``bypass``) asks its owner through the queue about a
-    warned command; only a job stored as Bypass (``full``) runs it with no approver."""
+async def test_auto_cron_is_refused_a_warned_command_and_bypass_cron_runs_it() -> None:
+    """A job stored as Auto (``bypass``) is refused a warned command at once, with
+    nothing queued: nobody answers a job. Only a job stored as Bypass (``full``)
+    runs it."""
     ctx = current_tool_context.get()
     assert ctx is not None
     ctx.caller_kind = CallerKind.CRON
@@ -1357,20 +1358,19 @@ async def test_auto_cron_asks_its_owner_before_a_warned_command_and_bypass_cron_
     ctx.elevated = "bypass"
     queue = get_approval_queue()
 
-    asked = await shell._check_exec_approval(
-        "exec_command",
-        "rm target.txt",
-        None,
-        "command requires approval",
-        None,
-        True,
-        action=_auto_action("rm target.txt"),
-    )
+    with pytest.raises(UnsupportedSurfaceError, match="this run is unattended"):
+        await shell._check_exec_approval(
+            "exec_command",
+            "rm target.txt",
+            None,
+            "command requires approval",
+            None,
+            True,
+            action=_auto_action("rm target.txt"),
+        )
 
-    assert asked is not None
-    assert asked["status"] == "approval_required"
     assert shell._elevate_current_call.get() is False
-    assert len(queue.list_pending("exec")) == 1
+    assert queue.list_pending("exec") == []
 
     ctx.elevated = "full"
     result = await shell._check_exec_approval(
@@ -1385,15 +1385,15 @@ async def test_auto_cron_asks_its_owner_before_a_warned_command_and_bypass_cron_
 
     assert result is None
     assert shell._elevate_current_call.get() is True
-    assert len(queue.list_pending("exec")) == 1
+    assert queue.list_pending("exec") == []
 
 
 @pytest.mark.asyncio
-async def test_auto_cron_asks_its_owner_about_a_secret_and_is_refused_the_vault() -> None:
-    """Auto (``bypass``) is not Bypass: a job clobbering ``~/.ssh`` waits for its owner.
+async def test_auto_cron_is_refused_a_secret_and_the_vault() -> None:
+    """Auto (``bypass``) is not Bypass: a job clobbering ``~/.ssh`` is refused.
 
-    The job has a mode, so the request reaches the owner through the approval
-    queue instead of killing the run; AgentOS's own vault is refused outright.
+    Auto would ask about it, and nobody answers a job, so it is refused at once
+    instead of waiting in the queue; AgentOS's own vault is blocked outright.
     """
     ctx = current_tool_context.get()
     assert ctx is not None
@@ -1403,19 +1403,18 @@ async def test_auto_cron_asks_its_owner_about_a_secret_and_is_refused_the_vault(
     ctx.elevated = "bypass"
     queue = get_approval_queue()
 
-    asked = await shell._check_exec_approval(
-        "exec_command",
-        "rm ~/.ssh/id_rsa",
-        None,
-        "command requires approval",
-        None,
-        True,
-        action=ActionClass.COMMAND,
-    )
+    with pytest.raises(UnsupportedSurfaceError, match="this run is unattended"):
+        await shell._check_exec_approval(
+            "exec_command",
+            "rm ~/.ssh/id_rsa",
+            None,
+            "command requires approval",
+            None,
+            True,
+            action=ActionClass.COMMAND,
+        )
 
-    assert asked is not None
-    assert asked["status"] == "approval_required"
-    assert len(queue.list_pending("exec")) == 1
+    assert queue.list_pending("exec") == []
 
     refused = await shell._check_exec_approval(
         "exec_command",
@@ -1430,7 +1429,7 @@ async def test_auto_cron_asks_its_owner_about_a_secret_and_is_refused_the_vault(
     assert refused is not None
     assert refused["status"] == "blocked"
     assert refused["reason"] == "sensitive_path"
-    assert len(queue.list_pending("exec")) == 1
+    assert queue.list_pending("exec") == []
 
 
 @pytest.mark.asyncio

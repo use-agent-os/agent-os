@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -669,39 +670,86 @@ def _running(ctx: ToolContext) -> Iterator[ToolContext]:
         current_tool_context.reset(token)
 
 
+async def _refusal(coro: Any) -> str:
+    """What a refused call reports: its error text, or the result it returned."""
+    try:
+        return str(await coro)
+    except ToolError as exc:
+        return str(exc)
+
+
 @pytest.mark.parametrize("command", ["rm -rf build", "git reset --hard HEAD~1"])
-async def test_a_job_stored_as_auto_waits_for_you_and_then_goes_on_without_the_command(
+async def test_a_job_stored_as_auto_is_refused_what_it_would_ask_about_at_once(
     layout: dict[str, Path], monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
-    """A job saved with ``elevated = "bypass"`` (Auto) that nobody answers.
+    """A job saved with ``elevated = "bypass"`` (Auto) has nobody to answer it.
 
-    Before the three modes that token ran every command unasked. Now a command
-    that cannot be undone asks: the request goes to the approval queue, the
-    call waits for an answer, and with none it comes back ``approval_pending``
-    with nothing run. The turn goes on from there; the request stays in the
-    queue, and answering it later does not start the command by itself.
+    A command that cannot be undone is refused at once: nothing goes to the
+    approval queue, the call does not wait, and the result tells the agent to
+    take another way. Waiting only stalled the run until the prompt timed out.
     """
     ws = layout["workspace"]
-    monkeypatch.setattr(shell, "_APPROVAL_RETRY_WAIT_SECONDS", 0.05)
+    # Were the call to wait for an answer, this test would take a minute.
+    monkeypatch.setattr(shell, "_APPROVAL_RETRY_WAIT_SECONDS", 60.0)
     ctx = _job_turn(ws, AUTO)
     assert ctx.caller_kind is CallerKind.CRON and ctx.elevated == AUTO
 
+    started = time.monotonic()
     with _running(ctx):
-        out = await shell.exec_command(command, workdir=str(ws))
+        out = await _refusal(shell.exec_command(command, workdir=str(ws)))
 
-    assert _status(out) == "approval_pending", out
+    assert time.monotonic() - started < 10
+    assert "requires human approval, but this run is unattended" in out
+    assert "does not require approval" in out
     assert (ws / "build").is_dir(), "the command must not have run"
-    pending = _pending()
-    assert [row["params"]["command"] for row in pending] == [command]
+    assert _pending() == []
 
-    # Asked again with the same approval, still unanswered: it waits and
-    # reports pending again. It never runs on a timeout.
-    with _running(ctx):
-        again = await shell.exec_command(
-            command, workdir=str(ws), approval_id=json.loads(out)["approval_id"]
+
+@pytest.mark.parametrize("depth", [1, 2, 3])
+async def test_a_subagent_at_any_depth_under_an_auto_job_is_refused_at_once(
+    layout: dict[str, Path], monkeypatch: pytest.MonkeyPatch, depth: int
+) -> None:
+    """The job's subagents, and theirs, follow the job's mode and have nobody to ask.
+
+    They run at Auto while the run is live, so ordinary work runs; what Auto
+    would ask about is refused at once, the same as in the job's own turn.
+    """
+    from agentos.tools.authority import approval_reaches_owner, context_elevated
+    from agentos.tools.job_grants import close_job_run, open_job_run
+    from agentos.tools.types import InteractionMode, ToolAuthority
+
+    ws = layout["workspace"]
+    monkeypatch.setattr(shell, "_APPROVAL_RETRY_WAIT_SECONDS", 60.0)
+    token = open_job_run("nightly")
+    try:
+        child = ToolContext(
+            caller_kind=CallerKind.SUBAGENT,
+            interaction_mode=InteractionMode.UNATTENDED,
+            session_key=f"agent:main:subagent:depth{depth}",
+            workspace_dir=str(ws),
+            workspace_strict=False,
+            authority_ceiling=ToolAuthority(elevated=AUTO),
+            elevated=AUTO,
+            scheduled_run=True,
+            job_run=token,
+            subagent_depth=depth,
         )
-    assert _status(again) == "approval_pending", again
+        assert context_elevated(child) == AUTO
+        assert not approval_reaches_owner(child)
+
+        with _running(child):
+            ordinary = await shell.exec_command("mkdir -p out", workdir=str(ws))
+            started = time.monotonic()
+            refused = await _refusal(shell.exec_command("rm -rf build", workdir=str(ws)))
+    finally:
+        close_job_run(token)
+
+    assert _status(ordinary) is None, ordinary
+    assert (ws / "out").is_dir()
+    assert time.monotonic() - started < 10
+    assert "requires human approval, but this run is unattended" in refused
     assert (ws / "build").is_dir()
+    assert _pending() == []
 
 
 async def test_a_job_stored_as_auto_still_runs_ordinary_commands_unasked(
@@ -843,10 +891,11 @@ async def test_a_job_does_not_run_on_what_another_session_remembered(
     _remember("rm -f old.log", ws)  # your console session, not the job's
 
     with _running(_job_turn(ws, AUTO)):
-        out = await shell.exec_command("rm -f old.log", workdir=str(ws))
+        out = await _refusal(shell.exec_command("rm -f old.log", workdir=str(ws)))
 
-    assert _status(out) == "approval_pending", out
+    assert "requires human approval, but this run is unattended" in out
     assert (ws / "old.log").exists()
+    assert _pending() == []
 
 
 async def test_ask_keeps_asking_with_the_sandbox_off_whatever_was_remembered(

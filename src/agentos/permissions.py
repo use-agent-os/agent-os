@@ -13,9 +13,9 @@ PERMISSION_MODES = frozenset({"off", *ELEVATED_PERMISSION_MODES})
 
 # The permission mode a scheduled job runs at, as its elevation token
 # (``agentos.permission_modes``): "on" is Ask, "bypass" is Auto, "full" is
-# Bypass. Nobody is at the keyboard when a job fires, so what its mode asks
-# about goes to the owner through the approval queue
-# (``tools.authority.approval_reaches_owner``) and the run waits for the answer.
+# Bypass. Nobody is at the keyboard when a job fires, so what its mode would ask
+# about is refused at once, in the run and every subagent under it
+# (``tools.authority.approval_reaches_owner``), and the agent takes another way.
 CRON_ELEVATED_MODES = frozenset({"on", "bypass", "full"})
 
 # Your own direct message (``permissions.owner_dm_mode``): "on" asks with
