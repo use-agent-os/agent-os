@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from agentos.engine.usage import UsageTracker, _UsageRecordWriter
+from agentos.engine.usage import UNATTRIBUTED_AGENT_ID, UsageTracker, _UsageRecordWriter
 
 SESSION = "agent:main:webchat:peer"
 
@@ -236,6 +236,105 @@ def test_daily_sums_models_sessions_and_billed_or_estimated_cost(tmp_path: Path)
     assert totals["totalTokens"] == 176
     # The earliest row overall, even outside the range.
     assert result["recordedSince"] == _ms("2026-11-30T23:59:59+00:00")
+
+
+def _insert_for_agents(db: Path, *rows: tuple[str, str | None, str, int, int, float, int]) -> None:
+    """Rows of (session_key, agent_id, model, input, output, billed cost, created_at ms)."""
+    conn = sqlite3.connect(db)
+    with conn:
+        conn.executemany(
+            "INSERT INTO usage_records (session_key, agent_id, channel_type, model, provider,"
+            " input_tokens, output_tokens, billed_cost_usd, created_at)"
+            " VALUES (?, ?, 'webchat', ?, 'test', ?, ?, ?, ?)",
+            rows,
+        )
+    conn.close()
+
+
+def test_daily_splits_the_window_by_agent_and_the_split_adds_up(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    _insert_for_agents(
+        db,
+        ("agent:main:webchat:a", "main", "big", 100, 10, 0.5, _ms("2026-12-01T10:00:00+00:00")),
+        ("agent:main:webchat:b", "main", "small", 20, 2, 0.1, _ms("2026-12-02T10:00:00+00:00")),
+        ("agent:main:webchat:b", "main", "big", 30, 3, 0.2, _ms("2026-12-02T11:00:00+00:00")),
+        ("agent:coder:webchat:c", "coder", "big", 400, 40, 2.0, _ms("2026-12-02T12:00:00+00:00")),
+        # Outside the window: counted nowhere.
+        ("agent:coder:webchat:d", "coder", "big", 9, 9, 9.0, _ms("2026-11-30T23:59:59+00:00")),
+        ("agent:other:webchat:e", "other", "big", 9, 9, 9.0, _ms("2026-12-04T00:00:00+00:00")),
+    )
+
+    result = tracker.daily_usage(start=date(2026, 12, 1), end=date(2026, 12, 3), tz=UTC)
+
+    assert result is not None
+    agents = result["agents"]
+    assert [a["agentId"] for a in agents] == ["coder", "main"]  # costliest first
+    coder, main = agents
+    assert coder == {
+        "agentId": "coder",
+        "inputTokens": 400,
+        "outputTokens": 40,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": 440,
+        "costUsd": 2.0,
+        "modelCalls": 1,
+        "sessions": 1,
+    }
+    assert (main["inputTokens"], main["outputTokens"], main["costUsd"]) == (150, 15, 0.8)
+    assert (main["modelCalls"], main["sessions"]) == (3, 2)
+    totals = result["totals"]
+    for field in ("inputTokens", "outputTokens", "totalTokens", "modelCalls", "sessions"):
+        assert sum(a[field] for a in agents) == totals[field]
+    assert round(sum(a["costUsd"] for a in agents), 6) == totals["costUsd"]
+
+
+def test_usage_with_no_agent_id_is_grouped_under_one_stable_key(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    at = _ms("2026-12-01T10:00:00+00:00")
+    _insert_for_agents(
+        db,
+        ("legacy:a", None, "m", 1, 0, 0.1, at),
+        ("legacy:b", "", "m", 2, 0, 0.1, at),
+        ("legacy:c", "  ", "m", 4, 0, 0.1, at),
+        ("agent:main:webchat:a", "main", "m", 8, 0, 0.1, at),
+    )
+
+    result = tracker.daily_usage(start=date(2026, 12, 1), end=date(2026, 12, 1), tz=UTC)
+
+    assert result is not None
+    by_agent = {a["agentId"]: a for a in result["agents"]}
+    assert set(by_agent) == {UNATTRIBUTED_AGENT_ID, "main"}
+    assert UNATTRIBUTED_AGENT_ID == ""
+    unattributed = by_agent[UNATTRIBUTED_AGENT_ID]
+    assert (unattributed["inputTokens"], unattributed["sessions"]) == (7, 3)
+    assert by_agent["main"]["inputTokens"] == 8
+
+
+def test_agents_is_empty_when_nothing_was_recorded_in_the_window(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    _insert_for_agents(
+        db, ("agent:main:webchat:a", "main", "m", 5, 1, 0.5, _ms("2026-11-01T10:00:00+00:00"))
+    )
+    result = tracker.daily_usage(start=date(2026, 12, 1), end=date(2026, 12, 2), tz=UTC)
+    assert result is not None
+    assert result["agents"] == []
+    assert result["models"] == []
+
+
+def test_recorded_calls_carry_the_agent_parsed_from_the_session_key(tmp_path: Path) -> None:
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+    _add(tracker, "agent:coder:webchat:x", input_tokens=5)
+    _add(tracker, "agent:main:webchat:y", input_tokens=7)
+    today = datetime.now(UTC).date()
+
+    result = tracker.daily_usage(start=today - timedelta(days=1), end=today, tz=UTC)
+
+    assert result is not None
+    assert {a["agentId"]: a["inputTokens"] for a in result["agents"]} == {"coder": 5, "main": 7}
 
 
 def test_recorded_since_is_none_before_the_first_row(tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowUp,
   BarChart3,
@@ -8,12 +8,21 @@ import {
   MessageSquarePlus,
   RefreshCw,
 } from 'lucide-react'
-import { Fragment, useId, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
 import { Link } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { formatNumber, t, tPlural } from '@/i18n'
 import '@/i18n/en/webPagesOverview'
 import { blockedBecause, gate, requireConnection } from '@/lib/disabled-reason'
+import { retainSessionsSubscription } from '@/lib/session-panel/use-session-children'
 import { cn } from '@/lib/utils'
 import {
   buildCsv,
@@ -45,7 +54,13 @@ import { Badge } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
 import { PageHeader } from '@/web/components/ui/page-header'
 import { SegmentedControl } from '@/web/components/ui/segmented-control'
-import { ErrorState, LoadingRegion, Skeleton, StaleBadge } from '@/web/components/ui/states'
+import {
+  EmptyState,
+  ErrorState,
+  LoadingRegion,
+  Skeleton,
+  StaleBadge,
+} from '@/web/components/ui/states'
 import { useCountUp } from '@/web/components/ui/use-count-up'
 import { PAGE_CLASS } from '@/web/features/home/overview-ui'
 import { useDocumentVisible } from '@/web/shell/session-data'
@@ -53,6 +68,15 @@ import { sessionKeyToPath } from '@/web/shell/session-url'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import '@/web/styles/page-usage.css'
 import { QuotaCard } from '@/views/usage/QuotaCard'
+import {
+  agentSessionsPath,
+  dailyAgentGrid,
+  sessionAgentGrid,
+  sortAgents,
+  UNATTRIBUTED_AGENT,
+  type AgentGrid,
+  type AgentSortColumn,
+} from './agents'
 import { Bar, Donut, seriesAt, Swatch } from './charts'
 import {
   dailyCoverage,
@@ -60,6 +84,7 @@ import {
   dailyParams,
   dayUnrecorded,
   fetchDailyUsage,
+  onUsageChanged,
   type DailyCoverage,
   type DailyUsage,
 } from './daily'
@@ -73,9 +98,12 @@ import {
 // export of the rows in range. For a dated range the lead, the model split
 // and a spend-by-day chart come from `usage.daily` instead (the gateway's
 // per-call records, summed per local day), so they count only usage inside
-// the range; days before the first record are shown as not recorded. Polls
-// every 60 s while the tab is visible; a failed refresh keeps the loaded
-// figures under its error notice.
+// the range; days before the first record are shown as not recorded. A
+// "By agent" panel splits the spend per agent the same way (per-call records
+// for a dated range, the sessions' lifetime totals for All time). Refreshes
+// when sessions change (a turn ends, a run starts or stops), at most every
+// 5 s, and polls every 60 s as a fallback while the tab is visible; a failed
+// refresh keeps the loaded figures under its error notice.
 
 const USAGE_QUERY_KEY = ['usage', 'status'] as const
 const DAILY_QUERY_KEY = ['usage', 'daily'] as const
@@ -635,6 +663,219 @@ function ModelsPanel({ grid }: { grid: ModelGrid }) {
   )
 }
 
+const AGENT_COLUMNS: readonly { key: AgentSortColumn; numeric: boolean; narrow: boolean }[] = [
+  { key: 'agent', numeric: false, narrow: true },
+  { key: 'tokens', numeric: true, narrow: false },
+  { key: 'sessions', numeric: true, narrow: false },
+  { key: 'cost', numeric: true, narrow: true },
+]
+
+function agentColumnLabel(key: AgentSortColumn): string {
+  switch (key) {
+    case 'agent':
+      return t('webPagesOverview.usageAgentsColAgent')
+    case 'tokens':
+      return t('webPagesOverview.usageAgentsColTokens')
+    case 'sessions':
+      return t('webPagesOverview.usageAgentsColSessions')
+    default:
+      return t('webPagesOverview.usageAgentsColCost')
+  }
+}
+
+function agentName(agentId: string): string {
+  return agentId === UNATTRIBUTED_AGENT ? t('webPagesOverview.usageAgentUnattributed') : agentId
+}
+
+/** The rows of the by-agent table, sortable by any column (spend, highest first, by default). */
+function AgentsTable({ grid }: { grid: AgentGrid }) {
+  const [sortCol, setSortCol] = useState<AgentSortColumn>('cost')
+  const [sortAsc, setSortAsc] = useState(false)
+  const rows = useMemo(() => sortAgents(grid.agents, sortCol, sortAsc), [grid, sortCol, sortAsc])
+  const sortBy = (col: AgentSortColumn) => {
+    if (col === sortCol) setSortAsc((asc) => !asc)
+    else {
+      setSortCol(col)
+      // Names read A to Z; figures read largest first.
+      setSortAsc(col === 'agent')
+    }
+  }
+  const head = 'px-2 py-2 font-medium whitespace-nowrap first:pl-0 last:pr-0'
+  const cell = 'px-2 py-2.5 first:pl-0 last:pr-0'
+  return (
+    <div className="scroll-contained -mx-1 overflow-x-auto px-1">
+      <table className="w-full border-collapse text-left">
+        <caption className="sr-only">{t('webPagesOverview.usageAgentsTable')}</caption>
+        <thead className="text-small text-text-muted">
+          <tr>
+            {AGENT_COLUMNS.map((col, index) => {
+              const active = col.key === sortCol
+              return (
+                <Fragment key={col.key}>
+                  <th
+                    scope="col"
+                    aria-sort={active ? (sortAsc ? 'ascending' : 'descending') : undefined}
+                    className={cn(
+                      head,
+                      col.numeric && 'text-right',
+                      !col.narrow && 'max-sm:hidden',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      className={cn(
+                        'group target -mx-1 inline-flex items-center gap-1 rounded-sm px-1 transition-colors duration-[var(--duration-fast)] hover:text-text',
+                        col.numeric && 'flex-row-reverse',
+                        active && 'text-text',
+                      )}
+                      onClick={() => sortBy(col.key)}
+                    >
+                      {agentColumnLabel(col.key)}
+                      <ArrowUp
+                        aria-hidden
+                        className={cn(
+                          'us-sort size-3.5',
+                          active
+                            ? 'text-accent opacity-100'
+                            : 'opacity-0 group-hover:opacity-50 group-focus-visible:opacity-50',
+                          (!active || !sortAsc) && 'rotate-180',
+                        )}
+                      />
+                    </button>
+                  </th>
+                  {index === 0 ? (
+                    <th scope="col" className={cn(head, 'w-[32%] max-sm:w-auto')}>
+                      {t('webPagesOverview.usageAgentsColShare')}
+                    </th>
+                  ) : null}
+                </Fragment>
+              )
+            })}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((agent, i) => {
+            const path = agentSessionsPath(agent.agentId)
+            const name = agentName(agent.agentId)
+            return (
+              <tr
+                key={agent.agentId || 'unattributed'}
+                className="border-t border-border transition-colors duration-[var(--duration-fast)] hover:bg-surface-2"
+              >
+                <th scope="row" className={cn(cell, 'max-w-[14rem] font-normal')}>
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Swatch series={seriesAt(i)} />
+                    {path ? (
+                      <Link
+                        to={path}
+                        title={t('webPagesOverview.usageAgentOpenSessions', { agent: name })}
+                        className="target min-w-0 truncate font-mono text-small text-accent underline-offset-2 hover:underline"
+                      >
+                        {name}
+                      </Link>
+                    ) : (
+                      <span
+                        className="min-w-0 truncate text-small text-text-muted italic"
+                        title={t('webPagesOverview.usageAgentUnattributedHint')}
+                      >
+                        {name}
+                      </span>
+                    )}
+                  </span>
+                </th>
+                <td className={cell}>
+                  <span className="flex items-center gap-2">
+                    <Bar
+                      index={i}
+                      className="h-1.5 min-w-12 flex-1"
+                      segments={[{ pct: agent.sharePct, series: seriesAt(i) }]}
+                    />
+                    <span className="w-12 shrink-0 text-right text-small text-text-muted tabular-nums">
+                      {grid.totalCost > 0 ? `${agent.sharePct.toFixed(1)}%` : '—'}
+                    </span>
+                  </span>
+                </td>
+                <td className={cn(cell, 'text-right text-small tabular-nums max-sm:hidden')}>
+                  {formatNumber(agent.totalTokens)}
+                </td>
+                <td className={cn(cell, 'text-right text-small tabular-nums max-sm:hidden')}>
+                  {formatNumber(agent.sessions)}
+                </td>
+                <td className={cn(cell, 'text-right font-medium tabular-nums')}>
+                  <Counted value={agent.costUsd} format={formatCost} />
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/**
+ * Spend and tokens summed per agent: inside the range from per-call records,
+ * or across the sessions in range. A failed `usage.daily` keeps rows beneath
+ * its notice (the last loaded split, or the sessions' one); no agent with
+ * usage is an empty state, not an empty table.
+ */
+function AgentsPanel({
+  grid,
+  exact,
+  error,
+  onRetry,
+  retrying,
+}: {
+  grid: AgentGrid
+  exact: boolean
+  error: unknown
+  onRetry: () => void
+  retrying: boolean
+}) {
+  const body =
+    grid.agents.length === 0 ? (
+      <EmptyState
+        size="sm"
+        icon={<BarChart3 />}
+        title={t('webPagesOverview.usageAgentsEmpty')}
+        description={t('webPagesOverview.usageAgentsEmptyHint')}
+      />
+    ) : (
+      <AgentsTable grid={grid} />
+    )
+  return (
+    <section aria-labelledby="usage-agents-title" className="us-panel us-rise">
+      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 id="usage-agents-title" className="text-section">
+          {t('webPagesOverview.usageAgentsTitle')}
+        </h2>
+        <span className="text-small text-text-muted">
+          {exact
+            ? t('webPagesOverview.usageAgentsHintDaily')
+            : t('webPagesOverview.usageAgentsHint')}
+        </span>
+        {grid.agents.length > 0 ? (
+          <span className="ml-auto text-small text-text-muted tabular-nums">
+            {tPlural('webPagesOverview.usageAgentsCount', grid.agents.length)}
+          </span>
+        ) : null}
+      </header>
+      {error ? (
+        <ErrorState
+          title={t('webPagesOverview.usageAgentsFailed')}
+          message={errorText(error)}
+          onRetry={onRetry}
+          retrying={retrying}
+        >
+          {body}
+        </ErrorState>
+      ) : (
+        body
+      )}
+    </section>
+  )
+}
+
 /**
  * The lead: spend, large, with the range beside it; the sessions and the
  * average as secondary figures; the token mix as one stacked bar and its key.
@@ -850,11 +1091,18 @@ function coverageNote(coverage: DailyCoverage): string | null {
 function UsageBody({
   all,
   daily,
+  dailyError,
+  onRetryDaily,
+  retryingDaily,
   range,
   onRange,
 }: {
   all: UsageRow[]
   daily: DailyUsage | null
+  /** Why `usage.daily` failed for this dated range, or null. */
+  dailyError: unknown
+  onRetryDaily: () => void
+  retryingDaily: boolean
   range: UsageRange
   onRange: (range: UsageRange) => void
 }) {
@@ -866,6 +1114,11 @@ function UsageBody({
   const exact = daily && coverage && coverage.kind !== 'none' ? daily : null
   const grid = useMemo(
     () => (exact ? dailyModelGrid(exact.models) : modelBreakdownGrid(visible)),
+    [exact, visible],
+  )
+  const agentsExact = !!exact?.agents
+  const agents = useMemo(
+    () => (exact?.agents ? dailyAgentGrid(exact.agents) : sessionAgentGrid(visible)),
     [exact, visible],
   )
   const note = coverage ? coverageNote(coverage) : null
@@ -904,6 +1157,14 @@ function UsageBody({
             <TopSessionsChart rows={visible} />
             <ModelsPanel grid={grid} />
           </div>
+
+          <AgentsPanel
+            grid={agents}
+            exact={agentsExact}
+            error={dailyError}
+            onRetry={onRetryDaily}
+            retrying={retryingDaily}
+          />
 
           <section
             aria-labelledby="usage-sessions-title usage-sessions-count"
@@ -1027,9 +1288,26 @@ function UsageZero() {
 
 export function UsagePage() {
   const rpc = useRpc()
+  const queryClient = useQueryClient()
   const connection = useDisplayedConnection()
   const visibleTab = useDocumentVisible()
   const [range, setRange] = useState<UsageRange>(readRange)
+
+  // Live: a session changing is when usage moves. Every session's
+  // `sessions.changed` reaches only a connection that asked for them all, so
+  // the page asks while it is on screen; the poll below stays the fallback.
+  useEffect(() => {
+    if (!visibleTab) return
+    const release = retainSessionsSubscription(rpc)
+    const off = onUsageChanged(rpc, () => {
+      void queryClient.invalidateQueries({ queryKey: USAGE_QUERY_KEY })
+      void queryClient.invalidateQueries({ queryKey: DAILY_QUERY_KEY })
+    })
+    return () => {
+      off()
+      release()
+    }
+  }, [rpc, queryClient, visibleTab])
 
   const dated = range !== 'all'
   const params = dated ? dailyParams(Number(range)) : null
@@ -1095,6 +1373,9 @@ export function UsagePage() {
       <UsageBody
         all={all}
         daily={dated ? (daily.data ?? null) : null}
+        dailyError={dated && daily.isError ? daily.error : null}
+        onRetryDaily={() => void daily.refetch()}
+        retryingDaily={daily.isFetching}
         range={range}
         onRange={pickRange}
       />

@@ -117,6 +117,39 @@ turn:
 connection the gateway recognizes as an agent's (its token, a process it
 spawned, an open agent shell) is refused with `usage.operator_required`.
 
+### Usage per agent
+
+The `usage.daily` answer also splits the same window by agent (`agents`): one
+row per agent id with `agentId`, `inputTokens`, `outputTokens`,
+`cacheReadTokens`, `cacheWriteTokens`, `totalTokens`, `costUsd`, `modelCalls`
+and `sessions` (distinct sessions that made a call), costliest first. The rows
+add up to the range's totals. A call is recorded under the agent its session
+key names (`agent:<id>:…`; a key of another shape counts as `main`). A row
+written with no agent id, which only older records or a hand-edited `usage.db`
+can have, is grouped under `agentId` `""` and shown as "Unattributed"; it is
+never dropped, so the split always adds up.
+
+The Usage page shows this as a **By agent** panel: each agent's share of
+spend, tokens, sessions and cost, sortable by any column (spend, highest first,
+by default). An agent's name links to the Sessions page filtered to that agent
+(`/sessions?agent=<id>`). For All time, the panel groups the sessions in range
+(their lifetime totals) by the agent of each session key instead. The CSV
+export carries an `agent` column, read from each session key the same way.
+
+The page refreshes when a session changes (a turn ends, a run starts or
+stops), at most once every 5 seconds, and still polls every 60 seconds while
+the tab is visible as a fallback. Figures move when a model call is recorded,
+not token by token.
+
+What is not covered:
+
+- Turns run by a coding-agent harness (ACP sessions) update their session's
+  totals but are not yet written to the per-call records, so they are missing
+  from `usage.daily`, the By agent panel and the spend by day (tracked in
+  issue #4477).
+- Process CPU and memory of agents or harness children are not tracked; the
+  Usage page shows tokens and cost only.
+
 ## Report What Routing Saved
 
 ```sh

@@ -664,8 +664,24 @@ export function modelBreakdownGrid(rows: UsageRow[]): ModelGrid {
 
 // ── CSV export ────────────────────────────────────────────
 
+/**
+ * The agent a session's usage is recorded under, read from its key the way the
+ * gateway's usage tracker reads it (`parse_session_key_scope`): a
+ * `subagent:` prefix is dropped, `agent:<id>:<kind>…` names the agent, and a
+ * key of any other shape (or the legacy id `default`) counts as `main`.
+ */
+export function usageAgentId(sessionKey: unknown): string {
+  let key = typeof sessionKey === 'string' ? sessionKey.trim() : ''
+  if (key.startsWith('subagent:')) key = key.slice('subagent:'.length)
+  const parts = key.split(':')
+  if (parts[0] !== 'agent' || parts.length < 3) return 'main'
+  const id = (parts[1] ?? '').trim().toLowerCase()
+  return !id || id === 'default' ? 'main' : id
+}
+
 const CSV_HEADERS = [
   'session',
+  'agent',
   'input_tokens',
   'output_tokens',
   'cache_read_tokens',
@@ -690,8 +706,10 @@ export function buildCsv(rows: UsageRow[]): string {
     const cost = rowVal(r, 'cost_usd', 'costUsd')
     const billed = rowVal(r, 'billed_cost_usd', 'billedCostUsd')
     const estimated = rowVal(r, 'estimated_cost_usd', 'estimatedCostUsd')
+    const session = rowVal(r, 'session', 'sessionKey', 'key') ?? ''
     return [
-      rowVal(r, 'session', 'sessionKey', 'key') ?? '',
+      session,
+      session === '' ? '' : usageAgentId(session),
       rowVal(r, 'input_tokens', 'inputTokens') ?? '',
       rowVal(r, 'output_tokens', 'outputTokens') ?? '',
       rowVal(r, 'cache_read_tokens', 'cacheReadTokens') ?? '',

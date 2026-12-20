@@ -82,6 +82,26 @@ describe('Sessions page', () => {
     expect(within(main()).getByRole('button', { name: 'Agent: All agents' })).toBeInTheDocument()
   })
 
+  it('opens filtered to the agent the URL names, as the Usage page links it', async () => {
+    const user = userEvent.setup()
+    renderShell('/sessions?agent=ghost', sessionsRpc())
+    const rows = await table()
+    expect(rows.getByRole('link', { name: 'Ghost chat' })).toBeInTheDocument()
+    expect(rows.queryByRole('link', { name: 'Alpha chat' })).toBeNull()
+    expect(within(main()).getByRole('button', { name: /^Agent: ghost/ })).toBeInTheDocument()
+    await user.click(within(main()).getByRole('button', { name: 'Clear filters' }))
+    expect(rows.getByRole('link', { name: 'Alpha chat' })).toBeInTheDocument()
+  })
+
+  it('ignores an agent in the URL that no agent or session has', async () => {
+    renderShell('/sessions?agent=nobody', sessionsRpc())
+    const rows = await table()
+    expect(rows.getByRole('link', { name: 'Alpha chat' })).toBeInTheDocument()
+    expect(rows.getByRole('link', { name: 'Ghost chat' })).toBeInTheDocument()
+    expect(within(main()).getByRole('button', { name: 'Agent: All agents' })).toBeInTheDocument()
+    expect(within(main()).queryByRole('button', { name: 'Clear filters' })).toBeNull()
+  })
+
   it('filters by status, and each option says how many it matches', async () => {
     const user = userEvent.setup()
     renderShell(
