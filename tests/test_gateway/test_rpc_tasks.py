@@ -577,3 +577,33 @@ async def test_per_session_task_events_are_unchanged(mgr: SessionManager) -> Non
     record = await runtime.status(handle.task_id)
     assert record.status == "succeeded"
     assert runtime.live_tasks() == []
+
+
+async def test_an_observer_that_raises_never_reaches_the_stream() -> None:
+    seen: list[str] = []
+    emitted: list[str] = []
+
+    async def stream() -> AsyncIterator[Any]:
+        yield ToolUseStartEvent(tool_use_id="t1", tool_name="read_file")
+        yield DoneEvent(text="ok")
+
+    def observer(_event: Any) -> None:
+        raise RuntimeError("bookkeeping broke")
+
+    async def sink(event: Any) -> None:
+        seen.append(event.kind)
+
+    async def emit(_key: str, event: str, _payload: Any) -> None:
+        emitted.append(event)
+
+    await _emit_task_runtime_stream_events(
+        stream(), MAIN, emit, idle_timeout=None, stream_event_sink=sink, stream_observer=observer
+    )
+    assert seen == ["tool_use_start", "done"]
+    assert "session.event.done" in emitted
+    # Without an observer (every existing caller) the stream runs as before.
+    seen.clear()
+    await _emit_task_runtime_stream_events(
+        stream(), MAIN, emit, idle_timeout=None, stream_event_sink=sink
+    )
+    assert seen == ["tool_use_start", "done"]

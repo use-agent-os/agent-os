@@ -4,6 +4,7 @@ import {
   CandlestickChart,
   ChartColumn,
   House,
+  ListChecks,
   MessagesSquare,
 } from 'lucide-react'
 import type { MessageKey } from '@/i18n'
@@ -35,6 +36,14 @@ export const PAGES: readonly PageEntry[] = [
     titleKey: 'webShell.pageSessions',
     descriptionKey: 'webShell.pageSessionsDescription',
     icon: MessagesSquare,
+    group: 'work',
+  },
+  {
+    id: 'tasks',
+    path: '/tasks',
+    titleKey: 'webShell.pageTasks',
+    descriptionKey: 'webShell.pageTasksDescription',
+    icon: ListChecks,
     group: 'work',
   },
   {
