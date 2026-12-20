@@ -1,10 +1,14 @@
 import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { QueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
+import { renderRoutes, testQueryClient } from '@/test/render-web'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
+import { webRoutes } from '@/web/app/WebApp'
 import { JOBS_POLL_MS, runNowStatus } from './AutomationsPage'
 import { cronTimesBetween, jobTimesBetween } from './schedule'
 
@@ -384,5 +388,107 @@ describe('schedule helpers', () => {
     }
     expect(jobTimesBetween(job, from, from + 4 * 3_600_000)).toHaveLength(4)
     expect(jobTimesBetween({ ...job, enabled: false }, from, from + day)).toEqual([])
+  })
+})
+
+describe('Automations deep link (?job=)', () => {
+  const jobs = [
+    { id: 'job-1', name: 'Nightly', enabled: true, expression: '0 2 * * *' },
+    { id: 'job-2', name: 'Weekly', enabled: true, expression: '0 9 * * 1' },
+  ]
+
+  it('marks the linked job and opens its run history', async () => {
+    const { rpc } = cronRpc(jobs)
+    rpc.handle('cron.runs', {
+      runs: [{ id: 'r1', status: 'error', duration_ms: 300, started_at: Date.now() - 1000 }],
+    })
+    renderShell('/automations?job=job-2', rpc)
+    const sheet = await screen.findByRole('dialog')
+    expect(sheet).toHaveTextContent('Weekly')
+    await waitFor(() => expect(rpc.callsTo('cron.runs')[0]).toMatchObject({ id: 'job-2' }))
+    // The history sheet is modal: the list behind it is out of the a11y tree meanwhile.
+    const list = screen.getByRole('main', { hidden: true })
+    const card = within(list).getByRole('article', { name: 'Weekly', hidden: true })
+    expect(card.closest('li')).toHaveAttribute('aria-current', 'true')
+    expect(
+      within(list).getByRole('article', { name: 'Nightly', hidden: true }).closest('li'),
+    ).not.toHaveAttribute('aria-current')
+  })
+
+  afterEach(() => vi.restoreAllMocks())
+
+  it('says an unknown job no longer exists, once, and still shows the page', async () => {
+    const info = vi.spyOn(toast, 'info')
+    const { rpc } = cronRpc(jobs)
+    const { router } = renderShell('/automations?job=gone', rpc)
+    expect(
+      await screen.findByText('That job no longer exists. It may have been deleted.'),
+    ).toBeInTheDocument()
+    // The parameter is dropped; that re-renders the page, which must not toast again.
+    await waitFor(() => expect(router.state.location.search).toBe(''))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(info).toHaveBeenCalledTimes(1)
+    expect(
+      screen.getAllByText('That job no longer exists. It may have been deleted.'),
+    ).toHaveLength(1)
+    expect(within(main()).getByRole('article', { name: 'Nightly' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(rpc.callsTo('cron.runs')).toEqual([])
+  })
+
+  it("opens the job at once when the cached list is still within the app's staleTime", async () => {
+    // The console's own client trusts data for 5 s, so a remount right after a
+    // run finished would not refetch; a waiting link must still be judged on a
+    // list fetched since the page mounted, without waiting for the 60 s poll.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 5_000 } },
+    })
+    queryClient.setQueryData(['cron', 'jobs'], jobs)
+    const { rpc } = cronRpc(jobs)
+    rpc.handle('cron.runs', { runs: [] })
+    const { router } = renderRoutes(webRoutes, {
+      initialEntries: ['/automations?job=job-2'],
+      rpc,
+      queryClient,
+    })
+    const sheet = await screen.findByRole('dialog')
+    expect(sheet).toHaveTextContent('Weekly')
+    expect(rpc.callsTo('cron.list')).toHaveLength(1)
+    await waitFor(() => expect(router.state.location.search).toBe(''))
+  })
+
+  it('waits for a fresh list rather than judging the link on cached jobs', async () => {
+    const info = vi.spyOn(toast, 'info')
+    const queryClient = testQueryClient()
+    // What an earlier visit left in the cache: the new job is not in it yet.
+    queryClient.setQueryData(['cron', 'jobs'], [jobs[0]])
+    const { rpc } = cronRpc(jobs)
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    rpc.handle('cron.list', async () => {
+      await gate
+      return { jobs: structuredClone(jobs) }
+    })
+    rpc.handle('cron.runs', { runs: [] })
+    const { router } = renderRoutes(webRoutes, {
+      initialEntries: ['/automations?job=job-2'],
+      rpc,
+      queryClient,
+    })
+    await within(main()).findByRole('article', { name: 'Nightly' })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    // Still fetching: no verdict yet, and the link is kept.
+    expect(info).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(router.state.location.search).toBe('?job=job-2')
+
+    await act(async () => release())
+    const sheet = await screen.findByRole('dialog')
+    expect(sheet).toHaveTextContent('Weekly')
+    expect(info).not.toHaveBeenCalled()
   })
 })

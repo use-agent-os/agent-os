@@ -122,6 +122,10 @@ APPROVED_PACKAGE_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     # is pulled in until a surface actually asks for a listing.
     ("env_catalog.py", "onboarding"),
     ("env_catalog.py", "skills"),
+    # The channel pairing store tells the "needs you" inbox when a request is
+    # created, approved or denied (agentos.session.activity_events: a listener
+    # list with no agentos imports of its own), so every client re-reads it.
+    ("channel_pairing.py", "session"),
     ("gateway", "acp"),
     ("gateway", "agentos_router"),
     ("gateway", "compat"),

@@ -1,12 +1,26 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FakeRpc } from '@/test/fake-rpc'
+import {
+  bindMcpSignIn,
+  loadMcpSignIn,
+  mcpServersNeedingSignIn,
+  mcpSignInRedirect,
+  startMcpSignIn,
+} from './mcp-sign-in'
 import {
   classifyFinding,
   deriveRuntimeIssues,
   DISMISSED_ISSUES_KEY,
   useDismissedIssues,
+  useMcpSignIn,
   type IssueInput,
 } from './runtime-issues'
-import type { DoctorFinding, DoctorSummary, HandshakeFailure } from './runtime-signals'
+import {
+  useRuntimeSignals,
+  type DoctorFinding,
+  type DoctorSummary,
+  type HandshakeFailure,
+} from './runtime-signals'
 
 function refusal(
   kind: HandshakeFailure['kind'],
@@ -273,5 +287,135 @@ describe('useDismissedIssues', () => {
       'issue:rate_limited:provider.circuit.open',
     ])
     expect(localStorage.getItem(DISMISSED_ISSUES_KEY)).toBeNull()
+  })
+})
+
+describe('MCP servers waiting for a sign-in', () => {
+  const status = (servers: Array<Record<string, unknown>>, enabled = true) => ({
+    enabled,
+    servers,
+  })
+  const oauthServer = (over: Record<string, unknown> = {}) => ({
+    name: 'linear',
+    enabled: true,
+    transport: 'streamable_http',
+    oauth: true,
+    authenticated: false,
+    connected: false,
+    ...over,
+  })
+
+  it('needs a sign-in only for an enabled OAuth server that is not signed in', () => {
+    expect(
+      mcpServersNeedingSignIn(
+        status([
+          oauthServer(),
+          oauthServer({ name: 'signed-in', authenticated: true }),
+          oauthServer({ name: 'connected', connected: true }),
+          oauthServer({ name: 'paused', enabled: false }),
+          oauthServer({ name: 'stdio', transport: 'stdio' }),
+          { name: 'plain', oauth: false, connected: false },
+        ]),
+      ),
+    ).toEqual(['linear'])
+    expect(mcpServersNeedingSignIn(status([oauthServer()], false))).toEqual([])
+    expect(mcpServersNeedingSignIn(null)).toEqual([])
+  })
+
+  it('becomes an mcp_auth issue with a Sign in action for that server', () => {
+    const [issue] = deriveRuntimeIssues(input({ mcpSignIn: ['linear'] }))
+    expect(issue).toMatchObject({
+      id: 'issue:mcp_auth:linear',
+      kind: 'mcp_auth',
+      severity: 'warn',
+      title: 'Sign in to linear',
+      surface: 'mcp',
+    })
+    expect(issue!.actions.map((a) => [a.kind, a.server ?? null])).toEqual([
+      ['mcp_sign_in', 'linear'],
+      ['dismiss', null],
+    ])
+    expect(issue!.actions[0]!.label).toBe('Sign in')
+  })
+
+  it('is not listed while offline, nor once the server is signed in', () => {
+    expect(
+      deriveRuntimeIssues(input({ rpcState: 'disconnected', mcpSignIn: ['linear'] })).some(
+        (i) => i.kind === 'mcp_auth',
+      ),
+    ).toBe(false)
+    const signedIn = mcpServersNeedingSignIn(status([oauthServer({ authenticated: true })]))
+    expect(deriveRuntimeIssues(input({ mcpSignIn: signedIn }))).toEqual([])
+  })
+})
+
+describe('MCP sign-in store', () => {
+  afterEach(() => {
+    useMcpSignIn.getState().set([])
+    useRuntimeSignals.setState({ doctor: null })
+    vi.restoreAllMocks()
+  })
+
+  const needsSignIn = {
+    enabled: true,
+    servers: [{ name: 'linear', oauth: true, authenticated: false, connected: false }],
+  }
+
+  it('reads mcp.status on hello and whenever the doctor is re-read', async () => {
+    const rpc = new FakeRpc().handle('mcp.status', needsSignIn)
+    const off = bindMcpSignIn(rpc)
+    rpc.emit('_hello', {})
+    await vi.waitFor(() => expect(useMcpSignIn.getState().servers).toEqual(['linear']))
+
+    rpc.handle('mcp.status', { enabled: true, servers: [] })
+    useRuntimeSignals.setState({ doctor: doctor([]) })
+    await vi.waitFor(() => expect(useMcpSignIn.getState().servers).toEqual([]))
+    expect(rpc.callsTo('mcp.status')).toHaveLength(2)
+
+    off()
+    useRuntimeSignals.setState({ doctor: doctor([]) })
+    expect(rpc.callsTo('mcp.status')).toHaveLength(2)
+  })
+
+  it('lists nothing from a gateway that refuses mcp.status', async () => {
+    useMcpSignIn.getState().set(['stale'])
+    await loadMcpSignIn(new FakeRpc())
+    expect(useMcpSignIn.getState().servers).toEqual([])
+  })
+
+  it('Sign in sends the browser to the provider', async () => {
+    const assign = vi.spyOn(mcpSignInRedirect, 'assign').mockImplementation(() => {})
+    const rpc = new FakeRpc().handle('mcp.oauth.start', {
+      connected: false,
+      authorizationRequired: true,
+      authorizationUrl: 'https://auth.example/authorize?state=s1',
+    })
+    const outcome = await startMcpSignIn(rpc, 'linear', 'http://127.0.0.1/mcp/oauth/callback')
+    expect(outcome).toBe('redirected')
+    expect(rpc.callsTo('mcp.oauth.start')).toEqual([
+      { name: 'linear', redirectUri: 'http://127.0.0.1/mcp/oauth/callback' },
+    ])
+    expect(assign).toHaveBeenCalledWith('https://auth.example/authorize?state=s1')
+  })
+
+  it('a saved session connects at once and the issue goes away', async () => {
+    useMcpSignIn.getState().set(['linear'])
+    const assign = vi.spyOn(mcpSignInRedirect, 'assign').mockImplementation(() => {})
+    const rpc = new FakeRpc()
+      .handle('mcp.oauth.start', { connected: true, authorizationRequired: false, tools: [] })
+      .handle('mcp.status', {
+        enabled: true,
+        servers: [{ name: 'linear', oauth: true, authenticated: true, connected: true }],
+      })
+    expect(await startMcpSignIn(rpc, 'linear', 'http://x/cb')).toBe('connected')
+    expect(assign).not.toHaveBeenCalled()
+    expect(useMcpSignIn.getState().servers).toEqual([])
+  })
+
+  it('says so when the server returns no sign-in page', async () => {
+    const rpc = new FakeRpc().handle('mcp.oauth.start', { connected: false })
+    await expect(startMcpSignIn(rpc, 'linear', 'http://x/cb')).rejects.toThrow(
+      'did not return a sign-in page',
+    )
   })
 })

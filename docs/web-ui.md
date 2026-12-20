@@ -465,17 +465,32 @@ announced to screen readers:
   liquidity changes, DCA plans, price triggers, brackets), whoever asked, with
   the same card as in the chat and **Open session**. A multisend is one item:
   one decision covers every transfer.
+- **Channel access**: people who messaged a Telegram channel, or a Discord,
+  Slack or MS Teams channel with `pairing_enabled`, and are waiting to be let
+  in (`channels.pairing.list`), oldest first. Each row shows the sender's
+  handle or name (as plain text), the channel, the sender id and when the
+  request expires, with **Approve** (`channels.pairing.approve`) and **Deny**
+  (`channels.pairing.deny`). Deny asks for confirmation first: the sender has
+  to write again to get a new request. The same requests are listed in
+  Settings › Channels.
 - **Finished work**: subagent and coding-agent runs that ended (done or
   failed) in the last 7 days and that you have not read, newest first, each
   with the start of its last reply (shown as plain text: it is the agent's
   own), **Open session**, **Open parent** and **Mark read**.
 - **Scheduled runs**: cron runs that failed, or that were held back for a
   used-up subscription window ("Held back: quota"), with the error or the
-  summary and **Mark read**.
+  summary, **Open job** and **Mark read**. **Open job** goes to
+  `/automations?job=<id>`, which marks that job in the list and opens its run
+  history; a job that no longer exists is reported in a toast and the page
+  shows as usual.
 - **Runtime issues**, typed from `doctor.status` findings and the connection
   state: `gateway_unreachable`, `auth_failed`, `protocol_mismatch`,
   `model_auth_required`, `rate_limited`, `channel_terminal`, `safe_mode`,
-  `update_failed` and `doctor_warning`. Each offers the actions that fit it:
+  `update_failed` and `doctor_warning`, plus `mcp_auth` from `mcp.status`: an
+  enabled OAuth MCP server that is not signed in ("Sign in to <name>"), with
+  **Sign in** (`mcp.oauth.start`, which opens the provider's sign-in page and
+  returns through `/mcp/oauth/callback`) and a link to Settings › MCP. It
+  leaves the inbox once the server is signed in. Each offers the actions that fit it:
   the doctor's fix steps in place (each command with a copy button), a jump
   to the right settings screen,
   **Retry connection**, and **Dismiss** (for this browser session only).
@@ -503,6 +518,15 @@ browser and device connected to the gateway (`activity.mark_read`); the read
 marks are kept in the gateway's database. Approvals and questions cannot be
 marked read: they leave when they are answered. The rail badge counts all of
 them.
+
+Pairing requests are read on every connect and again when the gateway sends
+`activity.changed` with the reason `pairing`, which it does when a request
+arrives and when one is approved or denied through the gateway (the console,
+Settings, another connected client). A request answered with
+`agentos channels pairing` from a separate process shows as answered on the
+next connect or **Re-check**. MCP servers waiting for a sign-in are read
+from `mcp.status` on every connect and each time the doctor report is re-read
+(every two minutes); **Re-check** reads both at once. Neither adds a timer.
 
 Each row carries one of five state glyphs that the session list uses too:
 **working** (a breathing dot), **needs you** (a raised hand), **done** (a

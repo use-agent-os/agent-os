@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Bot,
   CalendarClock,
+  Check,
   CheckCheck,
   ChevronDown,
   ClipboardCheck,
@@ -10,9 +11,13 @@ import {
   CloudOff,
   Copy,
   Info,
+  KeyRound,
+  Loader2,
   MessageCircleQuestion,
   RefreshCw,
   ShieldAlert,
+  UserPlus,
+  X,
 } from 'lucide-react'
 import { useId, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
@@ -26,7 +31,11 @@ import { markActivityRead } from '@/lib/activity-sync'
 import { composeAskAnswer, type AskQuestion } from '@/lib/ask-questions'
 import type { AttentionItem, AttentionKind } from '@/lib/attention-inbox'
 import { copyWithFallback } from '@/lib/clipboard'
+import { controlPath } from '@/lib/control-base'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
+import { loadMcpSignIn, startMcpSignIn } from '@/lib/mcp-sign-in'
+import type { PairingRequest } from '@/lib/pairing-requests'
+import { loadPairingRequests, resolvePairingRequest } from '@/lib/pairing-sync'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import {
   useDismissedIssues,
@@ -38,6 +47,16 @@ import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { useAttentionInbox } from '@/lib/useAttentionInbox'
 import { cn } from '@/lib/utils'
 import { approvalCommand, approvalMonitor, permissionSourceHint } from '@/services/approval-monitor'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/web/components/ui/alert-dialog'
 import { Badge } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
 import { Input } from '@/web/components/ui/input'
@@ -68,8 +87,23 @@ import '@/web/styles/page-inbox.css'
 // that expand in place; the first row of a group starts open, so the newest
 // decision is one click away. Approvals with the same command are grouped and
 // every occurrence keeps its own decisions; `ask_user` questions are answered
-// by sending the composed answer as the session's next message; runtime
-// issues carry their own actions. A resolved row folds away.
+// by sending the composed answer as the session's next message; channel
+// pairing requests are approved or denied (after a confirmation) in place;
+// runtime issues carry their own actions (an MCP server waiting for a
+// sign-in offers Sign in). A resolved row folds away.
+
+/** Platform names for the pairing channel types (product names: not translated). */
+const PAIRING_PLATFORMS: Record<string, string> = {
+  telegram: 'Telegram',
+  discord: 'Discord',
+  slack: 'Slack',
+  msteams: 'MS Teams',
+}
+
+/** Where a scheduled run's job is shown: the Automations page, with that job open. */
+export function automationJobPath(jobId: string | undefined): string {
+  return jobId ? `/automations?job=${encodeURIComponent(jobId)}` : '/automations'
+}
 
 /** Where a runtime issue's "Open settings" lands; null when there is no such page. */
 function settingsPath(target: SettingsTarget | undefined): string | null {
@@ -130,6 +164,13 @@ const GROUPS: readonly {
     title: () => t('webSetup.inboxTitle'),
     hint: () => t('webSetup.inboxHint'),
     icon: <ClipboardCheck />,
+    tone: 'warn',
+  },
+  {
+    kind: 'pairing',
+    title: () => t('webActivity.pairingGroup'),
+    hint: () => t('webActivity.pairingGroupHint'),
+    icon: <UserPlus />,
     tone: 'warn',
   },
   {
@@ -379,6 +420,139 @@ function SetupItem({ item, open, onToggle }: RowProps) {
   )
 }
 
+/**
+ * Someone asking to message a pairing channel. Approve lets them in at once;
+ * Deny asks first, since the sender has to write again to get a new request.
+ * The sender's name is their own text: shown as data, never markup.
+ */
+function PairingItem({
+  item,
+  request,
+  answer,
+  open,
+  onToggle,
+}: RowProps & { request: PairingRequest; answer: Gate }) {
+  const rpc = useRpc()
+  const [busy, setBusy] = useState<'approve' | 'deny' | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const name = item.title
+  const platform = PAIRING_PLATFORMS[request.channelType] ?? t('webActivity.pairingPlatformOther')
+  const expires =
+    request.expiresAt !== null
+      ? new Intl.DateTimeFormat(getLocale(), { hour: '2-digit', minute: '2-digit' }).format(
+          new Date(request.expiresAt),
+        )
+      : null
+
+  const decide = async (approved: boolean) => {
+    if (busy) return
+    setBusy(approved ? 'approve' : 'deny')
+    setError(null)
+    try {
+      await resolvePairingRequest(rpc, request, approved)
+      toast.success(
+        approved
+          ? t('webActivity.pairingApproved', { name, channel: request.channel })
+          : t('webActivity.pairingDenied', { name }),
+      )
+    } catch (e) {
+      setError(t('webActivity.pairingFailed', { message: errorText(e) }))
+    } finally {
+      setBusy(null)
+      setConfirming(false)
+    }
+  }
+
+  return (
+    <ItemRow
+      item={item}
+      icon={<UserPlus />}
+      kind={t('webActivity.pairingKind', { platform })}
+      tone="warn"
+      state="needs_you"
+      preview={t('webActivity.pairingPreview', { channel: request.channel })}
+      open={open}
+      onToggle={onToggle}
+    >
+      <p className="text-pretty break-words text-text-muted">
+        {t('webActivity.pairingBody', { name, channel: request.channel })}
+      </p>
+      <p className="flex flex-wrap gap-x-3 gap-y-1 text-small text-text-muted">
+        <span className="font-mono">
+          {t('webActivity.pairingSender', { id: request.senderId })}
+        </span>
+        {request.displayName && request.displayName !== name ? (
+          <span>{request.displayName}</span>
+        ) : null}
+        {expires ? <span>{t('webActivity.pairingExpires', { time: expires })}</span> : null}
+      </p>
+      {error ? (
+        <p role="alert" className="text-small text-danger">
+          {error}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={answer.disabled || busy !== null}
+          onClick={() => void decide(true)}
+        >
+          {busy === 'approve' ? <Loader2 className="animate-spin" /> : <Check />}
+          {t('webActivity.pairingApprove')}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          className="text-danger hover:bg-danger/10"
+          disabled={answer.disabled || busy !== null}
+          onClick={() => setConfirming(true)}
+        >
+          <X />
+          {t('webActivity.pairingDeny')}
+        </Button>
+        {answer.reason ? <span className="text-small text-text-muted">{answer.reason}</span> : null}
+        <Link
+          to="/settings/channels"
+          className="target inline-flex items-center text-small text-accent underline-offset-2 hover:underline"
+        >
+          {t('webActivity.pairingSettings')}
+        </Link>
+      </div>
+      <AlertDialog
+        open={confirming}
+        onOpenChange={(next) => !next && !busy && setConfirming(false)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('webActivity.pairingDenyTitle', { name })}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('webActivity.pairingDenyBody', { channel: request.channel })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy !== null}>
+              {t('webActivity.pairingCancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              destructive
+              disabled={busy !== null}
+              onClick={(e) => {
+                e.preventDefault()
+                void decide(false)
+              }}
+            >
+              {busy === 'deny' ? <Loader2 className="animate-spin" /> : null}
+              {t('webActivity.pairingDenyConfirm')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </ItemRow>
+  )
+}
+
 function QuestionItem({ item, answer, open, onToggle }: RowProps & { answer: Gate }) {
   const rpc = useRpc()
   const questions: AskQuestion[] = item.questions ?? []
@@ -507,14 +681,42 @@ function QuestionItem({ item, answer, open, onToggle }: RowProps & { answer: Gat
   )
 }
 
-function IssueItem({ item, issue, open, onToggle }: RowProps & { issue: RuntimeIssue }) {
+function IssueItem({
+  item,
+  issue,
+  answer,
+  open,
+  onToggle,
+}: RowProps & { issue: RuntimeIssue; answer: Gate }) {
+  const rpc = useRpc()
   const navigate = useNavigate()
   const retry = useRuntimeSignals((s) => s.retry)
   const dismiss = useDismissedIssues((s) => s.dismiss)
   const [stepsOpen, setStepsOpen] = useState(false)
+  const [signingIn, setSigningIn] = useState(false)
+
+  const signIn = async (server: string) => {
+    if (signingIn) return
+    setSigningIn(true)
+    try {
+      const outcome = await startMcpSignIn(
+        rpc,
+        server,
+        `${window.location.origin}${controlPath('/mcp/oauth/callback')}`,
+      )
+      if (outcome === 'connected') toast.success(t('webActivity.mcpSignedIn', { name: server }))
+    } catch (e) {
+      toast.error(t('webActivity.mcpSignInFailed', { message: errorText(e) }))
+    } finally {
+      setSigningIn(false)
+    }
+  }
 
   const run = (action: IssueAction) => {
     switch (action.kind) {
+      case 'mcp_sign_in':
+        if (action.server) void signIn(action.server)
+        return
       case 'retry_connection':
         retry()
         return
@@ -594,19 +796,40 @@ function IssueItem({ item, issue, open, onToggle }: RowProps & { issue: RuntimeI
         </ol>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        {actions.map((a) => (
-          <Button
-            key={a.kind}
-            size="sm"
-            variant={a.kind === 'dismiss' ? 'ghost' : 'outline'}
-            aria-expanded={
-              a.kind === 'open_fix_steps' && issue.fixSteps.length > 0 ? stepsOpen : undefined
-            }
-            onClick={() => run(a)}
+        {actions.map((a) =>
+          a.kind === 'mcp_sign_in' ? (
+            <Button
+              key={a.kind}
+              size="sm"
+              variant="primary"
+              disabled={answer.disabled || signingIn}
+              onClick={() => run(a)}
+            >
+              {signingIn ? <Loader2 className="animate-spin" /> : <KeyRound />}
+              {a.label}
+            </Button>
+          ) : (
+            <Button
+              key={a.kind}
+              size="sm"
+              variant={a.kind === 'dismiss' ? 'ghost' : 'outline'}
+              aria-expanded={
+                a.kind === 'open_fix_steps' && issue.fixSteps.length > 0 ? stepsOpen : undefined
+              }
+              onClick={() => run(a)}
+            >
+              {a.label}
+            </Button>
+          ),
+        )}
+        {issue.kind === 'mcp_auth' ? (
+          <Link
+            to="/settings/mcp"
+            className="target inline-flex items-center text-small text-accent underline-offset-2 hover:underline"
           >
-            {a.label}
-          </Button>
-        ))}
+            {t('webActivity.mcpSettings')}
+          </Link>
+        ) : null}
         {issue.fixSteps.length > 0 ? (
           <Link
             to="/settings/health"
@@ -681,9 +904,14 @@ function ActivityRowItem({ item, open, onToggle }: RowProps) {
           <Button size="sm" onClick={() => open_(activity.sessionKey)}>
             {t('webActivity.openSession')}
           </Button>
-        ) : !child ? (
-          <Button size="sm" variant="outline" onClick={() => navigate('/automations')}>
-            {t('webActivity.openJobs')}
+        ) : null}
+        {!child && (activity.jobId || !activity.sessionKey) ? (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => navigate(automationJobPath(activity.jobId))}
+          >
+            {activity.jobId ? t('webActivity.openJob') : t('webActivity.openJobs')}
           </Button>
         ) : null}
         {child && activity.parentKey ? (
@@ -801,7 +1029,7 @@ export function InboxPage() {
     setRechecking(true)
     try {
       refresh()
-      await approvalMonitor.pollNow()
+      await Promise.all([approvalMonitor.pollNow(), loadPairingRequests(rpc), loadMcpSignIn(rpc)])
     } finally {
       setRechecking(false)
     }
@@ -836,11 +1064,23 @@ export function InboxPage() {
       return <ApprovalItem item={item} highlight={highlight} open={open} onToggle={onToggle} />
     if (item.kind === 'trade') return <TradeItem item={item} open={open} onToggle={onToggle} />
     if (item.kind === 'setup') return <SetupItem item={item} open={open} onToggle={onToggle} />
+    if (item.kind === 'pairing' && item.pairing)
+      return (
+        <PairingItem
+          item={item}
+          request={item.pairing}
+          answer={answer}
+          open={open}
+          onToggle={onToggle}
+        />
+      )
     if (item.kind === 'question')
       return <QuestionItem item={item} answer={answer} open={open} onToggle={onToggle} />
     if (item.activity) return <ActivityRowItem item={item} open={open} onToggle={onToggle} />
     if (item.issue)
-      return <IssueItem item={item} issue={item.issue} open={open} onToggle={onToggle} />
+      return (
+        <IssueItem item={item} issue={item.issue} answer={answer} open={open} onToggle={onToggle} />
+      )
     return null
   }
 

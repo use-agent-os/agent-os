@@ -1,6 +1,8 @@
 // Shared harness for the web shell's tests: the real route tree under a
 // FakeRpc that answers the shell's list calls.
 import { useActivityInbox } from '@/lib/activity-inbox'
+import { usePairingRequests } from '@/lib/pairing-requests'
+import { useMcpSignIn } from '@/lib/runtime-issues'
 import { useApprovals } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { webRoutes } from '@/web/app/WebApp'
@@ -53,6 +55,8 @@ export function resetShellState(): void {
   resetShellForTests()
   useApprovals.getState().clear()
   useActivityInbox.getState().reset()
+  usePairingRequests.getState().reset()
+  useMcpSignIn.getState().set([])
   useProvisionalSessions.setState({ rows: [] })
   useConnection.getState().setState('connected')
 }

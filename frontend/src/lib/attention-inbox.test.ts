@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { attentionCount, buildAttentionItems, fingerprint } from './attention-inbox'
+import type { ActivityItem } from './activity-inbox'
 import type { PendingQuestion } from './pending-questions'
 import type { RuntimeIssue } from './runtime-issues'
 import type { Approval } from '@/services/approval-monitor'
@@ -139,5 +140,126 @@ describe('buildAttentionItems', () => {
     })
     expect(JSON.stringify(items[1]!.title)).not.toContain('IGNORE')
     expect(attentionCount(items)).toBe(4)
+  })
+})
+
+describe('pairing requests in the attention inbox', () => {
+  const pairing = (senderId: string, createdAt: number, username = '') => ({
+    id: `pairing:tg:${senderId}`,
+    channel: 'tg',
+    channelType: 'telegram',
+    senderId,
+    username,
+    displayName: `User ${senderId}`,
+    createdAt,
+    expiresAt: createdAt + 3_600_000,
+  })
+
+  it('lists each sender as its own item, after setups and before questions', () => {
+    const items = buildAttentionItems({
+      approvals: [approval('a1', 'agent:main:main')],
+      questions: [question('agent:main:main')],
+      issues: [issue('issue:x', 'warn')],
+      setups: [makeProposal()],
+      pairings: [pairing('43', 2_000), pairing('42', 1_000, 'alice')],
+    })
+    expect(items.map((i) => i.kind)).toEqual([
+      'approval',
+      'setup',
+      'pairing',
+      'pairing',
+      'question',
+      'issue',
+    ])
+    // Oldest request first; the title is the sender's handle, else their name.
+    expect(items[2]).toMatchObject({ id: 'pairing:tg:42', title: '@alice', detail: 'tg' })
+    expect(items[3]).toMatchObject({ id: 'pairing:tg:43', title: 'User 43' })
+    expect(items[2]!.pairing?.senderId).toBe('42')
+    expect(attentionCount(items)).toBe(6)
+  })
+
+  it('leaves the other kinds exactly as before when there are none', () => {
+    const base = {
+      approvals: [approval('a1', 'agent:main:main')],
+      questions: [question('agent:main:main')],
+      issues: [issue('issue:x', 'error')],
+    }
+    expect(buildAttentionItems({ ...base, pairings: [] })).toEqual(buildAttentionItems(base))
+  })
+})
+
+describe('attention inbox order across every kind', () => {
+  const activity = (
+    id: string,
+    kind: 'child' | 'cron',
+    state: ActivityItem['state'],
+    createdAt: number,
+  ): ActivityItem => ({
+    id,
+    kind,
+    state,
+    needsInput: false,
+    read: false,
+    createdAt,
+    sessionKey: kind === 'child' ? `agent:main:subagent:${id}` : null,
+    title: id,
+    preview: '',
+  })
+  const mcpAuth: RuntimeIssue = {
+    ...issue('issue:mcp_auth:linear', 'warn'),
+    kind: 'mcp_auth',
+  }
+
+  it('keeps the existing kinds in their order, with pairing between setups and questions', () => {
+    const items = buildAttentionItems({
+      approvals: [approval('a1', 'agent:main:main')],
+      questions: [question('agent:main:main')],
+      // Input order is shuffled on purpose: the ranking decides.
+      issues: [issue('issue:warn', 'warn'), mcpAuth, issue('issue:error', 'error')],
+      setups: [makeProposal()],
+      pairings: [
+        {
+          id: 'pairing:tg:42',
+          channel: 'tg',
+          channelType: 'telegram',
+          senderId: '42',
+          username: 'alice',
+          displayName: '',
+          createdAt: 1_000,
+          expiresAt: 3_601_000,
+        },
+      ],
+      activity: [
+        activity('cron:r1', 'cron', 'failed', 2_000),
+        activity('child:old', 'child', 'done', 1_000),
+        activity('child:new', 'child', 'failed', 3_000),
+      ],
+    })
+    expect(items.map((i) => i.id.split(':').slice(0, 2).join(':'))).toEqual([
+      expect.stringMatching(/^approval:/),
+      expect.stringMatching(/^setup:/),
+      'pairing:tg',
+      expect.stringMatching(/^question:/),
+      // Finished work newest first, then scheduled runs.
+      'child:new',
+      'child:old',
+      'cron:r1',
+      // Issues: errors before warnings, input order within a severity.
+      'issue:error',
+      'issue:warn',
+      'issue:mcp_auth',
+    ])
+    expect(items.map((i) => i.kind)).toEqual([
+      'approval',
+      'setup',
+      'pairing',
+      'question',
+      'child',
+      'child',
+      'cron',
+      'issue',
+      'issue',
+      'issue',
+    ])
   })
 })
