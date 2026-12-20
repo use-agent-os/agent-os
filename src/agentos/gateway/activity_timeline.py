@@ -12,7 +12,9 @@ gateway already stores; there is no event store of its own:
 * ``subagent``: a subagent or coding-agent session this session spawned; in
   the runtime-wide view, a child's run (``run_kind`` subagent or acp).
 * ``compaction``: the session's transcript was compacted (counts only).
-* ``approval``: a prompt that waits for the operator.
+* ``approval``: a prompt that waits for the operator. Pending approvals
+  (at most 200 of the view's) come first, before every other event and
+  whatever their time, so a page never hides one behind older history.
 
 An event carries no free text an agent, a tool or a person wrote: never a
 message, a tool's arguments or result, a command, a path, an error message, a
@@ -37,7 +39,7 @@ the pages after it. A compaction moves rows between the live and the archived
 transcript: one that happens while a client pages can leave the older pages
 out of order or short until the client reads them again from the top.
 
-Sources are merged by time. A source that walked its read budget
+Sources are merged by time, after the pending approvals. A source that walked its read budget
 (``MAX_READS_PER_SOURCE`` reads) without an event of the chosen kinds holds
 the page back only at the time of the last row it read: events of other
 sources newer than that are still listed, and the page then stops with
@@ -542,6 +544,8 @@ class _Source:
     top_row: Position | None = None
     reads: int = 0
     consumed: Position | None = None
+    #: Listed before every other source, whatever its time (pending approvals).
+    pinned: bool = False
 
     async def fill(self, start: Position | None, n: int) -> None:
         """Read the next rows into the buffer, newest event first."""
@@ -578,9 +582,11 @@ def _static_source(name: str, events: list[_Event]) -> _Source:
         name, len(events[0].pos) - 1 if events else 2, _read, lambda r: (), lambda r: []
     )
     source.buffer = sorted(events, key=lambda e: e.pos, reverse=True)
-    source.top_row = source.buffer[0].pos[:-1] if source.buffer else None
+    # No ``top_row``: a pinned source is always shown first, so a page never
+    # ends with its events read but none of them shown.
     source.exhausted = True
     source.reads = MAX_READS_PER_SOURCE
+    source.pinned = True
     return source
 
 
@@ -615,8 +621,10 @@ async def _merge(
         if not ready:
             truncated = bool(stalled)
             break
-        pick = max(ready, key=lambda s: s.buffer[0].order)
-        if bound is not None and pick.buffer[0].order[0] < bound:
+        # What waits for the operator comes first, however old it is.
+        pinned = [s for s in ready if s.pinned]
+        pick = max(pinned or ready, key=lambda s: s.buffer[0].order)
+        if not pick.pinned and bound is not None and pick.buffer[0].order[0] < bound:
             truncated = True
             break
         event = pick.buffer.pop(0)

@@ -627,6 +627,117 @@ async def test_heartbeats_do_not_hide_a_pending_approval(mgr: SessionManager) ->
     assert ids == [f"approval:exec:{approval}", "task:t2", "task:t1", "task:t0"]
 
 
+async def test_a_pending_approval_leads_page_one_whatever_its_age(mgr: SessionManager) -> None:
+    """Hours of heartbeat runs newer than a prompt that waits: the prompt is still on page 1."""
+    import time
+
+    await mgr.create(MAIN, agent_id="main")
+    approval = get_approval_queue().request(
+        namespace="exec",
+        params={"toolName": "exec_command", "command": COMMAND, "sessionKey": MAIN},
+    )
+    now = int(time.time() * 1000)
+    for n in range(320):
+        await _task(
+            mgr,
+            OTHER,
+            f"hb{n:03}",
+            start=now + 1_000 + n * 1_000,
+            end=now + 1_000 + n * 1_000 + 10,
+            run_kind=run_kinds.HEARTBEAT,
+        )
+    await _task(mgr, MAIN, "late", start=now + 900_000, end=now + 900_100)
+    first = await _ok(_console(mgr), {"limit": 100})
+    assert [e["id"] for e in first["events"]][0] == f"approval:exec:{approval}"
+    # One session's own approval leads its page too, ahead of newer turns.
+    session = await _ok(_console(mgr), {"sessionKey": MAIN, "limit": 1})
+    assert [e["id"] for e in session["events"]] == [f"approval:exec:{approval}"]
+    rest = await _all_pages(
+        _console(mgr), {"sessionKey": MAIN, "limit": 1, "before": session["nextCursor"]}
+    )
+    assert rest == ["turn:late:end", "turn:late:start"]
+
+
+def _ts_of(page_events: list[dict[str, Any]]) -> list[int]:
+    return [int(e["ts"]) for e in page_events]
+
+
+async def _pages(ctx: RpcContext, params: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    pages: list[list[dict[str, Any]]] = []
+    cursor: str | None = None
+    for _ in range(60):
+        page = await _ok(ctx, {**params, **({"before": cursor} if cursor else {})})
+        pages.append(page["events"])
+        cursor = page["nextCursor"]
+        if cursor is None:
+            return pages
+    raise AssertionError("paging did not end")
+
+
+async def test_a_stalled_source_holds_older_events_of_others_back(mgr: SessionManager) -> None:
+    """Below a stalled stretch may lie an event newer than another source's head.
+
+    Live transcript: 40 chat rows (ts 9 000+), under them a tool call at 8 500.
+    Archived transcript: 40 chat rows (ts 7 000+), under them a tool call at 6 500.
+    Tasks: one turn at 8 000 to 8 100. With limit 10 each transcript source
+    stalls on page 1; the turn, older than the live source's last row read,
+    must wait, so no page lists an event newer than one an earlier page listed.
+    """
+    await mgr.create(MAIN, agent_id="main")
+    await _archived_row(mgr, MAIN, 6_500, _tool_segments(("old", "exec_command", False)))
+    for n in range(40):
+        await _archived_row(mgr, MAIN, 7_000 + n, [])
+    await _row(mgr, MAIN, 8_500, _tool_segments(("mid", "exec_command", False)))
+    for n in range(40):
+        await _row(mgr, MAIN, 9_000 + n, role="user")
+    await _task(mgr, MAIN, "turn", start=8_000, end=8_100)
+    pages = await _pages(
+        _console(mgr), {"sessionKey": MAIN, "kinds": ["tool", "turn"], "limit": 10}
+    )
+    flat = [ts for page in pages for ts in _ts_of(page)]
+    assert flat == sorted(flat, reverse=True), flat
+    assert flat == [8_500, 8_100, 8_000, 6_500]
+
+
+async def test_a_source_buffered_on_several_rows_loses_none(mgr: SessionManager) -> None:
+    """limit 1: the transcript's two rows of tool calls are read but not shown on page 1."""
+    await mgr.create(MAIN, agent_id="main")
+    await _row(mgr, MAIN, 1_000, _tool_segments(("a", "exec_command", False)))
+    await _row(
+        mgr, MAIN, 2_000, _tool_segments(("b", "read_file", False), ("c", "edit_file", False))
+    )
+    await _task(mgr, MAIN, "turn", start=9_000, end=9_100)
+    params: dict[str, Any] = {"sessionKey": MAIN, "kinds": ["tool", "turn"]}
+    everything = [e["id"] for e in (await _ok(_console(mgr), {**params, "limit": 200}))["events"]]
+    assert await _all_pages(_console(mgr), {**params, "limit": 1}) == everything
+    assert len(everything) == 5
+
+
+async def test_an_approval_written_between_pages_is_not_on_the_next(mgr: SessionManager) -> None:
+    await mgr.create(MAIN, agent_id="main")
+    queue = get_approval_queue()
+    older = queue.request(namespace="exec", params={"toolName": "x", "sessionKey": MAIN})
+    newer = queue.request(namespace="exec", params={"toolName": "x", "sessionKey": MAIN})
+    params: dict[str, Any] = {"sessionKey": MAIN, "kinds": ["approval"], "limit": 1}
+    first = await _ok(_console(mgr), params)
+    shown = first["events"][0]["id"]
+    late = queue.request(namespace="exec", params={"toolName": "x", "sessionKey": MAIN})
+    rest = await _all_pages(_console(mgr), {**params, "before": first["nextCursor"]})
+    assert f"approval:exec:{late}" not in rest
+    assert sorted([shown, *rest]) == sorted([f"approval:exec:{older}", f"approval:exec:{newer}"])
+
+
+async def test_a_registry_that_cannot_answer_names_no_tool(mgr: SessionManager) -> None:
+    await mgr.create(MAIN, agent_id="main")
+    await _row(mgr, MAIN, 1_000, _tool_segments(("a", "exec_command", False)))
+    ctx = _console(mgr)
+    ctx.tool_registry = SimpleNamespace()  # no ``get``
+    page = await _ok(ctx, {"sessionKey": MAIN, "kinds": ["tool"]})
+    assert [(e["title"], e["ref"].get("unnamed")) for e in page["events"]] == [
+        (None, "unregistered")
+    ]
+
+
 async def test_a_row_written_after_a_page_is_not_on_the_next_one(mgr: SessionManager) -> None:
     """A source the first page read but showed nothing of keeps its place."""
     await mgr.create(MAIN, agent_id="main")
