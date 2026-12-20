@@ -935,6 +935,55 @@ after the diff changes, and show the note as outdated when it cannot. `text`
 is 1 to 4000 characters; unknown keys are dropped. Deleting a session deletes
 its notes.
 
+### Activity timeline (`activity.timeline`)
+
+What happened, the latest first, built from what the gateway already stores
+(the task ledger, transcript rows, child sessions, compaction records and the
+approval queue); there is no event store of its own. The operator's own view:
+a connection the gateway recognises as an agent's is refused
+(`activity.operator_required`, with the binding in `details`), and one
+session's view also goes through the session read check. A channel connection
+is refused. A paired
+device and a browser's passkey session read it without a signature.
+WebSocket only.
+
+Params: `sessionKey` (one session; without it, every session), `kinds` (any
+of `turn`, `tool`, `subagent`, `cron`, `compaction`, `error`, `approval`;
+default all the view lists), `limit` (default 100, at most 200) and `before`
+(the `nextCursor` of the previous page). Answer: `{events, nextCursor,
+truncated, now}`.
+
+An event is `{id, ts, kind, sessionKey, title, state, ref}`; `ts` and `now`
+are epoch milliseconds, `state` is `queued`, `running`, `done`, `failed`,
+`cancelled`, `needs_you` or `unknown`:
+
+- `turn` / `cron`: a turn's start and, once it ended, its end (`ref.phase`,
+  `ref.taskId`, `ref.runKind`, `ref.durationMs`); `cron` for a turn a schedule
+  started. Across sessions, one event per turn at its last change.
+- `error`: a turn that failed; `title` is its exception class.
+- `tool` (one session only): a tool call and whether it worked; `title` is the
+  tool's registered name, or `null` for a coding-agent (ACP) session and any
+  name that is not an identifier.
+- `subagent`: a session this one spawned (`ref.childSessionKey`,
+  `ref.childKind`: `subagent` / `acp`, `ref.agentId`); across sessions, a
+  child's run.
+- `compaction` (one session only): `ref.removed`, `ref.kept`,
+  `ref.tokensBefore`, `ref.tokensAfter`; `title` is the trigger.
+- `approval`: a pending approval (`ref.approvalId`, `ref.namespace`); `title`
+  is the tool's name under the same rule as `tool`.
+
+No event carries a tool's arguments or result, a command, a path, a message,
+an error message, or a session or job name. Every read walks an existing index
+from where the previous page stopped and stops after a number of rows that
+follows `limit`, so a page costs the same however long the history is.
+`nextCursor` is opaque: pass it back unchanged with the same `sessionKey` and
+`kinds`; a cursor the method did not write is refused (`INVALID_REQUEST`).
+Rows written after the first page never appear in, or shift, older pages. A
+page that reached its read budget before `limit` events has `truncated: true`
+and still a cursor; `nextCursor` is `null` when there is nothing older.
+Answered approvals and scheduled runs that failed before a turn started are
+not listed.
+
 ### Environment variables (`env.*`)
 
 Control-surface only. Values never appear in a listing.

@@ -138,7 +138,8 @@ The console is chat-first. On screens wider than 768 px it has three columns:
   (with a badge counting approvals, trades, agent questions and runtime issues) and the
   status menu (connection state, theme, keyboard shortcuts, Settings).
 - **List pane**: the Sessions list or the Pages catalog. The catalog is a
-  compact list in two groups (Overview: Home, Usage, Trading, Inbox, Settings;
+  compact list in two groups (Overview: Home, Usage, Trading, Inbox,
+  Activity timeline, Settings;
   Work: Sessions, Scheduled jobs); Sessions shows the session count
   (with a live dot while one runs) and Inbox how many items wait. Arrow
   keys, Home and End move between its links. Activate the selected
@@ -250,6 +251,7 @@ deep links, through reload and browser history.
 | `/trading` | Trading (read-only, except on a paired browser). |
 | `/automations` | Scheduled jobs (cron). |
 | `/inbox` | Inbox. |
+| `/timeline` | Activity timeline: what happened, in order; `?session=<key>` for one session. |
 | `/settings` | Settings. |
 | `/settings/<section>` | One Settings section. |
 | `/mcp/oauth/callback` | Finishes MCP OAuth, then shows Settings › MCP. |
@@ -302,6 +304,7 @@ Chat is the center of the console; everything else is a page in the rail's
 | Trading | `/trading` | The trading engine's wallets, read-only: an overview (total value, 24h change, unrealized and realized PnL, gas, the allocation across tokens and each wallet with its networks), holdings with a price chart, orders, automations, the ledger history with PnL, the markets a token trades in, and liquidity positions as a list. **Automations** lists the DCA plans, price triggers and brackets of the shown wallets, grouped as needing approval, running, paused and finished (with a filter): a plan's next buy, budget, buys and average price; a trigger's or bracket's price lines, how far the price is from them and what it would move or moved; and the history of runs with the engine's reason and the transaction. A **Hide amounts** switch masks balances, values and PnL (prices stay visible) and is remembered in this browser. It says why nothing shows when trading is off, no vault exists, the vault is locked or there is no wallet, and where to change that. For most connections it has no fund-moving or state-changing actions: swaps, sends, approvals, order changes and every wallet or vault action stay in the desktop app and the CLI. On a **paired browser** (a gateway with `[auth.devices] mode = "required"`, see [remote access](remote-access.md#signed-requests)) it adds these: **Approve** and **Reject** on an order, recurring buy, trigger or bracket that waits for you, an **Unlock** form on the locked-vault screen, **Lock vault**, a **Trade** view with four tickets (Swap, Send, Bridge, Automate), controls on recurring buys, triggers and brackets, an **Allowances** view, hiding or showing a token in Holdings, actions on liquidity positions, and a **Wallets** view. Approve and Unlock open the signing sheet and ask the passkey (an approval after its terms were read back from the gateway and shown; the vault password is sent beside the signature, never inside it); Reject and Lock need no signature. **Swap** sells a token one wallet holds for another on the same network: pick what to sell and how much (**Max** keeps back gas when it is the network's own coin), search the token to buy by symbol, name or address (its full address is shown, and a token off the verified list is flagged), optionally type a slippage limit, and read the live price (estimate, the least you receive, rate, price impact, network fee, route), which refreshes every 15 seconds. The swap carries the figures you saw, so the gateway refuses it if the price got worse (the form says so and prices it again), and it is signed with the passkey: the sheet shows the request by token address and smallest unit, exactly as sent. A swap the daily cap would block is not offered. **Send** moves one token from one wallet to up to 20 addresses, each with its amount: an address must be a full `0x` address (names are not resolved), one of your own wallets is named, and the total may not pass the balance. The form stops, before anything is signed, on the zero address, on the wallet you are sending from, and on an address listed twice (the gateway refuses all three); an address that is the token's own contract is warned about and still sent if you go on. The signing sheet lists every address whole. **Bridge** moves ETH or the USD stablecoin (USDC on Base, USDG on Robinhood Chain) to the other network, into the same wallet, with a live price (estimate, least that arrives, fees, time, route); the request names what leaves and the least that may arrive (the figures of the price on screen, which the signing sheet shows), and the gateway refuses the bridge if it can no longer keep to them when it sends (the form says so and prices it again). **Allowances** lists what the shown wallets let other contracts spend (unlimited ones marked, with what is at risk) and **Revoke** sets one to zero. In **Holdings**, a row's hide button takes a token out of the portfolio and **Show hidden tokens** lists the hidden ones with a way back. Send, Bridge, Revoke and hide/show are each signed with the passkey. **Automate** sets up a standing order, which starts at once with no second approval: a recurring buy (token, dollars per buy, how often, and an end: a total cap, a number of buys, or both; optionally only below a price), a price trigger (sell part of a position, buy a token for a dollar amount, or only notify, when the price falls to, rises to, or for a sell trails from its peak by a percentage), or a bracket on a position (a take-profit line and a stop that is either a price or trailing, and the share to sell). A price is typed in dollars or as a move from the price now (`-10%`, `+15%`). Each of these that trades also has what it pays with or sells for: one of the wallet's own holdings on that network (its coin, or a verified token), starting on the network's USD stable, with its address shown; the request names that address, so the signing sheet does too. Left on "Not chosen", the request names none and the gateway uses the network's USDC (and refuses on a network that has none). In **Automations**, where the page goes once one is set up, a running or paused standing order has **Pause** or **Resume**, **Buy now** (recurring buy) or **Fire now** (a trigger; a bracket has one button per leg), and **Stop**, which asks first; a recurring buy also has **Edit** for the dollars per buy, the total cap and the interval, and sends only what changed. Pause and Stop need no signature; setting up, resuming, acting now and editing are signed with the passkey. In **Liquidity**, a Uniswap v4 position has **Collect fees** (when it has fees), **Remove** (the whole position) and, when one of your wallets owns it and it is not closed, **Add** (a deposit in dollars, into the same pool and range); a **New position** form opens one from a token found by search, optionally the token it is paired with and a fee tier (left open, the gateway picks the pool), a deposit in dollars, and a range (a percentage either side of the price, only above it, only below it, or the full range). Positions on other protocols are listed only. Each of these is signed with the passkey and only creates an order: the page moves to Orders, and nothing is sent until you approve that order there (a second signature). **Wallets** lists the vault's wallets with their whole addresses and does what the desktop's wallet sheet does: **Rename**, **Make primary**, **Export** (a keystore, or the private key itself, after the vault password; what comes back is shown in a read-only box with **Copy** and **Hide**, is taken off the screen after two minutes or when you leave the page, and is not kept once hidden; **Copy** puts it on the clipboard, which other apps can read and which Apple devices on the same account share), **Remove** for the ticked wallets (they are listed by address and the vault password is asked; at most 20 in one removal, since the signing sheet names each one whole, and their recurring buys, triggers and brackets end with them), **Create wallets** (one, or up to 30 at once; a batch's keys and recovery phrases can be shown once for the vault password), **Import wallets** (private keys one per line, up to 100, or a keystore file with its password; a batch reports by line number what it took), **Change the password**, and the **Unlock mode** (automatic or manual). Where no vault exists the page offers **Create the vault** (a password of at least 8 characters, typed twice; with no unlock mode chosen the gateway's own `[trading] unlock_mode` applies, which is automatic unless set to manual, and the signing sheet says so), and where the vault is empty it offers Create and Import. Each of these is signed with the passkey. A password or a key typed in these forms is sent beside the signature, never inside it, is cleared from the form as it is sent, and is not written to the browser's storage. Closing the sheet sends nothing. |
 | Scheduled jobs | `/automations` | What runs next and the next 24 hours as lanes, then scheduled jobs and their run health; create (blank or from a template), edit, run now, pause, delete, run history. |
 | Inbox | `/inbox` | Everything waiting on you, grouped into approvals, trades, agent questions and runtime issues, answered in place. |
+| Activity timeline | `/timeline` | What happened, the latest first, by day: turns started and ended, scheduled runs, errors, subagents and pending approvals across sessions; for one session (`?session=<key>`) also its tool calls and compactions. Filter by kind, load older events, live. See [Activity timeline](#activity-timeline). |
 
 **Home** shows today's tokens and spend (since local midnight) from the
 gateway's per-call usage records (`usage.daily`, see
@@ -680,6 +683,45 @@ so if closing the request afterwards failed.
 ![Get a code for an email approver](assets/setup-approvals/web-card-email-code-dark.png)
 
 ![A new team's diff: every agent block that sets a workspace stays open](assets/setup-approvals/web-card-team-sensitive-diff-open-dark.png)
+
+## Activity timeline
+
+**Activity timeline** (`/timeline`, in the Pages catalog's Overview group)
+lists what happened, the latest first, grouped by day (`activity.timeline`).
+Across sessions it shows turns starting and ending, scheduled runs, errors (a
+failed turn, with its exception class such as `ProviderError`), subagent and
+coding-agent runs, and approvals waiting for you; each event links to its
+session's own timeline, and an approval to the Inbox. Heartbeat and memory
+runs are left out.
+
+`/timeline?session=<key>` (a session's events link there) shows one session:
+its turns, each tool call it made with whether it worked, failed or is still
+running, the subagents and coding agents it started (each linking to its own
+timeline), its compactions (how many messages were summarized and the tokens
+before and after) and its errors and pending approvals. **Open chat** opens the
+session; **All sessions** goes back.
+
+An event names a tool by its registered identifier (`exec_command`) and
+nothing else: never its arguments, its result, a command, a path, a message,
+an error message or a session or job name. A coding agent's tool calls are
+shown unnamed ("Tool call"), because its harness names steps in free text.
+
+The kind toggles above the list narrow it (kept in the URL as `?kinds=`);
+turning the last one off shows them all. **Load older** reads the next page:
+a page can stop early when the rows it walked had nothing of the chosen kinds,
+and says so. Times are on the gateway's clock.
+
+Live: a session's timeline follows that session's stream and reads the
+loaded pages again when a turn, tool call, error, compaction or subagent
+changes it; the timeline across sessions does so on `activity.changed`,
+`approval.requested` / `approval.resolved`, `tasks.changed` and
+`sessions.changed`. A burst of changes is read once. The page is the
+operator's: a connection the gateway recognizes as an agent's is refused.
+
+Not covered: approval history (answered approvals are not kept with their
+time), scheduled runs that failed before a turn started (they are in the
+Inbox), tool calls and compactions across sessions (open a session for them),
+and the desktop app (web console only).
 
 ## Keyboard Shortcuts
 

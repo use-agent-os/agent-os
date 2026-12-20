@@ -14,7 +14,16 @@ export interface RouteHandle {
 }
 
 export type Destination =
-  'chat' | 'new' | 'home' | 'sessions' | 'usage' | 'trading' | 'automations' | 'inbox' | 'settings'
+  | 'chat'
+  | 'new'
+  | 'home'
+  | 'sessions'
+  | 'usage'
+  | 'trading'
+  | 'automations'
+  | 'inbox'
+  | 'timeline'
+  | 'settings'
 
 /** Redirect a legacy URL (by path and query) before rendering a current route. */
 function LegacyAware({ children }: { children: ReactNode }) {
@@ -51,6 +60,9 @@ const TradingPage = lazy(async () => ({
 }))
 const InboxPage = lazy(async () => ({
   default: (await import('@/web/features/inbox/InboxPage')).InboxPage,
+}))
+const TimelinePage = lazy(async () => ({
+  default: (await import('@/web/features/timeline/TimelinePage')).TimelinePage,
 }))
 const SessionsPage = lazy(async () => ({
   default: (await import('@/web/features/sessions/SessionsPage')).SessionsPage,
@@ -151,6 +163,14 @@ export const DESTINATION_ROUTES: RouteObject[] = [
     'webShell.pageInbox',
     <Lazy>
       <InboxPage />
+    </Lazy>,
+  ),
+  destination(
+    'timeline',
+    'timeline',
+    'webShell.pageTimeline',
+    <Lazy>
+      <TimelinePage />
     </Lazy>,
   ),
   destination(
