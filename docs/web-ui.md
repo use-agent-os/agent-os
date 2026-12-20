@@ -779,9 +779,11 @@ are loaded. Once the fresh pages reach that event, they go in front of the
 loaded pages, and events above their oldest one that they no longer list (a
 turn that changed, an approval that was answered) leave; the older pages
 stay. If they still do not reach it, only the fresh pages stay and **Load
-older** goes on from them. The page also reads the first page again when its
-tab is shown again (and not every loaded page on top of it); after a
-reconnect every loaded page is read again. While the tab is hidden it holds no subscription. The page is
+older** goes on from them. Either way the list is kept as pages of 100
+events, so a change adds a page only for a page's worth of news; a reconnect
+reads every page again (as many as the list on screen fills), and a change
+reads on at most that many. The page also reads the first page again when
+its tab is shown again (and not every loaded page on top of it). While the tab is hidden it holds no subscription. The page is
 the operator's: a connection the gateway recognizes as an agent's is refused.
 
 Not covered: approval history (answered approvals are not kept with their
@@ -792,7 +794,11 @@ call's time is its turn's transcript row's, and the tool calls of one round
 show as running until the whole round's results are written. Rows a
 compaction keeps are written again with the compaction's time, so their tool
 calls move to it; a compaction while you page can leave the older pages out
-of order or short until the page reads again from the top.
+of order or short until the page reads again from the top. One session's
+turns are listed in the order they were queued, which can differ slightly
+from their times (a turn queued behind another starts later); a live change
+can then leave out such a turn just below the fresh first page until the
+page is read again from the top.
 
 ## Keyboard Shortcuts
 

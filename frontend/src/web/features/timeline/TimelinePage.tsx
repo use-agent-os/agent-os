@@ -374,8 +374,15 @@ export function TimelinePage() {
       const head = await readLiveHead(
         queryClient.getQueryData<TimelineData>(key),
         fresh,
-        async (cursor) =>
-          readPage(await rpc.call('activity.timeline', timelineParams(session, shown, cursor))),
+        async (cursor) => {
+          // The view changed: stop reading on for the old one.
+          if (JSON.stringify(latest.current.queryKey) !== JSON.stringify(key)) {
+            throw new Error('the view changed')
+          }
+          return readPage(
+            await rpc.call('activity.timeline', timelineParams(session, shown, cursor)),
+          )
+        },
       )
       // The view changed meanwhile: its own read is under way.
       if (JSON.stringify(latest.current.queryKey) !== JSON.stringify(key)) return

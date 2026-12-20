@@ -473,6 +473,85 @@ describe('Activity timeline, live', () => {
     ])
   })
 
+  async function loadPages(rpc: FakeRpc, count: number): Promise<void> {
+    await opened('/timeline', rpc)
+    for (let n = 1; n < count; n++) {
+      await userEvent.click(screen.getByRole('button', { name: 'Load older' }))
+      await waitFor(() => expect(shownIds()).toHaveLength((n + 1) * 100))
+    }
+  }
+
+  it('adds no page per change, so a reconnect reads only the pages on screen', async () => {
+    let rows = turns(10_000)
+    const rpc = pagingRpc(() => rows)
+    await loadPages(rpc, 2)
+    // 30 changes that bring no news: turns on screen change and move up.
+    for (let n = 0; n < 30; n++) {
+      const moved = { ...rows[n * 3]!, ts: NOW + n }
+      rows = [moved, ...rows.filter((e) => e.id !== moved.id)]
+      act(() => rpc.emit('tasks.changed', { reasons: ['finished'] }))
+      await settle()
+      await waitFor(() => expect(shownIds()[0]).toBe(moved.id))
+    }
+    expect(shownIds()).toEqual(rows.slice(0, 200).map((e) => e.id))
+    let before = timelineCalls(rpc).length
+    act(() => rpc.emit('_hello'))
+    await settle()
+    await waitFor(() => expect(timelineCalls(rpc).length).toBe(before + 2))
+    await settle()
+    expect(timelineCalls(rpc).slice(before)).toEqual([
+      { limit: 100 },
+      { limit: 100, before: 'c100' },
+    ])
+    expect(shownIds()).toHaveLength(200)
+    // 30 new events: the list grows by 30, and only real news adds a page.
+    for (let n = 0; n < 30; n++) {
+      rows = [ev({ id: `turn:news${n}:end`, kind: 'turn', ts: NOW + 1_000 + n }), ...rows]
+      act(() => rpc.emit('tasks.changed', { reasons: ['finished'] }))
+      await settle()
+      await waitFor(() => expect(shownIds()).toHaveLength(201 + n))
+    }
+    before = timelineCalls(rpc).length
+    act(() => rpc.emit('_hello'))
+    await settle()
+    await waitFor(() => expect(timelineCalls(rpc).length).toBe(before + 3))
+    await settle()
+    expect(timelineCalls(rpc).length).toBe(before + 3) // 230 events on screen: three pages
+    await waitFor(() => expect(shownIds()).toEqual(rows.slice(0, 300).map((e) => e.id)))
+  })
+
+  it('stops reading on for a view that changed while it read', async () => {
+    let rows = turns(300)
+    let hold: Promise<void> | null = null
+    let release: () => void = () => {}
+    const paging = pagingRpc(() => rows)
+    const page = paging.handlers.get('activity.timeline')!
+    paging.handle('activity.timeline', async (params: Record<string, unknown>) => {
+      if (hold && params.before === 'c100' && params.kinds === undefined) await hold
+      return page(params)
+    })
+    await loadPages(paging, 3)
+    rows = [...turns(500, 1_000, NOW + 2_000_000), ...rows] // more news than three pages hold
+    hold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    act(() => paging.emit('tasks.changed', { reasons: ['finished'] }))
+    await settle()
+    await waitFor(() =>
+      expect(timelineCalls(paging).at(-1)).toEqual({ limit: 100, before: 'c100' }),
+    )
+    const held = timelineCalls(paging).length
+    await userEvent.click(screen.getByRole('button', { name: 'Turns' })) // the view changes
+    await act(async () => {
+      release()
+    })
+    await settle()
+    const readOn = timelineCalls(paging)
+      .slice(held)
+      .filter((p) => p.kinds === undefined)
+    expect(readOn).toEqual([])
+  })
+
   it('does not read every page again when the tab is focused after a while', async () => {
     const rpc = pagingRpc(() => turns(150))
     await twoPagesLoaded(rpc)

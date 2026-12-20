@@ -459,10 +459,37 @@ export function spliceLive(old: TimelineData | undefined, head: TimelinePage[]):
       return e.ts <= oldest
     }),
   }))
-  return {
-    pages: [...head, ...kept],
-    pageParams: [...params, last.nextCursor, ...old.pageParams.slice(1)],
+  return rechunk([...head, ...kept], head[0]!.offset)
+}
+
+/**
+ * *pages* as pages of ``PAGE_SIZE`` events again, in the same order, so a
+ * splice adds a page only for a page's worth of news: a reconnect (which reads
+ * every loaded page again) and the read-on bound then follow what is on
+ * screen. The last page keeps the last page's ``nextCursor`` (and a last page
+ * with no events stays, with its ``truncated``). TanStack v5 reads only
+ * ``pageParams[0]`` (a refetch starts from it and follows each fresh page's
+ * own cursor) and the last page's ``nextCursor``; the cursors in between
+ * stand for the end of the list.
+ */
+export function rechunk(pages: readonly TimelinePage[], offset: number): TimelineData {
+  const last = pages.at(-1)!
+  const events = flattenPages(pages)
+  const out: TimelinePage[] = []
+  for (let start = 0; start < events.length || out.length === 0; start += PAGE_SIZE) {
+    out.push({
+      events: events.slice(start, start + PAGE_SIZE),
+      nextCursor: last.nextCursor,
+      truncated: false,
+      offset,
+    })
   }
+  if (last.events.length === 0 && events.length > 0) {
+    out.push({ ...last, offset })
+  } else {
+    out[out.length - 1] = { ...out[out.length - 1]!, truncated: last.truncated }
+  }
+  return { pages: out, pageParams: out.map((_, i) => (i === 0 ? null : last.nextCursor)) }
 }
 
 /** The frames of a session's stream that change its timeline. */

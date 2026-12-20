@@ -8,6 +8,7 @@ import {
   headline,
   kindsFromSearch,
   readLiveHead,
+  type TimelineData,
   spliceLive,
   readPage,
   timelineErrorText,
@@ -223,6 +224,83 @@ describe('live pages', () => {
     const merged = spliceLive(old, head)
     expect(ids(merged)).toEqual(news.slice(0, 200).map((e) => e.id))
     expect(merged.pages.at(-1)!.nextCursor).toBe('c200')
+  })
+})
+
+describe('live pages over many changes', () => {
+  const turn = (id: string, ts: number) => ev({ id, kind: 'turn', ts })
+  /** The gateway's first pages of *rows*, `limit` 100, offset cursors. */
+  const gatewayPage = (rows: TimelineEvent[], start: number) => ({
+    events: rows.slice(start, start + 100),
+    nextCursor: start + 100 < rows.length ? `c${start + 100}` : null,
+    truncated: false,
+    offset: 0,
+  })
+  async function live(old: TimelineData, rows: TimelineEvent[]): Promise<TimelineData> {
+    const head = await readLiveHead(old, gatewayPage(rows, 0), async (cursor) =>
+      gatewayPage(rows, Number(cursor.slice(1))),
+    )
+    return spliceLive(old, head)
+  }
+  const shown = (data: TimelineData) => flattenPages(data.pages).map((e) => e.id)
+
+  it('adds no page per change: two pages and 20 new events stay two pages', async () => {
+    let rows = Array.from({ length: 150 }, (_, i) => turn(`e${i}`, 1_000_000 - i))
+    let data: TimelineData = {
+      pages: [gatewayPage(rows, 0), gatewayPage(rows, 100)],
+      pageParams: [null, 'c100'],
+    }
+    for (let n = 0; n < 20; n++) {
+      rows = [turn(`n${n}`, 2_000_000 + n), ...rows]
+      data = await live(data, rows)
+      expect(data.pages).toHaveLength(2)
+    }
+    expect(shown(data)).toEqual(rows.map((e) => e.id))
+    expect(data.pages.map((p) => p.events.length)).toEqual([100, 70])
+    expect(data.pages.at(-1)!.nextCursor).toBeNull()
+  })
+
+  it('keeps the page count when 30 changes bring no news', async () => {
+    let rows = Array.from({ length: 10_000 }, (_, i) => turn(`e${i}`, 1_000_000 - i))
+    let data: TimelineData = {
+      pages: [gatewayPage(rows, 0), gatewayPage(rows, 100)],
+      pageParams: [null, 'c100'],
+    }
+    for (let n = 0; n < 30; n++) {
+      // A turn on screen changes and moves to the top.
+      const moved = { ...rows[n * 3]!, ts: 2_000_000 + n }
+      rows = [moved, ...rows.filter((e) => e.id !== moved.id)]
+      data = await live(data, rows)
+      expect(data.pages).toHaveLength(2)
+    }
+    expect(shown(data)).toEqual(rows.slice(0, 200).map((e) => e.id))
+  })
+
+  it('keeps an event at exactly the fresh page’s oldest time, once', async () => {
+    // e95..e105 share one time across the old first page's end.
+    const rows = Array.from({ length: 150 }, (_, i) =>
+      turn(`e${i}`, i < 95 ? 1_000_000 - i : i <= 105 ? 500_000 : 400_000 - i),
+    )
+    const old = {
+      pages: [gatewayPage(rows, 0), gatewayPage(rows, 100)],
+      pageParams: [null, 'c100'],
+    }
+    const now = [turn('new', 2_000_000), ...rows]
+    const merged = await live(old, now)
+    expect(shown(merged)).toEqual(now.map((e) => e.id))
+  })
+
+  it('reads on when the anchor moved to the top with more than a page of news', async () => {
+    const rows = Array.from({ length: 150 }, (_, i) => turn(`e${i}`, 1_000_000 - i))
+    const old = {
+      pages: [gatewayPage(rows, 0), gatewayPage(rows, 100)],
+      pageParams: [null, 'c100'],
+    }
+    // e0 (the newest event on screen) changes and moves up, above 150 news.
+    const news = Array.from({ length: 150 }, (_, i) => turn(`n${i}`, 2_000_000 - i))
+    const now = [{ ...rows[0]!, ts: 3_000_000 }, ...news, ...rows.slice(1)]
+    const merged = await live(old, now)
+    expect(shown(merged)).toEqual(now.map((e) => e.id))
   })
 })
 
