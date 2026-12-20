@@ -66,27 +66,27 @@ export const webTasks = defineNamespace('webTasks', {
   queuedAt: 'Queued {time}',
   elapsed: 'Elapsed',
   ranFor: 'Ran {duration}',
+  neverStarted: 'Never started',
   from: 'From {parent}',
   usage: '{tokens} tokens · {cost}',
   usageHint: 'The session’s totals',
-  rowLabel: '{title}, {kind}, {status}',
 
   // Actions
   open: 'Open',
   openTitle: 'Open {title}',
   openParent: 'Open the session that started it',
   stop: 'Stop',
-  stopTitle: 'Stop {title}',
+  stopTitle: 'Stop {title}, {kind}, {status}',
   stopConfirmTitle: 'Stop this run?',
   stopConfirmBody:
-    'This stops the run in {title}. Every child session it started (subagents and coding agents) stops too.',
+    'This stops the run in {title}. Every running subagent and coding agent under this session stops too.',
   stopConfirmQueued:
     'This removes the waiting message from {title}. Nothing that is already running stops.',
-  stopConfirmAcp:
-    'This stops the coding agent’s turn in {title} and drops its waiting messages. Child sessions it started stop too.',
+  stopConfirmAcp: 'This stops the coding agent’s turn in {title} and drops its waiting messages.',
   stopConfirm: 'Stop run',
   stopping: 'Stopping…',
   stopped: 'Stopped',
+  alreadyEnded: 'It had already ended',
   stopFailed: 'Could not stop it: {message}',
 
   // States

@@ -1,8 +1,10 @@
 import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { FakeRpc } from '@/test/fake-rpc'
 import { NOW, renderShell, resetShellState, shellRpc } from '@/test/web-shell'
+import { RpcError } from '@/lib/ws-rpc'
 import type { TaskRow } from './logic'
 
 function row(extra: Partial<TaskRow> = {}): TaskRow {
@@ -55,14 +57,28 @@ const DONE = row({
   cancel: null,
 })
 
-function tasksRpc(answer: () => TaskRow[]) {
+const isLive = (row: TaskRow) => row.status === 'queued' || row.status === 'running'
+
+/** `tasks.active` as the gateway answers it: live rows, or finished ones with `includeLive: false`. */
+function tasksRpc(answer: () => TaskRow[], now: number = NOW) {
   return shellRpc()
-    .handle('tasks.active', () => ({ tasks: answer(), now: NOW }))
+    .handle('tasks.active', (params: Record<string, unknown>) => {
+      const rows = answer()
+      return {
+        tasks: params.includeLive === false ? rows.filter((r) => !isLive(r)) : rows.filter(isLive),
+        now,
+      }
+    })
     .handle('sessions.subscribe', { subscribed: true })
     .handle('sessions.unsubscribe', { subscribed: false })
     .handle('sessions.abort', { aborted: ['t-run'], children_aborted: [], key: 'x' })
     .handle('acp.cancel', { session_key: 'agent:main:acp:aa01', cancelled: true })
 }
+
+const liveCalls = (rpc: FakeRpc) =>
+  rpc.callsTo('tasks.active').filter((p) => p.includeLive !== false)
+const recentCalls = (rpc: FakeRpc) =>
+  rpc.callsTo('tasks.active').filter((p) => p.includeLive === false)
 
 function list(name: RegExp) {
   return screen.getByRole('list', { name })
@@ -96,7 +112,12 @@ describe('Task Manager', () => {
     const recent = list(/Recently finished/)
     expect(within(recent).getByText('Old work')).toBeVisible()
     expect(within(recent).queryByRole('button', { name: /Stop/ })).toBeNull()
-    expect(rpc.callsTo('tasks.active')[0]).toEqual({ includeRecent: true, recentLimit: 50 })
+    expect(liveCalls(rpc)[0]).toEqual({})
+    expect(recentCalls(rpc)[0]).toEqual({
+      includeLive: false,
+      includeRecent: true,
+      recentLimit: 50,
+    })
   })
 
   it('shows "Running now" totals once per running session', async () => {
@@ -116,10 +137,14 @@ describe('Task Manager', () => {
     const user = userEvent.setup()
     const rpc = tasksRpc(() => [RUNNING])
     renderShell('/tasks', rpc)
-    await user.click(await screen.findByRole('button', { name: 'Stop Release prep' }))
+    await user.click(
+      await screen.findByRole('button', { name: 'Stop Release prep, Chat, Running' }),
+    )
 
     const dialog = await screen.findByRole('alertdialog')
-    expect(within(dialog).getByText(/Every child session it started/)).toBeVisible()
+    expect(
+      within(dialog).getByText(/Every running subagent and coding agent under this session/),
+    ).toBeVisible()
     expect(rpc.callsTo('sessions.abort')).toEqual([])
     await user.click(within(dialog).getByRole('button', { name: 'Stop run' }))
 
@@ -136,13 +161,17 @@ describe('Task Manager', () => {
     const rpc = tasksRpc(() => [HARNESS])
     renderShell('/tasks', rpc)
 
-    await user.click(await screen.findByRole('button', { name: 'Stop Fix the build' }))
+    await user.click(
+      await screen.findByRole('button', { name: 'Stop Fix the build, Coding agent, Running' }),
+    )
     await user.click(
       within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }),
     )
     expect(rpc.callsTo('acp.cancel')).toEqual([])
 
-    await user.click(screen.getByRole('button', { name: 'Stop Fix the build' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Stop Fix the build, Coding agent, Running' }),
+    )
     await user.click(
       within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Stop run' }),
     )
@@ -177,19 +206,35 @@ describe('Task Manager', () => {
     await waitFor(() => expect(rpc.callsTo('tasks.active').length).toBeGreaterThan(before))
   })
 
-  it('asks for system runs only with System on', async () => {
+  it('asks for system runs only with System on, keeping the rows shown meanwhile', async () => {
     const user = userEvent.setup()
-    const rpc = tasksRpc(() => [])
+    let held: (() => void) | null = null
+    const rpc = tasksRpc(() => [RUNNING])
+    const base = rpc.handlers.get('tasks.active')!
+    rpc.handle('tasks.active', (params: Record<string, unknown>) =>
+      params.kinds
+        ? new Promise((resolve) => {
+            held = () => resolve(base(params))
+          })
+        : base(params),
+    )
     renderShell('/tasks', rpc)
     const toggle = await screen.findByRole('switch', { name: /System runs/ })
     expect(toggle).not.toBeChecked()
-    await waitFor(() => expect(rpc.callsTo('tasks.active')).toHaveLength(1))
-    expect(rpc.callsTo('tasks.active')[0]).not.toHaveProperty('kinds')
+    expect(await screen.findByText('Release prep')).toBeVisible()
+    for (const params of rpc.callsTo('tasks.active')) expect(params).not.toHaveProperty('kinds')
 
     await user.click(toggle)
-    await waitFor(() => expect(rpc.callsTo('tasks.active').length).toBeGreaterThan(1))
-    const last = rpc.callsTo('tasks.active').at(-1)!
-    expect(last.kinds).toEqual(expect.arrayContaining(['heartbeat', 'memory']))
+    await waitFor(() => expect(held).not.toBeNull())
+    // The new read is in flight: the rows stay, no skeleton.
+    expect(screen.getByText('Release prep')).toBeVisible()
+    expect(screen.queryByRole('status', { name: 'Loading tasks' })).toBeNull()
+    const asked = rpc.callsTo('tasks.active').filter((p) => p.kinds)
+    expect(asked.length).toBeGreaterThan(0)
+    for (const params of asked) {
+      expect(params.kinds).toEqual(expect.arrayContaining(['heartbeat', 'memory']))
+    }
+    act(() => held!())
   })
 
   it('shows the empty state when nothing runs or ran', async () => {
@@ -221,5 +266,137 @@ describe('Task Manager', () => {
     renderShell('/tasks', rpc)
     expect(await screen.findByText('This gateway does not list tasks')).toBeVisible()
     expect(rpc.callsTo('tasks.active')).toEqual([])
+  })
+
+  it('reads only the live rows on a tool change, and the finished ones too when work finished', async () => {
+    const rpc = tasksRpc(() => [RUNNING, DONE])
+    renderShell('/tasks', rpc)
+    expect(await screen.findByText('Old work')).toBeVisible()
+    await waitFor(() => expect(liveCalls(rpc)).toHaveLength(1))
+    await waitFor(() => expect(recentCalls(rpc)).toHaveLength(1))
+
+    act(() => rpc.emit('tasks.changed', { reasons: ['tool'] }))
+    await waitFor(() => expect(liveCalls(rpc)).toHaveLength(2))
+    expect(recentCalls(rpc)).toHaveLength(1)
+
+    act(() => rpc.emit('tasks.changed', { reasons: ['finished', 'tool'] }))
+    await waitFor(() => expect(recentCalls(rpc)).toHaveLength(2))
+    await waitFor(() => expect(liveCalls(rpc)).toHaveLength(3))
+  })
+
+  it('reads everything again on a new connection', async () => {
+    const rpc = tasksRpc(() => [RUNNING, DONE])
+    renderShell('/tasks', rpc)
+    expect(await screen.findByText('Old work')).toBeVisible()
+    const [live, recent] = [liveCalls(rpc).length, recentCalls(rpc).length]
+    act(() => rpc.emit('_hello', {}))
+    await waitFor(() => expect(liveCalls(rpc)).toHaveLength(live + 1))
+    await waitFor(() => expect(recentCalls(rpc)).toHaveLength(recent + 1))
+  })
+
+  it('reads again once a read in flight settles when a change came meanwhile', async () => {
+    let release: (() => void) | null = null
+    const rpc = tasksRpc(() => [RUNNING])
+    const base = rpc.handlers.get('tasks.active')!
+    let hold = false
+    rpc.handle('tasks.active', (params: Record<string, unknown>) =>
+      hold && params.includeLive !== false
+        ? new Promise((resolve) => {
+            release = () => resolve(base(params))
+          })
+        : base(params),
+    )
+    renderShell('/tasks', rpc)
+    expect(await screen.findByText('Release prep')).toBeVisible()
+    hold = true
+    act(() => rpc.emit('tasks.changed', { reasons: ['tool'] }))
+    await waitFor(() => expect(release).not.toBeNull())
+    const inFlight = liveCalls(rpc).length
+    // A second change while that read is in flight.
+    hold = false
+    act(() => rpc.emit('tasks.changed', { reasons: ['tool'] }))
+    expect(liveCalls(rpc)).toHaveLength(inFlight)
+    act(() => release!())
+    await waitFor(() => expect(liveCalls(rpc)).toHaveLength(inFlight + 1))
+  })
+
+  it('lets go of its listeners and the sessions subscription when it leaves or hides', async () => {
+    const rpc = tasksRpc(() => [RUNNING])
+    const { unmount } = renderShell('/tasks', rpc)
+    expect(await screen.findByText('Release prep')).toBeVisible()
+    expect(rpc.listenerCount('tasks.changed')).toBe(1)
+    await waitFor(() => expect(rpc.callsTo('sessions.subscribe')).toHaveLength(1))
+
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    expect(rpc.listenerCount('tasks.changed')).toBe(0)
+    await waitFor(() => expect(rpc.callsTo('sessions.unsubscribe')).toHaveLength(1))
+
+    visibility.mockReturnValue('visible')
+    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    expect(rpc.listenerCount('tasks.changed')).toBe(1)
+    visibility.mockRestore()
+
+    unmount()
+    expect(rpc.listenerCount('tasks.changed')).toBe(0)
+  })
+
+  it('says why a connection bound to an agent shell is refused', async () => {
+    const rpc = tasksRpc(() => [])
+    rpc.handle('tasks.active', () => {
+      throw Object.assign(new RpcError('The task list is the gateway owner’s.'), {
+        code: 'tasks.operator_required',
+        details: { via: 'window' },
+      })
+    })
+    renderShell('/tasks', rpc)
+    expect(await screen.findByText('Could not load tasks')).toBeVisible()
+    expect(screen.getByText(/Reload the page once the shell has finished/)).toBeVisible()
+  })
+
+  it('keeps the rows on screen when a later read fails', async () => {
+    let fail = false
+    const rpc = tasksRpc(() => {
+      if (fail) throw new Error('gateway busy')
+      return [RUNNING]
+    })
+    renderShell('/tasks', rpc)
+    expect(await screen.findByText('Release prep')).toBeVisible()
+    fail = true
+    act(() => rpc.emit('tasks.changed', { reasons: ['tool'] }))
+    expect(await screen.findByText('gateway busy')).toBeVisible()
+    expect(screen.getByText('Release prep')).toBeVisible()
+  })
+
+  it('says a Stop came too late when the run had already ended', async () => {
+    const user = userEvent.setup()
+    const rpc = tasksRpc(() => [RUNNING]).handle('sessions.abort', { aborted: [], key: 'x' })
+    renderShell('/tasks', rpc)
+    await user.click(
+      await screen.findByRole('button', { name: 'Stop Release prep, Chat, Running' }),
+    )
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Stop run' }),
+    )
+    expect(await screen.findByText('It had already ended')).toBeVisible()
+  })
+
+  it('times runs on the gateway clock, and shows no run time for a message that never ran', async () => {
+    const withdrawn = row({
+      taskId: 't-withdrawn',
+      title: 'Withdrawn ask',
+      status: 'cancelled',
+      startedAt: null,
+      finishedAt: NOW - 60_000,
+      cancel: null,
+    })
+    // The gateway's clock is 2 minutes ahead of this browser's.
+    const rpc = tasksRpc(() => [row({ startedAt: NOW - 60_000 }), withdrawn], NOW + 120_000)
+    renderShell('/tasks', rpc)
+    const live = await waitFor(() => list(/Running and waiting/))
+    await waitFor(() => expect(within(live).getByText(/^3m 0[0-2]s$/)).toBeVisible())
+    const recent = list(/Recently finished/)
+    expect(within(recent).getByText('Never started')).toBeVisible()
+    expect(within(recent).queryByText(/^Ran /)).toBeNull()
   })
 })

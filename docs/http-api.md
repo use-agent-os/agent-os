@@ -935,6 +935,55 @@ after the diff changes, and show the note as outdated when it cannot. `text`
 is 1 to 4000 characters; unknown keys are dropped. Deleting a session deletes
 its notes.
 
+### Running work (`tasks.active`, `tasks.changed`)
+
+The Task Manager's read: the work queued and running in every session, and
+what ended last. The operator's own view: a connection the gateway recognises
+as an agent's (an agent token, an agent's process, or one that connected
+while an agent's shell ran) is refused (`FORBIDDEN`,
+`tasks.operator_required`, `details` naming that binding). Control
+connections only (not over HTTP), including a paired device and a browser's
+passkey session. Times are epoch milliseconds.
+
+| Param | Meaning |
+| --- | --- |
+| `includeLive` | List the queued and running tasks (default `true`), oldest first. |
+| `includeRecent` | Also list the tasks that finished last, the latest first. |
+| `recentLimit` | How many finished tasks: 1 to 200, default 50. |
+| `kinds` | Only these kinds: `main`, `channel`, `subagent`, `acp`, `cron`, `heartbeat`, `memory`. Without it every kind but `heartbeat` and `memory`. |
+
+Answer: `{tasks, now}` (`now` is the gateway's clock). A row is `{taskId,
+sessionKey, agentId, kind, status, queuedAt, startedAt, finishedAt,
+parentSessionKey, title, currentTool, toolStartedAt, acpActivity?, usage,
+cancel}`:
+
+- `status`: `queued`, `running`, or how it ended (`succeeded`, `failed`,
+  `cancelled`, `timeout`, `abandoned`).
+- `kind`: any run in a coding-agent session is `acp`.
+- `currentTool`: the tool a running turn is in, as the tool's identifier
+  (`exec_command`), with `toolStartedAt`; `null` between tools. Never set on
+  an `acp` row: a harness names its steps with free-text labels.
+- `acpActivity` (`acp` rows): `{kind, toolCalls, turnElapsedS, live,
+  agentName}`, where `kind` is the ACP step kind (`read`, `edit`, `execute`,
+  `think`, `text`, `other`, ...). No command, file name, process id or
+  working directory.
+- `usage`: `{totalTokens, costUsd}`, the session's totals, which move when one
+  of its turns ends.
+- `cancel`: the existing method that stops it: `session` (`sessions.abort`
+  with `taskId`; a queued task is only taken out of the queue, a running one
+  stops with every running subagent and coding agent under its session),
+  `acp` (`acp.cancel`), or `null` once it ended.
+
+Finished rows are ordered by when they ended and read in a cost bounded by
+`recentLimit`. There is no paging past them.
+
+When work is queued, starts, ends, or a running turn enters or leaves a tool,
+Control connections get one `tasks.changed {reasons}` per burst (250 ms):
+`reasons` is a sorted subset of `queued`, `running`, `finished`, `tool`, and
+nothing else (no session, task, agent or tool name). A connection that
+presented an agent token is not sent it. Clients read `tasks.active` again;
+`tool` alone changes only the live rows.
+
 ### Environment variables (`env.*`)
 
 Control-surface only. Values never appear in a listing.

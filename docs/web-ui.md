@@ -299,7 +299,7 @@ Chat is the center of the console; everything else is a page in the rail's
 | Chat | `/chat/…` | Run and resume sessions, follow tool activity, read artifacts and cards, compact. |
 | Home | `/home` | A dashboard under a greeting and a readiness pill: readiness (checks passing as a ring; when not ready, the findings that need attention, each leading to Health), provider and route, uptime, usage (today's tokens and spend, plus how many sessions were active today) with a chart of tokens per session, sessions by channel and when they were last active over the past day, a countdown to the next scheduled job run, and a live event feed. Each figure loads on its own and links to its detail. |
 | Sessions | `/sessions` | Every session in one list: a summary line (the total, an open/completed/failed/aborted breakdown and how many are executing now), search and filter menus for agent and status, a lifecycle chip per row, inline rename, a row menu with Open chat and Open in new tab, bulk delete, a new-session dialog that can create an agent, orphan flags. |
-| Task Manager | `/tasks` | Every turn, subagent, coding agent and scheduled run that is waiting or running in any session, what it is doing (the tool it is in), how long it has run, its session's tokens and cost, the session that started it, and Stop; then what just finished. See [Task Manager](#task-manager). |
+| Task Manager | `/tasks` | Every turn, subagent, coding agent and scheduled run that is waiting or running in any session, what it is doing (the tool it is in, or a coding agent's step kind), how long it has run, its session's tokens and cost, the session that started it, and Stop; then what just finished. See [Task Manager](#task-manager). |
 | Usage | `/usage` | Spend in a range as the lead figure, with sessions, the average and the token mix (input, output, cache read, cache write) as one stacked bar; spend by day for a dated range; the top sessions charted beside spend by model (a ring and a ranked list); spend by agent; the sessions table; CSV export. The sessions table fits its card: a narrower one drops the cache columns, a phone-width one shows each session as a card of labelled values. |
 | Trading | `/trading` | The trading engine's wallets, read-only: an overview (total value, 24h change, unrealized and realized PnL, gas, the allocation across tokens and each wallet with its networks), holdings with a price chart, orders, automations, the ledger history with PnL, the markets a token trades in, and liquidity positions as a list. **Automations** lists the DCA plans, price triggers and brackets of the shown wallets, grouped as needing approval, running, paused and finished (with a filter): a plan's next buy, budget, buys and average price; a trigger's or bracket's price lines, how far the price is from them and what it would move or moved; and the history of runs with the engine's reason and the transaction. A **Hide amounts** switch masks balances, values and PnL (prices stay visible) and is remembered in this browser. It says why nothing shows when trading is off, no vault exists, the vault is locked or there is no wallet, and where to change that. For most connections it has no fund-moving or state-changing actions: swaps, sends, approvals, order changes and every wallet or vault action stay in the desktop app and the CLI. On a **paired browser** (a gateway with `[auth.devices] mode = "required"`, see [remote access](remote-access.md#signed-requests)) it adds these: **Approve** and **Reject** on an order, recurring buy, trigger or bracket that waits for you, an **Unlock** form on the locked-vault screen, **Lock vault**, a **Trade** view with four tickets (Swap, Send, Bridge, Automate), controls on recurring buys, triggers and brackets, an **Allowances** view, hiding or showing a token in Holdings, actions on liquidity positions, and a **Wallets** view. Approve and Unlock open the signing sheet and ask the passkey (an approval after its terms were read back from the gateway and shown; the vault password is sent beside the signature, never inside it); Reject and Lock need no signature. **Swap** sells a token one wallet holds for another on the same network: pick what to sell and how much (**Max** keeps back gas when it is the network's own coin), search the token to buy by symbol, name or address (its full address is shown, and a token off the verified list is flagged), optionally type a slippage limit, and read the live price (estimate, the least you receive, rate, price impact, network fee, route), which refreshes every 15 seconds. The swap carries the figures you saw, so the gateway refuses it if the price got worse (the form says so and prices it again), and it is signed with the passkey: the sheet shows the request by token address and smallest unit, exactly as sent. A swap the daily cap would block is not offered. **Send** moves one token from one wallet to up to 20 addresses, each with its amount: an address must be a full `0x` address (names are not resolved), one of your own wallets is named, and the total may not pass the balance. The form stops, before anything is signed, on the zero address, on the wallet you are sending from, and on an address listed twice (the gateway refuses all three); an address that is the token's own contract is warned about and still sent if you go on. The signing sheet lists every address whole. **Bridge** moves ETH or the USD stablecoin (USDC on Base, USDG on Robinhood Chain) to the other network, into the same wallet, with a live price (estimate, least that arrives, fees, time, route); the request names what leaves and the least that may arrive (the figures of the price on screen, which the signing sheet shows), and the gateway refuses the bridge if it can no longer keep to them when it sends (the form says so and prices it again). **Allowances** lists what the shown wallets let other contracts spend (unlimited ones marked, with what is at risk) and **Revoke** sets one to zero. In **Holdings**, a row's hide button takes a token out of the portfolio and **Show hidden tokens** lists the hidden ones with a way back. Send, Bridge, Revoke and hide/show are each signed with the passkey. **Automate** sets up a standing order, which starts at once with no second approval: a recurring buy (token, dollars per buy, how often, and an end: a total cap, a number of buys, or both; optionally only below a price), a price trigger (sell part of a position, buy a token for a dollar amount, or only notify, when the price falls to, rises to, or for a sell trails from its peak by a percentage), or a bracket on a position (a take-profit line and a stop that is either a price or trailing, and the share to sell). A price is typed in dollars or as a move from the price now (`-10%`, `+15%`). Each of these that trades also has what it pays with or sells for: one of the wallet's own holdings on that network (its coin, or a verified token), starting on the network's USD stable, with its address shown; the request names that address, so the signing sheet does too. Left on "Not chosen", the request names none and the gateway uses the network's USDC (and refuses on a network that has none). In **Automations**, where the page goes once one is set up, a running or paused standing order has **Pause** or **Resume**, **Buy now** (recurring buy) or **Fire now** (a trigger; a bracket has one button per leg), and **Stop**, which asks first; a recurring buy also has **Edit** for the dollars per buy, the total cap and the interval, and sends only what changed. Pause and Stop need no signature; setting up, resuming, acting now and editing are signed with the passkey. In **Liquidity**, a Uniswap v4 position has **Collect fees** (when it has fees), **Remove** (the whole position) and, when one of your wallets owns it and it is not closed, **Add** (a deposit in dollars, into the same pool and range); a **New position** form opens one from a token found by search, optionally the token it is paired with and a fee tier (left open, the gateway picks the pool), a deposit in dollars, and a range (a percentage either side of the price, only above it, only below it, or the full range). Positions on other protocols are listed only. Each of these is signed with the passkey and only creates an order: the page moves to Orders, and nothing is sent until you approve that order there (a second signature). **Wallets** lists the vault's wallets with their whole addresses and does what the desktop's wallet sheet does: **Rename**, **Make primary**, **Export** (a keystore, or the private key itself, after the vault password; what comes back is shown in a read-only box with **Copy** and **Hide**, is taken off the screen after two minutes or when you leave the page, and is not kept once hidden; **Copy** puts it on the clipboard, which other apps can read and which Apple devices on the same account share), **Remove** for the ticked wallets (they are listed by address and the vault password is asked; at most 20 in one removal, since the signing sheet names each one whole, and their recurring buys, triggers and brackets end with them), **Create wallets** (one, or up to 30 at once; a batch's keys and recovery phrases can be shown once for the vault password), **Import wallets** (private keys one per line, up to 100, or a keystore file with its password; a batch reports by line number what it took), **Change the password**, and the **Unlock mode** (automatic or manual). Where no vault exists the page offers **Create the vault** (a password of at least 8 characters, typed twice; with no unlock mode chosen the gateway's own `[trading] unlock_mode` applies, which is automatic unless set to manual, and the signing sheet says so), and where the vault is empty it offers Create and Import. Each of these is signed with the passkey. A password or a key typed in these forms is sent beside the signature, never inside it, is cleared from the form as it is sent, and is not written to the browser's storage. Closing the sheet sends nothing. |
 | Scheduled jobs | `/automations` | What runs next and the next 24 hours as lanes, then scheduled jobs and their run health; create (blank or from a template), edit, run now, pause, delete, run history. |
@@ -446,33 +446,42 @@ changes, not the ageing freshness.
 ## Task Manager
 
 **Task Manager** (`/tasks`, in the Pages catalog's Work group) lists the work
-that is waiting or running in every session, oldest first, then the latest 50
-tasks that finished, newest first (`tasks.active`). A row shows the session's
+that is waiting or running in every session, oldest first, then the 50 tasks
+that ended last, the latest first (`tasks.active`). A row shows the session's
 name, its kind (Chat, Channel, Subagent, Coding agent, Scheduled), its status
 with the shared status glyph, the agent, when it was queued or started, how
-long it has run (ticking while it runs), its session's tokens and cost, and a
-link to the session that started it. While a turn is in a tool the row names
-the tool and how long it has been in it; a coding agent's row says what kind of
-step its harness is on ("Running a command · 3 steps"), never the command or a
-file name. **Running now** above the list counts what is running and waiting and
-adds up the tokens and cost of the sessions with work running; a session's
-totals move when one of its turns ends, not token by token.
+long it has run (ticking while it runs, on the gateway's clock), its session's
+tokens and cost, and a link to the session that started it. A message taken
+back before it ran says "Never started". While a turn is in a tool the row
+names the tool (its identifier, such as `exec_command`) and how long it has
+been in it. A coding agent's row says only what kind of step its harness is on
+("Running a command · 3 steps"): never the step's label, which can name a
+command or a file. **Running now** above the list counts what is running and
+waiting and adds up the tokens and cost of the sessions with work running; a
+session's totals move when one of its turns ends, not token by token.
 
-The list is read again when work is queued, starts, ends or enters or leaves a
-tool (`tasks.changed`, which carries no session, task, agent or tool name), and
-when a session changes, while the page is on screen. **System runs** (off by
-default, remembered by the browser) adds the heartbeats and memory reviews the
-gateway starts on its own.
+The live rows are read again when work is queued, starts, ends or enters or
+leaves a tool (`tasks.changed`, which carries no session, task, agent or tool
+name), and when a session changes, while the page is on screen; the finished
+rows only when something finished. **System runs** (off by default,
+remembered by the browser) adds the heartbeats and memory reviews the gateway
+starts on its own.
 
-**Stop** asks first, and says that every child session the run started
-(subagents and coding agents) stops too. It calls the same methods as the
-chat's Stop: `sessions.abort` with the task's id (a waiting message is only
-taken out of the queue), or `acp.cancel` for a coding agent. Finished rows have
+**Stop** asks first and calls the same methods as the chat's Stop. For a turn
+it calls `sessions.abort` with the task's id: a waiting message is only taken
+out of the queue, and a running turn stops with every running subagent and
+coding agent under its session, as the confirmation says. For a coding agent
+it calls `acp.cancel`, which stops the harness's turn and drops its waiting
+messages. If the run had already ended, the page says so. Finished rows have
 no Stop. The page is the operator's: a connection the gateway recognizes as an
-agent's is refused the list.
+agent's is refused the list. On a loopback gateway that includes a browser
+that connected while an agent's shell was running; the page says to reload once
+the shell has finished.
 
 Not covered: background shell processes a tool started (they are not tasks),
-CPU and memory use, and approval history.
+CPU and memory use, approval history, a team grouped as one unit (its members
+are separate Subagent rows linked by "From …"), the desktop app (web console
+only), and history beyond the latest finished tasks (no paging).
 
 ## Attention inbox
 

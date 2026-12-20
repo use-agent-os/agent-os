@@ -12,6 +12,10 @@ export type { TaskRow, TasksActiveResult }
 export type TaskKind = TaskRow['kind']
 
 export const TASKS_QUERY_KEY = ['tasks', 'active'] as const
+/** The queued and running rows: read again on every change. */
+export const LIVE_QUERY_KEY = [...TASKS_QUERY_KEY, 'live'] as const
+/** The finished rows: read again only when something finished. */
+export const RECENT_QUERY_KEY = [...TASKS_QUERY_KEY, 'recent'] as const
 /** Finished rows to show under the live ones. */
 export const RECENT_LIMIT = 50
 
@@ -25,25 +29,38 @@ export const ALL_KINDS: readonly TaskKind[] = [
   'memory',
 ]
 
-/** What to ask for: the gateway's own runs (heartbeat, memory) only with System on. */
-export function tasksParams(showSystem: boolean): TasksActiveParams {
+/** The kinds to ask for: the gateway's own runs (heartbeat, memory) only with System on. */
+function kindsParam(showSystem: boolean): Pick<TasksActiveParams, 'kinds'> {
+  return showSystem ? { kinds: [...ALL_KINDS] } : {}
+}
+
+/** The queued and running tasks. */
+export function liveParams(showSystem: boolean): TasksActiveParams {
+  return kindsParam(showSystem)
+}
+
+/** The tasks that finished last, without the live ones. */
+export function recentParams(showSystem: boolean): TasksActiveParams {
   return {
+    includeLive: false,
     includeRecent: true,
     recentLimit: RECENT_LIMIT,
-    ...(showSystem ? { kinds: [...ALL_KINDS] } : {}),
+    ...kindsParam(showSystem),
   }
+}
+
+/**
+ * What a `tasks.changed` frame asks to read again: the live rows always, the
+ * finished ones when something finished (or the frame says nothing usable).
+ */
+export function changedParts(payload: unknown): { live: boolean; recent: boolean } {
+  const reasons = (payload as { reasons?: unknown } | null)?.reasons
+  if (!Array.isArray(reasons)) return { live: true, recent: true }
+  return { live: true, recent: reasons.includes('finished') }
 }
 
 export function isLive(row: TaskRow): boolean {
   return row.status === 'queued' || row.status === 'running'
-}
-
-/** The live rows (as listed: oldest first) and the finished ones (newest first). */
-export function splitTasks(rows: readonly TaskRow[]): { live: TaskRow[]; recent: TaskRow[] } {
-  const live: TaskRow[] = []
-  const recent: TaskRow[] = []
-  for (const row of rows) (isLive(row) ? live : recent).push(row)
-  return { live, recent }
 }
 
 /** The shared glyph state of a task. */
@@ -175,7 +192,9 @@ export function taskStep(row: TaskRow): TaskStep | null {
  * task has waited since it was queued. Clamped at 0 (a clock behind the gateway's).
  */
 export function elapsedMs(row: TaskRow, now: number): number {
-  if (row.status === 'queued') return Math.max(0, now - row.queuedAt)
+  if (row.status === 'queued' || (!isLive(row) && row.startedAt == null)) {
+    return Math.max(0, (row.finishedAt ?? now) - row.queuedAt)
+  }
   const start = row.startedAt ?? row.queuedAt
   const end = row.finishedAt ?? (isLive(row) ? now : start)
   return Math.max(0, end - start)
@@ -219,7 +238,21 @@ export function stopCall(row: TaskRow): StopCall | null {
   return null
 }
 
-/** The confirmation's body: what this Stop stops, child sessions included. */
+/** Whether a Stop stopped something, from the method's answer. */
+export function stopOutcome(call: StopCall, result: unknown): 'stopped' | 'ended' {
+  const answer = (result ?? {}) as {
+    aborted?: unknown
+    withdrawn?: unknown
+    cancelled?: unknown
+  }
+  if (call.method === 'acp.cancel') return answer.cancelled === true ? 'stopped' : 'ended'
+  if (answer.withdrawn === true) return 'stopped'
+  const aborted = answer.aborted
+  return (Array.isArray(aborted) ? aborted.length > 0 : aborted === true) ? 'stopped' : 'ended'
+}
+
+/** The confirmation's body: what this Stop stops (for a turn, every running
+ * subagent and coding agent under the session too). */
 export function stopConfirmBody(row: TaskRow): string {
   const title = taskTitle(row)
   if (row.cancel === 'acp') return t('webTasks.stopConfirmAcp', { title })
@@ -237,8 +270,16 @@ export function tasksErrorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error ?? '')
 }
 
+export interface TasksRead {
+  rows: TaskRow[]
+  /** The gateway's clock minus this browser's when the answer came (ms). */
+  offset: number
+}
+
 /** The result of `tasks.active`, tolerant of an older or partial answer. */
-export function readTasks(data: unknown): TaskRow[] {
-  const tasks = (data as Partial<TasksActiveResult> | null)?.tasks
-  return Array.isArray(tasks) ? tasks : []
+export function readTasks(data: unknown, receivedAt: number = Date.now()): TasksRead {
+  const answer = data as Partial<TasksActiveResult> | null
+  const rows = Array.isArray(answer?.tasks) ? answer.tasks : []
+  const now = answer?.now
+  return { rows, offset: typeof now === 'number' && Number.isFinite(now) ? now - receivedAt : 0 }
 }

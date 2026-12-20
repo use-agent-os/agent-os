@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, Bot, CircleStop, CornerLeftUp, ListChecks } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router'
@@ -40,13 +40,18 @@ import { onSessionsChanged, useDocumentVisible } from '@/web/shell/session-data'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import {
+  LIVE_QUERY_KEY,
+  RECENT_QUERY_KEY,
   TASKS_QUERY_KEY,
+  changedParts,
+  liveParams,
+  recentParams,
+  stopOutcome,
   elapsedMs,
   kindLabel,
   readTasks,
   runningSummary,
   sessionShortName,
-  splitTasks,
   statusLabel,
   stopCall,
   stopConfirmBody,
@@ -54,7 +59,6 @@ import {
   taskStep,
   taskTitle,
   tasksErrorText,
-  tasksParams,
   type TaskRow,
 } from './logic'
 
@@ -74,6 +78,27 @@ function readShowSystem(): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * Read *queryKey* again without cancelling a read in flight; a change that
+ * lands during one is read again once it settles (that read may predate it).
+ */
+function rereader(queryClient: QueryClient, queryKey: readonly unknown[]): () => void {
+  let queued = false
+  const run = (): void => {
+    if (queryClient.isFetching({ queryKey }) === 0) {
+      void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false })
+      return
+    }
+    if (queued) return
+    queued = true
+    void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false }).finally(() => {
+      queued = false
+      run()
+    })
+  }
+  return run
 }
 
 function errorText(error: unknown): string {
@@ -137,9 +162,11 @@ function TaskItem({
   const elapsed = formatDuration(elapsedMs(row, now))
   const canStop = stopCall(row) !== null
   const usage = row.usage
+  const neverStarted = !live && row.startedAt == null
+  const titleId = useId()
   return (
     <li
-      aria-label={t('webTasks.rowLabel', { title, kind, status })}
+      aria-labelledby={titleId}
       data-task-id={row.taskId}
       data-status={row.status}
       className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-4 sm:px-5"
@@ -148,7 +175,9 @@ function TaskItem({
         <StatusGlyph state={state} label={status} title={status} className="mt-1.5 shrink-0" />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="truncate font-medium">{title}</span>
+            <span id={titleId} className="truncate font-medium">
+              {title}
+            </span>
             <Badge tone={row.kind === 'acp' || row.kind === 'subagent' ? 'info' : 'neutral'}>
               {kind}
             </Badge>
@@ -202,9 +231,17 @@ function TaskItem({
       <div className="flex shrink-0 items-center gap-2 pl-7 sm:pl-0">
         <span
           className={cn('min-w-[4.5rem] text-right text-small tabular-nums', live && 'text-text')}
-          aria-label={live ? `${t('webTasks.elapsed')} ${elapsed}` : undefined}
         >
-          {live ? elapsed : t('webTasks.ranFor', { duration: elapsed })}
+          {live ? (
+            <>
+              <span className="sr-only">{t('webTasks.elapsed')} </span>
+              {elapsed}
+            </>
+          ) : neverStarted ? (
+            t('webTasks.neverStarted')
+          ) : (
+            t('webTasks.ranFor', { duration: elapsed })
+          )}
         </span>
         <Button asChild size="sm" variant="ghost">
           <Link
@@ -220,7 +257,7 @@ function TaskItem({
             size="sm"
             variant="outline"
             disabled={stopping}
-            aria-label={t('webTasks.stopTitle', { title })}
+            aria-label={t('webTasks.stopTitle', { title, kind, status })}
             onClick={() => onStop(row)}
           >
             <CircleStop aria-hidden />
@@ -298,27 +335,45 @@ export function TaskManagerPage() {
   const [confirming, setConfirming] = useState<TaskRow | null>(null)
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set())
 
-  const query = useQuery({
-    queryKey: [...TASKS_QUERY_KEY, showSystem],
+  // Two reads: the queued and running rows, read again on every change, and
+  // the finished ones, read again only when something finished. Turning
+  // System on keeps the rows shown until the new ones arrive.
+  const liveQuery = useQuery({
+    queryKey: [...LIVE_QUERY_KEY, showSystem],
     queryFn: async () => {
       await rpc.waitForConnection()
-      return readTasks(await rpc.call('tasks.active', tasksParams(showSystem)))
+      return readTasks(await rpc.call('tasks.active', liveParams(showSystem)))
     },
     enabled: supported,
+    placeholderData: keepPreviousData,
+  })
+  const recentQuery = useQuery({
+    queryKey: [...RECENT_QUERY_KEY, showSystem],
+    queryFn: async () => {
+      await rpc.waitForConnection()
+      return readTasks(await rpc.call('tasks.active', recentParams(showSystem)))
+    },
+    enabled: supported,
+    placeholderData: keepPreviousData,
   })
 
-  // Live: read again when work changes (`tasks.changed`), when a session's
-  // totals move (`sessions.changed`, asked for while the page is on screen)
-  // and on a new connection. A re-read never cancels one in flight.
+  // Live: `tasks.changed` (work queued, started, ended, or a tool entered or
+  // left) and `sessions.changed` (a session's totals moved; asked for while
+  // the page is on screen). A new connection re-reads every query (the
+  // shell's cache sync). A change that lands while a read is in flight is
+  // read again once that read settles.
   useEffect(() => {
     if (!visibleTab || !supported) return
-    const refresh = () =>
-      void queryClient.invalidateQueries({ queryKey: TASKS_QUERY_KEY }, { cancelRefetch: false })
+    const refreshLive = rereader(queryClient, LIVE_QUERY_KEY)
+    const refreshRecent = rereader(queryClient, RECENT_QUERY_KEY)
     const release = canSubscribe ? retainSessionsSubscription(rpc) : null
     const offs = [
-      rpc.on('tasks.changed', refresh),
-      rpc.on('_hello', refresh),
-      onSessionsChanged(rpc, refresh),
+      rpc.on('tasks.changed', (payload: unknown) => {
+        const parts = changedParts(payload)
+        if (parts.live) refreshLive()
+        if (parts.recent) refreshRecent()
+      }),
+      onSessionsChanged(rpc, refreshLive),
     ]
     return () => {
       for (const off of offs) off()
@@ -326,10 +381,13 @@ export function TaskManagerPage() {
     }
   }, [rpc, queryClient, visibleTab, supported, canSubscribe])
 
-  const rows = query.data
-  const { live, recent } = splitTasks(rows ?? [])
-  const ticking = visibleTab && live.length > 0
-  const now = useNow(1000, ticking)
+  const live = liveQuery.data?.rows
+  const recent = recentQuery.data?.rows
+  const rows = live && recent ? [...live, ...recent] : undefined
+  const offset = liveQuery.data?.offset ?? recentQuery.data?.offset ?? 0
+  const ticking = visibleTab && (live?.length ?? 0) > 0
+  // Elapsed times run on the gateway's clock: the rows' times are its own.
+  const now = useNow(1000, ticking) + offset
 
   const pickSystem = (next: boolean) => {
     setShowSystem(next)
@@ -345,8 +403,9 @@ export function TaskManagerPage() {
     if (!call) return
     setStopping((prev) => new Set(prev).add(row.taskId))
     try {
-      await rpc.call(call.method, call.params)
-      toast.success(t('webTasks.stopped'))
+      const result = await rpc.call(call.method, call.params)
+      if (stopOutcome(call, result) === 'stopped') toast.success(t('webTasks.stopped'))
+      else toast.info(t('webTasks.alreadyEnded'))
     } catch (error) {
       toast.error(t('webTasks.stopFailed', { message: errorText(error) }))
     } finally {
@@ -359,6 +418,13 @@ export function TaskManagerPage() {
     }
   }
 
+  const failed = liveQuery.isError ? liveQuery : recentQuery.isError ? recentQuery : null
+  const retry = () => {
+    void liveQuery.refetch()
+    void recentQuery.refetch()
+  }
+  const retrying = liveQuery.isFetching || recentQuery.isFetching
+
   const systemId = useId()
   let content
   if (!supported) {
@@ -369,17 +435,17 @@ export function TaskManagerPage() {
         description={t('webTasks.unsupportedBody')}
       />
     )
-  } else if (query.isPending) {
-    content = <TasksSkeleton />
-  } else if (query.isError && !rows) {
+  } else if (failed && !rows) {
     content = (
       <ErrorState
         title={t('webTasks.errorTitle')}
-        message={tasksErrorText(query.error)}
-        onRetry={() => void query.refetch()}
-        retrying={query.isFetching}
+        message={tasksErrorText(failed.error)}
+        onRetry={retry}
+        retrying={retrying}
       />
     )
+  } else if (!live || !recent) {
+    content = <TasksSkeleton />
   } else {
     const body =
       live.length === 0 && recent.length === 0 ? (
@@ -420,12 +486,12 @@ export function TaskManagerPage() {
           )}
         </div>
       )
-    content = query.isError ? (
+    content = failed ? (
       <ErrorState
         title={t('webTasks.errorTitle')}
-        message={tasksErrorText(query.error)}
-        onRetry={() => void query.refetch()}
-        retrying={query.isFetching}
+        message={tasksErrorText(failed.error)}
+        onRetry={retry}
+        retrying={retrying}
       >
         {body}
       </ErrorState>
