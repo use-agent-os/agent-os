@@ -20,6 +20,8 @@ export const webShell = defineNamespace('webShell', {
   pageAutomationsDescription: 'Scheduled jobs and their runs',
   pageInbox: 'Inbox',
   pageInboxDescription: 'Approvals, questions and runtime issues',
+  pageTimeline: 'Timeline',
+  pageTimelineDescription: 'Recent agent work, in order',
   pageTasks: 'Task Manager',
   pageTasksDescription: 'Running and recent agent work, with Stop',
   pageSettings: 'Settings',

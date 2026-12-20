@@ -149,7 +149,7 @@ describe('pages and titles', () => {
       within(within(pages).getByRole('region', { name }))
         .getAllByRole('link')
         .map((l) => l.querySelector('[data-page-label]')?.textContent)
-    expect(group('Overview')).toEqual(['Home', 'Usage', 'Trading', 'Inbox', 'Settings'])
+    expect(group('Overview')).toEqual(['Home', 'Usage', 'Trading', 'Inbox', 'Timeline', 'Settings'])
     expect(group('Work')).toEqual(['Sessions', 'Task Manager', 'Scheduled jobs'])
     expect(within(pages).getAllByRole('link', { name: 'Settings' })).toHaveLength(1)
     // The description is no longer a second line of text: it is the link's

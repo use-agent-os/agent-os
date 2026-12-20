@@ -23,6 +23,7 @@ export type Destination =
   | 'trading'
   | 'automations'
   | 'inbox'
+  | 'timeline'
   | 'settings'
 
 /** Redirect a legacy URL (by path and query) before rendering a current route. */
@@ -64,6 +65,9 @@ const TradingPage = lazy(async () => ({
 const InboxPage = lazy(async () => ({
   default: (await import('@/web/features/inbox/InboxPage')).InboxPage,
 }))
+// A thin route module: the initial bundle then lists one chunk to preload for
+// this route, not every chunk the page shares (the entry is at its budget).
+const TimelineRoute = lazy(() => import('@/web/features/timeline/route'))
 const SessionsPage = lazy(async () => ({
   default: (await import('@/web/features/sessions/SessionsPage')).SessionsPage,
 }))
@@ -171,6 +175,14 @@ export const DESTINATION_ROUTES: RouteObject[] = [
     'webShell.pageInbox',
     <Lazy>
       <InboxPage />
+    </Lazy>,
+  ),
+  destination(
+    'timeline',
+    'timeline',
+    'webShell.pageTimeline',
+    <Lazy>
+      <TimelineRoute />
     </Lazy>,
   ),
   destination(

@@ -1,0 +1,397 @@
+{
+  "module": "activity",
+  "methods": {
+    "activity.timeline": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "sessionKey": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sessionkey"
+          },
+          "kinds": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "turn",
+                    "tool",
+                    "subagent",
+                    "cron",
+                    "compaction",
+                    "error",
+                    "approval"
+                  ],
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kinds"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Before"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          }
+        },
+        "title": "ActivityTimelineParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "TimelineEvent": {
+            "additionalProperties": true,
+            "properties": {
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "ts": {
+                "title": "Ts",
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "turn",
+                  "tool",
+                  "subagent",
+                  "cron",
+                  "compaction",
+                  "error",
+                  "approval"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "sessionKey": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sessionkey"
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Title"
+              },
+              "state": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "done",
+                  "failed",
+                  "cancelled",
+                  "needs_you",
+                  "unknown"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "ref": {
+                "$ref": "#/$defs/TimelineRef"
+              }
+            },
+            "required": [
+              "id",
+              "ts",
+              "kind",
+              "state",
+              "ref"
+            ],
+            "title": "TimelineEvent",
+            "type": "object"
+          },
+          "TimelineRef": {
+            "additionalProperties": true,
+            "description": "Ids to open and counts; never text an agent, a tool or a person wrote.",
+            "properties": {
+              "taskId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Taskid"
+              },
+              "runKind": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Runkind"
+              },
+              "phase": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "queued",
+                      "start",
+                      "end"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Phase"
+              },
+              "unnamed": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "acp",
+                      "not_identifier",
+                      "unregistered"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Unnamed"
+              },
+              "durationMs": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Durationms"
+              },
+              "agentId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Agentid"
+              },
+              "childSessionKey": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Childsessionkey"
+              },
+              "childKind": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "subagent",
+                      "acp"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Childkind"
+              },
+              "endedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Endedat"
+              },
+              "approvalId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Approvalid"
+              },
+              "namespace": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Namespace"
+              },
+              "removed": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Removed"
+              },
+              "kept": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Kept"
+              },
+              "tokensBefore": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Tokensbefore"
+              },
+              "tokensAfter": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Tokensafter"
+              }
+            },
+            "title": "TimelineRef",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/$defs/TimelineEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Nextcursor"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "now": {
+            "title": "Now",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "events",
+          "truncated",
+          "now"
+        ],
+        "title": "ActivityTimelineResult",
+        "type": "object"
+      }
+    }
+  }
+}

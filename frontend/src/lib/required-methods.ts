@@ -24,6 +24,7 @@ export const REQUIRED_METHODS: readonly string[] = [
   'acp.status',
   'activity.inbox',
   'activity.mark_read',
+  'activity.timeline',
   'agents.create',
   'agents.delete',
   'agents.list',

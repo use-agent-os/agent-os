@@ -3,6 +3,7 @@ import {
   CalendarClock,
   CandlestickChart,
   ChartColumn,
+  History,
   House,
   ListChecks,
   MessagesSquare,
@@ -76,6 +77,14 @@ export const PAGES: readonly PageEntry[] = [
     titleKey: 'webShell.pageInbox',
     descriptionKey: 'webShell.pageInboxDescription',
     icon: Bell,
+    group: 'overview',
+  },
+  {
+    id: 'timeline',
+    path: '/timeline',
+    titleKey: 'webShell.pageTimeline',
+    descriptionKey: 'webShell.pageTimelineDescription',
+    icon: History,
     group: 'overview',
   },
 ]

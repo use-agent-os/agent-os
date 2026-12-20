@@ -74,6 +74,7 @@ READS: dict[str, str] = {
     "activity.inbox": OK,
     "tasks.active": OK,
     "approval.list": OK,
+    "activity.timeline": OK,
     "artifacts.download": INVALID,  # rejects {} before minting a grant
     # Agents, models, tools, skills, channels, integrations
     "agents.list": OK,
