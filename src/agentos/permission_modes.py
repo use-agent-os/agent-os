@@ -481,21 +481,93 @@ def _chain(*parts: str) -> _Rule:
     return _Rule(".*".join(parts), (parts,))
 
 
+def _command_segments(text: str) -> list[str]:
+    """*text* cut where one command ends and the next begins.
+
+    Claim: a cut is made only at a ``;``, newline, ``|`` or ``&`` that is a
+    control operator to the shell: not quoted or escaped (a ``\\``-newline
+    joins lines), not inside ``(…)``, ``$(…)`` or backticks (whose words may
+    end up in the command around them), and not part of a redirection
+    (``2>&1``, ``&>f``, ``>|f``). A ``)`` with no ``(`` before it ends a
+    ``case`` pattern and is a cut too. What the scan cannot follow (a quote
+    left open, an unmatched ``(``) only makes a segment longer: it never cuts
+    where the shell would not.
+    """
+    segments: list[str] = []
+    start = 0
+    quote = ""
+    escaped = False
+    depth = 0
+    backticks = False
+    for index, ch in enumerate(text):
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "`":
+            backticks = not backticks
+        elif backticks:
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")" and depth:
+            depth -= 1
+        elif depth:
+            continue
+        elif (
+            ch in ";\n)"
+            or (ch == "|" and text[index - 1 : index] != ">")
+            or (
+                ch == "&"
+                and text[index - 1 : index] not in ("<", ">")
+                and text[index + 1 : index + 2] != ">"
+            )
+        ):
+            segments.append(text[start:index])
+            start = index + 1
+    segments.append(text[start:])
+    return segments
+
+
+class _OneCommandRule(_Rule):
+    """A chain whose parts must all fall in one command (:func:`_command_segments`).
+
+    For flags that change what one program does (``git push … --force``):
+    the same flag on a later command of the line (``git push && git branch
+    -d x``) is that command's, not this one's.
+    """
+
+    __slots__ = ("chain_pattern",)
+
+    def __init__(self, *parts: str) -> None:
+        super().__init__("[^;&|\\n]*".join(parts), (parts,))
+        #: The chain as one expression, matched in each segment on its own.
+        self.chain_pattern = ".*".join(parts)
+
+    def search(self, text: str) -> bool:
+        return any(super(_OneCommandRule, self).search(part) for part in _command_segments(text))
+
+
 _IRREVERSIBLE_PATTERNS: tuple[_Rule, ...] = (
     # rm with a recursive or force flag, short (-rf, -fR) or long.
     _RmFlagRule(r"\brm\b(?:\s+\S+)*?\s+(?:-[A-Za-z]*[rRf][A-Za-z]*|--recursive|--force)\b"),
-    _chain(r"\bgit\s+push\b", r"(?:--force\b|--force-with-lease\b|\s-f\b|\s\+\S+)"),
-    _chain(r"\bgit\s+reset\b", r"--hard\b"),
-    _chain(r"\bgit\s+clean\b", r"\s-[A-Za-z]*f"),
-    _chain(r"\bgit\s+branch\b", r"\s-D\b"),
+    _OneCommandRule(r"\bgit\s+push\b", r"(?:--force\b|--force-with-lease\b|\s-f\b|\s\+\S+)"),
+    _OneCommandRule(r"\bgit\s+reset\b", r"--hard\b"),
+    _OneCommandRule(r"\bgit\s+clean\b", r"\s-[A-Za-z]*f"),
+    _OneCommandRule(r"\bgit\s+branch\b", r"\s-D\b"),
     _Rule(r"\bsudo\b"),
     _chain(r"\bfind\b", r"\s-delete\b"),
     _Rule(r"\bshred\b"),
     # Throwing away uncommitted work, or a remote branch.
-    _chain(r"\bgit\s+(?:checkout|restore)\b", r"(?:\s--\s|\s\.(?:\s|$))"),
+    _OneCommandRule(r"\bgit\s+(?:checkout|restore)\b", r"(?:\s--\s|\s\.(?:\s|$))"),
     _Rule(r"\bgit\s+restore\b"),
     _Rule(r"\bgit\s+stash\s+(?:clear|drop)\b"),
-    _chain(r"\bgit\s+push\b", r"(?:--delete\b|\s-d\b|\s:\S+)"),
+    _OneCommandRule(r"\bgit\s+push\b", r"(?:--delete\b|\s-d\b|\s:\S+)"),
     # Deleting through another program.
     _chain(r"(?:\bxargs\b|\s-exec(?:dir)?\b)", r"\brm\b"),
     _chain(r"\b(?:chmod|chown|chgrp)\b", r"\s-[A-Za-z]*R"),
@@ -509,15 +581,18 @@ _IRREVERSIBLE_PATTERNS: tuple[_Rule, ...] = (
     # ``curl -o x.sh URL; sh x.sh``: a download, then an interpreter that may
     # be running it: handed a script file, or reading its program from
     # stdin. An interpreter whose program is written in the command itself
-    # (``python3 -c '…'``, ``bash -lc '…'``, ``node -e``, ``perl -ne``,
-    # ``ruby -e``, a heredoc) is running that text, not the download:
+    # (``python3 -c '…'``, ``python3 -I -c '…'``, ``bash -lc '…'``, ``node
+    # -e``, ``perl -ne``, ``ruby -e``, a heredoc) is running that text, not the
+    # download. Flags before ``-c`` may be any that take no value: not ``-m``
+    # (a module, the rest its arguments), ``-W``/``-X`` or ``-o``/``-O``, which
+    # take the next word, so ``python3 -X -c a.py`` runs ``a.py``:
     # ``curl -o a.json URL; python3 -c 'json.load(open("a.json"))'`` reads
     # the file as data. Each interpreter is followed by one fixed-shape
     # lookahead, so the search costs what it did before.
     _chain(
         r"\b(?:curl|wget)\b",
         r"(?:&&|;)\s*(?:sudo\s+)?"
-        r"(?:(?:(?:ba|z|da|k)?sh|python3?)\b(?!\s+-[A-Za-z]*c\s)"
+        r"(?:(?:(?:ba|z|da|k)?sh|python3?)\b(?!(?:\s+-[A-NP-VYZa-lnp-z]+)*\s+-[A-NP-VYZa-lnp-z]*c\s)"
         r"|node\b(?!\s+(?:-[ep]|--eval|--print)[\s=])"
         r"|perl\b(?!\s+-[A-Za-z]*[eE]\s)"
         r"|ruby\b(?!\s+-[A-Za-z]*e\s))"
@@ -862,10 +937,28 @@ _INLINE_DELETES = re.compile(
 )
 
 #: What makes the scratch-``rm`` exemption's simple split of a line differ from
-#: the shell's: an expansion or substitution (``$``, a backtick, which also
-#: covers ``$'…'``), a heredoc, a process substitution, or ``eval``. A shell's
-#: ``-c`` is found by reading (:attr:`_Reading.runs_inline_shell`).
-_SCRATCH_BLIND_SPOTS = re.compile(r"[$`]|<<|[<>]\(|\beval\b")
+#: the shell's: any ``$`` but a plain parameter (``$NAME``, ``${NAME}``, or one
+#: of ``$?``, ``$#``, ``$$``, ``$-``, ``$@``, ``$*``, ``$0``…``$9``):
+#: a substitution, ``$'…'``, ``$"…"``, a parameter with an operator,
+#: arithmetic, ``$!`` (a ``!`` an interactive shell may read as history),
+#: zsh's ``$=``/``$~``/``${(…)…}``; a backtick, a heredoc, a
+#: process substitution, or ``eval``. A plain parameter's value is never read
+#: as syntax (no quote, operator or separator in it counts), so it leaves the
+#: split as written; an ``rm`` it is part of has no exemption anyway
+#: (:data:`_SCRATCH_RM_UNSAFE_CHARS`). A shell's ``-c`` is found by reading
+#: (:attr:`_Reading.runs_inline_shell`). Scanned left to right, so ``$$`` is
+#: one parameter and the ``$(`` in ``$$$(…)`` is still seen; ``$$(`` is read
+#: as a blind spot too, whichever way a shell takes it.
+_SCRATCH_BLIND_SPOTS = re.compile(
+    r"\$(?:\$(?!\()|[A-Za-z_0-9?#@*-]|\{[A-Za-z_][A-Za-z0-9_]*\})"
+    r"|(?P<blind>\$|`|<<|[<>]\(|\beval\b)"
+)
+
+
+def _has_scratch_blind_spot(text: str) -> bool:
+    """Whether *text* has any of :data:`_SCRATCH_BLIND_SPOTS`' blind spots."""
+    return any(match.group("blind") for match in _SCRATCH_BLIND_SPOTS.finditer(text))
+
 
 _PLAIN_RUN = re.compile(r"[^ \t\n;&|()<>\\'\"$`*?\[{]+")
 #: An unquoted ``~`` just after an ``=``, a ``:`` or an unquoted ``{`` or ``,``.
@@ -1373,11 +1466,12 @@ class _Lexer:
             self.i = i + 2
             self.read(nesting + 1, ")")
         elif after == "{":
-            word.unknown = True
             match = _PARAMETER_EXPANSION.match(text, i)
             if match is None:
                 self._unmodelled()
-            word.parts.append(match.group())
+            if not self._home_lead(word, match.group() == "${HOME}", in_quotes=in_quotes):
+                word.unknown = True
+                word.parts.append(match.group())
             self._spans(i, match.end())
             self.i = match.end()
         elif after == "[":
@@ -1391,12 +1485,32 @@ class _Lexer:
             self.i = i + 2
             self._double_quoted(word, nesting, '"')
         elif match := _PARAMETER_NAME.match(text, i + 1):
-            word.unknown = True
-            word.parts.append("$" + match.group())
+            if not self._home_lead(word, match.group() == "HOME", in_quotes=in_quotes):
+                word.unknown = True
+                word.parts.append("$" + match.group())
             self.i = match.end()
         else:
             word.parts.append("$")
             self.i = i + 1
+
+    @staticmethod
+    def _home_lead(word: _Word, home: bool, *, in_quotes: bool) -> bool:
+        """Read a ``"$HOME"`` that starts *word* as the ``~`` it is, if it is one.
+
+        Claim: in double quotes, ``$HOME`` at the start of a word is one field
+        holding the home directory, as an unquoted ``~`` is; neither is split
+        or globbed, and either follows a ``HOME`` the line sets. So the word is
+        read as ``~`` and what follows (:attr:`_Word.tilde`): a program
+        ``"$HOME/bin/x"`` is ``x`` (:func:`_read_command`), and text an
+        ``eval`` or ``-c`` runs with it in cannot be read, as with ``~``.
+        Unquoted, ``$HOME`` is split on blanks the line may have put in it,
+        and anything after an earlier part of the word is not at its start.
+        """
+        if not (home and in_quotes) or word.parts or word.unknown or word.tilde:
+            return False
+        word.tilde = True
+        word.parts.append("~")
+        return True
 
     def _backtick(self, word: _Word, nesting: int) -> None:
         word.unknown = word.runs = True
@@ -2864,19 +2978,20 @@ def _scratch_cleanup_is_readable(command: str, reading: _Reading) -> bool:
     """Whether the scratch-``rm`` exemption may be applied to *command* at all.
 
     Claim: :func:`_simple_command_spans` splits a line the way the shell does
-    only when nothing in it is decoded or run at run time: no ``$`` (which also
-    covers ``$'…'``), backtick, heredoc, ``<(…)``, ``eval`` or shell ``-c``.
+    only when nothing in it is decoded or run at run time: no ``$`` other than a
+    plain parameter (:data:`_SCRATCH_BLIND_SPOTS`), backtick,
+    heredoc, ``<(…)``, ``eval`` or shell ``-c``.
     On any other line an ``rm`` it calls scratch cleanup may be quoted data
     the shell hands on to something that decodes it, so no ``rm`` is exempt.
     """
-    return not _SCRATCH_BLIND_SPOTS.search(command) and not reading.runs_inline_shell
+    return not _has_scratch_blind_spot(command) and not reading.runs_inline_shell
 
 
 def _read(
     command: str, *, unfinished: bool = False, comments: str = "always"
 ) -> tuple[_Reading, bool]:
     """*command* read as the shell runs it, and whether its scratch cleanup is exempt."""
-    scratch_cleanup = not _SCRATCH_BLIND_SPOTS.search(command)
+    scratch_cleanup = not _has_scratch_blind_spot(command)
     reading = _Reading(unfinished=unfinished, comments=comments)
     _read_line(command, 0, reading, scratch_cleanup=scratch_cleanup)
     if scratch_cleanup and not _scratch_cleanup_is_readable(command, reading):

@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Auto asks less often by mistake.** Four kinds of command no longer stop
+  for approval: deleting a scratch file in `/tmp` on a line that also uses a
+  plain variable (`-H "Authorization: Bearer $KEY"`, `echo "exit=$?"`); a
+  program spelled `"$HOME/…/bin/tool"`; `git push … && git branch -d x`,
+  where the `-d` is `git branch`'s, not `git push`'s; and
+  `python3 -I -c '…'` after a download, which runs its inline code, not the
+  download.
+
 ## [2026.12.20] - 2026-12-20
 
 ### Added
