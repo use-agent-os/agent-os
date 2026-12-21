@@ -118,6 +118,8 @@ class DiscordChannelConfig(BaseModel):
     intents: int = GATEWAY_INTENTS
     reconnect_max_retries: int = 5
     reconnect_base_delay_s: float = 1.0
+    # Off: typing for the whole turn, then the finished reply in one message.
+    stream_replies: bool = False
     # Sender admission (see ``agentos.channels._admission``). With neither set
     # the channel refuses every inbound sender.
     allowed_user_ids: list[str] = []
@@ -309,6 +311,17 @@ class DiscordChannel:
             else "This Discord pairing request was denied."
         )
         await self.send(OutgoingMessage(content=content, reply_to=chat_id))
+
+    @property
+    def stream_update_strategy(self) -> str:
+        """How dispatch keeps the chat informed while a reply is produced.
+
+        ``send_streaming`` is always available, so without this the stream
+        policy would live-edit every Discord reply. Unless the channel opts in
+        with ``stream_replies``, it gets the typing keepalive for the whole run
+        and one finished message instead.
+        """
+        return "adapter_stream" if self.config.stream_replies else "typing_final"
 
     @property
     def capability_profile(self) -> ChannelCapabilityProfile:
