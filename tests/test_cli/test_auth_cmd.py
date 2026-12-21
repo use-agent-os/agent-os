@@ -6,6 +6,7 @@ them, so they are asserted rather than the wording around them.
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 from pathlib import Path
@@ -25,6 +26,27 @@ def _isolated_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     path = tmp_path / "auth.json"
     monkeypatch.setenv("AGENTOS_AUTH_STORE", str(path))
     return path
+
+
+_NO_QUOTA = {"available": False, "error": "xAI reported no subscription quota for this account."}
+
+
+@pytest.fixture(autouse=True)
+def _offline_quota(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """``auth status`` asks xAI for quota by default; never over the wire here."""
+    calls: list[int] = []
+
+    async def _fake(**_kw: Any) -> dict[str, Any]:
+        calls.append(1)
+        return dict(_NO_QUOTA)
+
+    monkeypatch.setattr(oauth, "fetch_quota", _fake)
+    return calls
+
+
+def _claims_jwt(claims: dict[str, Any]) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"header.{payload}.signature"
 
 
 def _pending(**overrides: Any) -> oauth.PendingDeviceLogin:
@@ -163,6 +185,69 @@ class TestStatus:
         assert "r-token" not in result.stdout
         assert "a-token" not in result.stdout
         assert _payload(result)["xai"]["logged_in"] is True
+
+    def test_status_names_the_account_and_carries_the_quota(self) -> None:
+        token = _claims_jwt(
+            {"sub": "acct-123", "team_id": "team-9", "tier": 3, "exp": int(time.time()) + 3600}
+        )
+        oauth.write_oauth_state({"tokens": {"access_token": token, "refresh_token": "r"}})
+
+        result = runner.invoke(auth_app, ["status", "--json"])
+
+        assert result.exit_code == 0
+        xai = _payload(result)["xai"]
+        assert xai["account"] == {
+            "subject": "acct-123",
+            "email": None,
+            "team_id": "team-9",
+            "tier": 3,
+        }
+        assert xai["quota"] == _NO_QUOTA
+        assert token not in result.stdout
+
+    def test_no_quota_stays_local(self, _offline_quota: list[int]) -> None:
+        oauth.write_oauth_state({"tokens": {"access_token": "a", "refresh_token": "r"}})
+
+        result = runner.invoke(auth_app, ["status", "--json", "--no-quota"])
+
+        assert result.exit_code == 0
+        assert "quota" not in _payload(result)["xai"]
+        assert _offline_quota == []
+
+    def test_quota_is_not_requested_without_a_login(self, _offline_quota: list[int]) -> None:
+        result = runner.invoke(auth_app, ["status", "--json"])
+
+        assert result.exit_code == 0
+        assert "quota" not in _payload(result)["xai"]
+        assert _offline_quota == []
+
+    def test_the_table_shows_account_and_quota(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _subscribed(**_kw: Any) -> dict[str, Any]:
+            return oauth.parse_quota(
+                {
+                    "config": {
+                        "creditUsagePercent": 4.0,
+                        "currentPeriod": {"end": "2027-01-01T00:00:00Z"},
+                        "prepaidBalance": {"val": 8666},
+                        "onDemandCap": {"val": 500},
+                        "onDemandUsed": {"val": 125},
+                    },
+                    "subscriptionTier": "SuperGrok",
+                }
+            )
+
+        monkeypatch.setattr(oauth, "fetch_quota", _subscribed)
+        token = _claims_jwt({"sub": "acct-123", "tier": 4})
+        oauth.write_oauth_state({"tokens": {"access_token": token, "refresh_token": "r"}})
+
+        result = runner.invoke(auth_app, ["status"], env={"COLUMNS": "200"})
+
+        assert result.exit_code == 0
+        assert "account acct-123" in result.stdout
+        assert "SuperGrok" in result.stdout
+        assert "4% used" in result.stdout
+        assert "prepaid $86.66" in result.stdout
+        assert "on-demand $1.25 of $5.00" in result.stdout
 
     def test_logout_is_idempotent(self) -> None:
         oauth.write_oauth_state({"tokens": {"refresh_token": "r"}})

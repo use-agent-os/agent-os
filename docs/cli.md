@@ -696,12 +696,21 @@ With a SuperGrok / X Premium+ subscription, sign in instead of using a key:
 
 ```sh
 agentos auth login xai      # device-code flow; preferred over XAI_API_KEY
-agentos auth status         # never prints a token
+agentos auth status         # account (sub/team/tier) + subscription quota; never prints a token
+agentos auth status --no-quota   # local only: skip the call to xAI's usage endpoint
 agentos auth logout xai
 
 agentos auth login xai --no-wait --json 2>/dev/null   # start, print link + code, exit
 agentos auth login xai --resume --json 2>/dev/null    # exit 0 done, 3 not yet, 1 failed
 ```
+
+The login is stored per machine (`~/.agentos/auth.json`, or `AGENTOS_AUTH_STORE`):
+a Web UI connected to a remote gateway logs that gateway's host in, not yours,
+so run `agentos auth status` on the gateway host to see its login. `account`
+comes from the token's own claims. `quota` is read from the undocumented
+endpoint the Grok CLI uses (`cli-chat-proxy.grok.com/v1/billing?format=credits`)
+and is best-effort: `available: false` with an `error` when xAI reports no
+subscription quota for the account or the call fails; money fields are US cents.
 
 ```sh
 agentos onboard catalog x-search

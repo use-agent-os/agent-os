@@ -523,3 +523,153 @@ class TestResolveBearer:
         with pytest.raises(oauth.XaiOAuthError) as excinfo:
             await oauth.resolve_oauth_bearer()
         assert excinfo.value.code == "xai_discovery_invalid"
+
+
+# ── Account and quota ───────────────────────────────────────────────────────
+
+
+def _claims_jwt(claims: dict[str, Any]) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"header.{payload}.signature"
+
+
+class TestAccountInfo:
+    def test_status_names_the_account_from_the_token_claims(self) -> None:
+        token = _claims_jwt(
+            {"sub": "acct-1", "email": "a@example.test", "team_id": "t-1", "tier": 4}
+        )
+        oauth.write_oauth_state({"tokens": {"access_token": token, "refresh_token": "r"}})
+        assert oauth.oauth_status()["account"] == {
+            "subject": "acct-1",
+            "email": "a@example.test",
+            "team_id": "t-1",
+            "tier": 4,
+        }
+
+    def test_an_opaque_token_has_no_account(self) -> None:
+        oauth.write_oauth_state({"tokens": {"access_token": "opaque", "refresh_token": "r"}})
+        assert oauth.oauth_status()["account"] is None
+
+
+SUBSCRIBED = {
+    "config": {
+        "creditUsagePercent": 4.0,
+        "currentPeriod": {"start": "2026-12-01T00:00:00Z", "end": "2027-01-01T00:00:00Z"},
+        "prepaidBalance": {"val": 8666},
+        "onDemandCap": {"val": 0},
+        "onDemandUsed": {"val": 0},
+    },
+    "subscriptionTier": "SuperGrok",
+}
+
+# What the endpoint returns for an account it sees no subscription for.
+UNSUBSCRIBED = {
+    "config": {
+        "monthlyLimit": {"val": 0},
+        "used": {"val": 0},
+        "onDemandCap": {"val": 0},
+        "billingPeriodStart": "2026-12-01T00:00:00+00:00",
+        "billingPeriodEnd": "2027-01-01T00:00:00+00:00",
+        "history": [],
+    }
+}
+
+
+class TestParseQuota:
+    def test_a_subscribed_account(self) -> None:
+        quota = oauth.parse_quota(SUBSCRIBED)
+        assert quota["available"] is True
+        assert quota["plan"] == "SuperGrok"
+        assert quota["used_percent"] == 4.0
+        assert quota["period_end"] == "2027-01-01T00:00:00Z"
+        assert quota["prepaid_balance_cents"] == 8666
+        assert quota["error"] is None
+
+    def test_a_config_of_zeros_is_unavailable_not_zero_percent(self) -> None:
+        quota = oauth.parse_quota(UNSUBSCRIBED)
+        assert quota["available"] is False
+        assert quota["used_percent"] is None
+        assert quota["period_end"] == "2027-01-01T00:00:00+00:00"
+        assert quota["monthly_limit_cents"] == 0
+        assert quota["error"]
+
+    @pytest.mark.parametrize("payload", [None, [], "x", {"config": "nope"}])
+    def test_a_malformed_body_does_not_raise(self, payload: Any) -> None:
+        assert oauth.parse_quota(payload)["available"] is False
+
+
+class _FakeBillingClient:
+    def __init__(self, response: httpx.Response | Exception) -> None:
+        self.response = response
+        self.requests: list[dict[str, Any]] = []
+
+    async def __aenter__(self) -> _FakeBillingClient:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+    async def get(self, url: str, **kwargs: Any) -> httpx.Response:
+        self.requests.append({"url": url, "headers": kwargs.get("headers") or {}})
+        if isinstance(self.response, Exception):
+            raise self.response
+        return self.response
+
+
+def _install_billing(
+    monkeypatch: pytest.MonkeyPatch, response: httpx.Response | Exception
+) -> _FakeBillingClient:
+    client = _FakeBillingClient(response)
+    monkeypatch.setattr(oauth.httpx, "AsyncClient", lambda **kwargs: client)
+    return client
+
+
+def _billing_response(payload: Any, status: int = 200) -> httpx.Response:
+    return httpx.Response(status, json=payload, request=httpx.Request("GET", oauth.XAI_BILLING_URL))
+
+
+class TestFetchQuota:
+    @pytest.mark.asyncio
+    async def test_it_sends_the_grok_cli_marker_and_the_bearer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        token = _jwt(6 * 3600)
+        _stored(token)
+        client = _install_billing(monkeypatch, _billing_response(SUBSCRIBED))
+
+        quota = await oauth.fetch_quota()
+
+        assert quota["available"] is True
+        sent = client.requests[0]
+        assert sent["url"] == oauth.XAI_BILLING_URL
+        assert sent["headers"]["Authorization"] == f"Bearer {token}"
+        assert sent["headers"]["X-XAI-Token-Auth"] == "xai-grok-cli"
+
+    @pytest.mark.asyncio
+    async def test_no_login_makes_no_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client = _install_billing(monkeypatch, _billing_response(SUBSCRIBED))
+        quota = await oauth.fetch_quota()
+        assert quota["available"] is False
+        assert client.requests == []
+
+    @pytest.mark.asyncio
+    async def test_an_http_error_is_reported_not_raised(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _stored(_jwt(6 * 3600))
+        _install_billing(monkeypatch, _billing_response({"error": "x"}, status=404))
+        quota = await oauth.fetch_quota()
+        assert quota == {
+            "available": False,
+            "error": "xAI billing endpoint returned HTTP 404.",
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_network_failure_is_reported_not_raised(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _stored(_jwt(6 * 3600))
+        _install_billing(monkeypatch, httpx.ConnectError("down"))
+        quota = await oauth.fetch_quota()
+        assert quota["available"] is False
+        assert "ConnectError" in quota["error"]

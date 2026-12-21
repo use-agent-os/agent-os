@@ -60,6 +60,12 @@ DEFAULT_XAI_OAUTH_BASE_URL = "https://api.x.ai/v1"
 
 PROVIDER_ID = "xai-oauth"
 
+# Undocumented: the endpoint the Grok CLI reads its own usage from. It takes
+# the same OAuth grant plus a fixed marker header; ``api.x.ai`` has no
+# equivalent. Treat every field it returns as best-effort.
+XAI_BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
+_GROK_CLI_TOKEN_AUTH = "xai-grok-cli"
+
 # A SuperGrok access token can run hours; a device-code token is often ~15
 # minutes. Refreshing an hour early suits the former and would refresh the
 # latter on literally every resolution, burning single-use refresh tokens — so
@@ -247,19 +253,49 @@ def _quarantine(reason: str, message: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _jwt_expiry(token: str) -> float | None:
+def _jwt_claims(token: str) -> dict[str, Any]:
+    """The token's payload claims, unverified. Empty for an opaque token."""
     if not isinstance(token, str) or "." not in token:
-        return None
+        return {}
     parts = token.split(".")
     if len(parts) < 2:
-        return None
+        return {}
     payload_b64 = parts[1] + "=" * (-len(parts[1]) % 4)
     try:
         payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("ascii")).decode("utf-8"))
     except Exception:  # noqa: BLE001 - an opaque token is not an error
-        return None
-    exp = payload.get("exp")
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _jwt_expiry(token: str) -> float | None:
+    exp = _jwt_claims(token).get("exp")
     return float(exp) if isinstance(exp, int | float) else None
+
+
+def _account_info(access_token: str) -> dict[str, Any] | None:
+    """Which xAI account the stored token belongs to, from its own claims.
+
+    Two logins on two machines (a laptop and a remote gateway) can hold
+    different accounts; without this the status of each looks the same.
+    Identifiers only -- never a token. ``None`` when the token is opaque.
+    """
+    claims = _jwt_claims(access_token)
+    subject = claims.get("sub")
+    if not isinstance(subject, str) or not subject:
+        return None
+
+    def _text(key: str) -> str | None:
+        value = claims.get(key)
+        return value if isinstance(value, str) and value else None
+
+    tier = claims.get("tier")
+    return {
+        "subject": subject,
+        "email": _text("email"),
+        "team_id": _text("team_id"),
+        "tier": tier if isinstance(tier, int) and not isinstance(tier, bool) else None,
+    }
 
 
 def proactive_skew_seconds(access_token: str) -> int:
@@ -310,6 +346,7 @@ def oauth_status() -> dict[str, Any]:
         "source": str(state.get("source") or ""),
         "last_refresh": state.get("last_refresh"),
         "last_auth_error": state.get("last_auth_error"),
+        "account": _account_info(access),
         "store_path": str(auth_store_path()),
     }
 
@@ -782,3 +819,91 @@ async def resolve_oauth_bearer(
         state["last_auth_error"] = None
         write_oauth_state(state)
         return refreshed["access_token"], base_url
+
+
+# ---------------------------------------------------------------------------
+# Quota
+# ---------------------------------------------------------------------------
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+def _cents(config: dict[str, Any], key: str) -> float | None:
+    """A money field. The endpoint wraps each in ``{"val": <US cents>}``."""
+    return _number(_dict_field(config, key).get("val"))
+
+
+def _first_text(*values: Any) -> str | None:
+    for value in values:
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def parse_quota(payload: Any) -> dict[str, Any]:
+    """Normalize a billing response into the shape ``auth status`` shows.
+
+    A subscribed account reports ``creditUsagePercent`` and a
+    ``subscriptionTier``; an account the endpoint sees no subscription for
+    gets a bare config of zeros instead, which is reported as unavailable
+    rather than as "0% used".
+    """
+    body = payload if isinstance(payload, dict) else {}
+    config = _dict_field(body, "config")
+    period = _dict_field(config, "currentPeriod")
+    plan = _first_text(body.get("subscriptionTier"))
+    used_percent = _number(config.get("creditUsagePercent"))
+    available = used_percent is not None or plan is not None
+    return {
+        "available": available,
+        "plan": plan,
+        "used_percent": used_percent,
+        "period_start": _first_text(period.get("start"), config.get("billingPeriodStart")),
+        "period_end": _first_text(period.get("end"), config.get("billingPeriodEnd")),
+        "prepaid_balance_cents": _cents(config, "prepaidBalance"),
+        "on_demand_used_cents": _cents(config, "onDemandUsed"),
+        "on_demand_cap_cents": _cents(config, "onDemandCap"),
+        "monthly_limit_cents": _cents(config, "monthlyLimit"),
+        "used_cents": _cents(config, "used"),
+        "error": None if available else "xAI reported no subscription quota for this account.",
+    }
+
+
+async def fetch_quota(*, timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS) -> dict[str, Any]:
+    """Ask xAI how much of the logged-in subscription is used.
+
+    Never raises: a status command must still print the rest of the status
+    when this undocumented endpoint moves or the network is down. The token is
+    refreshed first if it is due, exactly as a real call would.
+    """
+    try:
+        resolved = await resolve_oauth_bearer(timeout_seconds=timeout_seconds)
+        if resolved is None:
+            return {"available": False, "error": "Not logged in to xAI."}
+        access_token, _base_url = resolved
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(float(timeout_seconds)), trust_env=_trust_env()
+        ) as client:
+            response = await client.get(
+                XAI_BILLING_URL,
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "X-XAI-Token-Auth": _GROK_CLI_TOKEN_AUTH,
+                    "Accept": "application/json",
+                },
+            )
+        if response.status_code != 200:
+            return {
+                "available": False,
+                "error": f"xAI billing endpoint returned HTTP {response.status_code}.",
+            }
+        return parse_quota(response.json())
+    except XaiOAuthError as exc:
+        return {"available": False, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - reported, never fatal
+        log.warning("xai_oauth.quota_failed", error_type=type(exc).__name__)
+        return {"available": False, "error": f"Could not read xAI quota ({type(exc).__name__})."}
