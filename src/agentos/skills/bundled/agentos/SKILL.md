@@ -315,7 +315,7 @@ citations. It is **hidden from your own tool list until a credential resolves**,
 so if you cannot see it, that is why — say so and offer one of these:
 
 ```sh
-agentos auth status                       # is a SuperGrok / X Premium+ login stored?
+agentos auth status                       # login stored? which account, how much quota used?
 agentos configure x-search --api-key-env XAI_API_KEY   # or use an xAI API key
 ```
 
@@ -345,6 +345,11 @@ and each check costs a turn.
 agentos auth login xai --resume --json 2>/dev/null    # exit 0 done, 3 not yet, 1 failed/expired
 agentos auth status --json 2>/dev/null                # confirm; never prints a token
 ```
+
+`auth status --json` also carries `xai.account` (`subject`, `team_id`, `tier`)
+and `xai.quota` (`available`, `plan`, `used_percent`, `period_end`, money in
+US cents; `--no-quota` skips that network call). The login lives on the
+machine that ran it: a remote gateway's Web UI login is on the gateway host.
 
 Exit 3 means keep waiting, not an error. On exit 1 the code expired — start
 over. The user code and link are safe to show in chat; neither works without

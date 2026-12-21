@@ -8,6 +8,8 @@ operator performs themselves.
 
 from __future__ import annotations
 
+from typing import Any
+
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -154,12 +156,28 @@ def auth_login(
 @auth_app.command("status")
 def auth_status(
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON."),
+    quota: bool = typer.Option(
+        True,
+        "--quota/--no-quota",
+        help="Ask xAI for the subscription's usage (a network call). --no-quota stays local.",
+    ),
 ) -> None:
-    """Show which provider logins are stored. Never prints a token."""
+    """Show which provider logins are stored, for which account, and their quota.
+
+    Never prints a token. The store read is this machine's: a remote gateway
+    keeps its own login, so run this on the gateway host to see that one.
+    """
+    import asyncio
+
     from agentos.cli.output import print_json
-    from agentos.xai_oauth import oauth_status
+    from agentos.xai_oauth import fetch_quota, oauth_status
 
     status = oauth_status()
+    if quota and status["logged_in"]:
+        fetched = asyncio.run(fetch_quota())
+        # A refresh during the fetch rewrites the token; report the new one.
+        status = oauth_status()
+        status["quota"] = fetched
     if json_output:
         print_json({"xai": status})
         return
@@ -179,13 +197,55 @@ def auth_status(
             detail += " (refreshes on next use)"
         if not status["has_refresh_token"]:
             detail += " — no refresh token; log in again"
+        account = _describe_account(status.get("account"))
+        if account:
+            detail += f"\n{account}"
         table.add_row("xai", "logged in", detail)
 
     console.print(table)
+    if "quota" in status:
+        console.print(_describe_quota(status["quota"]))
     last_error = status.get("last_auth_error")
     if isinstance(last_error, dict) and last_error.get("message"):
         console.print(f"[yellow]Last error:[/yellow] {last_error['message']}")
     console.print(f"Store: {status['store_path']}")
+
+
+def _describe_account(account: Any) -> str:
+    if not isinstance(account, dict) or not account.get("subject"):
+        return ""
+    parts = [f"account {account['subject']}"]
+    if account.get("email"):
+        parts.append(str(account["email"]))
+    if account.get("team_id"):
+        parts.append(f"team {account['team_id']}")
+    if account.get("tier") is not None:
+        parts.append(f"tier {account['tier']}")
+    return " · ".join(parts)
+
+
+def _dollars(cents: Any) -> str:
+    return f"${float(cents) / 100:,.2f}"
+
+
+def _describe_quota(quota: Any) -> str:
+    if not isinstance(quota, dict) or not quota.get("available"):
+        reason = quota.get("error") if isinstance(quota, dict) else None
+        return f"[yellow]Quota:[/yellow] {reason or 'unavailable'}"
+    parts = []
+    if quota.get("plan"):
+        parts.append(str(quota["plan"]))
+    if quota.get("used_percent") is not None:
+        parts.append(f"{float(quota['used_percent']):g}% used")
+    if quota.get("period_end"):
+        parts.append(f"resets {quota['period_end']}")
+    if quota.get("prepaid_balance_cents") is not None:
+        parts.append(f"prepaid {_dollars(quota['prepaid_balance_cents'])}")
+    cap = quota.get("on_demand_cap_cents")
+    if cap:
+        used = quota.get("on_demand_used_cents") or 0
+        parts.append(f"on-demand {_dollars(used)} of {_dollars(cap)}")
+    return "Quota: " + " · ".join(parts)
 
 
 @auth_app.command("logout")
