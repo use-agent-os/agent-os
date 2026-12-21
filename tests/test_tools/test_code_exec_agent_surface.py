@@ -48,10 +48,15 @@ async def test_execute_code_holds_an_exec_window(
         async def wait(self) -> int:
             return 0
 
-    async def fake_exec(*_args: Any, **_kwargs: Any) -> _Proc:
+    from agentos.gateway.agent_surface import AGENT_TOKEN_ENV
+
+    minted: list[Any] = []
+
+    async def fake_exec(*_args: Any, **kwargs: Any) -> _Proc:
         # What a connection the code opens right now would be bound as.
         seen.append(surface.bind({}))
         seen.append(surface.bind({"operatorSecret": file_secret}))
+        minted.append(surface.resolve_token((kwargs.get("env") or {}).get(AGENT_TOKEN_ENV)))
         return _Proc()
 
     monkeypatch.setattr(code_exec.asyncio, "create_subprocess_exec", fake_exec)
@@ -70,5 +75,9 @@ async def test_execute_code_holds_an_exec_window(
         assert surface.active_windows() == 0
         surface.reset()
     assert '"exit_code": 0' in out
-    window = AgentBinding(via="window", session_key="agent:main:code")
+    # Without its token, a connection is the agent's and names no session.
+    window = AgentBinding(via="window", session_key=None)
     assert seen == [window, window]
+    # The code itself (and the CLI it may start) holds a token minted for this
+    # session, as an exec_command shell does.
+    assert [b.session_key if b else None for b in minted] == ["agent:main:code"]

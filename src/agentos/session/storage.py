@@ -1443,6 +1443,25 @@ class SessionStorage:
             rows = await cur.fetchall()
         return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
 
+    async def list_spawned_children(
+        self, parent_key: str, *, limit: int = 500
+    ) -> list[SessionNode]:
+        """Sessions ``parent_key`` spawned, newest ``updated_at`` first, in one query.
+
+        A row whose ``spawned_by`` is ``parent_key``, or a legacy row with no
+        ``spawned_by`` linked only by ``parent_session_key``: the link the
+        gateway's session access admits as a child.
+        """
+        parent = canonicalize_session_key(parent_key)
+        sql = (
+            "SELECT * FROM sessions WHERE spawned_by = ? OR "
+            "((spawned_by IS NULL OR spawned_by = '') AND parent_session_key = ?) "
+            "ORDER BY updated_at DESC LIMIT ?"
+        )
+        async with self.conn.execute(sql, (parent, parent, limit)) as cur:
+            rows = await cur.fetchall()
+        return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
+
     async def find_retry_of(self, session_key: str, spawned_by: str) -> str | None:
         """The session *spawned_by* started as a retry of *session_key*, if any.
 

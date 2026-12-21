@@ -1241,6 +1241,19 @@ Every filter on `sessions list` runs client-side over the recent history rather
 than over the page `--limit` would show, so `--limit` bounds how many matches
 are printed, not how far back the filter looks.
 
+Run from an agent's shell, these commands reach only that agent's own
+session and the sessions it spawned: `list` shows those, and `show`, `abort`,
+`rename`, `pin`, `delete` and the rest refuse any other session with
+`FORBIDDEN`. So do the chat's `/usage` totals, `agentos cron` (its own
+agent's jobs on those sessions or created there; no `--agent` of another,
+no `main` target), `agentos memory` (its own agent's memory; `--agent` of
+another is refused) and `agentos acp sessions` (which then leaves out each
+harness's process id and working directory); `agentos chat` there chats in a
+new session filed under the agent's own. A terminal opened while an agent command was
+running reaches no session until it reconnects after the command ends (or use
+the desktop app or a paired device). See
+[Sessions an agent's connection reaches](http-api.md#sessions-an-agents-connection-reaches).
+
 `sessions delete` also removes the session's derived memory index document
 (when session indexing is on), so memory search stops returning it. What the
 session taught the agent stays in memory; `agentos memory forget --session`
@@ -1876,6 +1889,10 @@ agentos memory recall pause --session <session-key>
 agentos memory recall resume --session <session-key>
 agentos memory forget --session <id-or-key> [--session ...] [--agent <id>] [--dry-run] [--json]
 ```
+
+Without `--agent` no agent is named and the gateway picks: `main` from your
+own terminal, the agent's own from an agent's shell (where another `--agent`
+is refused).
 
 `memory recall status` shows the `[memory.recall]` settings, paused sessions,
 and the last proactive-recall outcome per session (or for one session with

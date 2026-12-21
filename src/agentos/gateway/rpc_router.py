@@ -19,6 +19,7 @@ from typing import Any
 
 from agentos.gateway.access import CONTROL_AND_CHANNEL, CONTROL_ONLY
 from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.session_read_access import authorize_session_access
 from agentos.router_control import (
     HOLD_SOURCE_USER,
     RouterControlHold,
@@ -131,6 +132,7 @@ async def _handle_router_hold_set(params: dict | None, ctx: RpcContext) -> dict[
     """
 
     key = _require_key(params)
+    await authorize_session_access(ctx, key, write=True)
     tier = str((params or {}).get("tier") or "").strip().lower()
     model = str((params or {}).get("model") or "").strip()
     if not tier and not model:
@@ -191,6 +193,7 @@ async def _handle_router_hold_get(params: dict | None, ctx: RpcContext) -> dict[
     from agentos.gateway.rpc_models import active_provider_id
 
     key = _require_key(params)
+    await authorize_session_access(ctx, key)
     try:
         cfg, store = _router_state(ctx)
     except RpcHandlerError:
@@ -257,6 +260,7 @@ def _route_as_run(ctx: RpcContext, provider: str) -> Any:
 @_d.method("router.hold.clear", CONTROL_AND_CHANNEL)
 async def _handle_router_hold_clear(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     key = _require_key(params)
+    await authorize_session_access(ctx, key, write=True)
     _cfg, store = _router_state(ctx)
     cleared = store.clear(key)
     return {"cleared": cleared is not None}

@@ -128,6 +128,22 @@ def evict_session_runtime_state(session_key: str, *, deleted: bool = True) -> No
         log.debug("session.runtime_state.spawn_lock_evict_failed", session_key=session_key)
     if deleted:
         end_chat_unlocks(session_key)
+        try:
+            # A subscription's remembered answer for this key must not outlive
+            # the row: the key may be used again by another session.
+            from agentos.gateway.session_read_access import forget_session_grants
+
+            forget_session_grants(session_key)
+        except Exception:
+            log.debug("session.runtime_state.session_grants_forget_failed", session_key=session_key)
+        try:
+            # Nor may an agent token minted for it: it named the key, and a
+            # session made again under that key is someone else's.
+            from agentos.gateway.agent_surface import get_agent_surface
+
+            get_agent_surface().revoke_session_tokens(session_key)
+        except Exception:
+            log.debug("session.runtime_state.agent_tokens_revoke_failed", session_key=session_key)
 
 
 def end_chat_unlocks(session_key: str) -> None:

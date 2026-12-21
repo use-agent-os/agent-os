@@ -920,7 +920,12 @@ actions and its `sessions` listing, and `cron` jobs bound to a named session
 (`session_target = "session"`), and the `checkpoints.summary` / `checkpoints.diff`
 reads an agent's own connection makes of the sessions it spawned
 (`sessions.children` of the agent's own session is a read of its own session
-and lists every run it spawned in every mode). The defaults are fully open, which is how AgentOS
+and lists every run it spawned in every mode). An agent's own connection (its shell's CLI,
+holding the token the gateway handed it) reaches only its own session and the ones it spawned
+over RPC whatever `visibility` says, and those through this check; any other connection the
+gateway recognises as an agent's reaches none; see
+[Sessions an agent's connection reaches](http-api.md#sessions-an-agents-connection-reaches).
+The defaults are fully open, which is how AgentOS
 behaved before the section existed, and the section is not written to the
 config file while it is at its defaults.
 

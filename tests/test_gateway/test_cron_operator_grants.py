@@ -104,6 +104,9 @@ def _job(tool_policy: dict[str, Any] | None = None, *, script: str = "") -> Cron
         session_target=SessionTarget.ISOLATED,
         tool_policy=tool_policy or {},
         delivery=DeliveryConfig(best_effort=True),
+        # Made from the agent's own session (``_ctx``): its job to see and edit;
+        # a grant on it is still yours alone.
+        creator_session_key="agent:main:main",
     )
 
 

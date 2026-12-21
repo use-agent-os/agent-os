@@ -25,6 +25,10 @@ from agentos.gateway.rpc.registry import (
     get_dispatcher,
 )
 from agentos.gateway.session_events import build_sessions_changed_payload
+from agentos.gateway.session_read_access import (
+    authorize_session_access,
+    authorize_session_send,
+)
 from agentos.session.compaction import (
     build_compaction_config_from_provider,
     effective_compaction_model,
@@ -662,13 +666,24 @@ async def _chat_send(
 
     mgr = _require_chat_session_manager(ctx)
     intent = params.get("intent")
+    # Before the row is created or anything sent: an agent's connection sends
+    # only to an existing session it may change, and never starts one by
+    # naming a key (``session_read_access``).
+    from agentos.gateway.agent_surface import recognized_agent
+    from agentos.gateway.session_services import get_session_storage
+
+    storage = get_session_storage(mgr)
+    getter = getattr(storage, "get_session", None)
+    exists = callable(getter) and await getter(session_key) is not None
+    await authorize_session_send(ctx, session_key, exists=exists)
+    agent_connection = recognized_agent(ctx) is not None
 
     # WebChat must accept the turn even when existing history is oversized.
     # Context shaping happens inside TurnRunner so it can produce a request-scoped
     # sendable view instead of making the RPC layer a terminal overflow gate.
 
     try:
-        if intent != "new_chat":
+        if intent != "new_chat" and not agent_connection:
             # Ensure session exists — auto-create if needed
             try:
                 # No placeholder name: the session is titled from this very
@@ -767,6 +782,7 @@ async def _handle_chat_suggest_next(params: dict | None, ctx: RpcContext) -> dic
     from agentos.gateway.session_titler import fast_model_hint
 
     session_key = _canonical_webchat_session_key(raw_params.get("sessionKey"))
+    await authorize_session_access(ctx, session_key)
     timeout = float(getattr(sessions_cfg, "suggest_next_timeout_seconds", 15.0) or 15.0)
     suggester = suggester_for(
         ctx.session_manager,
@@ -834,6 +850,7 @@ async def _handle_chat_thinking(params: dict | None, ctx: RpcContext) -> dict:
     message_id = raw_params.get("messageId") or raw_params.get("message_id")
     if not message_id:
         raise ValueError("params.messageId is required")
+    await authorize_session_access(ctx, session_key)
     payload: dict[str, Any] = {
         "sessionKey": session_key,
         "messageId": message_id,
@@ -873,6 +890,7 @@ async def _handle_chat_history(params: dict | None, ctx: RpcContext) -> dict:
     """
     raw_params = params or {}
     session_key = _canonical_webchat_session_key(raw_params.get("sessionKey"))
+    await authorize_session_access(ctx, session_key)
     limit = _normalize_chat_history_limit(raw_params.get("limit"))
     before = raw_params.get("before")
     after = raw_params.get("after")
@@ -1026,6 +1044,7 @@ async def _handle_chat_entry(params: dict | None, ctx: RpcContext) -> dict:
     entry_id = raw_params.get("entryId", raw_params.get("entry_id"))
     if entry_id in (None, ""):
         raise ValueError("params.entryId is required")
+    await authorize_session_access(ctx, session_key)
     mgr = _require_chat_session_manager(ctx)
     transcript, _ = await _chat_history_transcript(mgr, session_key, include_canonical=True)
     wanted = str(entry_id)
@@ -1073,6 +1092,7 @@ async def _handle_chat_inject(params: dict | None, ctx: RpcContext) -> dict:
         raise ValueError(f"Invalid role: {role}")
 
     session_key = _canonical_webchat_session_key(params["sessionKey"])
+    await authorize_session_access(ctx, session_key, write=True)
 
     if ctx.session_manager is None:
         raise RpcUnavailableError("No session manager available")

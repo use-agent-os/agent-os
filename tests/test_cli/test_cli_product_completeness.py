@@ -673,15 +673,16 @@ def test_memory_search_and_show_use_gateway_rpcs(monkeypatch):
     assert json.loads(show.stdout)["content"] == "line"
     assert (
         "memory.search",
-        {"query": "alpha", "agentId": "main", "limit": 3, "source": "memory"},
+        # No --agent: none is sent, the gateway picks (main for you).
+        {"query": "alpha", "limit": 3, "source": "memory"},
     ) in fake.calls
     assert (
         "memory.search",
-        {"query": "alpha", "agentId": "main", "limit": 3, "source": "sessions"},
+        {"query": "alpha", "limit": 3, "source": "sessions"},
     ) in fake.calls
     assert (
         "memory.show",
-        {"path": "memory/a.md", "agentId": "main", "fromLine": 2, "lines": 1},
+        {"path": "memory/a.md", "fromLine": 2, "lines": 1},
     ) in fake.calls
 
 
@@ -715,10 +716,10 @@ def test_memory_index_and_raw_fallback_commands_use_admin_rpcs(monkeypatch):
     assert listed.exit_code == 0, listed.stdout
     assert shown.exit_code == 0, shown.stdout
     assert ("memory.index", {"agentId": "main", "force": True}) in fake.calls
-    assert ("memory.raw_fallbacks.list", {"agentId": "main"}) in fake.calls
+    assert ("memory.raw_fallbacks.list", {}) in fake.calls
     assert (
         "memory.raw_fallbacks.show",
-        {"path": "memory/.raw_fallbacks/raw.md", "agentId": "main"},
+        {"path": "memory/.raw_fallbacks/raw.md"},
     ) in fake.calls
 
 
@@ -971,3 +972,14 @@ def test_doctor_json_uses_gateway_doctor_rpc(monkeypatch):
     assert result.exit_code == 0, result.stdout
     assert json.loads(result.stdout)["ready"] is True
     assert ("doctor.status", {"agentId": "main", "deep": True}) in fake.calls
+
+
+def test_memory_commands_name_an_agent_only_when_asked(monkeypatch):
+    """No --agent: no agentId, so the gateway uses the token's agent from an
+    agent's shell (and main for you); --agent is passed through as given."""
+    fake = _install_fake_gateway(monkeypatch)
+    fake.rpc_payloads = {"memory.list": {"agentId": "work", "count": 0, "files": []}}
+    runner.invoke(app, ["memory", "list", "--json"])
+    runner.invoke(app, ["memory", "list", "--agent", "work", "--json"])
+    calls = [params for method, params in fake.calls if method == "memory.list"]
+    assert calls == [{}, {"agentId": "work"}]

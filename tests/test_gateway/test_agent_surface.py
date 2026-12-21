@@ -71,7 +71,9 @@ class TestWindows:
         assert surface.bind({}).via == "unbound"
         with surface.exec_window("agent:main:chat"):
             assert surface.active_windows() == 1
-            assert surface.bind({}) == AgentBinding(via="window", session_key="agent:main:chat")
+            # An agent's, but of no session: the window says some command runs,
+            # not that this connection is that command (its CLI presents a token).
+            assert surface.bind({}) == AgentBinding(via="window", session_key=None)
             # Dropping the token gains nothing: still the agent's.
             assert surface.bind({"agentToken": "stripped"}).via == "window"
         assert surface.active_windows() == 0
@@ -82,7 +84,8 @@ class TestWindows:
         b = surface.begin_window("agent:b")
         assert surface.bind({}) == AgentBinding(via="window", session_key=None)
         surface.end_window(a)
-        assert surface.bind({}).session_key == "agent:b"
+        # One window left: still no session (it would be whichever chat runs one).
+        assert surface.bind({}) == AgentBinding(via="window", session_key=None)
         surface.end_window(b)
 
     def test_token_beats_window_for_attribution(self, surface: AgentSurface) -> None:
@@ -124,7 +127,7 @@ class TestPrecedence:
         stolen = path.read_text().strip()
         with surface.exec_window("agent:main:v316"):
             assert surface.bind({"operatorSecret": stolen}) == AgentBinding(
-                via="window", session_key="agent:main:v316"
+                via="window", session_key=None
             )
         # The operator's own terminal, with no agent shell running.
         assert surface.bind({"operatorSecret": stolen}) is None
@@ -145,9 +148,8 @@ class TestPrecedence:
         for presented in ({}, {"operatorSecret": "desktop"}, {"operatorSecret": file_secret}):
             assert surface.bind(presented, agent_process=True) == AgentBinding(via="process")
         with surface.exec_window("agent:x"):
-            assert surface.bind({}, agent_process=True) == AgentBinding(
-                via="process", session_key="agent:x"
-            )
+            # Which turn it belongs to is unproved: the open window's chat is not it.
+            assert surface.bind({}, agent_process=True) == AgentBinding(via="process")
         # Even with the gateway token proved from another machine.
         assert surface.bind({}, agent_process=True, remote_operator=True) is not None
 

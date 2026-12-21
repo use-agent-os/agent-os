@@ -61,7 +61,11 @@ from agentos.gateway.session_lifecycle import (
 )
 from agentos.gateway.session_services import get_session_storage
 from agentos.gateway.session_streams import get_session_streams
-from agentos.gateway.websocket import cancel_device_tasks, get_registry
+from agentos.gateway.websocket import (
+    cancel_device_tasks,
+    deliverable_subscribers,
+    get_registry,
+)
 from agentos.gateway.ws_transport import GatewayWebSocketProtocol
 from agentos.goals import get_goal_service, set_goal_service
 from agentos.paths import default_agentos_home
@@ -4049,7 +4053,9 @@ async def start_gateway_server(
                 "session.event.cron_result",
                 payload,
             )
-            for conn_id in _sub_mgr.get_message_subscribers(origin_session_key):
+            for conn_id in await deliverable_subscribers(
+                _sub_mgr, origin_session_key, "session.event.cron_result"
+            ):
                 conn = _registry.get(conn_id)
                 if conn:
                     try:
@@ -4062,9 +4068,8 @@ async def start_gateway_server(
                 "sessions.changed",
                 build_sessions_changed_payload(origin_session_key, "cron_result"),
             )
-            for conn_id in (
-                _sub_mgr.get_message_subscribers(origin_session_key)
-                | _sub_mgr.get_session_subscribers()
+            for conn_id in await deliverable_subscribers(
+                _sub_mgr, origin_session_key, "sessions.changed"
             ):
                 conn = _registry.get(conn_id)
                 if conn:
@@ -4090,9 +4095,7 @@ async def start_gateway_server(
             stream_payload = get_session_streams().record_if_replayable(
                 session_key, event_name, payload
             )
-            conn_ids = _sub_mgr.get_message_subscribers(session_key)
-            if event_name.startswith("sessions."):
-                conn_ids |= _sub_mgr.get_session_subscribers()
+            conn_ids = await deliverable_subscribers(_sub_mgr, session_key, event_name)
 
             for conn_id in conn_ids:
                 conn = _registry.get(conn_id)

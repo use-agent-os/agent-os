@@ -184,9 +184,17 @@ def _stored_cell(value: object) -> Text:
     return Text(str(value))
 
 
+def _agent_param(agent_id: str | None) -> dict[str, object]:
+    """``{"agentId": ...}`` when ``--agent`` was given; else nothing, so the gateway
+    picks: ``main`` for you, the agent's own from an agent's shell."""
+    return {"agentId": agent_id} if agent_id else {}
+
+
 @memory_app.command("status")
 def memory_status_cmd(
-    agent_id: str = typer.Option("main", "--agent", help="Agent id (default: main)"),
+    agent_id: str | None = typer.Option(
+        None, "--agent", help="Agent id (default: main; from an agent's shell, its own agent)"
+    ),
     deep: bool = typer.Option(False, "--deep", help="Include detailed retrieval health"),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
     config_path: Path | None = typer.Option(None, "--config", help="Override config path."),
@@ -200,7 +208,7 @@ def memory_status_cmd(
     from agentos.cli.ui import console
 
     async def _run(client):
-        params: dict[str, object] = {"agentId": agent_id}
+        params: dict[str, object] = _agent_param(agent_id)
         if deep:
             params["deep"] = True
         return await client.call("doctor.memory.status", params)
@@ -210,7 +218,7 @@ def memory_status_cmd(
         print_json(payload)
         return
 
-    table = Table(title=f"Memory status — agent={agent_id}", show_header=True)
+    table = Table(title=f"Memory status — agent={agent_id or 'default'}", show_header=True)
     table.add_column("Backend")
     table.add_column("Status")
     table.add_column("Entries", justify="right")
@@ -253,7 +261,9 @@ def memory_status_cmd(
 
 @memory_app.command("index")
 def memory_index_cmd(
-    agent_id: str = typer.Option("main", "--agent", help="Agent id (default: main)"),
+    agent_id: str | None = typer.Option(
+        None, "--agent", help="Agent id (default: main; from an agent's shell, its own agent)"
+    ),
     force: bool = typer.Option(False, "--force", help="Rebuild index rows and rescan sources"),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
 ) -> None:
@@ -264,14 +274,15 @@ def memory_index_cmd(
     from agentos.cli.ui import console
 
     async def _run(client):
-        return await client.call("memory.index", {"agentId": agent_id, "force": force})
+        return await client.call("memory.index", {**_agent_param(agent_id), "force": force})
 
     payload = run_gateway_sync(_run, json_output=json_output)
     if json_output:
         print_json(payload)
         return
     console.print(
-        f"memory index agent={payload.get('agentId', agent_id)} force={bool(payload.get('force'))}"
+        f"memory index agent={payload.get('agentId', agent_id or 'default')} "
+        f"force={bool(payload.get('force'))}"
     )
 
 
@@ -282,7 +293,9 @@ memory_app.add_typer(curated_app, name="curated")
 @curated_app.command("get")
 def memory_curated_get_cmd(
     target: str = typer.Option("memory", "--target", "-t", help="Target: memory or user"),
-    agent_id: str = typer.Option("main", "--agent", help="Agent id (default: main)"),
+    agent_id: str | None = typer.Option(
+        None, "--agent", help="Agent id (default: main; from an agent's shell, its own agent)"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
 ) -> None:
     """Get curated memory entries and usage."""
@@ -292,7 +305,7 @@ def memory_curated_get_cmd(
     from agentos.cli.ui import console
 
     async def _run(client):
-        return await client.call("memory.curated.get", {"agentId": agent_id, "target": target})
+        return await client.call("memory.curated.get", {**_agent_param(agent_id), "target": target})
 
     payload = run_gateway_sync(_run, json_output=json_output)
     if json_output:
@@ -308,7 +321,9 @@ def memory_curated_get_cmd(
 def memory_curated_add_cmd(
     content: str = typer.Argument(..., help="Content to add to curated memory"),
     target: str = typer.Option("memory", "--target", "-t", help="Target: memory or user"),
-    agent_id: str = typer.Option("main", "--agent", help="Agent id (default: main)"),
+    agent_id: str | None = typer.Option(
+        None, "--agent", help="Agent id (default: main; from an agent's shell, its own agent)"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
 ) -> None:
     """Add an entry to curated memory."""
@@ -319,7 +334,7 @@ def memory_curated_add_cmd(
 
     async def _run(client):
         return await client.call(
-            "memory.curated.add", {"agentId": agent_id, "target": target, "content": content}
+            "memory.curated.add", {**_agent_param(agent_id), "target": target, "content": content}
         )
 
     payload = run_gateway_sync(_run, json_output=json_output)
@@ -333,7 +348,9 @@ def memory_curated_add_cmd(
 def memory_curated_remove_cmd(
     old_text: str = typer.Argument(..., help="Text of the entry to remove"),
     target: str = typer.Option("memory", "--target", "-t", help="Target: memory or user"),
-    agent_id: str = typer.Option("main", "--agent", help="Agent id (default: main)"),
+    agent_id: str | None = typer.Option(
+        None, "--agent", help="Agent id (default: main; from an agent's shell, its own agent)"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
 ) -> None:
     """Remove an entry from curated memory."""
@@ -344,7 +361,8 @@ def memory_curated_remove_cmd(
 
     async def _run(client):
         return await client.call(
-            "memory.curated.remove", {"agentId": agent_id, "target": target, "oldText": old_text}
+            "memory.curated.remove",
+            {**_agent_param(agent_id), "target": target, "oldText": old_text},
         )
 
     payload = run_gateway_sync(_run, json_output=json_output)
@@ -457,7 +475,9 @@ def memory_forget_cmd(
         "-s",
         help="Full session id or full session key to forget (repeatable; no prefixes).",
     ),
-    agent_id: str = typer.Option("main", "--agent", help="Agent id (default: main)"),
+    agent_id: str | None = typer.Option(
+        None, "--agent", help="Agent id (default: main; from an agent's shell, its own agent)"
+    ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Show what would be removed and change nothing"
     ),
@@ -478,7 +498,7 @@ def memory_forget_cmd(
     async def _run(client):
         return await client.call(
             "memory.forget",
-            {"agentId": agent_id, "sessions": list(sessions), "dryRun": dry_run},
+            {**_agent_param(agent_id), "sessions": list(sessions), "dryRun": dry_run},
         )
 
     payload = run_gateway_sync(_run, json_output=json_output)
@@ -543,7 +563,9 @@ def memory_ingest_cmd(
     path: str = typer.Argument(
         ..., help="Path to a document file or folder to ingest into knowledge base"
     ),
-    agent_id: str = typer.Option("main", "--agent", help="Agent id (default: main)"),
+    agent_id: str | None = typer.Option(
+        None, "--agent", help="Agent id (default: main; from an agent's shell, its own agent)"
+    ),
     recursive: bool = typer.Option(
         True, "--recursive/--no-recursive", help="Recursively ingest directories"
     ),
@@ -560,7 +582,7 @@ def memory_ingest_cmd(
     async def _run(client):
         return await client.call(
             "memory.knowledge_base.ingest",
-            {"path": path, "agentId": agent_id, "recursive": recursive},
+            {"path": path, **_agent_param(agent_id), "recursive": recursive},
         )
 
     payload = run_gateway_sync(_run, json_output=json_output)
@@ -569,7 +591,7 @@ def memory_ingest_cmd(
         return
 
     results = payload.get("results", [])
-    table = Table(title=f"Ingested documents — agent={agent_id}", show_header=True)
+    table = Table(title=f"Ingested documents — agent={agent_id or 'default'}", show_header=True)
     table.add_column("Path")
     table.add_column("Chunks", justify="right")
     table.add_column("Size bytes", justify="right")
@@ -588,7 +610,9 @@ def memory_ingest_cmd(
 
 @memory_app.command("list")
 def memory_list_cmd(
-    agent_id: str = typer.Option("main", "--agent", help="Agent id (default: main)"),
+    agent_id: str | None = typer.Option(
+        None, "--agent", help="Agent id (default: main; from an agent's shell, its own agent)"
+    ),
     source: str | None = typer.Option(
         None, "--source", help="Filter source: memory, knowledge_base, sessions, or all"
     ),
@@ -603,7 +627,7 @@ def memory_list_cmd(
     from agentos.cli.ui import console
 
     async def _run(client):
-        params: dict[str, object] = {"agentId": agent_id}
+        params: dict[str, object] = _agent_param(agent_id)
         if source:
             params["source"] = source
         return await client.call("memory.list", params)
@@ -613,7 +637,7 @@ def memory_list_cmd(
         print_json(payload)
         return
 
-    table = Table(title=f"Memory sources - agent={agent_id}", show_header=True)
+    table = Table(title=f"Memory sources - agent={agent_id or 'default'}", show_header=True)
     table.add_column("Path")
     table.add_column("Source")
     table.add_column("Lines", justify="right")
@@ -633,7 +657,9 @@ def memory_list_cmd(
 @memory_app.command("search")
 def memory_search_cmd(
     query: str = typer.Argument(..., help="Search query"),
-    agent_id: str = typer.Option("main", "--agent", help="Agent id (default: main)"),
+    agent_id: str | None = typer.Option(
+        None, "--agent", help="Agent id (default: main; from an agent's shell, its own agent)"
+    ),
     limit: int = typer.Option(10, "--limit", "-n", help="Maximum results"),
     source: str = typer.Option(
         "memory",
@@ -653,7 +679,7 @@ def memory_search_cmd(
     async def _run(client):
         return await client.call(
             "memory.search",
-            {"query": query, "agentId": agent_id, "limit": limit, "source": source},
+            {"query": query, **_agent_param(agent_id), "limit": limit, "source": source},
         )
 
     payload = run_gateway_sync(_run, json_output=json_output)
@@ -661,7 +687,7 @@ def memory_search_cmd(
         print_json(payload)
         return
 
-    table = Table(title=f"Memory search - agent={agent_id}", show_header=True)
+    table = Table(title=f"Memory search - agent={agent_id or 'default'}", show_header=True)
     table.add_column("Source")
     table.add_column("Path")
     table.add_column("Lines")
@@ -681,7 +707,9 @@ def memory_search_cmd(
 @memory_app.command("show")
 def memory_show_cmd(
     path: str = typer.Argument(..., help="Memory source path"),
-    agent_id: str = typer.Option("main", "--agent", help="Agent id (default: main)"),
+    agent_id: str | None = typer.Option(
+        None, "--agent", help="Agent id (default: main; from an agent's shell, its own agent)"
+    ),
     from_line: int | None = typer.Option(None, "--from-line", help="Start line, 1-indexed"),
     lines: int | None = typer.Option(None, "--lines", help="Number of lines to return"),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
@@ -693,7 +721,7 @@ def memory_show_cmd(
     from agentos.cli.ui import console
 
     async def _run(client):
-        params: dict[str, object] = {"path": path, "agentId": agent_id}
+        params: dict[str, object] = {"path": path, **_agent_param(agent_id)}
         if from_line is not None:
             params["fromLine"] = from_line
         if lines is not None:
@@ -768,7 +796,9 @@ def memory_embedding_download_cmd(
 
 @raw_fallbacks_app.command("list")
 def memory_raw_fallbacks_list_cmd(
-    agent_id: str = typer.Option("main", "--agent", help="Agent id (default: main)"),
+    agent_id: str | None = typer.Option(
+        None, "--agent", help="Agent id (default: main; from an agent's shell, its own agent)"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
 ) -> None:
     """List raw fallback receipts from the running gateway."""
@@ -780,14 +810,14 @@ def memory_raw_fallbacks_list_cmd(
     from agentos.cli.ui import console
 
     async def _run(client):
-        return await client.call("memory.raw_fallbacks.list", {"agentId": agent_id})
+        return await client.call("memory.raw_fallbacks.list", _agent_param(agent_id))
 
     payload = run_gateway_sync(_run, json_output=json_output)
     if json_output:
         print_json(payload)
         return
 
-    table = Table(title=f"Raw memory fallbacks - agent={agent_id}", show_header=True)
+    table = Table(title=f"Raw memory fallbacks - agent={agent_id or 'default'}", show_header=True)
     table.add_column("Path")
     table.add_column("Size bytes", justify="right")
     table.add_column("Reason")
@@ -805,7 +835,9 @@ def memory_raw_fallbacks_list_cmd(
 @raw_fallbacks_app.command("show")
 def memory_raw_fallbacks_show_cmd(
     path: str = typer.Argument(..., help="Raw fallback path"),
-    agent_id: str = typer.Option("main", "--agent", help="Agent id (default: main)"),
+    agent_id: str | None = typer.Option(
+        None, "--agent", help="Agent id (default: main; from an agent's shell, its own agent)"
+    ),
     from_line: int | None = typer.Option(None, "--from-line", help="Start line, 1-indexed"),
     lines: int | None = typer.Option(None, "--lines", help="Number of lines to return"),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
@@ -817,7 +849,7 @@ def memory_raw_fallbacks_show_cmd(
     from agentos.cli.ui import console
 
     async def _run(client):
-        params: dict[str, object] = {"path": path, "agentId": agent_id}
+        params: dict[str, object] = {"path": path, **_agent_param(agent_id)}
         if from_line is not None:
             params["fromLine"] = from_line
         if lines is not None:

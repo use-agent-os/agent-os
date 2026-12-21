@@ -232,6 +232,9 @@ async def _handle_artifacts_download(params: dict | None, ctx: RpcContext) -> di
     session_key = _param(params, "session_key", "sessionKey")
     if not session_key:
         raise ValueError("params.session_key is required")
+    from agentos.gateway.session_read_access import authorize_session_access
+
+    await authorize_session_access(ctx, session_key)
     artifact_id = _param(params, "artifact_id", "artifactId")
     sha = _param(params, "attachment_sha256", "attachmentSha256").lower()
     if bool(artifact_id) == bool(sha):

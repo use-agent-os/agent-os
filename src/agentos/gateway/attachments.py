@@ -131,13 +131,18 @@ def register_attachment_routes(
     *,
     config: GatewayConfig,
     session_manager: Any = None,
+    make_ctx: Any = None,
 ) -> None:
-    """Register GET /api/v1/attachments/{sha256} on the given Starlette app."""
+    """Register GET /api/v1/attachments/{sha256} on the given Starlette app.
+
+    *make_ctx* as for ``artifacts.register_artifact_routes``.
+    """
 
     async def download_handler(request: Request) -> FileResponse | JSONResponse:
         from agentos.gateway.artifacts import (
             legacy_session_key_urls_enabled,
             note_legacy_download_route,
+            refuse_agent_session_download,
         )
 
         if not legacy_session_key_urls_enabled(config):
@@ -156,6 +161,9 @@ def register_attachment_routes(
             or request.headers.get("x-agentos-session-key")
             or ""
         )
+        refused = await refuse_agent_session_download(make_ctx, request, session_key)
+        if refused is not None:
+            return refused
         try:
             path = await resolve_attachment_download(config, session_manager, session_key, sha)
         except AttachmentNotFoundError:

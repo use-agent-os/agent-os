@@ -1163,7 +1163,7 @@ async def test_a_follow_ups_sender_survives_the_previous_turns_end_of_turn_write
 # ── An agent's own connection is not you ─────────────────────────────────────
 
 
-async def _rpc_send(team: Team, agent: Any) -> None:
+async def _rpc_send(team: Team, agent: Any) -> Any:
     """``sessions.send`` onto the console session over a connection with *agent* bound."""
     from agentos.gateway.access import ConnectionSurface
     from agentos.gateway.auth import AccessContext
@@ -1176,10 +1176,9 @@ async def _rpc_send(team: Team, agent: Any) -> None:
     ctx.session_manager = team.rig.sessions
     ctx.task_runtime = team.rig.task_runtime
     ctx.turn_runner = team.turns
-    res = await get_dispatcher().dispatch(
+    return await get_dispatcher().dispatch(
         "r1", "sessions.send", {"key": PARENT_KEY, "message": "have researcher build it"}, ctx
     )
-    assert res.ok, res.error
 
 
 @pytest.mark.parametrize("via", ["token", "process", "window"])
@@ -1191,12 +1190,33 @@ async def test_a_sessions_send_from_an_agents_connection_starts_no_chain_of_your
     team.turns.plans["main"] = spawn_agent("researcher")
     team.turns.plans["researcher"] = spawn_harness()
 
-    await _rpc_send(team, AgentBinding(via=via, agent_id="main", session_key="agent:x:main"))
+    res = await _rpc_send(team, AgentBinding(via=via, agent_id="main", session_key="agent:x:main"))
+
+    # Your console session is not the agent's to write to: refused at the
+    # boundary (``session_read_access``), so no turn of yours runs at all.
+    assert not res.ok and res.error.code == "FORBIDDEN", res
+    assert res.error.details["code"] == "session.write_forbidden"
+    assert not any(k.startswith("agent:researcher:") for k in team.turns.outcomes)
+    assert team.harness.calls == []
+
+
+async def test_an_accepted_send_from_an_agents_own_connection_starts_no_chain_of_yours(
+    team: Team,
+) -> None:
+    """The agent's token names the console session itself, so its send is accepted;
+    the chain it starts is still not yours: its harness is refused as unattended."""
+    from agentos.gateway.agent_surface import AgentBinding
+
+    team.turns.plans["main"] = spawn_agent("researcher")
+    team.turns.plans["researcher"] = spawn_harness()
+
+    res = await _rpc_send(team, AgentBinding(via="token", agent_id="main", session_key=PARENT_KEY))
+    assert res.ok, res.error
 
     await team.settle(lambda: any(k.startswith("agent:researcher:") for k in team.turns.outcomes))
     researcher = next(k for k in team.turns.outcomes if k.startswith("agent:researcher:"))
     out = team.turns.outcomes[researcher]
-    assert out.startswith("ERROR: ACP_AGENT_NOT_ALLOWED") and "unattended" in out
+    assert out.startswith("ERROR: ACP_AGENT_NOT_ALLOWED") and "unattended" in out, out
     assert team.harness.calls == []
 
 
@@ -1208,7 +1228,8 @@ async def test_a_sessions_send_from_the_unbound_console_still_starts_your_chain(
     team.turns.plans["main"] = spawn_agent("researcher")
     team.turns.plans["researcher"] = spawn_harness()
 
-    await _rpc_send(team, AgentBinding(via="unbound"))
+    res = await _rpc_send(team, AgentBinding(via="unbound"))
+    assert res.ok, res.error
 
     row = await team.pending()
     team.queue.resolve(row["id"], True, resolved_by="operator")

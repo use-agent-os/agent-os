@@ -533,6 +533,15 @@ def _append_tracker_only_rows(
     return rows + [row for row in tracker_rows if row["session"] not in seen]
 
 
+def _only_sessions(rows: list[Any], allowed: set[str] | None, field: str) -> list[Any]:
+    """*rows* whose *field* is one of the *allowed* session keys (all when ``None``)."""
+    if allowed is None:
+        return rows
+    from agentos.session.keys import canonicalize_session_key
+
+    return [r for r in rows if canonicalize_session_key(_field(r, field, "")) in allowed]
+
+
 def _usage_totals(rows: list[dict[str, Any]]) -> dict[str, int | float]:
     total_in = sum(int(row["input_tokens"] or 0) for row in rows)
     total_out = sum(int(row["output_tokens"] or 0) for row in rows)
@@ -583,8 +592,21 @@ async def _list_all_sessions(
 
 @_d.method("usage.status", CONTROL_AND_CHANNEL)
 async def _handle_usage_status(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """Token and cost totals per session.
+
+    A connection the gateway recognizes as an agent's sees only its own
+    session and the ones it spawned that it may read
+    (``session_read_access``), and its totals are theirs.
+    """
+    from agentos.gateway.session_read_access import (
+        agent_visible_sessions,
+        authorize_session_access,
+    )
+
     now_ms = _now_ms()
-    tracker_rows = _tracker_rows(ctx, now_ms=now_ms)
+    visible = await agent_visible_sessions(ctx)
+    allowed = None if visible is None else set(visible)
+    tracker_rows = _only_sessions(_tracker_rows(ctx, now_ms=now_ms), allowed, "session")
 
     if ctx.session_manager is None:
         totals = _usage_totals(tracker_rows)
@@ -605,7 +627,11 @@ async def _handle_usage_status(params: dict | None, ctx: RpcContext) -> dict[str
             requested_session_key = (
                 params.get("sessionKey") or params.get("session_key") or params.get("key")
             )
-        sessions = await _list_all_sessions(ctx.session_manager)
+        if requested_session_key and allowed is not None:
+            await authorize_session_access(ctx, str(requested_session_key))
+        sessions = _only_sessions(
+            await _list_all_sessions(ctx.session_manager), allowed, "session_key"
+        )
         if requested_session_key and not any(
             _field(s, "session_key", "") == requested_session_key for s in sessions
         ):

@@ -138,7 +138,7 @@ class TestSelfDialIsNotRemote:
         access = _verified_access(_COMPOSE_TOKEN)
         with surface.exec_window("agent:main:main"):
             bound = surface.attach(access, {}, peer_ip="172.18.0.2")
-            assert bound.agent == AgentBinding(via="window", session_key="agent:main:main")
+            assert bound.agent == AgentBinding(via="window")  # an agent's, naming no session
             # The same token from another machine is still the operator.
             assert surface.attach(access, {}, peer_ip="172.18.0.1").agent is None
         assert surface.attach(access, {}, peer_ip="172.18.0.2").agent == AgentBinding(via="unbound")

@@ -168,6 +168,9 @@ def _stored(tool_policy: dict[str, Any] | None = None) -> CronJob:
         session_target=SessionTarget.ISOLATED,
         tool_policy=tool_policy or {},
         delivery=DeliveryConfig(best_effort=True),
+        # Made from the agent's own session (``_rpc``): its job to see; the
+        # grant is still yours alone to change.
+        creator_session_key="agent:main:main",
     )
 
 

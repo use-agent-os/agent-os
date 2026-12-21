@@ -764,6 +764,23 @@ async def test_a_follow_up_from_anyone_else_is_not_approve_all(
     assert _row_mode(ops, spawned, origin) == "ask"
 
 
+async def _rpc_dispatch_send(ops: Ops, key: str, agent: Any) -> Any:
+    """``sessions.send`` on *key* over a connection with *agent* bound; the answer."""
+    from agentos.gateway.access import ConnectionSurface
+    from agentos.gateway.auth import AccessContext
+    from agentos.gateway.rpc import RpcContext, get_dispatcher
+
+    access = AccessContext(
+        surface=ConnectionSurface.CONTROL, admitted=True, credential_verified=True, agent=agent
+    )
+    ctx = RpcContext(conn_id="c-other", access=access, config=ops.rig.config)
+    ctx.session_manager = ops.rig.sessions
+    ctx.task_runtime = ops.rig.task_runtime
+    return await get_dispatcher().dispatch(
+        "r1", "sessions.send", {"key": key, "message": "delete everything"}, ctx
+    )
+
+
 async def _rpc_send(ops: Ops, key: str, *, agent: Any = None, api: bool = False) -> None:
     """A turn on *key* through the real ``sessions.send``: over a connection with
     *agent* bound, or (*api*) as the OpenAI-compatible API sends one."""
@@ -823,8 +840,13 @@ async def test_a_turn_anyone_else_sends_to_your_worktree_harness_asks(
     assert row.origin["managed_worktree"] is True and row.origin["owner_root"]
 
     # Your turn has ended and the row still names your chain. A connection the
-    # gateway knows is an agent's, and an API turn, send to the session.
-    agent = AgentBinding(via="token", agent_id="main", session_key="agent:x:main")
+    # gateway knows is an agent's, and an API turn, send to the session. The
+    # agent's is bound to the harness's parent session: an agent's connection
+    # sends only to its own session and the ones it spawned.
+    agent = AgentBinding(via="token", agent_id="main", session_key=row.spawned_by)
+    stranger = AgentBinding(via="token", agent_id="main", session_key="agent:x:main")
+    refused = await _rpc_dispatch_send(ops, key, stranger)
+    assert not refused.ok and refused.error.code == "FORBIDDEN"
     for other in ({"agent": agent}, {"api": True}):
         del bound[:]
         await _rpc_send(ops, key, **other)
