@@ -96,7 +96,9 @@ async def test_exec_window_is_open_while_the_script_runs(agentos_home: Path) -> 
     finally:
         del surface.exec_window
     assert ok
-    assert seen == [(1, "window", "cron:job:x")]
+    # The window makes a connection the agent's but names no session: the
+    # script's own CLI presents the token it was handed for "cron:job:x".
+    assert seen == [(1, "window", None)]
     assert surface.active_windows() == 0
     assert surface.bind({}).via == "unbound"
 

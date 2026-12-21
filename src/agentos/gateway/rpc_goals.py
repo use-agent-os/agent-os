@@ -13,6 +13,7 @@ from typing import Any
 from agentos.gateway.access import CONTROL_AND_CHANNEL, CONTROL_ONLY
 from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 from agentos.gateway.rpc_sessions import rpc_turn_authority
+from agentos.gateway.session_read_access import authorize_session_access
 from agentos.goals import GoalError, get_goal_service
 from agentos.session.keys import canonicalize_session_key
 from agentos.tools.authority import narrow_stored_authority, stored_authority_metadata
@@ -66,6 +67,7 @@ async def _handle_goal_command(params: dict | None, ctx: RpcContext) -> dict[str
     message would.
     """
     key = _require_key(params)
+    await authorize_session_access(ctx, key, write=True)
     args = str((params or {}).get("args") or "")
     authority = rpc_turn_authority(ctx)
     try:
@@ -84,5 +86,6 @@ async def _handle_goal_command(params: dict | None, ctx: RpcContext) -> dict[str
 @_d.method("goal.get", CONTROL_ONLY)
 async def _handle_goal_get(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     key = _require_key(params)
+    await authorize_session_access(ctx, key)
     goal = await _service().get(key)
     return {"key": key, "goal": goal.to_public() if goal else None}

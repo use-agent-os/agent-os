@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Security
+- An agent's own connection to the gateway (its shell's CLI, code it runs)
+  now reaches only its own session and the sessions it spawned: reading,
+  sending to, subscribing to, stopping or changing any other session is
+  refused, and session lists, usage totals, harness listings, cron jobs,
+  exec and plugin approvals and transcript search hold only those sessions;
+  memory is its own agent's. It cannot start a session by naming its key (it
+  creates one with `sessions.create`), and sees only the cron jobs of its own
+  agent made from its own sessions. Other connections the gateway recognises
+  as an agent's (a process it started without a token, a connection opened
+  while an agent command runs) reach no session. Your own console, CLI,
+  desktop app and paired devices are unchanged.
+
 ## [2026.12.20.post1] - 2026-12-20
 
 ### Changed

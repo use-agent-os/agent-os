@@ -407,6 +407,18 @@ def create_gateway_app(
         queue = get_approval_queue()
         # Enriched for UI display; ``approval.requested`` carries the same item.
         items = [approval_display_item(p, mode=mode) for p in queue.list_pending()]
+        from agentos.gateway.agent_surface import recognized_agent
+
+        if recognized_agent(ctx) is not None:
+            # As ``approval.list``: an agent's connection lists the requests
+            # of its own sessions only (``session_read_access``).
+            from agentos.gateway.session_read_access import may_access_session
+
+            items = [
+                item
+                for item in items
+                if await may_access_session(ctx, str(item.get("sessionKey") or ""))
+            ]
         return JSONResponse(
             {
                 "pending": items,
@@ -837,11 +849,13 @@ def create_gateway_app(
         app,
         config=config,
         session_manager=session_manager,
+        make_ctx=_make_ctx,
     )
     register_artifact_routes(
         app,
         config=config,
         session_manager=session_manager,
+        make_ctx=_make_ctx,
     )
     from agentos.gateway.download_grants import register_download_routes  # noqa: PLC0415
 

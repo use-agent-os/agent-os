@@ -51,9 +51,29 @@ _SEMANTIC_WARNING_AGE_MS = 24 * 60 * 60 * 1000
 
 
 def _require_memory_manager(ctx: RpcContext, agent_id: str | None) -> tuple[str, Any]:
+    """The memory of *agent_id* (default ``main``) and its manager.
+
+    A connection the gateway recognizes as an agent's reaches its own agent's
+    memory only (the agent its token names; ``agentId`` left out means that
+    one): memory is per agent, and another agent's holds what that agent was
+    told. Anyone else names any agent.
+    """
     managers = getattr(ctx, "memory_managers", None) or {}
     if not managers:
         raise RpcUnavailableError("No memory managers configured")
+    from agentos.gateway.agent_surface import recognized_agent
+    from agentos.gateway.session_read_access import binding_agent_id
+
+    binding = recognized_agent(ctx)
+    if binding is not None:
+        mine = binding_agent_id(binding)
+        if mine is None or (agent_id and normalize_agent_id(agent_id) != mine):
+            raise RpcHandlerError(
+                "memory.operator_required",
+                "An agent's connection reads and changes its own agent's memory only.",
+                details=binding.to_dict(),
+            )
+        agent_id = mine
     resolved_agent = normalize_agent_id(agent_id or "main")
     manager = managers.get(resolved_agent)
     if manager is None:
@@ -382,7 +402,49 @@ async def _handle_memory_search(params: dict | None, ctx: RpcContext) -> dict[st
     opts = MemorySearchOpts(max_results=limit, min_score=min_score, source=source)
     results = await manager.search(query, opts, intent=SearchIntent.CONTROL)
     rows = [_result_to_wire(result) for result in results]
+    rows = await _only_readable_session_hits(ctx, rows)
     return {"agentId": agent_id, "query": query, "count": len(rows), "results": rows}
+
+
+async def _only_readable_session_hits(
+    ctx: RpcContext, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Drop session-transcript hits an agent's connection may not read.
+
+    A ``sessions`` source document is one session's transcript
+    (``memory.session_source``). For a connection the gateway recognizes as an
+    agent's, only those of the sessions it may read are kept
+    (``session_read_access``), as the ``session_search`` tool filters its
+    hits. Anyone else: unchanged.
+    """
+    from agentos.gateway.session_read_access import agent_visible_sessions
+    from agentos.memory.session_source import session_source_path
+
+    visible = await agent_visible_sessions(ctx)
+    if visible is None or not any(r.get("source") == "sessions" for r in rows):
+        return rows
+    storage = get_session_storage(getattr(ctx, "session_manager", None))
+    getter = getattr(storage, "get_session", None)
+    readable: set[str] = set()
+    if callable(getter):
+        for key in visible:
+            node = await getter(key)
+            if node is not None:
+                readable.add(session_source_path(node))
+    return [r for r in rows if r.get("source") != "sessions" or r.get("path") in readable]
+
+
+def _refuse_agent_raw_fallbacks(ctx: RpcContext) -> None:
+    """Raw fallbacks are whole transcripts of any session: not an agent's to read."""
+    from agentos.gateway.agent_surface import recognized_agent
+
+    binding = recognized_agent(ctx)
+    if binding is not None:
+        raise RpcHandlerError(
+            "memory.operator_required",
+            "Raw transcript fallbacks are the gateway owner's to read.",
+            details=binding.to_dict(),
+        )
 
 
 def _memory_root(manager: Any) -> Path:
@@ -591,6 +653,7 @@ async def _handle_raw_fallbacks_list(
 ) -> dict[str, Any]:
     if params is not None and not isinstance(params, dict):
         raise ValueError("params must be an object")
+    _refuse_agent_raw_fallbacks(ctx)
     agent_id, manager = _require_memory_manager(ctx, (params or {}).get("agentId"))
     rows = _raw_fallback_rows(_memory_root(manager).resolve())
     return {"agentId": agent_id, "count": len(rows), "files": rows}
@@ -600,6 +663,7 @@ async def _handle_raw_fallbacks_list(
 async def _handle_raw_fallbacks_show(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     if not isinstance(params, dict):
         raise ValueError("params must be an object")
+    _refuse_agent_raw_fallbacks(ctx)
     raw_path = _raw_fallback_rel_path(str(params.get("path") or ""))
     agent_id, manager = _require_memory_manager(ctx, params.get("agentId"))
 

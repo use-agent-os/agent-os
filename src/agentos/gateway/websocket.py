@@ -7,6 +7,7 @@ import functools
 import json
 import time
 import uuid
+import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -835,11 +836,20 @@ class ConnectionRegistry:
         web console on the gateway's own host presents no operator secret, so
         it counts as *unbound* under the agent surface's fail-safe rules; it
         still gets them, as it can read the same list from
-        ``GET /api/approvals``.
+        ``GET /api/approvals``. A connection recognized as an agent's in
+        another way (its process, an exec window) gets the frames about one
+        session (``approval.*``, diff notes) only for its own
+        (``session_read_access.frame_visible_to``).
         """
         if not fan_out_allowed(event):
             return
+        from agentos.gateway.session_read_access import frame_visible_to
+
         for conn in self.control_audience():
+            # An approval or diff-notes frame about another session does not
+            # go to an agent's connection (``session_read_access``).
+            if not frame_visible_to(getattr(conn.access, "agent", None), event, payload):
+                continue
             try:
                 await conn.send_event(event, payload)
             except Exception:
@@ -858,28 +868,80 @@ class ConnectionRegistry:
         return audience
 
 
+#: Whether a subscription may be delivered one session's events (by its key).
+SubscriptionScope = Callable[[str], Awaitable[bool]]
+
+
+async def deliverable_subscribers(sub_mgr: Any, session_key: str, event_name: str) -> set[str]:
+    """``sub_mgr.deliverable``, for a manager without it (a test double): the old fan-out."""
+    deliverable = getattr(sub_mgr, "deliverable", None)
+    if callable(deliverable):
+        return set(await deliverable(session_key, event_name))
+    conn_ids = set(sub_mgr.get_message_subscribers(session_key))
+    if event_name.startswith("sessions."):
+        conn_ids |= set(sub_mgr.get_session_subscribers())
+    return conn_ids
+
+
+#: Every live subscription manager (the gateway has one; tests make more).
+_SUBSCRIPTION_MANAGERS: weakref.WeakSet[SubscriptionManager] = weakref.WeakSet()
+
+
+def drop_session_subscriptions(conn_id: str, session_key: str) -> None:
+    """Drop *conn_id*'s message subscription to *session_key* in every manager.
+
+    For a connection whose agent token was revoked with that session
+    (``agent_surface.revoke_session_tokens``).
+    """
+    for manager in list(_SUBSCRIPTION_MANAGERS):
+        manager.unsubscribe_messages(conn_id, session_key)
+
+
 class SubscriptionManager:
     """Track which connections are subscribed to session-level and message-level events."""
 
     def __init__(self) -> None:
+        _SUBSCRIPTION_MANAGERS.add(self)
         self._session_subs: set[str] = set()  # conn_ids subscribed to session lifecycle
+        # conn_ids subscribed to the lifecycle of the sessions their scope admits
+        self._scoped_session_subs: set[str] = set()
         self._message_subs: dict[str, set[str]] = {}  # session_key -> {conn_id}
         self._topic_subs: dict[str, set[str]] = {}  # topic -> {conn_id}
+        # conn_id -> which sessions' events it may be delivered
+        # (``session_read_access.subscription_scope``); absent: any.
+        self._scopes: dict[str, SubscriptionScope] = {}
 
     # -- session-level (sessions.subscribe / sessions.unsubscribe) --
 
-    def subscribe_sessions(self, conn_id: str) -> None:
-        self._session_subs.add(conn_id)
+    def subscribe_sessions(self, conn_id: str, scope: SubscriptionScope | None = None) -> None:
+        """Subscribe to every session's lifecycle, or with *scope* to the sessions it admits."""
+        if scope is None:
+            self._scoped_session_subs.discard(conn_id)
+            self._session_subs.add(conn_id)
+            return
+        self._scopes[conn_id] = scope
+        self._session_subs.discard(conn_id)
+        self._scoped_session_subs.add(conn_id)
 
     def unsubscribe_sessions(self, conn_id: str) -> None:
         self._session_subs.discard(conn_id)
+        self._scoped_session_subs.discard(conn_id)
 
     def get_session_subscribers(self) -> set[str]:
+        """Connections subscribed to every session's lifecycle (not the scoped ones)."""
         return set(self._session_subs)
+
+    def get_scoped_session_subscribers(self) -> set[str]:
+        """Connections subscribed to the lifecycle of the sessions their scope admits."""
+        return set(self._scoped_session_subs)
 
     # -- message-level (sessions.messages.subscribe / unsubscribe) --
 
-    def subscribe_messages(self, conn_id: str, session_key: str) -> None:
+    def subscribe_messages(
+        self, conn_id: str, session_key: str, scope: SubscriptionScope | None = None
+    ) -> None:
+        if scope is not None:
+            self._scopes[conn_id] = scope
         self._message_subs.setdefault(session_key, set()).add(conn_id)
 
     def unsubscribe_messages(self, conn_id: str, session_key: str) -> None:
@@ -890,6 +952,26 @@ class SubscriptionManager:
 
     def get_message_subscribers(self, session_key: str) -> set[str]:
         return set(self._message_subs.get(session_key, set()))
+
+    async def deliverable(self, session_key: str, event_name: str) -> set[str]:
+        """Who is sent *event_name* for *session_key*.
+
+        Its message subscribers, plus, for a ``sessions.*`` lifecycle event,
+        the lifecycle subscribers. A connection with a scope (an agent's) is
+        sent only the events of a session its scope admits, asked here, at
+        delivery, as well as when it subscribed.
+        """
+        conn_ids = self.get_message_subscribers(session_key)
+        if event_name.startswith("sessions."):
+            conn_ids |= self._session_subs | self._scoped_session_subs
+        if not self._scopes:
+            return conn_ids
+        allowed: set[str] = set()
+        for conn_id in conn_ids:
+            scope = self._scopes.get(conn_id)
+            if scope is None or await scope(session_key):
+                allowed.add(conn_id)
+        return allowed
 
     # -- topic-level (cron.subscribe / cron.unsubscribe) --
 
@@ -908,6 +990,8 @@ class SubscriptionManager:
     def remove_connection(self, conn_id: str) -> None:
         """Clean up all subscriptions for a disconnected connection."""
         self._session_subs.discard(conn_id)
+        self._scoped_session_subs.discard(conn_id)
+        self._scopes.pop(conn_id, None)
         empty_keys: list[str] = []
         for key, subs in self._message_subs.items():
             subs.discard(conn_id)

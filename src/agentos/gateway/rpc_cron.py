@@ -7,13 +7,19 @@ import shlex
 from dataclasses import asdict
 from typing import Any, TypeGuard
 
-from agentos.gateway.agent_surface import agent_binding
+from agentos.gateway.agent_surface import agent_binding, recognized_agent
 from agentos.gateway.idempotency import run_idempotent
+from agentos.gateway.protocol import ErrorCode
 from agentos.gateway.rpc.registry import (
     RpcContext,
     RpcHandlerError,
     RpcUnavailableError,
     get_dispatcher,
+)
+from agentos.gateway.session_read_access import (
+    authorize_session_access,
+    binding_agent_id,
+    may_access_session,
 )
 from agentos.permission_modes import public_mode_name
 from agentos.permissions import (
@@ -66,6 +72,7 @@ from agentos.scheduler.types import (
     preview_summary,
     run_status,
 )
+from agentos.session.keys import normalize_agent_id
 from agentos.tools.policy_config import normalize_tool_profile
 
 _d = get_dispatcher()
@@ -940,12 +947,146 @@ def _handler_key_for_payload_kind(kind: str) -> str:
     return "agent_run"
 
 
+# ── An agent's connection and the sessions a job reaches ──────────────────────
+#
+# A job bound to a session runs its turns there, and its result is mirrored
+# into its origin session: driving one is a write to those sessions, and its
+# runs' output is text produced from them. For a connection the gateway
+# recognizes as an agent's (``session_read_access``) only its own agent's jobs
+# are visible. Of those, a job bound to a session (``session_key``) or
+# mirroring into one (``origin_session_key``) is visible when one of those is
+# a session it may read, and it may change, run or remove one only when it may
+# change both; a job bound to no session is visible and drivable only when its
+# creating session (``creator_session_key``) is the agent's own or one it
+# spawned. Any other job answers as a missing one. ``agentId`` names its own
+# agent, ``sessionTarget: "main"`` is refused and the text is scanned
+# (:func:`_agent_job_params`). The in-process cron tool applies the same
+# ``[session_access]`` rule to a bound session (``_check_stored_cron_session``).
+
+_SESSION_PARAMS = (
+    "sessionKey",
+    "session_key",
+    "targetSessionKey",
+    "target_session_key",
+    "originSessionKey",
+)
+
+
+def _job_sessions(job: Any) -> tuple[str, str, str]:
+    """``(bound, origin, creator)`` session keys of *job* (``""`` when none)."""
+    return (
+        str(getattr(job, "session_key", "") or ""),
+        str(getattr(job, "origin_session_key", "") or ""),
+        str(getattr(job, "creator_session_key", "") or ""),
+    )
+
+
+def _job_agent(job: Any) -> str:
+    return normalize_agent_id(payload_agent_id(getattr(job, "payload", None), "main"))
+
+
+async def _agent_may_see_job(ctx: RpcContext, job: Any) -> bool:
+    binding = recognized_agent(ctx)
+    if binding is None:
+        return True
+    # Its own agent's jobs only, as the cron tool lists them.
+    if binding_agent_id(binding) != _job_agent(job):
+        return False
+    bound, origin, creator = _job_sessions(job)
+    if not bound and not origin:
+        # A job bound to no session (an isolated run): the one its own session,
+        # or a session it spawned, created; never the owner's or another
+        # chain's (the cron tool's ``_require_chain_job`` for a subagent).
+        return bool(creator) and await may_access_session(ctx, creator)
+    for key in (bound, origin):
+        if key and await may_access_session(ctx, key):
+            return True
+    return False
+
+
+async def _agent_may_drive_job(ctx: RpcContext, job: Any) -> bool:
+    if recognized_agent(ctx) is None:
+        return True
+    if not await _agent_may_see_job(ctx, job):
+        return False
+    bound, origin, creator = _job_sessions(job)
+    keys = (bound, origin) if bound or origin else (creator,)
+    for key in keys:
+        if key and not await may_access_session(ctx, key, write=True):
+            return False
+    return True
+
+
+def _agent_job_params(ctx: RpcContext, params: dict[str, Any], *, adding: bool) -> dict[str, Any]:
+    """*params* of ``cron.add`` / ``cron.update`` from an agent's connection, checked.
+
+    As the cron tool: a job runs as the agent asking (``agentId`` names it or
+    is left out), never at ``sessionTarget: "main"`` (a system event written
+    into the agent's main session, which an agent's connection may not
+    change), and its text passes the scheduled-prompt scan. Anyone else:
+    *params* unchanged.
+    """
+    binding = recognized_agent(ctx)
+    if binding is None:
+        return params
+    mine = binding_agent_id(binding)
+    asked = params.get("agentId")
+    if mine is None or (asked is not None and normalize_agent_id(str(asked)) != mine):
+        raise RpcHandlerError(
+            ErrorCode.FORBIDDEN,
+            "An agent's connection schedules jobs for its own agent only.",
+            details={"code": "cron.agent_scope", "agent": binding.to_dict()},
+        )
+    target = params.get("sessionTarget")
+    if target == SessionTarget.MAIN.value or params.get("payloadKind") == SYSTEM_EVENT_KIND:
+        raise RpcHandlerError(
+            ErrorCode.FORBIDDEN,
+            "An agent's connection may not schedule into the main session "
+            "(sessionTarget 'main', system events).",
+            details={"code": "cron.agent_scope", "agent": binding.to_dict()},
+        )
+    from agentos.scheduler.prompt_safety import scan_cron_prompt
+
+    for name in ("text", "prompt", "message"):
+        value = params.get(name)
+        if isinstance(value, str) and value:
+            blocked, reason = scan_cron_prompt(value)
+            if blocked:
+                raise ValueError(reason)
+    if adding or asked is not None:
+        # Stored as its own agent's id, normalized ("MAIN", " main " -> main).
+        params = {**params, "agentId": mine}
+    return params
+
+
+async def _require_job_for_agent(ctx: RpcContext, job_id: Any, *, drive: bool) -> None:
+    """Refuse, as a missing job, one this agent's connection may not see or drive."""
+    if recognized_agent(ctx) is None:
+        return
+    job = await _require_scheduler(ctx).get_job(job_id)
+    allowed = job is not None and (
+        await _agent_may_drive_job(ctx, job) if drive else await _agent_may_see_job(ctx, job)
+    )
+    if not allowed:
+        raise KeyError(f"Cron job not found: {job_id}")
+
+
+async def _authorize_job_sessions(ctx: RpcContext, params: dict[str, Any]) -> None:
+    """A job an agent's connection names a session for runs its turns there: a write."""
+    for name in _SESSION_PARAMS:
+        value = params.get(name)
+        if isinstance(value, str) and value.strip():
+            await authorize_session_access(ctx, value.strip(), write=True)
+
+
 @_d.method("cron.list")
 async def _handle_cron_list(params: dict | None, ctx: RpcContext) -> list[dict]:
     scheduler = getattr(ctx, "cron_scheduler", None)
     if scheduler is None:
         return []
     jobs = await scheduler.list_jobs()
+    if recognized_agent(ctx) is not None:
+        jobs = [j for j in jobs if await _agent_may_see_job(ctx, j)]
     result = [_job_to_wire(j) for j in jobs]
     agent_id = (params or {}).get("agentId")
     if agent_id:
@@ -959,7 +1100,7 @@ async def _handle_cron_status(params: dict | None, ctx: RpcContext) -> dict[str,
         raise ValueError("params.id is required")
     scheduler = _require_scheduler(ctx)
     job = await scheduler.get_job(params["id"])
-    if job is None:
+    if job is None or not await _agent_may_see_job(ctx, job):
         raise KeyError(f"Cron job not found: {params['id']}")
     return _job_to_wire(job)
 
@@ -993,6 +1134,15 @@ async def _cron_add(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
             add_policy["elevated"] = owner_mode
     _refuse_agent_grant(ctx, _job_grants(add_policy, payload), "Creating")
     _check_acp_harnesses(ctx, add_policy)
+    params = _agent_job_params(ctx, params, adding=True)
+    if "agentId" in params:
+        # Pinned to the agent asking: the payload is built with it.
+        payload_kind_name, payload = _build_payload(params, session_target, require_text=True)
+    await _authorize_job_sessions(ctx, params)
+    # A job an agent's connection makes is filed under its own session, so it
+    # can see and manage the job later (an isolated job names no other).
+    agent = recognized_agent(ctx)
+    creator_session_key = (agent.session_key or "") if agent is not None else ""
     text = payload_text(payload, session_target)
     target_session_key = _resolve_target_session_key(params, session_target)
     origin_session_key = _resolve_origin_session_key(params, session_target)
@@ -1017,6 +1167,7 @@ async def _cron_add(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
             schedule_kind=schedule_kind,
             schedule_value=schedule_value,
             schedule_tz=schedule_tz,
+            creator_session_key=creator_session_key,
         )
 
     # Infer or parse delivery config
@@ -1085,6 +1236,7 @@ async def _cron_add(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
         schedule_kind=schedule_kind,
         schedule_value=schedule_value,
         schedule_tz=schedule_tz,
+        creator_session_key=creator_session_key,
     )
 
 
@@ -1102,6 +1254,7 @@ async def _finalize_cron_add(
     schedule_kind: ScheduleKind,
     schedule_value: str,
     schedule_tz: str,
+    creator_session_key: str = "",
 ) -> dict[str, Any]:
     tz_value = (
         schedule_tz
@@ -1119,6 +1272,8 @@ async def _finalize_cron_add(
     extra: dict[str, Any] = {}
     if "concurrency" in params:
         extra["concurrency"] = _concurrency_from_params(params)
+    if creator_session_key:
+        extra["creator_session_key"] = creator_session_key
     job = await scheduler.add_job(
         name=params.get("name") or text,
         handler_key=_handler_key_for_payload_kind(payload_kind_name),
@@ -1185,6 +1340,9 @@ async def _handle_cron_update(params: dict | None, ctx: RpcContext) -> dict[str,
     agent_caller = agent_binding(ctx) is not None
     if agent_caller:
         _refuse_agent_grant(ctx, _update_grants(params), "Changing")
+    await _require_job_for_agent(ctx, params["id"], drive=True)
+    await _authorize_job_sessions(ctx, params)
+    params = _agent_job_params(ctx, params, adding=False)
     scheduler = _require_scheduler(ctx)
     if agent_caller and not (set(params) == {"id", "enabled"} and params["enabled"] is False):
         existing = await scheduler.get_job(params["id"])
@@ -1530,6 +1688,7 @@ def _elevation_rank(tool_policy: dict[str, Any], config: Any) -> int:
 async def _handle_cron_remove(params: dict | None, ctx: RpcContext) -> None:
     if not isinstance(params, dict) or "id" not in params:
         raise ValueError("params.id is required")
+    await _require_job_for_agent(ctx, params["id"], drive=True)
     scheduler = _require_scheduler(ctx)
     removed = await scheduler.remove_job(params["id"])
     if not removed:
@@ -1541,6 +1700,7 @@ async def _handle_cron_remove(params: dict | None, ctx: RpcContext) -> None:
 async def _handle_cron_run(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     if not isinstance(params, dict) or "id" not in params:
         raise ValueError("params.id is required")
+    await _require_job_for_agent(ctx, params["id"], drive=True)
     scheduler = _require_scheduler(ctx)
     # Return once the run is reserved and started: awaiting the whole run held
     # this request -- a barrier in the connection's start queue -- open for as
@@ -1586,6 +1746,7 @@ async def _handle_cron_runs(params: dict | None, ctx: RpcContext) -> list[dict]:
     scheduler = getattr(ctx, "cron_scheduler", None)
     if scheduler is None:
         return []
+    await _require_job_for_agent(ctx, job_id, drive=False)
     runs = await scheduler.get_runs(job_id, limit=limit)
     live_keys = await _live_session_keys(ctx, [r.session_key for r in runs if r.session_key])
     return [
@@ -1625,6 +1786,7 @@ async def _handle_cron_run_output(params: dict | None, ctx: RpcContext) -> dict[
     if not job_id:
         raise ValueError("params.id is required")
     run_id = params.get("runId") or params.get("run_id") or None
+    await _require_job_for_agent(ctx, job_id, drive=False)
     scheduler = _require_scheduler(ctx)
     run = await scheduler.get_run(job_id, run_id)
     if run is None:
@@ -1642,13 +1804,24 @@ async def _handle_cron_run_output(params: dict | None, ctx: RpcContext) -> dict[
 @_d.method("cron.subscribe")
 async def _handle_cron_subscribe(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Subscribe this connection to cron events."""
+    job_id = (params or {}).get("jobId")
+    agent = recognized_agent(ctx)
+    if agent is not None:
+        # Every job's run frames carry its output and session: an agent's
+        # connection follows a job it may see, by id, never all of them.
+        if not job_id:
+            raise RpcHandlerError(
+                ErrorCode.FORBIDDEN,
+                "An agent's connection subscribes to one cron job it may see, by jobId.",
+                details={"code": "cron.agent_scope", "agent": agent.to_dict()},
+            )
+        await _require_job_for_agent(ctx, job_id, drive=False)
     sub_mgr = getattr(ctx, "subscription_manager", None)
     if sub_mgr is None:
         return {"ok": False, "error": "subscription_manager not available"}
     conn_id = getattr(ctx, "conn_id", None)
     if not conn_id:
         return {"ok": False, "error": "no connection context"}
-    job_id = (params or {}).get("jobId")
     topic = f"cron:{job_id}" if job_id else "cron:*"
     sub_mgr.subscribe_topic(conn_id, topic)
     return {"ok": True, "topic": topic}

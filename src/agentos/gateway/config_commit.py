@@ -292,6 +292,10 @@ def update_config_in_place(target: Any, source: Any) -> None:
 
     for field_name in type(source).model_fields:
         setattr(target, field_name, getattr(source, field_name))
+    # ``[session_access]`` may have narrowed: subscriptions ask again.
+    from agentos.gateway.session_read_access import forget_session_grants
+
+    forget_session_grants()
     if hasattr(target, "inherit_runtime_secrets"):
         target.inherit_runtime_secrets(source)
 

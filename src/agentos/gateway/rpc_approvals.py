@@ -25,6 +25,7 @@ from agentos.application.approval_rpc import (
 from agentos.gateway.agent_surface import recognized_agent
 from agentos.gateway.idempotency import run_idempotent
 from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.session_read_access import may_access_session
 
 _d = get_dispatcher()
 
@@ -182,7 +183,16 @@ async def _handle_exec_approval_snapshot(params: dict | None, ctx: RpcContext) -
 
     queue = get_approval_queue()
     cache = get_intent_cache()
-    return approval_snapshot_rpc_payload(queue, cache)
+    payload = approval_snapshot_rpc_payload(queue, cache)
+    if recognized_agent(ctx) is not None:
+        # An agent's connection sees what was remembered for its own sessions.
+        entries = [
+            e
+            for e in payload.get("intent_cache_entries", [])
+            if await may_access_session(ctx, str(e.get("session") or ""))
+        ]
+        payload = {**payload, "intent_cache_entries": entries, "intent_cache_size": len(entries)}
+    return payload
 
 
 @_d.method("exec.approval.forget")
@@ -394,7 +404,7 @@ async def _handle_approval_list(params: dict | None, ctx: RpcContext) -> dict[st
     if isinstance(params, dict) and params.get("display") is True:
         settings = approval_settings_rpc_payload(queue.get_settings())
         mode = settings.get("mode", "prompt")
-        return {
+        answer = {
             "pending": [
                 approval_display_item(p, mode=mode) for p in queue.list_pending(namespace or None)
             ],
@@ -402,7 +412,17 @@ async def _handle_approval_list(params: dict | None, ctx: RpcContext) -> dict[st
             "allowPatterns": settings.get("allowPatterns", []),
             "denyPatterns": settings.get("denyPatterns", []),
         }
-    return approval_pending_rpc_payload(queue, namespace)
+    else:
+        answer = approval_pending_rpc_payload(queue, namespace)
+    if recognized_agent(ctx) is not None:
+        # An agent's connection lists the requests of its own sessions only
+        # (``session_read_access``); one naming no session is not its own.
+        answer["pending"] = [
+            item
+            for item in answer.get("pending", [])
+            if await may_access_session(ctx, str(item.get("sessionKey") or ""))
+        ]
+    return answer
 
 
 @_d.method("plugin.approval.request")

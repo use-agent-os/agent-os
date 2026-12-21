@@ -523,6 +523,16 @@ async def test_rpc_add_over_an_agents_connection_gets_no_default_mode(via: str) 
         conn_id="test", access=access, cron_scheduler=scheduler, config=_mode_config(mode="bypass")
     )
 
+    if via in ("process", "window"):
+        # A binding that names no session schedules nothing at all: whose
+        # agent it is, and so whose job, is unknown.
+        with pytest.raises(RpcHandlerError) as refused:
+            await _handle_cron_add(_agent_turn(), ctx)
+        assert refused.value.code == "FORBIDDEN"
+        assert refused.value.details["code"] == "cron.agent_scope"
+        assert scheduler.added is None
+        return
+
     result = await _handle_cron_add(_agent_turn(), ctx)
 
     assert not scheduler.added["tool_policy"]

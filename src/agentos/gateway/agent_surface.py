@@ -16,12 +16,17 @@ outranks any proof an agent could have read.** The signals, strongest first:
    to that session and agent. A connection that presents *any* agent token
    -- a live one, or one this gateway does not know (minted before a
    restart, or made up) -- is an agent's, whatever else it presents: an
-   operator secret next to it is ignored.
+   operator secret next to it is ignored. **Only a token this gateway minted
+   names a session**: every other binding below (an unknown token, a
+   process, a window) is an agent's but names none, so it reaches no session
+   (``gateway.session_read_access``).
 2. **The peer process.** On Linux the gateway looks up which process holds
    the client end of a local connection (``gateway.peer_process``). One the
    gateway spawned, directly or not -- an agent's shell, a background
    process, ``execute_code``, an ACP harness, an MCP server -- is an agent's
-   (``via="process"``), whatever it presents.
+   (``via="process"``), whatever it presents. Which agent turn it belongs
+   to is not known (an open exec window says only that *some* agent command
+   runs), so the binding names no session.
 3. **The desktop's operator secret.** The desktop app spawns the gateway and
    hands it a random secret through a 0600 file the gateway deletes after
    reading; it is never on disk afterwards, never in the environment, and
@@ -51,7 +56,9 @@ outranks any proof an agent could have read.** The signals, strongest first:
    so a shell that got past the sensitive-path floor could have read it. A
    human who opens the CLI in that window gets the agent's rules, which
    fail safe: their order waits for approval in the app instead of
-   executing, and an approval they try to give is refused with a reason.
+   executing, an approval they try to give is refused with a reason, and
+   the binding names no session, so it reaches none until it reconnects
+   after the command ends.
 6. **The operator file, or a console session proof.** The gateway writes its own
    secret at every boot to ``<agentos home>/wallets/operator.secret`` (0600, rotated each boot); the
    CLI on the same machine reads it back, and only over the WebSocket: an
@@ -65,10 +72,13 @@ outranks any proof an agent could have read.** The signals, strongest first:
    sensitive-path floor for agent tools, and the CLI never presents the
    file from an agent's session (``cli.gateway_client``).
 7. **Nothing.** A connection with no secret, no token and no open window is
-   *unbound* (``via="unbound"``) and gets the agent's rules too. Being
-   anonymous is never a way to become the operator: a process an agent
-   detached (``setsid``, ``nohup``, a double fork) that connects after the
-   window closed is still treated as the agent's.
+   *unbound* (``via="unbound"``) and gets the agent's rules for trading and
+   configuration. Being anonymous is never a way to become the operator
+   there: a process an agent detached (``setsid``, ``nohup``, a double fork)
+   that connects after the window closed is still treated as the agent's.
+   It is not *recognized* (:attr:`AgentBinding.recognized`), though: the
+   operator's own web console on loopback is unbound too, so the human
+   decisions and session access are not narrowed for it.
 
 Nothing here is a full sandbox: a same-user process that escaped every rule
 above (a detached process re-parented away from the gateway, on a host
@@ -90,7 +100,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -138,6 +148,11 @@ class AgentBinding:
     via: str  # "token" | "process" | "window" | "unbound"
     session_key: str | None = None
     agent_id: str | None = None
+    #: Which minted token this binding came from (a digest, never the token):
+    #: a connection keeps its binding for its life, and a revoked token
+    #: (``AgentSurface.revoke_session_tokens``) must stop naming a session on
+    #: it too (:func:`agent_binding`). ``None`` for every other binding.
+    token_id: str | None = field(default=None, compare=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {"via": self.via, "sessionKey": self.session_key, "agentId": self.agent_id}
@@ -382,12 +397,42 @@ class AgentSurface:
 
     def mint_token(self, session_key: str | None, agent_id: str | None) -> str:
         token = secrets.token_urlsafe(32)
-        binding = AgentBinding(via="token", session_key=session_key or None, agent_id=agent_id)
+        binding = AgentBinding(
+            via="token",
+            session_key=session_key or None,
+            agent_id=agent_id,
+            token_id=_digest(token),
+        )
         with self._lock:
             self._tokens[token] = binding
             while len(self._tokens) > _MAX_TOKENS:
-                self._tokens.popitem(last=False)
+                _old, evicted = self._tokens.popitem(last=False)
+                _mark_revoked(evicted.token_id)
         return token
+
+    def revoke_session_tokens(self, session_key: str | None) -> int:
+        """Forget every token minted for *session_key*; how many there were.
+
+        Called when the session is deleted (``session.runtime_state``): a token
+        names a key, and a session made later under the same key is not the
+        one the token was handed out for. A process still holding it is then
+        an agent's that names no session (an unknown token).
+        """
+        from agentos.session.keys import canonicalize_session_key
+
+        key = canonicalize_session_key(session_key)
+        if not key:
+            return 0
+        with self._lock:
+            doomed = [
+                token
+                for token, binding in self._tokens.items()
+                if binding.session_key and canonicalize_session_key(binding.session_key) == key
+            ]
+            for token in doomed:
+                _mark_revoked(self._tokens.pop(token).token_id)
+        _unbind_open_connections(key)
+        return len(doomed)
 
     def resolve_token(self, presented: Any) -> AgentBinding | None:
         if not isinstance(presented, str) or not presented:
@@ -427,12 +472,17 @@ class AgentSurface:
             return len(self._windows)
 
     def _window_binding(self) -> AgentBinding | None:
+        """``via="window"`` while any exec window is open, naming no session.
+
+        A window says that some agent command runs, not that the connection
+        is that command's: the command presents its own minted token. So the
+        binding is never given the window's session, which would be whichever
+        chat happens to run a command now.
+        """
         with self._lock:
             if not self._windows:
                 return None
-            keys = {k for k in self._windows.values() if k}
-            session = next(iter(keys)) if len(keys) == 1 else None
-            return AgentBinding(via="window", session_key=session)
+            return AgentBinding(via="window")
 
     # ── admission ──────────────────────────────────────────────────────
 
@@ -474,11 +524,11 @@ class AgentSurface:
                 return token
             # A token this gateway never minted (or minted before a restart):
             # the client says it is an agent, and adding a secret does not
-            # change that.
+            # change that. It names no session.
             return self._window_binding() or AgentBinding(via="token")
         if agent_process:
-            window = self._window_binding()
-            return AgentBinding(via="process", session_key=window.session_key if window else None)
+            # A descendant of the gateway, but of which turn is unproved.
+            return AgentBinding(via="process")
         secret = params.get("operatorSecret")
         if self._is_spawn_secret(secret) or device == "verified":
             return None
@@ -665,10 +715,70 @@ def operator_standing(access: Any, auth_params: dict[str, Any] | None) -> dict[s
 
 
 def agent_binding(ctx: Any) -> AgentBinding | None:
-    """The binding on an RPC context, tolerant of test doubles."""
+    """The binding on an RPC context, tolerant of test doubles.
+
+    A connection keeps the binding its handshake got for its whole life. Once
+    the token behind it is revoked (its session was deleted), it is answered
+    as a token this gateway does not know: an agent's, naming no session.
+    """
     access = getattr(ctx, "access", None)
     binding = getattr(access, "agent", None)
-    return binding if isinstance(binding, AgentBinding) else None
+    if not isinstance(binding, AgentBinding):
+        return None
+    if binding.token_id is not None and binding_revoked(binding):
+        return AgentBinding(via="token")
+    return binding
+
+
+#: ``token_id`` of the tokens revoked (their session deleted) or pushed out of
+#: the table, newest last; bounded, as the token table is.
+_REVOKED: OrderedDict[str, None] = OrderedDict()
+_MAX_REVOKED = 16_384
+_revoked_lock = threading.Lock()
+
+
+def _mark_revoked(token_id: str | None) -> None:
+    if not token_id:
+        return
+    with _revoked_lock:
+        _REVOKED[token_id] = None
+        _REVOKED.move_to_end(token_id)
+        while len(_REVOKED) > _MAX_REVOKED:
+            _REVOKED.popitem(last=False)
+
+
+def binding_revoked(binding: AgentBinding) -> bool:
+    """Whether the minted token *binding* came from has been revoked or pushed out."""
+    if not binding.token_id:
+        return False
+    with _revoked_lock:
+        return binding.token_id in _REVOKED
+
+
+def _unbind_open_connections(session_key: str) -> None:
+    """Re-bind the open connections whose token named *session_key*, which was deleted.
+
+    Each becomes an unknown token's (an agent's, naming no session) and its
+    message subscriptions to that key are dropped. :func:`agent_binding`
+    answers the same for any connection this misses. Never raises.
+    """
+    try:
+        from agentos.gateway.websocket import drop_session_subscriptions, get_registry
+        from agentos.session.keys import canonicalize_session_key
+
+        for conn in get_registry().all():
+            access = conn.access
+            binding = access.agent
+            if (
+                isinstance(binding, AgentBinding)
+                and binding.via == "token"
+                and binding.session_key
+                and canonicalize_session_key(binding.session_key) == session_key
+            ):
+                conn.access = replace(access, agent=AgentBinding(via="token"))
+                drop_session_subscriptions(conn.conn_id, session_key)
+    except Exception:  # noqa: BLE001 - agent_binding still answers for the rest
+        log.debug("agent_surface.unbind_failed", session_key=session_key, exc_info=True)
 
 
 def recognized_agent(ctx: Any) -> AgentBinding | None:

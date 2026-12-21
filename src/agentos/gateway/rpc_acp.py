@@ -33,7 +33,9 @@ from agentos.acp.inventory import (
     known_agent_ids,
     to_plain,
 )
+from agentos.gateway.agent_surface import recognized_agent
 from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
+from agentos.gateway.session_read_access import authorize_session_access, may_access_session
 
 _d = get_dispatcher()
 log = structlog.get_logger(__name__)
@@ -169,13 +171,50 @@ async def _handle_acp_sessions(params: dict | None, ctx: RpcContext) -> dict[str
         raise RpcHandlerError(ACP_UNAVAILABLE, "ACP session manager cannot list sessions")
     rows = await _maybe_await(lister())
     sessions = [r for r in (to_plain(row) for row in rows or []) if isinstance(r, dict)]
+    if recognized_agent(ctx) is not None:
+        # An agent's connection sees the harnesses of its own session and the
+        # ones it spawned (``session_read_access``), and of those only the
+        # state, never where or as what they run.
+        sessions = [
+            {k: v for k, v in row.items() if k in _AGENT_ROW_FIELDS}
+            for row in sessions
+            if await may_access_session(ctx, str(row.get("session_key") or ""))
+        ]
     return {"sessions": sessions, "count": len(sessions)}
+
+
+#: What ``acp.sessions`` tells an agent's connection of a harness it may see:
+#: not its process id, working directory, argv, environment, record ids, its
+#: free-text activity label or last error.
+_AGENT_ROW_FIELDS = frozenset(
+    {
+        "session_key",
+        "live",
+        "active_turn",
+        "turns",
+        "closed",
+        "idle",
+        "epoch",
+        "last_stop_reason",
+        "idle_s",
+        "activity_kind",
+        "turn_tool_calls",
+        "turn_elapsed_s",
+        "agent_id",
+        "agent_name",
+        "mode",
+        "harness_mode",
+        "status",
+        "current_mode_id",
+    }
+)
 
 
 @_d.method("acp.status")
 async def _handle_acp_status(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     p = _params(params)
     key = _session_key(p)
+    await authorize_session_access(ctx, key)
     acp_cfg = getattr(ctx.config, "acp", None)
     if acp_cfg is not None and getattr(acp_cfg, "enabled", True) is False:
         raise RpcHandlerError(ACP_UNAVAILABLE, "ACP is disabled ([acp] enabled = false)")
@@ -240,6 +279,7 @@ async def _cancel_session_tasks(ctx: RpcContext, key: str, *, source: str) -> in
 async def _handle_acp_cancel(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     p = _params(params)
     key = _session_key(p)
+    await authorize_session_access(ctx, key, write=True)
     manager = _require_manager(ctx)
     await _require_acp_session(ctx, manager, key)
     reason = str(p.get("reason") or "operator")
@@ -262,6 +302,7 @@ async def _handle_acp_cancel(params: dict | None, ctx: RpcContext) -> dict[str, 
 async def _handle_acp_close(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     p = _params(params)
     key = _session_key(p)
+    await authorize_session_access(ctx, key, write=True)
     manager = _require_manager(ctx)
     discard = bool(p.get("discard", False))
     await _require_acp_session(ctx, manager, key)

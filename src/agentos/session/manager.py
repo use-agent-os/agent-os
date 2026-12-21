@@ -237,6 +237,10 @@ def _compaction_entry_payloads(entries: list[TranscriptEntry]) -> list[dict[str,
     ]
 
 
+class SessionChangedError(LookupError):
+    """The session under a key is not the one the caller checked (``apply_intent``)."""
+
+
 @dataclass(frozen=True)
 class TranscriptSnapshot:
     """Which persisted rows a running agent built its in-memory history from.
@@ -773,18 +777,33 @@ class SessionManager:
         intent: SessionIntent | str,
         *,
         agent_id: str = "main",
+        expected_session_id: str | None = None,
+        create: bool = True,
         **create_kwargs: Any,
     ) -> tuple[SessionNode, bool]:
         """Apply transcript semantics for ``session_key``.
 
         Returns ``(node, rotated_or_created)``. ``rotated_or_created`` is true
         when a new transcript identity is created.
+
+        *expected_session_id*: the session the caller checked; a different one
+        under the key now (deleted and made again) raises
+        :class:`SessionChangedError` instead of being reset or written to.
+        With ``create=False`` a key with no row raises it too.
         """
 
         session_key = canonicalize_session_key(session_key)
         agent_id = normalize_agent_id(agent_id)
         resolved = SessionIntent(intent)
         existing = await self._storage.get_session(session_key)
+        if existing is None and not create:
+            raise SessionChangedError(session_key)
+        if (
+            existing is not None
+            and expected_session_id is not None
+            and existing.session_id != expected_session_id
+        ):
+            raise SessionChangedError(session_key)
         if resolved is SessionIntent.NEW_CHAT and existing is not None:
             raise ValueError("session_key conflict")
         if existing is None:
@@ -886,7 +905,9 @@ class SessionManager:
                 ) from exc
             return False
 
-    async def rotate_session_id_archive_only(self, session_key: str) -> SessionNode:
+    async def rotate_session_id_archive_only(
+        self, session_key: str, *, expected_session_id: str | None = None
+    ) -> SessionNode:
         """Rotate ``session_id`` after archiving, without deleting transcript rows.
 
         Non-destructive counterpart to :meth:`_rotate_session_id` used by the
@@ -902,6 +923,9 @@ class SessionManager:
         node = await self._storage.get_session(session_key)
         if node is None:
             raise KeyError(f"Session not found: {session_key}")
+        if expected_session_id is not None and node.session_id != expected_session_id:
+            # Not the session the caller checked (see ``apply_intent``).
+            raise SessionChangedError(session_key)
         # A chat that starts over is locked for every browser that unlocked it.
         end_chat_unlocks(node.session_key)
         await self._archive_session_identity(node)

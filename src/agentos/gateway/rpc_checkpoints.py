@@ -30,7 +30,10 @@ from agentos.gateway.rpc.registry import (
     get_dispatcher,
     require_params_dict,
 )
-from agentos.gateway.session_read_access import authorize_session_read
+from agentos.gateway.session_read_access import (
+    authorize_session_access,
+    authorize_session_read,
+)
 from agentos.session.keys import canonicalize_session_key
 
 _d = get_dispatcher()
@@ -77,6 +80,9 @@ async def _handle_checkpoints_rollback(params: dict | None, ctx: RpcContext) -> 
         raise ValueError("params.key is required")
     key = canonicalize_session_key(params["key"])
     args = str(params.get("args") or "")
+    # Listing or diffing reads the session's checkpoints; restoring is refused
+    # to an agent below whatever the session.
+    await authorize_session_access(ctx, key)
     if _applies(args) and (
         ctx.access.surface is ConnectionSurface.CHANNEL or recognized_agent(ctx) is not None
     ):

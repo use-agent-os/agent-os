@@ -60,7 +60,9 @@ async def test_exec_command_holds_an_exec_window_while_the_child_runs(
         seen.append(surface.active_windows())
         # A connection opened now, presenting nothing, is the agent's.
         assert surface.bind({}) is not None
-        assert surface.bind({}).session_key == "agent:trading:webchat:t"
+        # The agent's, naming no session: the shell's own CLI presents the
+        # token it was given (test_session_env_carries_a_gateway_minted_token).
+        assert surface.bind({}).session_key is None
         return "exit_code=0\n"
 
     monkeypatch.setattr(shell, "_run_exec_subprocess", fake_run)

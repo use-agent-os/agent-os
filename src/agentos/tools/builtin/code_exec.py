@@ -1192,6 +1192,15 @@ async def execute_code(
         start_ns = time.monotonic_ns()
 
         safe_env = _build_safe_env()
+        if ctx is not None:
+            # As ``exec_command`` does: the window says only that some agent
+            # command runs, so the code (and the CLI it may start) presents a
+            # token this gateway minted, which names this session.
+            from agentos.gateway.agent_surface import AGENT_TOKEN_ENV
+
+            safe_env[AGENT_TOKEN_ENV] = get_agent_surface().mint_token(
+                ctx.session_key, ctx.agent_id
+            )
 
         from agentos.tools.builtin.shell import _elevated_mode
 

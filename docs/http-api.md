@@ -807,6 +807,89 @@ Refusals carry `details.code`: `workspace.*` (`denied`, `unsafe`,
 (`disabled`, `not_installed`, `attach_unconfirmed`, `not_running`,
 `blocked`, `too_large`, `failed`).
 
+### Sessions an agent's connection reaches
+
+A Control connection the gateway recognises as an agent's (the hello's
+`auth.operator.via` names how) reaches only its own session and the sessions
+that session spawned directly, over the WebSocket and the HTTP routes alike.
+Only an agent token this gateway minted names a session: an agent's shell,
+`execute_code` and a scheduled script are handed one (`AGENTOS_AGENT_TOKEN`)
+and the CLI presents it. Every other connection the gateway recognises as an
+agent's names none, and so reaches no session: a process the gateway started
+that presents no token of its own (`via: "process"`), a token this gateway
+did not mint (one from before a restart), and any connection opened while an
+agent command was running that proves nothing stronger (`via: "window"`,
+your own CLI or loopback console included: reconnect when the command ends,
+or use the desktop app or a paired device).
+
+Every method that reads, subscribes to, stops or changes one session by its
+key checks this: `sessions.get`, `sessions.resolve`,
+`sessions.messages.subscribe`, `sessions.abort`, `sessions.patch`,
+`sessions.rename`, `sessions.pin`, `sessions.reset`, `sessions.delete`,
+`sessions.contextCompact`, `sessions.compact`, `sessions.truncate`,
+`sessions.send`, `chat.send`, `chat.history`, `chat.entry`, `chat.thinking`,
+`chat.suggestNext`, `chat.abort`, `chat.inject`, `goal.get`, `goal.command`,
+`router.hold.*`, `acp.status`, `acp.cancel`, `acp.close`,
+`artifacts.download` and the `?sessionKey=` download URLs,
+`checkpoints.rollback`, and `usage.status` with a `sessionKey`. Anything else
+answers `FORBIDDEN` with `details: {code: "session.read_forbidden"}` (a read)
+or `"session.write_forbidden"` (a send, stop or change), `reason:
+"agent_scope"`, the `key` asked for and the connection's own binding
+(`agent: {via, sessionKey, agentId}`). A session it spawned is also subject
+to [`[session_access]`](sessions.md#session-access): refused under
+`visibility = "self"`, and sending to, stopping or changing one under
+`control = "none"`, with `reason: "session_access"`.
+
+Such a connection never starts a session by naming a key: a send
+(`sessions.send`, `chat.send`, any `intent`) to a key with no session yet is
+refused (`reason: "agent_scope"`), as is a rename or patch that would create
+a draft, since that key may be the one a channel, a webhook, the `/v1` API or
+you use next. `sessions.create`, whose key the gateway makes up, files the
+new session under the connection's own (`spawned_by`) and for its own agent
+only (`agentId` names that agent or is left out), so it can use it
+afterwards: `agentos chat` run from an agent's shell chats in such a session.
+When that session is deleted, the token stops naming it, on a connection
+already open with it too: that connection then reaches no session and its
+subscriptions to the key deliver nothing.
+
+Lists hold the same sessions: `sessions.list`, `sessions.preview`,
+`sessions.questions`, `status` (`active_sessions`), `usage.status` (its
+totals are theirs), `approval.list`, `exec.approval.snapshot` and
+`GET /api/approvals` (exec and plugin approval requests and remembered
+answers of those sessions; one naming no session is left out; trading
+approvals are not session-scoped and are not covered here), `memory.search`
+(transcript hits of those sessions only; `memory.raw_fallbacks.*` is refused),
+and `acp.sessions`,
+whose rows also leave out where and as what a harness runs (`pid`, `cwd`,
+`activity`, `last_error`, record ids). `sessions.subscribe` delivers the
+lifecycle events of those sessions only, checked as each event is sent, and
+the `approval.*` and `sessions.diff_notes.changed` broadcasts reach such a
+connection only for its own session.
+
+Cron jobs follow the agent and the sessions they reach. Such a connection
+sees only its own agent's jobs. Of those, a job bound to a session or
+mirroring its result into one is listed (`cron.list`, `GET /api/cron`), shown
+and read (`cron.status`, `cron.runs`, `cron.runOutput`) when one of those is
+a session it may read, and changed, run or removed (`cron.update`,
+`cron.run`, `cron.remove`) only when it may change both. A job bound to no
+session is listed, read and driven only when the session that created it is
+the connection's own or one it spawned. Any other job answers as a missing
+one. `cron.add` and `cron.update` naming a session need the right to change
+it; `agentId` names the connection's own agent or is left out;
+`sessionTarget: "main"` (and so `system_event` jobs) is refused; the text
+passes the scheduled-prompt check. A job such a connection adds is filed
+under its own session. `cron.subscribe` takes a `jobId` it may see; all jobs
+(`cron:*`) are refused.
+
+Memory is per agent: the `memory.*` methods from such a connection reach its
+own agent's memory only (`agentId` names that agent or is left out; another
+is refused with `memory.operator_required`).
+
+Your own connections are not narrowed: the CLI and web console on this
+machine, the desktop app, a paired device or browser passkey session, a
+client holding the gateway token from another machine, and a chat channel
+acting for its own chat.
+
 ### Session children and workspace changes
 
 Read-only and Control-surface only (channels and nodes are refused).

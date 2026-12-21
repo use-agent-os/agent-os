@@ -145,13 +145,42 @@ def _resolved_cache_put(key: tuple[str, str, str], ref: ArtifactRef, path: Path)
         _RESOLVED.popitem(last=False)
 
 
+async def refuse_agent_session_download(
+    make_ctx: Any, request: Request, session_key: str
+) -> JSONResponse | None:
+    """403 when an agent's connection names a session it may not read; else ``None``.
+
+    The session-key download URLs resolve material by the session they name,
+    so they take the same check as ``artifacts.download``
+    (``session_read_access``). *make_ctx* is the app's context builder (it
+    binds the request); without one, nothing is checked here.
+    """
+    if make_ctx is None:
+        return None
+    from agentos.gateway.rpc.registry import RpcHandlerError
+    from agentos.gateway.session_read_access import authorize_session_access
+
+    try:
+        await authorize_session_access(make_ctx(request), session_key)
+    except RpcHandlerError as exc:
+        return JSONResponse(
+            {"error": exc.message, "code": exc.code, "details": exc.details}, status_code=403
+        )
+    return None
+
+
 def register_artifact_routes(
     app: Starlette,
     *,
     config: GatewayConfig,
     session_manager: Any = None,
+    make_ctx: Any = None,
 ) -> None:
-    """Register GET /api/v1/artifacts/{artifact_id} on the given Starlette app."""
+    """Register GET /api/v1/artifacts/{artifact_id} on the given Starlette app.
+
+    *make_ctx* (the app's request context builder) lets the route refuse an
+    agent's connection a session it may not read.
+    """
 
     async def download_handler(request: Request) -> FileResponse | JSONResponse:
         if not legacy_session_key_urls_enabled(config):
@@ -170,6 +199,9 @@ def register_artifact_routes(
             or request.headers.get("x-agentos-session-key")
             or ""
         )
+        refused = await refuse_agent_session_download(make_ctx, request, session_key)
+        if refused is not None:
+            return refused
         try:
             ref, path = await resolve_artifact_download(
                 config, session_manager, session_key, str(artifact_id)

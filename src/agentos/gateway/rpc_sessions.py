@@ -42,6 +42,16 @@ from agentos.gateway.rpc.registry import (
     require_params_dict,
 )
 from agentos.gateway.session_events import build_sessions_changed_payload
+from agentos.gateway.session_read_access import (
+    agent_session_create_fields,
+    agent_visible_session_rows,
+    agent_visible_sessions,
+    authorize_session_access,
+    authorize_session_send,
+    may_access_session,
+    refuse_changed_session,
+    subscription_scope,
+)
 from agentos.gateway.session_services import (
     clear_session_epoch,
     get_session_epoch,
@@ -956,12 +966,41 @@ def _derive_source_metadata(session: Any) -> dict[str, Any]:
     }
 
 
-async def _resolve_session_node(storage: Any, key: str) -> Any:
-    session = await storage.get_session(key)
-    if session is not None:
-        return session
+async def _resolve_session_for(
+    ctx: RpcContext, storage: Any, key: str, *, write: bool = False
+) -> Any:
+    """:func:`_resolve_session_node` for the caller of *ctx*.
 
-    sessions = await storage.list_sessions(limit=500)
+    A recognized agent's connection resolves among the sessions it may reach
+    only (``session_read_access``), so a short id or a name never matches, nor
+    names in an ambiguity error, a session it may not see; a full key it may
+    not reach is ``FORBIDDEN``. Anyone else resolves as before.
+    """
+    visible = await agent_visible_sessions(ctx)
+    if visible is None:
+        return await _resolve_session_node(storage, key)
+    exact = await storage.get_session(key)
+    if exact is not None:
+        await authorize_session_access(ctx, key, write=write)
+        return exact
+    candidates = [s for s in [await storage.get_session(k) for k in visible] if s is not None]
+    session = await _resolve_session_node(storage, key, candidates=candidates)
+    await authorize_session_access(ctx, session.session_key, write=write)
+    return session
+
+
+async def _resolve_session_node(storage: Any, key: str, *, candidates: Any = None) -> Any:
+    """The session *key* names: a full key, else a unique session id, name or prefix.
+
+    *candidates* bounds the search (an agent's own sessions); by default the
+    newest 500 sessions.
+    """
+    if candidates is None:
+        session = await storage.get_session(key)
+        if session is not None:
+            return session
+
+    sessions = await storage.list_sessions(limit=500) if candidates is None else list(candidates)
     matches: list[Any] = []
     exact: list[Any] = []
     for candidate in sessions:
@@ -1013,7 +1052,12 @@ async def _handle_sessions_list(params: dict | None, ctx: RpcContext) -> dict:
     limit = (params or {}).get("limit", 50)
     _reject_retired_grouping(params)
     agent_id = _sessions_list_agent_filter(params)
-    if agent_id is None:
+    visible = await agent_visible_session_rows(ctx)
+    if visible is not None:
+        # A recognized agent's connection lists its own session and the ones
+        # it spawned that it may see (``session_read_access``), nothing else.
+        sessions = _visible_session_rows(visible, agent_id, limit)
+    elif agent_id is None:
         sessions = await storage.list_sessions(limit=limit)
     else:
         # The filter runs in SQL before ``limit``, so the page is the newest
@@ -1021,7 +1065,7 @@ async def _handle_sessions_list(params: dict | None, ctx: RpcContext) -> dict:
         sessions = await storage.list_sessions(agent_id=agent_id, limit=limit)
     # Opt-in, so ``limit`` stays an exact ceiling for callers that page or
     # budget on it (the MCP bridge, ``agentos sessions list``).
-    if (params or {}).get("includePinned") is True:
+    if visible is None and (params or {}).get("includePinned") is True:
         sessions = await _with_pinned_sessions(storage, sessions, agent_id)
     task_rows_by_session = await _list_task_rows_by_session(
         ctx,
@@ -1107,8 +1151,23 @@ async def _handle_sessions_list(params: dict | None, ctx: RpcContext) -> dict:
         row.update(_task_state_summary(task_rows))
         result.append(row)
 
-    total = await _sessions_total(storage, limit, len(result), agent_id)
+    total = (
+        len(result)
+        if visible is not None
+        else await _sessions_total(storage, limit, len(result), agent_id)
+    )
     return {"sessions": result, "count": len(result), "total": total, "ts": now_ms}
+
+
+def _visible_session_rows(visible: list[Any], agent_id: str | None, limit: Any) -> list[Any]:
+    """An agent's own session rows (``agent_visible_session_rows``), newest first, capped."""
+    rows = [s for s in visible if getattr(s, "session_id", None)]
+    if agent_id is not None:
+        rows = [s for s in rows if normalize_agent_id(getattr(s, "agent_id", None)) == agent_id]
+    rows.sort(key=lambda s: getattr(s, "updated_at", 0) or 0, reverse=True)
+    if isinstance(limit, int) and not isinstance(limit, bool) and limit >= 0:
+        rows = rows[:limit]
+    return rows
 
 
 def _sessions_list_agent_filter(params: dict | None) -> str | None:
@@ -1182,10 +1241,21 @@ async def _handle_sessions_create(params: dict | None, ctx: RpcContext) -> dict:
     )
 
 
+def _default_agent_for(ctx: RpcContext) -> str:
+    """``main``, or for an agent's connection the agent it acts as."""
+    from agentos.gateway.agent_surface import recognized_agent
+    from agentos.gateway.session_read_access import binding_agent_id
+
+    binding = recognized_agent(ctx)
+    return (binding_agent_id(binding) if binding is not None else None) or "main"
+
+
 async def _sessions_create_impl(params: dict | None, ctx: RpcContext) -> dict:
     if not isinstance(params, dict):
         params = {}
-    agent_id = normalize_agent_id(params.get("agentId", "main"))
+    # An agent's connection creates sessions of its own agent; with no
+    # ``agentId`` that is the one it acts as (``session_read_access``).
+    agent_id = normalize_agent_id(params.get("agentId") or _default_agent_for(ctx))
     # Same normalizer ``sessions.rename`` and ``sessions.patch`` use: the name
     # is user-typed (``/new <title>`` pastes arrive here verbatim) and is
     # later rendered on a terminal, so control bytes, newlines and length
@@ -1208,6 +1278,7 @@ async def _sessions_create_impl(params: dict | None, ctx: RpcContext) -> dict:
     if ctx.session_manager is None:
         if message:
             raise RpcUnavailableError("sessions.create(message=...) requires a session manager")
+        agent_session_create_fields(ctx, agent_id)
         key = _create_session_key(agent_id, kind)
         return {
             "key": key,
@@ -1215,11 +1286,17 @@ async def _sessions_create_impl(params: dict | None, ctx: RpcContext) -> dict:
             "note": "session manager not available",
         }
 
+    # A session an agent's connection creates is its own child, so it may
+    # send to and read it afterwards (``session_read_access``). The key is made
+    # up here, never named by the caller.
+    create_fields = agent_session_create_fields(ctx, agent_id)
+    new_key = _create_session_key(agent_id, kind)
     session = await ctx.session_manager.create(
-        session_key=_create_session_key(agent_id, kind),
+        session_key=new_key,
         agent_id=agent_id,
         display_name=display_name,
         model=model,
+        **create_fields,
     )
     result = {"key": session.session_key, "sessionId": session.session_id}
 
@@ -1364,17 +1441,46 @@ async def _sessions_send_impl(
         raise RpcUnavailableError("No session storage available")
 
     session = await storage.get_session(key)
+    # Before anything is reset, locked, created or written: an agent's
+    # connection sends only to an existing session it may change (its own, or
+    # one it spawned), and never starts one by naming a key
+    # (``session_read_access``).
+    await authorize_session_send(ctx, key, exists=session is not None)
+    if session is not None and _recognized_agent(ctx):
+        # The row it was allowed to change is still the one there: a session
+        # deleted and made again under the same key while the check ran is
+        # someone else's.
+        current = await storage.get_session(key)
+        if current is None or getattr(current, "session_id", None) != getattr(
+            session, "session_id", None
+        ):
+            await authorize_session_send(ctx, key, exists=current is not None)
+            session = current
     if session is None and session_intent is SessionIntent.CONTINUE:
         raise KeyError(f"Session not found: {key}")
 
     if session_intent is SessionIntent.RESET_SAME_KEY:
         _lock_chat(key)
     if "apply_intent" in dir(ctx.session_manager):
-        session, _intent_applied = await ctx.session_manager.apply_intent(
-            key,
-            session_intent,
-            agent_id=_effective_agent_id_for_session(session, key),
+        # For an agent's connection the session it was allowed to change is
+        # handed down, and checked again in the same call that writes: one
+        # deleted or made again by now is refused, never reset or created.
+        guard: dict[str, Any] = (
+            {"expected_session_id": getattr(session, "session_id", None), "create": False}
+            if session is not None and _recognized_agent(ctx)
+            else {}
         )
+        from agentos.session.manager import SessionChangedError
+
+        try:
+            session, _intent_applied = await ctx.session_manager.apply_intent(
+                key,
+                session_intent,
+                agent_id=_effective_agent_id_for_session(session, key),
+                **guard,
+            )
+        except SessionChangedError:
+            refuse_changed_session(ctx, key)
     elif session_intent is not SessionIntent.CONTINUE:
         raise RuntimeError("Session intent handling requires SessionManager.apply_intent")
 
@@ -1923,7 +2029,7 @@ async def _emit_to_subscribers(
     payload: dict,
 ) -> None:
     """Send an event to all connections subscribed to a session's messages."""
-    from agentos.gateway.websocket import get_registry
+    from agentos.gateway.websocket import deliverable_subscribers, get_registry
 
     # Checked before the replay buffer records it or any subscriber is looked up.
     if not fan_out_allowed(event_name):
@@ -1955,11 +2061,9 @@ async def _emit_to_subscribers(
         return
 
     registry = get_registry()
-    conn_ids = sub_mgr.get_message_subscribers(session_key)
-
-    # For session-level events, also include session subscribers
-    if event_name.startswith("sessions."):
-        conn_ids = conn_ids | sub_mgr.get_session_subscribers()
+    # Message subscribers, plus the lifecycle subscribers for a ``sessions.*``
+    # event; an agent's subscription only for a session it may read.
+    conn_ids = await deliverable_subscribers(sub_mgr, session_key, event_name)
 
     for conn_id in conn_ids:
         conn = registry.get(conn_id)
@@ -2023,6 +2127,7 @@ async def _handle_sessions_abort(params: dict | None, ctx: RpcContext) -> dict:
     running one is stopped like a session abort limited to that run.
     """
     key = _require_key(params)
+    await authorize_session_access(ctx, key, write=True)
     task_id = _task_id_param(params)
     # Captured before the first await: what this abort stops is what was
     # running when it was asked, never a turn queued while it waits.
@@ -2115,6 +2220,8 @@ async def _create_unsent_webchat_draft(ctx: RpcContext, key: str) -> Any:
     """
     if not _is_ephemeral_webchat_session_key(key):
         raise KeyError(f"Session not found: {key}")
+    # An agent's connection never starts a session by naming its key.
+    await authorize_session_send(ctx, key, exists=False)
     get_or_create = getattr(ctx.session_manager, "get_or_create", None)
     if get_or_create is None:
         raise KeyError(f"Session not found: {key}")
@@ -2125,6 +2232,7 @@ async def _create_unsent_webchat_draft(ctx: RpcContext, key: str) -> Any:
 @_d.method("sessions.patch")
 async def _handle_sessions_patch(params: dict | None, ctx: RpcContext) -> dict:
     key = _require_key(params)
+    await authorize_session_access(ctx, key, write=True)
 
     if ctx.session_manager is None:
         raise RpcUnavailableError("No session manager available")
@@ -2196,13 +2304,13 @@ async def _handle_sessions_rename(params: dict | None, ctx: RpcContext) -> dict:
         raise RpcUnavailableError("No session storage available")
 
     session = await storage.get_session(key)
-    if session is None:
-        if _is_ephemeral_webchat_session_key(key):
-            # An unsent WebUI draft (see ``sessions.patch``): the chip offers
-            # rename before the first send has created the row.
-            session = await _create_unsent_webchat_draft(ctx, key)
-        else:
-            session = await _resolve_session_node(storage, key)
+    if session is None and _is_ephemeral_webchat_session_key(key):
+        # An unsent WebUI draft (see ``sessions.patch``): the chip offers
+        # rename before the first send has created the row.
+        await authorize_session_access(ctx, key, write=True)
+        session = await _create_unsent_webchat_draft(ctx, key)
+    else:
+        session = await _resolve_session_for(ctx, storage, key, write=True)
     resolved_key = str(getattr(session, "session_key", "") or key)
     previous = getattr(session, "display_name", None)
 
@@ -2318,6 +2426,7 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
     from agentos.session.models import SessionIntent
 
     key = _require_key(params)
+    await authorize_session_access(ctx, key, write=True)
     _lock_chat(key)
 
     if ctx.session_manager is None:
@@ -2326,6 +2435,14 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
     storage = get_session_storage(ctx.session_manager)
     if storage is None:
         raise RpcUnavailableError("No session storage available")
+
+    # An agent's connection resets the session the check allowed, nothing else:
+    # its id is pinned here and compared again under the lock and in the very
+    # call that rotates it (a session deleted and made again under the key in
+    # between is someone else's).
+    agent_reset = _recognized_agent(ctx)
+    checked = await storage.get_session(key) if agent_reset else None
+    checked_id = getattr(checked, "session_id", None)
 
     task_runtime = getattr(ctx, "task_runtime", None)
     # Drain MUST run before any branch that clears session state — including the
@@ -2384,7 +2501,14 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
         session = await storage.get_session(key)
         if session is None:
             raise KeyError(f"Session not found: {key}")
+        if agent_reset:
+            if session.session_id != checked_id:
+                refuse_changed_session(ctx, key)
+            # Again, now under the lock: the row may be another's by now, and a
+            # deleted session's token no longer names it.
+            await authorize_session_access(ctx, key, write=True)
         previous_session_id = session.session_id
+        pinned: dict[str, Any] = {"expected_session_id": previous_session_id} if agent_reset else {}
         agent_id = normalize_agent_id(getattr(session, "agent_id", None) or "main")
 
         transcript = await ctx.session_manager.get_transcript(key)
@@ -2412,6 +2536,7 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
                 updated, rotated = await ctx.session_manager.apply_intent(
                     key,
                     SessionIntent.RESET_SAME_KEY,
+                    **({**pinned, "create": False} if pinned else {}),
                 )
                 new_epoch = await _increment_and_emit_epoch(ctx, storage, key)
                 await _notify_provider_session_boundary(
@@ -2431,7 +2556,7 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
                 }
 
             # No covering checkpoint: archive + rotate without deleting.
-            updated = await ctx.session_manager.rotate_session_id_archive_only(key)
+            updated = await ctx.session_manager.rotate_session_id_archive_only(key, **pinned)
             new_epoch = await _increment_and_emit_epoch(ctx, storage, key)
             await _notify_provider_session_boundary(
                 ctx,
@@ -2460,7 +2585,7 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
                 transcript,
             )
             if not checkpoint_safe:
-                updated = await ctx.session_manager.rotate_session_id_archive_only(key)
+                updated = await ctx.session_manager.rotate_session_id_archive_only(key, **pinned)
                 new_epoch = await _increment_and_emit_epoch(ctx, storage, key)
                 await _notify_provider_session_boundary(
                     ctx,
@@ -2482,6 +2607,7 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
         updated, rotated = await ctx.session_manager.apply_intent(
             key,
             SessionIntent.RESET_SAME_KEY,
+            **({**pinned, "create": False} if pinned else {}),
         )
         new_epoch = await _increment_and_emit_epoch(ctx, storage, key)
         await _notify_provider_session_boundary(
@@ -2499,10 +2625,15 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
             "epoch": new_epoch,
         }
 
-    if lock is None:
-        return await _run_locked()
-    async with lock:
-        return await _run_locked()
+    from agentos.session.manager import SessionChangedError
+
+    try:
+        if lock is None:
+            return await _run_locked()
+        async with lock:
+            return await _run_locked()
+    except SessionChangedError:
+        refuse_changed_session(ctx, key)
 
 
 async def _increment_and_emit_epoch(
@@ -2570,7 +2701,7 @@ async def _handle_sessions_pin(params: dict | None, ctx: RpcContext) -> dict:
     if storage is None:
         raise RpcUnavailableError("No session storage available")
 
-    session = await _resolve_session_node(storage, key)
+    session = await _resolve_session_for(ctx, storage, key, write=True)
     resolved_key = str(getattr(session, "session_key", "") or key)
     was_pinned = getattr(session, "pinned_at", None) is not None
 
@@ -2624,6 +2755,9 @@ async def _handle_sessions_delete(params: dict | None, ctx: RpcContext) -> dict:
 
     if not keys:
         raise ValueError("params.key or params.keys is required")
+    # Every key first: one the caller may not delete refuses the whole call.
+    for k in keys:
+        await authorize_session_access(ctx, canonicalize_session_key(str(k)), write=True)
 
     task_runtime = getattr(ctx, "task_runtime", None)
 
@@ -2798,6 +2932,7 @@ async def _manual_compaction_skip_reason(
 @_d.method("sessions.contextCompact", CONTROL_AND_CHANNEL)
 async def _handle_sessions_context_compact(params: dict | None, ctx: RpcContext) -> dict:
     key = _require_key(params)
+    await authorize_session_access(ctx, key, write=True)
     if ctx.session_manager is None:
         raise RpcUnavailableError("No session manager available")
 
@@ -3042,6 +3177,7 @@ async def _handle_sessions_compact(params: dict | None, ctx: RpcContext) -> dict
 async def _handle_sessions_truncate(params: dict | None, ctx: RpcContext) -> dict:
 
     key = _require_key(params)
+    await authorize_session_access(ctx, key, write=True)
     if ctx.session_manager is None:
         raise RpcUnavailableError("No session manager available")
 
@@ -3106,7 +3242,13 @@ async def _handle_sessions_truncate(params: dict | None, ctx: RpcContext) -> dic
 async def _handle_sessions_subscribe(params: dict | None, ctx: RpcContext) -> None:
     subscription_mgr = getattr(ctx, "subscription_manager", None)
     if subscription_mgr is not None:
-        subscription_mgr.subscribe_sessions(ctx.conn_id)
+        # A recognized agent's connection gets the lifecycle of the sessions
+        # it may read only, checked at delivery (``session_read_access``).
+        scope = subscription_scope(ctx)
+        if scope is None:
+            subscription_mgr.subscribe_sessions(ctx.conn_id)
+        else:
+            subscription_mgr.subscribe_sessions(ctx.conn_id, scope=scope)
     return None
 
 
@@ -3121,9 +3263,15 @@ async def _handle_sessions_unsubscribe(params: dict | None, ctx: RpcContext) -> 
 @_d.method("sessions.messages.subscribe")
 async def _handle_sessions_messages_subscribe(params: dict | None, ctx: RpcContext) -> dict:
     key = _require_key(params)
+    # Before anything is registered or replayed.
+    await authorize_session_access(ctx, key)
     subscription_mgr = getattr(ctx, "subscription_manager", None)
     if subscription_mgr is not None:
-        subscription_mgr.subscribe_messages(ctx.conn_id, key)
+        scope = subscription_scope(ctx)
+        if scope is None:
+            subscription_mgr.subscribe_messages(ctx.conn_id, key)
+        else:
+            subscription_mgr.subscribe_messages(ctx.conn_id, key, scope=scope)
 
     replay = get_session_streams().replay(key, _optional_stream_seq(params))
     replayed_count = 0
@@ -3220,12 +3368,19 @@ async def _handle_sessions_preview(params: dict | None, ctx: RpcContext) -> dict
     if storage is None:
         return {"ts": now_ms, "previews": []}
 
+    visible = await agent_visible_session_rows(ctx)
     if keys:
         sessions = []
         for k in keys:
+            # A session a recognized agent may not read is left out, as a
+            # missing one is.
+            if visible is not None and not await may_access_session(ctx, str(k)):
+                continue
             s = await storage.get_session(k)
             if s is not None:
                 sessions.append(s)
+    elif visible is not None:
+        sessions = _visible_session_rows(visible, None, limit)
     else:
         sessions = await storage.list_sessions(limit=limit)
 
@@ -3312,7 +3467,13 @@ async def _handle_sessions_questions(params: dict | None, ctx: RpcContext) -> di
     if not callable(get_recent):
         return {"questions": []}
     questions: list[dict[str, Any]] = []
-    for session in await storage.list_sessions(limit=limit):
+    visible = await agent_visible_session_rows(ctx)
+    sessions = (
+        await storage.list_sessions(limit=limit)
+        if visible is None
+        else _visible_session_rows(visible, None, limit)
+    )
+    for session in sessions:
         try:
             tail = await get_recent(session.session_id, _QUESTION_TAIL_ENTRIES)
         except Exception:
@@ -3336,7 +3497,7 @@ async def _handle_sessions_resolve(params: dict | None, ctx: RpcContext) -> dict
     if storage is None:
         raise RpcUnavailableError("No session storage available")
 
-    session = await _resolve_session_node(storage, key)
+    session = await _resolve_session_for(ctx, storage, key)
 
     return {
         "session_key": session.session_key,

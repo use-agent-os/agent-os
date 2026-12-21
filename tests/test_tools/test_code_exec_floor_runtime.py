@@ -296,7 +296,10 @@ async def test_the_code_sees_what_python_dash_c_gives_it(layout: dict[str, Path]
 
     argv = await _run("print(sys.argv); print(__name__); print(sorted(os.environ))", layout, "full")
     assert argv["stdout"].splitlines()[:2] == ["['-c']", "__main__"]
-    assert "AGENTOS" not in argv["stdout"].splitlines()[2]
+    # The guard adds nothing the code can see; the one AgentOS name in its
+    # environment is the agent token every agent command is handed.
+    names = argv["stdout"].splitlines()[2]
+    assert "AGENTOS" not in names.replace("'AGENTOS_AGENT_TOKEN'", "")
 
     error = await _run("def boom():\n    raise ValueError('nope')\nboom()", layout, "full")
     assert error["exit_code"] == 1

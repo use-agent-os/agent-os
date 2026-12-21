@@ -13,6 +13,7 @@ import structlog
 
 from agentos.gateway.contract.events import fan_out_allowed
 from agentos.gateway.session_streams import get_session_streams
+from agentos.gateway.websocket import deliverable_subscribers
 
 log = structlog.get_logger(__name__)
 
@@ -57,9 +58,9 @@ class EventBridge:
                 session_key, event_name, payload
             )
 
-            subscriber_ids = self._subs.get_message_subscribers(session_key)
-            if event_name.startswith("sessions."):
-                subscriber_ids = subscriber_ids | self._subs.get_session_subscribers()
+            # Asked at delivery: an agent's subscription gets only the events
+            # of the sessions it may read (``SubscriptionManager.deliverable``).
+            subscriber_ids = await deliverable_subscribers(self._subs, session_key, event_name)
             if not subscriber_ids:
                 return
 

@@ -848,12 +848,18 @@ class GatewayClient:
 
     async def create_session(
         self,
-        agent_id: str = "main",
+        agent_id: str | None = None,
         model: str | None = None,
         display_name: str | None = None,
     ) -> str:
-        """Create a new session, return session key."""
-        params: dict[str, Any] = {"agentId": agent_id, "kind": "cli"}
+        """Create a new session, return session key.
+
+        With no *agent_id* none is sent: the gateway creates it for ``main``,
+        or, from an agent's shell or code, for the agent its token names.
+        """
+        params: dict[str, Any] = {"kind": "cli"}
+        if agent_id is not None:
+            params["agentId"] = agent_id
         if model is not None:
             params["model"] = model
         if display_name:

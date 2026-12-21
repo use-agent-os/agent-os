@@ -370,7 +370,13 @@ async def _status(params: Any, ctx: RpcContext) -> dict[str, Any]:
                 pass
 
     active_sessions = 0
-    if ctx.session_manager is not None:
+    from agentos.gateway.session_read_access import agent_visible_sessions
+
+    visible = await agent_visible_sessions(ctx)
+    if visible is not None:
+        # An agent's connection counts the sessions it may read, as its lists do.
+        active_sessions = len(visible)
+    elif ctx.session_manager is not None:
         storage = get_session_storage(ctx.session_manager)
         if storage is not None:
             try:
@@ -421,6 +427,9 @@ async def _sessions_get(params: Any, ctx: RpcContext) -> dict[str, Any]:
         raise RpcUnavailableError("No session storage available")
     if not isinstance(params, dict) or "key" not in params:
         raise ValueError("params.key is required")
+    from agentos.gateway.session_read_access import authorize_session_access
+
+    await authorize_session_access(ctx, str(params["key"]))
     session = await storage.get_session(params["key"])
     if session is None:
         raise KeyError(f"Session not found: {params['key']}")
