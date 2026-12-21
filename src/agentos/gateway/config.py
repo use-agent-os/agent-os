@@ -2475,7 +2475,11 @@ class DiscordChannelEntry(SenderAdmissionEntry):
     application_id: str = ""
     default_channel_id: str = ""
     gateway_url: str = "wss://gateway.discord.gg/?v=10&encoding=json"
-    intents: int = 33281
+    # GUILDS | GUILD_MESSAGES | GUILD_MESSAGE_REACTIONS | DIRECT_MESSAGES |
+    # MESSAGE_CONTENT, the same as the adapter's ``GATEWAY_INTENTS``. Without
+    # DIRECT_MESSAGES Discord never delivers DMs, so pairing cannot start.
+    intents: int = 38401
+    stream_replies: bool = False
 
 
 class MSTeamsChannelEntry(SenderAdmissionEntry):

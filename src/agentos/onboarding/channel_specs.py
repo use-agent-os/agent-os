@@ -166,7 +166,11 @@ def _discord_spec() -> ChannelSetupSpec:
                               required=False,
                               default="wss://gateway.discord.gg/?v=10&encoding=json"),
             ChannelSetupField("intents", "Intents bitmask", "int",
-                              required=False, default=33281),
+                              required=False, default=38401),
+            ChannelSetupField("stream_replies", "Stream replies", "bool",
+                              required=False, default=False,
+                              description="Edit the reply live as it is written. "
+                              "Off: show typing, then send the full reply at once."),
             *_sender_admission_fields("Discord user ids"),
             _setup_approver_field("Discord user ids"),
         ),

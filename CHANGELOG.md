@@ -19,6 +19,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   while an agent command runs) reach no session. Your own console, CLI,
   desktop app and paired devices are unchanged.
 
+### Changed
+- **Discord replies arrive as one finished message.** Like Telegram, a
+  Discord channel now shows typing for the whole turn and then sends the
+  complete reply, instead of live-editing a message that could read as cut
+  off mid-sentence. Set `stream_replies = true` on the channel to keep live
+  edits.
+
+### Fixed
+- **New Discord channels receive direct messages.** The default `intents`
+  for a Discord channel left out DIRECT_MESSAGES, so a bot set up through
+  `channels add discord` or onboarding never saw DMs and pairing could not
+  start. The default is now 38401, the same set the adapter uses. A channel
+  that already stores `intents = 33281` keeps it: run
+  `agentos channels edit <name> --field intents=38401`.
+
 ## [2026.12.20.post1] - 2026-12-20
 
 ### Changed
