@@ -247,6 +247,7 @@ class WsConnection:
     challenge_nonce: str | None = None
     #: The ``client`` block the peer sent in ``connect`` (informational).
     client_info: ClientInfo | None = None
+    node_declaration: dict[str, Any] | None = None
     _seq: int = field(default=0, init=False)
     # Seqs consumed by frames dropped under the byte budget; added to the next
     # minted seq so the client sees the gap.
@@ -1576,6 +1577,15 @@ async def _handshake(
         await conn.close(code=1002)
         return None
 
+    if access.surface is ConnectionSurface.NODE:
+        from agentos.gateway.rpc_nodes import declaration
+
+        try:
+            conn.node_declaration = declaration(params)
+        except ValueError as exc:
+            await conn.send_res(make_error_res(req_id, ErrorCode.INVALID_REQUEST, str(exc)))
+            await conn.close(code=WS_CLOSE_POLICY_VIOLATION)
+            return None
     conn.access = access
 
     # Step 6: Send HelloOk

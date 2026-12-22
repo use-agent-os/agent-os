@@ -1,0 +1,135 @@
+{
+  "module": "nodes",
+  "methods": {
+    "node.describe": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "NodeId",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "connectedAt": {
+            "title": "Connectedat",
+            "type": "integer"
+          },
+          "caps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Caps",
+            "type": "array"
+          },
+          "commands": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Commands",
+            "type": "array"
+          },
+          "permissions": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "title": "Permissions",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "connectedAt",
+          "caps",
+          "commands",
+          "permissions"
+        ],
+        "title": "OnlineNode",
+        "type": "object"
+      }
+    },
+    "node.list": {
+      "params": {
+        "additionalProperties": true,
+        "description": "Params of a method that reads none (any object is accepted).",
+        "properties": {},
+        "title": "NoParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "OnlineNode": {
+            "additionalProperties": true,
+            "properties": {
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "connectedAt": {
+                "title": "Connectedat",
+                "type": "integer"
+              },
+              "caps": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Caps",
+                "type": "array"
+              },
+              "commands": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Commands",
+                "type": "array"
+              },
+              "permissions": {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "title": "Permissions",
+                "type": "object"
+              }
+            },
+            "required": [
+              "id",
+              "connectedAt",
+              "caps",
+              "commands",
+              "permissions"
+            ],
+            "title": "OnlineNode",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "nodes": {
+            "items": {
+              "$ref": "#/$defs/OnlineNode"
+            },
+            "title": "Nodes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "nodes"
+        ],
+        "title": "NodeList",
+        "type": "object"
+      }
+    }
+  }
+}

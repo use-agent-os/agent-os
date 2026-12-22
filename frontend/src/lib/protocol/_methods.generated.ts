@@ -27,6 +27,7 @@ import type { LogsMethods } from './logs.generated'
 import type { McpMethods } from './mcp.generated'
 import type { MemoryMethods } from './memory.generated'
 import type { ModelsMethods } from './models.generated'
+import type { NodesMethods } from './nodes.generated'
 import type { OnboardingMethods } from './onboarding.generated'
 import type { OperatorMethods } from './operator.generated'
 import type { PermissionsMethods } from './permissions.generated'
@@ -74,6 +75,7 @@ export type RpcMethods =
   & McpMethods
   & MemoryMethods
   & ModelsMethods
+  & NodesMethods
   & OnboardingMethods
   & OperatorMethods
   & PermissionsMethods
