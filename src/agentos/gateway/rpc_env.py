@@ -36,7 +36,7 @@ import structlog
 
 from agentos import credential_sources, env_catalog, env_policy, env_store
 from agentos.gateway.access import CONTROL_ONLY
-from agentos.gateway.agent_surface import recognized_agent
+from agentos.gateway.agent_surface import agent_binding, recognized_agent
 from agentos.gateway.rpc.registry import (
     RpcContext,
     RpcHandlerError,
@@ -118,8 +118,20 @@ def _refuse_agent_write(ctx: RpcContext, name: str, action: str) -> None:
     """An agent's connection may write only an ``agent_settable`` catalog name.
 
     The operator's own connections (and ``unbound`` ones -- the web console
-    on loopback is unbound) keep the denylist alone.
+    on loopback is unbound) keep the denylist alone, except for the wallet's
+    RPC endpoints: those win over ``trading.rpc_urls``, so an ``unbound``
+    connection is refused them as it is refused every ``trading`` setting.
     """
+    unproven = agent_binding(ctx)
+    if unproven is not None and name.upper() in env_policy.GATEWAY_RESERVED_NAMES:
+        log.warning("env.agent_write_refused", key=name, action=action, via=unproven.via)
+        raise RpcHandlerError(
+            "env.protected",
+            f"{name} is the wallet's RPC endpoint: only the user may {action} it, from the "
+            "desktop app, a console opened with `agentos console --unlock`, or with "
+            "`agentos env`.",
+            details={**unproven.to_dict(), "name": name},
+        )
     binding = recognized_agent(ctx)
     if binding is None:
         return

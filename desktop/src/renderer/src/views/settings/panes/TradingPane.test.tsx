@@ -102,6 +102,107 @@ describe('TradingPane', () => {
   })
 })
 
+describe('TradingPane · Networks', () => {
+  const KEYED = 'https://lb.example/base/provider-key-0123456789'
+
+  /** A gateway holding the two variables and a config, as the engine resolves them. */
+  function gateway(env: Record<string, string>, rpcUrls: Record<string, string> = {}) {
+    const names: Record<number, string> = { 8453: 'RPC_BASE_URL', 4663: 'RPC_ROBINHOOD_URL' }
+    const host = (url: string) => `${new URL(url).origin}/…`
+    rpcCall.mockImplementation(async (method: string, params?: unknown) => {
+      const p = params as { name: string; value: string; patch: never } | undefined
+      if (method === 'env.set') env[p!.name] = p!.value
+      if (method === 'env.unset') delete env[p!.name]
+      if (method === 'config.patch')
+        Object.assign(rpcUrls, (p!.patch as { trading: { rpc_urls: object } }).trading.rpc_urls)
+      if (method === 'config.snapshot')
+        return { config: { trading: { rpc_urls: { ...rpcUrls } } }, revision: 'r1' }
+      const res = await baseImpl(method, params)
+      if (method !== 'trading.status') return res
+      const status = res as { chains: { chainId: number; rpcUrl: string }[] }
+      return {
+        ...status,
+        chains: status.chains.map((c) => {
+          const own = env[names[c.chainId]!]
+          const old = rpcUrls[String(c.chainId)]
+          if (own) return { ...c, rpcUrl: host(own), rpcSource: 'env' }
+          if (old) return { ...c, rpcUrl: host(old), rpcSource: 'config' }
+          return { ...c, rpcSource: 'default' }
+        }),
+      }
+    })
+    return { env, rpcUrls }
+  }
+  const field = (label: string) => screen.findByLabelText(label)
+  const save = (input: HTMLElement) =>
+    fireEvent.click(input.parentElement!.querySelector('button') as HTMLButtonElement)
+
+  it('shows the URL from the variable, before the one in the config', async () => {
+    gateway(
+      { RPC_BASE_URL: KEYED },
+      { '8453': 'https://old.example/k', '4663': 'https://rh.example/k' },
+    )
+    mount()
+    expect(await field('Base · 8453')).toHaveValue('https://lb.example/…')
+    expect(await field('Robinhood Chain · 4663')).toHaveValue('https://rh.example/…')
+    expect(screen.getByText('Saved as RPC_BASE_URL. Leave empty for the default.')).toBeVisible()
+  })
+
+  it('saves to the variable when none is set, and leaves the config alone', async () => {
+    const { env } = gateway({})
+    mount()
+    const base = await field('Base · 8453')
+    expect(base).toHaveValue('')
+    expect(base).toHaveAttribute('placeholder', 'https://mainnet.base.org')
+    fireEvent.change(base, { target: { value: ` ${KEYED} ` } })
+    save(base)
+    await waitFor(() => expect(base).toHaveValue('https://lb.example/…'))
+    expect(env).toEqual({ RPC_BASE_URL: KEYED })
+
+    const robinhood = await field('Robinhood Chain · 4663')
+    fireEvent.change(robinhood, { target: { value: 'https://rh.example/k' } })
+    save(robinhood)
+    await waitFor(() => expect(env.RPC_ROBINHOOD_URL).toBe('https://rh.example/k'))
+    expect(rpcCall.mock.calls.some((c) => c[0] === 'config.patch')).toBe(false)
+  })
+
+  it('clears the variable and an old config override, so empty means the default', async () => {
+    const { env, rpcUrls } = gateway({ RPC_BASE_URL: KEYED }, { '8453': 'https://old.example/k' })
+    mount()
+    const base = await field('Base · 8453')
+    fireEvent.change(base, { target: { value: '' } })
+    save(base)
+    await waitFor(() => expect(rpcUrls['8453']).toBe(''))
+    expect(env).toEqual({})
+    await waitFor(() => expect(base).toHaveValue(''))
+  })
+
+  it('does not save an edit of the shortened URL', async () => {
+    gateway({ RPC_BASE_URL: KEYED })
+    mount()
+    const base = await field('Base · 8453')
+    fireEvent.change(base, { target: { value: 'https://lb.example/…x' } })
+    expect(screen.getByText(/Paste the whole URL/)).toBeVisible()
+    expect(base.parentElement!.querySelector('button')).toBeDisabled()
+  })
+
+  it('goes read-only when the gateway refuses the variable from this window', async () => {
+    gateway({})
+    const impl = rpcCall.getMockImplementation() as typeof baseImpl
+    rpcCall.mockImplementation(async (method: string, params?: unknown) => {
+      if (method === 'env.set')
+        throw Object.assign(new Error('only the user may set it'), { code: 'env.protected' })
+      return impl(method, params)
+    })
+    mount()
+    const base = await field('Base · 8453')
+    fireEvent.change(base, { target: { value: KEYED } })
+    save(base)
+    expect(await screen.findByTestId('trading-readonly')).toBeInTheDocument()
+    expect(base).toHaveValue('')
+  })
+})
+
 describe('TradingPane · Swap provider', () => {
   it('offers no provider to choose and no Uniswap key to enter', async () => {
     // Swaps go through the AgentOS DEX only. A config left over from when

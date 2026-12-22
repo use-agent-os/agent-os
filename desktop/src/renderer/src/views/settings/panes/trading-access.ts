@@ -49,12 +49,16 @@ export function useTradingAccess(): TradingAccess {
 /** `rpc_trading._require_operator`: a vault write from an agent's connection. */
 export const OPERATOR_REQUIRED = 'trading.operator_required'
 
+/** `rpc_env._refuse_agent_write`: the wallet's RPC variables, from the same connection. */
+export const ENV_PROTECTED = 'env.protected'
+
 /**
  * The gateway refused a trading write because of who is asking, not what
  * was asked: the config refusal carries no code, only its wording.
  */
 export function isOperatorRefusal(err: unknown): boolean {
-  if (errorCode(err) === OPERATOR_REQUIRED) return true
+  const code = errorCode(err)
+  if (code === OPERATOR_REQUIRED || code === ENV_PROTECTED) return true
   const text = errorText(err).replace(/[’‘]/g, "'").toLowerCase()
   return text.includes("trading settings are the user's to change")
 }

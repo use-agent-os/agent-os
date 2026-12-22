@@ -906,6 +906,9 @@ export interface ChainStatus {
   native: string
   explorer: string
   rpcUrl: string
+  /** Where `rpcUrl` was read: the chain's env variable, `trading.rpc_urls`, or
+   *  the public default. A gateway older than this field leaves it out. */
+  rpcSource?: 'env' | 'config' | 'default'
   healthy: boolean | null
 }
 

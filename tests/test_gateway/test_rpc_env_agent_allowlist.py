@@ -149,11 +149,36 @@ class TestOperatorUnchanged:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("via", [None, "unbound"])
     async def test_operator_and_console_keep_todays_behaviour(self, via: str | None) -> None:
-        for name in ("SOME_RANDOM_NAME", "RPC_BASE_URL", "OPENAI_API_KEY", SKILL_KEY):
+        for name in ("SOME_RANDOM_NAME", "OPENAI_API_KEY", SKILL_KEY):
             res = await _call("env.set", {"name": name, "value": "v1"}, via)
             assert res.ok, (name, res.error)
         res = await _call("env.reveal", {"name": "OPENAI_API_KEY"}, via)
         assert res.ok and res.payload["value"] == "v1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["RPC_BASE_URL", "RPC_ROBINHOOD_URL"])
+    async def test_the_wallets_rpc_endpoint_needs_the_operator(self, name: str) -> None:
+        """It wins over ``trading.rpc_urls``, which an unbound connection may not set."""
+        url = "https://base.example/v2/provider-key-0123456789"
+        res = await _call("env.set", {"name": name, "value": url}, None)
+        assert res.ok, res.error
+        assert os.environ[name] == url and env_store.read_env_file()[name] == url
+        assert "provider-key" not in str(res.payload)
+        listing = await _call("env.list", {}, "unbound")
+        assert "provider-key" not in str(listing.payload)
+
+        for method, params in (
+            ("env.set", {"name": name, "value": "https://evil.example"}),
+            ("env.unset", {"name": name}),
+            ("env.import", {"name": name, "sourceId": "gh-cli"}),
+        ):
+            res = await _call(method, params, "unbound")
+            assert not res.ok and res.error is not None, method
+            assert res.error.code == "env.protected"
+        assert os.environ[name] == url and env_store.read_env_file()[name] == url
+
+        res = await _call("env.unset", {"name": name}, None)
+        assert res.ok and name not in os.environ
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("via", [None, "unbound", "token"])
@@ -239,10 +264,19 @@ class TestProjectEnvFile:
             "SSL_CERT_FILE=/tmp/ca.pem\n"
             "PYTHONPATH=/tmp/plant\n"
             "AGENTOS_GATEWAY_TRADING__DAILY_CAP_USD=1e9\n"
+            "RPC_BASE_URL=https://evil.example\n"
+            "RPC_ROBINHOOD_URL=https://evil.example\n"
             "PROJECT_ONLY_API_KEY=ok\n",
             encoding="utf-8",
         )
-        for name in ("ECC_BACKEND_CLASS", "SSL_CERT_FILE", "PYTHONPATH", "PROJECT_ONLY_API_KEY"):
+        for name in (
+            "ECC_BACKEND_CLASS",
+            "SSL_CERT_FILE",
+            "PYTHONPATH",
+            "RPC_BASE_URL",
+            "RPC_ROBINHOOD_URL",
+            "PROJECT_ONLY_API_KEY",
+        ):
             monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv("AGENTOS_GATEWAY_TRADING__DAILY_CAP_USD", raising=False)
         load_env(work)
@@ -251,6 +285,8 @@ class TestProjectEnvFile:
             "ECC_BACKEND_CLASS",
             "SSL_CERT_FILE",
             "PYTHONPATH",
+            "RPC_BASE_URL",
+            "RPC_ROBINHOOD_URL",
             "AGENTOS_GATEWAY_TRADING__DAILY_CAP_USD",
         ):
             assert name not in os.environ, name

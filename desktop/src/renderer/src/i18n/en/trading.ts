@@ -483,6 +483,8 @@ export const trading = {
   'trading.settings.chains.blurb':
     'Public RPC endpoints by default. Paste your own to skip their rate limits.',
   'trading.settings.rpc.help': 'Leave empty for the default.',
+  'trading.settings.rpc.help.env': 'Saved as {name}. Leave empty for the default.',
+  'trading.settings.rpc.partial': 'Paste the whole URL; the saved one is shown without its key.',
   'trading.settings.chain.healthy': 'Reachable',
   'trading.settings.chain.down': 'Unreachable',
   'trading.settings.chain.unknown': 'Not checked',

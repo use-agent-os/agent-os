@@ -9,8 +9,9 @@ Existing environment variables are NEVER overridden.
 
 The working directory's ``.env`` cannot set a name ``agentos.env_policy``
 protects (loader and interpreter variables, AgentOS posture and state
-location, the operator-only config roots) or one that steers the runtime
-(``PYTHON*``, the signer's crypto backends, TLS trust):
+location, the operator-only config roots), one that steers the runtime
+(``PYTHON*``, the signer's crypto backends, TLS trust) or one that names the
+wallet's RPC endpoint (``RPC_BASE_URL``, ``RPC_ROBINHOOD_URL``):
 that directory is whatever the gateway was started from, often writable by an
 agent's shell, and the values would land in the process that holds the vault
 keys. ``~/.agentos/.env`` -- the operator's own file, on the sensitive-path
@@ -115,7 +116,11 @@ def load_env(cwd: str | Path | None = None) -> int:
 
     Returns the number of new variables injected.
     """
-    from agentos.env_policy import is_protected_name, is_runtime_steering_name
+    from agentos.env_policy import (
+        GATEWAY_RESERVED_NAMES,
+        is_protected_name,
+        is_runtime_steering_name,
+    )
 
     candidates: list[tuple[Path, bool]] = []
 
@@ -134,7 +139,11 @@ def load_env(cwd: str | Path | None = None) -> int:
         if project_local and _same_file(path, home_env):
             project_local = False
         for key, value in _parse_env_file(path).items():
-            if project_local and (is_protected_name(key) or is_runtime_steering_name(key)):
+            if project_local and (
+                is_protected_name(key)
+                or is_runtime_steering_name(key)
+                or key.upper() in GATEWAY_RESERVED_NAMES
+            ):
                 log.warning(
                     "env.project_env_name_ignored",
                     key=key,

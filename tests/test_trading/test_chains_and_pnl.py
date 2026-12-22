@@ -40,6 +40,20 @@ class TestChains:
         assert chains.rpc_url_for(chains.BASE, {"base": "https://y"}) == "https://y"
         assert chains.rpc_url_for(chains.BASE, {"4663": "https://z"}) == chains.BASE.rpc_url
 
+    def test_rpc_env_var_wins_over_the_config_override(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        overrides = {"8453": "https://config"}
+        assert chains.resolve_rpc(chains.BASE, None) == (chains.BASE.rpc_url, "default")
+        assert chains.resolve_rpc(chains.BASE, overrides) == ("https://config", "config")
+        monkeypatch.setenv("RPC_BASE_URL", " https://env ")
+        assert chains.resolve_rpc(chains.BASE, overrides) == ("https://env", "env")
+        assert chains.rpc_url_for(chains.BASE, overrides) == "https://env"
+        # Each chain has its own variable; a blank one counts as unset.
+        assert chains.resolve_rpc(chains.ROBINHOOD, None)[1] == "default"
+        monkeypatch.setenv("RPC_BASE_URL", "  ")
+        assert chains.resolve_rpc(chains.BASE, overrides) == ("https://config", "config")
+
     def test_address_helpers(self) -> None:
         assert chains.normalize_address("ETH") == chains.NATIVE_ADDRESS
         assert chains.normalize_address("0xABCDEF0000000000000000000000000000000001").endswith(

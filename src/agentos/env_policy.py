@@ -322,8 +322,11 @@ RUNTIME_STEERING_NAMES: frozenset[str] = frozenset(
 )
 
 #: Names the gateway reads for its own wallet: the RPC endpoints the signer
-#: falls back to (``trading.chains.RPC_ENV_VARS``). ``trading.rpc_urls`` is
-#: operator-only; so are these spellings.
+#: uses before ``trading.rpc_urls`` (``trading.chains.RPC_ENV_VARS``). They are
+#: guarded as that setting is: only the operator's connection writes them
+#: (``gateway.rpc_env``), a project-local ``.env`` cannot set them
+#: (``agentos.env``), and listings mask them, since a provider key is part of
+#: the URL (``env_catalog``).
 GATEWAY_RESERVED_NAMES: frozenset[str] = frozenset({"RPC_BASE_URL", "RPC_ROBINHOOD_URL"})
 
 

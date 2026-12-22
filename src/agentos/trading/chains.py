@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 NATIVE_ADDRESS = "0x0000000000000000000000000000000000000000"
@@ -193,23 +193,33 @@ def resolve_chain(value: int | str | None) -> ChainSpec:
     raise UnsupportedChainError(f"Unsupported chain: {value!r}")
 
 
-# Environment fallbacks (the user runs dRPC endpoints through these).
+#: Where a chain's RPC URL is read first, and where the desktop's Settings
+#: saves it. The bundled LP skill reads the same two names.
 RPC_ENV_VARS: dict[int, str] = {8453: "RPC_BASE_URL", 4663: "RPC_ROBINHOOD_URL"}
 
 
-def rpc_url_for(spec: ChainSpec, overrides: dict[str, str] | None) -> str:
-    """The RPC URL to use: config override, then env var, then the public default."""
-    if overrides:
-        for key in (str(spec.chain_id), spec.key):
-            url = (overrides.get(key) or "").strip()
-            if url:
-                return url
+#: Where :func:`resolve_rpc` found a chain's URL.
+RpcSource = Literal["env", "config", "default"]
+
+
+def resolve_rpc(spec: ChainSpec, overrides: Mapping[str, str] | None) -> tuple[str, RpcSource]:
+    """The RPC URL to use and its source: env var, config override, public default."""
     env_name = RPC_ENV_VARS.get(spec.chain_id)
     if env_name:
         url = os.environ.get(env_name, "").strip()
         if url:
-            return url
-    return spec.rpc_url
+            return url, "env"
+    if overrides:
+        for key in (str(spec.chain_id), spec.key):
+            url = (overrides.get(key) or "").strip()
+            if url:
+                return url, "config"
+    return spec.rpc_url, "default"
+
+
+def rpc_url_for(spec: ChainSpec, overrides: Mapping[str, str] | None) -> str:
+    """The RPC URL to use (:func:`resolve_rpc` without the source)."""
+    return resolve_rpc(spec, overrides)[0]
 
 
 def redact_rpc_url(url: str) -> str:
@@ -225,7 +235,7 @@ def redact_rpc_url(url: str) -> str:
 
 
 def configured_rpc_urls(overrides: Mapping[str, Any] | None = None) -> list[str]:
-    """Every RPC URL the operator configured: ``trading.rpc_urls`` and the env fallbacks."""
+    """Every RPC URL the operator configured: the env variables and ``trading.rpc_urls``."""
     urls = [str(value).strip() for value in (overrides or {}).values() if value]
     for env_name in RPC_ENV_VARS.values():
         urls.append(os.environ.get(env_name, "").strip())
