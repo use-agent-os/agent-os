@@ -456,6 +456,23 @@ async def test_stream_text_and_usage(gw: SimpleNamespace) -> None:
     assert chunks[-1]["usage"]["total_tokens"] == 18
 
 
+async def test_stream_overflow_cancels_a_pending_turn(
+    gw: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Hold the turn after one oversize delta. The client must see an error
+    # and the gateway must release the turn without waiting for DoneEvent.
+    gw.model.before_done = asyncio.Event()
+    monkeypatch.setitem(globals(), "REPLY", "x" * 262145)
+    response = await asyncio.wait_for(
+        gw.client.post("/v1/chat/completions", json=_body(stream=True)), timeout=5
+    )
+    frames = response.text.split("\n\n")
+    assert json.loads(frames[-3].removeprefix("data: "))["error"]["code"] == "stream_overflow"
+    assert frames[-2:] == ["data: [DONE]", ""]
+    assert not await _throwaway_keys(gw.storage)
+    assert await gw.runtime.list() == []
+
+
 async def test_stream_failure(gw: SimpleNamespace) -> None:
     gw.model.error = "failed at /srv/private/file.db"
     resp = await gw.client.post("/v1/chat/completions", json=_body(stream=True))
