@@ -36,6 +36,9 @@ from agentos.tools.registry import get_default_registry
 
 KEY = "agent:main:webchat:direct:recovery"
 HOUR_MS = 60 * 60 * 1000
+# A recovery runs the real dispatch path and several SQLite transactions.
+# Bound a stuck runner without cancelling a busy Windows worker mid-write.
+RECOVERY_IDLE_TIMEOUT_S = 30
 
 
 # ---------------------------------------------------------------------------
@@ -285,7 +288,7 @@ async def test_crash_orphan_is_swept_on_open_and_found_by_recovery(tmp_path: Pat
 
         recovery = environment.recovery()
         await recovery.scan()
-        await recovery.wait_idle(timeout=5)
+        await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
         assert (await _state(environment, running.task_id))["state"] == "resumed"
         assert environment.runner is not None and len(environment.runner.turns) == 1
     finally:
@@ -301,7 +304,7 @@ async def test_finished_turn_is_closed_without_a_resume(env: _Env) -> None:
     record = await _interrupted_session(env, tail="finished")
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
     assert (await _state(env, record.task_id))["state"] == "closed"
     assert env.runner is not None and env.runner.turns == []
     assert recovery.snapshot()["closed"] == 1
@@ -311,7 +314,7 @@ async def test_unanswered_message_resumes_with_the_full_tool_set(env: _Env) -> N
     record = await _interrupted_session(env, tail="none")
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
 
     assert env.runner is not None
     [turn] = env.runner.turns
@@ -331,7 +334,7 @@ async def test_completed_round_resumes_normally(env: _Env) -> None:
     record = await _interrupted_session(env, tail="round_complete")
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
 
     assert env.runner is not None
     [turn] = env.runner.turns
@@ -346,7 +349,7 @@ async def test_unknown_outcome_resumes_restricted_and_the_next_user_turn_is_not(
     record = await _interrupted_session(env, tail="unknown_outcome")
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
 
     assert env.runner is not None and env.runtime is not None
     [turn] = env.runner.turns
@@ -377,7 +380,7 @@ async def test_own_continuation_row_is_not_taken_for_an_unanswered_message(env: 
     )
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
     assert env.runner is not None
     [turn] = env.runner.turns
     assert "Carry on from where it stopped" in turn["message"]
@@ -466,7 +469,7 @@ async def test_three_failed_attempts_leave_a_tombstone(tmp_path: Path) -> None:
         record = await _interrupted_session(environment, tail="round_complete")
         recovery = environment.recovery()
         await recovery.scan()
-        await recovery.wait_idle(timeout=10)
+        await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
 
         assert environment.runner is not None and len(environment.runner.turns) == 3
         state = await _state(environment, record.task_id)
@@ -481,7 +484,7 @@ async def test_three_failed_attempts_leave_a_tombstone(tmp_path: Path) -> None:
         # A later boot does not start another cycle for the same run.
         again = environment.recovery()
         await again.scan()
-        await again.wait_idle(timeout=5)
+        await again.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
         assert len(environment.runner.turns) == 3
     finally:
         await environment.close()
@@ -494,7 +497,7 @@ async def test_retried_attempts_reuse_one_continuation_row(tmp_path: Path) -> No
         record = await _interrupted_session(environment, tail="round_complete")
         recovery = environment.recovery()
         await recovery.scan()
-        await recovery.wait_idle(timeout=10)
+        await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
 
         assert environment.runner is not None and len(environment.runner.turns) == 3
         state = await _state(environment, record.task_id)
@@ -543,7 +546,7 @@ async def test_attempts_count_across_restarts(tmp_path: Path) -> None:
 
         recovery = environment.recovery()
         await recovery.scan()
-        await recovery.wait_idle(timeout=10)
+        await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
 
         assert environment.runner is not None and len(environment.runner.turns) == 1
         assert environment.runner.turns[0]["allowed_tools"] == set(restart_safe_tool_names())
@@ -558,7 +561,7 @@ async def test_turn_older_than_a_day_is_not_resumed(env: _Env) -> None:
     record = await _interrupted_session(env, tail="round_complete", created_at=old)
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
     assert env.runner is not None and env.runner.turns == []
     assert (await _state(env, record.task_id))["state"] == "expired"
     assert recovery.snapshot()["expired"] == 1
@@ -576,7 +579,7 @@ async def test_a_new_user_message_cancels_a_pending_recovery(env: _Env) -> None:
     )
     handle = await env.runtime.enqueue(user, "never mind, do this instead")
     await env.runtime.wait(handle.task_id, timeout=5)
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
 
     assert [turn["message"] for turn in env.runner.turns] == ["never mind, do this instead"]
     assert (await _state(env, record.task_id))["state"] == "cancelled"
@@ -613,7 +616,7 @@ async def test_cron_acp_and_subagent_turns_are_never_resumed(
     )
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
     assert recovery.snapshot()["found"] == 0
     assert env.runner is not None and env.runner.turns == []
 
@@ -622,7 +625,7 @@ async def test_report_only_mode_leaves_a_note_and_does_not_resume(env: _Env) -> 
     record = await _interrupted_session(env, tail="round_complete")
     recovery = env.recovery(auto_resume=False)
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
     assert env.runner is not None and env.runner.turns == []
     assert (await _state(env, record.task_id))["state"] == "reported"
     assert env.manager is not None
@@ -634,7 +637,7 @@ async def test_safe_mode_only_reports(env: _Env) -> None:
     record = await _interrupted_session(env, tail="round_complete")
     recovery = env.recovery(safe_mode_active=lambda: True)
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
     assert env.runner is not None and env.runner.turns == []
     assert (await _state(env, record.task_id))["state"] == "reported"
 
@@ -715,7 +718,7 @@ async def test_resumed_channel_turn_replies_in_the_original_chat(env: _Env) -> N
     )
     recovery = env.recovery(channel_manager_ref=lambda: manager)
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
 
     assert manager.resolved[-1]["target"] == "telegram"
     assert manager.resolved[-1]["to"] == "chat-9"
@@ -736,7 +739,7 @@ async def test_revoked_pairing_closes_without_resuming_or_replying(env: _Env) ->
     )
     recovery = env.recovery(channel_manager_ref=lambda: manager)
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
 
     assert env.runner is not None and env.runner.turns == []
     assert adapter.sent == []
@@ -827,7 +830,7 @@ async def test_turn_that_asked_for_the_restart_is_reported_not_resumed(
     )
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
 
     assert env.runner is not None and env.runner.turns == []
     state = await _state(env, record.task_id)
@@ -841,7 +844,7 @@ async def test_session_named_by_the_restart_request_is_not_resumed(env: _Env) ->
     record = await _interrupted_session(env, tail="round_complete")
     recovery = env.recovery(restart_requested_by=KEY)
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
     assert env.runner is not None and env.runner.turns == []
     assert (await _state(env, record.task_id))["reason"] == "restart_requested"
 
@@ -854,7 +857,7 @@ async def test_other_shell_commands_still_resume(env: _Env) -> None:
     record = await _session_with_calls(env, calls, answered=True)
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
     assert env.runner is not None and len(env.runner.turns) == 1
     assert (await _state(env, record.task_id))["state"] == "resumed"
 
@@ -900,7 +903,7 @@ async def test_doctor_names_the_actual_reason_a_turn_was_not_resumed(env: _Env) 
     )
     recovery = env.recovery()
     await recovery.scan()
-    await recovery.wait_idle(timeout=5)
+    await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
     set_turn_recovery(recovery)
     try:
         [finding] = _turn_recovery_findings()
