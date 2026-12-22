@@ -68,7 +68,9 @@ class Rig:
 
 
 @asynccontextmanager
-async def acp_rig(tmp: Path, runtime: FakeRuntime | None = None, **acp: Any):
+async def acp_rig(
+    tmp: Path, runtime: FakeRuntime | None = None, *, drain_turns: bool = False, **acp: Any
+):
     from agentos.gateway.boot import (
         _make_task_session_lifecycle_listener,
         dispatch_task_runtime_turn,
@@ -131,7 +133,9 @@ async def acp_rig(tmp: Path, runtime: FakeRuntime | None = None, **acp: Any):
     finally:
         current_tool_context.reset(token)
         try:
-            await rig.task_runtime.shutdown(timeout=1.0)
+            await rig.task_runtime.shutdown(
+                timeout=1.0, graceful=drain_turns, graceful_timeout=10.0
+            )
         except Exception:
             pass
         await rig.manager.shutdown()

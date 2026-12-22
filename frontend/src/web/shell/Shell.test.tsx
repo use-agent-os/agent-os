@@ -17,7 +17,7 @@ describe('navigation rail', () => {
     await screen.findByRole('navigation', { name: 'Main navigation' })
     // The two rail menus load just after first paint.
     await within(rail()).findByRole('button', { name: 'Agent: main' })
-    await within(rail()).findByRole('button', { name: /^Status and account/ })
+    await within(rail()).findByRole('button', { name: /^Status and account: / })
     const names = [...rail().querySelectorAll('button, a')].map((el) =>
       el.getAttribute('aria-label'),
     )

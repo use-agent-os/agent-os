@@ -2,6 +2,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { availableParallelism } from 'node:os'
 import path from 'node:path'
 
 // Dev gateway target: override with AGENTOS_GATEWAY (e.g. http://127.0.0.1:18999)
@@ -37,6 +38,8 @@ export default defineConfig(({ command }) => ({
   },
   test: {
     environment: 'jsdom',
+    // Concurrent jsdom suites can exhaust memory and stall unrelated UI waits.
+    maxWorkers: Math.min(3, Math.max(1, availableParallelism() - 1)),
     setupFiles: ['src/test/setup.ts'],
     globals: false,
     passWithNoTests: true,

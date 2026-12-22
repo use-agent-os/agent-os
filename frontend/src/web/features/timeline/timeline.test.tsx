@@ -522,7 +522,7 @@ describe('Activity timeline, live', () => {
     await settle()
     expect(timelineCalls(rpc).length).toBe(before + 3) // 230 events on screen: three pages
     await waitFor(() => expect(shownIds()).toEqual(rows.slice(0, 300).map((e) => e.id)))
-  }, 30_000) // 60 live changes over a list of hundreds of rows
+  }, 90_000) // 60 live changes over a list of hundreds of rows
 
   it('stops reading on for a view that changed while it read', async () => {
     let rows = turns(300)

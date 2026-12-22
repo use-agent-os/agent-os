@@ -1428,6 +1428,8 @@ def test_reading_which_shells_input_starts_stays_cheap(unit: str) -> None:
     assert took[0] < MAX_CLASSIFY_SECONDS, (unit, took)
 
 
+# Run the full-length classifier benchmark on the serial runner, like Pilot.
+@pytest.mark.slow
 @pytest.mark.parametrize("name", sorted(ADVERSARIAL_FOR_THE_PATTERNS))
 def test_a_line_built_against_the_patterns_classifies_in_time(name: str) -> None:
     command = ADVERSARIAL_FOR_THE_PATTERNS[name]

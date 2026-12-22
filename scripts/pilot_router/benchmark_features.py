@@ -22,6 +22,7 @@ import os
 import platform
 import statistics
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -46,9 +47,11 @@ CEILING_LENGTH = 2048
 def active_ceiling_ms() -> float:
     """Return the active warm p50 ceiling (ms) for the current platform."""
     import os
+
     factor = float(os.environ.get("AGENTOS_BENCHMARK_FACTOR", "1.0"))
     base_ceiling = CEILING_MS_WINDOWS if os.name == "nt" else CEILING_MS
     return base_ceiling * factor
+
 
 _WARM_ITERS = 50
 
@@ -162,7 +165,9 @@ def _rss_mb() -> float:
         return 0.0
 
 
-def _bench_length(encoder: MiniLMEncoder, length: int, *, iters: int) -> LengthResult:
+def _bench_length(
+    encoder: MiniLMEncoder, length: int, *, iters: int, clock: Callable[[], float]
+) -> LengthResult:
     text = _make_text(length)
     scan_text = text[:MAX_INPUT_CHARS]
 
@@ -187,9 +192,9 @@ def _bench_length(encoder: MiniLMEncoder, length: int, *, iters: int) -> LengthR
     wrapped = _Wrapped()
 
     # Cold (first call, includes any lazy session/tokenizer init).
-    t0 = time.perf_counter()
+    t0 = clock()
     build_features(text, encoder=wrapped)
-    cold_total_ms = (time.perf_counter() - t0) * 1e3
+    cold_total_ms = (clock() - t0) * 1e3
 
     # Warm loop: time feature-extraction (scalars) and embed separately, plus
     # end-to-end total.
@@ -197,18 +202,18 @@ def _bench_length(encoder: MiniLMEncoder, length: int, *, iters: int) -> LengthR
     embed_ms: list[float] = []
     total_ms: list[float] = []
     for _ in range(iters):
-        t0 = time.perf_counter()
+        t0 = clock()
         tok_count = _tracking_count(scan_text)
         features.extract_scalars(text, token_count_pretrunc_8k=tok_count)
-        feat_ms.append((time.perf_counter() - t0) * 1e3)
+        feat_ms.append((clock() - t0) * 1e3)
 
-        t0 = time.perf_counter()
+        t0 = clock()
         _tracking_encode([scan_text])
-        embed_ms.append((time.perf_counter() - t0) * 1e3)
+        embed_ms.append((clock() - t0) * 1e3)
 
-        t0 = time.perf_counter()
+        t0 = clock()
         build_features(text, encoder=wrapped)
-        total_ms.append((time.perf_counter() - t0) * 1e3)
+        total_ms.append((clock() - t0) * 1e3)
 
     return LengthResult(
         length=length,
@@ -220,7 +225,9 @@ def _bench_length(encoder: MiniLMEncoder, length: int, *, iters: int) -> LengthR
     )
 
 
-def run_benchmark(*, warm_iters: int = _WARM_ITERS) -> BenchmarkResult:
+def run_benchmark(
+    *, warm_iters: int = _WARM_ITERS, clock: Callable[[], float] = time.perf_counter
+) -> BenchmarkResult:
     encoder = MiniLMEncoder()
     # One warmup encode so the session/graph is fully initialised before the
     # per-length cold measurement isolates only that length's first call.
@@ -231,10 +238,10 @@ def run_benchmark(*, warm_iters: int = _WARM_ITERS) -> BenchmarkResult:
         python=platform.python_version(),
     )
     for length in ORDINARY_LENGTHS:
-        result.ordinary.append(_bench_length(encoder, length, iters=warm_iters))
+        result.ordinary.append(_bench_length(encoder, length, iters=warm_iters, clock=clock))
 
     result.pathological = _bench_length(
-        encoder, PATHOLOGICAL_LENGTH, iters=max(5, warm_iters // 5)
+        encoder, PATHOLOGICAL_LENGTH, iters=max(5, warm_iters // 5), clock=clock
     )
     gc.collect()
     result.rss_mb_after = _rss_mb()
@@ -265,8 +272,10 @@ def print_report(result: BenchmarkResult) -> None:
     print(f"INT8 model.onnx size: {result.int8_onnx_bytes / 1e6:.2f} MB")
     print(f"Peak RSS after run:   {result.rss_mb_after:.1f} MB")
     print()
-    print("| length | cold total ms | feat p50/p99 ms | embed p50/p99 ms "
-          "| total p50/p99 ms | max tok chars |")
+    print(
+        "| length | cold total ms | feat p50/p99 ms | embed p50/p99 ms "
+        "| total p50/p99 ms | max tok chars |"
+    )
     print("|---|---|---|---|---|---|")
     for r in result.ordinary:
         print(_fmt_row(str(r.length), r))

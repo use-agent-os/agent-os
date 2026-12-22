@@ -281,6 +281,7 @@ class Team:
         self.queue = queue
         self.parents: dict[str, str] = {}
         self.main_wakes: list[str] = []
+        self._main_woke = asyncio.Event()
         self.dm_sent: list[Any] = []
 
     def child_of(self, parent: str) -> str:
@@ -301,6 +302,14 @@ class Team:
                 return rows[0]
             await asyncio.sleep(0.01)
         raise AssertionError("no harness prompt reached the approval queue")
+
+    async def wait_for_permission(self, decision: str) -> None:
+        # Worktree setup and delivery can compete for disk on Windows runners.
+        # Wake on delivery, with a guard against a broken chain.
+        async with asyncio.timeout(30):
+            while not any(f"permission: {decision}" in w for w in self.main_wakes):
+                self._main_woke.clear()
+                await self._main_woke.wait()
 
     async def settle(self, predicate: Callable[[], bool]) -> None:
         for _ in range(500):
@@ -344,6 +353,7 @@ async def team(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
         async def _send(session_key: str, message: str, *args: Any, **kwargs: Any) -> Any:
             if session_key in (PARENT_KEY, DM_KEY):
                 out.main_wakes.append(message)
+                out._main_woke.set()
                 return SimpleNamespace(task_id="wake")
             return await send(session_key, message, *args, **kwargs)
 
@@ -399,7 +409,7 @@ async def test_console_subagent_starts_a_harness_whose_prompt_you_approve(team: 
     assert "researcher" in params["displayTitle"] and harness_key in params["displayTitle"]
     team.queue.resolve(row["id"], True, resolved_by="operator")
 
-    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    await team.wait_for_permission("allow_once")
     assert team.harness.decisions == ["allow_once"]
     # harness -> researcher (woken with the result) -> main
     assert any("permission: allow_once" in w for w in team.turns.wakes[researcher])
@@ -411,7 +421,7 @@ async def test_rejecting_the_prompt_rejects_the_edit(team: Team) -> None:
     row = await team.pending()
     team.queue.resolve(row["id"], False, resolved_by="operator")
 
-    await team.settle(lambda: any("permission: reject_once" in w for w in team.main_wakes))
+    await team.wait_for_permission("reject_once")
     assert team.harness.decisions == ["reject_once"]
 
 
@@ -424,7 +434,7 @@ async def test_an_unanswered_prompt_times_out_to_reject(
     monkeypatch.setattr(team.queue, "wait", _timed_out)
     await _console_subagent(team)
 
-    await team.settle(lambda: any("permission: reject_once" in w for w in team.main_wakes))
+    await team.wait_for_permission("reject_once")
     assert team.harness.decisions == ["reject_once"]
     assert team.queue.list_pending("acp") == []
 
@@ -444,7 +454,7 @@ async def test_a_console_subagents_child_starts_a_harness(team: Team) -> None:
     assert row["params"]["requested_by_agent"] == "tester"
     team.queue.resolve(row["id"], True, resolved_by="operator")
 
-    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    await team.wait_for_permission("allow_once")
     assert any("permission: allow_once" in w for w in team.turns.wakes[tester])
     assert any("permission: allow_once" in w for w in team.turns.wakes[researcher])
 
@@ -463,7 +473,7 @@ async def test_coordinator_to_specialist_starts_a_harness(team: Team) -> None:
     assert row["params"]["requested_by_agent"] == "researcher"
     team.queue.resolve(row["id"], True, resolved_by="operator")
 
-    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    await team.wait_for_permission("allow_once")
     assert any("permission: allow_once" in w for w in team.turns.wakes[coordinator])
 
 
@@ -495,7 +505,7 @@ async def test_a_team_started_in_your_dm_asks_you_there_with_buttons(
     assert "researcher" in prompt.content and harness_key in prompt.content
     team.queue.resolve(row["id"], True, resolved_by="operator")
 
-    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    await team.wait_for_permission("allow_once")
     assert team.harness.decisions == ["allow_once"]
 
 
@@ -590,7 +600,7 @@ async def test_an_approve_all_agents_specialist_edits_without_a_prompt(
     _, out = await _team_spawn(team, cwd=str(project))
 
     assert _ok(out)["permission_mode"] == "approve-all"
-    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    await team.wait_for_permission("allow_once")
     assert team.harness.decisions == ["allow_once"]
     assert team.queue.list_pending("acp") == [] and team.dm_sent == []
 
@@ -981,7 +991,7 @@ async def _approve_all_harness(team: Team, tmp_path: Path, **spawn: Any) -> tupl
     team.rig.config.acp.agent_permission_modes = {"researcher": "approve-all"}
     researcher, out = await _team_spawn(team, cwd=str(project), **spawn)
     await team.settle(lambda: team.harness.decisions == ["allow_once"])
-    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    await team.wait_for_permission("allow_once")
     return researcher, _ok(out)["session_key"]
 
 
@@ -1278,7 +1288,7 @@ async def test_the_root_token_never_reaches_storage(team: Team) -> None:
         researcher, _ = await _console_subagent(team)
         row = await team.pending()
         team.queue.resolve(row["id"], True, resolved_by="operator")
-        await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+        await team.wait_for_permission("allow_once")
         own = team.turns.contexts[researcher]
         assert own.authority_ceiling is not None
         token = own.authority_ceiling.root_token
@@ -1338,7 +1348,7 @@ async def test_your_teams_harness_in_a_managed_worktree_edits_without_a_prompt(
     spawned = _ok(out)
     assert spawned["permission_mode"] == "auto"
     assert spawned["worktree"]["path"] != str(project)
-    await team.settle(lambda: any("permission: allow_once" in w for w in team.main_wakes))
+    await team.wait_for_permission("allow_once")
     assert team.harness.decisions == ["allow_once"]
     # Nobody was asked: nothing in the queue, nothing sent to a chat.
     assert team.queue.list_pending("acp") == [] and team.dm_sent == []

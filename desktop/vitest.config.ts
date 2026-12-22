@@ -1,6 +1,7 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
+import { availableParallelism } from 'node:os'
 import path from 'node:path'
 
 // Same alias map as electron.vite.config.ts (renderer target).
@@ -24,6 +25,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    maxWorkers: Math.min(3, Math.max(1, availableParallelism() - 1)),
     setupFiles: ['src/renderer/src/test/setup.ts'],
     globals: false,
     // No passWithNoTests: CI's desktop job is a required check, so an

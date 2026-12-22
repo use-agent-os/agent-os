@@ -355,22 +355,25 @@ async def test_the_client_signs_a_request_the_gateway_asks_a_signature_for(
 
             monkeypatch.setattr(client, "_call_once", spy)
             # A password would never be part of what is signed.
-            minted = await client.call("devices.pair.mint", {"label": "phone", "password": "pw"})
+            password = "test!secret!marker"
+            minted = await client.call(
+                "devices.pair.mint", {"label": "phone", "password": password}
+            )
             assert len(minted["code"]) == 8
             # Signed the first time: the password never went out in a request
             # the gateway was going to refuse.
             assert [method for method, _ in sent] == ["devices.challenge", "devices.pair.mint"]
             assert set(sent[1][1] or {}) == {"signed"}
-            assert sent[1][1]["signed"]["secrets"] == {"password": "pw"}
+            assert sent[1][1]["signed"]["secrets"] == {"password": password}
             (signed,) = recorded
             assert signed.device_id == device.device_id and signed.method == "devices.pair.mint"
             assert signed.signed_params == {"label": "phone"}
-            assert "pw" not in signed.statement
+            assert password not in signed.statement
             # The statement commits to the password under a fresh salt sent beside it.
             salt = base64.urlsafe_b64decode(sent[1][1]["signed"]["secretsSalt"] + "=")
             assert len(salt) == signed_requests.SECRETS_SALT_BYTES
             assert json.loads(signed.statement)["secretsHash"] == signed_requests.secrets_hash(
-                salt, {"password": "pw"}
+                salt, {"password": password}
             )
             # A method that needs no signature goes out as it always did.
             assert (await client.call("devices.list"))["devices"][0]["current"] is True
