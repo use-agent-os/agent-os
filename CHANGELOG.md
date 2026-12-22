@@ -6,7 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.22] - 2026-12-22
+
 ### Added
+- **Activity Timeline.** The web console gains a Timeline page (`/timeline`)
+  that lists what agents did, latest first: turns, scheduled runs, errors,
+  subagents and coding agents, and approvals waiting on you. Open one session
+  to see each tool call by name with how it ended, and its compactions. Tool
+  arguments, results and messages are never shown.
+- **`agentos auth status` names the xAI account.** It shows which account a
+  login belongs to and, unless `--no-quota` is given, the subscription plan,
+  percent used, period end and balances. A quota lookup that fails is reported
+  as unavailable and does not fail the command.
 - **Read X posts with your own X API key.** The new bundled skill `x_api`
   uses `X_API_KEY` (an X Developer Console Bearer Token, not `XAI_API_KEY`) to
   read posts by link, long posts and Articles in full, timelines, mentions,
