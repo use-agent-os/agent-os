@@ -299,7 +299,11 @@ half the gateway paired.
   on the WebSocket (`devices.session.create`) and sends it in the
   `x-agentos-device-session` header. A session ends 12 hours after its last
   use, 7 days after it was made, on a gateway restart, and when the device is
-  revoked. It is for HTTP only: a session does not open a WebSocket, which
+  revoked. A device that signed the WebSocket handshake can pass
+  `{"rotate": true}` to `devices.session.create` to replace all its HTTP
+  sessions with a fresh one. This keeps its pairing and leaves every other
+  device alone. By default earlier sessions stay valid.
+  The session is for HTTP only: a session does not open a WebSocket, which
   must answer the challenge with the key. The health endpoints, the console
   shell, ticketed downloads, inbound hooks and channel webhooks are admitted
   as before.

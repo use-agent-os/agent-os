@@ -1,0 +1,43 @@
+{
+  "module": "devices",
+  "methods": {
+    "devices.session.create": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "rotate": {
+            "default": false,
+            "title": "Rotate",
+            "type": "boolean"
+          }
+        },
+        "title": "DeviceSessionParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "session": {
+            "title": "Session",
+            "type": "string"
+          },
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "integer"
+          },
+          "header": {
+            "title": "Header",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "expiresAt",
+          "header"
+        ],
+        "title": "DeviceSessionResult",
+        "type": "object"
+      }
+    }
+  }
+}

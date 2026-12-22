@@ -322,5 +322,8 @@ async def _devices_session_create(params: dict | None, ctx: RpcContext) -> dict[
     registry = get_device_registry()
     if registry.standing(access.device_id) is None:
         raise RpcHandlerError("devices.unknown", "This device is no longer paired.")
-    session, expires_at = registry.sessions.mint(access.device_id)
+    rotate = (params or {}).get("rotate", False)
+    if not isinstance(rotate, bool):
+        raise ValueError("rotate must be a boolean")
+    session, expires_at = registry.sessions.mint(access.device_id, rotate=rotate)
     return {"session": session, "expiresAt": expires_at, "header": DEVICE_SESSION_HEADER}

@@ -963,12 +963,17 @@ class DeviceSessionStore:
             or now - session.created_at >= SESSION_MAX_MS
         )
 
-    def mint(self, device_id: str) -> tuple[str, int]:
+    def mint(self, device_id: str, *, rotate: bool = False) -> tuple[str, int]:
         """A new session for *device_id*: the value (shown once) and when it ends at the latest."""
         value = secrets.token_urlsafe(32)
         now = self._clock_ms()
         with self._lock:
-            for digest in [d for d, s in self._sessions.items() if self._expired(s, now)]:
+            # Rotate under the mint lock so two rotations cannot leave two valid tokens.
+            for digest in [
+                d
+                for d, s in self._sessions.items()
+                if self._expired(s, now) or (rotate and s.device_id == device_id)
+            ]:
                 del self._sessions[digest]
             while len(self._sessions) >= MAX_SESSIONS:
                 oldest = min(self._sessions.values(), key=lambda s: s.last_used_at)
