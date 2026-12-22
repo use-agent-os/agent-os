@@ -41,7 +41,7 @@ endpoint") can then drive an AgentOS agent with the gateway token.
   to arrive, ``max_concurrent_completions`` requests in flight gateway-wide
   and as many bodies being read at once (``429`` past either). The shared
   rate limit, auth and CORS middleware apply as to every other route.
-* ``stream: true`` is refused with ``400`` until streaming lands.
+* ``stream: true`` sends sanitized assistant text as server-sent events.
 
 Errors use OpenAI's shape, ``{"error": {"message", "type", "param", "code"}}``.
 A failed turn's message (the engine's or provider's own words) goes through
@@ -68,8 +68,9 @@ from typing import Any
 import structlog
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
+from starlette.types import Receive, Scope, Send
 
 from agentos.gateway.config import GatewayConfig, chat_completions_auth_problem
 from agentos.tools.authority import API_DENIED_TOOLS as API_DENIED_TOOLS
@@ -397,6 +398,15 @@ def check_supported_params(body: dict[str, Any]) -> None:
     then trusts. Everything else that only tunes sampling or length is
     ignored (see the module docstring).
     """
+    if not isinstance(body.get("stream", False), bool):
+        raise _unsupported("stream", "stream must be a boolean")
+    options = body.get("stream_options")
+    if options is not None and (
+        not body.get("stream")
+        or not isinstance(options, dict)
+        or not isinstance(options.get("include_usage", False), bool)
+    ):
+        raise _unsupported("stream_options", "Use stream=true and a boolean include_usage")
     n = body.get("n")
     # ``True == 1`` in Python: a boolean is not a count.
     if n is not None and (isinstance(n, bool) or n != 1):
@@ -565,17 +575,138 @@ async def read_bounded_body(request: Request, *, limit: int, timeout_s: float) -
 # ---------------------------------------------------------------------------
 
 
+class _CompletionStream(Response):
+    """Only the response writes to ASGI. The turn owns disconnect detection and cleanup."""
+
+    media_type = "text/event-stream"
+
+    def __init__(
+        self,
+        run: Callable[[_CompletionStream], Coroutine[Any, Any, JSONResponse]],
+        include_usage: bool,
+    ) -> None:
+        super().__init__(headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        del self.headers["content-length"]
+        self.run = run
+        self.include_usage = include_usage
+        self.ready = asyncio.Event()
+        self.pending: list[str] = []
+        self.size = 0
+        self.overflow = False
+        self.base: dict[str, Any] = {}
+
+    def start(self, task_id: str, model: str, headers: dict[str, str]) -> None:
+        self.headers.update(headers)
+        self.base = {
+            "id": f"chatcmpl-{task_id.replace('-', '')}",
+            "object": "chat.completion.chunk",
+            "created": int(time.time()),
+            "model": model,
+        }
+        self.ready.set()
+
+    def append(self, text: str) -> None:
+        if not text:
+            return
+        # A slow client must never block the engine or grow an unbounded queue.
+        self.size += len(text)
+        if self.size > 262144:
+            self.overflow = True
+        else:
+            self.pending.append(text)
+        if self.base:
+            self.ready.set()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        from agentos.chat.display_text import AssistantTextStreamSanitizer
+
+        sanitizer = AssistantTextStreamSanitizer()
+        started = saw_text = False
+
+        async def frame(data: bytes) -> None:
+            async with asyncio.timeout(60):
+                await send(
+                    {
+                        "type": "http.response.body",
+                        "body": b"data: " + data + b"\n\n",
+                        "more_body": True,
+                    }
+                )
+
+        async def chunk(delta: dict[str, str], finish: str | None = None) -> None:
+            choice = {"index": 0, "delta": delta, "finish_reason": finish}
+            payload = {**self.base, "choices": [choice]}
+            if self.include_usage:
+                payload["usage"] = None
+            await frame(json.dumps(payload).encode())
+
+        turn = asyncio.create_task(self.run(self))
+        turn.add_done_callback(lambda _: self.ready.set())
+        try:
+            while True:
+                await self.ready.wait()
+                self.ready.clear()
+                if not self.base:
+                    response = await turn
+                    await response(scope, receive, send)
+                    return
+                if not started:
+                    await send(
+                        {"type": "http.response.start", "status": 200, "headers": self.raw_headers}
+                    )
+                    started = True
+                    await chunk({"role": "assistant"})
+                if self.overflow:
+                    await frame(
+                        b'{"error":{"message":"Stream buffer full",'
+                        b'"type":"server_error","code":"stream_overflow"}}'
+                    )
+                    break
+                if self.pending:
+                    saw_text = True
+                    text = sanitizer.feed("".join(self.pending))
+                    self.pending.clear()
+                    self.size = 0
+                    if text:
+                        await chunk({"content": text})
+                if not turn.done() or self.pending:
+                    continue
+                response = turn.result()
+                if response.status_code != 200:
+                    if response.status_code == 499:
+                        return
+                    await frame(bytes(response.body))
+                    break
+                result = json.loads(bytes(response.body))
+                tail = sanitizer.flush() if saw_text else result["choices"][0]["message"]["content"]
+                if tail:
+                    await chunk({"content": tail})
+                await chunk({}, "stop")
+                if self.include_usage:
+                    await frame(
+                        json.dumps({**self.base, "choices": [], "usage": result["usage"]}).encode()
+                    )
+                break
+            await send({"type": "http.response.body", "body": b"data: [DONE]\n\n"})
+        finally:
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+
+
 @dataclass
 class _TurnEvents:
     """What the engine reported for the request's own turn."""
 
+    stream: _CompletionStream | None = None
     done: Any = None
     error_message: str | None = None
     error_code: str | None = None
 
     async def __call__(self, event: Any) -> None:
         kind = getattr(event, "kind", None)
-        if kind == "done":
+        if kind == "text_delta" and self.stream is not None:
+            self.stream.append(event.text)
+        elif kind == "done":
             self.done = event
         elif kind == "error" and self.error_message is None:
             self.error_message = str(getattr(event, "message", "") or "Agent error")
@@ -735,8 +866,8 @@ def register_openai_compat_routes(
     in_flight = 0
     reading = 0
 
-    async def completions(request: Request) -> JSONResponse:
-        nonlocal in_flight, reading
+    async def completions(request: Request) -> Response:
+        nonlocal reading
         try:
             ctx = admit(request)
             http = config.gateway.http
@@ -766,41 +897,42 @@ def register_openai_compat_routes(
                 raise OpenAIError(400, "Invalid JSON body") from exc
             if not isinstance(body, dict):
                 raise OpenAIError(400, "body must be a JSON object")
+        except OpenAIError as exc:
+            return exc.response()
+        except Exception as exc:  # noqa: BLE001 - logged redacted, answered generically
+            return _internal(exc).response()
+
+        async def run(stream: _CompletionStream | None = None) -> JSONResponse:
+            nonlocal in_flight
             # No ``await`` from this check to the increment below.
             if in_flight >= http.max_concurrent_completions:
-                raise OpenAIError(
+                return openai_error_response(
                     429,
                     f"Too many completions in flight (max {http.max_concurrent_completions}); "
                     "retry later",
                     type_="rate_limit_error",
                     openai_code="rate_limit_exceeded",
                 )
-        except OpenAIError as exc:
-            return exc.response()
-        except Exception as exc:  # noqa: BLE001 - logged redacted, answered generically
-            return _internal(exc).response()
-        in_flight += 1
-        try:
-            return await _completion(ctx, request, body)
-        finally:
-            in_flight -= 1
+            in_flight += 1
+            try:
+                return await _complete(ctx, request, body, stream)
+            except OpenAIError as exc:
+                return exc.response()
+            except Exception as exc:  # noqa: BLE001 - logged redacted, answered generically
+                return _internal(exc).response()
+            finally:
+                in_flight -= 1
 
-    async def _completion(ctx: Any, request: Request, body: dict[str, Any]) -> JSONResponse:
-        try:
-            return await _complete(ctx, request, body)
-        except OpenAIError as exc:
-            return exc.response()
-        except Exception as exc:  # noqa: BLE001 - logged redacted, answered generically
-            return _internal(exc).response()
-
-    async def _complete(ctx: Any, request: Request, body: dict[str, Any]) -> JSONResponse:
-        if body.get("stream"):
-            raise OpenAIError(
-                400,
-                "stream=true is not available yet on this gateway; send stream=false",
-                param="stream",
-                openai_code="stream_not_supported",
+        if body.get("stream") is True:
+            options = body.get("stream_options")
+            return _CompletionStream(
+                run, isinstance(options, dict) and options.get("include_usage") is True
             )
+        return await run()
+
+    async def _complete(
+        ctx: Any, request: Request, body: dict[str, Any], stream: _CompletionStream | None
+    ) -> JSONResponse:
         check_supported_params(body)
         model = body.get("model")
         agent_id = agent_id_for_model(model)
@@ -824,7 +956,8 @@ def register_openai_compat_routes(
         )
         if turn_ctx.session_manager is None or turn_ctx.task_runtime is None:
             raise OpenAIError(503, "The gateway cannot run turns right now", type_="server_error")
-        events = _TurnEvents()
+        headers = {} if stateless else {"X-AgentOS-Session-Key": session_key}
+        events = _TurnEvents(stream=stream)
         task_id: str | None = None
         record: Any = None
         # Names this request's turn before its id is known: a request
@@ -843,6 +976,8 @@ def register_openai_compat_routes(
                 stateless=stateless,
                 turn_key=turn_key,
             )
+            if stream is not None:
+                stream.start(task_id, str(model).strip(), headers)
             record = await _wait(turn_ctx, task_id, request)
         finally:
             # Every exit: the answer, an error, the timeout, the client gone,
@@ -867,7 +1002,6 @@ def register_openai_compat_routes(
         payload = completion_payload(
             task_id=task_id, model=str(model).strip(), text=text, done=events.done
         )
-        headers = {} if stateless else {"X-AgentOS-Session-Key": session_key}
         log.info(
             "openai_compat.completed",
             agent_id=agent_id,

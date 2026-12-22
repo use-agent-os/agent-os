@@ -499,7 +499,17 @@ process runs), and a process an agent detached so it outlives its command
 token is then the only line, which is why it must not sit where an agent can
 read it.
 
-The response is a `chat.completion` object with `usage` (`prompt_tokens`,
+**Streaming.** Set `stream` to `true` to receive server-sent events
+(`text/event-stream`). Each `data:` frame carries a `chat.completion.chunk`.
+The first sets the assistant role, then `delta.content` carries display text.
+A successful turn ends with `finish_reason` set to `stop`. To receive usage
+in a final chunk with empty `choices`, set `stream_options.include_usage`
+to `true`. The stream ends with `data: [DONE]`. Validation and admission
+errors use HTTP status codes. Once streaming starts, a failed turn sends an
+`error` frame in place of the stop chunk. A slow reader that falls more than
+262,144 characters behind receives `stream_overflow` and the turn is cancelled.
+
+The default response is a `chat.completion` object with `usage` (`prompt_tokens`,
 `completion_tokens`, `total_tokens`, plus `cached_tokens` /
 `reasoning_tokens` details when the provider reported them). A request waits
 up to 15 minutes for the agent; past that its turn is cancelled and the
@@ -513,7 +523,6 @@ with credentials and local paths removed from `message`:
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
-| `400` | `stream_not_supported` | `stream: true`; streaming is not available yet. |
 | `400` | `unsupported_parameter` | `n > 1`, JSON `response_format`, `tools`, `tool_choice`, `logprobs` (above). |
 | `400` | `invalid_session_key`, `unsupported_content`, … | A bad body, header or message. |
 | `401` | — | Missing or wrong token (the gateway's own `{"error", "code"}` body). |
@@ -548,7 +557,6 @@ public_origin`). Server-side clients send no `Origin` and are unaffected.
 
 **Not covered** (yet):
 
-- `stream: true`.
 - Client-side function tools and `tool_choice` (the agent runs its own
   tools), several choices (`n`), JSON mode, log-probabilities, and choosing
   the provider model or sampling settings per request.

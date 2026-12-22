@@ -89,6 +89,7 @@ class _ScriptedModel:
         self.stray_error: str | None = None
         #: Set to hold every turn until the event is set (a turn still running).
         self.block: asyncio.Event | None = None
+        self.before_done: asyncio.Event | None = None
 
     async def _run_tools(self, ctx: Any) -> None:
         from dataclasses import replace
@@ -127,7 +128,12 @@ class _ScriptedModel:
             yield ErrorEvent(message=self.error, code="provider_error")
             yield DoneEvent(text="")
             return
+        if self.before_done is not None:
+            yield TextDeltaEvent(text="[[reply_to_")
+            yield TextDeltaEvent(text="current]] ")
         yield TextDeltaEvent(text=REPLY)
+        if self.before_done is not None:
+            await self.before_done.wait()
         await self.manager.append_message(session_key, role="assistant", content=REPLY)
         yield DoneEvent(text=REPLY, input_tokens=11, output_tokens=7)
 
@@ -412,13 +418,82 @@ async def test_the_header_cannot_reach_a_matching_key_made_elsewhere(gw: SimpleN
     assert gw.model.calls == []
 
 
-async def test_stream_true_is_refused_until_streaming_lands(gw: SimpleNamespace) -> None:
+async def test_stream_emits_sanitized_text_before_done(gw: SimpleNamespace) -> None:
+    gate = gw.model.before_done = asyncio.Event()
+    messages: list[dict[str, Any]] = []
+    request = asyncio.create_task(
+        _raw_completion(gw, asyncio.Event().wait, body=_body(stream=True), observed=messages)
+    )
+    try:
+        await _until(lambda: _async(any(b"Hello" in m.get("body", b"") for m in messages)))
+        assert not request.done()
+    finally:
+        gate.set()
+        await request
+    data = b"".join(m.get("body", b"") for m in messages)
+    assert b"reply_to" not in data and b"usage" not in data
+    assert data.endswith(b"data: [DONE]\n\n")
+
+
+async def test_stream_text_and_usage(gw: SimpleNamespace) -> None:
+    resp = await gw.client.post(
+        "/v1/chat/completions",
+        json=_body(stream=True, user="alice", stream_options={"include_usage": True}),
+    )
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    assert resp.headers["x-agentos-session-key"].startswith("agent:main:openai-user:")
+    frames = resp.text.split("\n\n")
+    assert frames[-2:] == ["data: [DONE]", ""]
+    chunks = [json.loads(f.removeprefix("data: ")) for f in frames[:-2]]
+    assert len({c["id"] for c in chunks}) == 1
+    assert all(c["object"] == "chat.completion.chunk" for c in chunks)
+    choices = [c["choices"][0] for c in chunks[:-1]]
+    assert choices[0]["delta"]["role"] == "assistant"
+    assert "".join(c["delta"].get("content", "") for c in choices) == REPLY
+    assert choices[-1]["finish_reason"] == "stop"
+    assert chunks[-1]["choices"] == []
+    assert chunks[-1]["usage"]["total_tokens"] == 18
+
+
+async def test_stream_overflow_cancels_a_pending_turn(
+    gw: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Hold the turn after one oversize delta. The client must see an error
+    # and the gateway must release the turn without waiting for DoneEvent.
+    gw.model.before_done = asyncio.Event()
+    monkeypatch.setitem(globals(), "REPLY", "x" * 262145)
+    response = await asyncio.wait_for(
+        gw.client.post("/v1/chat/completions", json=_body(stream=True)), timeout=5
+    )
+    frames = response.text.split("\n\n")
+    assert json.loads(frames[-3].removeprefix("data: "))["error"]["code"] == "stream_overflow"
+    assert frames[-2:] == ["data: [DONE]", ""]
+    assert not await _throwaway_keys(gw.storage)
+    assert await gw.runtime.list() == []
+
+
+async def test_stream_failure(gw: SimpleNamespace) -> None:
+    gw.model.error = "failed at /srv/private/file.db"
     resp = await gw.client.post("/v1/chat/completions", json=_body(stream=True))
+    assert '"error"' in resp.text and "/srv/private" not in resp.text
+    assert '"stop"' not in resp.text
+    assert resp.text.endswith("data: [DONE]\n\n")
+    assert not await _throwaway_keys(gw.storage)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"stream": "false"},
+        {"stream": True, "tools": [{}]},
+        {"stream": True, "stream_options": {"include_usage": 1}},
+    ],
+)
+async def test_stream_validation(gw: SimpleNamespace, params: dict[str, Any]) -> None:
+    resp = await gw.client.post("/v1/chat/completions", json=_body(**params))
     assert resp.status_code == 400
-    error = resp.json()["error"]
-    assert error["code"] == "stream_not_supported"
-    assert error["param"] == "stream"
-    assert "not available yet" in error["message"]
+    assert resp.json()["error"]["code"] == "unsupported_parameter"
     assert gw.model.calls == []
 
 
@@ -935,7 +1010,11 @@ async def test_a_host_command_in_an_api_turn_needs_an_approval_it_cannot_give(
 
 
 async def _raw_completion(
-    gw: SimpleNamespace, receive_after_body: Any, *, body: dict[str, Any] | None = None
+    gw: SimpleNamespace,
+    receive_after_body: Any,
+    *,
+    body: dict[str, Any] | None = None,
+    observed: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Drive the ASGI app directly, so the test controls when the client goes away."""
     payload = json.dumps(body or _body()).encode()
@@ -948,7 +1027,7 @@ async def _raw_completion(
             return {"type": "http.request", "body": payload, "more_body": False}
         return await receive_after_body()
 
-    messages: list[dict[str, Any]] = []
+    messages: list[dict[str, Any]] = observed if observed is not None else []
 
     async def send(message: dict[str, Any]) -> None:
         messages.append(message)
@@ -991,8 +1070,10 @@ async def _task_status(gw: SimpleNamespace, session_key: str) -> list[str]:
     return [str(t.status) for t in await gw.storage.list_agent_tasks(session_key=session_key)]
 
 
+@pytest.mark.parametrize("stream", [False, True])
 async def test_a_client_that_disconnects_cancels_the_turn_and_drops_the_session(
     gw: SimpleNamespace,
+    stream: bool,
 ) -> None:
     gw.model.block = asyncio.Event()
     gone = asyncio.Event()
@@ -1001,7 +1082,7 @@ async def test_a_client_that_disconnects_cancels_the_turn_and_drops_the_session(
         await gone.wait()
         return {"type": "http.disconnect"}
 
-    request = asyncio.ensure_future(_raw_completion(gw, after_body))
+    request = asyncio.ensure_future(_raw_completion(gw, after_body, body=_body(stream=stream)))
     await _until(lambda: _async(bool(gw.model.calls)))
     key = gw.model.calls[0]["session_key"]
     gone.set()
