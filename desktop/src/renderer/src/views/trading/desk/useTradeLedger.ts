@@ -329,31 +329,40 @@ function renderRow(
   row.appendChild(side)
 }
 
+/**
+ * Header of a group. Redrawn only when it would read differently: the observer
+ * that runs this pass hears every node it writes, so an unconditional redraw
+ * ran again on every frame, for as long as the thread held a group.
+ */
 function refreshGroup(group: HTMLElement): void {
   const rows = Array.from(group.querySelectorAll<HTMLElement>(`:scope > .${ROW_CLASS}`))
+  const glyphs = [
+    ...new Set(
+      rows.map((r) => {
+        const mark = r.querySelector<HTMLElement>('.trd-ledger__mark')
+        return mark?.dataset.glyph || mark?.textContent || ''
+      }),
+    ),
+  ].join(' ')
+  const title = `${rows.length} ${t('trading.ledger.calls')}`
+  const awaiting = rows.some((r) => r.dataset.state === 'awaiting')
+  const live = rows.some((r) => r.dataset.state === 'running' || r.dataset.state === 'error')
+  const signature = `${glyphs}|${title}|${awaiting}|${live}`
   let summary = group.querySelector<HTMLElement>(':scope > summary')
+  if (summary && summary.dataset.sig === signature) return
   if (!summary) {
     summary = el('summary', 'trd-lgroup__summary')
     group.prepend(summary)
   }
+  summary.dataset.sig = signature
   summary.textContent = ''
-  const glyphs = new Set(
-    rows.map((r) => {
-      const mark = r.querySelector<HTMLElement>('.trd-ledger__mark')
-      return mark?.dataset.glyph || mark?.textContent || ''
-    }),
-  )
-  summary.appendChild(el('span', 'trd-lgroup__glyphs', [...glyphs].join(' ')))
-  summary.appendChild(
-    el('span', 'trd-lgroup__title', `${rows.length} ${t('trading.ledger.calls')}`),
-  )
-  const awaiting = rows.some((r) => r.dataset.state === 'awaiting')
+  summary.appendChild(el('span', 'trd-lgroup__glyphs', glyphs))
+  summary.appendChild(el('span', 'trd-lgroup__title', title))
   if (awaiting) {
     const stamp = el('span', 'trd-ledger__stamp', t('trading.ledger.awaiting'))
     stamp.dataset.tone = 'warn'
     summary.appendChild(stamp)
   }
-  const live = rows.some((r) => r.dataset.state === 'running' || r.dataset.state === 'error')
   if ((awaiting || live) && group instanceof HTMLDetailsElement) group.open = true
 }
 

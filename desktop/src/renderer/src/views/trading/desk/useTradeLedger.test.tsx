@@ -84,3 +84,60 @@ describe('a DCA ledger row against the live mandates', () => {
     root.remove()
   })
 })
+
+describe('a folded group at rest', () => {
+  /** Three finished price reads in one message: enough to fold. */
+  function calls(): HTMLElement {
+    const root = document.createElement('div')
+    const body = document.createElement('div')
+    body.className = 'msg-body'
+    for (const id of ['toolu_1', 'toolu_2', 'toolu_3']) {
+      const details = document.createElement('details')
+      details.setAttribute('data-tool-name', 'exec_command')
+      details.setAttribute('data-tool-id', id)
+      const input = document.createElement('div')
+      input.className = 'chat-tool-input'
+      input.textContent = JSON.stringify({ command: 'agentos trade price ETH --json' })
+      details.append(input)
+      body.appendChild(details)
+    }
+    root.appendChild(body)
+    document.body.appendChild(root)
+    return root
+  }
+  const frames = (n: number) =>
+    act(async () => {
+      for (let i = 0; i < n; i++) await new Promise((r) => requestAnimationFrame(r))
+    })
+
+  // Redrawing the header on every pass fed the observer that runs the pass: the
+  // transcript changed every frame, and its tail pin undid every wheel tick up.
+  it('leaves the transcript alone, and redraws its header when a row changes', async () => {
+    const client = new QueryClient()
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+    const root = calls()
+    const { result, unmount } = renderHook(() => useTradeLedger(() => {}), { wrapper })
+    act(() => result.current.bind(root))
+    await frames(3)
+    const group = root.querySelector<HTMLElement>('.trd-lgroup')!
+    expect(group.querySelector('.trd-lgroup__title')).toHaveTextContent('3')
+
+    const seen: MutationRecord[] = []
+    const watch = new MutationObserver((records) => seen.push(...records))
+    watch.observe(root, { childList: true, subtree: true, attributes: true, characterData: true })
+    await frames(5)
+    expect(seen).toHaveLength(0)
+    watch.disconnect()
+
+    const next = root.querySelector('details[data-tool-id="toolu_3"]')!.cloneNode(true) as Element
+    next.setAttribute('data-tool-id', 'toolu_4')
+    root.querySelector('.msg-body')!.appendChild(next)
+    await frames(3)
+    expect(root.querySelectorAll('.trd-lgroup')).toHaveLength(1)
+    expect(group.querySelector('.trd-lgroup__title')).toHaveTextContent('4')
+    unmount()
+    root.remove()
+  })
+})

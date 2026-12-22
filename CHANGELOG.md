@@ -27,6 +27,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   edits.
 
 ### Fixed
+- **Desktop: scrolling up in a Trade chat no longer sticks.** Once a message
+  held a folded group of trade calls, the transcript redrew that group's
+  header on every frame, and each redraw pulled the view back to the newest
+  message (it also kept the CPU busy while idle). The header is now redrawn
+  only when it changes. In every desktop chat, a wheel tick up also stops
+  following new output at once, so a slow scroll up works while a reply is
+  streaming.
 - **New Discord channels receive direct messages.** The default `intents`
   for a Discord channel left out DIRECT_MESSAGES, so a bot set up through
   `channels add discord` or onboarding never saw DMs and pairing could not
