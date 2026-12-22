@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Read X posts with your own X API key.** The new bundled skill `x_api`
+  uses `X_API_KEY` (an X Developer Console Bearer Token, not `XAI_API_KEY`) to
+  read posts by link, long posts and Articles in full, timelines, mentions,
+  threads, quotes, lists, search over an exact time range, and post counts. X
+  bills per item returned, so `--max-posts` and `--max-cost` are hard ceilings,
+  `--dry-run` prices a call first, and related objects X also bills are off
+  unless asked for. Read-only.
+
 ### Security
 - An agent's own connection to the gateway (its shell's CLI, code it runs)
   now reaches only its own session and the sessions it spawned: reading,

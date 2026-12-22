@@ -52,6 +52,7 @@ ORIGINALS = {
     "voiceover-studio",
     "wallet-trading",
     "weather",
+    "x_api",
     "xlsx",
 }
 
