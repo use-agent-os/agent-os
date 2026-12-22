@@ -1087,3 +1087,13 @@ Read next:
 ---
 
 [Docs index](README.md) · [Product guide](../README.product.md) · [Improve this page](contributing-docs.md) · [Report a docs issue](https://github.com/use-agent-os/agent-os/issues/new?template=docs_report.yml)
+
+### Inspecting connected nodes
+
+An operator on the Control surface can call `node.list` and then
+`node.describe` with `{"id": "<connection id>"}`. IDs last for one connection.
+The gateway reports `connectedAt` in Unix milliseconds and the node's
+self-reported `caps`, `commands` and `permissions`. Each collection accepts
+up to 64 names of up to 64 ASCII characters, starting with a letter or digit
+and continuing with letters, digits, dots, underscores or hyphens.
+These declarations grant no permissions. This inventory cannot run commands.
