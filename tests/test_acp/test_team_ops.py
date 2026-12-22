@@ -260,7 +260,9 @@ async def ops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     repo = tmp_path / "repo"
     repo.mkdir()
     harness, turns = FakeRuntime(), Turns()
-    async with acp_rig(tmp_path, harness, allowed_cwds=[str(repo)]) as rig:
+    # Tests can return just after spawning a worktree. Let the released
+    # turns finish Git I/O before teardown closes the Windows event loop.
+    async with acp_rig(tmp_path, harness, drain_turns=True, allowed_cwds=[str(repo)]) as rig:
         assert rig.config.acp.permission_mode == "ask"  # default [acp]
         team = ("coordinator", "researcher", "tester")
         for agent in team:
