@@ -1,8 +1,9 @@
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Check, LoaderCircle } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
+import { ENV_QUERY_KEY } from '@/views/env/logic'
 import type { SettingsSnapshot } from '@/views/settings/snapshot'
 import { Button } from '~/components/ui/button'
 import { Switch } from '~/components/ui/switch'
@@ -11,7 +12,7 @@ import { useDeviceAccess } from '~/stores/device-access'
 import { useSettings } from '~/stores/settings'
 import { useProbe, useTradingStatus, useWalletMutation, useWalletStatus } from '~/stores/trading'
 import { errorText } from '~/views/trading/logic'
-import { type ProviderStatus, type UnlockMode } from '~/views/trading/types'
+import { type ChainStatus, type ProviderStatus, type UnlockMode } from '~/views/trading/types'
 import { jumpTo } from '../overview/jumps'
 import { Card, Head, Notice, Pill, Row, Segmented, Stat, Stats, Value } from '../parts'
 import { useConfigSnapshot, withRevision } from '../use-snapshot'
@@ -27,6 +28,10 @@ interface TradingConfig {
   default_slippage_pct?: number | null
   unlock_mode?: UnlockMode
 }
+
+/** The variable each chain's RPC URL is saved in; the engine reads it first
+ *  (`trading.chains.RPC_ENV_VARS`), and so does the LP skill. */
+const RPC_ENV: Record<number, string> = { 8453: 'RPC_BASE_URL', 4663: 'RPC_ROBINHOOD_URL' }
 
 /** The swap route, which needs no key: one button says whether it answers from here. */
 function AggregatorRow({ status }: { status: ProviderStatus | undefined }) {
@@ -142,6 +147,7 @@ function TradingBody({
   head: (action?: React.ReactNode) => React.ReactNode
 }) {
   const rpc = useRpc()
+  const queryClient = useQueryClient()
   const cfg = ((snapshot.config as Record<string, unknown> | undefined)?.trading ??
     {}) as TradingConfig
   const status = useTradingStatus()
@@ -163,10 +169,10 @@ function TradingBody({
       : null
   const locked = lockReason !== null
 
-  const save = useMutation({
-    mutationFn: (patch: Record<string, unknown>) =>
-      rpc.call<PatchResult>('config.patch', withRevision(snapshot, { patch: { trading: patch } })),
-    onSuccess: async (res) => {
+  const patchTrading = (patch: Record<string, unknown>) =>
+    rpc.call<PatchResult>('config.patch', withRevision(snapshot, { patch: { trading: patch } }))
+  const outcome = {
+    onSuccess: async (res: PatchResult | undefined) => {
       toast.success(
         res?.restartRequired ? t('settings.restartRequired') : t('trading.settings.saved'),
         { id: 'stg-trading' },
@@ -174,7 +180,7 @@ function TradingBody({
       await reload()
       await status.refetch()
     },
-    onError: (err) => {
+    onError: (err: unknown) => {
       if (isOperatorRefusal(err)) {
         setRefused(true)
         toast.error(t('settings.trading.readOnly.refused'), { id: 'stg-trading-err' })
@@ -182,6 +188,22 @@ function TradingBody({
         toast.error(`${t('settings.saveFailed')}: ${errorText(err)}`, { id: 'stg-trading-err' })
       }
     },
+  }
+  const save = useMutation({ mutationFn: patchTrading, ...outcome })
+  const saveRpc = useMutation({
+    mutationFn: async ({ chain, url }: { chain: ChainStatus; url: string }) => {
+      const name = RPC_ENV[chain.chainId]
+      if (!name) return patchTrading({ rpc_urls: { [String(chain.chainId)]: url } })
+      if (url) await rpc.call('env.set', { name, value: url })
+      else await rpc.call('env.unset', { name })
+      void queryClient.invalidateQueries({ queryKey: ENV_QUERY_KEY })
+      // The variable is now the one place this URL lives: an override left in
+      // the config would come back once the variable is cleared.
+      const stale = [String(chain.chainId), chain.key].filter((key) => cfg.rpc_urls?.[key])
+      if (stale.length === 0) return undefined
+      return patchTrading({ rpc_urls: Object.fromEntries(stale.map((key) => [key, ''])) })
+    },
+    ...outcome,
   })
   /** True once the write landed; a field that sent it puts the saved value back on false. */
   const write = (patch: Record<string, unknown>) =>
@@ -276,12 +298,16 @@ function TradingBody({
             name={c.name}
             chainId={c.chainId}
             healthy={c.healthy}
-            value={cfg.rpc_urls?.[String(c.chainId)] ?? ''}
+            envName={RPC_ENV[c.chainId]}
+            value={savedRpcUrl(c, cfg)}
             placeholder={c.rpcUrl}
             lockReason={lockReason}
-            saving={save.isPending}
+            saving={save.isPending || saveRpc.isPending}
             onSave={(url) =>
-              write({ rpc_urls: { ...(cfg.rpc_urls ?? {}), [String(c.chainId)]: url } })
+              saveRpc.mutateAsync({ chain: c, url }).then(
+                () => true,
+                () => false,
+              )
             }
           />
         ))}
@@ -528,9 +554,16 @@ function LimitsCard({
   )
 }
 
+/** The operator's own URL for a chain, host only as the gateway shows it; '' on the default. */
+function savedRpcUrl(chain: ChainStatus, cfg: TradingConfig): string {
+  if (chain.rpcSource) return chain.rpcSource === 'default' ? '' : chain.rpcUrl
+  return cfg.rpc_urls?.[String(chain.chainId)] ?? ''
+}
+
 function RpcRow({
   name,
   chainId,
+  envName,
   healthy,
   value,
   placeholder,
@@ -540,6 +573,7 @@ function RpcRow({
 }: {
   name: string
   chainId: number
+  envName: string | undefined
   healthy: boolean | null
   value: string
   placeholder: string
@@ -549,15 +583,26 @@ function RpcRow({
   onSave: (url: string) => Promise<boolean>
 }) {
   const id = useId()
-  const [draft, setDraft] = useState(value)
-  const dirty = draft.trim() !== value
+  // Null while nothing is being typed: the field then follows the saved URL.
+  const [draft, setDraft] = useState<string | null>(null)
+  const next = (draft ?? value).trim()
+  const dirty = next !== value
+  // The saved URL is shown without its key ("https://host/…"): an edit of that
+  // text is not an address, and saving it would lose the real one.
+  const partial = dirty && next.includes('…')
   return (
     <Row
       label={`${name} · ${chainId}`}
       htmlFor={id}
       help={
         <span className="flex items-center gap-2">
-          {t('trading.settings.rpc.help')}
+          {partial ? (
+            <span className="stg-error">{t('trading.settings.rpc.partial')}</span>
+          ) : envName ? (
+            t('trading.settings.rpc.help.env').replace('{name}', envName)
+          ) : (
+            t('trading.settings.rpc.help')
+          )}
           <Pill tone={healthy === true ? 'ok' : healthy === false ? 'danger' : undefined}>
             {healthy === true
               ? t('trading.settings.chain.healthy')
@@ -577,7 +622,8 @@ function RpcRow({
           autoComplete="off"
           spellCheck={false}
           placeholder={placeholder}
-          value={draft}
+          value={draft ?? value}
+          data-invalid={partial ? 'true' : undefined}
           disabled={lockReason !== null}
           title={lockReason ?? undefined}
           onChange={(e) => setDraft(e.target.value)}
@@ -585,18 +631,17 @@ function RpcRow({
             if (e.key === 'Escape' && dirty) {
               e.preventDefault()
               e.stopPropagation()
-              setDraft(value)
+              setDraft(null)
             }
           }}
         />
         <Button
-          disabled={!dirty || saving || lockReason !== null}
+          disabled={!dirty || partial || saving || lockReason !== null}
           title={lockReason ?? undefined}
           onClick={(e) => {
-            const sent = value
             const sheet = sheetOf(e)
-            void onSave(draft.trim()).then((ok) => {
-              if (!ok) setDraft(sent)
+            void onSave(next).then(() => {
+              setDraft(null)
               keepFocus(sheet, () => document.getElementById(id))
             })
           }}

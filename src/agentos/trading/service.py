@@ -66,12 +66,13 @@ from agentos.trading.chains import (
     NATIVE_ADDRESS,
     WRAPPED_NATIVE,
     ChainSpec,
+    RpcSource,
     UnsupportedChainError,
     checksum_address,
     is_native,
     normalize_address,
     redact_rpc_url,
-    rpc_url_for,
+    resolve_rpc,
 )
 from agentos.trading.decode import (
     decode_calldata,
@@ -683,14 +684,17 @@ class TradingService:
         return list(CHAINS.values())
 
     def _rpc_url(self, chain: ChainSpec) -> str:
-        """The chain's RPC URL as configured now: ``trading.rpc_urls``, the env, the default."""
-        return rpc_url_for(chain, dict(getattr(self.config, "rpc_urls", {}) or {}))
+        """The chain's RPC URL as configured now: the env, ``trading.rpc_urls``, the default."""
+        return self._resolve_rpc(chain)[0]
+
+    def _resolve_rpc(self, chain: ChainSpec) -> tuple[str, RpcSource]:
+        return resolve_rpc(chain, dict(getattr(self.config, "rpc_urls", {}) or {}))
 
     def evm(self, chain: ChainSpec) -> EvmClient:
         """The chain's client, made again whenever its configured RPC URL changes.
 
         The URL is resolved on every call, as the LP reads do, so writing
-        ``trading.rpc_urls`` (or changing the env fallback) reaches the sync
+        ``trading.rpc_urls`` (or changing the env variable) reaches the sync
         loop, orders and the network strip at once. The first client used to be
         kept until a restart while LP reads switched: two endpoints at once.
         Whatever still holds the old client (a confirm task waiting for its
@@ -1152,7 +1156,10 @@ class TradingService:
             row = chain.to_dict()
             # Provider keys live in the URL path (dRPC, Alchemy, Infura): never send
             # them to a client.
-            row["rpcUrl"] = redact_rpc_url(self._rpc_url(chain))
+            url, source = self._resolve_rpc(chain)
+            row["rpcUrl"] = redact_rpc_url(url)
+            # Settings shows the URL as the operator's own unless it is the default.
+            row["rpcSource"] = source
             row["healthy"] = healthy
             row["rpcUsage"] = self._rpc_usage(chain)
             chains.append(row)

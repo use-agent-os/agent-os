@@ -228,22 +228,28 @@ sync_interval_seconds = 60
 price_ttl_seconds = 20
 
 [trading.rpc_urls]
-"8453" = "https://mainnet.base.org"  # optional overrides, by chain id or key
+"8453" = "https://mainnet.base.org"  # used when RPC_BASE_URL is not set; by chain id or key
 "4663" = "https://rpc.mainnet.chain.robinhood.com"
 ```
 
-RPC resolution order per chain: `trading.rpc_urls`, then the environment
-variables `RPC_BASE_URL` (8453) / `RPC_ROBINHOOD_URL` (4663), then the
-public default. A custom RPC serves everything that needs a fresh answer (orders,
+RPC resolution order per chain: the environment variables `RPC_BASE_URL`
+(8453) / `RPC_ROBINHOOD_URL` (4663), then `trading.rpc_urls`, then the
+public default. The desktop's Settings > Trading > Networks saves a URL to that
+variable in `~/.agentos/.env` and clears the chain's `trading.rpc_urls` entry;
+an empty field removes both. The two variables are guarded like the `trading`
+settings: a console tab that was never unlocked (`agentos console --unlock`)
+cannot write them, and a `.env` in the gateway's working directory cannot set
+them. `trading.status` names the source per chain (`rpcSource`: `env`, `config`
+or `default`). A custom RPC serves everything that needs a fresh answer (orders,
 nonces, receipts, fees, the sync's block height, logs and native balance). The
 wallet sync's bulk ERC-20 balance read goes to the chain's public node first, as
 one Multicall3 call per wallet, and falls back to the custom RPC when the public
 node does not answer.
 
 A change to `trading.rpc_urls` the gateway has applied (`agentos config set`,
-the desktop's Settings, `agentos config reload` after a file edit) or to the
-environment fallback takes effect on the engine's next request, with no restart;
-work already in flight (an order waiting for its receipt, an allowance scan)
+`agentos config reload` after a file edit) or to the variables through the
+gateway (the desktop's Settings, the Environment screen) takes effect on the
+engine's next request, with no restart; work already in flight (an order waiting for its receipt, an allowance scan)
 finishes on the old endpoint. `trading.status` reports per chain what the engine
 has sent since the gateway started (`rpcUsage`: requests, JSON-RPC calls by
 method, failed requests; `rpc` is the configured endpoint, `read` the public

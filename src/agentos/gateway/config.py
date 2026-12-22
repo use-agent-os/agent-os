@@ -3238,8 +3238,8 @@ class TradingConfig(BaseSettings):
     # so a config file that sets it keeps loading.
     relay_base_url: str = "https://api.relay.link"
     # Chain id (as a string, TOML keys are strings) -> JSON-RPC URL override.
-    # When a chain has no entry, RPC_BASE_URL / RPC_ROBINHOOD_URL are tried
-    # before the public default.
+    # RPC_BASE_URL / RPC_ROBINHOOD_URL win over an entry here; the public
+    # default is used when a chain has neither.
     rpc_urls: dict[str, str] = Field(default_factory=dict)
     approval_threshold_usd: float = Field(default=100.0, ge=0)
     # 0 switches agent swaps off entirely; there is no "unlimited" value.

@@ -56,7 +56,8 @@ Likewise, a `.env` in the directory the gateway was started from wins over
 `~/.agentos/.env` -- except for the names below and the runtime-steering ones
 (`PYTHON*`, `ECC_BACKEND_CLASS`, `ETH_HASH_BACKEND`, `ETH_ACCOUNT_KDF`,
 `SSL_CERT_FILE`, `SSL_CERT_DIR`, `SSLKEYLOGFILE`, `REQUESTS_CA_BUNDLE`,
-`CURL_CA_BUNDLE`, `PYTHON_KEYRING_BACKEND`), which a project `.env` cannot set:
+`CURL_CA_BUNDLE`, `PYTHON_KEYRING_BACKEND`) and the wallet's RPC endpoints
+(`RPC_BASE_URL`, `RPC_ROBINHOOD_URL`), which a project `.env` cannot set:
 that directory is often writable by an agent's shell, and the values would
 land in the process that holds the wallet keys. AgentOS logs
 `env.project_env_name_ignored` for each one it skips. Put them in
@@ -100,7 +101,10 @@ runtime-steering names above are refused with `env.protected`; so is
 `env.reveal` of any secret (or uncatalogued) name, and of a hot-wallet key
 always. Your own connections -- the
 console, the desktop app, the CLI outside an agent's session -- are not
-affected. The agent's `env_set` tool still asks for your approval per write.
+affected, with one exception: the wallet's two RPC variables win over
+`trading.rpc_urls`, so, like every `trading` setting, a console tab that was
+never unlocked with `agentos console --unlock` cannot write them. The agent's
+`env_set` tool still asks for your approval per write.
 
 Tools AgentOS spawns inherit most of `os.environ`, and several AgentOS guards
 are themselves read from it, so a surface that could write these names could

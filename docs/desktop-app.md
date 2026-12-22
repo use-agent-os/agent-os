@@ -616,7 +616,9 @@ when Settings closes.
 - **Trading** carries its on/off switch in the page head and opens on a
   summary strip: the wallets, the amount above which the agent asks you, and
   the daily cap. Below: the swap route (the AgentOS DEX, with **Test
-  connection**), the networks and their RPC endpoints, the vault (where it
+  connection**), the networks and their RPC endpoints (saved as `RPC_BASE_URL`
+  and `RPC_ROBINHOOD_URL` in `~/.agentos/.env`; an empty field uses the public
+  endpoint), the vault (where it
   lives and whether it unlocks automatically or asks each time; changing that
   asks for the vault password), and the agent's limits (ask-me-above amount,
   daily cap, approval timeout, default slippage). When the gateway does not

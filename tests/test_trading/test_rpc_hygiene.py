@@ -434,6 +434,20 @@ class TestStatusUsage:
         text = json.dumps([base, robinhood])
         assert "http" not in text and CUSTOM_HOST not in text and "dummy-key" not in text
 
+    async def test_status_says_where_each_url_comes_from(
+        self, service: TradingService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def base() -> tuple[str, str]:
+            row = _chain_row(await service.status(), 8453)
+            return row["rpcSource"], row["rpcUrl"]
+
+        assert await base() == ("default", BASE.rpc_url)
+        service.config.rpc_urls = {"8453": CUSTOM_BASE}
+        assert await base() == ("config", f"https://{CUSTOM_HOST}/…")
+        monkeypatch.setenv("RPC_BASE_URL", "https://env.example/v2/dummy-key")
+        assert await base() == ("env", "https://env.example/…")
+        assert service.evm(BASE).url == "https://env.example/v2/dummy-key"
+
     async def test_a_chain_not_talked_to_yet_has_no_count(self, service: TradingService) -> None:
         status = await service.status()
         assert [c["rpcUsage"] for c in status["chains"]] == [None, None]

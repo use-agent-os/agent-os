@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Desktop: Settings > Trading > Networks saves to `RPC_BASE_URL` and
+  `RPC_ROBINHOOD_URL`.** The Base and Robinhood Chain fields show and save
+  these two variables (in `~/.agentos/.env`), which the LP skill reads too.
+  They now win over `trading.rpc_urls`: if you set both, the variable is the
+  one used. An existing `trading.rpc_urls` entry keeps working while the
+  variable is unset, and saving or clearing the field removes it.
+
+### Security
+- The wallet's two RPC variables are guarded like the `trading` settings: a
+  console tab that was never unlocked can no longer write them, a `.env` in the
+  gateway's working directory can no longer set them (put them in
+  `~/.agentos/.env`), and environment listings mask their value, since the
+  provider's key is part of the URL.
+
 ## [2026.12.22] - 2026-12-22
 
 ### Added

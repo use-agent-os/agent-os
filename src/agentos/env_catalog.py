@@ -304,6 +304,10 @@ def build_catalog(
             required=existing.required or entry.required,
         )
 
+    # An RPC URL carries its provider's key in the path, whatever the skill that
+    # declares the name says, so a listing masks it as the config view does.
+    for name in env_policy.GATEWAY_RESERVED_NAMES & catalog.keys():
+        catalog[name] = replace(catalog[name], secret=True)
     for name in sorted(present_names or set()):
         if name in catalog:
             continue
