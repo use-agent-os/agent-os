@@ -7,6 +7,9 @@
 This directory is the user-facing product documentation set. It complements the
 root release README with task-oriented guides.
 
+For repository work, see the [contributor guide](../CONTRIBUTING.md) and
+[development guides by task](../AGENTS.md#task-routing).
+
 ## Read First
 
 1. [`quickstart.md`](quickstart.md) - install, configure, run, and open the Web UI.
