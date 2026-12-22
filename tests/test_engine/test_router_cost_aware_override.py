@@ -91,7 +91,7 @@ async def test_cost_aware_override_does_not_inflate_the_complaint_upgrade(
 
     # The complaint upgrade steps up from the classified c1 -> c2, and the
     # cost-aware pass then keeps c2 (already the cheapest at/above c2).
-    # Stepping off a pre-substituted c2 would land on c3 (claude-opus-5.5).
+    # Stepping off a pre-substituted c2 would land on c3 (claude-opus-5.6).
     assert routed.metadata["routed_tier"] == "c2"
 
     extra = ctx.metadata["routing_extra"]

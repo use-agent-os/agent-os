@@ -257,7 +257,7 @@ id = "cmo"
 name = "CMO"
 description = "Owns the marketing plan and hands out the work"
 persona = "You are the CMO. Brand-first, decisive, allergic to jargon."
-model = "openrouter/anthropic/claude-sonnet-5.5"
+model = "openrouter/anthropic/claude-sonnet-5.6"
 avatar = "📣"
 
 [[roles]]

@@ -427,7 +427,7 @@ def test_interactive_onboard_prompts_router_defaults_before_persist(tmp_path, mo
     assert 'api_key = ""' in data
     assert 'api_key_env = "OPENROUTER_API_KEY"' in data
     assert 'default_tier = "c2"' in data
-    assert 'model = "anthropic/claude-sonnet-5.5"' in data
+    assert 'model = "anthropic/claude-sonnet-5.6"' in data
 
 
 def test_interactive_onboard_migration_defaults_to_all_sources_and_keeps_imported_provider(
@@ -1451,7 +1451,7 @@ def test_router_tier_overrides_edit_only_selected_tiers():
                 assert kwargs.get("default") == "openrouter"
                 return _Answer("openrouter")
             if message == "c2 model":
-                assert kwargs.get("default") == "anthropic/claude-sonnet-5.5"
+                assert kwargs.get("default") == "anthropic/claude-sonnet-5.6"
                 return _Answer("custom/reasoner")
             raise AssertionError(f"unexpected text prompt: {message}")
 

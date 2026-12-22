@@ -191,7 +191,7 @@ What to know before relying on one:
 
   A tier left behind by a provider switch (it names another provider's
   model) runs a model the CLI can: the same model when the CLI takes it
-  (`anthropic/claude-opus-5.5` runs as `claude-opus-5-5`), otherwise the
+  (`anthropic/claude-opus-5.6` runs as `claude-opus-5-6`), otherwise the
   profile's model for that tier, so `c0` stays fast and `c3` strongest. The
   chat bar's route picker shows the model that runs, and a model picked there
   is run as picked.
@@ -242,6 +242,9 @@ router profile selects bare OpenCAP model IDs across
 | `c3` | `claude-opus-5.5` | difficult planning, deep review, high-stakes synthesis |
 | `image_model` | `claude-haiku-5.5` | image attachments, screenshots, diagrams |
 
+`c2` and `c3` stay on the 5.5 models because OpenCAP's catalog does not list
+Claude Sonnet 5.6 or Opus 5.6 yet; the other gateways' profiles use them.
+
 These are OpenCAP's own defaults, not a copy of the Bankr profile — the two
 gateways publish overlapping but different catalogs. Run `agentos models list`
 against a configured OpenCAP key to see everything the gateway currently serves.
@@ -280,8 +283,8 @@ Surplus model IDs across
 | --- | --- | --- |
 | `c0` | `claude-haiku-5.5` (low thinking) | trivial chat, short rewrites, extraction |
 | `c1` | `claude-haiku-5.5` (medium thinking) | default balanced route for normal agent work |
-| `c2` | `claude-sonnet-5.5` | multi-step coding, structured reasoning, larger context |
-| `c3` | `claude-opus-5.5` | difficult planning, deep review, high-stakes synthesis |
+| `c2` | `claude-sonnet-5.6` | multi-step coding, structured reasoning, larger context |
+| `c3` | `claude-opus-5.6` | difficult planning, deep review, high-stakes synthesis |
 | `image_model` | `claude-haiku-5.5` | image attachments, screenshots, diagrams |
 
 Surplus lists `claude-haiku-5.5` with a 100K context window and a 50K output
@@ -302,7 +305,7 @@ advertised by the current live catalog:
 
 ```toml
 [llm.provider_routing]
-"claude-sonnet-5.5" = "seller-id-from-live-catalog"
+"claude-sonnet-5.6" = "seller-id-from-live-catalog"
 ```
 
 AgentOS sends this as Surplus's provider allow-list, the same shape OpenCAP

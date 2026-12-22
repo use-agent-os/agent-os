@@ -25,8 +25,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   complete reply, instead of live-editing a message that could read as cut
   off mid-sentence. Set `stream_replies = true` on the channel to keep live
   edits.
+- **The Claude defaults move to Sonnet 5.6 and Opus 5.6.** On OpenRouter,
+  Surplus and Bankr the Pilot Router's recommended c2 is Claude Sonnet 5.6 and
+  c3 is Claude Opus 5.6, at the same prices as before. c0, c1 and images stay
+  on Claude Haiku 5.5, which has no 5.6 version. OpenCAP keeps the 5.5 models
+  until its catalog lists the new ones. Tiers you set yourself, and configs
+  that already store the 5.5 models, are left alone. Direct Anthropic and
+  Claude Code sessions know the size and price of both models. Anthropic
+  offers Opus 5.6 only with 30-day data retention; an organization under zero
+  data retention should set c3 back to Claude Opus 5.5.
 
 ### Fixed
+- **A Claude session no longer gets stuck when its history was compacted.**
+  Claude 5.6 refuses earlier thinking if anything before it changed, such as
+  a compaction or a removed image. On OpenRouter and Anthropic the request is
+  now sent again without that thinking instead of failing the turn.
 - **Desktop: scrolling up in a Trade chat no longer sticks.** Once a message
   held a folded group of trade calls, the transcript redrew that group's
   header on every frame, and each redraw pulled the view back to the newest

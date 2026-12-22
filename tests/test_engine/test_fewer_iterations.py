@@ -315,7 +315,7 @@ async def test_a_model_hold_is_not_capped_by_effort_by_tier() -> None:
     )
 
     cfg = AgentOSRouterConfig(enabled=True, rollout_phase="full", auto_thinking=True)
-    target = resolve_router_control_model_target(cfg, "anthropic/claude-opus-5.5")
+    target = resolve_router_control_model_target(cfg, "anthropic/claude-opus-5.6")
     store = RouterControlHoldStore()
     store.set_hold("agent:main:effort-hold", target, evidence="use opus")
     ctx = TurnContext(

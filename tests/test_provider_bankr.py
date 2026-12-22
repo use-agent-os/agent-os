@@ -59,8 +59,8 @@ def test_default_tiers_route_through_openrouter() -> None:
     assert tiers["c0"]["provider"] == "openrouter"
     assert tiers["c0"]["model"] == "anthropic/claude-haiku-5.5"
     assert tiers["c1"]["model"] == "anthropic/claude-haiku-5.5"
-    assert tiers["c2"]["model"] == "anthropic/claude-sonnet-5.5"
-    assert tiers["c3"]["model"] == "anthropic/claude-opus-5.5"
+    assert tiers["c2"]["model"] == "anthropic/claude-sonnet-5.6"
+    assert tiers["c3"]["model"] == "anthropic/claude-opus-5.6"
     assert tiers["image_model"]["supports_image"] is True
 
 
@@ -77,8 +77,8 @@ def test_bankr_is_a_tier_profile() -> None:
     assert tiers["c0"]["provider"] == "bankr"
     assert tiers["c0"]["model"] == "claude-haiku-5.5"
     assert tiers["c1"]["model"] == "claude-haiku-5.5"
-    assert tiers["c2"]["model"] == "claude-sonnet-5.5"
-    assert tiers["c3"]["model"] == "claude-opus-5.5"
+    assert tiers["c2"]["model"] == "claude-sonnet-5.6"
+    assert tiers["c3"]["model"] == "claude-opus-5.6"
     assert tiers["image_model"]["model"] == "claude-haiku-5.5"
     assert tiers["image_model"]["supports_image"] is True
 

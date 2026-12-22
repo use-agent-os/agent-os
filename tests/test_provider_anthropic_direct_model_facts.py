@@ -19,6 +19,8 @@ from agentos.provider.model_catalog import ModelCatalog
 # Anthropic's published rates and limits (Models overview, 2026-10).
 _EXPECTED = {
     # model_id: (context_window, max_output_tokens, input $/MTok, output $/MTok)
+    "claude-opus-5-6": (1_000_000, 128_000, 4.0, 20.0),
+    "claude-sonnet-5-6": (1_000_000, 128_000, 2.0, 10.0),
     "claude-opus-5-5": (1_000_000, 128_000, 4.0, 20.0),
     "claude-sonnet-5-5": (1_000_000, 128_000, 2.0, 10.0),
     "claude-haiku-5-5": (1_000_000, 128_000, 0.10, 0.50),
@@ -64,6 +66,8 @@ def test_gateway_spellings_keep_their_own_rates() -> None:
 
 # Cache reads are not one multiple of input: 0.1x on most models, less on these.
 _CACHE_READ = {
+    "claude-opus-5-6": 0.20,
+    "claude-sonnet-5-6": 0.10,
     "claude-opus-5-5": 0.20,
     "claude-sonnet-5-5": 0.10,
     "claude-haiku-5-5": 0.01,
@@ -98,9 +102,9 @@ def test_claude_cli_is_estimated_at_anthropic_rates(model: str) -> None:
     ("spelling", "model"),
     [
         ("haiku", "claude-haiku-5-5"),
-        ("sonnet", "claude-sonnet-5-5"),
-        ("opus", "claude-opus-5-5"),
-        ("opus[1m]", "claude-opus-5-5"),
+        ("sonnet", "claude-sonnet-5-6"),
+        ("opus", "claude-opus-5-6"),
+        ("opus[1m]", "claude-opus-5-6"),
         ("fable", "claude-fable-5-2"),
         ("claude-sonnet-5-5[1m]", "claude-sonnet-5-5"),
         ("claude-haiku-5.5", "claude-haiku-5-5"),
