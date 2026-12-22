@@ -893,6 +893,13 @@ async def _handle_doctor_status(params: dict | None, ctx: RpcContext) -> dict[st
     findings = _with_config_recovery_steps(findings, config_path)
     report = build_report(findings)
     report["agentId"] = agent_id
+    from agentos.gateway.rpc.registry import RpcHandlerError
+    from agentos.gateway.rpc_plugins import plugin_inventory
+
+    try:
+        report["plugins"] = await plugin_inventory(ctx)
+    except RpcHandlerError:
+        pass
     if config_path:
         report["configPath"] = config_path
     return report

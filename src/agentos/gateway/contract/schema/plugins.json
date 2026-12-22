@@ -1,0 +1,57 @@
+{
+  "module": "plugins",
+  "methods": {
+    "plugins.list": {
+      "params": {
+        "additionalProperties": true,
+        "description": "Params of a method that reads none (any object is accepted).",
+        "properties": {},
+        "title": "NoParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "Plugin": {
+            "additionalProperties": true,
+            "properties": {
+              "name": {
+                "title": "Name",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "discovered",
+                  "duplicate",
+                  "invalid"
+                ],
+                "title": "Status",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "status"
+            ],
+            "title": "Plugin",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "plugins": {
+            "items": {
+              "$ref": "#/$defs/Plugin"
+            },
+            "title": "Plugins",
+            "type": "array"
+          }
+        },
+        "required": [
+          "plugins"
+        ],
+        "title": "PluginsResult",
+        "type": "object"
+      }
+    }
+  }
+}

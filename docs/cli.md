@@ -2757,3 +2757,15 @@ Read: [`operations.md`](operations.md#install-inventory)
 ---
 
 [Docs index](README.md) · [Product guide](../README.product.md) · [Improve this page](contributing-docs.md) · [Report a docs issue](https://github.com/use-agent-os/agent-os/issues/new?template=docs_report.yml)
+
+### Installed plugins
+
+When connected as the operator, `agentos doctor` and the `plugins.list`
+RPC list installed distributions advertising the `agentos.plugins` entry
+point group. For example, an entry point `demo = "demo:register"` needs
+a packaged `demo/agentos.plugin.toml` containing `name = "demo"`.
+Names start with a lowercase ASCII letter and allow lowercase ASCII letters,
+digits, underscores and hyphens up to 64 characters. Duplicate names are
+marked `duplicate`. Missing, unreadable, oversized (over 64 KiB) or
+mismatched manifests are marked `invalid`. The `discovered` status means
+the metadata matched. Discovery never imports or activates plugin code.
