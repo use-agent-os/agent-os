@@ -489,7 +489,10 @@ describe('the approval card', () => {
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument()
 
     await userEvent.click(both)
-    await settle()
+    // Signing can finish after several event loop turns on a busy runner.
+    await vi.waitFor(() => expect(chipOf(view.container)).toHaveTextContent('Unlocked · 15 min'), {
+      timeout: 5000,
+    })
     expect(rpc.signedCalls).toEqual(['exec.approval.resolve'])
     expect(rpc.callsTo('exec.approval.resolve')).toEqual([
       {
@@ -503,8 +506,6 @@ describe('the approval card', () => {
         unlockMaxHours: 8,
       },
     ])
-    // The answer's own `unlock` moves the chip.
-    expect(chipOf(view.container)).toHaveTextContent('Unlocked · 15 min')
   })
 
   it('offers only Allow once on an older gateway, off a browser session, or once unlocked', async () => {

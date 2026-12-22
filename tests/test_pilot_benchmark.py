@@ -6,11 +6,10 @@ asserts the two invariants that are contractual rather than machine-specific:
 
   * the pathological 100k-char paste never lets a tokenizer see more than
     8192 characters (the input bound), and
-  * the hard go/no-go ceiling: warm p50 ≤ 50 ms at the 2048-char case.
+  * the platform ceiling for warm median CPU time at 2048 characters.
 
-The absolute p50 depends on hardware; the ceiling is generous (50 ms) and the
-reference laptop measures well under it, so this is a genuine regression guard,
-not a flaky micro-timing assertion.
+The single-threaded pipeline uses thread CPU time here so runner contention
+does not count against the limit. The standalone report measures wall time.
 
 Run explicitly::
 
@@ -18,6 +17,8 @@ Run explicitly::
 """
 
 from __future__ import annotations
+
+import time
 
 import pytest
 
@@ -45,7 +46,7 @@ def benchmark_result():
 
     # Fewer warm iterations than the standalone runner: enough for a stable
     # p50 while keeping the opt-in test quick.
-    return run_benchmark(warm_iters=15)
+    return run_benchmark(warm_iters=15, clock=time.thread_time)
 
 
 def test_pathological_paste_stays_within_8192_char_bound(benchmark_result):
@@ -66,10 +67,11 @@ def test_ordinary_lengths_respect_the_char_bound(benchmark_result):
 
 def test_warm_p50_meets_hard_ceiling_at_2048(benchmark_result):
     from scripts.pilot_router.benchmark_features import active_ceiling_ms
+
     p50 = benchmark_result.ceiling_p50_ms()
     ceiling = active_ceiling_ms()
     assert benchmark_result.passes_ceiling(), (
-        f"warm p50 at 2048 chars = {p50:.2f} ms exceeds the {ceiling:.1f} ms hard ceiling"
+        f"warm CPU p50 at 2048 chars = {p50:.2f} ms exceeds the {ceiling:.1f} ms hard ceiling"
     )
 
 

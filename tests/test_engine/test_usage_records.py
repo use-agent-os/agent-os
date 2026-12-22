@@ -572,7 +572,8 @@ def test_a_writer_killed_mid_batch_leaves_flush_idle_and_the_next_row_restarts_i
     assert writer._thread is None
 
     _add(tracker)
-    assert tracker.flush_records()
+    # This flush includes SQLite setup on the restarted thread.
+    assert tracker.flush_records(timeout=30)
     assert _count(db) == 1
 
 

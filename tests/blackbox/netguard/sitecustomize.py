@@ -138,6 +138,10 @@ def _parent_alive(pid: int) -> bool:
 def _end_process() -> None:
     if sys.platform != "win32" and os.getpgid(0) == os.getpid():
         os.killpg(os.getpid(), signal.SIGKILL)
+        # On macOS the watchdog thread can return from killpg before the
+        # kernel delivers the unmaskable signal. Avoid racing it with _exit.
+        if sys.platform == "darwin":
+            signal.pause()
     os._exit(70)
 
 

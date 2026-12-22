@@ -46,6 +46,15 @@ function homeRpc() {
     })
 }
 
+// Keep cold route imports outside Testing Library's first query timeout.
+beforeAll(async () => {
+  await Promise.all([
+    import('@/web/features/home/HomePage'),
+    import('@/web/features/usage/UsagePage'),
+    import('@/web/features/inbox/InboxPage'),
+  ])
+})
+
 describe('Home', () => {
   it('keeps the other figures when one fails, and retries that one', async () => {
     const user = userEvent.setup()
@@ -891,7 +900,10 @@ describe('Inbox: finished work and scheduled runs (activity.inbox)', () => {
     renderShell('/inbox', shellRpc([sessionRow('agent:main:subagent:c1')]))
     const finished = await screen.findByRole('region', { name: /^Finished work/ })
     await user.click(within(finished).getByRole('button', { name: 'Open session' }))
-    await waitFor(() => expect(screen.queryByRole('region', { name: /^Finished work/ })).toBeNull())
+    await waitFor(
+      () => expect(screen.queryByRole('region', { name: /^Finished work/ })).toBeNull(),
+      { timeout: 5000 },
+    )
   })
 })
 

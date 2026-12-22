@@ -30,6 +30,7 @@ import atexit
 import contextlib
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -381,9 +382,21 @@ def _stop_group_posix(proc: subprocess.Popen[bytes]) -> None:
     # WNOWAIT (exit_code) sees the exit without reaping; only the last step
     # reaps. Signalling after the reap could hit a stranger's group.
     _signal_group(proc.pid, signal.SIGTERM)
-    deadline = time.monotonic() + STOP_TIMEOUT_S
-    while exit_code(proc) is None and time.monotonic() < deadline:
-        time.sleep(0.05)
+    if not hasattr(os, "waitid") and hasattr(select, "kqueue"):
+        # macOS Python 3.12 lacks waitid. Popen.poll() would reap the
+        # leader and prevent the final group signal. Observe exit instead.
+        event = select.kevent(
+            proc.pid,
+            filter=select.KQ_FILTER_PROC,
+            flags=select.KQ_EV_ADD,
+            fflags=select.KQ_NOTE_EXIT,
+        )
+        with contextlib.closing(select.kqueue()) as queue, contextlib.suppress(ProcessLookupError):
+            queue.control([event], 1, STOP_TIMEOUT_S)
+    else:
+        deadline = time.monotonic() + STOP_TIMEOUT_S
+        while exit_code(proc) is None and time.monotonic() < deadline:
+            time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
     if proc.returncode is None:  # Still unreaped, so the group id is still ours.
         # Children that outlived the gateway, and a gateway that ignored
         # SIGTERM, share its group id.
