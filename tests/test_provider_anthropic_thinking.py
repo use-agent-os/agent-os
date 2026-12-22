@@ -162,6 +162,8 @@ def test_sonnet_4_6_thinking_off_still_sends_temperature(
 @pytest.mark.parametrize(
     ("model", "mode", "accepts_effort", "accepts_sampling"),
     [
+        ("claude-opus-5-6", "adaptive", True, False),
+        ("anthropic/claude-sonnet-5.6", "adaptive", True, False),
         ("claude-opus-5-5", "adaptive", True, False),
         ("claude-opus-5.5", "adaptive", True, False),
         ("anthropic/claude-sonnet-5.5", "adaptive", True, False),

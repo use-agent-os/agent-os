@@ -28,6 +28,7 @@ from agentos.provider import (
     ContentBlockToolResult,
     ContentBlockToolUse,
     DoneEvent,
+    ErrorEvent,
     Message,
     MessageProvenance,
     ModelCapabilities,
@@ -427,3 +428,114 @@ def test_responses_input_uses_normalized_call_ids() -> None:
     output = next(item for item in items if item.get("type") == "function_call_output")
     assert OPENAI_TOOL_IDS.accepts(call["call_id"])
     assert output["call_id"] == call["call_id"]
+
+
+# ---------------------------------------------------------------------------
+# Claude's history check: thinking replayed after an earlier message changed
+# ---------------------------------------------------------------------------
+
+_BOUND_ELSEWHERE = (
+    "messages.1.content.0: Invalid `signature` in `thinking` block. "
+    "The block is bound to a different conversation. Remove the block."
+)
+
+
+def _refuse(
+    monkeypatch: pytest.MonkeyPatch,
+    module: str,
+    body: bytes,
+    *,
+    refusal: str,
+    times: int,
+) -> list[dict[str, Any]]:
+    """Answer the first *times* requests with a 400 *refusal*, the rest with *body*."""
+    captured: list[dict[str, Any]] = []
+    real_client = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content))
+        if len(captured) <= times:
+            error = {"type": "invalid_request_error", "message": refusal}
+            return httpx.Response(400, json={"type": "error", "error": error})
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    transport = httpx.MockTransport(handler)
+
+    def patched(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = transport
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(f"{module}.httpx.AsyncClient", patched)
+    return captured
+
+
+def _events(provider: Any, messages: list[Message], cfg: ChatConfig | None = None) -> list[Any]:
+    async def _go() -> list[Any]:
+        return [ev async for ev in provider.chat(messages, config=cfg or ChatConfig())]
+
+    return asyncio.run(_go())
+
+
+def test_anthropic_retries_without_thinking_bound_to_an_edited_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _refuse(
+        monkeypatch,
+        "agentos.provider.anthropic",
+        _ANTHROPIC_SSE,
+        refusal=_BOUND_ELSEWHERE,
+        times=1,
+    )
+    provider = AnthropicProvider(api_key="k", model="claude-opus-5-6")
+    history = _history(provenance_for_provider(provider))
+    events = _events(provider, history)
+
+    assert isinstance(events[-1], DoneEvent)
+    assert not [ev for ev in events if isinstance(ev, ErrorEvent)]
+    refused, retried = (_anthropic_assistant_blocks(payload) for payload in captured)
+    assert any(block["type"] == "thinking" for block in refused)
+    assert [block["type"] for block in retried if block["type"] != "text"] == ["tool_use"]
+    # Only the request is rewritten; the stored history keeps its reasoning.
+    assert isinstance(_blocks(history[1])[0], ContentBlockThinking)
+
+
+def test_openrouter_retries_without_reasoning_bound_to_an_edited_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _refuse(
+        monkeypatch,
+        "agentos.provider.openai",
+        _OPENAI_SSE,
+        refusal=_BOUND_ELSEWHERE,
+        times=1,
+    )
+    target = _openrouter("anthropic/claude-opus-5.6")
+    history = _history(provenance_for_provider(target))
+    history[1].reasoning_details = [
+        {"type": "reasoning.text", "text": "plan", "signature": "s", "format": "anthropic-v1"}
+    ]
+    events = _events(target, history, ChatConfig(model_capabilities=_OPENROUTER_CAPS))
+
+    assert isinstance(events[-1], DoneEvent)
+    refused, retried = captured
+    assert "reasoning_details" in _assistant_payloads(refused)[0]
+    assert "reasoning_details" not in _assistant_payloads(retried)[0]
+    assert _assistant_payloads(retried)[0]["tool_calls"]
+
+
+@pytest.mark.parametrize(
+    ("refusal", "requests"),
+    [(_BOUND_ELSEWHERE, 2), ("max_tokens: too large", 1)],
+    ids=["refused-again", "another-400"],
+)
+def test_history_check_retry_happens_once_and_only_for_that_error(
+    monkeypatch: pytest.MonkeyPatch, refusal: str, requests: int
+) -> None:
+    captured = _refuse(
+        monkeypatch, "agentos.provider.anthropic", _ANTHROPIC_SSE, refusal=refusal, times=9
+    )
+    provider = AnthropicProvider(api_key="k", model="claude-opus-5-6")
+    events = _events(provider, _history(provenance_for_provider(provider)))
+
+    assert len(captured) == requests
+    assert [ev.code for ev in events if isinstance(ev, ErrorEvent)] == ["400"]

@@ -421,6 +421,40 @@ MODEL_FACTS: tuple[ModelFacts, ...] = (
         price=PriceFacts(5.0, 25.0),
     ),
     ModelFacts(
+        "claude-opus-5.6",
+        max_output_tokens=128_000,
+        context_window=1_000_000,
+        price=PriceFacts(4.0, 20.0, cached_input_per_m=0.2),
+        note=(
+            "Anthropic's published rate, as the Surplus catalog lists it on "
+            "2026-12-22; Bankr's rate was not checked."
+        ),
+    ),
+    ModelFacts(
+        "anthropic/claude-opus-5.6",
+        max_output_tokens=128_000,
+        context_window=1_000_000,
+        price=PriceFacts(4.0, 20.0, cached_input_per_m=0.2),
+    ),
+    ModelFacts(
+        "claude-sonnet-5.6",
+        max_output_tokens=128_000,
+        context_window=1_000_000,
+        price=PriceFacts(2.0, 10.0, cached_input_per_m=0.1),
+        note=(
+            "Anthropic's published rate, as the Surplus catalog lists it on "
+            "2026-12-22; Bankr's rate was not checked. Vision-capable upstream; "
+            "supports_image stays False because it is the gateways' c2 text "
+            "default (see deepseek-v4.1-flash)."
+        ),
+    ),
+    ModelFacts(
+        "anthropic/claude-sonnet-5.6",
+        max_output_tokens=128_000,
+        context_window=1_000_000,
+        price=PriceFacts(2.0, 10.0, cached_input_per_m=0.1),
+    ),
+    ModelFacts(
         "claude-opus-5.5",
         max_output_tokens=128_000,
         context_window=1_000_000,
@@ -802,7 +836,9 @@ def _anthropic_price(model_id: str, inp: float, outp: float, cached: float) -> P
 
 
 #: The Anthropic Messages API catalog, newest first; the first entry is the
-#: model the Settings "Test key" check tries. Ids are hyphenated
+#: model the Settings "Test key" check tries. That is Sonnet 5.6 and not Opus
+#: 5.6, which refuses organizations under zero data retention, so a working key
+#: would fail the check there. Ids are hyphenated
 #: (``claude-opus-5-5``); the gateways' dotted spellings above are not accepted
 #: there. Without this table a direct Claude session fell back to a 200K window,
 #: a 16K output cap and gateway or default prices.
@@ -815,6 +851,8 @@ ANTHROPIC_MESSAGES_MODELS: tuple[VendorModel, ...] = tuple(
         price=_anthropic_price(model_id, inp, outp, cached),
     )
     for model_id, name, out, ctx, inp, outp, cached in (
+        ("claude-sonnet-5-6", "Claude Sonnet 5.6", 128_000, 1_000_000, 2.0, 10.0, 0.10),
+        ("claude-opus-5-6", "Claude Opus 5.6", 128_000, 1_000_000, 4.0, 20.0, 0.20),
         ("claude-opus-5-5", "Claude Opus 5.5", 128_000, 1_000_000, 4.0, 20.0, 0.20),
         ("claude-sonnet-5-5", "Claude Sonnet 5.5", 128_000, 1_000_000, 2.0, 10.0, 0.10),
         ("claude-haiku-5-5", "Claude Haiku 5.5", 128_000, 1_000_000, 0.10, 0.50, 0.01),
@@ -843,9 +881,9 @@ VENDOR_MODELS: dict[str, tuple[VendorModel, ...]] = {
 #: ``default`` is left out: it depends on the account's plan.
 _CLAUDE_CLI_ALIASES: dict[str, str] = {
     "haiku": "claude-haiku-5-5",
-    "sonnet": "claude-sonnet-5-5",
-    "opus": "claude-opus-5-5",
-    "opusplan": "claude-opus-5-5",
+    "sonnet": "claude-sonnet-5-6",
+    "opus": "claude-opus-5-6",
+    "opusplan": "claude-opus-5-6",
     "fable": "claude-fable-5-2",
 }
 

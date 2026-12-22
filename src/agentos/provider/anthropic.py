@@ -15,7 +15,12 @@ from agentos.execution_status import derive_is_error
 from agentos.model_registry import ANTHROPIC_MESSAGES_MODELS
 
 from .error_body import read_bounded_body, summarize_error_body
-from .replay import prepare_replay, provenance_for_provider
+from .replay import (
+    is_history_binding_error,
+    prepare_replay,
+    provenance_for_provider,
+    without_signed_reasoning,
+)
 from .request_proof import (
     ProviderRequestBudgetExceededError,
     prove_provider_payload_from_env,
@@ -450,7 +455,7 @@ def claude_capabilities(model: str) -> ClaudeCapabilities:
 
     Rules (Anthropic API, checked 2026-10):
 
-    - Opus 4.7 / 4.8, every 5.x (Opus 5 / 5.5, Sonnet 5 / 5.5), Fable and
+    - Opus 4.7 / 4.8, every 5.x (Opus and Sonnet 5 / 5.5 / 5.6), Fable and
       Mythos: ``thinking: {"type": "adaptive"}``; ``budget_tokens`` is a 400.
       Depth is ``output_config.effort`` (``low`` .. ``xhigh`` / ``max``).
       Non-default ``temperature`` / ``top_p`` / ``top_k`` are a 400. Thinking
@@ -822,6 +827,13 @@ class AnthropicProvider:
                     # agent's context. A gateway's HTML block page there
                     # costs tokens and tells the model nothing.
                     body = await read_bounded_body(response)
+                    if is_history_binding_error(response.status_code, body):
+                        unsigned = without_signed_reasoning(messages)
+                        if unsigned is not messages:
+                            log.info("provider.replayed_reasoning_dropped", model=self._model)
+                            async for retried in self._stream(unsigned, tools, cfg):
+                                yield retried
+                            return
                     if request_has_document:
                         _increment_document_block_rejected(str(response.status_code))
                     detail = summarize_error_body(body) or "empty response body"

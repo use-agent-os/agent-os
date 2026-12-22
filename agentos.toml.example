@@ -203,8 +203,8 @@ base_url = "https://openrouter.ai/api/v1"
 # OpenRouter: pin namespaced model IDs to a preferred upstream provider.
 # [llm.provider_routing]
 # "anthropic/claude-haiku-5.5" = "anthropic"
-# "anthropic/claude-sonnet-5.5" = "anthropic"
-# "anthropic/claude-opus-5.5" = "anthropic"
+# "anthropic/claude-sonnet-5.6" = "anthropic"
+# "anthropic/claude-opus-5.6" = "anthropic"
 #
 # OpenCAP and Surplus use bare model IDs and send values as a provider/seller
 # allow-list. Check
@@ -526,14 +526,14 @@ thinking_level = "medium"
 
 [agentos_router.tiers.c2]
 provider = "openrouter"
-model = "anthropic/claude-sonnet-5.5"
+model = "anthropic/claude-sonnet-5.6"
 description = "Stronger text route for multi-step coding, structured reasoning, larger context synthesis, and harder analysis"
 supports_image = false
 thinking_level = "high"
 
 [agentos_router.tiers.c3]
 provider = "openrouter"
-model = "anthropic/claude-opus-5.5"
+model = "anthropic/claude-opus-5.6"
 description = "Highest-quality text reasoning route for difficult planning, deep review, complex debugging, and high-stakes synthesis"
 supports_image = false
 thinking_level = "high"

@@ -82,8 +82,8 @@ def test_surplus_router_profile_contract() -> None:
     assert {tier["provider"] for tier in tiers.values()} == {"surplus"}
     assert tiers["c0"]["model"] == "claude-haiku-5.5"
     assert tiers["c1"]["model"] == "claude-haiku-5.5"
-    assert tiers["c2"]["model"] == "claude-sonnet-5.5"
-    assert tiers["c3"]["model"] == "claude-opus-5.5"
+    assert tiers["c2"]["model"] == "claude-sonnet-5.6"
+    assert tiers["c3"]["model"] == "claude-opus-5.6"
     assert tiers["image_model"]["model"] == "claude-haiku-5.5"
     assert tiers["image_model"]["supports_image"] is True
     assert tiers["image_model"]["image_only"] is True
@@ -121,8 +121,8 @@ def test_surplus_tier_models_are_all_served_by_the_live_catalog() -> None:
         "glm-5.3",
         "glm-5.3-flash",
         "claude-opus-5",
-        "claude-opus-5.5",
-        "claude-sonnet-5.5",
+        "claude-opus-5.6",
+        "claude-sonnet-5.6",
         "claude-haiku-5.5",
         "claude-sonnet-5",
         "gemini-3.1-pro",
