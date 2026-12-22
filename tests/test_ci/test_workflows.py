@@ -142,6 +142,11 @@ def test_ci_change_classifier_allows_root_and_docs_markdown_only(tmp_path: Path)
             "README.md",
             "CHANGELOG.md",
             "docs/features/skills.md",
+            "AGENTS.md",
+            "CLAUDE.md",
+            "frontend/AGENTS.md",
+            "desktop/AGENTS.md",
+            "tests/AGENTS.md",
             ".github/pull_request_template.md",
         ],
     )
@@ -180,6 +185,13 @@ def test_ci_change_classifier_accepts_crlf_changed_files(tmp_path: Path) -> None
 
     assert outputs["docs_only"] == "true"
     assert outputs["runtime_changed"] == "false"
+
+
+def test_contributor_guide_does_not_mask_code_changes(tmp_path: Path) -> None:
+    outputs = _classify_changed_files(tmp_path, ["frontend/AGENTS.md", "frontend/src/lib/api.ts"])
+    assert outputs["docs_only"] == "false"
+    assert outputs["frontend_changed"] == "true"
+    assert outputs["desktop_changed"] == "true"
 
 
 def test_ci_change_classifier_treats_runtime_markdown_as_runtime(tmp_path: Path) -> None:
