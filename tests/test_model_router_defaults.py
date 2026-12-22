@@ -60,9 +60,9 @@ def test_agentos_router_defaults_match_runtime_router_config() -> None:
     assert cfg.tiers["c0"]["thinking_level"] == "low"
     assert cfg.tiers["c1"]["model"] == "anthropic/claude-haiku-5.5"
     assert cfg.tiers["c1"]["thinking_level"] == "medium"
-    assert cfg.tiers["c2"]["model"] == "anthropic/claude-sonnet-5.5"
+    assert cfg.tiers["c2"]["model"] == "anthropic/claude-sonnet-5.6"
     assert cfg.tiers["c2"]["thinking_level"] == "high"
-    assert cfg.tiers["c3"]["model"] == "anthropic/claude-opus-5.5"
+    assert cfg.tiers["c3"]["model"] == "anthropic/claude-opus-5.6"
     assert cfg.tiers["c3"]["thinking_level"] == "high"
     assert cfg.tiers["image_model"]["model"] == "anthropic/claude-haiku-5.5"
     assert cfg.tiers["image_model"]["supports_image"] is True

@@ -44,26 +44,11 @@ whose work is included.
 
 ## Default Checks
 
-Install development dependencies:
-
-```sh
-uv sync --extra dev --extra recommended
-```
-
-Run the quality gate before opening a pull request:
-
-```sh
-python scripts/build_control_ui.py build
-npm --prefix frontend run check
-uv run ruff check src tests
-uv run mypy src/agentos --show-error-codes
-uv run pytest -q
-uv build --wheel
-```
-
-Node.js 22 or newer is required for source installs and release-artifact
-builds. Python-only inner-loop tests do not need Node, but the final wheel gate
-does because the wheel must contain a freshly verified Control UI bundle.
+Follow the [development checks](docs/development/quality-gates.md) for setup,
+the ordered pre-commit and PR gate, desktop checks and CI shard reproduction.
+Use the [task routing table](AGENTS.md#task-routing) for subsystem rules.
+Python-only iteration does not require Node. Building a wheel requires a
+freshly verified Control UI bundle.
 
 Default tests must be offline, deterministic, credential-free, and safe for
 forks. Do not add network, provider, browser, or channel requirements to the

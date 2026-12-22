@@ -75,6 +75,8 @@ def test_openrouter_runtime_uses_default_provider_routing() -> None:
 
     assert runtime.provider_routing == {
         "anthropic/claude-haiku-5.5": "anthropic",
+        "anthropic/claude-sonnet-5.6": "anthropic",
+        "anthropic/claude-opus-5.6": "anthropic",
         "anthropic/claude-sonnet-5.5": "anthropic",
         "deepseek/deepseek-v4-flash": "deepseek",
         "minimax/minimax-m3": "minimax",

@@ -49,7 +49,7 @@ async def test_router_control_set_hold_writes_store_and_requests_replay() -> Non
     assert result.terminates_turn is True
     assert payload["accepted"] is True
     assert payload["target_tier"] == "c3"
-    assert payload["target_model"] == "anthropic/claude-opus-5.5"
+    assert payload["target_model"] == "anthropic/claude-opus-5.6"
     assert payload["replay_required"] is True
     hold = ctx.router_control_hold_store.get_valid(ctx.session_key or "")
     assert hold is not None

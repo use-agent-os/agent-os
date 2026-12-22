@@ -1111,7 +1111,7 @@ def _bankr_tiers() -> dict:
         ),
         "c2": _tier(
             provider="bankr",
-            model="claude-sonnet-5.5",
+            model="claude-sonnet-5.6",
             description=(
                 "stronger text model for multi-step coding, structured reasoning, larger context "
                 "synthesis, and harder analysis"
@@ -1120,7 +1120,7 @@ def _bankr_tiers() -> dict:
         ),
         "c3": _tier(
             provider="bankr",
-            model="claude-opus-5.5",
+            model="claude-opus-5.6",
             description=(
                 "Highest-quality text reasoning model for difficult planning, deep review, complex "
                 "debugging, and high-stakes synthesis"
@@ -1148,6 +1148,9 @@ def _opencap_tiers() -> dict:
     exposes a public catalog we can check a default against -- so a model that is
     current on one is not automatically current on the other, and cloning the
     table made OpenCAP silently inherit Bankr's release cadence.
+
+    c2 and c3 stay on Claude Sonnet 5.5 and Opus 5.5: the live catalog did not
+    list the 5.6 models on 2026-12-22, when the other gateways moved to them.
 
     Safety-sensitive models such as ``oc-uncensored-1.0`` remain available as
     explicit user overrides, but are never selected by the recommended profile.
@@ -1235,7 +1238,7 @@ def _surplus_tiers() -> dict:
         ),
         "c2": _tier(
             provider="surplus",
-            model="claude-sonnet-5.5",
+            model="claude-sonnet-5.6",
             description=(
                 "stronger text model for multi-step coding, structured reasoning, larger context "
                 "synthesis, and harder analysis"
@@ -1244,7 +1247,7 @@ def _surplus_tiers() -> dict:
         ),
         "c3": _tier(
             provider="surplus",
-            model="claude-opus-5.5",
+            model="claude-opus-5.6",
             description=(
                 "Highest-quality text reasoning model for difficult planning, deep review, complex "
                 "debugging, and high-stakes synthesis"
@@ -1287,7 +1290,7 @@ def _openrouter_tiers() -> dict:
         ),
         "c2": _tier(
             provider="openrouter",
-            model="anthropic/claude-sonnet-5.5",
+            model="anthropic/claude-sonnet-5.6",
             description=(
                 "stronger text model for multi-step coding, structured reasoning, larger context "
                 "synthesis, and harder analysis"
@@ -1296,7 +1299,7 @@ def _openrouter_tiers() -> dict:
         ),
         "c3": _tier(
             provider="openrouter",
-            model="anthropic/claude-opus-5.5",
+            model="anthropic/claude-opus-5.6",
             description=(
                 "Highest-quality text reasoning model for difficult planning, deep review, complex "
                 "debugging, and high-stakes synthesis"

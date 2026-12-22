@@ -48,11 +48,13 @@ from agentos.provider.types import (
 
 __all__ = [
     "ToolIdFormat",
+    "is_history_binding_error",
     "model_api_family",
     "prepare_replay",
     "provenance_for_provider",
     "same_origin",
     "tool_id_format_for",
+    "without_signed_reasoning",
 ]
 
 # Vendor prefix of a routed model id (``anthropic/claude-...``) -> family.
@@ -273,6 +275,57 @@ def _foreign_assistant_view(
         if not dropped_thinking:
             return None
         blocks = [ContentBlockText(text="\n\n".join(dropped_thinking))]
+    return message.model_copy(update={"content": blocks, "reasoning_details": None})
+
+
+#: Claude's 400 for a thinking block replayed after an earlier part of its
+#: conversation changed (compaction, a stripped image, another system prompt).
+_HISTORY_BINDING_ERROR = "bound to a different conversation"
+
+
+def is_history_binding_error(status_code: int, body: bytes | str) -> bool:
+    """Whether Claude refused replayed thinking because the history changed.
+
+    Claude 5.6 checks this on every account. The same request fails again, so
+    the caller retries with :func:`without_signed_reasoning`.
+    """
+    if status_code != 400:
+        return False
+    text = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else body
+    return _HISTORY_BINDING_ERROR in text
+
+
+def without_signed_reasoning(messages: list[Message]) -> list[Message]:
+    """*messages* with all signed reasoning removed; the same list if none was."""
+    out: list[Message] = []
+    changed = False
+    for message in messages:
+        view: Message | None = message
+        if message.role == "assistant":
+            has_blocks = isinstance(message.content, list) and any(
+                isinstance(block, _REASONING_BLOCKS) for block in message.content
+            )
+            if has_blocks or message.reasoning_details is not None:
+                view = _without_reasoning(message)
+                changed = True
+        if view is not None:
+            out.append(view)
+    return out if changed else messages
+
+
+def _without_reasoning(message: Message) -> Message | None:
+    if isinstance(message.content, str):
+        return message.model_copy(update={"reasoning_details": None})
+    blocks: list[Any] = [b for b in message.content if not isinstance(b, _REASONING_BLOCKS)]
+    if not blocks:
+        text = "\n\n".join(
+            b.thinking
+            for b in message.content
+            if isinstance(b, ContentBlockThinking) and b.thinking.strip()
+        )
+        if not text:
+            return None
+        blocks = [ContentBlockText(text=text)]
     return message.model_copy(update={"content": blocks, "reasoning_details": None})
 
 

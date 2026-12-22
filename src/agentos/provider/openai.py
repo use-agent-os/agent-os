@@ -26,7 +26,12 @@ from .error_body import read_bounded_body, summarize_error_body
 from .openrouter_attribution import openrouter_app_headers
 from .protocol import ProviderConnectionConfig, ProviderMetadata
 from .reasoning import ThinkTagStreamSplitter
-from .replay import prepare_replay, provenance_for_provider
+from .replay import (
+    is_history_binding_error,
+    prepare_replay,
+    provenance_for_provider,
+    without_signed_reasoning,
+)
 from .request_proof import (
     ProviderRequestBudgetExceededError,
     prove_provider_payload_from_env,
@@ -1539,6 +1544,13 @@ class OpenAIProvider:
             ) as response:
                 if response.status_code != 200:
                     body = await read_bounded_body(response)
+                    if is_history_binding_error(response.status_code, body):
+                        unsigned = without_signed_reasoning(messages)
+                        if unsigned is not messages:
+                            log.info("provider.replayed_reasoning_dropped", model=self._model)
+                            async for retried in self._stream(unsigned, tools, cfg):
+                                yield retried
+                            return
                     message = _format_chat_http_error(
                         self._provider_kind,
                         response.status_code,

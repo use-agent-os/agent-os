@@ -8,10 +8,12 @@ from typing import Any
 
 OPENROUTER_DEFAULT_PROVIDER_ROUTING = {
     "anthropic/claude-haiku-5.5": "anthropic",
-    "anthropic/claude-sonnet-5.5": "anthropic",
-    "anthropic/claude-opus-5.5": "anthropic",
+    "anthropic/claude-sonnet-5.6": "anthropic",
+    "anthropic/claude-opus-5.6": "anthropic",
     # Prior tier defaults — kept pinned for configs written before the
     # current defaults; existing installs keep using these ids.
+    "anthropic/claude-sonnet-5.5": "anthropic",
+    "anthropic/claude-opus-5.5": "anthropic",
     "deepseek/deepseek-v4-flash": "deepseek",
     "minimax/minimax-m3": "minimax",
     "z-ai/glm-5.3": "z-ai",

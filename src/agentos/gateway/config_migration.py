@@ -97,9 +97,9 @@ LEGACY_GATEWAY_MODEL_IDS: dict[str, str] = {
     "virtuals/minimax-m3": "claude-haiku-5.5",
     "virtuals/deepseek-v4-flash": "deepseek-v4-flash",
     "virtuals/qwen3.7-max": "qwen3.7-max",
-    "virtuals/claude-opus-4.8": "claude-opus-5.5",
+    "virtuals/claude-opus-4.8": "claude-opus-5.6",
     "virtuals/kimi-k2.6": "claude-haiku-5.5",
-    "claude-opus-4.8": "claude-opus-5.5",
+    "claude-opus-4.8": "claude-opus-5.6",
 }
 
 # Prior OpenRouter tier defaults, mapped to the defaults that replaced them.
@@ -108,9 +108,9 @@ LEGACY_GATEWAY_MODEL_IDS: dict[str, str] = {
 # "virtuals/kimi-k2.6" got when its gateway default was replaced.
 LEGACY_OPENROUTER_MODEL_IDS: dict[str, str] = {
     "deepseek/deepseek-v4-pro": "anthropic/claude-haiku-5.5",
-    "z-ai/glm-5.1": "anthropic/claude-sonnet-5.5",
-    "anthropic/claude-opus-4.7": "anthropic/claude-opus-5.5",
-    "anthropic/claude-opus-4.8": "anthropic/claude-opus-5.5",
+    "z-ai/glm-5.1": "anthropic/claude-sonnet-5.6",
+    "anthropic/claude-opus-4.7": "anthropic/claude-opus-5.6",
+    "anthropic/claude-opus-4.8": "anthropic/claude-opus-5.6",
     "moonshotai/kimi-k2.6": "anthropic/claude-haiku-5.5",
 }
 

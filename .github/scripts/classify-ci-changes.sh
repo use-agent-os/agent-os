@@ -98,6 +98,9 @@ while IFS= read -r path || [[ -n "${path}" ]]; do
       mark_test_changed
       mark_release_changed
       ;;
+    # Only contributor guides. Runtime AGENTS.md templates must still run tests.
+    AGENTS.md | CLAUDE.md | frontend/AGENTS.md | desktop/AGENTS.md | tests/AGENTS.md)
+      ;;
     tests/*)
       mark_test_changed
       ;;
