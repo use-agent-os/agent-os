@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
-from agentos.gateway.contract.spec import MethodSpec
+from agentos.gateway.contract.spec import MethodSpec, WireModel
 
-SPECS: dict[str, MethodSpec] = {}
+
+class DeviceSessionParams(WireModel):
+    rotate: bool = False
+
+
+class DeviceSessionResult(WireModel):
+    session: str
+    expiresAt: int  # noqa: N815 - wire name
+    header: str
+
+
+SPECS: dict[str, MethodSpec] = {
+    "devices.session.create": MethodSpec(params=DeviceSessionParams, result=DeviceSessionResult)
+}
 
 PENDING: frozenset[str] = frozenset(
     {
@@ -13,6 +26,5 @@ PENDING: frozenset[str] = frozenset(
         "devices.list",
         "devices.pair.mint",
         "devices.revoke",
-        "devices.session.create",
     }
 )

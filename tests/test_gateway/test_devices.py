@@ -626,6 +626,35 @@ async def test_a_device_in_an_exec_window_is_an_agent_until_the_vault_unlocks(
                 assert hello["auth"]["operator"]["proved"] is True
 
 
+async def test_rotation_only_invalidates_sessions_of_the_signing_device(paired: Any) -> None:
+    from agentos.gateway.rpc_devices import _devices_session_create
+
+    registry, _, device, _ = paired
+    ctx = RpcContext(
+        conn_id="device",
+        access=AccessContext(
+            surface=ConnectionSurface.CONTROL,
+            admitted=True,
+            credential_verified=True,
+            operator_via="device",
+            device_id=device.device_id,
+            device_signed=True,
+        ),
+    )
+    other, _ = registry.sessions.mint("another-device")
+    first = await _devices_session_create({}, ctx)
+    second = await _devices_session_create({"rotate": False}, ctx)
+    with pytest.raises(ValueError, match="boolean"):
+        await _devices_session_create({"rotate": "false"}, ctx)
+    assert registry.sessions.resolve(first["session"]) == device.device_id
+    assert registry.sessions.resolve(second["session"]) == device.device_id
+    fresh = await _devices_session_create({"rotate": True, "deviceId": "another-device"}, ctx)
+    assert registry.sessions.resolve(first["session"]) is None
+    assert registry.sessions.resolve(second["session"]) is None
+    assert registry.sessions.resolve(other) == "another-device"
+    assert registry.sessions.resolve(fresh["session"]) == device.device_id
+
+
 async def test_a_session_carries_the_device_over_http_and_ends_with_it(paired: Any) -> None:
     from agentos.gateway.websocket import revoke_device
 
