@@ -147,6 +147,7 @@ Bundled user-facing skills include:
 - `html-to-pdf`
 - `multi-search-engine`
 - `weather`
+- `x_api`
 - `tmux`
 - `sub-agent`
 

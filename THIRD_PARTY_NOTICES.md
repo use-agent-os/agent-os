@@ -324,6 +324,7 @@ are released under AgentOS's repository license (Apache-2.0; see `LICENSE`):
 - `token-burner`
 - `wallet-trading`
 - `weather`
+- `x_api`
 - `xlsx`
 - `advanced-dubbing-studio`
 - `music-and-singing-studio`

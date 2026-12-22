@@ -21,7 +21,9 @@ and `web_fetch`.
 - **Not model-agnostic.** Only xAI has access to X's post index. Your agent can
   run on any provider — the tool makes its own call to xAI regardless.
 - **Not the X developer platform.** `developer.x.com` sells access to the X API
-  (raw posts, writes) and bills separately. This tool talks to `x.ai`.
+  (raw posts, writes) and bills separately. This tool talks to `x.ai`. To read
+  the posts themselves with an X API key, use the bundled
+  [`x_api` skill](features/skills.md#reading-x-with-an-x-api-key).
 
 ## Credentials
 

@@ -186,6 +186,30 @@ sandbox when the skill is viewed, which is how a script running there can
 read its own key. AgentOS's own provider credentials are refused to hub and
 local skills; a bundled skill may declare them.
 
+## Reading X with an X API Key
+
+The bundled `x_api` skill reads posts through the official X API v2: posts by
+link (long posts and Articles in full), timelines, mentions, threads, quotes,
+lists, search and counts. It is read-only and separate from the
+[`x_search` tool](../x-search.md), which asks xAI for a synthesized answer and
+uses `XAI_API_KEY`.
+
+The agent is offered the skill once `X_API_KEY` holds an app's Bearer Token
+from the [X Developer Console](https://console.x.com):
+
+```sh
+agentos env set X_API_KEY
+```
+
+If you only have the app's API Key and secret, set them as `X_API_KEY` and
+`X_API_KEY_SECRET`; the skill exchanges the pair for a token.
+
+X bills your developer account for every post and account returned, and this
+spend does not appear in `agentos cost`. Each call fetches 10 posts unless
+asked for more, `--max-posts` and `--max-cost` are hard ceilings, and
+`--dry-run` prices a call without making it. A spending limit in the Developer
+Console protects you across calls.
+
 ## How a Skill Reaches Its Own Scripts
 
 A `SKILL.md` is written before anyone knows where it will be installed or which
