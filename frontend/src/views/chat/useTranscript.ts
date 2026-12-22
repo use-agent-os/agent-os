@@ -1048,7 +1048,8 @@ export function useTranscript(opts: {
 
   // streaming follows the tail only while the reader is
   // already near it. Passive scroll tracking lets a manual upward scroll pause
-  // auto-follow until the reader returns within the legacy 60px threshold.
+  // auto-follow until the reader returns within the legacy 60px threshold; a
+  // wheel up pauses it at once, however short the tick.
   useEffect(() => {
     const thread = containerRef.current
     if (!thread) return
@@ -1056,9 +1057,14 @@ export function useTranscript(opts: {
       controller.updateAutoScrollFromThread()
       syncPinnedToTail()
     }
+    const onWheel = (e: WheelEvent) => controller.pauseAutoScrollForWheel(e)
     thread.addEventListener('scroll', onScroll, { passive: true })
+    thread.addEventListener('wheel', onWheel, { passive: true })
     onScroll()
-    return () => thread.removeEventListener('scroll', onScroll)
+    return () => {
+      thread.removeEventListener('scroll', onScroll)
+      thread.removeEventListener('wheel', onWheel)
+    }
   }, [controller, syncPinnedToTail])
 
   // Tail following used to be driven ONLY by the render seams that append rows

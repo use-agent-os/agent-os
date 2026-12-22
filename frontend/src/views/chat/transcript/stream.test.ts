@@ -282,6 +282,66 @@ describe('tail following', () => {
     controller.scrollToBottom()
     expect(thread.scrollTop).toBe(1000)
   })
+
+  describe('a wheel tick up inside the follow gap', () => {
+    function paused() {
+      const thread = tailThread(1000, 400)
+      const controller = createStreamController({ current: thread })
+      thread.scrollTop = 600
+      controller.updateAutoScrollFromThread()
+      controller.pauseAutoScrollForWheel(new WheelEvent('wheel', { deltaY: -20 }))
+      return { thread, controller }
+    }
+
+    it('pauses following at once, and stays paused while the reader moves up', () => {
+      const { thread, controller } = paused()
+      expect(controller.isAutoScrollEnabled()).toBe(false)
+      thread.scrollTop = 580
+      controller.updateAutoScrollFromThread()
+      expect(controller.isAutoScrollEnabled()).toBe(false)
+    })
+
+    it('outlives the scroll event of a pin made just before it', () => {
+      const { controller } = paused()
+      controller.updateAutoScrollFromThread()
+      expect(controller.isAutoScrollEnabled()).toBe(false)
+    })
+
+    it('resumes when the reader comes back down, or something returns to the tail', () => {
+      const { thread, controller } = paused()
+      thread.scrollTop = 560
+      controller.updateAutoScrollFromThread()
+      thread.scrollTop = 580
+      controller.updateAutoScrollFromThread()
+      expect(controller.isAutoScrollEnabled()).toBe(true)
+
+      const other = paused().controller
+      other.scrollToBottom()
+      expect(other.isAutoScrollEnabled()).toBe(true)
+    })
+
+    it('ignores a wheel that does not move the transcript up', () => {
+      const thread = tailThread(1000, 400)
+      const inner = document.createElement('pre')
+      thread.appendChild(inner)
+      const controller = createStreamController({ current: thread })
+      thread.scrollTop = 600
+      thread.addEventListener('wheel', (e) => controller.pauseAutoScrollForWheel(e))
+      const wheel = (init: WheelEventInit) =>
+        inner.dispatchEvent(new WheelEvent('wheel', { bubbles: true, ...init }))
+
+      wheel({ deltaY: 20 })
+      wheel({ deltaY: -20, ctrlKey: true })
+      // A block with its own scroll takes the wheel until it reaches its top.
+      inner.style.overflowY = 'auto'
+      inner.scrollTop = 30
+      wheel({ deltaY: -20 })
+      expect(controller.isAutoScrollEnabled()).toBe(true)
+      inner.scrollTop = 0
+      wheel({ deltaY: -20 })
+      expect(controller.isAutoScrollEnabled()).toBe(false)
+    })
+  })
 })
 
 describe('mid-turn steering in the live view', () => {

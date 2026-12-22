@@ -542,6 +542,8 @@ export function createStreamController(
   let _lastVisibleStreamEvent = ''
   let _streamBubble: HTMLElement | null = null
   let _autoScroll = true
+  /** The last scrollTop seen or set, to tell the reader coming back down from one going up. */
+  let _lastScrollTop = 0
 
   // the sticky web_search provider label for the running/settled
   // tool-card badge. Owned here so the tool renderer and the streaming path
@@ -1538,6 +1540,8 @@ export function createStreamController(
     // positions the completed transcript once and exposes it.
     if (th && th.dataset.historyReady !== 'false') {
       th.scrollTop = th.scrollHeight
+      _autoScroll = true
+      _lastScrollTop = th.scrollTop
     }
   }
 
@@ -1545,10 +1549,32 @@ export function createStreamController(
     // a manual scroll away from the tail pauses following;
     // returning within 60px resumes it. This prevents streaming deltas from
     // fighting a user who has moved up to read an earlier part of the answer.
+    // Once paused, only a move down resumes: the first ticks up are still
+    // inside the 60px (see `pauseAutoScrollForWheel`).
     const th = thread()
     if (!th) return
     const gap = th.scrollHeight - th.scrollTop - th.clientHeight
-    _autoScroll = gap < AUTO_SCROLL_BOTTOM_GAP_PX
+    const movedDown = th.scrollTop > _lastScrollTop
+    _lastScrollTop = th.scrollTop
+    if (gap >= AUTO_SCROLL_BOTTOM_GAP_PX) _autoScroll = false
+    else if (movedDown) _autoScroll = true
+  }
+
+  /**
+   * A wheel up pauses following the moment it happens. Judged by distance
+   * alone, a tick shorter than the 60px gap still counted as following, so the
+   * next change to the transcript pinned it back to the tail and a slow scroll
+   * up never got away.
+   */
+  function pauseAutoScrollForWheel(e: WheelEvent): void {
+    const th = thread()
+    if (!th || e.deltaY >= 0 || e.ctrlKey || th.scrollTop <= 0) return
+    // A block with its own scroll takes the wheel until it reaches its top.
+    let node = e.target instanceof Element ? e.target : null
+    for (; node && node !== th; node = node.parentElement) {
+      if (node.scrollTop > 0) return
+    }
+    _autoScroll = false
   }
 
   /**
@@ -1710,6 +1736,7 @@ export function createStreamController(
     // scroll
     scrollToBottom,
     updateAutoScrollFromThread,
+    pauseAutoScrollForWheel,
     resetAutoScroll,
     isAutoScrollEnabled: () => _autoScroll,
     // tool activity + subagent disclosure (Task 4 — tools.ts)
