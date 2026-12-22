@@ -54,7 +54,7 @@ Rules that prevent broken commands:
 
 ```sh
 agentos onboard              # first-run setup wizard (or: agentos init, agentos configure)
-agentos doctor               # diagnose readiness, print recovery steps
+agentos doctor               # diagnose readiness, print recovery steps and list discovered plugins as operator
 agentos gateway run          # gateway + Web UI, foreground (default port 18791)
 agentos chat                 # interactive terminal chat
 agentos agent -m "..."       # one-shot, automation-friendly agent turn

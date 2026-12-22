@@ -31,6 +31,7 @@ import type { NodesMethods } from './nodes.generated'
 import type { OnboardingMethods } from './onboarding.generated'
 import type { OperatorMethods } from './operator.generated'
 import type { PermissionsMethods } from './permissions.generated'
+import type { PluginsMethods } from './plugins.generated'
 import type { PushMethods } from './push.generated'
 import type { RouterMethods } from './router.generated'
 import type { SecretsMethods } from './secrets.generated'
@@ -79,6 +80,7 @@ export type RpcMethods =
   & OnboardingMethods
   & OperatorMethods
   & PermissionsMethods
+  & PluginsMethods
   & PushMethods
   & RouterMethods
   & SecretsMethods

@@ -675,6 +675,8 @@ def _render_report(report: dict[str, Any]) -> None:
     console.print(f"[bold]AgentOS Doctor[/bold] - {report.get('summary', '')}")
     if context := _report_context(report):
         console.print(context)
+    for plugin in report.get("plugins", []):
+        console.print(f"Plugin {plugin['name']} ({plugin['status']})", markup=False)
     report_findings = list(report.get("findings", []))
     visible_findings = _visible_findings(report_findings)
     if not visible_findings:
