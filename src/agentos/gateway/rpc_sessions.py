@@ -1172,15 +1172,25 @@ def _visible_session_rows(visible: list[Any], agent_id: str | None, limit: Any) 
 
 def _sessions_list_agent_filter(params: dict | None) -> str | None:
     """The normalized ``agentId`` / ``agent_id`` filter, or None when absent."""
-    raw = None
-    for name in ("agentId", "agent_id"):
-        if params and params.get(name) is not None:
-            raw = params[name]
-            break
-    if raw is None:
+    # Reject conflicting aliases instead of silently preferring ``agentId``.
+    present = []
+    if params:
+        for name in ("agentId", "agent_id"):
+            if params.get(name) is not None:
+                present.append((name, params[name]))
+    if not present:
         return None
+    if len(present) > 1 and present[0][1] != present[1][1]:
+        raise ValueError("agentId and agent_id must agree")
+    raw = present[0][1]
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("agentId must be a non-empty string")
+    # ``default``/empty normalize to ``main``; anything else that collapses to
+    # ``default`` (e.g. ``"!!!"``) is not a usable agent id and must not be
+    # silently rewritten to ``main``'s sessions.
+    stripped = raw.strip()
+    if stripped.lower() not in ("", "default") and normalize_agent_id(stripped) == "main":
+        raise ValueError("agentId must be a valid agent id")
     return normalize_agent_id(raw)
 
 

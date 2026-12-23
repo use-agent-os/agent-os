@@ -123,13 +123,24 @@ async def test_absent_param_is_unchanged(dispatcher, ctx, manager):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bad", [123, True, ["alpha"], {"id": "alpha"}, "", "   "])
+@pytest.mark.parametrize("bad", [123, True, ["alpha"], {"id": "alpha"}, "", "   ", "!!!"])
 @pytest.mark.parametrize("name", ["agentId", "agent_id"])
 async def test_bad_agent_id_is_rejected(dispatcher, ctx, manager, name, bad):
     # A3
     await _seed(manager)
     res = await dispatcher.dispatch("r1", "sessions.list", {name: bad}, ctx)
     assert res.ok is False
+    assert res.error is not None and res.error.code == "INVALID_REQUEST"
+
+
+@pytest.mark.asyncio
+async def test_conflicting_agent_id_aliases_are_rejected(dispatcher, ctx, manager):
+    await _seed(manager)
+    res = await dispatcher.dispatch(
+        "r1", "sessions.list", {"agentId": "alpha", "agent_id": "main"}, ctx
+    )
+    assert res.ok is False
+    assert res.error is not None and res.error.code == "INVALID_REQUEST"
 
 
 @pytest.mark.asyncio
