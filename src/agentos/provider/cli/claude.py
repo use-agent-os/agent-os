@@ -98,6 +98,11 @@ class ClaudeCliBackend:
             argv += ["--system-prompt-file", str(prompt_file), "--system-prompt-snapshot", "off"]
         extra_env = {}
         if request.bridge_url:
+            # A tool call waits on the engine (and maybe on an approval). The CLI
+            # has two limits: MCP_TOOL_TIMEOUT for the whole call, and an idle
+            # one (5 minutes without a result or progress), which the per-server
+            # "timeout" raises for this server alone.
+            timeout_ms = int((request.tool_wait_timeout_s + 300) * 1000)
             mcp_file = scratch / "mcp.json"
             _write_private(
                 mcp_file,
@@ -108,15 +113,14 @@ class ClaudeCliBackend:
                                 "type": "http",
                                 "url": request.bridge_url,
                                 "headers": {"Authorization": f"Bearer {request.bridge_token}"},
+                                "timeout": timeout_ms,
                             }
                         }
                     }
                 ),
             )
             argv += ["--mcp-config", str(mcp_file), "--allowedTools", f"{_TOOL_PREFIX}*"]
-            # A tool call waits on the engine (and maybe on an approval).
-            timeout_ms = str(int((request.tool_wait_timeout_s + 300) * 1000))
-            extra_env = {"MCP_TOOL_TIMEOUT": timeout_ms, "MCP_TIMEOUT": "60000"}
+            extra_env = {"MCP_TOOL_TIMEOUT": str(timeout_ms), "MCP_TIMEOUT": "60000"}
 
         native_id = ""
         if request.resume_id:

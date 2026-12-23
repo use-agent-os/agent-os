@@ -78,12 +78,17 @@ def test_claude_fresh_session_argv(tmp_path: Path) -> None:
         "type": "http",
         "url": "http://127.0.0.1:4567/mcp",
         "headers": {"Authorization": "Bearer tok-123"},
+        "timeout": 2_100_000,
     }
     assert "tok-123" not in " ".join(argv)
     if os.name == "posix":
         assert mcp_file.stat().st_mode & 0o077 == 0  # private to the gateway's user
     # Tool calls may wait on an approval: the CLI's MCP timeout outlasts ours.
     assert int(launch.env["MCP_TOOL_TIMEOUT"]) > 1800 * 1000
+    # The server's own timeout lifts the CLI's 5-minute idle limit on a call.
+    assert type(server["timeout"]) is int
+    assert server["timeout"] > 1800 * 1000
+    assert server["timeout"] == int(launch.env["MCP_TOOL_TIMEOUT"])
 
 
 def test_claude_stdin_carries_text_images_and_documents(tmp_path: Path) -> None:
