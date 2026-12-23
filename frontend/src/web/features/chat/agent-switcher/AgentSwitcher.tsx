@@ -214,6 +214,7 @@ export function AgentSwitcher({
       close={() => changeOpen(false)}
       session={session}
       autoFocusSearch={!coarse || byKeyboard}
+      open={open}
     />
   )
 
@@ -373,6 +374,7 @@ function SwitcherPanel({
   close,
   session,
   autoFocusSearch,
+  open,
 }: {
   current: string | null
   onPick?(agentId: string): void
@@ -380,6 +382,8 @@ function SwitcherPanel({
   /** The switcher's open-state counter; see AgentSwitcher. */
   session: RefObject<number>
   autoFocusSearch: boolean
+  /** Whether the sheet/popover is currently open. */
+  open: boolean
 }) {
   const agents = useAgents()
   const sessions = useSessionsList()
@@ -404,6 +408,15 @@ function SwitcherPanel({
       alive.current = false
     }
   }, [])
+  // Clear a pending lookup's spinner when the sheet reopens (e.g. during
+  // its close animation): the panel stays mounted, so otherwise the row
+  // keeps spinning until the next interaction.
+  useEffect(() => {
+    if (open) {
+      setPendingId(null)
+      lookingUp.current = false
+    }
+  }, [open])
 
   const options = agents.data ?? []
   const lastActive = (id: string) => agentLastActive(sessions.rows, id)
