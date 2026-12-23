@@ -403,9 +403,9 @@ async def test_the_client_signs_nothing_for_a_gateway_of_another_statement_form(
     client = GatewayClient(auto_reconnect=False)
     monkeypatch.setattr(client, "_call_once", once)
     with pytest.raises(GatewayRPCError) as caught:
-        await client._call_signed("wallet.unlock", {"password": "pw"})
+        await client._call_signed("wallet.unlock", {"password": "test!secret!marker"})
     assert caught.value.code == "device.statement_version"
-    assert f"Update {update}" in str(caught.value) and "pw" not in str(caught.value)
+    assert f"Update {update}" in str(caught.value) and "test!secret!marker" not in str(caught.value)
     assert sent == ["devices.challenge"]
 
 
