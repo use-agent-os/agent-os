@@ -21,6 +21,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `~/.agentos/.env`), and environment listings mask their value, since the
   provider's key is part of the URL.
 
+### Fixed
+- **Claude Code CLI provider: a long tool wait is no longer cut off at 300
+  seconds.** A tool call that waits longer than 5 minutes, such as
+  `sessions_yield` with a long timeout, can now wait up to
+  `tool_wait_timeout_s` under `[cli_providers.claude_cli]` (30 minutes by
+  default) instead of being aborted by the CLI after 5 minutes.
+
 ## [2026.12.22] - 2026-12-22
 
 ### Added
