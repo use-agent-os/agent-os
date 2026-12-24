@@ -462,7 +462,7 @@ already gave.
   \`trading.insufficient_balance\` when gas is short. Report that verdict,
   do not pre-judge it.
 - \`--pct 100\` on ETH fails with \`trading.invalid\` when the balance is at
-  or below the 0.001 ETH gas reserve; tell the user the balance is below
+  or below the 0.0005 ETH gas reserve; tell the user the balance is at or below
   the gas reserve.
 - Slippage: leave \`--slippage\` on auto for majors and stablecoins. Volatile
   pairs: at most 1%. Never above 5%: the engine refuses it from you with
