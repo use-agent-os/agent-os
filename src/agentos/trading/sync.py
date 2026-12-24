@@ -114,6 +114,8 @@ class TxGroup:
     # own presence here means it took part (a self-transfer, a contract it
     # called); an inbound token whose senders are all strangers is an airdrop.
     senders: set[str] = field(default_factory=set)
+    # One ledger entry per token for a one-sided transaction.
+    token_indices: dict[str, int] = field(default_factory=dict)
 
 
 class WalletSyncer:
@@ -655,7 +657,13 @@ class WalletSyncer:
             ins: dict[str, int] = defaultdict(int)
             outs: dict[str, int] = defaultdict(int)
             senders: set[str] = set()
+            token_indices: dict[str, int] = {}
             for transfer in group:
+                if (transfer.recipient == address) != (transfer.sender == address):
+                    token = transfer.token
+                    token_indices[token] = min(
+                        token_indices.get(token, transfer.log_index), transfer.log_index
+                    )
                 senders.add(transfer.sender)
                 if transfer.recipient == address and transfer.sender != address:
                     ins[transfer.token] += transfer.amount
@@ -675,6 +683,7 @@ class WalletSyncer:
                     ins=dict(ins),
                     outs=dict(outs),
                     senders=senders,
+                    token_indices=token_indices,
                 )
             )
         groups.sort(key=lambda g: (g.block, g.log_index))
@@ -725,7 +734,7 @@ class WalletSyncer:
                     amount,
                     group.ts,
                     tx_hash=group.tx_hash,
-                    log_index=group.log_index,
+                    log_index=group.token_indices.get(token, group.log_index),
                     meta=meta,
                     priced=_pick(priced, (token, int(group.ts))),
                     airdrop=airdrop,
@@ -740,7 +749,7 @@ class WalletSyncer:
                     amount,
                     group.ts,
                     tx_hash=group.tx_hash,
-                    log_index=group.log_index,
+                    log_index=group.token_indices.get(token, group.log_index),
                     meta=_pick(metas, token),
                     priced=_pick(priced, (token, int(group.ts))),
                 ):
