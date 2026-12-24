@@ -1,4 +1,7 @@
 import '@/test/web'
+// Load both lazy chunks before the first form interaction.
+import '../SettingsPage'
+import './gateway'
 import { act, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -182,4 +185,13 @@ describe('Settings › Gateway paired devices', () => {
     act(() => useDeviceGate.setState({ required: true, enroll: false, sessionNotSent: false }))
     expect(await screen.findByRole('alert')).toHaveTextContent(/failed its integrity check/)
   })
+})
+
+it('does not apply the page token policy to another gateway', async () => {
+  const rpc = shellRpc()
+  rpc.currentUrl = 'wss://other.example/ws'
+  gatewayPage('token', rpc)
+  expect(await screen.findByText(/Limited mode/)).toBeVisible()
+  expect(screen.queryByText('token')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Connect' })).toBeEnabled()
 })

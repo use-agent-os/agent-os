@@ -393,6 +393,12 @@ for this browser only after that gateway connects; until then a reload returns
 to the previous gateway. The switch replaces this tab's stored token, so the
 previous gateway's token must be entered again to switch back.
 
+**Settings → Gateway** shows limited mode when connected to a different
+address. The console version describes the page you loaded. The new
+gateway decides whether you need a token when you connect. Open its own
+console for auth details, artifact previews, MCP sign-in, elevated mode
+and uploads over 2 MB.
+
 ### Short drops and restarts
 
 A connection loss shorter than 2 seconds changes nothing on screen: the status
