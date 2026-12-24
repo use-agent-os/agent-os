@@ -186,7 +186,7 @@ describe('tradingAgentFiles · reading an order', () => {
     )
     expect(agents).not.toMatch(/daily cap used and remaining/)
     expect(agents).toMatch(
-      /`--pct 100` on ETH fails with `trading\.invalid` when the balance is at\s+or below the 0\.001 ETH gas reserve/,
+      /`--pct 100` on ETH fails with `trading\.invalid` when the balance is at\s+or below the 0\.0005 ETH gas reserve/,
     )
   })
   it('names the AgentOS DEX as the bridge and says when a refund is not promised (v29)', () => {

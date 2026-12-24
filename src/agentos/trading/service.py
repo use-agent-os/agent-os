@@ -184,7 +184,7 @@ CHAIN_CATCHUP_POLL_S = 1.0
 BATCH_PAUSE_S = 0.35
 # Selling 100% of the gas coin keeps this much back so the swap itself (and
 # the next one) can still pay for gas.
-NATIVE_GAS_RESERVE_WEI = 10**15
+NATIVE_GAS_RESERVE_WEI = 5 * 10**14  # 0.0005 ETH
 # ``wallet.balances`` with ``refresh`` forces a chain read at most this often
 # per wallet; between forced reads the sync loop keeps the ledger current.
 MANUAL_SYNC_MIN_S = 10.0
@@ -5305,7 +5305,7 @@ class TradingService:
                     raise TradingError(
                         "trading.invalid",
                         f"balance {format_amount(balance, meta_in.decimals)} "
-                        f"{meta_in.symbol or 'ETH'} is below the "
+                        f"{meta_in.symbol or 'ETH'} is at or below the "
                         f"{format_amount(NATIVE_GAS_RESERVE_WEI, 18)} "
                         f"{meta_in.symbol or 'ETH'} gas reserve; nothing to sell",
                     )
