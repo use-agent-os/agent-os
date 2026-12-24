@@ -830,6 +830,12 @@ agent command was running that proves nothing stronger (`via: "window"`,
 your own CLI or loopback console included: reconnect when the command ends,
 or use the desktop app or a paired device).
 
+Even in an allowed session, a turn sent by an agent with `sessions.send`
+or `chat.send` does not speak for the operator. Session tools apply the
+configured access policy, and operator-only actions such as scheduling a
+script require your own console. Use the agent's session or its direct
+children for agent messages.
+
 Every method that reads, subscribes to, stops or changes one session by its
 key checks this: `sessions.get`, `sessions.resolve`,
 `sessions.messages.subscribe`, `sessions.abort`, `sessions.patch`,

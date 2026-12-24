@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from agentos.gateway.routing import build_web_route_envelope, tool_context_from_envelope
+from agentos.tools.authority import authority_from_context, operator_caller
 from agentos.tools.builtin import media
 from agentos.tools.types import ToolContext, current_tool_context
 
@@ -32,6 +33,17 @@ def test_a_turn_over_an_agents_connection_gets_no_mode(tmp_path: Path, default: 
     ctx = _web_turn(agent_connection=True, default=default, workspace=tmp_path)
     assert ctx.elevated is None
     assert ctx.workspace_strict is True
+
+
+def test_agent_connection_cannot_pass_console_authority_to_another_turn(tmp_path: Path) -> None:
+    owner = _web_turn(agent_connection=False, default="on", workspace=tmp_path)
+    assert operator_caller(owner)
+    agent = _web_turn(agent_connection=True, default="on", workspace=tmp_path)
+    assert not operator_caller(agent)
+    agent.authority_ceiling = authority_from_context(owner)
+    assert not operator_caller(agent)
+    owner.authority_ceiling = authority_from_context(agent)
+    assert not operator_caller(owner)
 
 
 @pytest.fixture
