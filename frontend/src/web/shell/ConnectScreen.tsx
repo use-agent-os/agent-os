@@ -44,7 +44,8 @@ export function ConnectScreen({ reason }: { reason: ConnectReason }) {
   }
   const rateLimited = reason === 'auth_rate_limited'
   const tokenRequired =
-    reason === 'token_required' || reason === 'auth_failed' || bootstrap.auth_mode === 'token'
+    (url.trim() === target && reason === 'auth_failed') ||
+    ((url.trim() || target) === pageUrl && bootstrap.auth_mode === 'token')
   const inFlight = reason === 'connecting' && attemptActive && !unreachable
 
   const onSubmit = (e: FormEvent) => {

@@ -510,3 +510,10 @@ describe('update availability', () => {
     await waitFor(() => expect(rpc.callsTo('updates.apply')).toEqual([{ source: 'auto' }]))
   })
 })
+
+it('waits for a saved gateway to ask for a token independently of the page', async () => {
+  localStorage.setItem('agentos.wsUrl', 'wss://other.example/ws')
+  tokenGateway()
+  expect(await screen.findByRole('navigation', { name: 'Main navigation' })).toBeVisible()
+  expect(screen.queryByLabelText('Gateway token')).toBeNull()
+})
