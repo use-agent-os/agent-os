@@ -15,8 +15,20 @@ class DeviceSessionResult(WireModel):
     header: str
 
 
+class DeviceSessionRevokeParams(WireModel):
+    deviceId: str | None = None  # noqa: N815 - wire name
+
+
+class DeviceSessionRevokeResult(WireModel):
+    deviceId: str  # noqa: N815 - wire name
+    ended: int
+
+
 SPECS: dict[str, MethodSpec] = {
-    "devices.session.create": MethodSpec(params=DeviceSessionParams, result=DeviceSessionResult)
+    "devices.session.create": MethodSpec(params=DeviceSessionParams, result=DeviceSessionResult),
+    "devices.session.revoke": MethodSpec(
+        params=DeviceSessionRevokeParams, result=DeviceSessionRevokeResult
+    ),
 }
 
 PENDING: frozenset[str] = frozenset(

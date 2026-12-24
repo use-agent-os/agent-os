@@ -377,6 +377,7 @@ def test_every_registered_method_is_classified_for_device_connections() -> None:
     # The safe direction never does.
     for method in (
         "devices.revoke",
+        "devices.session.revoke",
         "trading.orders.reject",
         "trading.dca.pause",
         "trading.dca.stop",
@@ -655,6 +656,205 @@ async def test_rotation_only_invalidates_sessions_of_the_signing_device(paired: 
     assert registry.sessions.resolve(fresh["session"]) == device.device_id
 
 
+def _session_ctx(device_id: str | None = None, **access: Any) -> RpcContext:
+    """A Control connection as the handlers of ``rpc_devices`` see it."""
+    return RpcContext(
+        conn_id="c",
+        access=AccessContext(
+            surface=ConnectionSurface.CONTROL,
+            admitted=True,
+            credential_verified=True,
+            device_id=device_id,
+            **access,
+        ),
+    )
+
+
+def test_ending_a_devices_sessions_leaves_it_paired_and_the_others_alone(paired: Any) -> None:
+    registry, _, device, vault = paired
+    other = registry.add(label="phone", pubkey=_Key().public)
+    mine = [registry.sessions.mint(device.device_id)[0] for _ in range(2)]
+    theirs, _ = registry.sessions.mint(other.device_id)
+
+    assert registry.end_sessions(device.device_id) == 2
+    assert [registry.sessions.resolve(value) for value in mine] == [None, None]
+    assert registry.sessions.resolve(theirs) == other.device_id
+    assert registry.epoch == 0  # nobody was unpaired
+    assert registry.standing(device.device_id) == "verified"
+    # Nothing left to end is not an error; a device that is not paired is.
+    assert registry.end_sessions(device.device_id) == 0
+    assert registry.end_sessions("nobody") is None
+    assert registry.end_sessions(None) is None
+    # Taking access away never waits for the vault.
+    vault.unlocked = False
+    assert registry.end_sessions(other.device_id) == 1
+    assert registry.revoke(other.device_id) == "revoked"
+    assert registry.end_sessions(other.device_id) is None
+
+
+async def test_a_device_ends_its_own_sessions_and_nobody_elses(paired: Any) -> None:
+    from agentos.gateway.rpc.registry import RpcHandlerError
+    from agentos.gateway.rpc_devices import _devices_session_create, _devices_session_revoke
+
+    registry, _, device, _ = paired
+    other = registry.add(label="phone", pubkey=_Key().public)
+    ctx = _session_ctx(device.device_id, operator_via="device", device_signed=True)
+    theirs, _ = registry.sessions.mint(other.device_id)
+    first = await _devices_session_create({}, ctx)
+    second = await _devices_session_create({}, ctx)
+
+    # Another device's id is refused outright, not quietly turned into its own.
+    for target in (other.device_id, "nobody"):
+        with pytest.raises(RpcHandlerError) as refused:
+            await _devices_session_revoke({"deviceId": target}, ctx)
+        assert refused.value.code == "devices.operator_required", target
+    for bad in ("", 7, ["x"]):
+        with pytest.raises(ValueError, match="deviceId"):
+            await _devices_session_revoke({"deviceId": bad}, ctx)
+    assert registry.sessions.resolve(theirs) == other.device_id
+    assert registry.sessions.resolve(first["session"]) == device.device_id
+
+    ended = await _devices_session_revoke({}, ctx)
+    assert ended == {"deviceId": device.device_id, "ended": 2}
+    assert registry.sessions.resolve(first["session"]) is None
+    assert registry.sessions.resolve(second["session"]) is None
+    assert registry.sessions.resolve(theirs) == other.device_id
+    # Naming itself is the same call, and nothing left to end is not an error.
+    again = await _devices_session_revoke({"deviceId": device.device_id}, ctx)
+    assert again == {"deviceId": device.device_id, "ended": 0}
+    # Still paired: it takes a new session with the proof it always needed.
+    fresh = await _devices_session_create({}, ctx)
+    assert registry.sessions.resolve(fresh["session"]) == device.device_id
+    assert [d["deviceId"] for d in registry.list()].count(device.device_id) == 1
+
+
+async def test_ending_sessions_asks_the_proof_a_session_is_made_with(paired: Any) -> None:
+    from agentos.gateway.agent_surface import AgentBinding
+    from agentos.gateway.rpc.registry import RpcHandlerError
+    from agentos.gateway.rpc_devices import _devices_session_revoke
+
+    registry, _, device, _ = paired
+    session, _ = registry.sessions.mint(device.device_id)
+    target = {"deviceId": device.device_id}
+    agent = AgentBinding(via="token")
+    refusals = {
+        # A connection that rides on a session (a browser), with or without an id.
+        "devices.proof_required": [
+            _session_ctx(device.device_id, operator_via="device_session", device_session="d"),
+            # A device named on a connection its key did not sign.
+            _session_ctx(device.device_id, operator_via="device", device_signed=False),
+            _session_ctx(None, operator_via="device", device_signed=True),
+        ],
+        "devices.operator_required": [
+            # The gateway token alone, from here or from another machine.
+            _session_ctx(None, operator_via=None, local=True),
+            _session_ctx(None, operator_via="remote", local=False),
+            # The operator file or a console proof, carried to another machine.
+            _session_ctx(None, operator_via="file", local=False),
+            _session_ctx(None, operator_via="proof", local=None),
+            # An agent, whatever else its connection proved.
+            _session_ctx(None, operator_via="desktop", agent=agent),
+            _session_ctx(device.device_id, operator_via="device", device_signed=True, agent=agent),
+            _session_ctx(device.device_id, device_signed=True, agent=agent),
+        ],
+    }
+    for code, contexts in refusals.items():
+        for ctx in contexts:
+            for params in (target, {}, None):
+                with pytest.raises(RpcHandlerError) as refused:
+                    await _devices_session_revoke(params, ctx)
+                assert refused.value.code == code, (ctx.access, params)
+    not_admitted = RpcContext(
+        conn_id="c",
+        access=AccessContext(
+            surface=ConnectionSurface.CONTROL,
+            admitted=False,
+            credential_verified=False,
+            operator_via="desktop",
+        ),
+    )
+    with pytest.raises(RpcHandlerError) as refused:
+        await _devices_session_revoke(target, not_admitted)
+    assert refused.value.code == "devices.operator_required"
+    assert registry.sessions.resolve(session) == device.device_id
+
+
+async def test_the_owner_ends_the_sessions_of_any_paired_device(paired: Any) -> None:
+    from agentos.gateway.rpc.registry import RpcHandlerError
+    from agentos.gateway.rpc_devices import _devices_session_revoke
+
+    registry, _, device, _ = paired
+    other = registry.add(label="phone", pubkey=_Key().public)
+    theirs, _ = registry.sessions.mint(other.device_id)
+    for ctx in (
+        _session_ctx(None, operator_via="desktop"),
+        _session_ctx(None, operator_via="file", local=True),
+        _session_ctx(None, operator_via="proof", local=True),
+    ):
+        registry.sessions.mint(device.device_id)
+        ended = await _devices_session_revoke({"deviceId": device.device_id}, ctx)
+        assert ended == {"deviceId": device.device_id, "ended": 1}
+    owner = _session_ctx(None, operator_via="desktop")
+    assert (await _devices_session_revoke({"deviceId": device.device_id}, owner))["ended"] == 0
+    assert registry.sessions.resolve(theirs) == other.device_id
+    # The owner names the device: there is no "mine" to fall back on.
+    for params in (None, {}, {"deviceId": ""}, {"deviceId": 3}):
+        with pytest.raises(ValueError, match="deviceId"):
+            await _devices_session_revoke(params, owner)
+    with pytest.raises(RpcHandlerError) as unknown:
+        await _devices_session_revoke({"deviceId": "nobody"}, owner)
+    assert unknown.value.code == "devices.unknown"
+    assert registry.revoke(other.device_id) == "revoked"
+    with pytest.raises(RpcHandlerError) as unpaired:
+        await _devices_session_revoke({"deviceId": other.device_id}, owner)
+    assert unpaired.value.code == "devices.unknown"
+
+
+async def test_sessions_ended_by_the_owner_stop_working_and_the_device_stays(host: Any) -> None:
+    registry, key, device, _vault = host
+    async with _gateway() as (addr, _app):
+        async with (
+            websockets.connect(f"ws://{addr}/ws", additional_headers=_REMOTE) as ws,
+            websockets.connect(f"ws://{addr}/ws") as app,
+            httpx.AsyncClient(base_url=f"http://{addr}") as http,
+        ):
+            await _connect(ws, sign=_signer(key, device.device_id))
+            await _connect(app, {"operatorSecret": "spawn-secret"})
+            session = (await _call(ws, "devices.session.create"))["payload"]["session"]
+            headers = {"authorization": f"Bearer {_TOKEN}", **_REMOTE}
+            body = {"method": "health", "params": {}}
+
+            async def status(value: str) -> int:
+                sent = {**headers, DEVICE_SESSION_HEADER: value}
+                return (await http.post("/api/v1/rpc", json=body, headers=sent)).status_code
+
+            assert await status(session) == 200
+            # The gateway token from another machine is not the owner.
+            async with websockets.connect(f"ws://{addr}/ws", additional_headers=_REMOTE) as far:
+                await _connect(far, {"operatorSecret": "file-secret"})
+                refused = await _call(far, "devices.session.revoke", {"deviceId": device.device_id})
+                assert refused["ok"] is False, refused
+            assert await status(session) == 200
+
+            ended = await _call(app, "devices.session.revoke", {"deviceId": device.device_id})
+            assert ended["ok"] is True, ended
+            assert ended["payload"] == {"deviceId": device.device_id, "ended": 1}
+            assert await status(session) == 401
+
+            # The device is still paired, its signed socket still open.
+            listed = (await _call(app, "devices.list"))["payload"]
+            assert [d["deviceId"] for d in listed["devices"]] == [device.device_id]
+            assert listed["epoch"] == 0
+            assert (await _call(ws, "health"))["ok"] is True
+            fresh = (await _call(ws, "devices.session.create"))["payload"]["session"]
+            assert await status(fresh) == 200
+            # And it may end its own, over the wire, without naming itself.
+            own = await _call(ws, "devices.session.revoke")
+            assert own["payload"] == {"deviceId": device.device_id, "ended": 1}, own
+            assert await status(fresh) == 401
+            assert (await _call(ws, "health"))["ok"] is True
+
+
 async def test_a_session_carries_the_device_over_http_and_ends_with_it(paired: Any) -> None:
     from agentos.gateway.websocket import revoke_device
 
@@ -876,6 +1076,8 @@ _WORKSPACE = "the operator's own flows: no key, no wallet money, no configuratio
 _OWN_VIEW = "the operator's own inbox marks: they answer and run nothing"
 _UNSIGNED_OPERATOR_METHODS: dict[str, str] = {
     "devices.list": _READS,
+    # And the handler refuses a browser's session all the same (``devices.proof_required``).
+    "devices.session.revoke": _SAFE,
     "operator.session.list": _READS,
     "usage.cost": _READS,
     "usage.daily": _READS,

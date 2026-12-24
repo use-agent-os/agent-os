@@ -881,6 +881,23 @@ class DeviceRegistry:
             log.info("devices.revoked", device_id=device_id, epoch=self._epoch, saved=saved)
             return "revoked" if saved else "not_persisted"
 
+    def end_sessions(self, device_id: Any) -> int | None:
+        """End every session of a paired device, which stays paired. How many ended.
+
+        ``None``: no such paired device. Works while the vault is locked, as
+        revoking does: it only takes access away. The sessions go in one step
+        under the session store's lock, so none of them is honoured after
+        this returns; a session the device takes afterwards is a new one, and
+        asks the proof a session always asks.
+        """
+        with self._lock:
+            self.state()
+            if self.get(device_id) is None:
+                return None
+            ended = self.sessions.revoke_device(device_id)
+            log.info("devices.sessions_ended", device_id=device_id, count=ended)
+            return ended
+
     def _write(self, seal_key: bytes | None) -> bool:
         """Persist; ``False`` when the file could not be written.
 

@@ -303,6 +303,13 @@ half the gateway paired.
   `{"rotate": true}` to `devices.session.create` to replace all its HTTP
   sessions with a fresh one. This keeps its pairing and leaves every other
   device alone. By default earlier sessions stay valid.
+  `devices.session.revoke` ends a device's HTTP sessions without issuing a
+  new one and without unpairing it. A device that signed the handshake ends
+  its own sessions. On the gateway's machine you can end the sessions of any
+  paired device by passing its `deviceId`. A device cannot end another
+  device's sessions, and a browser session cannot call the method. A browser
+  socket that came in on an ended session is closed. The device takes a new
+  session the usual way afterwards.
   The session is for HTTP only: a session does not open a WebSocket, which
   must answer the challenge with the key. The health endpoints, the console
   shell, ticketed downloads, inbound hooks and channel webhooks are admitted
