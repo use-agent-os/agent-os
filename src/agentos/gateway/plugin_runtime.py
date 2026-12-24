@@ -1,0 +1,96 @@
+"""Load the plugins the operator enabled and let each one register tools.
+
+Discovery (``plugin_discovery``) never imports a plugin. This module does, for
+the names in ``[plugins] enabled`` only, once at boot and after the core tools:
+importing a plugin runs its code in this process with the gateway's authority.
+"""
+
+from __future__ import annotations
+
+import inspect
+from collections.abc import Iterable
+from importlib import metadata
+from typing import Any
+
+import structlog
+
+from agentos.gateway.plugin_discovery import PLUGIN_NAME, discover_plugins
+from agentos.tools.plugin_tools import PluginError, PluginRegistrar, PluginTools
+from agentos.tools.registry import ToolRegistry
+
+log = structlog.get_logger(__name__)
+
+_NOT_LOADABLE = {
+    "missing": "plugin is not installed",
+    "invalid": "manifest is invalid",
+    "duplicate": "name is duplicated",
+}
+
+# What this process did with each enabled plugin: name -> {loaded, tools, error?}.
+_results: dict[str, dict[str, Any]] = {}
+
+
+def _load(entry: metadata.EntryPoint, tools: PluginTools) -> str | None:
+    """Import *entry* and call it with a registrar; the error to report, if any."""
+    try:
+        register = entry.load()
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - third-party import.
+        log.warning("plugins.import_failed", plugin=entry.name, error=str(exc))
+        return f"import failed ({type(exc).__name__[:64]})"
+    try:
+        outcome = register(PluginRegistrar(tools))
+        if inspect.iscoroutine(outcome):
+            outcome.close()
+            raise PluginError("the entry point must be a plain function, not a coroutine")
+    except PluginError as exc:
+        return str(exc)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - third-party code.
+        log.warning("plugins.registration_failed", plugin=entry.name, error=str(exc))
+        return f"registration failed ({type(exc).__name__[:64]})"
+    finally:
+        tools.close()
+    return tools.error
+
+
+def activate_plugins(enabled: Iterable[str], registry: ToolRegistry) -> None:
+    """Load each plugin in *enabled* into *registry*; all or nothing per plugin.
+
+    A plugin that is not installed, has a bad or duplicated manifest, raises,
+    or asks for a name that is taken registers nothing and is reported by
+    :func:`plugin_rows`. Nothing is imported when *enabled* is empty.
+    """
+    _results.clear()
+    names = [name for name in dict.fromkeys(enabled) if PLUGIN_NAME.fullmatch(name)]
+    if not names:
+        return
+    status = {row["name"]: row["status"] for row in discover_plugins()}
+    entries = {entry.name: entry for entry in metadata.entry_points(group="agentos.plugins")}
+    for name in names:
+        tools = PluginTools(name, registry)
+        error = _NOT_LOADABLE.get(status.get(name, "missing"))
+        if error is None:
+            error = _load(entries[name], tools)
+        if error is None:
+            _results[name] = {"loaded": True, "tools": tools.names}
+            log.info("plugins.loaded", plugin=name, tools=tools.names)
+        else:
+            tools.rollback()
+            _results[name] = {"loaded": False, "tools": [], "error": error}
+            log.warning("plugins.not_loaded", plugin=name, error=error)
+
+
+def plugin_rows() -> list[dict[str, Any]]:
+    """Installed plugins plus what this process did with the enabled ones."""
+    rows: list[dict[str, Any]] = [dict(row) for row in discover_plugins()]
+    known = {row["name"] for row in rows}
+    rows += [{"name": name, "status": "missing"} for name in _results if name not in known]
+    idle = {"loaded": False, "tools": []}
+    return [
+        {**row, "enabled": row["name"] in _results, **_results.get(row["name"], idle)}
+        for row in sorted(rows, key=lambda row: row["name"])
+    ]
+
+
+def reset() -> None:
+    """Forget what was loaded (tests)."""
+    _results.clear()

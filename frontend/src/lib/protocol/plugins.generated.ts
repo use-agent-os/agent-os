@@ -10,7 +10,11 @@ export type PluginsResult = {
 
 export type Plugin = {
   name: string
-  status: 'discovered' | 'duplicate' | 'invalid'
+  status: 'discovered' | 'duplicate' | 'invalid' | 'missing'
+  enabled?: boolean
+  loaded?: boolean
+  tools?: string[]
+  error?: string | null
 }
 
 /** The methods `contract/methods/plugins.py` specifies. */

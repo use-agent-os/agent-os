@@ -22,10 +22,41 @@
                 "enum": [
                   "discovered",
                   "duplicate",
-                  "invalid"
+                  "invalid",
+                  "missing"
                 ],
                 "title": "Status",
                 "type": "string"
+              },
+              "enabled": {
+                "default": false,
+                "title": "Enabled",
+                "type": "boolean"
+              },
+              "loaded": {
+                "default": false,
+                "title": "Loaded",
+                "type": "boolean"
+              },
+              "tools": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "title": "Tools",
+                "type": "array"
+              },
+              "error": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Error"
               }
             },
             "required": [

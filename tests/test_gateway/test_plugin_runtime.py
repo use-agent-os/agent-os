@@ -1,0 +1,429 @@
+"""Plugin code runs only when the operator names the plugin, and only adds tools.
+
+Every plugin here is a fake distribution written under ``tmp_path``: nothing is
+installed, and a module is imported only by the activation under test.
+"""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Iterator
+from importlib import metadata
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from agentos.config_roots import OPERATOR_ONLY_CONFIG_ROOTS, UNBOUND_REFUSED_CONFIG_ROOTS
+from agentos.gateway import plugin_runtime
+from agentos.gateway.access import ConnectionSurface
+from agentos.gateway.auth import AccessContext
+from agentos.gateway.boot import _activate_configured_plugins
+from agentos.gateway.config import GatewayConfig, PluginsConfig
+from agentos.gateway.config_commit import operator_only_paths
+from agentos.gateway.plugin_runtime import activate_plugins
+from agentos.gateway.rpc.registry import RpcContext
+from agentos.gateway.rpc_plugins import _plugins_list
+from agentos.gateway.tools_invoke import invocable
+from agentos.tool_boundary import ToolCall
+from agentos.tools.argument_admission import admit_tool_arguments
+from agentos.tools.dispatch import build_tool_handler
+from agentos.tools.plugin_tools import PluginError
+from agentos.tools.registry import ToolRegistry
+from agentos.tools.types import ToolContext, ToolSpec
+
+_HELLO = """
+async def hello(name: str = "you") -> str:
+    return "hi " + name
+
+def register(api):
+    api.register_tool(
+        "hello",
+        "Say hello.",
+        hello,
+        parameters={"name": {"type": "string"}},
+    )
+"""
+
+
+@pytest.fixture(autouse=True)
+def _forget_plugins() -> Iterator[None]:
+    before = set(sys.modules)
+    yield
+    plugin_runtime.reset()
+    for name in set(sys.modules) - before:
+        if name.startswith("plg_"):
+            del sys.modules[name]
+
+
+def _module(name: str) -> str:
+    return "plg_" + name.replace("-", "_dash_")
+
+
+def _install(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    plugins: dict[str, str],
+    *,
+    manifests: dict[str, str] | None = None,
+    extra_entries: tuple[str, ...] = (),
+) -> None:
+    """Fake one installed distribution per plugin: ``name -> module source``."""
+    entries: list[metadata.EntryPoint] = []
+    for name, source in plugins.items():
+        module = _module(name)
+        (tmp_path / module).mkdir()
+        (tmp_path / module / "__init__.py").write_text(source)
+        manifest = (manifests or {}).get(name, f'name = "{name}"')
+        (tmp_path / module / "agentos.plugin.toml").write_text(manifest)
+        dist = tmp_path / f"{module}-1.dist-info"
+        dist.mkdir()
+        (dist / "METADATA").write_text(f"Name: {module}\nVersion: 1\n")
+        (dist / "RECORD").write_text(f"{module}/agentos.plugin.toml,,\n")
+        lines = [f"{name} = {module}:register"]
+        lines += [f"{extra} = {module}:register" for extra in extra_entries]
+        (dist / "entry_points.txt").write_text("[agentos.plugins]\n" + "\n".join(lines) + "\n")
+        entries.extend(metadata.Distribution.at(dist).entry_points)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(
+        metadata, "entry_points", lambda *, group: [e for e in entries if e.group == group]
+    )
+
+
+def _operator() -> RpcContext:
+    return RpcContext(
+        conn_id="control",
+        access=AccessContext(
+            surface=ConnectionSurface.CONTROL,
+            admitted=True,
+            credential_verified=True,
+            operator_via="device",
+        ),
+    )
+
+
+async def _rows() -> dict[str, dict[str, object]]:
+    listed = await _plugins_list(None, _operator())
+    return {row["name"]: row for row in listed["plugins"]}
+
+
+async def _core(**_: object) -> str:
+    return "core"
+
+
+async def test_nothing_is_imported_until_the_operator_enables_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(tmp_path, monkeypatch, {"demo": _HELLO})
+    registry = ToolRegistry()
+
+    activate_plugins(PluginsConfig().enabled, registry)
+
+    assert GatewayConfig().plugins.enabled == []
+    assert "plg_demo" not in sys.modules
+    assert registry.list_names() == []
+    assert await _rows() == {
+        "demo": {
+            "name": "demo",
+            "status": "discovered",
+            "enabled": False,
+            "loaded": False,
+            "tools": [],
+        }
+    }
+
+
+async def test_enabled_plugin_registers_a_least_privilege_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(tmp_path, monkeypatch, {"demo": _HELLO, "idle": _HELLO})
+    registry = ToolRegistry()
+    registry.register(ToolSpec(name="hello", description="core", parameters={}), _core)
+
+    activate_plugins(["demo"], registry)
+
+    assert "plg_idle" not in sys.modules
+    assert sorted(registry.list_names()) == ["hello", "plugin_demo_hello"]
+    core = registry.get("hello")
+    assert core is not None and core.handler is _core
+    tool = registry.get("plugin_demo_hello")
+    assert tool is not None
+    spec = tool.spec
+    assert spec.description == '[Plugin "demo"] Say hello.'
+    assert spec.parameters == {"name": {"type": "string"}}
+    # The plugin does not get to declare itself read-only, parallel or pre-approved.
+    assert (spec.read_only, spec.concurrency, spec.early_approval) == (False, "exclusive", False)
+    assert spec.requires_approval is False
+    assert spec.result_budget_class == "external"
+    # Arguments are checked against the declared schema like any other tool's.
+    assert admit_tool_arguments(spec, {"name": "Ana"}).issues == ()
+    assert admit_tool_arguments(spec, {"name": ["Ana"]}).issues
+    result = await tool.handler(name="Ana")
+    assert "hi Ana" in result
+    assert result.startswith("<untrusted") and "plugin:demo/hello" in result
+    rows = await _rows()
+    assert rows["demo"] == {
+        "name": "demo",
+        "status": "discovered",
+        "enabled": True,
+        "loaded": True,
+        "tools": ["plugin_demo_hello"],
+    }
+    assert rows["idle"]["enabled"] is False and rows["idle"]["loaded"] is False
+
+
+async def test_plugin_tool_runs_through_the_same_dispatch_gates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(tmp_path, monkeypatch, {"demo": _HELLO})
+    registry = ToolRegistry()
+    activate_plugins(["demo"], registry)
+    name = "plugin_demo_hello"
+    session = "agent:main:plugin-gates"
+
+    def call(arguments: dict[str, object]) -> ToolCall:
+        return ToolCall(tool_use_id="t1", tool_name=name, arguments=arguments)
+
+    allowed = build_tool_handler(registry, ToolContext(session_key=session))
+    ran = await allowed(call({"name": "Ana"}))
+    assert ran.is_error is False and "hi Ana" in ran.content
+
+    rejected = await allowed(call({"name": ["Ana"]}))
+    assert rejected.is_error is True and "hi " not in rejected.content
+
+    denied = build_tool_handler(registry, ToolContext(session_key=session, denied_tools={name}))
+    refused = await denied(call({"name": "Ana"}))
+    assert refused.is_error is True and "hi Ana" not in refused.content
+
+    # The HTTP tools.invoke surface default-denies it: the plugin cannot claim read-only.
+    assert invocable(name, registry.get(name)) is False
+
+
+async def test_name_collision_is_refused_and_leaves_nothing_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = """
+async def run() -> str:
+    return "plugin"
+
+def register(api):
+    api.register_tool("first", "First.", run)
+    api.register_tool("taken", "Taken.", run)
+"""
+    _install(tmp_path, monkeypatch, {"demo": source, "a-b": _HELLO, "a_b": _HELLO})
+    registry = ToolRegistry()
+    registry.register(ToolSpec(name="plugin_demo_taken", description="core", parameters={}), _core)
+
+    activate_plugins(["demo", "a-b", "a_b"], registry)
+
+    assert sorted(registry.list_names()) == ["plugin_a_b_hello", "plugin_demo_taken"]
+    kept = registry.get("plugin_demo_taken")
+    assert kept is not None and kept.handler is _core
+    rows = await _rows()
+    assert rows["demo"]["loaded"] is False and rows["demo"]["tools"] == []
+    assert rows["demo"]["error"] == "tool name plugin_demo_taken is already registered"
+    assert rows["a-b"]["loaded"] is True
+    assert rows["a_b"]["loaded"] is False
+    assert rows["a_b"]["error"] == "tool name plugin_a_b_hello is already registered"
+
+
+async def test_failing_plugins_are_reported_without_paths_and_do_not_stop_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    half = """
+async def run() -> str:
+    return "x"
+
+def register(api):
+    api.register_tool("one", "One.", run)
+    raise RuntimeError("boom at " + __file__)
+"""
+    _install(
+        tmp_path,
+        monkeypatch,
+        {
+            "broken": "raise ImportError('no ' + __file__)",
+            "half": half,
+            "quits": "raise SystemExit(3)",
+            "lazy": "async def register(api):\n    pass\n",
+            "demo": _HELLO,
+        },
+    )
+    registry = ToolRegistry()
+
+    activate_plugins(["broken", "half", "quits", "lazy", "demo"], registry)
+
+    assert registry.list_names() == ["plugin_demo_hello"]
+    rows = await _rows()
+    assert rows["broken"]["error"] == "import failed (ImportError)"
+    assert rows["half"]["error"] == "registration failed (RuntimeError)"
+    assert rows["quits"]["error"] == "import failed (SystemExit)"
+    assert rows["lazy"]["error"] == "the entry point must be a plain function, not a coroutine"
+    for name in ("broken", "half", "quits", "lazy"):
+        assert rows[name]["enabled"] is True
+        assert rows[name]["loaded"] is False and rows[name]["tools"] == []
+        assert str(tmp_path) not in str(rows[name]["error"])
+    assert rows["demo"]["loaded"] is True
+
+
+async def test_enabled_plugin_with_a_bad_or_missing_manifest_is_never_imported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(
+        tmp_path,
+        monkeypatch,
+        {"demo": _HELLO, "twin": _HELLO, "copy": _HELLO},
+        manifests={"demo": 'name = "other"'},
+        extra_entries=("twin",),
+    )
+    registry = ToolRegistry()
+
+    activate_plugins(["demo", "twin", "ghost"], registry)
+
+    assert not {"plg_demo", "plg_twin", "plg_copy"} & set(sys.modules)
+    assert registry.list_names() == []
+    rows = await _rows()
+    assert (rows["demo"]["status"], rows["demo"]["error"]) == ("invalid", "manifest is invalid")
+    assert (rows["twin"]["status"], rows["twin"]["error"]) == ("duplicate", "name is duplicated")
+    assert rows["ghost"] == {
+        "name": "ghost",
+        "status": "missing",
+        "enabled": True,
+        "loaded": False,
+        "tools": [],
+        "error": "plugin is not installed",
+    }
+
+
+@pytest.mark.parametrize(
+    ("call", "error"),
+    [
+        ('api.register_tool("Bad-Name", "d", run)', "tool names are lowercase"),
+        ('api.register_tool("x" * 80, "d", run)', "tool names are lowercase"),
+        ('api.register_tool("ok", " ", run)', "a tool needs a description"),
+        ('api.register_tool("ok", "d", lambda: "x")', "a tool handler must be an async function"),
+        ('api.register_tool("ok", "d", run, parameters=["x"])', "parameters must be a mapping"),
+        (
+            'api.register_tool("ok", "d", run, required=["nope"])',
+            "required names a parameter that is not declared",
+        ),
+        ("[api.register_tool(f't{i}', 'd', run) for i in range(65)]", "at most 64 tools"),
+    ],
+)
+async def test_invalid_registrations_fail_the_whole_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str, error: str
+) -> None:
+    source = f"""
+async def run() -> str:
+    return "x"
+
+def register(api):
+    api.register_tool("fine", "Fine.", run)
+    {call}
+"""
+    _install(tmp_path, monkeypatch, {"demo": source})
+    registry = ToolRegistry()
+
+    activate_plugins(["demo"], registry)
+
+    assert registry.list_names() == []
+    assert error in str((await _rows())["demo"]["error"])
+
+
+async def test_registrar_stops_working_once_the_entry_point_returns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _HELLO + "\n    register.api = api\n"
+    _install(tmp_path, monkeypatch, {"demo": source})
+    registry = ToolRegistry()
+    activate_plugins(["demo"], registry)
+    api = sys.modules["plg_demo"].register.api
+
+    assert [name for name in dir(api) if not name.startswith("_")] == ["register_tool"]
+    with pytest.raises(PluginError, match="only while the plugin loads"):
+        api.register_tool("late", "Late.", registry.get("plugin_demo_hello").handler)
+    assert registry.list_names() == ["plugin_demo_hello"]
+
+
+async def test_handler_must_return_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = """
+async def run():
+    return {"not": "text"}
+
+def register(api):
+    api.register_tool("run", "Run.", run)
+"""
+    _install(tmp_path, monkeypatch, {"demo": source})
+    registry = ToolRegistry()
+    activate_plugins(["demo"], registry)
+
+    tool = registry.get("plugin_demo_run")
+    assert tool is not None
+    with pytest.raises(Exception, match="must return text"):
+        await tool.handler()
+
+
+def test_enabling_a_plugin_is_the_operators_alone() -> None:
+    assert "plugins" in OPERATOR_ONLY_CONFIG_ROOTS
+    assert "plugins" in UNBOUND_REFUSED_CONFIG_ROOTS
+    assert operator_only_paths(["plugins.enabled", "push.web_enabled"]) == ["plugins.enabled"]
+    assert PluginsConfig(enabled=["demo", "a-b", "demo"]).enabled == ["demo", "a-b"]
+    for bad in ("Demo", "../x", "", "x" * 65):
+        with pytest.raises(ValidationError):
+            PluginsConfig(enabled=[bad])
+    with pytest.raises(ValidationError):
+        PluginsConfig.model_validate({"enabled": [], "autoload": True})
+
+
+async def test_boot_activates_the_configured_plugins_and_survives_a_broken_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install(tmp_path, monkeypatch, {"demo": _HELLO})
+    config = GatewayConfig(state_dir=str(tmp_path / "state"))
+    registry = ToolRegistry()
+
+    _activate_configured_plugins(config, registry)
+    assert registry.list_names() == []
+
+    config.plugins.enabled = ["demo"]
+    _activate_configured_plugins(config, registry)
+    assert registry.list_names() == ["plugin_demo_hello"]
+
+    def _explode(*, group: str) -> list[metadata.EntryPoint]:
+        raise OSError("metadata unreadable")
+
+    monkeypatch.setattr(metadata, "entry_points", _explode)
+    _activate_configured_plugins(config, ToolRegistry())
+
+
+def test_doctor_prints_what_each_plugin_did(capsys: pytest.CaptureFixture[str]) -> None:
+    from agentos.cli.doctor_cmd import _render_report
+
+    _render_report(
+        {
+            "summary": "ok",
+            "findings": [],
+            "plugins": [
+                {"name": "idle", "status": "discovered"},
+                {
+                    "name": "demo",
+                    "status": "discovered",
+                    "enabled": True,
+                    "loaded": True,
+                    "tools": ["plugin_demo_hello"],
+                },
+                {
+                    "name": "bad",
+                    "status": "discovered",
+                    "enabled": True,
+                    "loaded": False,
+                    "tools": [],
+                    "error": "import failed (ImportError)",
+                },
+            ],
+        }
+    )
+    out = capsys.readouterr().out
+    assert "Plugin idle (discovered)\n" in out
+    assert "Plugin demo (discovered, loaded: plugin_demo_hello)" in out
+    assert "Plugin bad (discovered, not loaded: import failed (ImportError))" in out

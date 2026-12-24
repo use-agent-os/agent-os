@@ -7,7 +7,11 @@ from agentos.gateway.contract.spec import MethodSpec, NoParams, WireModel
 
 class Plugin(WireModel):
     name: str
-    status: Literal["discovered", "duplicate", "invalid"]
+    status: Literal["discovered", "duplicate", "invalid", "missing"]
+    enabled: bool = False
+    loaded: bool = False
+    tools: list[str] = []
+    error: str | None = None
 
 
 class PluginsResult(WireModel):

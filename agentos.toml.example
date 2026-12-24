@@ -818,6 +818,12 @@ cron_default_mode = "bypass"            # off | bypass | full
 # web_enabled = true
 # vapid_subject = "https://useagentos.dev"
 
+# [plugins]
+# Installed plugins (entry point group agentos.plugins) to load at boot. Empty:
+# plugins are only listed. Enabling one runs its code inside the gateway with
+# the gateway's authority; see docs/cli.md "Enabling a plugin".
+# enabled = ["demo"]
+
 # [tools.invoke]
 # Tools POST /api/v1/tools/invoke may run although they are on its hard deny
 # list (shell, file writes, session spawning/sending, cron, gateway, trading).

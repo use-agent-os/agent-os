@@ -676,7 +676,12 @@ def _render_report(report: dict[str, Any]) -> None:
     if context := _report_context(report):
         console.print(context)
     for plugin in report.get("plugins", []):
-        console.print(f"Plugin {plugin['name']} ({plugin['status']})", markup=False)
+        state = plugin["status"]
+        if plugin.get("loaded"):
+            state += ", loaded: " + ", ".join(plugin.get("tools", []))
+        elif plugin.get("enabled"):
+            state += f", not loaded: {plugin.get('error', '')}"
+        console.print(f"Plugin {plugin['name']} ({state})", markup=False)
     report_findings = list(report.get("findings", []))
     visible_findings = _visible_findings(report_findings)
     if not visible_findings:
