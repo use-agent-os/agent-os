@@ -35,12 +35,6 @@ export interface SessionsListData {
   total: number | null
 }
 
-/** Read `sessions.list`'s `total`; null from a gateway that does not send one. */
-function readSessionsTotal(data: SessionsListResponse | null | undefined): number | null {
-  const raw = data?.total
-  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : null
-}
-
 export async function fetchSessions(rpc: WsRpcClient): Promise<SessionsListData> {
   await rpc.waitForConnection()
   // includePinned: a pinned session stays listed however far it has fallen
@@ -49,9 +43,11 @@ export async function fetchSessions(rpc: WsRpcClient): Promise<SessionsListData>
     limit: SESSIONS_LIST_LIMIT,
     includePinned: true,
   })
+  const total = data?.total
   return {
     rows: (data?.sessions ?? []).filter((row): row is SessionRow => typeof row?.key === 'string'),
-    total: readSessionsTotal(data),
+    // Null from a gateway that does not report a total (or reports a bogus one).
+    total: typeof total === 'number' && total >= 0 ? total : null,
   }
 }
 
