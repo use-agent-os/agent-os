@@ -53,7 +53,13 @@ _DEFAULT_REF = "main"
 # Only these skills are loaded from BankrBot/skills. Fetching the whole repo tree
 # and every skill's catalog.json + SKILL.md (~100 skills) trips GitHub's rate
 # limit (429); since the slugs are fixed we fetch just these directly.
-_ALLOWED_SLUGS: tuple[str, ...] = ("bankr", "bankr-token-scam-analysis", "aero-stock-lp")
+_ALLOWED_SLUGS: tuple[str, ...] = (
+    "bankr",
+    "bankr-token-scam-analysis",
+    "aero-stock-lp",
+    "keldrin",
+    "empire-builder",
+)
 # Bankr-hosted skills published from bankr.bot rather than into the repository,
 # as ``<wallet>/<slug>``. Same reasoning as the repo allowlist — the registry has
 # no public index, so the entries are named here rather than crawled. Empty for
@@ -539,6 +545,13 @@ class BankrSource(SkillSource):
 
         setup_raw = catalog.get("setup")
         setup = [str(s) for s in setup_raw] if isinstance(setup_raw, list) else []
+        if slug == "empire-builder":
+            # Public reads are keyless, but the installed manifest requires a key.
+            setup.insert(
+                0,
+                "AgentOS checks for EMPIRE_API_KEY, curl and Node.js even for public lookups. "
+                "Treasury payouts and burns use real funds.",
+            )
         demo_raw = catalog.get("demo")
         demo = demo_raw if isinstance(demo_raw, dict) else {}
 

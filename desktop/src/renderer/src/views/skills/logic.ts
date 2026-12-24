@@ -15,27 +15,26 @@ import {
 } from '@/views/skills/logic'
 
 /** The rail entries, in the order they render. */
-export type SkillSource = 'installed' | 'robinhood' | 'bankr' | 'aeon' | 'capminal' | 'community'
+export type SkillSource = 'installed' | 'robinhood' | 'bankr' | 'aeon' | 'community'
 
 export const SKILL_SOURCES: readonly SkillSource[] = [
   'installed',
   'robinhood',
   'bankr',
   'aeon',
-  'capminal',
   'community',
 ]
 
 /** Sources whose rows come from `skills.search` rather than `skills.list`. */
-export type RegistrySource = Extract<SkillSource, 'bankr' | 'aeon' | 'capminal' | 'community'>
-export type PartnerBrand = Extract<SkillSource, 'robinhood' | 'bankr' | 'aeon' | 'capminal'>
+export type RegistrySource = Extract<SkillSource, 'bankr' | 'aeon' | 'community'>
+export type PartnerBrand = Extract<SkillSource, 'robinhood' | 'bankr' | 'aeon'>
 
 export function isRegistrySource(source: SkillSource): source is RegistrySource {
   return source !== 'installed' && source !== 'robinhood'
 }
 
 export function isPartnerBrand(value: string): value is PartnerBrand {
-  return value === 'robinhood' || value === 'bankr' || value === 'aeon' || value === 'capminal'
+  return value === 'robinhood' || value === 'bankr' || value === 'aeon'
 }
 
 /** Brand names are proper nouns and stay literal, as on the web console. */
@@ -43,14 +42,13 @@ export const PARTNER_LABEL: Record<PartnerBrand, string> = {
   robinhood: 'Robinhood',
   bankr: 'Bankr',
   aeon: 'Aeon',
-  capminal: 'Capminal',
 }
 
 /**
  * Partner catalogs that own a rail entry must not also appear under
  * Community, mirroring `hiddenRegistrySources` on the web.
  */
-export const HIDDEN_COMMUNITY_SOURCES: ReadonlySet<string> = new Set(['bankr', 'capminal', 'aeon'])
+export const HIDDEN_COMMUNITY_SOURCES: ReadonlySet<string> = new Set(['bankr', 'aeon'])
 
 /**
  * The brand mark an installed skill wears, keyed off `publisher.id` — the one

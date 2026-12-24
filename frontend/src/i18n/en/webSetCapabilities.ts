@@ -18,7 +18,6 @@ export const webSetCapabilities = defineNamespace('webSetCapabilities', {
   skillsTabCommunity: 'Community',
   skillsPartnerBankr: 'Bankr',
   skillsPartnerAeon: 'Aeon',
-  skillsPartnerCapminal: 'Capminal',
   skillsPartnerLogo: '{name} logo',
   skillsLoadFailed: "Couldn't load installed skills",
   skillsFilterLabel: 'Filter installed skills',
@@ -65,16 +64,13 @@ export const webSetCapabilities = defineNamespace('webSetCapabilities', {
   // Skills › catalogs.
   skillsBankrTitle: 'Bankr skill catalog',
   skillsBankrBody: 'Curated financial and on-chain capabilities maintained by the Bankr ecosystem.',
-  skillsBankrNotice: 'The bankr skill is required for every skill in this catalog.',
+  skillsBankrNotice:
+    'Check each skill’s setup before installing. Some actions require a Bankr wallet or payment.',
   skillsAeonTitle: 'Aeon skill catalog',
   skillsAeonBody:
     'On-chain investigation, token research and trend-tracking skills maintained by the Aeon team.',
   skillsAeonNotice:
     "Aeon skills are written for Aeon's scheduled runtime; AgentOS adapts them on install. Some need an API key you supply yourself.",
-  skillsCapminalTitle: 'Capminal skill catalog',
-  skillsCapminalBody:
-    'Wallet, token-launch and on-chain execution skills maintained by the Capminal team.',
-  skillsCapminalNotice: 'The capminal skill is required for every skill in this catalog.',
   skillsCommunityTitle: 'Community catalog',
   skillsCommunityBody:
     'Discover skills from the ClawHub community source, published by the wider AgentOS community.',

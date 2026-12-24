@@ -20,7 +20,6 @@ import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import aeonSymbolUrl from '@/assets/aeon-symbol.png'
 import bankrSymbolUrl from '@/assets/bankr-symbol.svg'
-import capminalSymbolUrl from '@/assets/capminal-symbol.svg'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webCommon'
 import '@/i18n/en/webSetCapabilities'
@@ -95,19 +94,18 @@ import { SecretInput, useRegisterFields, useReveal } from '../fields'
 import { Notice, SectionActions, SettingsCard } from '../ui'
 
 // Settings › Skills (control-ui-settings "Skills"): installed skills grouped by
-// publisher, the partner catalogs (Bankr, Aeon, Capminal) and the community
+// publisher, the partner catalogs (Bankr and Aeon) and the community
 // hub, on the kept `views/skills/logic.ts` derivations. Every action that
 // sends an RPC is gated on the displayed connection and says why when blocked.
 
-type Partner = 'bankr' | 'aeon' | 'capminal'
+type Partner = 'bankr' | 'aeon'
 type CatalogSource = Partner | 'community'
 type Tab = 'installed' | CatalogSource
 
-const PARTNERS: readonly Partner[] = ['bankr', 'aeon', 'capminal']
+const PARTNERS: readonly Partner[] = ['bankr', 'aeon']
 const PARTNER_MARKS: Record<Partner, string> = {
   bankr: bankrSymbolUrl,
   aeon: aeonSymbolUrl,
-  capminal: capminalSymbolUrl,
 }
 /** Partner catalogs own a tab, so their rows stay out of Community. */
 const PARTNER_SOURCES: ReadonlySet<string> = new Set(PARTNERS)
@@ -133,12 +131,6 @@ function partnerCopy(partner: Partner) {
       title: t('webSetCapabilities.skillsAeonTitle'),
       description: t('webSetCapabilities.skillsAeonBody'),
       notice: t('webSetCapabilities.skillsAeonNotice'),
-    },
-    capminal: {
-      name: t('webSetCapabilities.skillsPartnerCapminal'),
-      title: t('webSetCapabilities.skillsCapminalTitle'),
-      description: t('webSetCapabilities.skillsCapminalBody'),
-      notice: t('webSetCapabilities.skillsCapminalNotice'),
     },
   }[partner]
 }

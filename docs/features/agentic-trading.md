@@ -11,10 +11,10 @@ Three mechanisms provide it:
   any other MCP server you choose to add.
 - **Bundled skills** — trading, research, and liquidity skills installed with
   AgentOS and loaded only when a task needs them.
-- **Partner skills** — Bankr and Capminal skills you install in one click from
-  the Community hub.
+- **Partner skills** — market research and trading skills you can install from
+  the Bankr and Aeon tabs in Skills.
 
-Both run behind the same approval and sandbox layers as every other tool.
+All three run behind the same approval and sandbox layers as every other tool.
 
 > Agentic trading involves significant risk. Review a connection's access and
 > action permissions before authorizing it, and read
@@ -109,28 +109,28 @@ The GMGN skills require a `gmgn-cli` install plus `GMGN_API_KEY` and
 credential. See [`skills.md`](skills.md) for how skill requirements and secrets
 are declared and surfaced.
 
-## Partner trading skills from the Community hub
+## Partner trading skills
 
-These do not ship in the wheel. They are published by partners on the
-allowlist below and install in one click from **Skills > Community** (or with
-`agentos skills install <name>`). Because their publisher id arrives from the
-catalog row rather than from the skill text, they keep their brand on the card
-while a look-alike dropped on disk does not — see
-[Safety model](#safety-model).
+Open **Skills > Bankr** or **Skills > Aeon** to review setup requirements
+and install individual skills. The catalog records the source of each install.
+See [Safety model](#safety-model) for how AgentOS verifies publisher labels.
 
-| Skill | Publisher | What it does |
+| Skill | Catalog | What it does |
 | --- | --- | --- |
 | `bankr` | Bankr | Natural-language crypto trading, tokenized stocks and ETFs (spot or leveraged), portfolio balances with P&L, transfers, token deploys, and automated trading across Base, Ethereum, Polygon, Solana, Unichain, Arbitrum, BNB Chain, and Robinhood Chain. Also fronts the Bankr LLM gateway. |
 | `aero-stock-lp` | Bankr | Range-LP Coinbase tokenized equities (NVDA, AAPL, GOOGL, META) and AERO/USDC on Aerodrome Slipstream (Base): open, recenter, and exit concentrated-liquidity positions, check pool status, NAV, and yields, and get a portfolio pass with P&L and projected APR. Routes each position to the higher-yielding side — staked for AERO emissions vs unstaked for trading fees — at entry and on every manage pass. Writes go through the Bankr arbitrary-transaction flow. |
-| `capminal` | Capminal | Cap Wallet operations: deploy tokens via Clanker, Liquid, or Virtuals, claim rewards, manage limit, stop-loss, TWAP, and DCA orders, bridge between Base and Robinhood Chain, and discover x402 APIs. |
+| `bankr-token-scam-analysis` | Bankr | Checks token risk. Installs as `token-scam-analysis`. |
+| `keldrin` | Bankr | Looks up tokenized stocks on Base, including contract addresses, NAV and corporate actions. Some reports cost USDC after the free allowance. |
+| `empire-builder` | Bankr | Looks up community leaderboards and treasury activity on Base and Arbitrum. Supports payouts and burns. |
+| `token-movers` | Aeon | Scans gainers and losers, or investigates a single token. |
+| `defi-overview` | Aeon | Summarizes market conditions, yields and protocol fees. |
+| `monitor-polymarket` | Aeon | Checks Polymarket and Kalshi events on demand. |
 
-Each publisher carries further skills in the same catalog; browse the Community
-tab to see the current list.
-
-`bankr` needs the `@bankr/cli` install and a Bankr login; `aero-stock-lp` runs
-on top of that same Bankr wallet, funded with USDC on Base; `capminal` needs
-`CAP_API_KEY`. All three authorize spending — treat them as credentials and read
-[`skills.md`](skills.md) for how requirements are surfaced before an install.
+`bankr` requires the `@bankr/cli` package and a Bankr login. `aero-stock-lp`
+uses that wallet with USDC on Base. The `empire-builder` manifest declares
+`EMPIRE_API_KEY`, Node and curl. Payouts and burns require the treasury owner's
+wallet and move real funds. Review the proposed recipients and amounts before
+authorizing any transaction.
 
 ## Local by default
 
@@ -192,7 +192,7 @@ Trading skills are held to a stricter standard than ordinary tools.
 - **Publisher verification.** A skill cannot mint its own brand. Only bundled
   skills that ship inside the wheel may name a publisher, and the displayed
   name, URL, and logo always come from an internal allowlist — currently
-  Robinhood, Bankr, and Capminal. Every other skill takes its brand from the
+  Robinhood, Bankr, Aeon, and Muse. Every other skill takes its brand from the
   catalog row that installed it, so a look-alike dropped on disk renders as an
   ordinary unbranded skill.
 - **Standard approvals.** Everything above sits on top of the normal permission

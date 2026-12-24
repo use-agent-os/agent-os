@@ -1013,8 +1013,8 @@ agentos skills list --json
 agentos skills search pdf
 agentos skills view pdf-toolkit
 agentos skills install <skill-name>
-agentos skills install <skill-url> --source bankr
-agentos skills install <skill-url> --source aeon
+agentos skills install https://github.com/BankrBot/skills/tree/main/keldrin --source bankr
+agentos skills install https://github.com/aeonfun/diel-cloud/tree/main/skills/token-movers --source aeon
 agentos skills update --all
 agentos skills uninstall <skill-name>
 agentos skills publish <path-to-skill>

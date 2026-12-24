@@ -67,18 +67,18 @@ published from a wallet is credited to its author, not to Bankr: it lists the
 author's handle and resolves to no recognized publisher, so it renders unbranded
 rather than sitting in the Partners group.
 
-The Aeon source reads
-[aeonfun/aeon](https://github.com/aeonfun/aeon), which unlike the others
-publishes a real machine-readable index — one `catalog/skills.json` describing
-all 75 of its skills, so browsing costs a single request rather than one per
-skill. Its allowlist therefore exists for a different reason: not because the
-catalog cannot be crawled, but because most of what Aeon publishes does not
-belong in an interactive runtime. Aeon skills are prompts written for scheduled
-GitHub Actions runs, and dozens of them either operate an Aeon instance
-(`aeon-doctor`, `memory-flush`, `aeon-update`) or read Aeon's durable `memory/`
-directory as their actual input.
+The Aeon source reads the [Diel Cloud catalog](https://github.com/aeonfun/diel-cloud/blob/main/catalog/skills.json)
+in one request. Existing installs that reference `aeonfun/aeon` update from
+`aeonfun/diel-cloud`. AgentOS lists a subset suited to interactive use because
+many upstream skills need Aeon's scheduled jobs or persistent memory.
 
-The allowlisted ones are adapted on install. Their frontmatter declares
+| Aeon skill | Example input | Result |
+| --- | --- | --- |
+| `token-movers` | `geckoterminal:base` | A snapshot of movers on Base |
+| `defi-overview` | `macro` | A DeFi market summary without a saved portfolio |
+| `monitor-polymarket` | `polymarket:<event-slug>` or `kalshi:<event-ticker>` | A one-time event check. No alerts are scheduled. |
+
+AgentOS adapts Aeon skills on install. Their frontmatter declares
 `requires` as a plain list, which AgentOS reads only as a mapping and would
 otherwise discard — so it is rewritten into the `requires.env` form, and the
 Aeon category is remapped onto a real browse bucket. A short note is inserted

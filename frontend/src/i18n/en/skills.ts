@@ -4,7 +4,7 @@ export const skills = defineNamespace('skills', {
   title: 'Skills',
   refresh: 'Refresh',
 
-  // Brand artwork. Brand *names* (Bankr / Capminal / Robinhood) are proper
+  // Brand artwork. Brand *names* (Bankr / Aeon / Robinhood) are proper
   // nouns and stay literal in the component.
   altGmgnLogo: 'GMGN logo',
   altAgentosLogo: 'AgentOS logo',
@@ -25,11 +25,8 @@ export const skills = defineNamespace('skills', {
   // Partner catalog intros.
   bankrTitle: 'Bankr skill catalog',
   bankrDesc: 'Curated financial and on-chain capabilities maintained by the Bankr ecosystem.',
-  bankrNotice: "the 'bankr' skill is required for all skills in this catalog.",
-  capminalTitle: 'Capminal skill catalog',
-  capminalDesc:
-    'Wallet, token-launch, and on-chain execution skills maintained by the Capminal team.',
-  capminalNotice: "the 'capminal' skill is required for all skills in this catalog.",
+  bankrNotice:
+    'Check each skill’s setup before installing. Some actions require a Bankr wallet or payment.',
   aeonTitle: 'Aeon skill catalog',
   aeonDesc:
     'On-chain investigation, token research, and trend-tracking skills maintained by the Aeon team.',
@@ -155,7 +152,6 @@ export const skills = defineNamespace('skills', {
   // Catalog empty states (logic.ts).
   registryEmptyMatch: 'No skills match {query}.',
   registryEmptyBankr: 'No Bankr skills available right now.',
-  registryEmptyCapminal: 'No Capminal skills available right now.',
   registryEmptyAeon: 'No Aeon skills available right now.',
   registryEmptyCommunity: 'No community skills available right now.',
 } as const)
