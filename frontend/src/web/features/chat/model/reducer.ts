@@ -425,6 +425,7 @@ export function foldHistory(
           text: userText(row),
           timestamp: at,
           attachments: Array.isArray(row.attachments) ? row.attachments : [],
+          ...(row.idempotency_key ? { idempotencyKey: row.idempotency_key } : {}),
           ...(peer ? { peer } : {}),
         },
         items: [],
@@ -877,16 +878,25 @@ function newestRowId(rows: readonly HistoryRow[]): string | null | undefined {
 }
 
 /**
- * The history row of a live turn's user message. With an anchor, only rows
- * after it count and the oldest such row wins (two sends of the same text
- * match in order); without one, the newest row with that text.
+ * The history row of a live turn's user message. The send's idempotency
+ * key, when history echoes it, names the row exactly; otherwise, with an
+ * anchor, only rows after it count and the oldest such row wins (two
+ * sends of the same text match in order), and without one, the newest
+ * row with that text.
  */
 function matchUserRow(
   rows: readonly HistoryRow[],
   used: ReadonlySet<number>,
   text: string,
   anchor: string | null | undefined,
+  idempotencyKey?: string,
 ): number {
+  if (idempotencyKey) {
+    const byKey = rows.findIndex(
+      (r, i) => !used.has(i) && r.role === 'user' && r.idempotency_key === idempotencyKey,
+    )
+    if (byKey >= 0) return byKey
+  }
   const isMatch = (i: number) =>
     !used.has(i) && rows[i]!.role === 'user' && userText(rows[i]!) === text
   let start = -1
@@ -931,7 +941,13 @@ function reconcile(
       kept.push(turn)
       continue
     }
-    const match = matchUserRow(rows, used, turn.userMessage.text, turn.userMessage.anchor)
+    const match = matchUserRow(
+      rows,
+      used,
+      turn.userMessage.text,
+      turn.userMessage.anchor,
+      turn.userMessage.idempotencyKey,
+    )
     if (match < 0) {
       kept.push(turn)
       continue

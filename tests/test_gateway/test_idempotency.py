@@ -182,6 +182,9 @@ async def test_chat_send_with_a_retried_key_starts_one_turn(
         after_restart = await get_dispatcher().dispatch("4", "chat.send", dict(params), ctx)
         tasks = await rig.runtime.list(session_key=rig.key)
         transcript = await rig.sessions.get_transcript(rig.key)
+        history = await get_dispatcher().dispatch(
+            "5", "chat.history", {"sessionKey": rig.key}, ctx
+        )
 
     assert first.ok, first.error
     assert second.payload == first.payload
@@ -189,6 +192,12 @@ async def test_chat_send_with_a_retried_key_starts_one_turn(
     assert after_restart.payload["task_id"] == first.payload["task_id"]
     assert len(tasks) == 1
     assert [e.content for e in transcript if e.role == "user"] == ["hello"]
+    # The key is recorded on the user row itself, so history echoes it
+    # and the client can match its optimistic message exactly (#3869).
+    assert [e.idempotency_key for e in transcript if e.role == "user"] == ["send-1"]
+    assert history.ok, history.error
+    user_rows = [m for m in history.payload["messages"] if m["role"] == "user"]
+    assert [m.get("idempotency_key") for m in user_rows] == ["send-1"]
     assert conflict.ok is False
     assert conflict.error is not None
     assert conflict.error.code == "INVALID_REQUEST"

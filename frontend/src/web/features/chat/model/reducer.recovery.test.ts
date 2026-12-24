@@ -571,3 +571,31 @@ describe('the restart-recovery prompt', () => {
     ])
   })
 })
+
+describe('history matching by idempotency key', () => {
+  it('matches the optimistic send to its own row, not an earlier same-text row', () => {
+    let state = page(initialTranscript(), {
+      messages: [row('u0', 'user', 'go', 1), row('a0', 'assistant', 'done', 2)],
+      in_flight_run: null,
+    })
+    state = sent(state, 'go', 'k2', 100)
+    state = page(
+      state,
+      {
+        messages: [
+          row('u0', 'user', 'go', 1),
+          row('a0', 'assistant', 'done', 2),
+          { ...row('u1', 'user', 'go', 90), idempotency_key: 'k-other' },
+          row('a1', 'assistant', 'other answer', 95),
+          { ...row('u2', 'user', 'go', 100), idempotency_key: 'k2' },
+        ],
+        in_flight_run: { run_id: 'r2', started_at: 100 },
+      },
+      110,
+    )
+    const live = state.turns.filter((t) => t.status === 'live')
+    expect(live).toHaveLength(1)
+    expect(live[0]!.historyRowId).toBe('u2')
+    expect(live[0]!.userMessage?.idempotencyKey).toBe('k2')
+  })
+})

@@ -125,6 +125,8 @@ export interface HistoryRow {
   provenance_source_session_key?: string | null
   /** The versioned provenance record of the row (a peer's message envelope). */
   provenance_envelope?: Record<string, unknown> | null
+  /** The `chat.send` idempotency key that produced this user row. */
+  idempotency_key?: string | null
   has_thinking?: boolean
   attachments?: unknown[]
   artifacts?: Artifact[]

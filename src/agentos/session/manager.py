@@ -1251,6 +1251,7 @@ class SessionManager:
         provider_messages: dict[str, Any] | None = None,
         replaces_message_id: str | None = None,
         message_id: str | None = None,
+        idempotency_key: str | None = None,
     ) -> TranscriptEntry:
         """Append a message to the session transcript and touch updated_at.
 
@@ -1286,6 +1287,7 @@ class SessionManager:
             turn_usage=turn_usage if role == "assistant" else None,
             token_count=token_count,
             provider_messages=provider_messages if role == "assistant" else None,
+            idempotency_key=idempotency_key if role == "user" else None,
         )
         if message_id:
             entry.message_id = message_id

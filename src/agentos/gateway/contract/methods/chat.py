@@ -167,6 +167,9 @@ class ChatMessage(WireModel):
     cost_usd: float | None = None
     #: A part of a row cut at a steered message: the row's ``message_id``.
     split_from: str | None = None
+    #: The ``chat.send`` idempotency key that produced this user row;
+    #: absent on rows written without one.
+    idempotency_key: str | None = None
     #: An oversized row: ``text`` is a preview, ``chat.entry`` fetches ``entry_id``.
     placeholder: bool | None = None
     truncated: bool | None = None
