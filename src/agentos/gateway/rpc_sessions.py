@@ -781,7 +781,7 @@ def _task_summary(row: Any) -> dict[str, Any]:
     terminal_reason = getattr(row, "terminal_reason", None)
     if terminal_reason is not None:
         summary["terminal_reason"] = terminal_reason
-    if summary.get("status") in {"failed", "timeout", "abandoned", "cancelled"}:
+    if summary.get("status") in {"failed", "timeout", "abandoned", "cancelled", "blocked"}:
         summary["terminal_message"] = build_terminal_reply(
             {
                 "status": summary.get("status"),
@@ -857,7 +857,7 @@ def _task_run_status(active_task: dict[str, Any] | None, last_task: dict[str, An
     status = str(last_task.get("status") or "")
     if status == "abandoned":
         return "interrupted"
-    if status in {"failed", "timeout", "cancelled"}:
+    if status in {"failed", "timeout", "cancelled", "blocked"}:
         return status
     return "idle"
 

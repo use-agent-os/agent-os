@@ -194,6 +194,7 @@ describe('diffSessionRuns', () => {
     expect(runKind('succeeded')).toBe('reply')
     expect(runKind('failed')).toBe('replyFailed')
     expect(runKind('timeout')).toBe('replyFailed')
+    expect(runKind('blocked')).toBe('replyFailed')
   })
 })
 

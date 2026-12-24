@@ -56,7 +56,7 @@ export function rowAgentId(row: SessionRow): string {
   return String(row.raw.agent_id || row.raw.agentId || '') || agentIdFromKey(row.key) || 'main'
 }
 
-const ATTENTION = new Set(['failed', 'timeout', 'cancelled', 'interrupted'])
+const ATTENTION = new Set(['failed', 'timeout', 'cancelled', 'interrupted', 'blocked'])
 
 export function matchesStatus(row: SessionRow, status: StatusFilter, liveLocally = false): boolean {
   if (status === 'all') return true

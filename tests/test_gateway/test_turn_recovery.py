@@ -17,6 +17,7 @@ import pytest
 
 import agentos.tools.builtin  # noqa: F401 - registers the built-in tools
 from agentos.engine.turn_progress import TURN_PROGRESS_KEY
+from agentos.engine.types import ErrorEvent
 from agentos.gateway.boot import dispatch_task_runtime_turn
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.readiness import GatewayReadiness
@@ -49,9 +50,10 @@ RECOVERY_IDLE_TIMEOUT_S = 30
 class _Runner:
     """Stub turn runner: records each turn, then writes a reply or fails."""
 
-    def __init__(self, manager: SessionManager, *, fail: int = 0) -> None:
+    def __init__(self, manager: SessionManager, *, fail: int = 0, veto: str = "") -> None:
         self.manager = manager
         self.fail = fail
+        self.veto = veto
         self.turns: list[dict[str, Any]] = []
         self.release: asyncio.Event | None = None
 
@@ -68,6 +70,10 @@ class _Runner:
         )
         if self.release is not None:
             await self.release.wait()
+        if self.veto:
+            # What the engine yields when a ``before_request`` hook returns ``Veto``.
+            yield ErrorEvent(message=self.veto, code="request_vetoed")
+            return
         if self.fail > 0:
             self.fail -= 1
             raise RuntimeError("provider unavailable")
@@ -97,13 +103,13 @@ class _Env:
         self.runtime: TaskRuntime | None = None
         self.runner: _Runner | None = None
 
-    async def open(self, *, fail: int = 0) -> None:
+    async def open(self, *, fail: int = 0, veto: str = "") -> None:
         self.storage = SessionStorage(str(self.db))
         await self.storage.connect()
         self.manager = SessionManager(
             self.storage, inject_time_prefix=False, checkpoint_workspace_dir=self.tmp_path
         )
-        self.runner = _Runner(self.manager, fail=fail)
+        self.runner = _Runner(self.manager, fail=fail, veto=veto)
         config = GatewayConfig(
             workspace_dir=str(self.tmp_path / "ws"),
             agent_stream_heartbeat_interval_seconds=0.0,
@@ -486,6 +492,29 @@ async def test_three_failed_attempts_leave_a_tombstone(tmp_path: Path) -> None:
         await again.scan()
         await again.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
         assert len(environment.runner.turns) == 3
+    finally:
+        await environment.close()
+
+
+async def test_a_resume_a_request_hook_vetoed_is_not_tried_again(tmp_path: Path) -> None:
+    environment = _Env(tmp_path)
+    await environment.open(veto="The daily spend limit is reached.")
+    try:
+        record = await _interrupted_session(environment, tail="round_complete")
+        recovery = environment.recovery()
+        await recovery.scan()
+        await recovery.wait_idle(timeout=RECOVERY_IDLE_TIMEOUT_S)
+
+        # A veto is a decision, not a crash: one attempt, no retries.
+        assert environment.runner is not None and len(environment.runner.turns) == 1
+        state = await _state(environment, record.task_id)
+        assert (state["state"], state["attempts"]) == ("tombstoned", 1)
+        assert state["reason"] == "request_vetoed"
+        assert environment.storage is not None
+        (resume_id,) = state["resume_task_ids"]
+        resumed = await environment.storage.get_agent_task(resume_id)
+        assert resumed is not None and resumed.status == AgentTaskStatus.BLOCKED
+        assert resumed.error_message == "The daily spend limit is reached."
     finally:
         await environment.close()
 

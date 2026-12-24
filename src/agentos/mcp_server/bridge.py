@@ -238,6 +238,7 @@ _TERMINAL_EVENTS = {
     "task.failed",
     "task.timeout",
     "task.abandoned",
+    "task.blocked",
 }
 
 

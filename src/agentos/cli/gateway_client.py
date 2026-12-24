@@ -1320,7 +1320,7 @@ def _task_terminal_as_session_event(event_name: str, payload: dict) -> dict[str,
     if event_name == "task.cancelled":
         return {"event": "session.event.done", "reason": "aborted"}
 
-    if event_name not in {"task.failed", "task.timeout", "task.abandoned"}:
+    if event_name not in {"task.failed", "task.timeout", "task.abandoned", "task.blocked"}:
         return None
 
     reason = payload.get("terminal_reason")

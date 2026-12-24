@@ -119,7 +119,9 @@ function excerptLine(text: string, max = 80): string {
 
 function runTone(status: string): 'ok' | 'warn' | 'danger' | 'dim' {
   if (status === 'running' || status === 'queued') return 'ok'
-  if (status === 'approval_pending' || status === 'interrupted') return 'warn'
+  if (status === 'approval_pending' || status === 'interrupted' || status === 'blocked') {
+    return 'warn'
+  }
   if (status === 'failed' || status === 'timeout' || status === 'cancelled') return 'danger'
   return 'dim'
 }

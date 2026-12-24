@@ -107,8 +107,15 @@ WAKE_FAILED_NOTICE = (
     "Ask again in this chat to get them."
 )
 #: Ends of that turn nobody chose: a stop (``cancelled``) is answered where it
-#: was asked, and a restart (``abandoned``) has its own recovery.
-_UNANSWERED_STATUSES = frozenset({AgentTaskStatus.FAILED.value, AgentTaskStatus.TIMEOUT.value})
+#: was asked, and a restart (``abandoned``) has its own recovery. A turn a
+#: request hook refused (``blocked``) wrote no answer either.
+_UNANSWERED_STATUSES = frozenset(
+    {
+        AgentTaskStatus.FAILED.value,
+        AgentTaskStatus.TIMEOUT.value,
+        AgentTaskStatus.BLOCKED.value,
+    }
+)
 
 
 class BackgroundCompletionManager:

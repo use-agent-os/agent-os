@@ -145,6 +145,7 @@ const STATUS_OF: Record<string, SubagentStatus> = {
   failed: 'failed',
   timeout: 'failed',
   abandoned: 'failed',
+  blocked: 'failed',
   interrupted: 'failed',
   error: 'failed',
   cancelled: 'cancelled',
@@ -159,7 +160,7 @@ export function subagentStatus(raw: unknown): SubagentStatus {
 }
 
 /** Task states worth naming beside the folded one ("Failed (timed out)"). */
-const DETAILED: ReadonlySet<string> = new Set(['timeout', 'abandoned', 'interrupted'])
+const DETAILED: ReadonlySet<string> = new Set(['timeout', 'abandoned', 'interrupted', 'blocked'])
 
 export function isLive(status: SubagentStatus): boolean {
   return status === 'queued' || status === 'running'

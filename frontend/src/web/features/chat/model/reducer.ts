@@ -532,6 +532,7 @@ export const TASK_TERMINALS: ReadonlySet<string> = new Set([
   'task.failed',
   'task.timeout',
   'task.abandoned',
+  'task.blocked',
 ])
 
 const LIVE_STARTERS = new Set([

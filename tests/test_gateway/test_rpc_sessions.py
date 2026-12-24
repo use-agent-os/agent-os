@@ -2964,6 +2964,38 @@ class TestSessionsMessagesSubscribe:
         assert res.payload["run_status"] == "interrupted"
 
     @pytest.mark.asyncio
+    async def test_messages_subscribe_reports_a_blocked_task_with_the_hooks_reason(
+        self, dispatcher
+    ):
+        key = "agent:main:webchat:vetoed"
+        reason = "The daily spend limit is reached."
+        manager = FakeSessionManager([FakeSession(session_key=key)])
+        manager._storage._agent_tasks[key] = [
+            SimpleNamespace(
+                task_id="task-blocked",
+                status="blocked",
+                queue_mode="followup",
+                run_kind="web_turn",
+                source_kind="webui",
+                created_at=100,
+                started_at=110,
+                finished_at=120,
+                terminal_reason="request_vetoed",
+                error_class="request_vetoed",
+                error_message=reason,
+            )
+        ]
+        ctx = make_ctx(session_manager=manager, subscription_manager=SubscriptionManager())
+
+        res = await dispatcher.dispatch("r1", "sessions.messages.subscribe", {"key": key}, ctx)
+
+        assert res.ok is True
+        assert res.payload["run_status"] == "blocked"
+        assert res.payload["active_task"] is None
+        assert res.payload["last_task"]["status"] == "blocked"
+        assert res.payload["last_task"]["terminal_message"] == reason
+
+    @pytest.mark.asyncio
     async def test_messages_subscribe_missing_key(self, dispatcher, ctx_with_sessions):
         res = await dispatcher.dispatch(
             "r1", "sessions.messages.subscribe", None, ctx_with_sessions

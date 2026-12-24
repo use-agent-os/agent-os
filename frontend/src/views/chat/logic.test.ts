@@ -29,6 +29,7 @@ import {
   parseSlashInput,
   readPromptFromUrl,
   replayGapShouldWarn,
+  runStatusChipClass,
   renderMessageAttachmentHtml,
   resolveAttachmentMime,
   sendButtonState,
@@ -668,6 +669,14 @@ describe('sessionRunStatus', () => {
       label: 'Queued',
     })
   })
+  it('keeps a blocked run (a request hook refused it) apart from a failed one', () => {
+    expect(sessionRunStatus({ run_status: 'blocked' })).toMatchObject({
+      status: 'blocked',
+      label: 'Blocked',
+    })
+    expect(sessionRunStatus({ last_task: { status: 'blocked' } }).status).toBe('blocked')
+    expect(runStatusChipClass('blocked')).toBe('chip-warn')
+  })
   it('normalizes legacy synonyms', () => {
     expect(sessionRunStatus({ run_status: 'abandoned' }).status).toBe('interrupted')
     expect(sessionRunStatus({ run_status: 'killed' }).status).toBe('cancelled')
@@ -720,6 +729,7 @@ describe('sessionChangeIsTerminal', () => {
     expect(sessionChangeIsTerminal({ run_status: 'failed' })).toBe(true)
     expect(sessionChangeIsTerminal({ runStatus: 'cancelled' })).toBe(true)
     expect(sessionChangeIsTerminal({ run_status: 'abandoned' })).toBe(true)
+    expect(sessionChangeIsTerminal({ run_status: 'blocked' })).toBe(true)
     expect(sessionChangeIsTerminal({ run_status: 'running' })).toBe(false)
   })
 })

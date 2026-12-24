@@ -514,12 +514,27 @@ async def test_a_turn_a_request_hook_vetoed_ends_with_the_hooks_reason() -> None
     assert errors and all(payload["code"] == "request_vetoed" for payload in errors)
     assert all(payload["message"] == payload["terminal_message"] == reason for payload in errors)
     assert errors[0]["error_message"] == reason
-    (failed,) = [payload for _, name, payload in emitted if name == "task.failed"]
-    assert failed["terminal_message"] == reason
+    # The task ends with a status of its own: a refusal is not a failure.
+    assert not [name for _, name, _payload in emitted if name == "task.failed"]
+    (blocked,) = [payload for _, name, payload in emitted if name == "task.blocked"]
+    assert blocked["terminal_message"] == reason
+    assert blocked["terminal_reason"] == "request_vetoed"
+    assert all(payload["terminal_reason"] == "request_vetoed" for payload in errors)
+    assert record.status == AgentTaskStatus.BLOCKED
+    assert record.terminal_reason == "request_vetoed"
     assert record.error_class == "request_vetoed"
     assert record.error_message == reason
     assert record.details is not None
     assert record.details["turn_outcome"]["kind"] == "blocked"
-    # The task status itself is unchanged (an open decision: a status of its
-    # own is a new value every client would have to learn).
-    assert record.status == AgentTaskStatus.FAILED
+    # Ended, so the session is free: nothing counts the refused turn as running.
+    assert not runtime.is_task_active(handle.task_id)
+    assert runtime.active_task_ids(handle.session_key) == []
+
+
+def test_every_status_but_queued_and_running_is_terminal() -> None:
+    # A status the runtime does not know as terminal keeps its session busy
+    # and is marked abandoned at shutdown.
+    from agentos.gateway.task_runtime import TERMINAL_STATUSES
+
+    live = {AgentTaskStatus.QUEUED, AgentTaskStatus.RUNNING}
+    assert set(AgentTaskStatus) - live == TERMINAL_STATUSES

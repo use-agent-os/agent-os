@@ -45,7 +45,7 @@ _OUTCOME_ERROR_MAX_CHARS = 500
 _OUTCOME_FAILED_CHILDREN_MAX = 20
 _TERMINAL_SESSION_STATUSES = {"done", "failed", "killed", "timeout"}
 _SUCCESS_STATUS = "succeeded"
-_NON_SUCCESS_STATUSES = {"failed", "timeout", "cancelled", "abandoned"}
+_NON_SUCCESS_STATUSES = {"failed", "timeout", "cancelled", "abandoned", "blocked"}
 
 
 def _sanitized_failure_fields(payload: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -2801,6 +2801,7 @@ def _build_subagent_group_outcome(payloads: list[dict[str, Any]]) -> dict[str, A
         "timeout": 0,
         "cancelled": 0,
         "abandoned": 0,
+        "blocked": 0,
     }
     failed_children: list[dict[str, Any]] = []
     for payload in payloads:
@@ -3206,6 +3207,7 @@ _UNSUCCESSFUL_TASK_STATUSES = frozenset(
         AgentTaskStatus.CANCELLED,
         AgentTaskStatus.TIMEOUT,
         AgentTaskStatus.ABANDONED,
+        AgentTaskStatus.BLOCKED,
     }
 )
 _LIVE_TASK_STATUSES = frozenset({AgentTaskStatus.QUEUED, AgentTaskStatus.RUNNING})
@@ -3911,7 +3913,7 @@ def _task_status_from_session_status(session_status: str) -> str:
 
 def _task_status_value(value: Any, *, default: str = "") -> str:
     text = str(value or "")
-    if text in {"succeeded", "failed", "cancelled", "timeout", "abandoned"}:
+    if text in {"succeeded", "failed", "cancelled", "timeout", "abandoned", "blocked"}:
         return text
     return default
 

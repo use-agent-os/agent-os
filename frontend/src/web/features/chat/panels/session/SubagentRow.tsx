@@ -26,6 +26,7 @@ const DETAIL_LABEL: Record<string, () => string> = {
   timeout: () => t('webSession.sessionStatusTimeout'),
   abandoned: () => t('webSession.sessionStatusAbandoned'),
   interrupted: () => t('webSession.sessionStatusInterrupted'),
+  blocked: () => t('webSession.sessionStatusBlocked'),
 }
 
 const PHASE_LABEL: Record<StatusPhase, () => string> = {

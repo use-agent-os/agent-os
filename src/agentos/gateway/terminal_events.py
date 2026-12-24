@@ -187,7 +187,7 @@ def runtime_terminal_frame(
         agrees = (
             (status == "succeeded" and event_name == "session.event.done" and state == "done")
             or (status == "cancelled" and event_name == "session.event.done" and state == "aborted")
-            or (status in ("failed", "timeout", "abandoned") and state == "error")
+            or (status in ("failed", "timeout", "abandoned", "blocked") and state == "error")
         )
         if agrees:
             return event_name, {**payload, **identity, "state": state}

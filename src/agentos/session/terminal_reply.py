@@ -8,6 +8,9 @@ from typing import Any
 from agentos.session.models import AgentTaskStatus
 
 CONTEXT_PAYLOAD_TOO_LARGE_CODE = "provider_request_too_large"
+#: Error code, and task ``terminal_reason``, of a turn a request hook refused.
+#: Its task ends ``AgentTaskStatus.BLOCKED``.
+REQUEST_VETOED_REASON = "request_vetoed"
 
 
 def build_terminal_reply(
@@ -71,7 +74,7 @@ def build_terminal_reply(
             _text(record_or_payload, "error_message")
             or "The task stopped because a spend budget limit was reached."
         )
-    if error_class == "request_vetoed":
+    if status == AgentTaskStatus.BLOCKED.value or REQUEST_VETOED_REASON in (error_class, reason):
         # So is a request hook's veto (a spend gate, a policy check): the
         # hook's reason is what the user can act on.
         return (

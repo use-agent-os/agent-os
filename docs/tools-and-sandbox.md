@@ -685,8 +685,11 @@ class SpendGate:
     only, and is not persisted.
   - A veto ends the turn with error code `request_vetoed` and outcome
     `blocked`. The user sees the veto's reason as the turn's final message.
-    The task is still recorded as `failed`, with `error_class` set to
-    `request_vetoed` and the reason in `error_message`.
+    The task ends with status `blocked` (not `failed`), with `terminal_reason`
+    and `error_class` set to `request_vetoed` and the reason in
+    `error_message`. Clients get `task.blocked`, and the session's
+    `run_status` is `blocked`. A subagent's parent is woken with the reason,
+    and a turn resumed after a restart is not tried again.
 - **Errors in a hook** are logged and treated as "no decision". With
   `fail_closed = True`, a failing `before_tool` blocks the call, a failing
   `after_tool` withholds the result (the model gets an error,

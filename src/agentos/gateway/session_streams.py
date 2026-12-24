@@ -18,7 +18,14 @@ _REPLAYABLE_EVENTS = frozenset({"sessions.changed"})
 _REPLAYABLE_PREFIXES = ("session.event.", "task.")
 
 _TERMINAL_TASK_EVENTS = frozenset(
-    {"task.succeeded", "task.failed", "task.cancelled", "task.timeout", "task.abandoned"}
+    {
+        "task.succeeded",
+        "task.failed",
+        "task.cancelled",
+        "task.timeout",
+        "task.abandoned",
+        "task.blocked",
+    }
 )
 
 #: Byte budget of an ``in_flight_run`` snapshot (its JSON encoding).

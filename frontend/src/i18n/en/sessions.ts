@@ -22,4 +22,5 @@ export const sessions = defineNamespace('sessions', {
   runFailed: 'Last task failed',
   runTimeout: 'Last task timed out',
   runCancelled: 'Last task cancelled',
+  runBlocked: 'Last task blocked',
 } as const)

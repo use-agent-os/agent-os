@@ -36,6 +36,7 @@ export const webTasks = defineNamespace('webTasks', {
   statusCancelled: 'Stopped',
   statusTimeout: 'Timed out',
   statusAbandoned: 'Interrupted',
+  statusBlocked: 'Blocked',
   statusOther: 'Ended',
 
   // What a task is doing

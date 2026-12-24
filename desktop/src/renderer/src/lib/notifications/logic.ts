@@ -197,7 +197,10 @@ export function diffSessionRuns(
 }
 
 export function runKind(status: string): 'reply' | 'replyFailed' {
-  return status === 'failed' || status === 'timeout' ? 'replyFailed' : 'reply'
+  // A blocked run (a request hook refused it) wrote no reply either.
+  return status === 'failed' || status === 'timeout' || status === 'blocked'
+    ? 'replyFailed'
+    : 'reply'
 }
 
 // ── Price triggers ──────────────────────────────────────────────────────────
