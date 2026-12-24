@@ -682,3 +682,20 @@ class TestServiceReporting:
         assert {"schema_version": 1, "reason": "sync", "wallet": address} in changed
         # A catch-up of a wallet that has a cursor is the engine's routine pass, not a first sweep.
         assert kinds == {"background"}
+
+
+async def test_one_transaction_books_each_deposited_token_once(make_world: MakeWorld) -> None:
+    world = await make_world()
+    tx = None
+    for token, index, amount in [(USDC, 7, 10), (WETH, 4, 20), (USDC, 2, 5)]:
+        tx = world.chain.add_transfer(
+            token=token, sender=OTHER, recipient=WALLET, amount=amount, tx_hash=tx, log_index=index
+        )
+    world.chain.set_erc20(USDC, WALLET, 15)
+    world.chain.set_erc20(WETH, WALLET, 20)
+    for _ in range(2):
+        await world.syncer.sync(_wallet(), world.spec)
+        entries = world.ledger.list_entries(wallet=WALLET, kind="deposit")
+        assert sorted(
+            (e["log_index"], e["token_out"], e["amount_out_raw"], e["tx_hash"]) for e in entries
+        ) == [(2, USDC, "15", tx), (4, WETH, "20", tx)]
