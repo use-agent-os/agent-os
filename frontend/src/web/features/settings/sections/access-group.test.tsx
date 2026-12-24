@@ -212,6 +212,88 @@ describe('Offline', () => {
 })
 
 describe('Agents', () => {
+  it('customizes a built-in with multiple tools and advanced paths in one create', async () => {
+    const rpc = shellRpc()
+      .handle('agents.list', {
+        agents: [
+          { id: 'main', name: 'Main Agent', description: 'Primary agent', type: 'builtin' },
+          { id: 'main-copy', type: 'custom' },
+        ],
+      })
+      .handle('agents.create', {})
+    renderShell('/settings/agents', rpc)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Customize' }))
+    const form = within(await screen.findByRole('dialog'))
+    expect(form.getByLabelText('Agent ID')).toHaveValue('main-copy-2')
+    expect(form.getByLabelText('Display name')).toHaveValue('Main Agent (copy)')
+    expect(form.getByLabelText('Description')).toHaveValue('Primary agent')
+    await user.clear(form.getByLabelText('Description'))
+    await user.type(form.getByLabelText('Description'), ' Reads papers ')
+    await user.type(form.getByLabelText('Tools'), 'web_search, , read_file ')
+    await user.click(form.getByRole('switch', { name: 'Enabled' }))
+    expect(form.getByLabelText('Workspace')).not.toBeVisible()
+    await user.click(form.getByText('Advanced'))
+    await user.type(form.getByLabelText('Workspace'), ' ~/work/research ')
+    await user.type(form.getByLabelText('Agent directory'), '~/agents/research')
+    await user.click(form.getByRole('button', { name: 'Create' }))
+    await waitFor(() =>
+      expect(rpc.callsTo('agents.create')).toEqual([
+        {
+          id: 'main-copy-2',
+          name: 'Main Agent (copy)',
+          description: 'Reads papers',
+          tools: ['web_search', 'read_file'],
+          enabled: false,
+          workspace: '~/work/research',
+          agentDir: '~/agents/research',
+        },
+      ]),
+    )
+    expect(rpc.callsTo('agents.update')).toEqual([])
+  })
+
+  it('keeps a new draft after a duplicate ID and leaves blank fields to the gateway', async () => {
+    const rpc = shellRpc()
+      .handle('agents.list', { agents: [{ id: 'main', type: 'builtin' }] })
+      .handle('agents.create', {})
+    renderShell('/settings/agents', rpc)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'New agent' }))
+    const form = within(await screen.findByRole('dialog'))
+    const id = form.getByLabelText('Agent ID')
+    await user.type(id, 'MAIN')
+    await user.click(form.getByRole('button', { name: 'Create' }))
+    expect(form.getByRole('alert')).toHaveTextContent('already exists')
+    expect(rpc.callsTo('agents.create')).toEqual([])
+    await user.clear(id)
+    await user.type(id, 'scout')
+    await user.click(form.getByRole('button', { name: 'Cancel' }))
+    await user.click(await screen.findByRole('button', { name: 'Keep editing' }))
+    await user.click(form.getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(rpc.callsTo('agents.create')).toEqual([{ id: 'scout' }]))
+  })
+
+  it('sends only changed fields when editing a custom agent', async () => {
+    const rpc = shellRpc()
+      .handle('agents.list', {
+        agents: [{ id: 'scout', tools: ['web_search'], workspace: '~/work' }],
+      })
+      .handle('agents.update', {})
+    renderShell('/settings/agents', rpc)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Edit' }))
+    const form = within(await screen.findByRole('dialog'))
+    expect(form.getByLabelText('Agent ID')).toBeDisabled()
+    await user.type(form.getByLabelText('Tools'), ', read_file')
+    await user.click(form.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(rpc.callsTo('agents.update')).toEqual([
+        { id: 'scout', tools: ['web_search', 'read_file'] },
+      ]),
+    )
+  })
+
   it('locks built-ins and deletes a custom agent after confirmation', async () => {
     const rpc = shellRpc()
       .handle('agents.list', {

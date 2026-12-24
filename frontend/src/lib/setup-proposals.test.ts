@@ -224,7 +224,7 @@ describe('operations, risks, edit', () => {
     })
   })
 
-  it('offers no Edit when the request has another operation, or a description to lose', () => {
+  it('rejects extra operations and reports fields missing from the form', () => {
     const create = { op: 'agent.create', agent_id: 'scout', name: 'Scout' }
     expect(
       editTarget(makeProposal({ operations: [create, { op: 'binding.add', agent_id: 'scout' }] })),
@@ -233,9 +233,9 @@ describe('operations, risks, edit', () => {
       editTarget(makeProposal({ operations: [{ op: 'agent.set', agent_id: 'x' }] })),
     ).toBeNull()
     expect(
-      editTarget(makeProposal({ operations: [{ ...create, description: 'd', tools: ['bash'] }] }))
+      editTarget(makeProposal({ operations: [{ ...create, description: 'd', model: 'm' }] }))
         ?.notCarried,
-    ).toEqual(['description', 'tools'])
+    ).toEqual(['model'])
   })
 })
 
