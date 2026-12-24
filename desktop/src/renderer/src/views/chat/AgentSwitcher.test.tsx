@@ -431,6 +431,52 @@ describe('agent switcher', () => {
     fireEvent.click(trigger, { detail: 1 })
     await waitFor(() => expect(popover()).toBeTruthy())
   })
+
+  it('lets go of a press when the window blurs, so the next click opens', async () => {
+    mount()
+    const trigger = await chip()
+    await openSwitcher()
+    // Press on the chip while open (Floating closes on it), then the window
+    // loses focus before any release is seen.
+    fireEvent.pointerDown(trigger)
+    fireEvent.mouseDown(trigger)
+    await waitFor(gone)
+    fireEvent(window, new Event('blur'))
+    // A click that no press led to (voice control, assistive tech) is its own.
+    fireEvent.click(trigger, { detail: 1 })
+    await waitFor(() => expect(popover()).toBeTruthy())
+  })
+
+  it('removes every window pointer listener it adds for a press', async () => {
+    const add = vi.spyOn(window, 'addEventListener')
+    const remove = vi.spyOn(window, 'removeEventListener')
+    try {
+      mount()
+      const trigger = await chip()
+      for (const end of ['pointerup', 'pointercancel'] as const) {
+        await openSwitcher()
+        add.mockClear()
+        remove.mockClear()
+        fireEvent.pointerDown(trigger)
+        fireEvent.mouseDown(trigger)
+        await waitFor(gone)
+        fireEvent(document.body, new Event(end, { bubbles: true }))
+        await tick()
+        for (const type of ['pointerup', 'pointercancel'] as const) {
+          const adds = add.mock.calls.filter(([t]) => t === type)
+          const removes = remove.mock.calls.filter(([t]) => t === type)
+          expect(adds).toHaveLength(1)
+          expect(removes).toHaveLength(1)
+          // The same handler, with the same capture flag it was added with.
+          expect(removes[0]![1]).toBe(adds[0]![1])
+          expect(removes[0]![2]).toBe(true)
+        }
+      }
+    } finally {
+      add.mockRestore()
+      remove.mockRestore()
+    }
+  })
 })
 
 describe('agent switcher: an agent with no chat in the loaded rows', () => {
@@ -612,6 +658,60 @@ describe('agent switcher: an agent with no chat in the loaded rows', () => {
     await waitFor(() => expect(where()).toBe('/sessions'))
     await act(async () => wait.resolve({ sessions: writerRows }))
     expect(where()).toBe('/sessions')
+  })
+
+  it('clears the lookup timer when the panel closes, unmounts, or ⌘Enter starts a new chat', async () => {
+    const setTimer = vi.spyOn(globalThis, 'setTimeout')
+    const clearTimer = vi.spyOn(globalThis, 'clearTimeout')
+    // The 8 s lookup timeout is the only timer set with that delay.
+    const lookupTimer = () => {
+      let at = -1
+      setTimer.mock.calls.forEach(([, ms], i) => {
+        if (ms === 8_000) at = i
+      })
+      expect(at).toBeGreaterThanOrEqual(0)
+      return setTimer.mock.results[at]!.value
+    }
+    try {
+      const waits: ReturnType<typeof deferred>[] = []
+      forAgent = () => {
+        const wait = deferred()
+        waits.push(wait)
+        return wait.promise
+      }
+      const view = mount()
+      await openSwitcher()
+      pickWriter()
+      await waitFor(() => expect(writerRow()).toHaveAttribute('aria-busy', 'true'))
+      const onClose = lookupTimer()
+      fireEvent.keyDown(document, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Switch agent' })).toBeNull())
+      expect(clearTimer).toHaveBeenCalledWith(onClose)
+
+      await openSwitcher()
+      pickWriter()
+      await waitFor(() => expect(writerRow()).toHaveAttribute('aria-busy', 'true'))
+      const onNewChat = lookupTimer()
+      fireEvent.keyDown(search(), { key: 'Enter', metaKey: true })
+      await waitFor(() => expect(where()).toBe('/sessions'))
+      expect(clearTimer).toHaveBeenCalledWith(onNewChat)
+      // The pending result is dropped, not just its timer.
+      await act(async () => waits[1]!.resolve({ sessions: writerRows }))
+      expect(where()).toBe('/sessions')
+
+      // Back on a chat with the chip, a lookup left pending at unmount is cleared too.
+      act(() => screen.getByTestId('elsewhere-main').click())
+      await waitFor(() => expect(where()).toBe('/sessions/agent:main:webchat:other'))
+      await openSwitcher()
+      pickWriter()
+      await waitFor(() => expect(writerRow()).toHaveAttribute('aria-busy', 'true'))
+      const onUnmount = lookupTimer()
+      view.unmount()
+      expect(clearTimer).toHaveBeenCalledWith(onUnmount)
+    } finally {
+      setTimer.mockRestore()
+      clearTimer.mockRestore()
+    }
   })
 })
 
