@@ -98,16 +98,17 @@ class _Conn:
         self.events.append((event, payload))
 
 
-class _DeviceRegistry:
-    def standing(self, device_id: Any) -> str | None:
-        return "verified" if device_id else None
-
-
 @pytest.fixture
 def devices(monkeypatch: pytest.MonkeyPatch) -> None:
     """The paired device the device bindings proved still stands."""
-    monkeypatch.setattr("agentos.gateway.devices.get_device_registry", lambda: _DeviceRegistry())
     from agentos.gateway import agent_surface
+    from agentos.gateway.devices import get_device_registry
+
+    # On the registry itself, not its getter: a handler module first imported
+    # under a replaced getter would keep the stand-in for the rest of the run.
+    monkeypatch.setattr(
+        get_device_registry(), "standing", lambda device_id: "verified" if device_id else None
+    )
 
     # The remote binding's peer is another machine, whatever the CI host holds.
     monkeypatch.setattr(agent_surface, "is_own_address", lambda addr: False)
