@@ -54,6 +54,8 @@ def session_status_for_task_status(status: AgentTaskStatus) -> SessionStatus | N
         AgentTaskStatus.CANCELLED: SessionStatus.KILLED,
         AgentTaskStatus.TIMEOUT: SessionStatus.TIMEOUT,
         AgentTaskStatus.ABANDONED: SessionStatus.FAILED,
+        # The session row has no state for a refused turn: it did not finish.
+        AgentTaskStatus.BLOCKED: SessionStatus.FAILED,
     }
     return status_map.get(status)
 

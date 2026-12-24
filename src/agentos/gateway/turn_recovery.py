@@ -61,6 +61,7 @@ from agentos.gateway.task_runtime import (
 from agentos.gateway.turn_recovery_route import envelope_from_task
 from agentos.session.keys import canonicalize_session_key
 from agentos.session.models import AgentTaskStatus
+from agentos.session.terminal_reply import REQUEST_VETOED_REASON
 from agentos.session_messaging import envelope as peer_envelope
 
 log = structlog.get_logger(__name__)
@@ -999,6 +1000,11 @@ class TurnRecovery:
                 return  # stopped by a shutdown; the next boot carries on
             if status == AgentTaskStatus.CANCELLED.value or recovery.cancelled:
                 await self._finish(recovery, "cancelled", "cancelled")
+                return
+            if status == AgentTaskStatus.BLOCKED.value:
+                # A request hook refused the resume turn and said why in the
+                # chat. That is a decision, not a crash: do not try again.
+                await self._finish(recovery, "tombstoned", REQUEST_VETOED_REASON)
                 return
             log.warning(
                 "turn_recovery.attempt_failed",

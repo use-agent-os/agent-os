@@ -44,6 +44,7 @@ describe('subagent status mapping', () => {
       failed: 'failed',
       timeout: 'failed',
       abandoned: 'failed',
+      blocked: 'failed',
       interrupted: 'failed',
       cancelled: 'cancelled',
       killed: 'cancelled',
@@ -52,6 +53,17 @@ describe('subagent status mapping', () => {
     for (const [raw, status] of Object.entries(cases)) expect(subagentStatus(raw)).toBe(status)
     expect(subagentStatus(undefined)).toBe('done')
     expect(subagentStatus('something-new')).toBe('failed')
+  })
+
+  it('keeps a blocked run (a request hook refused it) as the detail', () => {
+    const child = childFromWire({
+      key: 'agent:researcher:subagent:b10cked0',
+      status: 'failed',
+      task_status: 'blocked',
+    })
+    expect([child.status, child.detail]).toEqual(['failed', 'blocked'])
+    // A gateway that sends only the task's own status folds the same way.
+    expect(subagentStatus('blocked')).toBe('failed')
   })
 
   it('maps a sessions.children row, keeping a timeout as the detail', () => {

@@ -158,7 +158,7 @@ flowchart TB
     direction LR
     Q[queued] --> RUN[running]
     RUN --> DONE[done]
-    RUN --> FAIL["failed (also a timeout or an abandoned run)"]
+    RUN --> FAIL["failed (also a timeout, an abandoned or a blocked run)"]
     RUN --> CAN[cancelled]
   end
   WAKE["Completion wake: runs under the authority ceiling of the turn that spawned the child"]
@@ -182,10 +182,10 @@ flowchart TB
 
 - A turn calls `sessions_spawn` once per child; the call returns at once.
   Each child is a session of its own.
-- A child is `queued`, `running`, then `done`, `failed` (also a timeout or an
-  abandoned run) or `cancelled`. At most `subagents.max_concurrent_children`
-  children of one parent run at a time (default 2); the rest stay `queued` in
-  spawn order.
+- A child is `queued`, `running`, then `done`, `failed` (also a timeout, an
+  abandoned run or one a request hook blocked) or `cancelled`. At most
+  `subagents.max_concurrent_children` children of one parent run at a time
+  (default 2); the rest stay `queued` in spawn order.
 - When the children of a spawn group have ended, the parent session is woken
   once with their results. The wake turn runs under the authority ceiling of
   the turn that spawned the child, never more: a child a channel turn

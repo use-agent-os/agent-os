@@ -7,6 +7,7 @@ import {
   recentParams,
   stopOutcome,
   runningSummary,
+  statusLabel,
   stopCall,
   stopConfirmBody,
   taskState,
@@ -70,6 +71,9 @@ describe('rows', () => {
     expect(taskState('cancelled')).toBe('idle')
     expect(taskState('failed')).toBe('failed')
     expect(taskState('timeout')).toBe('failed')
+    // Refused by a request hook: ended, but not a failure.
+    expect(taskState('blocked')).toBe('idle')
+    expect(statusLabel('blocked')).toBe('Blocked')
   })
 
   it('names a row by its session title, else the end of its key', () => {

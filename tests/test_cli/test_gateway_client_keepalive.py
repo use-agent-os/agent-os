@@ -66,6 +66,22 @@ def _install_fake_websockets(monkeypatch: pytest.MonkeyPatch, ws: _FakeWebSocket
     monkeypatch.setitem(sys.modules, "websockets", SimpleNamespace(connect=_connect))
 
 
+def test_a_blocked_task_ends_the_chat_stream_with_the_hooks_reason() -> None:
+    event = _task_terminal_as_session_event(
+        "task.blocked",
+        {
+            "task_id": "task-1",
+            "terminal_reason": "request_vetoed",
+            "terminal_message": "The daily spend limit is reached.",
+        },
+    )
+
+    assert event is not None
+    assert event["event"] == "session.event.error"
+    assert event["code"] == "blocked"
+    assert event["message"] == "The daily spend limit is reached."
+
+
 def test_task_terminal_event_uses_terminal_message() -> None:
     event = _task_terminal_as_session_event(
         "task.timeout",

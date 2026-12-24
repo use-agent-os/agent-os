@@ -73,6 +73,7 @@ export const chat = defineNamespace('chat', {
   runFailed: 'Failed',
   runTimeout: 'Timed out',
   runCancelled: 'Cancelled',
+  runBlocked: 'Blocked',
   runIdle: 'Idle',
 
   // Day separators + send button (logic.ts).

@@ -55,6 +55,8 @@ export function taskState(status: string): ActivityState {
       return 'done'
     case 'queued':
     case 'cancelled':
+    // Refused by a request hook: a decision, not a failure.
+    case 'blocked':
       return 'idle'
     default:
       return 'failed'
@@ -77,6 +79,8 @@ export function statusLabel(status: string): string {
       return t('webTasks.statusTimeout')
     case 'abandoned':
       return t('webTasks.statusAbandoned')
+    case 'blocked':
+      return t('webTasks.statusBlocked')
     default:
       return t('webTasks.statusOther')
   }

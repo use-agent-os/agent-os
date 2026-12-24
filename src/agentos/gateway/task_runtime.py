@@ -59,6 +59,7 @@ from agentos.session.keys import (
 )
 from agentos.session.models import AgentTaskRecord, AgentTaskStatus
 from agentos.session.terminal_reply import (
+    REQUEST_VETOED_REASON,
     build_terminal_reply,
     is_context_payload_too_large,
     sanitize_agent_error,
@@ -134,6 +135,7 @@ TERMINAL_STATUSES = frozenset(
         AgentTaskStatus.CANCELLED,
         AgentTaskStatus.TIMEOUT,
         AgentTaskStatus.ABANDONED,
+        AgentTaskStatus.BLOCKED,
     }
 )
 
@@ -3433,19 +3435,25 @@ class TaskRuntime:
             )
         except Exception as exc:  # noqa: BLE001 - runtime ledger records the class.
             terminal_reason = str(getattr(exc, "terminal_reason", None) or "error")
+            error_class = str(getattr(exc, "code", None) or type(exc).__name__)
             if terminal_reason == "timeout":
                 status = AgentTaskStatus.TIMEOUT
             elif terminal_reason == "cancelled":
                 # An operator or agent cancel surfaced through the turn stream
                 # (ACP harness turns): not a failure, do not invite a retry.
                 status = AgentTaskStatus.CANCELLED
+            elif REQUEST_VETOED_REASON in (terminal_reason, error_class):
+                # A request hook (a spend gate, a policy check) refused the
+                # turn: a decision, with the hook's reason as its message.
+                status = AgentTaskStatus.BLOCKED
+                terminal_reason = REQUEST_VETOED_REASON
             else:
                 status = AgentTaskStatus.FAILED
             await self._mark_terminal(
                 task,
                 status,
                 terminal_reason=terminal_reason,
-                error_class=str(getattr(exc, "code", None) or type(exc).__name__),
+                error_class=error_class,
                 error_message=str(exc),
             )
 

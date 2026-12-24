@@ -175,6 +175,23 @@ def test_a_request_hook_veto_without_a_reason_still_names_the_hook() -> None:
     )
 
 
+def test_a_blocked_task_carries_the_hooks_reason_and_never_reads_as_failed() -> None:
+    reason = "The daily spend limit is reached."
+    payload = {
+        "status": "blocked",
+        "terminal_reason": "request_vetoed",
+        "error_class": "request_vetoed",
+        "error_message": reason,
+    }
+
+    assert build_terminal_reply(payload) == reason
+    # A row that kept only its status still does not read as a failure.
+    for bare in ({"status": "blocked"}, {"terminal_reason": "request_vetoed"}):
+        assert build_terminal_reply(bare) == (
+            "A request hook stopped the task before it could finish."
+        )
+
+
 def test_a_spend_budget_stop_keeps_its_message_as_written() -> None:
     payload = {
         "status": "failed",

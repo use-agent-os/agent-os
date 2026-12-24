@@ -69,6 +69,8 @@ class AgentTaskStatus(StrEnum):
     CANCELLED = "cancelled"
     TIMEOUT = "timeout"
     ABANDONED = "abandoned"
+    #: Refused on purpose (a request hook's veto): ended, neither done nor broken.
+    BLOCKED = "blocked"
 
 
 class InputProvenanceKind(StrEnum):

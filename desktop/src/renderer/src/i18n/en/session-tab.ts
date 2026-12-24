@@ -40,6 +40,7 @@ export const sessionTab = {
   'sessionTab.status.timeout': 'Failed (timed out)',
   'sessionTab.status.abandoned': 'Failed (abandoned)',
   'sessionTab.status.interrupted': 'Failed (interrupted)',
+  'sessionTab.status.blocked': 'Blocked by a request hook',
   'sessionTab.note.working': 'Working',
   'sessionTab.note.blocked': 'Blocked',
   'sessionTab.note.inReview': 'In review',

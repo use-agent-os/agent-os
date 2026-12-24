@@ -1165,7 +1165,9 @@ parentSessionKey, title, currentTool, toolStartedAt, acpActivity?, usage,
 cancel}`:
 
 - `status`: `queued`, `running`, or how it ended (`succeeded`, `failed`,
-  `cancelled`, `timeout`, `abandoned`).
+  `cancelled`, `timeout`, `abandoned`, `blocked`). `blocked` is a turn a
+  request hook refused (`terminal_reason: request_vetoed`): neither done nor
+  broken. A client that does not know a status should show it as ended.
 - `kind`: any run in a coding-agent session is `acp`.
 - `currentTool`: the tool a running turn is in, as the tool's identifier
   (`exec_command`), with `toolStartedAt`; `null` between tools. Never set on

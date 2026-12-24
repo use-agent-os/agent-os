@@ -1467,7 +1467,8 @@ ran: `48s`, `2m 13s`, `1h 04m`, counting every second while it runs and the
 page is in front (the gateway's `duration_ms` is used once it ended). Finished
 rows are drawn in the muted text colour, the running one at full contrast,
 and its badge is a filled disk with a pulsing ring (a slow breathe under
-reduced motion). A failed run that timed out or was abandoned says so in
+reduced motion). A failed run that timed out, was abandoned or was
+blocked by a request hook says so in
 its name for screen readers and in the tooltip. Click a row, or focus it and
 press Enter, to open the child's session (a modified click opens it in a new
 browser tab); ↑ and ↓ move between rows. The list scrolls on its own, and more

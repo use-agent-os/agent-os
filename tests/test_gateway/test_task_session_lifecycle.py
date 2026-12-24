@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from agentos.gateway.boot import _make_task_session_lifecycle_listener
+from agentos.gateway.boot import TaskRuntimeStreamError, _make_task_session_lifecycle_listener
 from agentos.gateway.routing import RouteEnvelope, SourceKind
 from agentos.gateway.session_events import build_sessions_changed_payload
 from agentos.gateway.session_lifecycle import (
@@ -221,12 +221,66 @@ async def test_task_timeout_terminalizes_running_session_and_broadcasts_change()
     assert manager.update_calls[0][1]["runtime_ms"] >= 0
 
 
+@pytest.mark.asyncio
+async def test_a_vetoed_turn_reports_a_blocked_run_with_the_hooks_reason() -> None:
+    reason = "The daily spend limit is reached."
+    session = _make_session()
+    manager = _SessionManager(session)
+    events: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def _vetoed_handler(_run: Any) -> None:
+        # A stream error that names the veto only by its code (older callers).
+        raise TaskRuntimeStreamError(reason, code="request_vetoed", terminal_reason="error")
+
+    runtime = _make_runtime(_vetoed_handler, session_manager=manager, events=events)
+    handle = await runtime.enqueue(_make_envelope(), "hello")
+
+    record = await runtime.wait(handle.task_id, timeout=2.0)
+
+    assert record.status == AgentTaskStatus.BLOCKED
+    assert record.terminal_reason == "request_vetoed"
+    assert [event_name for _, event_name, _ in events] == [
+        "task.queued",
+        "task.running",
+        "session.event.error",
+        "task.blocked",
+        "sessions.changed",
+    ]
+    # The run's owed terminal frame: an error frame every client already ends on.
+    assert events[2][2] == {
+        "run_id": handle.task_id,
+        "task_id": handle.task_id,
+        "terminal_reason": "request_vetoed",
+        "state": "error",
+        "code": "request_vetoed",
+        "message": reason,
+        "terminal_message": reason,
+    }
+    assert events[3][2] == {
+        "task_id": handle.task_id,
+        "session_key": session.session_key,
+        "terminal_reason": "request_vetoed",
+        "terminal_message": reason,
+    }
+    changed = events[-1][2]
+    assert changed["run_status"] == "blocked"
+    assert changed["last_task"] == {
+        "task_id": handle.task_id,
+        "status": "blocked",
+        "terminal_reason": "request_vetoed",
+        "terminal_message": reason,
+    }
+    assert session.status == SessionStatus.FAILED
+
+
 def test_task_terminal_status_mapping_matches_session_lifecycle() -> None:
     assert session_status_for_task_status(AgentTaskStatus.SUCCEEDED) == SessionStatus.DONE
     assert session_status_for_task_status(AgentTaskStatus.FAILED) == SessionStatus.FAILED
     assert session_status_for_task_status(AgentTaskStatus.CANCELLED) == SessionStatus.KILLED
     assert session_status_for_task_status(AgentTaskStatus.TIMEOUT) == SessionStatus.TIMEOUT
     assert session_status_for_task_status(AgentTaskStatus.ABANDONED) == SessionStatus.FAILED
+    # The session row has no state of its own for a refused turn.
+    assert session_status_for_task_status(AgentTaskStatus.BLOCKED) == SessionStatus.FAILED
     assert session_status_for_task_status(AgentTaskStatus.RUNNING) is None
 
 

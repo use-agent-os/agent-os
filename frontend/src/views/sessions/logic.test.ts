@@ -140,6 +140,11 @@ describe('runStatusBadge', () => {
       label: 'Interrupted',
       tone: 'warn',
     })
+    // Refused by a request hook: named as such, not as a failure.
+    expect(runStatusBadge({ last_task: { status: 'blocked' } })).toEqual({
+      label: 'Last task blocked',
+      tone: 'warn',
+    })
   })
   it('returns null when the run status carries no badge (idle)', () => {
     expect(runStatusBadge({})).toBeNull()

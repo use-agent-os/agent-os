@@ -59,7 +59,9 @@ KIND = "peer_reply"
 #: An answer longer than this is cut when it is handed back.
 REPLY_MAX_CHARS = 16000
 #: Task statuses after which nothing more will come of a request.
-TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled", "timeout", "abandoned"})
+TERMINAL_STATUSES = frozenset(
+    {"succeeded", "failed", "cancelled", "timeout", "abandoned", "blocked"}
+)
 #: A request recorded but never queued is given this long before boot drops it.
 UNQUEUED_GRACE_MS = 60_000
 

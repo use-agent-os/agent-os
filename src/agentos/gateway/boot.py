@@ -76,7 +76,11 @@ from agentos.permissions import (
 )
 from agentos.router_tiers import DEFAULT_ROUTER_STRATEGY
 from agentos.session.models import AgentTaskStatus
-from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
+from agentos.session.terminal_reply import (
+    REQUEST_VETOED_REASON,
+    build_terminal_reply,
+    sanitize_agent_error,
+)
 from agentos.session_messaging import envelope as peer_envelope
 from agentos.tools.ssrf import clear_gateway_listener, set_gateway_listener
 
@@ -1176,7 +1180,7 @@ def _task_run_status_for_session_change(event: TaskLifecycleEvent) -> str:
         return "idle"
     if status == "abandoned":
         return "interrupted"
-    if status in {"failed", "timeout", "cancelled"}:
+    if status in {"failed", "timeout", "cancelled", "blocked"}:
         return status
     return "idle"
 
@@ -1504,6 +1508,8 @@ async def _emit_task_runtime_stream_events(
             is_timeout = "timeout" in code_text or "stream idle" in error_message.lower()
             is_output_truncated = code_text == "provider_output_truncated"
             is_cancelled = "cancelled" in code_text
+            # A request hook refused the turn: a refusal, not a failure.
+            is_vetoed = code_text == REQUEST_VETOED_REASON
             terminal_reason = (
                 "timeout"
                 if is_timeout
@@ -1511,10 +1517,18 @@ async def _emit_task_runtime_stream_events(
                 if is_cancelled
                 else "output_truncated"
                 if is_output_truncated
+                else REQUEST_VETOED_REASON
+                if is_vetoed
                 else "error"
             )
             terminal_payload = {
-                "status": "timeout" if is_timeout else "cancelled" if is_cancelled else "failed",
+                "status": "timeout"
+                if is_timeout
+                else "cancelled"
+                if is_cancelled
+                else "blocked"
+                if is_vetoed
+                else "failed",
                 "terminal_reason": terminal_reason,
                 "error_class": code,
                 "error_message": error_message,

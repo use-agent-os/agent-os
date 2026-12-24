@@ -46,6 +46,7 @@
     "setup.proposal.decided",
     "shutdown",
     "task.abandoned",
+    "task.blocked",
     "task.cancelled",
     "task.failed",
     "task.queued",
@@ -135,7 +136,8 @@
         "failed",
         "cancelled",
         "timeout",
-        "abandoned"
+        "abandoned",
+        "blocked"
       ]
     },
     {
