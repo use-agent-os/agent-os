@@ -1074,6 +1074,62 @@ async def test_outer_stage_disclosure_names_failed_and_abandoned_helpers_only() 
 
 
 @pytest.mark.asyncio
+async def test_outer_stage_disclosure_distinguishes_same_agent_siblings() -> None:
+    # The gateway records the notice ordinal in display_name, so two failed
+    # helpers of one agent read as Researcher #1 / #2, not twice the same.
+    agent_run = _RecordingAgentRun(events=[DoneEvent(text="Parent synthesis.")])
+    stage, _ = _make_stage(agent_run=agent_run)
+    inp = _make_input(
+        input_provenance={
+            "kind": "internal_system",
+            "runtime_partial_failure_disclosure_required": True,
+            "subagent_group_outcome": {
+                "total": 2,
+                "succeeded": 0,
+                "failed": 2,
+                "non_success": 2,
+                "failed_children": [
+                    {
+                        "child_session_key": "agent:researcher:subagent:one",
+                        "task_id": "task-one",
+                        "agent_id": "researcher",
+                        "display_name": "Researcher #1",
+                        "status": "failed",
+                        "terminal_reason": "error",
+                        "error_message": "400: raw provider error text",
+                    },
+                    {
+                        "child_session_key": "agent:researcher:subagent:two",
+                        "task_id": "task-two",
+                        "agent_id": "researcher",
+                        "display_name": "Researcher #2",
+                        "status": "failed",
+                        "terminal_reason": "error",
+                        "error_message": "503: another raw provider error",
+                    },
+                ],
+            },
+        }
+    )
+
+    yielded = await _drain(stage, inp)
+
+    disclosure = yielded[0]
+    assert isinstance(disclosure, TextDeltaEvent)
+    assert (
+        "Subagents: 0/2 succeeded; failures: Researcher #1 failed; "
+        "Researcher #2 failed." in disclosure.text
+    )
+    for internal in (
+        "agent:researcher:subagent:one",
+        "agent:researcher:subagent:two",
+        "400: raw provider error text",
+        "503: another raw provider error",
+    ):
+        assert internal not in disclosure.text
+
+
+@pytest.mark.asyncio
 async def test_outer_stage_fails_when_disclosure_required_without_outcome() -> None:
     agent_run = _RecordingAgentRun(events=[DoneEvent(text="Parent synthesis.")])
     stage, _ = _make_stage(agent_run=agent_run)

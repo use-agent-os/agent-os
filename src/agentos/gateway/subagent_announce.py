@@ -315,6 +315,7 @@ async def announce_subagent_completion(
                 parent_task_id,
                 parent_wake_payloads,
                 cancel_source=event.cancel_source,
+                session_manager=session_manager,
             )
 
     try:
@@ -960,7 +961,12 @@ async def settle_wakes_held_for_recovery(
             )
             if not payloads:
                 continue  # a child still runs: its announce wakes the parent
-            wake = await _prepare_parent_wake(parent_session_key, parent_task_id, payloads)
+            wake = await _prepare_parent_wake(
+                parent_session_key,
+                parent_task_id,
+                payloads,
+                session_manager=session_manager,
+            )
             if wake is None:
                 continue
             await _dispatch_parent_wake(
@@ -1037,7 +1043,12 @@ async def reconcile_awaiting_wakes(
             ):
                 continue
             _tracker.mark_closed(parent_session_key, parent_task_id)
-            wake = await _prepare_parent_wake(parent_session_key, parent_task_id, payloads)
+            wake = await _prepare_parent_wake(
+                parent_session_key,
+                parent_task_id,
+                payloads,
+                session_manager=session_manager,
+            )
             if wake is None:
                 continue
             await _dispatch_parent_wake(
@@ -1478,15 +1489,82 @@ async def _notice_child_ordinal(payload: dict[str, Any], *, session_manager: Any
         )
     except Exception:  # noqa: BLE001 - a name is decoration, never a failure
         return 0
-    agent_id = payload.get("agent_id")
+    return _child_ordinal_among_rows(
+        rows, agent_id=payload.get("agent_id"), child_session_key=child
+    )
+
+
+def _child_ordinal_among_rows(rows: list[Any], *, agent_id: Any, child_session_key: Any) -> int:
+    """One child's notice ordinal among its group's session rows; 0 when alone.
+
+    The single ordering both chat surfaces use (spawn order, then session
+    key), so the completion notice and the wake turn's failure footer number
+    same-agent siblings alike.
+    """
     same = sorted(
         (row for row in rows if _row_value(row, "agent_id") == agent_id),
         key=lambda row: (_int_value(_row_value(row, "created_at")), _session_key(row)),
     )
     keys = [_session_key(row) for row in same]
-    if len(keys) < 2 or child not in keys:
+    if len(keys) < 2 or child_session_key not in keys:
         return 0
-    return keys.index(child) + 1
+    return keys.index(child_session_key) + 1
+
+
+async def _group_child_ordinals(
+    payloads: list[dict[str, Any]],
+    *,
+    parent_session_key: str,
+    parent_task_id: str | None,
+    session_manager: Any | None,
+) -> dict[str, int]:
+    """Notice ordinals for a wake group's children, by child session key.
+
+    Carries the completion notice's numbering into the group outcome, so
+    the failure footer can tell two same-agent helpers apart (``Researcher
+    #1`` / ``#2``). Only fetched when a child the footer will name shares
+    its agent with a sibling in *payloads* — the wake paths hand over the
+    whole group, so no duplicate there means no ordinal to carry, and the
+    common case pays no extra listing. Any failure to list the rows leaves
+    the names unnumbered rather than guessed.
+    """
+    if session_manager is None or not parent_task_id:
+        return {}
+    counts: dict[Any, int] = {}
+    for payload in payloads:
+        try:
+            agent_id = payload.get("agent_id")
+            counts[agent_id] = counts.get(agent_id, 0) + 1
+        except TypeError:  # an unhashable agent id names no sibling set
+            continue
+    named = [
+        payload
+        for payload in payloads
+        if _task_status_value(payload.get("status"), default=str(payload.get("status") or ""))
+        != _SUCCESS_STATUS
+        and counts.get(payload.get("agent_id"), 0) > 1
+    ]
+    if not named:
+        return {}
+    try:
+        rows = await _list_spawn_group_sessions(
+            parent_session_key=parent_session_key,
+            parent_task_id=parent_task_id,
+            session_manager=session_manager,
+        )
+    except Exception:  # noqa: BLE001 - a name is decoration, never a failure
+        return {}
+    ordinals: dict[str, int] = {}
+    for payload in named:
+        child = payload.get("child_session_key")
+        if not isinstance(child, str) or not child:
+            continue
+        ordinal = _child_ordinal_among_rows(
+            rows, agent_id=payload.get("agent_id"), child_session_key=child
+        )
+        if ordinal:
+            ordinals[child] = ordinal
+    return ordinals
 
 
 async def _announce_to_parent_channel(
@@ -2793,7 +2871,9 @@ def _enrich_payload_from_task_row(payload: dict[str, Any], task_row: Any | None)
     return enriched
 
 
-def _build_subagent_group_outcome(payloads: list[dict[str, Any]]) -> dict[str, Any]:
+def _build_subagent_group_outcome(
+    payloads: list[dict[str, Any]], *, ordinals: dict[str, int] | None = None
+) -> dict[str, Any]:
     counts = {
         "total": len(payloads),
         "succeeded": 0,
@@ -2811,7 +2891,9 @@ def _build_subagent_group_outcome(payloads: list[dict[str, Any]]) -> dict[str, A
             counts[status] += 1
         non_success = status != _SUCCESS_STATUS
         if non_success and len(failed_children) < _OUTCOME_FAILED_CHILDREN_MAX:
-            failed_children.append(_failed_child_outcome(payload, status=status))
+            child_key = payload.get("child_session_key")
+            ordinal = (ordinals or {}).get(child_key, 0) if isinstance(child_key, str) else 0
+            failed_children.append(_failed_child_outcome(payload, status=status, ordinal=ordinal))
 
     non_success_count = counts["total"] - counts["succeeded"]
     return {
@@ -2822,7 +2904,9 @@ def _build_subagent_group_outcome(payloads: list[dict[str, Any]]) -> dict[str, A
     }
 
 
-def _failed_child_outcome(payload: dict[str, Any], *, status: str) -> dict[str, Any]:
+def _failed_child_outcome(
+    payload: dict[str, Any], *, status: str, ordinal: int = 0
+) -> dict[str, Any]:
     child: dict[str, Any] = {}
     for key in ("child_session_key", "task_id", "agent_id", "terminal_reason"):
         value = payload.get(key)
@@ -2831,11 +2915,18 @@ def _failed_child_outcome(payload: dict[str, Any], *, status: str) -> dict[str, 
     child["status"] = status
     # The one field of this outcome that is chat text: the wake turn's
     # failure footer names the helper by it, as the completion notice does
-    # (same derivation, so both read alike). No ordinal: the notice counts
-    # same-agent siblings from the group's session rows, which this sync
-    # outcome builder does not have, and a guessed number could name the
-    # wrong helper. The identifiers and error fields below stay internal.
+    # (same derivation, so both read alike). The notice ordinal is carried
+    # through when the caller could count same-agent siblings from the
+    # group's session rows (:func:`_group_child_ordinals`), so two helpers
+    # of one agent do not read alike; without it the name stays unnumbered
+    # rather than guessed. The identifiers and error fields below stay
+    # internal.
     display_name = _notice_child_name(payload)
+    if display_name and ordinal:
+        suffix = f" #{ordinal}"
+        # Keep the ordinal inside the footer's name cap: a long name is
+        # trimmed, never the number that tells the siblings apart.
+        display_name = display_name[: _NOTICE_NAME_MAX_CHARS - len(suffix)].rstrip() + suffix
     if display_name:
         child["display_name"] = display_name
     error_class, error_message = _sanitized_failure_fields({**payload, "status": status})
@@ -2867,6 +2958,7 @@ async def _prepare_parent_wake(
     payloads: list[dict[str, Any]] | None,
     *,
     cancel_source: str | None = None,
+    session_manager: Any | None = None,
 ) -> _ParentWake | None:
     """Decide whether the parent is woken; record the wake when it is.
 
@@ -2908,7 +3000,13 @@ async def _prepare_parent_wake(
                 reason=PARENT_ABORTED_REASON,
             )
         return None
-    outcome = _build_subagent_group_outcome(payloads)
+    ordinals = await _group_child_ordinals(
+        payloads,
+        parent_session_key=parent_session_key,
+        parent_task_id=parent_task_id,
+        session_manager=session_manager,
+    )
+    outcome = _build_subagent_group_outcome(payloads, ordinals=ordinals)
     message = _format_parent_wake_message(parent_task_id, payloads, outcome=outcome)
     provenance: dict[str, Any] = {
         "kind": "internal_system",
@@ -3025,7 +3123,12 @@ async def _send_parent_wake(
     completion_manager: Any | None = None,
     session_manager: Any | None = None,
 ) -> None:
-    wake = await _prepare_parent_wake(parent_session_key, parent_task_id, payloads)
+    wake = await _prepare_parent_wake(
+        parent_session_key,
+        parent_task_id,
+        payloads,
+        session_manager=session_manager,
+    )
     if wake is not None:
         await _dispatch_parent_wake(
             wake,

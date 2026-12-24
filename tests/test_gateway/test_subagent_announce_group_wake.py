@@ -4,10 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from agentos.gateway import subagent_announce
 from agentos.gateway.subagent_announce import (
     _build_subagent_group_outcome,
     _build_terminal_group_payloads,
     _format_parent_wake_message,
+    _prepare_parent_wake,
     _tracker,
     announce_subagent_completion,
     close_subagent_spawn_group,
@@ -27,7 +29,9 @@ class _SessionRow:
         *,
         status: str,
         agent_id: str = "worker",
+        created_at: int = 0,
     ) -> None:
+        self.created_at = created_at
         self.session_key = session_key
         self.spawned_by = PARENT
         self.parent_session_key = PARENT
@@ -319,6 +323,143 @@ def test_group_outcome_records_acp_display_name_for_abandoned_child() -> None:
     failed = outcome["failed_children"][0]
     assert failed["status"] == "abandoned"
     assert failed["display_name"] == "Claude Code"
+
+
+def _same_agent_failed_payloads() -> list[dict]:
+    return [
+        {
+            "child_session_key": f"agent:researcher:subagent:{suffix}",
+            "task_id": f"task-{suffix}",
+            "agent_id": "researcher",
+            "acp_agent_name": "Researcher",
+            "status": "failed",
+            "terminal_reason": "error",
+            "error_message": "400: raw provider error",
+        }
+        for suffix in ("one", "two")
+    ]
+
+
+def test_group_outcome_numbers_same_agent_failed_children_from_ordinals() -> None:
+    # Two helpers of one agent must not read alike in the failure footer:
+    # the notice ordinal is carried into the recorded display name.
+    outcome = _build_subagent_group_outcome(
+        _same_agent_failed_payloads(),
+        ordinals={
+            "agent:researcher:subagent:one": 1,
+            "agent:researcher:subagent:two": 2,
+        },
+    )
+
+    assert [child["display_name"] for child in outcome["failed_children"]] == [
+        "Researcher #1",
+        "Researcher #2",
+    ]
+
+
+def test_group_outcome_leaves_names_unnumbered_when_ordinal_unavailable() -> None:
+    # No ordinal counted (no session rows to count from): the plain name,
+    # never a guessed number and never the session key.
+    outcome = _build_subagent_group_outcome(_same_agent_failed_payloads())
+
+    assert [child["display_name"] for child in outcome["failed_children"]] == [
+        "Researcher",
+        "Researcher",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_prepare_parent_wake_carries_notice_ordinal_into_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(subagent_announce, "get_wake_outbox", lambda: None)
+    # Spawn order (created_at) decides the numbering, as in the completion
+    # notice, and a succeeded sibling counts: the failed helpers are #2/#3
+    # even though they are the only failures, in payload order #3 then #2.
+    rows = [
+        _SessionRow(
+            "agent:researcher:subagent:third",
+            status="failed",
+            agent_id="researcher",
+            created_at=30,
+        ),
+        _SessionRow(
+            "agent:researcher:subagent:first",
+            status="done",
+            agent_id="researcher",
+            created_at=10,
+        ),
+        _SessionRow(
+            "agent:researcher:subagent:second",
+            status="failed",
+            agent_id="researcher",
+            created_at=20,
+        ),
+    ]
+    manager = _SessionManager(rows, tasks_by_session={}, transcripts={})
+    payloads = [
+        {
+            "child_session_key": "agent:researcher:subagent:third",
+            "task_id": "task-third",
+            "agent_id": "researcher",
+            "acp_agent_name": "Researcher",
+            "status": "failed",
+            "terminal_reason": "error",
+            "error_message": "400: raw provider error",
+        },
+        {
+            "child_session_key": "agent:researcher:subagent:first",
+            "task_id": "task-first",
+            "agent_id": "researcher",
+            "acp_agent_name": "Researcher",
+            "status": "succeeded",
+            "terminal_reason": "completed",
+        },
+        {
+            "child_session_key": "agent:researcher:subagent:second",
+            "task_id": "task-second",
+            "agent_id": "researcher",
+            "acp_agent_name": "Researcher",
+            "status": "failed",
+            "terminal_reason": "error",
+            "error_message": "503: another raw provider error",
+        },
+    ]
+
+    wake = await _prepare_parent_wake(PARENT, PARENT_TASK, payloads, session_manager=manager)
+
+    assert wake is not None
+    outcome = wake.provenance["subagent_group_outcome"]
+    assert [child["display_name"] for child in outcome["failed_children"]] == [
+        "Researcher #3",
+        "Researcher #2",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_prepare_parent_wake_unnumbered_when_rows_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(subagent_announce, "get_wake_outbox", lambda: None)
+
+    class _BrokenManager:
+        async def list_sessions(self, **kwargs):
+            raise RuntimeError("storage unavailable")
+
+    wake = await _prepare_parent_wake(
+        PARENT,
+        PARENT_TASK,
+        _same_agent_failed_payloads(),
+        session_manager=_BrokenManager(),
+    )
+
+    # The wake is still prepared; the names just carry no ordinal.
+    assert wake is not None
+    outcome = wake.provenance["subagent_group_outcome"]
+    assert [child["display_name"] for child in outcome["failed_children"]] == [
+        "Researcher",
+        "Researcher",
+    ]
 
 
 def test_context_overflow_failure_is_sanitized_for_group_outcome_and_wake() -> None:
