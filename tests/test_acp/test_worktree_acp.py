@@ -473,3 +473,35 @@ async def test_a_main_checkout_under_the_managed_root_is_never_used(
 
     assert (await main_checkout(path, managed_root=root)).path is None
     assert (await main_checkout(path)).path == path
+
+
+async def test_checkout_and_report_use_private_config(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentos.acp import worktree
+
+    original = worktree._filter_overrides
+    checked = set()
+
+    async def change_after_read(cwd: str | os.PathLike[str]) -> tuple[str, ...]:
+        overrides = await original(cwd)
+        if Path(cwd) != repo:
+            _git(Path(cwd), "config", "agentos.test", "changed")
+        return overrides
+
+    run = worktree._run_git
+
+    async def check_config(*args, cwd, env=None):
+        if args[0] in {"reset", "status", "diff"}:
+            rc, _, _ = await run("config", "--get", "agentos.test", cwd=cwd, env=env)
+            assert rc == 1
+            checked.add(args[0])
+        return await run(*args, cwd=cwd, env=env)
+
+    monkeypatch.setattr(worktree, "_filter_overrides", change_after_read)
+    monkeypatch.setattr(worktree, "_run_git", check_config)
+    info = await create_worktree(repo, name="private", root=worktrees_root(tmp_path / "state"))
+    assert _git(repo, "config", "--get", "agentos.test") == "changed"
+    assert (Path(info.path) / "a.txt").read_text() == "a\n"
+    await worktree_report(info.to_dict())
+    assert checked == {"reset", "diff", "status"}
