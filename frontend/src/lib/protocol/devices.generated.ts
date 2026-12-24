@@ -11,7 +11,17 @@ export type DeviceSessionResult = {
   header: string
 }
 
+export type DeviceSessionRevokeParams = {
+  deviceId?: string | null
+}
+
+export type DeviceSessionRevokeResult = {
+  deviceId: string
+  ended: number
+}
+
 /** The methods `contract/methods/devices.py` specifies. */
 export type DevicesMethods = {
   'devices.session.create': { params: DeviceSessionParams; result: DeviceSessionResult }
+  'devices.session.revoke': { params: DeviceSessionRevokeParams; result: DeviceSessionRevokeResult }
 }

@@ -1671,6 +1671,36 @@ async def revoke_device(device_id: str) -> str | None:
     return outcome
 
 
+def end_device_sessions(device_id: str) -> int | None:
+    """End every session of a paired device, which stays paired. Never waits on a peer.
+
+    Returns how many sessions ended, or ``None`` for a device that is not
+    paired. What rode on those sessions ends with them: the chats a browser
+    unlocked lock again, and a socket that came in on a session (a browser's
+    cookie) is cut off here and closed in the background, as a revoked
+    device's is. A connection the device's own key signed stays open: the
+    device is still paired, and takes a new session with that key.
+    """
+    from agentos.gateway.chat_unlock import get_chat_unlocks
+    from agentos.gateway.devices import get_device_registry
+
+    ended = get_device_registry().end_sessions(device_id)
+    if ended is None:
+        return None
+    get_chat_unlocks().end_device(device_id)
+    for conn in _registry.all():
+        access = conn.access
+        if conn._cut_off or access.device_id != device_id or access.device_session is None:
+            continue
+        if access.operator_via == "desktop" or access.agent is not None:
+            # Its own proof stands (``settle_devices``); the session it also named is gone.
+            conn.access = replace(access, device_id=None, device_session=None)
+            continue
+        conn.cut_off()
+        _in_background(_end_device_connection(conn, "device session ended", None))
+    return ended
+
+
 def post_to_device_session(session: str, event: str, payload: Any) -> int:
     """Send *event* to every open connection that presented the device session *session*.
 

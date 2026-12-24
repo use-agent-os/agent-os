@@ -741,6 +741,68 @@ async def test_an_rsa_passkey_pairs_and_signs_in_over_http(registry: Any) -> Non
     assert reloaded is not None and reloaded.pubkey == passkey.spki
 
 
+async def test_ending_a_browsers_sessions_closes_the_socket_that_rode_on_one(
+    registry: Any,
+) -> None:
+    from agentos.gateway.access import ConnectionSurface
+    from agentos.gateway.auth import AccessContext
+    from agentos.gateway.chat_unlock import get_chat_unlocks
+    from agentos.gateway.rpc import RpcContext
+    from agentos.gateway.rpc_devices import _devices_session_revoke
+
+    passkey = Passkey()
+    owner = RpcContext(
+        conn_id="owner",
+        access=AccessContext(
+            surface=ConnectionSurface.CONTROL,
+            admitted=True,
+            credential_verified=True,
+            operator_via="desktop",
+        ),
+    )
+    async with _gateway(_config()) as host, httpx.AsyncClient(base_url=f"http://{host}") as client:
+        code, _ = get_pairing_codes().mint("phone")
+        device_id = (await _pair(client, passkey, code)).json()["deviceId"]
+        cookie = _cookie(await _sign_in(client, passkey))
+        page = {**_PAGE, "Cookie": cookie}
+        assert (await client.get("/api/config", headers=page)).status_code == 200
+        ws_headers = {**_REMOTE, "Origin": ORIGIN, "Cookie": cookie, "Host": RP_ID}
+        async with websockets.connect(f"ws://{host}/ws", additional_headers=ws_headers) as ws:
+            _challenge, hello = await _connect(ws)
+            assert hello["auth"]["devices"]["via"] == "device_session", hello
+            # The browser's session is not the proof for ending the device's sessions.
+            refused = await _call(ws, "devices.session.revoke", {"deviceId": device_id})
+            assert refused["ok"] is False, refused
+            assert refused["error"]["code"] == "devices.proof_required", refused
+            assert (await client.get("/api/config", headers=page)).status_code == 200
+            digest = devices_mod.session_digest(cookie.split("=", 1)[1])
+            unlocks = get_chat_unlocks()
+            unlocks._unlocks[(device_id, digest, "agent:main:main")] = object()  # type: ignore[assignment]
+            try:
+                ended = await _devices_session_revoke({"deviceId": device_id}, owner)
+                assert ended == {"deviceId": device_id, "ended": 1}
+                # A chat that session unlocked is locked again.
+                assert not [key for key in unlocks._unlocks if key[0] == device_id]
+            finally:
+                unlocks._unlocks.clear()
+            # The socket that came in on the session goes with it.
+            with pytest.raises(websockets.ConnectionClosed):
+                while True:
+                    await asyncio.wait_for(ws.recv(), timeout=5)
+        gone = await client.get("/api/config", headers=page)
+        assert gone.status_code == 401 and gone.json()["code"] == "DEVICE_REQUIRED"
+        async with websockets.connect(f"ws://{host}/ws", additional_headers=ws_headers) as ws:
+            _challenge, hello = await _connect(ws)
+            # The ended session opens no socket as the device any more.
+            assert hello["auth"]["devices"].get("via") != "device_session", hello
+        # The passkey is still paired: signing in again is all it takes.
+        assert registry.get(device_id) is not None
+        again = await _sign_in(client, passkey)
+        assert again.status_code == 200, again.text
+        back = {**_PAGE, "Cookie": _cookie(again)}
+        assert (await client.get("/api/config", headers=back)).status_code == 200
+
+
 async def test_a_socket_takes_a_session_only_from_a_passkeys_cookie(registry: Any) -> None:
     """A desktop or CLI device's session is for HTTP; a socket has it prove its key."""
     from Crypto.PublicKey import ECC as _ECC

@@ -38,6 +38,46 @@
         "title": "DeviceSessionResult",
         "type": "object"
       }
+    },
+    "devices.session.revoke": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "deviceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deviceid"
+          }
+        },
+        "title": "DeviceSessionRevokeParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "deviceId": {
+            "title": "Deviceid",
+            "type": "string"
+          },
+          "ended": {
+            "title": "Ended",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deviceId",
+          "ended"
+        ],
+        "title": "DeviceSessionRevokeResult",
+        "type": "object"
+      }
     }
   }
 }
