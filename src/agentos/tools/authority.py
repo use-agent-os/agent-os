@@ -314,9 +314,11 @@ def operator_caller(ctx: ToolContext | None) -> bool:
     own direct message. A ceiling without a recorded caller kind is not the
     operator's. Your own direct message (:func:`owner_dm`) is too.
     """
+    if ctx is None or ctx.agent_connection:
+        return False
     if owner_dm(ctx):
         return True
-    if ctx is None or ctx.caller_kind not in _OPERATOR_CALLERS:
+    if ctx.caller_kind not in _OPERATOR_CALLERS:
         return False
     ceiling = ctx.authority_ceiling
     return ceiling is None or ceiling.caller_kind in _OPERATOR_CALLER_VALUES
@@ -358,6 +360,10 @@ def _requester_kind(ctx: ToolContext) -> str | None:
     """
     if api_restricted(ctx):
         return API_REQUESTER
+    # Even a console ceiling cannot turn an agent connection into an operator
+    # on a later hop. An unknown requester keeps the derived work restricted.
+    if ctx.agent_connection:
+        return None
     if owner_dm(ctx):
         return OWNER_DM_REQUESTER
     if ctx.caller_kind in _OPERATOR_CALLERS:
