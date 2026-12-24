@@ -2595,6 +2595,16 @@ async def _discover_configured_mcp_servers(
             supervisor.schedule_retry(mcp_cfg, error=str(outcome), reason="boot")
 
 
+def _activate_configured_plugins(config: GatewayConfig, tool_registry: ToolRegistry) -> None:
+    """Load the plugins ``[plugins] enabled`` names; with none, import nothing."""
+    try:
+        from agentos.gateway.plugin_runtime import activate_plugins
+
+        activate_plugins(config.plugins.enabled, tool_registry)
+    except Exception as exc:  # noqa: BLE001 - a plugin must never stop the gateway.
+        log.warning("build_services.plugins_failed", error=str(exc))
+
+
 def _is_private_base_url(base_url: str) -> bool:
     """Whether ``base_url`` names this machine or a private network host.
 
@@ -3297,6 +3307,9 @@ async def build_services(
 
     # ── MCP discovery (boot order 22) ───────────────────────────────
     await _discover_configured_mcp_servers(config, tool_registry)
+
+    # ── Plugins: after every core and MCP tool, so none can be shadowed ──
+    _activate_configured_plugins(config, tool_registry)
 
     # ── Observability: OTLP trace export & log retention sweeper ────
     otlp_trace_sink = None

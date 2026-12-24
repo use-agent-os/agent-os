@@ -1,0 +1,153 @@
+"""Tools an operator-enabled plugin registers, held to the registry's own rules.
+
+A plugin names a tool, describes it and supplies an async handler. Everything
+that decides how the tool is scheduled or authorized is fixed here, the way an
+MCP server's tools are registered: it runs alone, is never read-only (so the
+HTTP ``tools.invoke`` surface keeps refusing it), and its text is quoted as
+untrusted. ``agentos.gateway.plugin_runtime`` decides which plugins load.
+"""
+
+from __future__ import annotations
+
+import inspect
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from agentos.safety.injection_guard import wrap_untrusted_boundary
+from agentos.tools.registry import ToolRegistry
+from agentos.tools.schema_sanitize import sanitize_input_schema
+from agentos.tools.types import ToolError, ToolHandler, ToolSpec
+
+_TOOL_NAME = re.compile(r"[a-z][a-z0-9_]*")
+_MAX_TOOL_NAME = 64  # the longest function name every provider accepts
+_MAX_TOOLS = 64
+
+
+class PluginError(Exception):
+    """A registration refused here; the message is safe to show."""
+
+
+class PluginTools:
+    """One plugin's registrations in a registry: added together, removed together."""
+
+    def __init__(self, plugin: str, registry: ToolRegistry) -> None:
+        self._plugin = plugin
+        self._registry = registry
+        self._registered: list[tuple[str, ToolHandler]] = []
+        self._open = True
+        #: The first refusal, kept so a plugin that swallows it still fails as a whole.
+        self.error: str | None = None
+
+    @property
+    def names(self) -> list[str]:
+        return [name for name, _ in self._registered]
+
+    def close(self) -> None:
+        """Refuse registrations from now on (the entry point has returned)."""
+        self._open = False
+
+    def rollback(self) -> None:
+        """Take out everything this plugin registered."""
+        for name, handler in self._registered:
+            current = self._registry.get(name)
+            if current is not None and current.handler is handler:
+                self._registry.unregister(name)
+        self._registered.clear()
+
+    def add(
+        self,
+        name: str,
+        description: str,
+        handler: ToolHandler,
+        parameters: Mapping[str, Any] | None,
+        required: Sequence[str] | None,
+    ) -> str:
+        try:
+            return self._add(name, description, handler, parameters, required)
+        except PluginError as exc:
+            self.error = self.error or str(exc)
+            raise
+
+    def _add(
+        self,
+        name: str,
+        description: str,
+        handler: ToolHandler,
+        parameters: Mapping[str, Any] | None,
+        required: Sequence[str] | None,
+    ) -> str:
+        if not self._open:
+            raise PluginError("tools can be registered only while the plugin loads")
+        plugin = self._plugin
+        full = f"plugin_{plugin.replace('-', '_')}_{name}"
+        if (
+            not isinstance(name, str)
+            or not _TOOL_NAME.fullmatch(name)
+            or len(full) > _MAX_TOOL_NAME
+        ):
+            raise PluginError(
+                "tool names are lowercase letters, digits and underscores, and "
+                f"plugin_<plugin>_<tool> fits {_MAX_TOOL_NAME} characters"
+            )
+        if not isinstance(description, str) or not description.strip():
+            raise PluginError("a tool needs a description")
+        if not inspect.iscoroutinefunction(handler):
+            raise PluginError("a tool handler must be an async function")
+        if not isinstance(parameters or {}, Mapping):
+            raise PluginError("parameters must be a mapping of JSON Schema properties")
+        properties = dict(parameters or {})
+        wanted = list(required or ())
+        if any(not isinstance(key, str) or key not in properties for key in wanted):
+            raise PluginError("required names a parameter that is not declared")
+        if len(self._registered) >= _MAX_TOOLS:
+            raise PluginError(f"a plugin registers at most {_MAX_TOOLS} tools")
+        if self._registry.get(full) is not None:
+            raise PluginError(f"tool name {full} is already registered")
+        # Same normalization as an MCP server's schema: it goes out in every request.
+        schema, _ = sanitize_input_schema(
+            {"type": "object", "properties": properties, "required": wanted}
+        )
+
+        async def call(**kwargs: Any) -> str:
+            result = await handler(**kwargs)
+            if not isinstance(result, str):
+                raise ToolError(f"Plugin tool {full} must return text.")
+            return wrap_untrusted_boundary(result, f"plugin:{plugin}/{name}") if result else result
+
+        spec = ToolSpec(
+            name=full,
+            description=f'[Plugin "{plugin}"] {description.strip()}',
+            parameters=schema.get("properties", {}),
+            required=schema.get("required", []),
+            result_budget_class="external",
+        )
+        self._registry.register(spec, call)
+        self._registered.append((full, call))
+        return full
+
+
+class PluginRegistrar:
+    """What an enabled plugin's entry point is called with: ``register_tool`` only."""
+
+    __slots__ = ("_tools",)
+
+    def __init__(self, tools: PluginTools) -> None:
+        self._tools = tools
+
+    def register_tool(
+        self,
+        name: str,
+        description: str,
+        handler: ToolHandler,
+        *,
+        parameters: Mapping[str, Any] | None = None,
+        required: Sequence[str] | None = None,
+    ) -> str:
+        """Register an async tool and return the name it is registered under.
+
+        The tool is ``plugin_<plugin>_<name>``, so it cannot take a core tool's
+        name. ``parameters`` is a JSON Schema ``properties`` mapping and
+        ``handler`` receives the arguments as keywords and returns text.
+        """
+        return self._tools.add(name, description, handler, parameters, required)

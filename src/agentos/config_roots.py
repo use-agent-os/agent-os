@@ -12,7 +12,8 @@ import, so it stays free of imports of its own.
 A root belongs here when an agent setting it could raise its own limits or
 run code as the gateway: the trading guardrails and endpoints, commands the
 gateway itself runs (lifecycle hooks, MCP stdio servers, ACP harness launch
-overrides, the skill install policy command), who may restart the gateway,
+overrides, the skill install policy command, enabled plugins), who may restart
+the gateway,
 the tool policy, the default elevation, the sandbox, authentication, the
 prompt-injection guards, the workspace confinement, how ACP harness
 prompts are answered, which browser origins reach the Control surface, where
@@ -61,6 +62,8 @@ OPERATOR_ONLY_CONFIG_ROOTS: tuple[str, ...] = (
     "gateway_control",
     # Stdio servers are commands the gateway forks with its own environment.
     "mcp",
+    # Enabling a plugin imports its code into the gateway process.
+    "plugins",
     # A command the gateway runs on every hub skill install.
     "skills.install_policy",
     # The browser binary the gateway executes, and attaching to the user's
@@ -186,6 +189,8 @@ OPERATOR_ONLY_ENTRY_FIELDS: dict[str, tuple[str, ...]] = {
 UNBOUND_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     "trading",
     "gateway_control",
+    # Which installed plugins the gateway imports and runs as itself.
+    "plugins",
     # ``auto_apply`` and ``console_remember_days``: whether an agent's setup change applies
     # at once, and how long a browser stays unlocked. A connection that has not proved the
     # operator (``unbound``, or an agent that lost its token) must not loosen either.

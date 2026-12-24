@@ -3150,6 +3150,31 @@ class PushConfig(BaseModel):
         return cleaned
 
 
+class PluginsConfig(BaseModel):
+    """Installed plugins the gateway loads at boot (``[plugins]``).
+
+    Empty by default: an installed plugin is only listed. Naming one here
+    imports its code into the gateway process with the gateway's authority.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: list[str] = Field(default_factory=list)
+
+    @field_validator("enabled")
+    @classmethod
+    def _validate_enabled(cls, value: list[str]) -> list[str]:
+        from agentos.gateway.plugin_discovery import PLUGIN_NAME
+
+        for name in value:
+            if not PLUGIN_NAME.fullmatch(name):
+                raise ValueError(
+                    "plugins.enabled takes plugin names: a lowercase letter, then "
+                    "lowercase letters, digits, underscores or hyphens (64 at most)"
+                )
+        return list(dict.fromkeys(value))
+
+
 class HookRouteConfig(BaseModel):
     """One named inbound webhook, ``[hooks.routes.<name>]``."""
 
@@ -3544,6 +3569,7 @@ class GatewayConfig(BaseSettings):
     artifacts: ArtifactsConfig = Field(default_factory=ArtifactsConfig)
     push: PushConfig = Field(default_factory=PushConfig)
     hooks: HooksConfig = Field(default_factory=HooksConfig)
+    plugins: PluginsConfig = Field(default_factory=PluginsConfig)
 
     # Component enable flags
     control_ui: ControlUiConfig = Field(default_factory=ControlUiConfig)

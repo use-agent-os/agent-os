@@ -2769,3 +2769,66 @@ digits, underscores and hyphens up to 64 characters. Duplicate names are
 marked `duplicate`. Missing, unreadable, oversized (over 64 KiB) or
 mismatched manifests are marked `invalid`. The `discovered` status means
 the metadata matched. Discovery never imports or activates plugin code.
+
+### Enabling a plugin
+
+An installed plugin is only listed until you name it in `[plugins] enabled`
+and restart the gateway:
+
+```sh
+agentos config set plugins.enabled '["demo"]'   # replaces the whole list
+```
+
+**Trust model.** Enabling a plugin imports its package into the gateway
+process. Its code runs with the gateway's authority, outside the sandbox and
+the approval gates: it can read your config, credentials and wallets. Enable
+only plugins whose code you trust as much as AgentOS itself. `plugins` is an
+owner-only setting, so an agent's connection cannot change it and an edit of
+the config file is held until you run `agentos config reload` (see
+[Raw Config Editing](configuration.md#editing-the-file-while-the-gateway-runs)).
+
+**Entry point contract.** At boot, after every built-in and MCP tool is
+registered, the gateway calls each enabled plugin's entry point once with a
+registrar whose only method is `register_tool`:
+
+```python
+# demo/__init__.py, advertised as  demo = "demo:register"  in agentos.plugins
+async def hello(name: str = "you") -> str:
+    return f"hi {name}"
+
+def register(api):
+    api.register_tool(
+        "hello",
+        "Say hello.",
+        hello,
+        parameters={"name": {"type": "string"}},   # JSON Schema properties
+        required=[],
+    )
+```
+
+The entry point is a plain function. A handler is an async function that
+takes the declared parameters as keyword arguments and returns text. Tool
+names use lowercase letters, digits and underscores, and a plugin registers
+at most 64 tools, only while its entry point runs.
+
+**What a plugin tool may do.** The tool is registered as
+`plugin_<plugin>_<tool>` (hyphens in the plugin name become underscores),
+here `plugin_demo_hello`, so it can never take the name of a built-in tool.
+It goes through the same tool policy, argument checks, hooks and run budgets
+as every other tool: allow or deny it by that name in `[tools]` or an agent's
+tool policy. A plugin cannot mark its tool read-only, parallel or
+pre-approved, so `POST /api/v1/tools/invoke` refuses it unless
+`[tools.invoke] allow` names it, and scheduled jobs do not get it by default.
+Its output reaches the model quoted as untrusted content.
+
+**Failures never stop the gateway.** A plugin that is not installed, has an
+`invalid` or `duplicate` manifest, raises while it is imported or while it
+registers, or asks for a tool name that is already registered, is skipped as
+a whole: none of its tools stay registered. `plugins.list` and
+`agentos doctor` show, for each plugin, `enabled`, `loaded`, the `tools` it
+registered and a short `error` (for example `import failed (ImportError)`);
+the full error is in the gateway log. An enabled name with no installed
+distribution is listed with the status `missing`. The listing describes the
+running gateway, so a change of `plugins.enabled` shows after the restart.
+A run without a gateway (for example `agentos chat --standalone`) reads the
+config file itself and loads the plugins it enables.
