@@ -3,7 +3,6 @@ import { useState } from 'react'
 import agentosMarkUrl from '@/assets/agentos-mark.png'
 import aeonSymbolUrl from '@/assets/aeon-symbol.png'
 import bankrSymbolUrl from '@/assets/bankr-symbol.svg'
-import capminalSymbolUrl from '@/assets/capminal-symbol.svg'
 import gmgnSymbolUrl from '@/assets/gmgn-symbol.png'
 import robinhoodSymbolUrl from '@/assets/robinhood-symbol.png'
 import { t as tw } from '@/i18n'
@@ -26,7 +25,6 @@ const PARTNER_ASSET: Record<PartnerBrand, string> = {
   robinhood: robinhoodSymbolUrl,
   bankr: bankrSymbolUrl,
   aeon: aeonSymbolUrl,
-  capminal: capminalSymbolUrl,
 }
 
 export type MarkSize = 'sm' | 'md' | 'lg'

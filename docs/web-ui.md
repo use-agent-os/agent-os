@@ -1093,6 +1093,13 @@ supersedes it, relevance filtering skipped it for that message, or the injected
 skills block hit its character budget. Nothing is shown when the skill is
 offered — the absence of a label is the normal case.
 
+#### Partner catalogs
+
+The **Bankr** and **Aeon** tabs list optional skills. Check each card for
+setup requirements before installing. See [market research and trading skills](features/agentic-trading.md#partner-trading-skills)
+for examples. Removing a catalog from AgentOS leaves previously installed
+skills under **Installed**, where you can uninstall them.
+
 #### Community tab
 
 Browsing and searching a hub also surfaces skills you have already installed

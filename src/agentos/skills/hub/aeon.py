@@ -1,11 +1,9 @@
 """Aeon skill source — browses and installs skills from the Aeon catalog.
 
-The Aeon repository (https://github.com/aeonfun/aeon) publishes every skill as
+The Aeon repository (https://github.com/aeonfun/diel-cloud) publishes every skill as
 ``skills/<slug>/SKILL.md`` and indexes all of them in a single
-``catalog/skills.json``. That index is the difference from the other partner
-sources: Bankr and Capminal have to fan out one request per allowlisted slug
-because neither publishes something crawlable, while one GET here describes the
-whole catalog.
+``catalog/skills.json``. Bankr needs separate requests for each allowlisted
+slug, while one GET here describes the whole catalog.
 
 Aeon skills are written for Aeon's own runtime — scheduled GitHub Actions runs
 with a durable ``memory/`` directory, a ``./secretcurl`` credential wrapper, and
@@ -22,6 +20,7 @@ import json
 import time
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import quote
 
 import structlog
 import yaml
@@ -32,12 +31,13 @@ from agentos.skills.hub.source import SkillBundle, SkillMeta, SkillSource, infer
 
 log = structlog.get_logger(__name__)
 
-_DEFAULT_REPO = "aeonfun/aeon"
+_DEFAULT_REPO = "aeonfun/diel-cloud"
+_LEGACY_REPO = "aeonfun/aeon"
 _DEFAULT_REF = "main"
 _CATALOG_PATH = "catalog/skills.json"
 #: Directory under the repository root that holds one directory per skill.
 _SKILL_ROOT = "skills"
-# Only these skills are loaded from aeonfun/aeon. Aeon publishes 75, but most
+# Only these skills are loaded from Aeon. Most of the others
 # either operate an Aeon instance (``aeon-doctor``, ``memory-flush``,
 # ``fork-fleet``) or read ``memory/`` as their actual input, and neither
 # survives the move to an interactive runtime.
@@ -48,17 +48,33 @@ _SKILL_ROOT = "skills"
 # what it costs to run. :data:`_SETUP_NOTES` carries the cases where the
 # catalog's own "optional" flag understates that.
 _ALLOWED_SLUGS: tuple[str, ...] = (
+    "defi-overview",
     "github-trending",
     "investigation-report",
     "last30",
+    "monitor-polymarket",
     "narrative-tracker",
     "pm-manipulation",
+    "token-movers",
     "token-pick",
     "tx-explain",
     "unlock-monitor",
     "video-script",
     "you-web-search",
 )
+
+# Show the interactive mode both before installation and in the installed prompt.
+_USAGE_NOTES = {
+    "defi-overview": "Use macro by default. Only analyze positions the user supplies in chat.",
+    "monitor-polymarket": (
+        "Pass polymarket:<event-slug> or kalshi:<event-ticker> for one event. "
+        "This is a one-time check, with no background alerts."
+    ),
+    "token-movers": (
+        "Use geckoterminal:base for Base movers or give a symbol or contract "
+        "for a single-token report."
+    ),
+}
 
 #: Per-skill setup caveats that ``requires`` alone does not convey. Aeon marks
 #: a key "optional" when the skill still starts without it, which is true but
@@ -173,6 +189,8 @@ def _setup_steps(slug: str, requires: object, mcp: object) -> list[str]:
     note = _SETUP_NOTES.get(slug)
     if note:
         steps.append(note)
+    if usage := _USAGE_NOTES.get(slug):
+        steps.append(usage)
     return steps
 
 
@@ -227,7 +245,15 @@ def adapt_skill_md(skill_md: str, slug: str) -> str:
         metadata["category"] = _category_for(slug, str(metadata.get("category") or ""))
 
     rendered = yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True).strip()
-    return f"---\n{rendered}\n---\n\n{_ADAPTER_NOTE}\n{body.lstrip()}"
+    note = _ADAPTER_NOTE
+    if usage := _USAGE_NOTES.get(slug):
+        note += f"> - {usage}\n"
+    if slug == "monitor-polymarket":
+        note += (
+            "> - Read the two watchlist files from `{baseDir}` "
+            "instead of `skills/monitor-polymarket/`.\n"
+        )
+    return f"---\n{rendered}\n---\n\n{note}\n{body.lstrip()}"
 
 
 def _matches(meta: SkillMeta, query: str) -> bool:
@@ -241,7 +267,7 @@ def _matches(meta: SkillMeta, query: str) -> bool:
 
 
 class AeonSource(SkillSource):
-    """Skill source backed by the aeonfun/aeon GitHub catalog."""
+    """Skill source backed by the Aeon GitHub catalog."""
 
     def __init__(
         self,
@@ -269,8 +295,9 @@ class AeonSource(SkillSource):
     def trust_level(self) -> str:
         return "community"
 
-    def _skill_url(self, slug: str) -> str:
-        return f"https://github.com/{self._repo}/tree/{self._ref}/{_SKILL_ROOT}/{slug}"
+    def _skill_url(self, slug: str, ref: str | None = None) -> str:
+        branch = quote(ref or self._ref, safe="")
+        return f"https://github.com/{self._repo}/tree/{branch}/{_SKILL_ROOT}/{slug}"
 
     async def search(self, query: str, limit: int = 200) -> list[SkillMeta]:
         """List Aeon skills (all when query is empty; filtered otherwise)."""
@@ -278,37 +305,44 @@ class AeonSource(SkillSource):
         results = [m for m in metas if _matches(m, query)]
         return results[:limit]
 
-    def _allowlisted_slug(self, identifier: str) -> str | None:
-        """Return the allowlisted slug ``identifier`` names, or ``None``.
+    def _resolve_skill(self, identifier: str) -> tuple[str, str] | None:
+        """Return the allowlisted slug and its current GitHub identifier.
 
         Both the repository and the full ``skills/<slug>`` path are checked, so
-        an identifier cannot pull an arbitrary directory out of aeonfun/aeon —
+        an identifier cannot pull an arbitrary directory out of the repo —
         the source a skill arrives through is recorded as its provenance and
         brands it as Aeon's.
         """
         ref = _parse_identifier(identifier)
-        if ref is None or ref.repo_full.lower() != self._repo.lower():
+        if ref is None:
+            return None
+        # Old lockfiles point at the pre-rename repo. GitHub's tree API sends
+        # a redirect there. Never fetch from the retired name or follow redirects.
+        legacy = self._repo == _DEFAULT_REPO and ref.repo_full.lower() == _LEGACY_REPO
+        if not legacy and ref.repo_full.lower() != self._repo.lower():
             return None
         for slug in self._allowlist:
             if ref.skill_dir.strip("/") == f"{_SKILL_ROOT}/{slug}":
-                return slug
+                return slug, self._skill_url(slug, ref.ref) if legacy else identifier
         return None
 
     async def inspect(self, identifier: str) -> SkillMeta | None:
-        slug = self._allowlisted_slug(identifier)
-        if slug is None:
+        resolved = self._resolve_skill(identifier)
+        if resolved is None:
             log.warning("aeon.identifier_rejected", op="inspect")
             return None
+        slug, identifier = resolved
         for meta in await self._load_catalog():
             if meta.name == slug:
                 return meta
         return await self._github.inspect(identifier)
 
     async def fetch(self, identifier: str) -> SkillBundle | None:
-        slug = self._allowlisted_slug(identifier)
-        if slug is None:
+        resolved = self._resolve_skill(identifier)
+        if resolved is None:
             log.warning("aeon.identifier_rejected", op="fetch")
             return None
+        slug, identifier = resolved
         bundle = await self._github.fetch(identifier)
         if bundle is None:
             return None

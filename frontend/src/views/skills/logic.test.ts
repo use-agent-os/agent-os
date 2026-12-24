@@ -412,16 +412,16 @@ describe('aeon as a partner source', () => {
 describe('communityFilter', () => {
   const rows = [
     item({ source: 'bankr', name: 'b' }),
-    item({ source: 'capminal', name: 'cap' }),
+    item({ source: 'aeon', name: 'a' }),
     item({ source: 'clawhub', name: 'c' }),
   ]
-  it('drops bankr and capminal rows when their tabs are shown', () => {
-    expect(communityFilter(rows, new Set(['bankr', 'capminal'])).map((r) => r.name)).toEqual(['c'])
-    expect(communityFilter(rows, new Set(['bankr'])).map((r) => r.name)).toEqual(['cap', 'c'])
-    expect(communityFilter(rows, new Set(['capminal'])).map((r) => r.name)).toEqual(['b', 'c'])
+  it('drops bankr and aeon rows when their tabs are shown', () => {
+    expect(communityFilter(rows, new Set(['bankr', 'aeon'])).map((r) => r.name)).toEqual(['c'])
+    expect(communityFilter(rows, new Set(['bankr'])).map((r) => r.name)).toEqual(['a', 'c'])
+    expect(communityFilter(rows, new Set(['aeon'])).map((r) => r.name)).toEqual(['b', 'c'])
   })
-  it('keeps bankr and capminal rows when their tabs are hidden', () => {
-    expect(communityFilter(rows, new Set()).map((r) => r.name)).toEqual(['b', 'cap', 'c'])
+  it('keeps bankr and aeon rows when their tabs are hidden', () => {
+    expect(communityFilter(rows, new Set()).map((r) => r.name)).toEqual(['b', 'a', 'c'])
   })
 })
 
@@ -528,7 +528,7 @@ describe('registryEmptyMessage / registryKey', () => {
   it('query message takes precedence', () => {
     expect(registryEmptyMessage('bankr', 'foo')).toContain('foo')
     expect(registryEmptyMessage('bankr', '')).toContain('Bankr')
-    expect(registryEmptyMessage('capminal', '')).toContain('Capminal')
+    expect(registryEmptyMessage('aeon', '')).toContain('Aeon')
     expect(registryEmptyMessage('community', '')).toContain('community')
   })
   it('registryKey prefers identifier then name', () => {

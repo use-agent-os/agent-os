@@ -10,7 +10,6 @@ import structlog
 
 from agentos.skills.hub.aeon import AeonSource
 from agentos.skills.hub.bankr import BankrSource
-from agentos.skills.hub.capminal import CapminalSource
 from agentos.skills.hub.clawhub import ClawHubSource
 from agentos.skills.hub.github import GitHubSource
 from agentos.skills.hub.install_policy import InstallPolicy
@@ -36,7 +35,6 @@ def get_default_skill_router() -> SourceRouter:
             # BankrBot/skills directories as bare, unenriched rows that would
             # otherwise shadow the Bankr rows carrying category/logo/setup.
             BankrSource(token=os.environ.get("GITHUB_TOKEN")),
-            CapminalSource(token=os.environ.get("GITHUB_TOKEN")),
             AeonSource(token=os.environ.get("GITHUB_TOKEN")),
             GitHubSource(token=os.environ.get("GITHUB_TOKEN")),
         ]

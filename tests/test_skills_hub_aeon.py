@@ -14,7 +14,7 @@ _FIXTURE_SLUGS = ("tx-explain", "token-pick", "github-trending", "missing-from-c
 
 _CATALOG = {
     "version": "1.0",
-    "repo": "aeonfun/aeon",
+    "repo": "aeonfun/diel-cloud",
     "total": 4,
     "skills": [
         {
@@ -111,7 +111,7 @@ class _AsyncClient:
     async def get(self, url: str, **kwargs: Any) -> _Response:
         if "/git/trees/" in url:
             raise AssertionError(f"tree API must not be called during browse: {url}")
-        if url.endswith("catalog/skills.json"):
+        if url == "https://raw.githubusercontent.com/aeonfun/diel-cloud/main/catalog/skills.json":
             type(self).calls += 1
             return _Response(content=self.payload, status_code=self.status_code)
         raise AssertionError(f"unexpected URL: {url}")
@@ -129,7 +129,7 @@ def _source() -> AeonSource:
 
 
 def _url(slug: str) -> str:
-    return f"https://github.com/aeonfun/aeon/tree/main/skills/{slug}"
+    return f"https://github.com/aeonfun/diel-cloud/tree/main/skills/{slug}"
 
 
 @pytest.mark.asyncio
@@ -264,13 +264,69 @@ async def test_inspect_and_fetch_enforce_the_allowlist(monkeypatch) -> None:
     monkeypatch.setattr(source._github, "inspect", _fail)
 
     for bad in (
+        "aeonfun/aeon@main:skills/memory-flush/SKILL.md",
         _url("memory-flush"),  # real skill, not allowlisted
-        "https://github.com/aeonfun/aeon/tree/main/scripts",  # not under skills/
+        "https://github.com/aeonfun/diel-cloud/tree/main/scripts",  # not under skills/
         "https://github.com/attacker/aeon/tree/main/skills/tx-explain",  # wrong repo
-        "https://github.com/aeonfun/aeon/tree/main/skills/tx-explain/nested",
+        "https://github.com/aeonfun/diel-cloud/tree/main/skills/tx-explain/nested",
     ):
         assert await source.inspect(bad) is None
         assert await source.fetch(bad) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("slug", "category", "hint"),
+    [
+        ("token-movers", "basics", "geckoterminal:base"),
+        ("defi-overview", "crypto", "macro"),
+        ("monitor-polymarket", "crypto", "kalshi:<event-ticker>"),
+    ],
+)
+async def test_market_skills_show_interactive_usage_before_and_after_install(
+    monkeypatch, slug: str, category: str, hint: str
+) -> None:
+    import httpx
+
+    monkeypatch.setattr(httpx, "AsyncClient", _AsyncClient)
+    _AsyncClient.payload = json.dumps(
+        {
+            "skills": [
+                {"slug": slug, "category": category},
+                {"slug": "fetch-tweets"},
+                {"slug": "mention-radar"},
+            ]
+        }
+    ).encode()
+    source = AeonSource()
+    [row] = await source.search("")
+    assert row.identifier == _url(slug)
+    assert hint in row.setup[-1]
+    text = f"---\nname: {slug}\nmetadata:\n  category: {category}\n---\nBody"
+    adapted = adapt_skill_md(text, slug)
+    assert hint in adapted
+    assert _resolve_metadata(_parse_frontmatter(adapted)[0]).category == row.category
+    if slug == "monitor-polymarket":
+        assert "{baseDir}" in adapted
+
+
+@pytest.mark.asyncio
+async def test_legacy_lockfile_uses_current_repo_and_preserves_ref(monkeypatch) -> None:
+    import httpx
+
+    monkeypatch.setattr(httpx, "AsyncClient", _AsyncClient)
+    source = _source()
+    legacy = "aeonfun/aeon@v1:skills/tx-explain/SKILL.md"
+
+    async def _fetch(identifier: str) -> SkillBundle:
+        assert identifier == "https://github.com/aeonfun/diel-cloud/tree/v1/skills/tx-explain"
+        return SkillBundle(name="tx-explain", files={"SKILL.md": _TX_EXPLAIN_MD})
+
+    monkeypatch.setattr(source._github, "fetch", _fetch)
+    assert await source.fetch(legacy) is not None
+    meta = await source.inspect(_url("tx-explain").replace("diel-cloud", "aeon"))
+    assert meta is not None and meta.identifier == _url("tx-explain")
+    assert await AeonSource(repo="other/repo").inspect(legacy) is None
 
 
 @pytest.mark.asyncio

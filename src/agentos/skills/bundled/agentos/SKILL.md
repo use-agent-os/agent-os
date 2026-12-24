@@ -538,7 +538,7 @@ agentos skills search <query>
 agentos skills install <name>                    # from ClawHub (default source)
 agentos skills install owner/repo:path -s github # from a GitHub repo/URL
 agentos skills install <bankr-skill-url> -s bankr # from Bankr (repo or bankr.bot URL)
-agentos skills install <aeon-skill-url> -s aeon   # from Aeon (aeonfun/aeon skills/<slug>)
+agentos skills install <aeon-skill-url> -s aeon   # from Aeon (aeonfun/diel-cloud skills/<slug>)
 agentos skills tap add owner/repo      # register a GitHub repo as a skill source
 agentos skills tap list
 agentos skills tap remove owner/repo
