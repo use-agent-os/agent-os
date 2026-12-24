@@ -43,7 +43,7 @@ available without `uv tool list` or `pip show`.
 | `agentos sandbox` | Inspect or change default sandbox posture. |
 | `agentos cron` | Manage scheduled AgentOS runs. |
 | `agentos flows` | List, inspect and run Image Flows (node-graph image workflows built in the desktop app): `list`, `show`, `nodes`, `models`, `run`, `runs`, `stop`. |
-| `agentos cost` | Inspect usage and estimated cost. |
+| `agentos cost` | Inspect usage and cost. |
 | `agentos cost savings` | Report what the Pilot Router saved against the priciest configured tier. |
 | `agentos usage quota` | Show the Claude Code and Codex subscription windows (5-hour, weekly). |
 | `agentos context` | Show the fixed per-request context cost and what each tool profile would cost. |
@@ -2507,7 +2507,10 @@ the command's own. Set `AGENTOS_LOG_LEVEL=debug` to see the debug-level events
 too (the gateway process keeps its own configured `log_level`, `DEBUG` by
 default, and `agentos chat` its `WARNING`).
 
-`agentos cost` aggregates and displays model usage and estimated cost reports from the gateway.
+`agentos cost` reports model usage and cost from the gateway. For each recorded
+call it uses a positive provider charge when available and the pricing-table
+estimate otherwise. The JSON breakdown keeps the original estimates in
+`estimatedCostUsd` and the provider charges in `billedCostUsd`.
 It reads the per-call usage history in `~/.agentos/state/usage.db`, so it
 reports usage recorded since the upgrade that introduced that file,
 one row per session and model (and tool or skill, when a call ran under one),

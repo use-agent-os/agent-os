@@ -1305,7 +1305,7 @@ agentos auth logout xai
 agentos dist -o workspace-state.json
 agentos reset --key <session-key>
 agentos replay -s <session-key> -t <turn-id>   # print a recorded turn; read-only
-agentos cost                   # usage + estimated spend
+agentos cost                   # usage + billed spend, estimated for calls without a positive charge
 # cost support filtering and grouping:
 # agentos cost [--by-model] [--json] [--csv]
 # agentos cost --start-date YYYY-MM-DD --end-date YYYY-MM-DD

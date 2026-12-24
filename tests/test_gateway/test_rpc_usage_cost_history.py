@@ -250,3 +250,23 @@ def test_agentos_cost_for_today_before_any_call_today_is_empty(
     assert result.exit_code == 0, result.output
     assert sent == [{"startDate": TODAY}]
     assert json.loads(result.output)["breakdown"] == []
+
+
+async def test_cost_prefers_billing_per_call_within_a_model_group(tmp_path: Path) -> None:
+    session = ("agent:main:webchat:a", "main")
+    tracker = _tracker(tmp_path, session, session)
+    conn = sqlite3.connect(tmp_path / "usage.db")
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE usage_records SET billed_cost_usd = 0.2 "
+                "WHERE rowid = (SELECT MIN(rowid) FROM usage_records)"
+            )
+    finally:
+        conn.close()
+
+    result = await _handle_usage_cost({}, _ctx(tracker))
+    (row,) = result["breakdown"]
+    assert result["totalCostUsd"] == row["costUsd"] == 0.7
+    assert row["billedCostUsd"] == 0.2
+    assert row["estimatedCostUsd"] == 1.0
