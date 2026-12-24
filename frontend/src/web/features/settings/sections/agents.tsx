@@ -19,10 +19,13 @@ import {
   agentToForm,
   buildCreatePayload,
   buildUpdatePayload,
+  copySeed,
+  EMPTY_FORM,
+  idTaken,
   isFormDirty,
   isNoOpUpdate,
-  parseToolsInput,
   validateCreate,
+  withTools,
   type AgentForm,
   type RawAgent,
 } from '@/views/agents/logic'
@@ -52,7 +55,7 @@ import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/component
 import { Switch } from '@/web/components/ui/switch'
 import { useUnlock } from '@/web/features/setup/UnlockApprovals'
 import { useRegisterFields } from '../fields'
-import { Notice, SectionActions } from '../ui'
+import { Disclosure, Notice, SectionActions } from '../ui'
 import { useWriteGate } from './agents-gate'
 
 // Settings › Agents (overhaul-control-ui 7.5, Appendix A "Agents"): cards,
@@ -73,16 +76,6 @@ function errorMessage(error: unknown): string {
 
 function GateReason({ gate: g, className }: { gate: Gate; className?: string }) {
   return g.reason ? <p className={cn('text-small text-text-muted', className)}>{g.reason}</p> : null
-}
-
-const EMPTY_FORM: AgentForm = {
-  id: '',
-  name: '',
-  description: '',
-  tools: [],
-  workspace: '',
-  agentDir: '',
-  enabled: true,
 }
 
 function TextField({
@@ -136,6 +129,7 @@ function TextField({
 function AgentDialog({
   mode,
   seed,
+  agents,
   write,
   onClose,
   proposal,
@@ -143,6 +137,7 @@ function AgentDialog({
 }: {
   mode: 'create' | 'edit'
   seed: AgentForm
+  agents: readonly RawAgent[]
   write: Gate
   onClose: () => void
   /** The setup request this form was prefilled from: saved, it is denied as edited. */
@@ -159,8 +154,8 @@ function AgentDialog({
   const [notice, setNotice] = useState<string | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const isCreate = mode === 'create'
-  const current = { ...form, tools: parseToolsInput(toolsText) }
-  const dirty = !isCreate && isFormDirty(seed, current)
+  const current = withTools(form, toolsText)
+  const dirty = isFormDirty(seed, current)
 
   const set = <K extends keyof AgentForm>(key: K, value: AgentForm[K]) => {
     setForm((f) => ({ ...f, [key]: value }))
@@ -181,7 +176,7 @@ function AgentDialog({
   }
 
   const create = useMutation({
-    mutationFn: () => rpc.call('agents.create', buildCreatePayload(form)),
+    mutationFn: () => rpc.call('agents.create', buildCreatePayload(current)),
     onMutate: () => setError(null),
     onSuccess: () => {
       toast.success(t('webSetAccess.agCreated', { id: form.id.trim() }))
@@ -219,10 +214,15 @@ function AgentDialog({
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
+    if (saving || write.disabled) return
     if (isCreate) {
-      const errors = validateCreate({ id: form.id, name: form.name })
+      const errors = validateCreate(current)
       if (errors.id) {
         setIdError(errors.id)
+        return
+      }
+      if (idTaken(current.id, agents)) {
+        setIdError(t('webSetAccess.agExists', { id: current.id.trim() }))
         return
       }
       create.mutate()
@@ -265,63 +265,67 @@ function AgentDialog({
                 </Notice>
               ) : null}
             </DialogHeader>
+            <div className="grid gap-3.5 sm:grid-cols-2">
+              <TextField
+                label={t('webSetAccess.agFieldId')}
+                value={form.id}
+                disabled={!isCreate || saving}
+                placeholder={t('webSetAccess.agFieldIdPlaceholder')}
+                error={idError}
+                onChange={(v) => {
+                  set('id', v)
+                  setIdError(null)
+                }}
+              />
+              <TextField
+                label={t('webSetAccess.agFieldName')}
+                value={form.name}
+                disabled={saving}
+                onChange={(v) => set('name', v)}
+              />
+            </div>
             <TextField
-              label={t('webSetAccess.agFieldId')}
-              value={form.id}
-              disabled={!isCreate || saving}
-              placeholder={t('webSetAccess.agFieldIdPlaceholder')}
-              error={idError}
+              label={t('webSetAccess.agFieldDescription')}
+              value={form.description}
+              disabled={saving}
+              onChange={(v) => set('description', v)}
+            />
+            <TextField
+              label={t('webSetAccess.agFieldTools')}
+              value={toolsText}
+              disabled={saving}
+              placeholder={t('webSetAccess.agFieldToolsPlaceholder')}
               onChange={(v) => {
-                set('id', v)
-                setIdError(null)
+                setToolsText(v)
+                setNotice(null)
               }}
             />
-            <TextField
-              label={t('webSetAccess.agFieldName')}
-              value={form.name}
-              disabled={saving}
-              onChange={(v) => set('name', v)}
-            />
-            {isCreate ? null : (
-              <>
-                <TextField
-                  label={t('webSetAccess.agFieldDescription')}
-                  value={form.description}
-                  disabled={saving}
-                  onChange={(v) => set('description', v)}
-                />
-                <TextField
-                  label={t('webSetAccess.agFieldTools')}
-                  value={toolsText}
-                  disabled={saving}
-                  placeholder={t('webSetAccess.agFieldToolsPlaceholder')}
-                  onChange={(v) => {
-                    setToolsText(v)
-                    setNotice(null)
-                  }}
-                />
-                <TextField
-                  label={t('webSetAccess.agFieldWorkspace')}
-                  value={form.workspace}
-                  disabled={saving}
-                  onChange={(v) => set('workspace', v)}
-                />
-                <TextField
-                  label={t('webSetAccess.agFieldAgentDir')}
-                  value={form.agentDir}
-                  disabled={saving}
-                  onChange={(v) => set('agentDir', v)}
-                />
-                <label className="flex items-center justify-between gap-3 rounded-control border border-border bg-surface-2 px-3 py-2.5">
-                  <span className="font-medium">{t('webSetAccess.agFieldEnabled')}</span>
-                  <Switch
-                    checked={form.enabled}
-                    disabled={saving}
-                    onCheckedChange={(v) => set('enabled', v)}
-                  />
-                </label>
-              </>
-            )}
+            <label className="flex items-center justify-between gap-3 rounded-control border border-border bg-surface-2 px-3 py-2.5">
+              <span className="font-medium">{t('webSetAccess.agFieldEnabled')}</span>
+              <Switch
+                checked={form.enabled}
+                disabled={saving}
+                onCheckedChange={(v) => set('enabled', v)}
+              />
+            </label>
+            <Disclosure
+              summary={t('webSetAccess.agAdvanced')}
+              className="border-t border-border pt-2"
+              bodyClassName="flex flex-col gap-3.5"
+            >
+              <TextField
+                label={t('webSetAccess.agFieldWorkspace')}
+                value={form.workspace}
+                disabled={saving}
+                onChange={(v) => set('workspace', v)}
+              />
+              <TextField
+                label={t('webSetAccess.agFieldAgentDir')}
+                value={form.agentDir}
+                disabled={saving}
+                onChange={(v) => set('agentDir', v)}
+              />
+            </Disclosure>
             {error ? (
               <Notice role="alert" tone="danger" className="anim-fade-in text-small">
                 {error}
@@ -572,17 +576,6 @@ export function AgentsSection() {
       setDeleteError(t('webSetAccess.agDeleteFailed', { id, message: errorMessage(e) })),
   })
 
-  // Customize seeds the create dialog with a copy of the built-in's id.
-  const customize = (id: string) =>
-    setDialog({
-      kind: 'create',
-      seed: {
-        ...EMPTY_FORM,
-        id: `${id || 'main'}-copy`,
-        name: t('webSetAccess.agCopyName', { id }),
-      },
-    })
-
   const agents = agentsQuery.data ?? []
 
   return (
@@ -634,7 +627,7 @@ export function AgentsSection() {
                 agent={agent}
                 write={write}
                 onEdit={() => setDialog({ kind: 'edit', seed: agentToForm(agent) })}
-                onCustomize={() => customize(id)}
+                onCustomize={() => setDialog({ kind: 'create', seed: copySeed(agent, agents) })}
                 onDelete={() => setDeleting(id)}
               />
             )
@@ -647,6 +640,7 @@ export function AgentsSection() {
           key={`${active.kind}:${active.seed.id}`}
           mode={active.kind}
           seed={active.seed}
+          agents={agents}
           write={write}
           proposal={active.kind === 'create' ? active.proposal : undefined}
           notCarried={active.kind === 'create' ? active.notCarried : undefined}

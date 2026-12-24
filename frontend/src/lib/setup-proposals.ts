@@ -363,8 +363,8 @@ export interface EditTarget {
   notCarried: string[]
 }
 
-/** What the new-agent form takes from a request: the id and the name, nothing else. */
-const FORM_FIELDS = new Set(['op', 'agent_id', 'name'])
+/** What the new-agent form takes from a request: the id, name and description. */
+const FORM_FIELDS = new Set(['op', 'agent_id', 'name', 'description'])
 
 /**
  * The existing form that matches the proposal, or null. Only a proposal that
@@ -372,7 +372,7 @@ const FORM_FIELDS = new Set(['op', 'agent_id', 'name'])
  * agent): with a second operation (a route, a team, a setting) the form would
  * hide part of what the agent asked for, so those are approved or denied as
  * filed. `notCarried` lists every field of the request the form has no input
- * for (`role`, `model`, `description`, ...).
+ * for (`role`, `model`, ...).
  */
 export function editTarget(proposal: SetupProposal): EditTarget | null {
   const [op, ...rest] = proposal.operations

@@ -902,7 +902,7 @@ edited. Appearance and other browser-only preferences apply at once.
 | General | Notifications | The Web Push toggle for approval notifications. |
 | Connections | Gateway | Connection URL, auth mode, version and identity; change credentials, reconnect, disconnect, restart. |
 | Connections | Channels | Adapter status, pairing approve, deny and revoke (Telegram, and Discord, Slack or MS Teams with pairing on), and the channel setup dialog. |
-| Agents | Agents | Create, edit, customize and delete agents. |
+| Agents | Agents | Create, edit and delete agents. **Customize** starts an editable copy of a built-in agent with a new ID. Before creating it, set the description, enter comma-separated tool names and choose whether it’s enabled. Expand **Advanced** to set the workspace and agent directory. |
 | Agents | Approvals | The [permission mode](approvals-and-permissions.md#permission-modes) (Ask, Auto or Bypass permissions; writes `permissions.mode`), setup requests from chat, remembered browsers, pending requests (with **Refresh**). |
 | Capabilities | Providers & Routers | The language model (provider, current values, router support), Pilot Router mode, judge / safety-net / Jev settings, translation cap and the tier table including the image tier, subscription logins. Every model is picked from the provider's own list, with a search field. |
 | Capabilities | Web search | Web search and X search setup, X search sign-in. |
