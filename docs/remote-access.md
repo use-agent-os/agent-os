@@ -1101,3 +1101,55 @@ self-reported `caps`, `commands` and `permissions`. Each collection accepts
 up to 64 names of up to 64 ASCII characters, starting with a letter or digit
 and continuing with letters, digits, dots, underscores or hyphens.
 These declarations grant no permissions. This inventory cannot run commands.
+
+Each node also carries `deviceId` and `approval`. `deviceId` is the
+[paired device](#paired-devices) whose own key signed the node's connection,
+or `null`. `approval` holds a `state`, the approved `commands`, `caps` and
+`permissions`, the `scope` they imply and `decidedAt`.
+
+| `state` | Meaning |
+|---|---|
+| `none` | Nothing is recorded for this node, or it has no `deviceId`. |
+| `approved` | Everything the node declares is in the recorded approval. |
+| `pending` | The node declares something the approval does not hold. The approved part stays as it was recorded and the rest waits for you. |
+| `rejected` | You rejected this node. |
+| `locked` | The vault has not been unlocked since the gateway started, so no approval can be checked yet. |
+
+### Approving what a node declares
+
+An approval is a record. No node command can be run today, by you or by an
+agent, with or without an approval. The record is what running a node command
+will require once that exists, together with the node's own declaration and
+the gateway's policy.
+
+| Method | Params | Effect |
+|---|---|---|
+| `node.pair.approve` | `id`, `dangerous?` | Records the declaration of the connected node `id` as approved and returns the node. It replaces the earlier decision for that device. |
+| `node.pair.reject` | `id` | Records a rejection for the connected node `id`. Nothing stays approved. |
+| `node.pair.list` | none | Returns `{approvals}`: every recorded decision by `deviceId`, for nodes online or not. |
+| `node.pair.remove` | `deviceId` | Forgets the decision for that device and returns `{removed}`. |
+
+- **Dangerous commands are named one by one.** `screen.capture`, `system.run`
+  and `camera` with everything under it, in any letter case, are left out of
+  an approval unless `dangerous` lists them exactly as the node declares them.
+  A node that declares one you did not name stays `pending`.
+- **The scope follows the approved commands.** No command is `pairing`, any
+  command is `write`, and `system.run` is `admin`.
+- **A node cannot widen its approval.** A decision changes only through these
+  methods. When the node later declares a new command, capability or
+  permission, or reports a permission as granted that was approved as not
+  granted, it shows as `pending` until you approve again.
+- **An approval belongs to a paired device.** A node that did not sign its
+  connection with a paired device's key has no `deviceId` and cannot be
+  approved or rejected (`node.identity_required`). Nodes get a `deviceId`
+  only on a gateway with `[auth.devices] mode = "required"`.
+- **Approving is done on the gateway's machine.** `node.pair.approve` takes
+  the desktop app that started the gateway, or the operator file or a console
+  proof used on that machine. A paired device or browser elsewhere can list,
+  reject and remove.
+- **The vault must be unlocked** to approve, reject, remove or list
+  (`node.pair.locked`). The records are sealed with the vault's key in
+  `wallets/node-approvals.json` under the AgentOS home. A file changed outside
+  the gateway approves nothing.
+- Revoking a paired device leaves its record in `node.pair.list` until you
+  remove it. It applies to no other device.

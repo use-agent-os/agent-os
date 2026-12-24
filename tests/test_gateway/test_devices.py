@@ -385,7 +385,10 @@ def test_every_registered_method_is_classified_for_device_connections() -> None:
         "wallet.lock",
     ):
         assert table[method] == "session", method
-    assert {m for m, c in table.items() if c == "refused"} == {"devices.enroll.complete"}
+    assert {m for m, c in table.items() if c == "refused"} == {
+        "devices.enroll.complete",
+        "node.pair.approve",
+    }
 
 
 def test_a_method_missing_from_the_table_or_gone_from_the_registry_is_drift() -> None:

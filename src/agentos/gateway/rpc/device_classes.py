@@ -128,6 +128,9 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "devices.challenge",
         "node.describe",
         "node.list",
+        "node.pair.list",
+        "node.pair.reject",
+        "node.pair.remove",
         "devices.list",
         "devices.revoke",
         "devices.session.create",
@@ -409,8 +412,10 @@ _DEVICE_SIGNED: frozenset[str] = frozenset(
     }
 )
 
-#: Never from a device: it is paired already.
-_DEVICE_REFUSED: frozenset[str] = frozenset({"devices.enroll.complete"})
+#: Never from a device: it is paired already. Approving what a node may be
+#: asked to run (``node.pair.approve``) is decided on the gateway's own
+#: machine for now; rejecting and removing only take away, and are ``session``.
+_DEVICE_REFUSED: frozenset[str] = frozenset({"devices.enroll.complete", "node.pair.approve"})
 
 #: What a browser's passkey session may call with the session alone
 #: (``operator_via == "device_session"``). A browser is a weaker place than a
@@ -487,6 +492,9 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "devices.challenge",
         "node.describe",
         "node.list",
+        "node.pair.list",
+        "node.pair.reject",
+        "node.pair.remove",
         "devices.list",
         "devices.revoke",
         "devices.session.create",
@@ -791,8 +799,9 @@ _BROWSER_SIGNED: frozenset[str] = frozenset(
     }
 )
 
-#: Never from a browser session: it is paired already.
-_BROWSER_REFUSED: frozenset[str] = frozenset({"devices.enroll.complete"})
+#: Never from a browser session: it is paired already, and a node is approved
+#: on the gateway's own machine (see ``_DEVICE_REFUSED``).
+_BROWSER_REFUSED: frozenset[str] = frozenset({"devices.enroll.complete", "node.pair.approve"})
 
 DEVICE_METHOD_CLASSES: dict[str, dict[str, MethodClass]] = {
     "device": {

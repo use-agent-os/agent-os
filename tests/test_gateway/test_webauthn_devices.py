@@ -913,7 +913,10 @@ def test_a_browser_session_reads_and_stops_and_signs_for_the_rest() -> None:
         if method.startswith(("trading.", "wallet.")) and method_class == "session":
             leaf = method.rsplit(".", 1)[1]
             assert leaf in safe or leaf in _READ_LEAVES, method
-    assert {m for m, c in table.items() if c == "refused"} == {"devices.enroll.complete"}
+    assert {m for m, c in table.items() if c == "refused"} == {
+        "devices.enroll.complete",
+        "node.pair.approve",
+    }
 
 
 #: The last word of every trading/wallet method a browser session may call unsigned
