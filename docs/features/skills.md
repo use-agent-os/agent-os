@@ -386,7 +386,7 @@ arrive in Web UI chat as a download chip, but some mimes render inline instead:
 Nothing has to be registered for this: the mime a skill publishes decides how
 its output is drawn, so any skill can render a chart without a frontend change.
 
-[`artifacts-and-media.md`](../artifacts-and-media.md#inline-charts) carries the
+[`artifacts-and-media.md`](../artifacts-and-media.md#inline-charts-and-cards) carries the
 payload shape, the workspace rule `publish_artifact` enforces, and the two
 mistakes that produce no error and no chart — omitting the mime, and writing the
 file outside the workspace.
