@@ -455,9 +455,11 @@ boundary is the harness's sandbox: one that keeps `config`, `config.worktree`,
 `info/` and `hooks/` read-only. The gateway's own git calls (cutting a
 worktree, the report after each turn, eviction and removal) switch off what
 they know of: no hooks, no fsmonitor, every configured filter emptied, no external
-diff or textconv, no submodule recursion. The filters are read right before
-each call, so a harness that rewrites the config in between can still win that
-race. When they cannot be read, or one cannot be switched off, the gateway runs
+diff or textconv, no submodule recursion. Checkout, status and diff use a private Git directory with
+the worktree's index and object store. Repository config and local ignore
+files in `.git/info` do not apply to those commands. Other commands,
+including Git's own check during removal, still read filters right before
+each call and can race a concurrent config change. When they cannot be read, or one cannot be switched off, the gateway runs
 no git there: the spawn fails with `ACP_WORKTREE_GIT_CONFIG_REFUSED`, and the
 completion's worktree report says its changes were not read (`notice=`).
 Because every filter is switched off, Git LFS included, LFS files arrive in a
