@@ -883,10 +883,11 @@ async def test_outer_stage_injects_partial_failure_disclosure_before_done() -> N
                         "child_session_key": "agent:worker:subagent:failed",
                         "task_id": "task-failed",
                         "agent_id": "worker-b",
+                        "display_name": "Researcher",
                         "status": "failed",
                         "terminal_reason": "tool_error",
                         "error_class": "RuntimeError",
-                        "error_message": "boom",
+                        "error_message": "400: provider exploded",
                     }
                 ],
             },
@@ -899,17 +900,27 @@ async def test_outer_stage_injects_partial_failure_disclosure_before_done() -> N
     assert kinds == ["TextDeltaEvent", "TextDeltaEvent", "DoneEvent"]
     disclosure = yielded[1]
     assert isinstance(disclosure, TextDeltaEvent)
-    assert "Subagents: 1/2 succeeded" in disclosure.text
-    assert "agent:worker:subagent:failed" in disclosure.text
-    assert "RuntimeError: boom" in disclosure.text
+    assert "Subagents: 1/2 succeeded; failures: Researcher failed." in disclosure.text
+    # Chat text only: no session key, task/agent id, reason, or raw error.
+    for internal in (
+        "agent:worker:subagent:failed",
+        "task-failed",
+        "worker-b",
+        "tool_error",
+        "RuntimeError",
+        "400: provider exploded",
+    ):
+        assert internal not in disclosure.text
     done = yielded[2]
     assert isinstance(done, DoneEvent)
     assert done.text == "".join(inp.state.final_text_parts)
     assert "Subagents: 1/2 succeeded" in done.text
+    assert "agent:worker:subagent:failed" not in done.text
+    assert "provider exploded" not in done.text
 
 
 @pytest.mark.asyncio
-async def test_outer_stage_disclosure_summarizes_current_turn_exhaustion() -> None:
+async def test_outer_stage_disclosure_keeps_context_exhaustion_out_of_chat() -> None:
     agent_run = _RecordingAgentRun(events=[DoneEvent(text="Parent synthesis.")])
     stage, _ = _make_stage(agent_run=agent_run)
     inp = _make_input(
@@ -941,8 +952,11 @@ async def test_outer_stage_disclosure_summarizes_current_turn_exhaustion() -> No
 
     disclosure = yielded[0]
     assert isinstance(disclosure, TextDeltaEvent)
-    assert "Subagents: 1/2 succeeded" in disclosure.text
-    assert "provider_request_too_large" in disclosure.text
+    # No display name recorded (provenance from before it existed): fixed
+    # wording only, and no error class of any kind reaches the chat.
+    assert "Subagents: 1/2 succeeded; failures: a helper failed." in disclosure.text
+    assert "agent:main:subagent:failed" not in disclosure.text
+    assert "provider_request_too_large" not in disclosure.text
     assert "current_turn_context_exhausted" not in disclosure.text
     assert "history compaction cannot reduce it" not in disclosure.text
 
@@ -985,11 +999,78 @@ async def test_outer_stage_injects_disclosure_for_all_failed_group() -> None:
     assert kinds == ["TextDeltaEvent", "DoneEvent"]
     disclosure = yielded[0]
     assert isinstance(disclosure, TextDeltaEvent)
-    assert "Subagents: 0/2 succeeded" in disclosure.text
+    assert (
+        "Subagents: 0/2 succeeded; failures: a helper failed; a helper failed." in disclosure.text
+    )
+    assert "agent:worker:subagent:a" not in disclosure.text
+    assert "agent:worker:subagent:b" not in disclosure.text
     done = yielded[1]
     assert isinstance(done, DoneEvent)
     assert done.text == "".join(inp.state.final_text_parts)
     assert "Subagents: 0/2 succeeded" in done.text
+
+
+@pytest.mark.asyncio
+async def test_outer_stage_disclosure_names_failed_and_abandoned_helpers_only() -> None:
+    agent_run = _RecordingAgentRun(events=[DoneEvent(text="Parent synthesis.")])
+    stage, _ = _make_stage(agent_run=agent_run)
+    inp = _make_input(
+        input_provenance={
+            "kind": "internal_system",
+            "runtime_partial_failure_disclosure_required": True,
+            "subagent_group_outcome": {
+                "total": 3,
+                "succeeded": 1,
+                "failed": 1,
+                "abandoned": 1,
+                "non_success": 2,
+                "failed_children": [
+                    {
+                        "child_session_key": "agent:researcher:subagent:one",
+                        "task_id": "task-one",
+                        "agent_id": "researcher",
+                        "display_name": "Researcher",
+                        "status": "failed",
+                        "terminal_reason": "error",
+                        "error_class": "ProviderError",
+                        "error_message": "400: raw provider error text",
+                    },
+                    {
+                        "child_session_key": "agent:writer:subagent:two",
+                        "task_id": "task-two",
+                        "agent_id": "writer",
+                        "display_name": "Writer",
+                        "status": "abandoned",
+                        "terminal_reason": "lost",
+                        "error_class": "ProviderError",
+                        "error_message": "503: another raw provider error",
+                    },
+                ],
+            },
+        }
+    )
+
+    yielded = await _drain(stage, inp)
+
+    disclosure = yielded[0]
+    assert isinstance(disclosure, TextDeltaEvent)
+    assert (
+        "Subagents: 1/3 succeeded; failures: Researcher failed; Writer was abandoned."
+        in disclosure.text
+    )
+    for internal in (
+        "agent:researcher:subagent:one",
+        "agent:writer:subagent:two",
+        "task-one",
+        "task-two",
+        "ProviderError",
+        "400: raw provider error text",
+        "503: another raw provider error",
+    ):
+        assert internal not in disclosure.text
+    done = yielded[1]
+    assert isinstance(done, DoneEvent)
+    assert "raw provider error" not in done.text
 
 
 @pytest.mark.asyncio

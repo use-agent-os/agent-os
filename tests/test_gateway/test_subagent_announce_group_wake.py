@@ -290,12 +290,35 @@ def test_group_outcome_summary_counts_and_bounds_non_success_children() -> None:
     failed = outcome["failed_children"][0]
     assert failed["task_id"] == "task-failed"
     assert failed["agent_id"] == "worker-b"
+    # Recorded for the wake turn's chat failure footer, which must name the
+    # helper without its session key or raw error (Refs #4162 item 1).
+    assert failed["display_name"] == "worker-b"
     assert failed["status"] == "failed"
     assert failed["terminal_reason"] == "tool_error"
     assert failed["error_class"] == "RuntimeError"
     assert failed["error_message"].startswith("boom-")
     assert len(failed["error_message"]) < len(long_error)
     assert failed["error_message_truncated"] is True
+
+
+def test_group_outcome_records_acp_display_name_for_abandoned_child() -> None:
+    outcome = _build_subagent_group_outcome(
+        [
+            {
+                "child_session_key": "agent:main:subagent:lost",
+                "task_id": "task-lost",
+                "agent_id": "claude-code",
+                "acp_agent_name": "Claude Code",
+                "status": "abandoned",
+                "terminal_reason": "lost",
+                "error_message": "503: raw provider error",
+            }
+        ]
+    )
+
+    failed = outcome["failed_children"][0]
+    assert failed["status"] == "abandoned"
+    assert failed["display_name"] == "Claude Code"
 
 
 def test_context_overflow_failure_is_sanitized_for_group_outcome_and_wake() -> None:
@@ -494,6 +517,7 @@ async def test_parent_wake_provenance_carries_group_outcome_for_mixed_children()
             "task_id": "task-failed",
             "agent_id": "worker-b",
             "status": "failed",
+            "display_name": "worker-b",
             "terminal_reason": "tool_error",
             "error_class": "RuntimeError",
             "error_message": "boom",

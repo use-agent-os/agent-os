@@ -2829,6 +2829,15 @@ def _failed_child_outcome(payload: dict[str, Any], *, status: str) -> dict[str, 
         if isinstance(value, str) and value:
             child[key] = value
     child["status"] = status
+    # The one field of this outcome that is chat text: the wake turn's
+    # failure footer names the helper by it, as the completion notice does
+    # (same derivation, so both read alike). No ordinal: the notice counts
+    # same-agent siblings from the group's session rows, which this sync
+    # outcome builder does not have, and a guessed number could name the
+    # wrong helper. The identifiers and error fields below stay internal.
+    display_name = _notice_child_name(payload)
+    if display_name:
+        child["display_name"] = display_name
     error_class, error_message = _sanitized_failure_fields({**payload, "status": status})
     if error_class:
         child["error_class"] = error_class
