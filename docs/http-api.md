@@ -388,7 +388,48 @@ print(reply.choices[0].message.content)
 agent (`main`); `agentos/<agent_id>` is any other enabled agent.
 `GET /v1/models` lists them. Anything else — a provider model name, an
 unknown or disabled agent — is `404` with `code: "model_not_found"`. The
-agent's own model and router settings decide which provider model answers.
+agent's own model and router settings decide which provider model answers,
+unless the request names one.
+
+**Choosing the provider model for one request.** Send
+`X-AgentOS-Model: <model id>` to run this request's turn on that provider
+model, ahead of the agent's own model and the Pilot Router:
+
+```sh
+curl -X POST -H "Authorization: Bearer $AGENTOS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "X-AgentOS-Model: anthropic/claude-haiku-4.5" \
+  -d '{"model": "agentos", "messages": [{"role": "user", "content": "Hello"}]}' \
+  http://127.0.0.1:18791/v1/chat/completions
+```
+
+```python
+reply = client.chat.completions.create(
+    model="agentos",
+    messages=[{"role": "user", "content": "Hello"}],
+    extra_headers={"X-AgentOS-Model": "anthropic/claude-haiku-4.5"},
+)
+```
+
+- The id must be one the gateway's provider (`llm.provider`) lists — the
+  ids `agentos models list` shows, and the same check a model pinned from a
+  chat goes through. The header cannot name another provider, endpoint or
+  key. An id the provider does not list, or a list the gateway cannot read,
+  is `400` with `code: "model_override_not_found"`; an empty value, one with
+  spaces or control characters, or one over 200 characters is `400` with
+  `code: "invalid_model_override"`. Either way nothing has started: no
+  session is created, no turn runs, and a `stream: true` request gets the
+  JSON error instead of an event stream.
+- It applies to this request's turn only. Nothing is stored on the session,
+  so the next request without the header runs on the agent's model again,
+  and so do the turn's subagents and anything the gateway runs on the
+  session after the request has ended.
+- `model` in the response stays the agent you asked for (`agentos`,
+  `agentos/<agent_id>`), with or without the header.
+- It changes the model and nothing else: the turn has the same tools and
+  the same limits (*What the turn may do* below). Whoever holds the gateway
+  token can pick any model the provider lists, including a more expensive
+  one than the agent's.
 
 **Which session the turn runs in**, first match wins:
 
@@ -559,7 +600,7 @@ public_origin`). Server-side clients send no `Origin` and are unaffected.
 
 - Client-side function tools and `tool_choice` (the agent runs its own
   tools), several choices (`n`), JSON mode, log-probabilities, and choosing
-  the provider model or sampling settings per request.
+  sampling settings per request.
 - A separate, scoped API key for these endpoints (for example
   `[gateway.http] api_keys`, stored hashed, good for chat completions only),
   so a client never needs the full gateway token. Until then the gateway

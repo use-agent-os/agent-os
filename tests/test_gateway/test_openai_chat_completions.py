@@ -58,6 +58,8 @@ from agentos.tools.types import CallerKind
 
 TOKEN = "openai-compat-test-token-0123456789"
 REPLY = "Hello from the agent."
+#: A model the active provider lists (``_Models``): what ``X-AgentOS-Model`` may name.
+BACKEND_MODEL = "vendor/fast-1"
 
 
 class _Agents:
@@ -163,7 +165,23 @@ async def storage(tmp_path: Path) -> AsyncIterator[SessionStorage]:
     await store.close()
 
 
-async def _gateway(storage: SessionStorage, config: GatewayConfig) -> SimpleNamespace:
+class _Models:
+    """The active provider's ``/models`` listing, as ``ModelSelector.list_models`` gives it."""
+
+    def __init__(self) -> None:
+        self.listings = 0
+
+    async def list_models(self) -> list[dict[str, Any]]:
+        self.listings += 1
+        return [
+            {"provider": "openrouter", "model_id": BACKEND_MODEL},
+            {"provider": "elsewhere", "model_id": "elsewhere/model"},
+        ]
+
+
+async def _gateway(
+    storage: SessionStorage, config: GatewayConfig, *, provider_selector: Any = None
+) -> SimpleNamespace:
     manager = SessionManager(storage, inject_time_prefix=False)
     model = _ScriptedModel(manager)
     emitted: list[tuple[str, str, dict[str, Any]]] = []
@@ -187,7 +205,11 @@ async def _gateway(storage: SessionStorage, config: GatewayConfig) -> SimpleName
         storage=storage, turn_handler=handler, max_concurrency=2, running_heartbeat_interval_s=None
     )
     app = create_gateway_app(
-        config, session_manager=manager, task_runtime=runtime, agent_registry=_Agents()
+        config,
+        session_manager=manager,
+        task_runtime=runtime,
+        agent_registry=_Agents(),
+        provider_selector=provider_selector,
     )
     client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -202,12 +224,14 @@ async def _gateway(storage: SessionStorage, config: GatewayConfig) -> SimpleName
         storage=storage,
         config=config,
         app=app,
+        models=provider_selector,
     )
 
 
 @pytest.fixture
 async def gw(storage: SessionStorage) -> AsyncIterator[SimpleNamespace]:
-    gateway = await _gateway(storage, _config())
+    # ``llm.provider`` is ``openrouter`` by default: ``_Models`` lists its models.
+    gateway = await _gateway(storage, _config(), provider_selector=_Models())
     yield gateway
     await gateway.client.aclose()
     await gateway.runtime.shutdown()
@@ -495,6 +519,129 @@ async def test_stream_validation(gw: SimpleNamespace, params: dict[str, Any]) ->
     assert resp.status_code == 400
     assert resp.json()["error"]["code"] == "unsupported_parameter"
     assert gw.model.calls == []
+
+
+# ── X-AgentOS-Model: the provider model for this request's turn ─────────────
+
+
+async def test_the_model_header_picks_the_provider_model_for_this_turn_only(
+    gw: SimpleNamespace,
+) -> None:
+    headers = {"x-agentos-model": f"  {BACKEND_MODEL} "}
+    first = await gw.client.post("/v1/chat/completions", json=_body(user="bob"), headers=headers)
+    assert first.status_code == 200, first.text
+    # ``model`` in the answer stays the agent the client asked for.
+    assert first.json()["model"] == "agentos"
+    assert gw.model.calls[0]["model"] == BACKEND_MODEL
+    # Nothing is written on the session: the next request, without the
+    # header, runs on the agent's own model again.
+    key = first.headers["x-agentos-session-key"]
+    assert (await gw.storage.get_session(key)).model is None
+    second = await gw.client.post("/v1/chat/completions", json=_body(user="bob"))
+    assert second.status_code == 200, second.text
+    assert gw.model.calls[1]["session_key"] == key
+    assert gw.model.calls[1]["model"] is None
+    assert (await gw.storage.get_session(key)).model is None
+    # A model the session does carry yields to the header, for that turn alone.
+    await gw.manager.update(key, model="session/own")
+    third = await gw.client.post("/v1/chat/completions", json=_body(user="bob"), headers=headers)
+    assert third.status_code == 200, third.text
+    assert gw.model.calls[2]["model"] == BACKEND_MODEL
+    assert (await gw.storage.get_session(key)).model == "session/own"
+
+
+async def test_the_model_header_applies_to_a_throwaway_and_a_streamed_turn(
+    gw: SimpleNamespace,
+) -> None:
+    headers = {"x-agentos-model": BACKEND_MODEL}
+    plain = await gw.client.post("/v1/chat/completions", json=_body(), headers=headers)
+    assert plain.status_code == 200, plain.text
+    streamed = await gw.client.post(
+        "/v1/chat/completions", json=_body(model="agentos/helper", stream=True), headers=headers
+    )
+    assert streamed.status_code == 200, streamed.text
+    assert [call["model"] for call in gw.model.calls] == [BACKEND_MODEL, BACKEND_MODEL]
+    assert gw.model.calls[1]["agent_id"] == "helper"
+    frames = streamed.text.split("\n\n")
+    assert frames[-2:] == ["data: [DONE]", ""]
+    chunks = [json.loads(f.removeprefix("data: ")) for f in frames[:-2]]
+    assert {c["model"] for c in chunks} == {"agentos/helper"}
+    # A model already checked against the provider's list is not looked up again.
+    assert gw.models.listings == 1
+
+
+async def test_without_the_model_header_the_provider_is_never_asked(gw: SimpleNamespace) -> None:
+    resp = await gw.client.post("/v1/chat/completions", json=_body())
+    assert resp.status_code == 200, resp.text
+    assert gw.model.calls[0]["model"] is None
+    assert gw.models.listings == 0
+
+
+@pytest.mark.parametrize(
+    ("value", "code"),
+    [
+        ("", "invalid_model_override"),
+        ("   ", "invalid_model_override"),
+        ("vendor/fast 1", "invalid_model_override"),
+        ("vendor/\x7ffast", "invalid_model_override"),
+        ("m" * 201, "invalid_model_override"),
+        ("vendor/unknown", "model_override_not_found"),
+        # Listed, but by a provider the gateway does not run turns through.
+        ("elsewhere/model", "model_override_not_found"),
+        # Never an agent target: that is ``model`` in the body.
+        ("agentos/helper", "model_override_not_found"),
+    ],
+)
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_bad_model_header_is_refused_before_anything_starts(
+    gw: SimpleNamespace, value: str, code: str, stream: bool
+) -> None:
+    resp = await gw.client.post(
+        "/v1/chat/completions",
+        json=_body(user="carol", stream=stream),
+        headers={"x-agentos-model": value},
+    )
+    assert resp.status_code == 400, resp.text
+    # A JSON error even for ``stream: true``: no event stream was opened.
+    assert resp.headers["content-type"].startswith("application/json")
+    assert "x-agentos-session-key" not in resp.headers
+    error = resp.json()["error"]
+    assert error["code"] == code
+    assert error["type"] == "invalid_request_error"
+    assert "X-AgentOS-Model" in error["message"]
+    assert gw.model.calls == []
+    assert await _session_keys(gw.storage) == []
+    assert await gw.runtime.list() == []
+
+
+async def test_the_model_header_is_refused_when_the_provider_lists_nothing(
+    storage: SessionStorage,
+) -> None:
+    # No catalog and no provider to ask: nothing can be confirmed, so nothing is allowed.
+    gateway = await _gateway(storage, _config())
+    try:
+        resp = await gateway.client.post(
+            "/v1/chat/completions", json=_body(), headers={"x-agentos-model": BACKEND_MODEL}
+        )
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["error"]["code"] == "model_override_not_found"
+        assert gateway.model.calls == []
+    finally:
+        await gateway.client.aclose()
+        await gateway.runtime.shutdown()
+
+
+async def test_the_model_header_leaves_the_turns_standing_as_it_was(gw: SimpleNamespace) -> None:
+    for headers in ({}, {"x-agentos-model": BACKEND_MODEL}):
+        resp = await gw.client.post("/v1/chat/completions", json=_body(), headers=headers)
+        assert resp.status_code == 200, resp.text
+    plain, chosen = (call["tool_context"] for call in gw.model.calls)
+    assert chosen.authority_ceiling == plain.authority_ceiling
+    assert chosen.authority_ceiling.caller_kind == API_CALLER_KIND
+    assert chosen.authority_ceiling.restricted is True
+    assert chosen.caller_kind is CallerKind.API
+    assert operator_caller(chosen) is False
+    assert chosen.elevated is None
 
 
 @pytest.mark.parametrize("model", ["agentos/nope", "gpt-4o", "agentos/off", "agentos/../main"])
