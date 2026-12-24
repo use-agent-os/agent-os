@@ -1475,8 +1475,8 @@ class UsageTracker:
         sql = f"""
             SELECT session_key, agent_id, channel_type, tool_name, skill,
                    model, provider, SUM(input_tokens), SUM(output_tokens),
-                   SUM(cache_read_tokens), SUM(cache_write_tokens), SUM(cost_usd),
-                   SUM(billed_cost_usd), MAX(created_at) AS last_at
+                   SUM(cache_read_tokens), SUM(cache_write_tokens), SUM({_EFFECTIVE_COST_SQL}),
+                   SUM(billed_cost_usd), MAX(created_at) AS last_at, SUM(cost_usd)
             FROM usage_records
             {where}
             GROUP BY session_key, agent_id, channel_type, tool_name, skill, model, provider
@@ -1505,6 +1505,7 @@ class UsageTracker:
                     "costUsd": r[11],
                     "billedCostUsd": r[12],
                     "createdAt": r[13],
+                    "estimatedCostUsd": r[14],
                 }
                 for r in rows
             ]
