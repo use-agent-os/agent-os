@@ -1025,6 +1025,8 @@ async def dispatch_task_runtime_turn(
         model=resolve_agent_model(
             run.agent_id,
             config,
+            # This turn's own choice (``TaskRun.model_override``), when it has one.
+            explicit_model=getattr(run, "model_override", None),
             session_model=getattr(session, "model", None),
         ),
     )

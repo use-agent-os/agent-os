@@ -346,6 +346,11 @@ class TaskRun:
     # True when the ingress surface observed an empty user transcript before
     # persisting this turn's user message.
     fresh_user_session: bool = False
+    # The provider model the ingress surface chose for this one turn (the HTTP
+    # API's ``X-AgentOS-Model``), ahead of the session's and the agent's. Kept
+    # off RouteEnvelope.metadata so a cached envelope cannot carry it into a
+    # later runtime send, and never stored: it ends with the turn.
+    model_override: str | None = None
     # Optional in-process sink for the structured events produced by this
     # specific task's turn stream. Used by channel delivery to mirror the
     # same live text stream that WebUI already receives without changing
@@ -467,6 +472,7 @@ class _RuntimeTask:
     semantic_message: str | None = None
     persisted_user_message_id: str | None = None
     fresh_user_session: bool = False
+    model_override: str | None = None
     stream_event_sink: TaskStreamEventSink | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
     #: Set once the run's end has been through the terminal listener (a child
@@ -1048,8 +1054,12 @@ class TaskRuntime:
         deferred_input: DeferredUserInput | None = None,
         expected_running_task_id: str | None = None,
         preempt_by: str | None = None,
+        model_override: str | None = None,
     ) -> TaskHandle:
         """Queue a turn for ``envelope.session_key``.
+
+        ``model_override`` is the provider model for this turn alone, ahead of
+        the session's and the agent's (``TaskRun.model_override``).
 
         ``deferred_input`` writes the user message to the transcript later
         instead of before the call: when a running turn takes it (mode
@@ -1162,6 +1172,7 @@ class TaskRuntime:
             semantic_message=semantic_message,
             persisted_user_message_id=persisted_user_message_id,
             fresh_user_session=fresh_user_session,
+            model_override=model_override or None,
             stream_event_sink=stream_event_sink,
             deferred_input=deferred_input,
             idempotency_key=idempotency_key or None,
@@ -3299,6 +3310,7 @@ class TaskRuntime:
                         semantic_message=task.semantic_message,
                         persisted_user_message_id=task.persisted_user_message_id,
                         fresh_user_session=task.fresh_user_session,
+                        model_override=task.model_override,
                         stream_event_sink=task.stream_event_sink,
                         stream_observer=functools.partial(self._observe_stream, task),
                         terminal_publications=self._terminal_publications,

@@ -1392,6 +1392,7 @@ async def _sessions_send_impl(
     stream_event_sink: Callable[[Any], Awaitable[None]] | None = None,
     authority: ToolAuthority | None = None,
     api_turn: bool = False,
+    model_override: str | None = None,
 ) -> dict:
     """Persist the user message and start its turn.
 
@@ -1400,7 +1401,10 @@ async def _sessions_send_impl(
     ``authority`` caps the turn's tools and elevation and records who asked
     (``tools.authority``), as for a turn one session queues on another;
     ``api_turn`` runs it in the HTTP API's own route
-    (``routing.build_api_route_envelope``), never the console's.
+    (``routing.build_api_route_envelope``), never the console's;
+    ``model_override`` is the provider model for this turn alone, ahead of
+    the session's and the agent's, which the caller has already checked
+    (``openai_compat``). It is not written on the session.
     """
     key = _require_key(params)
     if not isinstance(params, dict) or "message" not in params:
@@ -1750,6 +1754,7 @@ async def _sessions_send_impl(
                 idempotency_fingerprint=_recorded_idempotency(params, "fingerprint"),
                 deferred_input=_deferred_user_message if steer_running_turn else None,
                 stream_event_sink=stream_event_sink,
+                model_override=model_override,
             )
         except Exception as exc:
             # Ensure the uuid eviction does NOT fire on this
@@ -1904,7 +1909,7 @@ async def _sessions_send_impl(
                 key,
                 tool_context=tool_ctx,
                 agent_id=agent_id,
-                model=_session_turn_model(ctx, session, agent_id),
+                model=_model_value(model_override) or _session_turn_model(ctx, session, agent_id),
                 attachments=raw_attachments,
                 session_intent=session_intent.value,
                 input_provenance=route_envelope.input_provenance,
