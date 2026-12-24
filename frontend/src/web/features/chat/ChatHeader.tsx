@@ -32,7 +32,7 @@ import {
 import { ChannelIcon } from '@/web/shell/channel-icon'
 import { ResetSessionDialog } from '@/web/shell/ResetSessionDialog'
 import { exportSessionMarkdown } from '@/web/shell/session-actions'
-import { SESSIONS_QUERY_KEY } from '@/web/shell/session-data'
+import { SESSIONS_QUERY_KEY, type SessionsListData } from '@/web/shell/session-data'
 import { agentOfSessionKey } from '@/web/shell/session-url'
 import { sessionAgent, sessionChannel, type SessionRow } from '@/web/shell/session-list'
 import '@/web/styles/chat-stage.css'
@@ -99,10 +99,15 @@ export function ChatHeader(props: ChatHeaderProps) {
     const name = value.trim()
     try {
       await rpc.call('sessions.rename', { key: sessionKey, name })
-      queryClient.setQueryData<SessionRow[]>(SESSIONS_QUERY_KEY, (prev) =>
-        prev?.map((r) =>
-          r.key === sessionKey ? { ...r, display_name: name, displayName: name } : r,
-        ),
+      queryClient.setQueryData<SessionsListData>(SESSIONS_QUERY_KEY, (prev) =>
+        prev
+          ? {
+              ...prev,
+              rows: prev.rows.map((r) =>
+                r.key === sessionKey ? { ...r, display_name: name, displayName: name } : r,
+              ),
+            }
+          : prev,
       )
       setEditing(false)
       setError(null)

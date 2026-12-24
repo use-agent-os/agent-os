@@ -70,7 +70,7 @@ import { Input } from '@/web/components/ui/input'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { ChannelIcon } from './channel-icon'
 import { exportSessionMarkdown } from './session-actions'
-import { SESSIONS_QUERY_KEY, useSessionsList } from './session-data'
+import { SESSIONS_QUERY_KEY, useSessionsList, type SessionsListData } from './session-data'
 import {
   PINS_KEY,
   groupSessions,
@@ -538,8 +538,15 @@ function SessionItem(props: ItemProps) {
     setError(null)
     try {
       await rpc.call('sessions.rename', { key: row.key, name })
-      queryClient.setQueryData<SessionRow[]>(SESSIONS_QUERY_KEY, (prev) =>
-        prev?.map((r) => (r.key === row.key ? { ...r, display_name: name, displayName: name } : r)),
+      queryClient.setQueryData<SessionsListData>(SESSIONS_QUERY_KEY, (prev) =>
+        prev
+          ? {
+              ...prev,
+              rows: prev.rows.map((r) =>
+                r.key === row.key ? { ...r, display_name: name, displayName: name } : r,
+              ),
+            }
+          : prev,
       )
       setRenaming(false)
       void refresh()
@@ -556,8 +563,15 @@ function SessionItem(props: ItemProps) {
     setError(null)
     await queryClient.cancelQueries({ queryKey: SESSIONS_QUERY_KEY, exact: true })
     const at = on ? Date.now() : null
-    queryClient.setQueryData<SessionRow[]>(SESSIONS_QUERY_KEY, (prev) =>
-      prev?.map((r) => (r.key === row.key ? { ...r, pinned: on, pinned_at: at, pinnedAt: at } : r)),
+    queryClient.setQueryData<SessionsListData>(SESSIONS_QUERY_KEY, (prev) =>
+      prev
+        ? {
+            ...prev,
+            rows: prev.rows.map((r) =>
+              r.key === row.key ? { ...r, pinned: on, pinned_at: at, pinnedAt: at } : r,
+            ),
+          }
+        : prev,
     )
     const others = pins.filter((k) => k !== row.key)
     setPins(on ? [...others, row.key] : others)
@@ -618,8 +632,13 @@ function SessionItem(props: ItemProps) {
       await rpc.call('sessions.delete', { key: row.key })
       usePendingQuestions.getState().clearSession(row.key)
       if (pinned) setPins(pins.filter((k) => k !== row.key))
-      queryClient.setQueryData<SessionRow[]>(SESSIONS_QUERY_KEY, (prev) =>
-        prev?.filter((r) => r.key !== row.key),
+      queryClient.setQueryData<SessionsListData>(SESSIONS_QUERY_KEY, (prev) =>
+        prev
+          ? {
+              rows: prev.rows.filter((r) => r.key !== row.key),
+              total: prev.total === null ? null : Math.max(0, prev.total - 1),
+            }
+          : prev,
       )
       if (currentKey === row.key) navigate('/chat')
       void refresh()

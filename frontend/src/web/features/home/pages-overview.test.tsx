@@ -393,15 +393,13 @@ describe('Home usage and sessions figures', () => {
       const many = Array.from({ length: SESSIONS_LIST_LIMIT }, (_, i) =>
         sessionRow(`agent:main:webchat:s${i}`),
       )
-      const rpc = homeRpc().handle('sessions.list', (p: Record<string, unknown>) =>
-        p.limit === 1
-          ? { sessions: many.slice(0, 1), total: 1234 }
-          : { sessions: many, total: 1234 },
-      )
+      const rpc = homeRpc().handle('sessions.list', { sessions: many, total: 1234 })
       renderShell('/home', rpc)
       const sessions = await screen.findByRole('region', { name: 'Sessions' })
       // 500 sidebar rows render first; give them time on a loaded machine.
       expect(await within(sessions).findByText('1,234', {}, { timeout: 5000 })).toBeInTheDocument()
+      // The total rides along with the list; no one-row count call is made.
+      expect(rpc.callsTo('sessions.list').filter((p) => p.limit === 1)).toEqual([])
     },
   )
 
