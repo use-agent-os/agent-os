@@ -17,6 +17,83 @@
         "type": "object"
       },
       "result": {
+        "$defs": {
+          "NodeApproval": {
+            "additionalProperties": true,
+            "description": "What the operator approved for a node's device. A record: it grants nothing.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "none",
+                  "pending",
+                  "approved",
+                  "rejected",
+                  "locked"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "commands": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Commands",
+                "type": "array"
+              },
+              "caps": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Caps",
+                "type": "array"
+              },
+              "permissions": {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "title": "Permissions",
+                "type": "object"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "pairing",
+                      "write",
+                      "admin"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Scope"
+              },
+              "decidedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Decidedat"
+              }
+            },
+            "required": [
+              "state",
+              "commands",
+              "caps",
+              "permissions",
+              "scope",
+              "decidedAt"
+            ],
+            "title": "NodeApproval",
+            "type": "object"
+          }
+        },
         "additionalProperties": true,
         "properties": {
           "id": {
@@ -47,6 +124,20 @@
             },
             "title": "Permissions",
             "type": "object"
+          },
+          "deviceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deviceid"
+          },
+          "approval": {
+            "$ref": "#/$defs/NodeApproval"
           }
         },
         "required": [
@@ -54,7 +145,9 @@
           "connectedAt",
           "caps",
           "commands",
-          "permissions"
+          "permissions",
+          "deviceId",
+          "approval"
         ],
         "title": "OnlineNode",
         "type": "object"
@@ -70,6 +163,81 @@
       },
       "result": {
         "$defs": {
+          "NodeApproval": {
+            "additionalProperties": true,
+            "description": "What the operator approved for a node's device. A record: it grants nothing.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "none",
+                  "pending",
+                  "approved",
+                  "rejected",
+                  "locked"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "commands": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Commands",
+                "type": "array"
+              },
+              "caps": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Caps",
+                "type": "array"
+              },
+              "permissions": {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "title": "Permissions",
+                "type": "object"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "pairing",
+                      "write",
+                      "admin"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Scope"
+              },
+              "decidedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Decidedat"
+              }
+            },
+            "required": [
+              "state",
+              "commands",
+              "caps",
+              "permissions",
+              "scope",
+              "decidedAt"
+            ],
+            "title": "NodeApproval",
+            "type": "object"
+          },
           "OnlineNode": {
             "additionalProperties": true,
             "properties": {
@@ -101,6 +269,20 @@
                 },
                 "title": "Permissions",
                 "type": "object"
+              },
+              "deviceId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Deviceid"
+              },
+              "approval": {
+                "$ref": "#/$defs/NodeApproval"
               }
             },
             "required": [
@@ -108,7 +290,9 @@
               "connectedAt",
               "caps",
               "commands",
-              "permissions"
+              "permissions",
+              "deviceId",
+              "approval"
             ],
             "title": "OnlineNode",
             "type": "object"
@@ -128,6 +312,452 @@
           "nodes"
         ],
         "title": "NodeList",
+        "type": "object"
+      }
+    },
+    "node.pair.approve": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "dangerous": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dangerous"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "NodeApproveParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "NodeApproval": {
+            "additionalProperties": true,
+            "description": "What the operator approved for a node's device. A record: it grants nothing.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "none",
+                  "pending",
+                  "approved",
+                  "rejected",
+                  "locked"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "commands": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Commands",
+                "type": "array"
+              },
+              "caps": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Caps",
+                "type": "array"
+              },
+              "permissions": {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "title": "Permissions",
+                "type": "object"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "pairing",
+                      "write",
+                      "admin"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Scope"
+              },
+              "decidedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Decidedat"
+              }
+            },
+            "required": [
+              "state",
+              "commands",
+              "caps",
+              "permissions",
+              "scope",
+              "decidedAt"
+            ],
+            "title": "NodeApproval",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "connectedAt": {
+            "title": "Connectedat",
+            "type": "integer"
+          },
+          "caps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Caps",
+            "type": "array"
+          },
+          "commands": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Commands",
+            "type": "array"
+          },
+          "permissions": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "title": "Permissions",
+            "type": "object"
+          },
+          "deviceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deviceid"
+          },
+          "approval": {
+            "$ref": "#/$defs/NodeApproval"
+          }
+        },
+        "required": [
+          "id",
+          "connectedAt",
+          "caps",
+          "commands",
+          "permissions",
+          "deviceId",
+          "approval"
+        ],
+        "title": "OnlineNode",
+        "type": "object"
+      }
+    },
+    "node.pair.list": {
+      "params": {
+        "additionalProperties": true,
+        "description": "Params of a method that reads none (any object is accepted).",
+        "properties": {},
+        "title": "NoParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "RecordedApproval": {
+            "additionalProperties": true,
+            "properties": {
+              "deviceId": {
+                "title": "Deviceid",
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "approved",
+                  "rejected"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "commands": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Commands",
+                "type": "array"
+              },
+              "caps": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Caps",
+                "type": "array"
+              },
+              "permissions": {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "title": "Permissions",
+                "type": "object"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "pairing",
+                      "write",
+                      "admin"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Scope"
+              },
+              "decidedAt": {
+                "title": "Decidedat",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "deviceId",
+              "state",
+              "commands",
+              "caps",
+              "permissions",
+              "scope",
+              "decidedAt"
+            ],
+            "title": "RecordedApproval",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "approvals": {
+            "items": {
+              "$ref": "#/$defs/RecordedApproval"
+            },
+            "title": "Approvals",
+            "type": "array"
+          }
+        },
+        "required": [
+          "approvals"
+        ],
+        "title": "RecordedApprovals",
+        "type": "object"
+      }
+    },
+    "node.pair.reject": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "NodeId",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "NodeApproval": {
+            "additionalProperties": true,
+            "description": "What the operator approved for a node's device. A record: it grants nothing.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "none",
+                  "pending",
+                  "approved",
+                  "rejected",
+                  "locked"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "commands": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Commands",
+                "type": "array"
+              },
+              "caps": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Caps",
+                "type": "array"
+              },
+              "permissions": {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "title": "Permissions",
+                "type": "object"
+              },
+              "scope": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "pairing",
+                      "write",
+                      "admin"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Scope"
+              },
+              "decidedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Decidedat"
+              }
+            },
+            "required": [
+              "state",
+              "commands",
+              "caps",
+              "permissions",
+              "scope",
+              "decidedAt"
+            ],
+            "title": "NodeApproval",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "connectedAt": {
+            "title": "Connectedat",
+            "type": "integer"
+          },
+          "caps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Caps",
+            "type": "array"
+          },
+          "commands": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Commands",
+            "type": "array"
+          },
+          "permissions": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "title": "Permissions",
+            "type": "object"
+          },
+          "deviceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deviceid"
+          },
+          "approval": {
+            "$ref": "#/$defs/NodeApproval"
+          }
+        },
+        "required": [
+          "id",
+          "connectedAt",
+          "caps",
+          "commands",
+          "permissions",
+          "deviceId",
+          "approval"
+        ],
+        "title": "OnlineNode",
+        "type": "object"
+      }
+    },
+    "node.pair.remove": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "deviceId": {
+            "title": "Deviceid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deviceId"
+        ],
+        "title": "NodeDeviceId",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "removed": {
+            "title": "Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "NodeApprovalRemoved",
         "type": "object"
       }
     }
