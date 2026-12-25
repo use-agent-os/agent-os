@@ -1,4 +1,4 @@
-"""Operator commands for the gateway's node inventory and decisions."""
+"""Operator commands for the gateway's node inventory, decisions and commands."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import typer
 from agentos.cli.gateway_rpc import confirm_or_exit, run_gateway_sync
 from agentos.cli.output import emit_error, print_json, print_text
 
-app = typer.Typer(help="Inspect connected nodes and manage their command approvals.")
+app = typer.Typer(help="Inspect connected nodes, manage their approvals and run their commands.")
 
 
 @app.callback()
@@ -29,7 +29,7 @@ def options(
     ctx.obj = dict(gateway_url=gateway_url, config_path=config_path, json_output=json_output)
 
 
-def _call(ctx: typer.Context, method: str, **params: Any) -> None:
+def _call(ctx: typer.Context, method: str, **params: Any) -> Any:
     async def action(client: Any) -> Any:
         return await client.call(method, params)
 
@@ -38,6 +38,7 @@ def _call(ctx: typer.Context, method: str, **params: Any) -> None:
         print_json(result)
     else:
         print_text(json.dumps(result, indent=2))
+    return result
 
 
 @app.command("list")
@@ -86,3 +87,45 @@ def reject(ctx: typer.Context, node_id: str) -> None:
 def remove(ctx: typer.Context, device_id: str) -> None:
     """Forget a decision by paired device ID, even while the node is offline."""
     _call(ctx, "node.pair.remove", deviceId=device_id)
+
+
+@app.command()
+def invoke(
+    ctx: typer.Context,
+    node_id: str,
+    command: str,
+    params: str | None = typer.Option(None, "--params", help="Command params as a JSON object."),
+    timeout: float | None = typer.Option(
+        None, "--timeout", help="Seconds to wait for the node's answer (default 30, at most 120)."
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Skip confirmation for a dangerous command."
+    ),
+) -> None:
+    """Run a declared, approved and allowed command on a connected node."""
+    from agentos.gateway.node_approvals import is_dangerous
+
+    json_output = ctx.obj["json_output"]
+    body: dict[str, Any] = {"id": node_id, "command": command}
+    if params is not None:
+        try:
+            body["params"] = json.loads(params)
+        except ValueError:
+            body["params"] = None
+        if not isinstance(body["params"], dict):
+            emit_error("--params must be a JSON object.", json_output=json_output)
+            raise typer.Exit(2)
+    if timeout is not None:
+        if not 0 < timeout <= 120:
+            emit_error("--timeout must be more than 0 and at most 120.", json_output=json_output)
+            raise typer.Exit(2)
+        body["timeoutMs"] = max(1, round(timeout * 1000))
+    if is_dangerous(command):
+        confirm_or_exit(
+            f"Run the dangerous command {command} on node {node_id}?",
+            yes=yes,
+            json_output=json_output,
+        )
+    # The node's answer is printed either way; a failure it reported exits 1.
+    if _call(ctx, "node.invoke", **body).get("ok") is not True:
+        raise typer.Exit(1)

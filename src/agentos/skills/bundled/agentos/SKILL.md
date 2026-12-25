@@ -1144,13 +1144,16 @@ agentos agents bindings --json
 agentos console            # the console link, no secret
 agentos console --unlock   # the unlock link (owner only; printed, never opened: --open is refused with it)
 agentos console --lock-all # forget every remembered console browser (owner only; works with the gateway stopped)
-# Node declarations and approvals, operator terminal only. These commands never run node actions.
+# Node declarations, approvals and commands, operator terminal only (refused from an agent session).
+# Only `invoke` runs anything on a node.
 agentos nodes list
 agentos nodes describe NODE_ID
 agentos nodes approvals
 agentos nodes approve NODE_ID [--dangerous NAME]  # gateway host only. Replaces the decision. Repeat for each dangerous command.
 agentos nodes reject NODE_ID
 agentos nodes remove DEVICE_ID  # forget the decision, including for an offline node
+agentos nodes invoke NODE_ID COMMAND [--params JSON] [--timeout S] [--yes]  # runs one command the node declares now, the approval holds and the gateway's policy allows (notify, clipboard.read, clipboard.write, screen.capture, system.run, camera.NAME);
+                                         # prints the node's answer, exit 1 when the node reported a failure; --timeout 30 by default, at most 120; screen.capture, system.run and camera.* ask first (--yes skips) and run on the gateway host only
 # Paired devices ([auth.devices] mode = "required": a remote connection must prove a device key
 # on top of the gateway token). The owner's own terminal only; never run these for the user from
 # an agent session (they are refused there).

@@ -1109,7 +1109,10 @@ The gateway reports `connectedAt` in Unix milliseconds and the node's
 self-reported `caps`, `commands` and `permissions`. Each collection accepts
 up to 64 names of up to 64 ASCII characters, starting with a letter or digit
 and continuing with letters, digits, dots, underscores or hyphens.
-These declarations grant no permissions. This inventory cannot run commands.
+These declarations grant no permissions. Listing and describing run nothing.
+Running a command is [`node.invoke`](#running-a-command-on-a-node), which
+checks the declaration again together with your approval and the gateway's
+policy.
 
 Each node also carries `deviceId` and `approval`. `deviceId` is the
 [paired device](#paired-devices) whose own key signed the node's connection,
@@ -1135,6 +1138,7 @@ agentos nodes approve NODE_ID
 agentos nodes approvals
 agentos nodes reject NODE_ID
 agentos nodes remove DEVICE_ID
+agentos nodes invoke NODE_ID COMMAND
 ```
 
 Repeat `--dangerous NAME` on `approve` for each dangerous command you intend
@@ -1143,10 +1147,9 @@ reviewing the declaration. The `--yes` flag alone never opts in to dangerous com
 
 ### Approving what a node declares
 
-An approval is a record. No node command can be run today, by you or by an
-agent, with or without an approval. The record is what running a node command
-will require once that exists, together with the node's own declaration and
-the gateway's policy.
+An approval is a record. It runs nothing. It is one of the three things
+[running a node command](#running-a-command-on-a-node) requires, together with
+the node's own declaration and the gateway's policy.
 
 | Method | Params | Effect |
 |---|---|---|
@@ -1179,3 +1182,98 @@ the gateway's policy.
   the gateway approves nothing.
 - Revoking a paired device leaves its record in `node.pair.list` until you
   remove it. It applies to no other device.
+
+### Running a command on a node
+
+`node.invoke` runs one command on one connected node and returns what the node
+answered. Nothing connects as a node from the desktop app yet, and the agent
+has no node tool yet. Today this method is for you, on the Control surface,
+against a node client of your own.
+
+| Method | Caller | Params | Result |
+|---|---|---|---|
+| `node.invoke` | Operator | `id`, `command`, `params?`, `timeoutMs?` | `{id, command, ok, result?, error?, durationMs}` |
+| `node.invoke.result` | The node that was asked | `invokeId`, `ok`, `result?`, `error?` | `{accepted}` |
+
+The gateway sends the node the event `node.invoke.request` with
+`{invokeId, command, params, timeoutMs}` on the node's own connection. The node
+runs the command and calls `node.invoke.result` with the same `invokeId` on
+that connection. With `ok: false` it sends `error: {code, message}`.
+
+```sh
+agentos nodes invoke NODE_ID notify --params '{"title": "Build finished"}'
+agentos nodes invoke NODE_ID screen.capture --timeout 60
+agentos nodes --json invoke NODE_ID system.run --params '{"argv": ["uptime"]}' --yes
+```
+
+The CLI prints the node's answer and exits 1 when the node reported a failure.
+It asks before a dangerous command. `--yes` skips the question in a script.
+
+**The check.** Every call is checked when it is made. Each line below refuses
+by itself, and nothing a node says about itself can pass one of them.
+
+| Requirement | Refusal |
+|---|---|
+| You are the operator on the Control surface, not an agent's connection. | `node.operator_required` |
+| The node is connected. | `node.unavailable` |
+| A [paired device](#paired-devices)'s key signed the node's connection. | `node.identity_required` |
+| The vault has been unlocked, so approvals can be checked. | `node.pair.locked` |
+| The node declares the command now, spelled the same. | `node.invoke.not_declared` |
+| Your recorded approval for that device holds the command. | `node.invoke.not_approved` |
+| A permission the node reports for the command is granted, and was approved as granted. | `node.invoke.permission_not_granted` |
+| The gateway's policy allows the command. | `node.invoke.not_allowed` |
+| A dangerous command is asked for on the gateway's machine. | `node.invoke.local_operator_required` |
+
+- **A `pending` node still runs what you approved.** A command it declared
+  after your approval is refused until you approve again.
+- **A permission belongs to a command by its name.** A permission named as the
+  command, or as a dotted prefix of it (`camera` for `camera.snap`), has to be
+  reported as granted and has to be in the approval as granted.
+- **The policy is the same for every platform.** It allows `notify`,
+  `clipboard.read`, `clipboard.write`, `screen.capture`, `system.run` and
+  every `camera.NAME`, in lowercase as written here. The platform a node
+  reports about itself is not read. A command outside this list is refused
+  even when the node declares it and you approved it.
+- **Dangerous commands run from the gateway's machine.** `screen.capture`,
+  `system.run` and `camera` commands take the desktop app that started the
+  gateway, or the operator file or a console proof used on that machine, as
+  approving does. A paired machine elsewhere and the gateway token from
+  another machine can run the other commands. A browser session has to sign
+  `node.invoke` like its other [signed requests](#signed-requests).
+
+**Limits.**
+
+| Limit | Value | Refusal |
+|---|---|---|
+| `timeoutMs` | 1 to 120000, default 30000 | `node.invoke.invalid` |
+| `params` as JSON | 64 KiB | `node.invoke.params_too_large` |
+| The node's `result` as JSON | 4 MiB | `node.invoke.result_too_large` |
+| Commands waiting for an answer | 4 per node, 32 on the gateway | `node.invoke.capacity` |
+
+A `command` that is not a valid name, or `params` that is not an object, is
+refused with `node.invoke.invalid`.
+
+**How a command ends.** A command that is waiting ends once, with the first of
+these.
+
+| Event | Outcome |
+|---|---|
+| The node answers with `ok: true`. | `node.invoke` returns `ok: true` and `result`. |
+| The node answers with `ok: false`. | `node.invoke` returns `ok: false` and the node's `error`. This is the node's own report, not a gateway error code. |
+| The node's answer is malformed or too large. | `node.invoke.result_invalid` or `node.invoke.result_too_large`. The answer is dropped. |
+| The node does not answer in time. | `node.invoke.timeout` |
+| The node disconnects or its device is revoked. | `node.invoke.node_unavailable` |
+| You reject the node, remove its approval or approve it again without the command. | `node.invoke.approval_changed` |
+| The gateway stops. | `node.invoke.gateway_unavailable` |
+
+After a timeout, a disconnect or a changed approval the gateway cannot tell
+whether the node ran the command. A later answer is refused.
+
+- **Only the node that was asked can answer.** `node.invoke.result` is accepted
+  from the connection the request went to, once. Any other `invokeId` or
+  connection gets `node.invoke.unknown`.
+- **The answer is untrusted.** The gateway bounds `result` and `error` and
+  passes them on without reading them. Treat them as data from another machine.
+- **The log holds no payload.** Each call writes one `node.invoke` line with the
+  node, the device, the command, the outcome and the duration. `params` and the
+  answer are never logged.
