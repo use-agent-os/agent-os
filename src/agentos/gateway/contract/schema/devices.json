@@ -1,6 +1,190 @@
 {
   "module": "devices",
   "methods": {
+    "devices.pair.approve": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "requestId": {
+            "title": "Requestid",
+            "type": "string"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Password"
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "title": "PairApproveParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "expiresInMs": {
+            "title": "Expiresinms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "expiresInMs"
+        ],
+        "title": "PairCode",
+        "type": "object"
+      }
+    },
+    "devices.pair.list": {
+      "params": {
+        "additionalProperties": true,
+        "description": "Params of a method that reads none (any object is accepted).",
+        "properties": {},
+        "title": "NoParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "PendingDevice": {
+            "additionalProperties": true,
+            "properties": {
+              "requestId": {
+                "title": "Requestid",
+                "type": "string"
+              },
+              "deviceId": {
+                "title": "Deviceid",
+                "type": "string"
+              },
+              "label": {
+                "title": "Label",
+                "type": "string"
+              },
+              "expiresInMs": {
+                "title": "Expiresinms",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "requestId",
+              "deviceId",
+              "label",
+              "expiresInMs"
+            ],
+            "title": "PendingDevice",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "requests": {
+            "items": {
+              "$ref": "#/$defs/PendingDevice"
+            },
+            "title": "Requests",
+            "type": "array"
+          }
+        },
+        "required": [
+          "requests"
+        ],
+        "title": "PendingDevices",
+        "type": "object"
+      }
+    },
+    "devices.pair.reject": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "requestId": {
+            "title": "Requestid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "title": "RequestId",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "rejected": {
+            "title": "Rejected",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rejected"
+        ],
+        "title": "PairRejected",
+        "type": "object"
+      }
+    },
+    "devices.pair.request": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "pubkey": {
+            "title": "Pubkey",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pubkey"
+        ],
+        "title": "PairRequestParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "requestId": {
+            "title": "Requestid",
+            "type": "string"
+          },
+          "deviceId": {
+            "title": "Deviceid",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "expiresInMs": {
+            "title": "Expiresinms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requestId",
+          "deviceId",
+          "label",
+          "expiresInMs"
+        ],
+        "title": "PendingDevice",
+        "type": "object"
+      }
+    },
     "devices.session.create": {
       "params": {
         "additionalProperties": true,

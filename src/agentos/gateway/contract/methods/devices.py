@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from agentos.gateway.contract.spec import MethodSpec, WireModel
+from agentos.gateway.contract.spec import MethodSpec, NoParams, WireModel
 
 
 class DeviceSessionParams(WireModel):
@@ -24,7 +24,43 @@ class DeviceSessionRevokeResult(WireModel):
     ended: int
 
 
+class PairRequestParams(WireModel):
+    pubkey: str
+    label: str = ""
+
+
+class RequestId(WireModel):
+    requestId: str  # noqa: N815 - wire name
+
+
+class PendingDevice(RequestId):
+    deviceId: str  # noqa: N815 - wire name
+    label: str
+    expiresInMs: int  # noqa: N815 - wire name
+
+
+class PendingDevices(WireModel):
+    requests: list[PendingDevice]
+
+
+class PairApproveParams(RequestId):
+    password: str | None = None
+
+
+class PairCode(WireModel):
+    code: str
+    expiresInMs: int  # noqa: N815 - wire name
+
+
+class PairRejected(WireModel):
+    rejected: str
+
+
 SPECS: dict[str, MethodSpec] = {
+    "devices.pair.request": MethodSpec(params=PairRequestParams, result=PendingDevice),
+    "devices.pair.list": MethodSpec(params=NoParams, result=PendingDevices),
+    "devices.pair.approve": MethodSpec(params=PairApproveParams, result=PairCode),
+    "devices.pair.reject": MethodSpec(params=RequestId, result=PairRejected),
     "devices.session.create": MethodSpec(params=DeviceSessionParams, result=DeviceSessionResult),
     "devices.session.revoke": MethodSpec(
         params=DeviceSessionRevokeParams, result=DeviceSessionRevokeResult

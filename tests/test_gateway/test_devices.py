@@ -388,6 +388,10 @@ def test_every_registered_method_is_classified_for_device_connections() -> None:
         assert table[method] == "session", method
     assert {m for m, c in table.items() if c == "refused"} == {
         "devices.enroll.complete",
+        "devices.pair.approve",
+        "devices.pair.list",
+        "devices.pair.reject",
+        "devices.pair.request",
         "node.pair.approve",
         "plugins.call",
     }
@@ -536,7 +540,7 @@ async def test_off_changes_nothing_on_the_wire(paired: Any) -> None:
             assert "devices" not in hello["auth"]
 
 
-async def test_the_token_alone_from_another_machine_can_only_redeem_a_code(
+async def test_the_token_alone_from_another_machine_only_allows_pairing(
     paired: Any,
 ) -> None:
     from agentos.gateway.websocket import get_registry
@@ -1510,7 +1514,7 @@ async def test_a_connection_that_may_only_pair_is_told_nothing_about_the_machine
             payload = hello["payload"] if "payload" in hello else hello
             assert payload["auth"]["devices"]["enroll"] is True
             assert payload["features"] == {
-                "methods": ["devices.enroll.complete"],
+                "methods": ["devices.enroll.complete", "devices.pair.request"],
                 "events": [],
                 "capabilities": [],
             }
@@ -1557,7 +1561,7 @@ async def test_a_revocation_that_was_not_saved_is_an_error_to_the_caller(host: A
     assert registry.standing(device.device_id) is None
 
 
-def test_only_the_enroll_method_has_the_enroll_audience() -> None:
+def test_only_request_and_enroll_have_the_enroll_audience() -> None:
     from agentos.gateway.access import ENROLL_RPC_METHODS
     from agentos.gateway.access import ConnectionSurface as Surface
 
@@ -1567,4 +1571,78 @@ def test_only_the_enroll_method_has_the_enroll_audience() -> None:
         for name in registry.methods()
         if Surface.ENROLL in registry.get_entry(name).audiences  # type: ignore[union-attr]
     }
-    assert enroll == set(ENROLL_RPC_METHODS) == {"devices.enroll.complete"}
+    assert enroll == set(ENROLL_RPC_METHODS) == {"devices.enroll.complete", "devices.pair.request"}
+
+
+def test_pending_pairing_expiry_capacity_and_code_scope() -> None:
+    now = [42.0]
+    codes = PairingCodes(clock=lambda: now[0])
+    key = _Key().public
+    first = codes.request(key, "phone")
+    assert first["expiresInMs"] == 300000
+    now[0] += 300
+    assert codes.pending() == []
+    with pytest.raises(DevicePairingError, match="expired"):
+        codes.decide(first["requestId"], approve=True)
+    for _ in range(MAX_DEVICES):
+        codes.request(key, "phone")
+    with pytest.raises(DevicePairingError, match="Too many"):
+        codes.request(key, "another")
+    rejected, approved, *_ = codes.pending()
+    codes.decide(rejected["requestId"], approve=False)
+    with pytest.raises(DevicePairingError):
+        codes.decide(rejected["requestId"], approve=True)
+    issued = codes.decide(approved["requestId"], approve=True)
+    assert issued is not None
+    code, _ = issued
+    assert codes.redeem(code) is None  # Browser path cannot redeem a bound code.
+    assert codes.redeem(code, pubkey=_Key().public) is None
+    assert codes.redeem(code, pubkey=key) == "phone"
+    assert codes.redeem(code, pubkey=key) is None
+    unbound, _ = codes.mint("regular")
+    assert codes.redeem(unbound) == "regular"
+    codes.reset()
+    assert codes.pending() == []
+
+
+async def test_requested_pairing_needs_host_approval_and_matching_enrollment(host: Any) -> None:
+    registry, _, _, _ = host
+    key = _Key()
+    public = base64.b64encode(key.public).decode()
+    async with (
+        _gateway() as (addr, _app),
+        websockets.connect(f"ws://{addr}/ws", additional_headers=_REMOTE) as remote,
+        websockets.connect(f"ws://{addr}/ws") as owner,
+    ):
+        await _connect(remote)
+        await _connect(owner, {"operatorSecret": "file-secret"})
+        invalid = await _call(remote, "devices.pair.request", {"pubkey": "AAAA"})
+        assert invalid["error"]["code"] == "devices.key_format"
+        response = await _call(
+            remote, "devices.pair.request", {"pubkey": public, "label": "tablet"}
+        )
+        assert response["ok"], response
+        entry = response["payload"]
+        target = {"requestId": entry["requestId"]}
+        assert registry.get(entry["deviceId"]) is None
+        for method in ("devices.pair.list", "devices.pair.approve", "devices.pair.reject"):
+            assert not (await _call(remote, method, target))["ok"]
+        listed = await _call(owner, "devices.pair.list")
+        assert listed["payload"]["requests"][0]["deviceId"] == entry["deviceId"]
+        denied = await _call(owner, "devices.pair.approve", target)
+        assert denied["error"]["code"] == "devices.password_required"
+        approved = await _call(owner, "devices.pair.approve", {**target, "password": "hunter2"})
+        code = approved["payload"]["code"]
+        assert registry.get(entry["deviceId"]) is None
+        repeat = await _call(owner, "devices.pair.reject", target)
+        assert repeat["error"]["code"] == "devices.request_unknown"
+        wrong = await _call(
+            remote,
+            "devices.enroll.complete",
+            {"code": code, "pubkey": base64.b64encode(_Key().public).decode()},
+        )
+        assert wrong["error"]["code"] == "devices.code_invalid"
+        done = await _call(remote, "devices.enroll.complete", {"code": code, "pubkey": public})
+        assert done["payload"]["deviceId"] == entry["deviceId"]
+        assert done["payload"]["label"] == "tablet"
+        assert registry.get(entry["deviceId"]) is not None

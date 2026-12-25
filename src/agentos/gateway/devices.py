@@ -1074,6 +1074,7 @@ def forget_all_devices_offline(password: Callable[[], str], state_dir: Path | No
 
 #: How long a pairing code can be redeemed.
 PAIRING_CODE_TTL_S = 120.0
+PAIRING_REQUEST_TTL_S = 300.0
 PAIRING_CODE_CHARS = 8
 #: Wrong codes, from anywhere, after which the live code is void.
 PAIRING_MAX_WRONG = 5
@@ -1085,6 +1086,21 @@ def normalize_pairing_code(value: Any) -> str:
     if not isinstance(value, str):
         return ""
     return "".join(ch for ch in value.upper() if ch in _CODE_ALPHABET)[:64]
+
+
+@dataclass(frozen=True)
+class _PairRequest:
+    pubkey: bytes
+    label: str
+    expires: float
+
+    def view(self, request_id: str, now: float) -> dict[str, Any]:
+        return {
+            "requestId": request_id,
+            "deviceId": device_id_for(self.pubkey),
+            "label": self.label,
+            "expiresInMs": int((self.expires - now) * 1000),
+        }
 
 
 class PairingCodes:
@@ -1100,6 +1116,8 @@ class PairingCodes:
     def __init__(self, *, clock: Callable[[], float] | None = None) -> None:
         self._clock = clock or time.monotonic
         self._lock = threading.Lock()
+        self._requests: dict[str, _PairRequest] = {}
+        self._bound_key: bytes | None = None
         self._digest: str | None = None
         self._label = ""
         self._expires_at = 0.0
@@ -1108,21 +1126,65 @@ class PairingCodes:
     def reset(self) -> None:
         with self._lock:
             self._digest = None
+            self._bound_key = None
+            self._requests.clear()
             self._wrong = 0
+
+    def _prune(self) -> float:
+        now = self._clock()
+        self._requests = {i: r for i, r in self._requests.items() if r.expires > now}
+        return now
+
+    def request(self, pubkey: bytes, label: str) -> dict[str, Any]:
+        # Do not disclose whether a key is already paired or revoked.
+        if not p256_point_ok(pubkey):
+            raise DevicePairingError("devices.key_format", "Invalid P-256 public key.")
+        with self._lock:
+            now = self._prune()
+            if len(self._requests) >= MAX_DEVICES:
+                raise DevicePairingError("devices.queue_full", "Too many pending pairing requests.")
+            request_id = secrets.token_hex(16)
+            entry = _PairRequest(
+                pubkey, clean_label(label or "Device"), now + PAIRING_REQUEST_TTL_S
+            )
+            self._requests[request_id] = entry
+            return entry.view(request_id, now)
+
+    def pending(self) -> list[dict[str, Any]]:
+        with self._lock:
+            now = self._prune()
+            return [r.view(i, now) for i, r in self._requests.items()]
+
+    def decide(self, request_id: str, *, approve: bool) -> tuple[str, float] | None:
+        with self._lock:
+            self._prune()
+            entry = self._requests.pop(request_id, None)
+            if entry is None:
+                raise DevicePairingError("devices.request_unknown", "Unknown or expired request.")
+            if not approve:
+                return None
+            return self._issue(entry.label, entry.pubkey)
 
     def mint(self, label: Any = None) -> tuple[str, float]:
         """A new code and how many seconds it lasts; the previous one is void."""
-        code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(PAIRING_CODE_CHARS))
         with self._lock:
-            self._digest = hashlib.sha256(code.encode("ascii")).hexdigest()
-            # Empty when the owner named nothing: the device may then name itself.
-            self._label = clean_label(label) if label else ""
-            self._expires_at = self._clock() + PAIRING_CODE_TTL_S
-            self._wrong = 0
+            return self._issue(clean_label(label) if label else "", None)
+
+    def _issue(self, label: str, pubkey: bytes | None) -> tuple[str, float]:
+        code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(PAIRING_CODE_CHARS))
+        self._digest = hashlib.sha256(code.encode("ascii")).hexdigest()
+        self._bound_key = pubkey
+        self._label = label
+        self._expires_at = self._clock() + PAIRING_CODE_TTL_S
+        self._wrong = 0
         return code, PAIRING_CODE_TTL_S
 
     def redeem(
-        self, presented: Any, *, before_spending: Callable[[], None] | None = None
+        self,
+        presented: Any,
+        *,
+        pubkey: bytes | None = None,
+        before_spending: Callable[[], None] | None = None,
     ) -> str | None:
         """Spend the live code; ``None`` when it is not the live code.
 
@@ -1140,7 +1202,11 @@ class PairingCodes:
                 self._digest = None
                 return None
             candidate = hashlib.sha256(code.encode("ascii")).hexdigest()
-            if len(code) != PAIRING_CODE_CHARS or not hmac.compare_digest(candidate, self._digest):
+            if (
+                len(code) != PAIRING_CODE_CHARS
+                or not hmac.compare_digest(candidate, self._digest)
+                or (self._bound_key is not None and pubkey != self._bound_key)
+            ):
                 self._wrong += 1
                 if self._wrong >= PAIRING_MAX_WRONG:
                     self._digest = None

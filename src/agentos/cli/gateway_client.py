@@ -775,8 +775,11 @@ class GatewayClient:
         """Send one JSON-RPC request and await its response."""
         if self._connection_error is not None:
             raise self._connection_error
-        if self._enroll_only and method != "devices.enroll.complete":
-            raise GatewayRPCError(method, code="DEVICE_NOT_PAIRED", message=self._enroll_only)
+        if self._enroll_only:
+            from agentos.gateway.access import ENROLL_RPC_METHODS
+
+            if method not in ENROLL_RPC_METHODS:
+                raise GatewayRPCError(method, code="DEVICE_NOT_PAIRED", message=self._enroll_only)
         if self._ws is None:
             await self._await_reconnect()
         req_id = str(uuid.uuid4())

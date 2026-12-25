@@ -364,6 +364,31 @@ Revoking a device ends its connections and sessions at once. If the file
 cannot be written, the device is out only until the gateway restarts, and the
 gateway says so instead of reporting a revocation that will not last.
 
+### Requesting a key-bound pairing code
+
+When the gateway already requires paired devices, an unpaired machine
+with the gateway token can request approval first. Use this flow to
+restrict a code to one machine's current P-256 key.
+
+1. On the new machine run
+   `agentos devices request --label "Work laptop" --gateway-url wss://box.example/ws`.
+   The CLI creates a key if needed and prints the request and device IDs.
+2. On the gateway host run `agentos devices pending`. Compare **both IDs**
+   with the new machine through a trusted channel. Anyone with the gateway
+   token can submit a label. Run `agentos devices reject REQUEST_ID` to
+   discard a request.
+3. Within five minutes, run `agentos devices approve REQUEST_ID` on the host
+   and enter the vault password. This issues a single-use code for that key.
+   Issuing another code cancels the previous one.
+4. On the requesting machine run
+   `agentos devices enroll --code ABCD-EFGH --gateway-url wss://box.example/ws`
+   with the actual code within 120 seconds. Keep the same key. A browser
+   or a different key cannot redeem this code.
+
+Only enrollment grants access. The queue holds up to 32 requests in memory
+and clears on restart. For a replacement key after revocation use the
+regular pairing flow below with `enroll --new-key`.
+
 ### Pairing a machine
 
 1. On the gateway's machine, in your own terminal (not an agent's):
@@ -466,9 +491,9 @@ has shown and warn when it shows a lower one: the device list there was
 replaced by an older copy, which can bring back a device you revoked.
 
 With `required`, a remote connection that holds the gateway token but no
-paired key is admitted to a pairing-only surface: it can redeem a code
-(`devices.enroll.complete`) and nothing else, and is sent no events. Its
-hello carries no paths and no method list, and the connection is closed after
+paired key is admitted to a pairing-only surface: it can request approval
+(`devices.pair.request`) or redeem a code (`devices.enroll.complete`). It
+receives no events. Its hello lists just these two methods and no paths, and the connection is closed after
 five minutes with nothing said. Any other `agentos` command from an unpaired
 machine fails with `DEVICE_NOT_PAIRED` and the two commands to run; the same
 error says so when the machine was paired and has been revoked since.

@@ -461,6 +461,11 @@ async def test_an_unpaired_machine_is_told_how_to_pair(
         await client.connect(url, token=_TOKEN)
         try:
             assert client.devices.get("enroll") is True
+            pending = await client.call(
+                "devices.pair.request", {"pubkey": device_key.public_key_b64(key)}
+            )
+            assert pending["deviceId"] == device_key.device_id(key)
+            assert pending["requestId"]
             with pytest.raises(GatewayRPCError) as refused:
                 await client._call("sessions.list")
             assert refused.value.code == "DEVICE_NOT_PAIRED"
@@ -520,3 +525,41 @@ def test_reset_needs_the_gateway_stopped_and_the_vault_password(
     assert done.exit_code == 0, done.output
     assert not path.exists()
     assert "No paired devices" in runner.invoke(app, local).output
+
+
+def test_cli_requests_and_decides_on_the_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def call(method: str, params: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        calls.append((method, params))
+        entry = {
+            "deviceId": device_key.device_id(device_key.ensure_key()),
+            "requestId": "req",
+            "label": "phone",
+        }
+        return {
+            "devices.pair.request": entry,
+            "devices.pair.list": {"requests": [entry]},
+            "devices.pair.approve": {"code": "ABCDEFGH", "expiresInMs": 120000},
+            "devices.pair.reject": {"rejected": "req"},
+        }[method]
+
+    monkeypatch.setattr("agentos.cli.devices_cmd._call", call)
+    monkeypatch.setattr("agentos.cli.wallet_cmd.read_password", lambda *a, **kw: "password")
+    remote = ["--gateway-url", "wss://box.example/ws"]
+    here = ["--gateway-url", "ws://127.0.0.1:18791/ws"]
+    assert runner.invoke(app, ["request", *here]).exit_code == 1
+    assert runner.invoke(app, ["approve", "req", *remote]).exit_code == 1
+    assert not calls
+    result = runner.invoke(app, ["request", "--label", "phone", *remote, "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["requestId"] == "req"
+    assert calls[-1] == (
+        "devices.pair.request",
+        {"pubkey": device_key.public_key_b64(device_key.ensure_key()), "label": "phone"},
+    )
+    assert not device_key.paired_gateways()
+    assert "phone" in runner.invoke(app, ["pending", *here]).output
+    assert "ABCD-EFGH" in runner.invoke(app, ["approve", "req", *here]).output
+    assert calls[-1] == ("devices.pair.approve", {"requestId": "req", "password": "password"})
+    assert "Rejected req" in runner.invoke(app, ["reject", "req", *here]).output

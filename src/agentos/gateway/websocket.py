@@ -1524,8 +1524,8 @@ async def _handshake(
                 device_session = session_digest(cookie)
         remote = not is_local_request(transport_peer, ws.headers)
         # The gateway token from another machine, and no device: enough to
-        # redeem a pairing code and nothing else. The agent surface is not
-        # asked: nothing on this surface depends on who is asking.
+        # request pairing or redeem a code. Neither operation requires an
+        # operator binding. The owner decides on a separate Control connection.
         if (
             device is None
             and remote

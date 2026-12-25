@@ -114,6 +114,10 @@ def pair_command(
         config_path=config_path,
         json_output=json_output,
     )
+    _show_code(payload, json_output)
+
+
+def _show_code(payload: dict[str, Any], json_output: bool) -> None:
     code = payload.get("code")
     if not isinstance(code, str) or not code:
         emit_error("The gateway did not issue a pairing code.", json_output=json_output)
@@ -127,6 +131,107 @@ def pair_command(
     typer.echo(
         f"  agentos devices enroll --code {code[:4]}-{code[4:]} --gateway-url <this gateway>"
     )
+
+
+@app.command("request")
+def request_command(
+    label: str = typer.Option("", "--label", help="A name for this machine."),
+    gateway_url: str | None = _GATEWAY_URL,
+    config_path: Path | None = _CONFIG,
+    json_output: bool = _JSON,
+) -> None:
+    """Ask the gateway owner for a pairing code bound to this machine's key."""
+    from agentos.cli import device_key
+    from agentos.cli.gateway_client import agent_session_marker, gateway_base_is_local
+
+    if agent_session_marker() is not None or gateway_base_is_local(
+        _target(gateway_url, config_path)
+    ):
+        emit_error(
+            "Request pairing from your own terminal on the remote machine.", json_output=json_output
+        )
+        raise typer.Exit(1)
+    key = device_key.ensure_key()
+    result = _call(
+        "devices.pair.request",
+        {"label": label, "pubkey": device_key.public_key_b64(key)},
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+    )
+    if result.get("deviceId") != device_key.device_id(key) or not result.get("requestId"):
+        emit_error("The gateway did not confirm the request.", json_output=json_output)
+        raise typer.Exit(1)
+    if json_output:
+        typer.echo(json.dumps(result))
+        return
+    typer.echo(f"Request {result['requestId']} for device {result['deviceId']}.")
+    typer.echo("Compare both IDs with the owner before approval. The request expires in 5 minutes.")
+
+
+@app.command("pending")
+def pending_command(
+    gateway_url: str | None = _GATEWAY_URL,
+    config_path: Path | None = _CONFIG,
+    json_output: bool = _JSON,
+) -> None:
+    """List pending requests on the gateway host. Check both IDs with the requester."""
+    _require_owner(gateway_url, config_path)
+    result = _call(
+        "devices.pair.list",
+        {},
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+    )
+    if json_output:
+        typer.echo(json.dumps(result))
+        return
+    if not result.get("requests"):
+        typer.echo("No pending pairing requests.")
+    for item in result.get("requests", []):
+        typer.echo(f"{item['requestId']}  {item['deviceId']}  {item['label']}")
+
+
+@app.command("approve")
+def approve_command(
+    request_id: str,
+    gateway_url: str | None = _GATEWAY_URL,
+    config_path: Path | None = _CONFIG,
+    json_output: bool = _JSON,
+) -> None:
+    """Approve a verified request on the host and print its single-use code."""
+    from agentos.cli.wallet_cmd import read_password
+
+    _require_owner(gateway_url, config_path)
+    password = read_password("Vault password", json_output=json_output)
+    result = _call(
+        "devices.pair.approve",
+        {"requestId": request_id, "password": password},
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+    )
+    _show_code(result, json_output)
+
+
+@app.command("reject")
+def reject_command(
+    request_id: str,
+    gateway_url: str | None = _GATEWAY_URL,
+    config_path: Path | None = _CONFIG,
+    json_output: bool = _JSON,
+) -> None:
+    """Discard a pending request on the gateway host."""
+    _require_owner(gateway_url, config_path)
+    result = _call(
+        "devices.pair.reject",
+        {"requestId": request_id},
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+    )
+    typer.echo(json.dumps(result) if json_output else f"Rejected {request_id}.")
 
 
 @app.command("list")

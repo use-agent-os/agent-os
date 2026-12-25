@@ -131,7 +131,13 @@ async def _devices_pair_mint(params: dict | None, ctx: RpcContext) -> dict[str, 
     the file it was read from.
     """
     body = params if isinstance(params, dict) else {}
-    via = _require_host_operator(ctx, "Pairing a device", device=True)
+    await _authorize_pairing(ctx, body, allow_device=True)
+    code, ttl_s = get_pairing_codes().mint(body.get("label"))
+    return {"code": code, "expiresInMs": int(ttl_s * 1000)}
+
+
+async def _authorize_pairing(ctx: RpcContext, body: dict, *, allow_device: bool) -> None:
+    via = _require_host_operator(ctx, "Pairing a device", device=allow_device)
     vault = _vault()
     password: str | None = None
     if via == "device":
@@ -154,7 +160,60 @@ async def _devices_pair_mint(params: dict | None, ctx: RpcContext) -> dict[str, 
     await _open_vault(ctx, vault, password if via not in ("desktop", "device") else None)
     if get_device_registry().state() != "verified" or vault.ledger_seal_key() is None:
         raise RpcHandlerError("devices.vault_locked", _VAULT_LOCKED)
-    code, ttl_s = get_pairing_codes().mint(body.get("label"))
+
+
+@_dispatcher.method("devices.pair.request", audiences=frozenset({ConnectionSurface.ENROLL}))
+async def _devices_pair_request(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """Queue a public key only. No access, pairing or live code changes here."""
+    binding = agent_binding(ctx)
+    if binding is not None and binding.recognized:
+        raise RpcHandlerError("devices.operator_required", "An agent cannot request pairing.")
+    body = params or {}
+    key = _b64decode(body.get("pubkey"))
+    label = body.get("label", "")
+    if not isinstance(label, str):
+        raise ValueError("label must be text")
+    try:
+        return get_pairing_codes().request(key or b"", label)
+    except DevicePairingError as exc:
+        raise RpcHandlerError(exc.code, str(exc)) from exc
+
+
+@_dispatcher.method("devices.pair.list")
+async def _devices_pair_list(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    _require_host_operator(ctx, "Listing pairing requests")
+    return {"requests": get_pairing_codes().pending()}
+
+
+def _request_id(params: dict | None) -> str:
+    request_id = (params or {}).get("requestId")
+    if not isinstance(request_id, str) or not request_id:
+        raise ValueError("requestId is required")
+    return request_id
+
+
+@_dispatcher.method("devices.pair.reject")
+async def _devices_pair_reject(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    _require_host_operator(ctx, "Rejecting a pairing request")
+    request_id = _request_id(params)
+    try:
+        get_pairing_codes().decide(request_id, approve=False)
+    except DevicePairingError as exc:
+        raise RpcHandlerError(exc.code, str(exc)) from exc
+    return {"rejected": request_id}
+
+
+@_dispatcher.method("devices.pair.approve")
+async def _devices_pair_approve(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    request_id = _request_id(params)
+    await _authorize_pairing(ctx, params or {}, allow_device=False)
+    # Resolve only after the vault check: expiry and a competing decision still win.
+    try:
+        issued = get_pairing_codes().decide(request_id, approve=True)
+    except DevicePairingError as exc:
+        raise RpcHandlerError(exc.code, str(exc)) from exc
+    assert issued is not None
+    code, ttl_s = issued
     return {"code": code, "expiresInMs": int(ttl_s * 1000)}
 
 
@@ -165,7 +224,7 @@ async def _devices_pair_mint(params: dict | None, ctx: RpcContext) -> dict[str, 
 async def _devices_enroll_complete(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Spend a pairing code: the caller's public key becomes a paired device.
 
-    The one method a connection waiting to be paired may call. The code is
+    A connection waiting to be paired may redeem a code here. The code is
     the proof; who is asking does not matter, which is also why an agent's
     connection is refused outright instead of being asked for one.
     """
@@ -191,7 +250,9 @@ async def _devices_enroll_complete(params: dict | None, ctx: RpcContext) -> dict
         registry.check_pairable(pubkey)
 
     try:
-        owner_label = get_pairing_codes().redeem(body.get("code"), before_spending=pairable)
+        owner_label = get_pairing_codes().redeem(
+            body.get("code"), pubkey=pubkey, before_spending=pairable
+        )
         if owner_label is None:
             raise RpcHandlerError(
                 "devices.code_invalid",
