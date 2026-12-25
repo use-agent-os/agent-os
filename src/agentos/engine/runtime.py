@@ -1910,6 +1910,7 @@ class TurnRunner:
         request_hooks: Sequence[RequestHook] | None = None,
     ) -> None:
         self._provider_selector = provider_selector
+        self._agent_provider_pinned = False
         self._tool_registry = tool_registry
         self._session_manager = session_manager
         self._skill_loader = skill_loader
@@ -1987,8 +1988,30 @@ class TurnRunner:
         # session key; anchors inline compaction persistence so rows appended
         # mid-turn (queued follow-ups) are never overwritten or archived.
         self._compaction_snapshots: dict[str, TranscriptSnapshot] = {}
-        # The eight turn stages. Each is built once and holds no per-turn
-        # state; ``TurnRunner`` implements most of their ports itself.
+        self._memory_nudge_pending: set[asyncio.Task[Any]] = set()
+        self._learning_reviewer_instance: Any | None = None
+        self._proactive_compaction = ProactiveCompactionScheduler(self)
+        self._harness = self._build_harness()
+
+    def _for_agent(self, agent_id: str) -> TurnRunner:
+        """Keep locks, snapshots and background work shared; scope the LLM to this turn."""
+        from agentos.gateway.llm_runtime import agent_llm_runtime
+
+        if self._config is None:
+            return self
+        config, selector = agent_llm_runtime(self._config, self._provider_selector, agent_id)
+        if config is self._config:
+            return self
+        runner = copy.copy(self)
+        runner._config = config
+        runner._provider_selector = selector
+        runner._agent_provider_pinned = True
+        # Each stage binds its ports to a runner, including model capabilities,
+        # recall and tool selection. They must all see the same provider.
+        runner._harness = runner._build_harness()
+        return runner
+
+    def _build_harness(self) -> TurnHarness:
         input_stage = InputStage(extra_ctx=self)
         provider_and_tools_stage = ProviderAndToolsStage(
             provider_resolver=self,
@@ -2010,8 +2033,6 @@ class TurnRunner:
             memory_snapshot=self,
             agent_factory=self,
         )
-        # Between-turns (proactive) compaction + estimator calibration.
-        self._proactive_compaction = ProactiveCompactionScheduler(self)
         history_load_stage = HistoryLoadStage(
             history_loader=self,
             request_context_prepender=RequestContextPrepender(),
@@ -2047,7 +2068,7 @@ class TurnRunner:
             proactive_compaction=self._proactive_compaction,
         )
         # The orchestrator of every turn; the stages get their ports above.
-        self._harness = TurnHarness(
+        return TurnHarness(
             self,
             TurnStages(
                 input=input_stage,
@@ -2060,9 +2081,6 @@ class TurnRunner:
                 turn_finalizer=turn_finalizer_stage,
             ),
         )
-        # Memory-nudge reviews running in the background (MemoryNudgePort).
-        self._memory_nudge_pending: set[asyncio.Task[Any]] = set()
-        self._learning_reviewer_instance: Any | None = None
 
     # ------------------------------------------------------------------
     # Stage ports: TurnRunner implements the stages' Protocol ports
@@ -3396,6 +3414,8 @@ class TurnRunner:
         from agentos.memory.active_recall import recall_skip_reason
 
         cfg = self._memory_recall_config()
+        if self._agent_provider_pinned and self._provider_selector is None:
+            return "no_provider"
         if self._memory_retriever_for(agent_id) is None:
             return "no_index"
         return recall_skip_reason(
@@ -4494,13 +4514,18 @@ class TurnRunner:
         """
         session_key = canonicalize_session_key(session_key)
         agent_id = normalize_agent_id(agent_id)
+        runner = self._for_agent(agent_id)
+        if not model:
+            from agentos.agents.scope import resolve_agent_model
+
+            model = resolve_agent_model(agent_id, runner._config)
         lock = self.get_session_lock(session_key)
         effective_tool_context = replace(
             tool_context,
             session_key=session_key,
             tool_run_budget_key=f"{session_key}:{uuid.uuid4().hex}",
             turn_attachments=list(attachments or []),
-            router_control_config=getattr(self._config, "agentos_router", None),
+            router_control_config=getattr(runner._config, "agentos_router", None),
             router_control_hold_store=self._router_control_hold_store,
             router_control_replay_depth=router_control_replay_depth,
             router_control_turn_hold_applied=False,
@@ -4517,7 +4542,7 @@ class TurnRunner:
             # Same call chain already serializes this turn.
             try:
                 async with aclosing(
-                    self._run_turn(
+                    runner._run_turn(
                         message,
                         session_key,
                         agent_id,
@@ -4562,7 +4587,7 @@ class TurnRunner:
                 _token = _SESSION_LOCK_OWNER.set(_map)
                 try:
                     async with aclosing(
-                        self._run_turn(
+                        runner._run_turn(
                             message,
                             session_key,
                             agent_id,
@@ -6660,6 +6685,9 @@ class TurnRunner:
         except (TypeError, ValueError):
             timeout = 45.0
         agent.config.compaction_summary_timeout_seconds = timeout
+        if self._agent_provider_pinned:
+            agent.config.compaction_use_turn_provider = True
+            return
         try:
             agent.config.compaction_summary_model_hint = fast_model_hint(
                 self._config, task="compaction"

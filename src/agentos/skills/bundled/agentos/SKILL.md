@@ -1088,6 +1088,9 @@ agentos acp sessions                         # then: agentos acp cancel|close <f
 agentos config set acp.permission_mode approve-reads   # reads auto-allowed, rest asks
 agentos config set acp.permission_mode auto            # asks only before a command that cannot be taken back
 agentos agents add research --name Research --model gpt-5.4-mini --description "research agent"
+# Omit both flags to inherit gateway routing. --model alone uses the gateway provider.
+# An explicit provider requires a model and bypasses gateway routing and fallbacks.
+agentos agents add analyst --provider ollama --model qwen3:8b
 agentos agents add writer --skills summarize,docx   # only these skills ("" = none; default all)
 agentos agents delete research -f   # also drops it from other agents' allow_agents
 # A team (coordinator + researcher + writer + reviewer, role contracts, one config

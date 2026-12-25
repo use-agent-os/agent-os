@@ -146,7 +146,7 @@ async def run_agent_once(
     tool_hooks: Sequence[Any] | None = None,
 ) -> AgentRunResult:
     """Run a single agent turn through build_services() and TurnRunner.run()."""
-    from agentos.agents.scope import resolve_agent_workspace_dir
+    from agentos.agents.scope import resolve_agent_provider, resolve_agent_workspace_dir
     from agentos.artifacts import artifact_payload
     from agentos.engine.types import ArtifactEvent, DoneEvent, ErrorEvent, TextDeltaEvent
     from agentos.gateway import attachment_ingest as _attachment_ingest
@@ -181,7 +181,7 @@ async def run_agent_once(
     service_cfg = _with_agent_workspace_config(cfg, active_workspace) if active_workspace else cfg
     if stateless or stateless_keep_project_rules:
         service_cfg = _with_memory_source_config(service_cfg, "state")
-    if effective_model:
+    if effective_model and not resolve_agent_provider(agent_id, cfg):
         service_cfg = _with_agent_model_config(service_cfg, effective_model)
     if thinking:
         service_cfg = _with_agent_thinking_config(service_cfg, thinking)

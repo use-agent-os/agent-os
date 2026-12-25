@@ -166,13 +166,21 @@ describe('AgentsPane', () => {
     const sheet = within(screen.getByRole('dialog', { name: 'New agent' }))
     fireEvent.change(sheet.getByLabelText('Agent ID'), { target: { value: ' writer ' } })
     fireEvent.change(sheet.getByLabelText('Display name'), { target: { value: 'Writer' } })
+    fireEvent.change(sheet.getByLabelText('Provider'), { target: { value: 'ollama' } })
+    fireEvent.change(sheet.getByLabelText('Model'), { target: { value: 'qwen3:8b' } })
     fireEvent.change(sheet.getByLabelText('Tools'), { target: { value: 'bash, read_file' } })
     listing = [...listing, { id: 'writer', name: 'Writer', type: 'custom' }]
     fireEvent.click(sheet.getByRole('button', { name: 'Create agent' }))
 
     await waitFor(() =>
       expect(calls('agents.create')).toEqual([
-        { id: 'writer', name: 'Writer', tools: ['bash', 'read_file'] },
+        {
+          id: 'writer',
+          name: 'Writer',
+          provider: 'ollama',
+          model: 'qwen3:8b',
+          tools: ['bash', 'read_file'],
+        },
       ]),
     )
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New agent' })).toBeNull())

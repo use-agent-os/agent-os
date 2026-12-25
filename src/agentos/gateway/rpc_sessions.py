@@ -64,6 +64,7 @@ from agentos.gateway.terminal_events import mark_aborted_done
 from agentos.goals import get_goal_service
 from agentos.paths import media_root_from_config
 from agentos.session.compaction import (
+    CompactionConfig,
     build_compaction_config_from_provider,
     call_compact_with_optional_config,
     effective_compaction_model,
@@ -2914,6 +2915,29 @@ async def _review_memory_before_manual_compaction(
         log.warning("sessions.contextCompact.review_failed", session_key=key, error=str(exc))
 
 
+def _session_compaction_selector(ctx: RpcContext, key: str, session: Any) -> Any:
+    """Use the chat agent's selector for both manual and overflow summaries."""
+    from agentos.gateway.llm_runtime import agent_llm_runtime
+
+    config = getattr(ctx, "config", None)
+    selector = getattr(ctx, "provider_selector", None)
+    if config is not None:
+        _, selector = agent_llm_runtime(
+            config, selector, _effective_agent_id_for_session(session, key)
+        )
+    return selector
+
+
+def _session_compaction_config(ctx: RpcContext, key: str, session: Any) -> CompactionConfig:
+    selector = _session_compaction_selector(ctx, key, session)
+    model = effective_compaction_model(session)
+    return build_compaction_config_from_provider(
+        resolve_compaction_provider(selector, model),
+        model_override=model,
+        compaction_config=getattr(getattr(ctx, "config", None), "compaction", None),
+    )
+
+
 async def _manual_compaction_skip_reason(
     ctx: RpcContext, key: str, session: Any, context_window_tokens: int
 ) -> str | None:
@@ -2922,12 +2946,7 @@ async def _manual_compaction_skip_reason(
     if not callable(precheck):
         return None
     try:
-        compaction_model = effective_compaction_model(session)
-        config = build_compaction_config_from_provider(
-            resolve_compaction_provider(getattr(ctx, "provider_selector", None), compaction_model),
-            model_override=compaction_model,
-            compaction_config=getattr(getattr(ctx, "config", None), "compaction", None),
-        )
+        config = _session_compaction_config(ctx, key, session)
         reason = await precheck(key, context_window_tokens, config)
     except Exception:  # noqa: BLE001 - an unknown outcome still gets its review
         return None
@@ -3030,14 +3049,7 @@ async def _handle_sessions_context_compact(params: dict | None, ctx: RpcContext)
             **compaction_lifecycle_payload(compaction_id, COMPACTION_TRIGGERED_EVENT),
         )
         try:
-            compaction_model = effective_compaction_model(session)
-            compaction_config = build_compaction_config_from_provider(
-                resolve_compaction_provider(
-                    getattr(ctx, "provider_selector", None), compaction_model
-                ),
-                model_override=compaction_model,
-                compaction_config=getattr(getattr(ctx, "config", None), "compaction", None),
-            )
+            compaction_config = _session_compaction_config(ctx, key, session)
 
             chunk_count = 0
             coverage_status = "unknown"

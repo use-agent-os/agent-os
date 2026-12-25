@@ -287,6 +287,24 @@ export function AgentSheet({
               onChange={(value) => set('description', value)}
             />
             <Field
+              mono
+              label={t('settings.agents.field.provider')}
+              help={t('settings.agents.field.provider.help')}
+              value={form.provider}
+              placeholder={t('settings.agents.field.gateway')}
+              disabled={saving}
+              onChange={(value) => set('provider', value)}
+            />
+            <Field
+              mono
+              label={t('settings.agents.field.model')}
+              help={t('settings.agents.field.model.help')}
+              value={form.model}
+              placeholder={form.provider.trim() ? undefined : t('settings.agents.field.gateway')}
+              disabled={saving}
+              onChange={(value) => set('model', value)}
+            />
+            <Field
               wide
               mono
               label={t('settings.agents.field.tools')}

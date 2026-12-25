@@ -230,6 +230,8 @@ describe('Agents', () => {
     expect(form.getByLabelText('Description')).toHaveValue('Primary agent')
     await user.clear(form.getByLabelText('Description'))
     await user.type(form.getByLabelText('Description'), ' Reads papers ')
+    await user.type(form.getByLabelText('Provider'), 'ollama')
+    await user.type(form.getByLabelText('Model'), 'qwen3:8b')
     await user.type(form.getByLabelText('Tools'), 'web_search, , read_file ')
     await user.click(form.getByRole('switch', { name: 'Enabled' }))
     expect(form.getByLabelText('Workspace')).not.toBeVisible()
@@ -243,6 +245,8 @@ describe('Agents', () => {
           id: 'main-copy-2',
           name: 'Main Agent (copy)',
           description: 'Reads papers',
+          provider: 'ollama',
+          model: 'qwen3:8b',
           tools: ['web_search', 'read_file'],
           enabled: false,
           workspace: '~/work/research',

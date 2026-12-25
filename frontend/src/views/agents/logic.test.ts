@@ -117,6 +117,8 @@ describe('agentToForm', () => {
       tools: ['t1', 't2'],
       workspace: '/ws',
       agentDir: '/dir',
+      provider: '',
+      model: '',
       enabled: false,
     })
   })
@@ -177,6 +179,21 @@ describe('buildCreatePayload', () => {
       id: 'data',
       name: 'Data Bot',
     })
+  })
+})
+
+it('saves, displays and clears an agent provider independently of the model', () => {
+  const form = agentToForm({ id: 'local', provider: 'ollama', model: 'qwen3:8b' })
+  expect(buildCreatePayload(form)).toEqual({ id: 'local', provider: 'ollama', model: 'qwen3:8b' })
+  expect(agentDisplay({ ...form }).model).toBe('ollama · qwen3:8b')
+  expect(buildUpdatePayload(form, { ...form, provider: '' })).toEqual({
+    id: 'local',
+    provider: null,
+  })
+  expect(buildUpdatePayload(form, { ...form, provider: '', model: '' })).toEqual({
+    id: 'local',
+    provider: null,
+    model: null,
   })
 })
 

@@ -1120,7 +1120,11 @@ def _schedule_channel_session_title(
         timeout = float(getattr(sessions_cfg, "auto_title_timeout_seconds", 30.0) or 30.0)
         titler = titler_for(session_manager, timeout=timeout, hint=fast_model_hint(config))
         titler.maybe_schedule(
-            session_key, message, run_kind=run_kinds.CHANNEL_TURN, broadcast=broadcast
+            session_key,
+            message,
+            run_kind=run_kinds.CHANNEL_TURN,
+            broadcast=broadcast,
+            config=config,
         )
     except Exception:
         log.exception("channel_dispatch.session_title_schedule_failed", session_key=session_key)

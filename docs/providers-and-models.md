@@ -6,6 +6,9 @@ You can run direct single-model mode or enable Pilot Router for tiered routing.
 Use this page when you need to configure a provider, inspect model support, or
 choose between direct model mode and router mode.
 
+For a single agent, [set its provider and model](agents.md#choose-a-provider-and-model).
+The provider configuration commands below change the gateway default.
+
 ## Inspect Providers
 
 List provider metadata from the local install:

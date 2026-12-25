@@ -649,3 +649,31 @@ async def test_agents_rpc_rejects_a_malformed_subagents_block() -> None:
     )
     assert bad.error is not None
     assert cfg.agents == []
+
+
+@pytest.mark.asyncio
+async def test_agent_provider_is_validated_and_can_be_cleared():
+    cfg = GatewayConfig()
+    ctx = _ctx(cfg, AgentRegistry(cfg, persist_changes=False))
+    dispatch = get_dispatcher().dispatch
+    result = await dispatch(
+        "c",
+        "agents.create",
+        {
+            "id": "local",
+            "provider": " Ollama ",
+            "model": "qwen3:8b",
+        },
+        ctx,
+    )
+    assert result.error is None
+    assert result.payload["provider"] == "ollama"
+    for patch in ({"provider": "unknown"}, {"model": None}, {"provider": "claude_cli"}):
+        invalid = await dispatch("u", "agents.update", {"id": "local", **patch}, ctx)
+        assert invalid.error is not None
+        assert cfg.agents[0].provider == "ollama"
+        assert cfg.agents[0].model == "qwen3:8b"
+    cleared = await dispatch("u", "agents.update", {"id": "local", "provider": None}, ctx)
+    assert cleared.error is None
+    assert cleared.payload.get("provider") is None
+    assert cfg.agents[0].model == "qwen3:8b"
