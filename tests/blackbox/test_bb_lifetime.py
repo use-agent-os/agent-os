@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import bb_gateway
 import pytest
@@ -179,9 +180,9 @@ def test_a_gateway_that_cannot_boot_fails_fast_with_its_log(
     spawned: list[int] = []
     real_spawn = bb_gateway._spawn
 
-    def counting(root: Path, port: int, stub_url: str) -> Gateway:
+    def counting(root: Path, port: int, stub_url: str, *launcher: Any) -> Gateway:
         spawned.append(port)
-        return real_spawn(root, port, stub_url)
+        return real_spawn(root, port, stub_url, *launcher)
 
     monkeypatch.setattr(bb_gateway, "_spawn", counting)
     started = time.monotonic()
