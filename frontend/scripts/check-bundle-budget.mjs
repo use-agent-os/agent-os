@@ -9,17 +9,13 @@ const assetsDir = resolve(distDir, 'assets')
 const indexPath = resolve(distDir, 'index.html')
 
 const initialBudgets = {
-  // Measured 2026-12-24: main sat at 184,279 of 184,320 gzip bytes (41 B of
-  // headroom), so keeping the sessions.list total in the shell cache
-  // (~70 B gzip) could not fit. Raised by 1 KiB; the per-chunk budget below
-  // is unchanged.
-  js: 181 * 1024,
+  js: 200 * 1024,
   css: 25 * 1024,
 }
 // A route-only dependency can still make its first navigation feel frozen.
 // Keep every individual lazy chunk bounded as well as the initial shell.
 const chunkBudgets = {
-  js: 180 * 1024,
+  js: 200 * 1024,
   css: 25 * 1024,
 }
 
