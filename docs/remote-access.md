@@ -1122,6 +1122,23 @@ or `null`. `approval` holds a `state`, the approved `commands`, `caps` and
 | `rejected` | You rejected this node. |
 | `locked` | The vault has not been unlocked since the gateway started, so no approval can be checked yet. |
 
+From your own terminal, inspect the declaration before replacing a decision.
+Use the current connection ID for a live node and the paired device ID to
+forget a recorded decision, even offline.
+
+```sh
+agentos nodes list
+agentos nodes describe NODE_ID
+agentos nodes approve NODE_ID
+agentos nodes approvals
+agentos nodes reject NODE_ID
+agentos nodes remove DEVICE_ID
+```
+
+Repeat `--dangerous NAME` on `approve` for each dangerous command you intend
+to include. In scripts, use `agentos nodes --json approve NODE_ID --yes` after
+reviewing the declaration. The `--yes` flag alone never opts in to dangerous commands.
+
 ### Approving what a node declares
 
 An approval is a record. No node command can be run today, by you or by an
