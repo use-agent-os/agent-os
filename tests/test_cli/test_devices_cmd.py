@@ -571,3 +571,40 @@ def test_cli_requests_and_decides_on_the_host(monkeypatch: pytest.MonkeyPatch) -
     assert "ABCD-EFGH" in runner.invoke(app, ["approve", "req", *here]).output
     assert calls[-1] == ("devices.pair.approve", {"requestId": "req", "password": "password"})
     assert "Rejected req" in runner.invoke(app, ["reject", "req", *here]).output
+
+
+async def test_gateway_rotation_recovers_stored_token_once(registry, monkeypatch):
+    monkeypatch.setattr("agentos.cli.gateway_client.read_operator_secret", lambda: None)
+    key = device_key.ensure_key()
+    device = registry.add(label="laptop", pubkey=base64.b64decode(device_key.public_key_b64(key)))
+    gateway = registry.gateway_id()
+    old = device.token("previous-gateway-secret", gateway)
+    async with _gateway() as url:
+        device_key.remember_gateway(gateway, url=url, epoch=0, token=old)
+        client = GatewayClient(auto_reconnect=False)
+        try:
+            await client.connect(url, token=_TOKEN)
+            assert client.operator_proved
+            assert device_key.paired_gateways()[gateway]["device_token"] == device.token(
+                _TOKEN, gateway
+            )
+        finally:
+            await client.close()
+        registry.change_token(device.device_id, revoke=True)
+        client = GatewayClient(auto_reconnect=False)
+        try:
+            await client.connect(url, token=_TOKEN)
+            assert not client.operator_proved
+        finally:
+            await client.close()
+
+
+def test_device_token_pins_the_normalized_endpoint():
+    device_key.ensure_key()
+    token = "dt1_" + "a" * 64
+    device_key.remember_gateway("gateway", url="wss://box.example/ws", epoch=0, token=token)
+    proof = device_key.connect_proof("gateway", "n", url="wss://BOX.example:443/ws")
+    assert proof and proof["device_token"] == token
+    for url in ("ws://box.example/ws", "wss://box.example:444/ws", "wss://box.example/other"):
+        assert device_key.connect_proof("gateway", "n", url=url) is None
+        assert device_key.connect_proof("gateway", "n", url=url, gateway_retry=True) is None

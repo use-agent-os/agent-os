@@ -46,6 +46,8 @@ function startupRetryAfterMs(err: unknown): number | null {
 
 /** What `connect.challenge` carries: the nonce, and the gateway's id when it asks for a device. */
 export interface HandshakeChallenge {
+  /** One fresh v1 proof after the saved device token was refused. */
+  gatewayRetry?: boolean
   nonce: string | null
   gatewayId: string | null
   /** The address this connection was opened at. */
@@ -277,7 +279,7 @@ export class WsRpcClient {
     })
   }
 
-  private doConnect(): void {
+  private doConnect(retryGateway?: string): void {
     this.setState('connecting')
     this.lastSeq = 0
     this.lastFrameAt = Date.now()
@@ -318,6 +320,10 @@ export class WsRpcClient {
           (data.payload as { nonce?: unknown; gatewayId?: unknown } | undefined) ?? {}
         this.challengeNonce = typeof challenge.nonce === 'string' ? challenge.nonce : null
         const provider = this.handshakeAuth
+        if (retryGateway && (!provider || challenge.gatewayId !== retryGateway)) {
+          this.refuseHandshake(new RpcError('Paired gateway changed during retry'))
+          return
+        }
         if (!provider) {
           this.sendConnect(null)
           return
@@ -327,7 +333,12 @@ export class WsRpcClient {
         const socket = this.ws
         const nonce = this.challengeNonce
         const gatewayId = typeof challenge.gatewayId === 'string' ? challenge.gatewayId : null
-        void provider({ nonce, gatewayId, url: this.url })
+        void provider({
+          nonce,
+          gatewayId,
+          url: this.url,
+          ...(retryGateway ? { gatewayRetry: true } : {}),
+        })
           .catch(() => null)
           .then((computed) => {
             if (this.ws !== socket || this.challengeNonce !== nonce) {
@@ -338,7 +349,11 @@ export class WsRpcClient {
               if (computed && !this.ws && this.autoReconnect) this.reconnect()
               return
             }
-            this.sendConnect(computed)
+            if (retryGateway && (!computed?.device || computed.token)) {
+              this.refuseHandshake(new RpcError('Gateway retry needs a fresh device signature'))
+              return
+            }
+            this.sendConnect(computed, retryGateway ? null : gatewayId)
           })
         return
       }
@@ -430,8 +445,17 @@ export class WsRpcClient {
     ws.onerror = () => {}
   }
 
+  private refuseHandshake(error: RpcError): void {
+    this.emit('_handshakeError', error)
+    this.setState('disconnected')
+    this.ws?.close()
+  }
+
   /** Reply to the pending challenge with `connect`; `computed` is the provider's answer. */
-  private sendConnect(computed: Record<string, unknown> | null): void {
+  private sendConnect(
+    computed: Record<string, unknown> | null,
+    gatewayId: string | null = null,
+  ): void {
     const auth: Record<string, unknown> = { ...(computed ?? {}), ...(this.extraAuth ?? {}) }
     // A challenge-bound device credential takes precedence over bootstrap auth.
     if (this.token && !auth.token && !this.token.startsWith('dt1_')) auth.token = this.token
@@ -452,12 +476,23 @@ export class WsRpcClient {
           this.ws?.close()
           return
         }
-        // A refused handshake (wrong token, rate limit, protocol
-        // mismatch) does not heal by retrying: stop, and let the UI read
-        // the typed error (code + details) from `_handshakeError`.
-        this.emit('_handshakeError', error)
-        this.setState('disconnected')
-        this.ws?.close()
+        // Only a plain refusal of a saved credential merits a second challenge.
+        // Explicit replacement tokens and throttled failures never fall back.
+        if (
+          gatewayId &&
+          error.code === 'UNAUTHORIZED' &&
+          !(error.details as { code?: unknown } | undefined)?.code &&
+          typeof computed?.token === 'string' &&
+          computed.token.startsWith('dt1_') &&
+          this.token &&
+          !/^(dt1_|pk1_|pair:)/.test(this.token) &&
+          this.autoReconnect
+        ) {
+          this.dropSocket()
+          this.doConnect(gatewayId)
+          return
+        }
+        this.refuseHandshake(error)
       },
     })
     this.ws?.send(

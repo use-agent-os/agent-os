@@ -55,16 +55,18 @@ export function bindDeviceLink(rpc: WsRpcClient): () => void {
   // connection is dropped instead of becoming this one's session.
   let generation = 0
 
-  const provider: HandshakeAuthProvider = async ({ nonce, gatewayId, url }) => {
+  const provider: HandshakeAuthProvider = async ({ nonce, gatewayId, url, gatewayRetry }) => {
     challenged = { gatewayId, proved: false, reason: null }
     const bridge = deviceBridge()
     if (!bridge || !nonce || !gatewayId) return null
     const configured = useSettings.getState().settings.gateway.token
     if (configured?.startsWith('pair:')) return null
     const answer = await (
-      configured?.startsWith('dt1_')
-        ? bridge.signConnect(gatewayId, nonce, url, configured)
-        : bridge.signConnect(gatewayId, nonce, url)
+      gatewayRetry
+        ? bridge.signConnect(gatewayId, nonce, url, undefined, true)
+        : configured?.startsWith('dt1_')
+          ? bridge.signConnect(gatewayId, nonce, url, configured)
+          : bridge.signConnect(gatewayId, nonce, url)
     ).catch(() => null)
     if (!answer?.proof) {
       challenged = { gatewayId, proved: false, reason: answer?.reason ?? 'failed' }

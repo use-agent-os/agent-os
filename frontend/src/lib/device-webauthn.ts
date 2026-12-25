@@ -1,5 +1,5 @@
 import { apiUrl } from './api-origin'
-import { storeToken } from './credentials'
+import { storePasskeyToken } from './credentials'
 import { authenticatedHeaders } from './http-auth'
 
 /**
@@ -201,11 +201,7 @@ export async function pairPasskey(
       clientDataJSON: b64url(response.clientDataJSON),
     },
   )
-  if (
-    typeof res.device_token === 'string' &&
-    /^pk1_[0-9a-f]{16}_[0-9a-f]{64}$/.test(res.device_token)
-  )
-    storeToken(res.device_token)
+  storePasskeyToken(res.device_token, apiUrl('/api/v1/devices/enroll/complete'))
   return {
     deviceId: typeof res.deviceId === 'string' ? res.deviceId : '',
     label: typeof res.label === 'string' ? res.label : name,
@@ -244,13 +240,11 @@ export async function signInWithPasskey(
     signature: b64url(response.signature),
   })
   const deviceId = typeof res.deviceId === 'string' ? res.deviceId : ''
-  if (
-    typeof res.device_token === 'string' &&
-    /^pk1_[0-9a-f]{16}_[0-9a-f]{64}$/.test(res.device_token)
-  ) {
-    storeToken(res.device_token)
-    return { deviceId, deviceToken: res.device_token }
-  }
+  const deviceToken = storePasskeyToken(
+    res.device_token,
+    apiUrl('/api/v1/devices/session/complete'),
+  )
+  if (deviceToken) return { deviceId, deviceToken }
   return { deviceId }
 }
 

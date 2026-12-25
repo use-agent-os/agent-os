@@ -245,6 +245,8 @@ class WsConnection:
     #: The nonce sent in this connection's ``connect.challenge``, kept for a
     #: signed-connect flow and echoed in ``hello-ok.auth``.
     challenge_nonce: str | None = None
+    # Snapshot before hello-ok yields. A rotation may race registration.
+    device_generation: str | None = field(default=None, init=False, repr=False)
     #: The ``client`` block the peer sent in ``connect`` (informational).
     client_info: ClientInfo | None = None
     node_declaration: dict[str, Any] | None = None
@@ -1650,6 +1652,9 @@ async def _handshake(
             return None
     conn.access = access
 
+    if device is not None:
+        conn.device_generation = device[0].token_generation
+
     # Step 6: Send HelloOk
     issued = (
         device[0].token(config.auth.token, devices.gateway_id())
@@ -1892,6 +1897,15 @@ def settle_devices() -> None:
         if conn._cut_off or (access.device_id is None and access.operator_via not in DEVICE_VIAS):
             continue
         if devices.standing(access.device_id) is not None:
+            if conn.device_generation is None:
+                continue
+            current = devices.get(access.device_id)
+            if current is not None and current.token_generation == conn.device_generation:
+                continue
+            # This socket was not registered when the old generation was cut off.
+            # Leave challenges and sessions of the new generation alone.
+            conn.cut_off(None)
+            _in_background(_end_device_connection(conn, "device credential changed", None))
             continue
         if access.device_id:
             get_challenge_store().forget_device(access.device_id)

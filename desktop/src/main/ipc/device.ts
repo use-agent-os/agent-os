@@ -70,13 +70,14 @@ export function registerDeviceIpc(deviceKey: DeviceKeyStore): void {
       nonce: unknown,
       url: unknown,
       replacement?: unknown,
+      gatewayRetry?: unknown,
     ): Promise<DeviceConnectResult> => {
       // Not paired with this gateway, or not at this address: nothing to
       // sign, and no sheet either.
       const standing = deviceKey.standing(gatewayId, url)
       if (standing !== 'paired') return { proof: null, reason: standing }
       if (!(await gate.allow())) return { proof: null, reason: 'not_confirmed' }
-      const proof = deviceKey.signConnect(gatewayId, nonce, url, replacement)
+      const proof = deviceKey.signConnect(gatewayId, nonce, url, replacement, gatewayRetry === true)
       if (proof && typeof gatewayId === 'string' && typeof url === 'string') {
         connectedAt.set(gatewayId, url)
       }

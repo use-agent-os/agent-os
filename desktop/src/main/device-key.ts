@@ -47,6 +47,14 @@ function isToken(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= max && TOKEN.test(value)
 }
 
+function sameEndpoint(a: unknown, b: unknown): boolean {
+  try {
+    return typeof a === 'string' && typeof b === 'string' && new URL(a).href === new URL(b).href
+  } catch {
+    return false
+  }
+}
+
 function isDeviceToken(token: unknown): token is string {
   return typeof token === 'string' && /^dt1_[0-9a-f]{64}$/.test(token)
 }
@@ -149,6 +157,7 @@ export class DeviceKeyStore {
     nonce: unknown,
     url: unknown,
     replacement?: unknown,
+    gatewayRetry = false,
   ): DeviceConnectProof | null {
     if (!isToken(gatewayId, GATEWAY_ID_MAX) || !isToken(nonce, NONCE_MAX)) return null
     if (this.standing(gatewayId, url) !== 'paired') return null
@@ -157,8 +166,13 @@ export class DeviceKeyStore {
     if (!key || !info) return null
     try {
       const entry = key.gateways[gatewayId]
-      const token = isDeviceToken(replacement) ? replacement : entry?.token
-      if (token && entry?.url && entry.url !== url) return null
+      if (entry?.url && !sameEndpoint(entry.url, url)) return null
+      if (gatewayRetry && !entry?.token) return null
+      const token = gatewayRetry
+        ? undefined
+        : isDeviceToken(replacement)
+          ? replacement
+          : entry?.token
       const message = token
         ? Buffer.from(
             'agentos/device-connect/v2\0' +
@@ -264,7 +278,7 @@ export class DeviceKeyStore {
     const previous = key.gateways[gatewayId]
     const seen = previous?.epoch ?? 0
     if (token !== undefined && (!isDeviceToken(token) || typeof url !== 'string')) return false
-    if (previous?.token && (previous.url !== url || !token)) return false
+    if (previous?.token && (!sameEndpoint(previous.url, url) || !token)) return false
     const shown = typeof epoch === 'number' && Number.isSafeInteger(epoch) && epoch > 0 ? epoch : 0
     const stored = this.write({
       ...key,

@@ -221,6 +221,7 @@ export interface DesktopApi {
       nonce: string,
       url: string,
       replacement?: string,
+      gatewayRetry?: boolean,
     ): Promise<DeviceConnectResult>
     /**
      * Sign one request to a gateway this key is paired with. Main words the

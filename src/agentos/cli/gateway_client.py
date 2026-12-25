@@ -416,7 +416,7 @@ class GatewayClient:
                     ) from None
                 await asyncio.sleep(delay)
 
-    async def _open(self) -> None:
+    async def _open(self, *, retry_gateway: str | None = None) -> None:
         """One connection attempt: socket, handshake, listener, heartbeat."""
         assert self._url is not None
         try:
@@ -445,11 +445,20 @@ class GatewayClient:
             gateway_id = payload.get("gatewayId")
             proof = (
                 device_key.connect_proof(
-                    gateway_id, payload.get("nonce"), url=self._url, preferred=self._auth_token
+                    gateway_id,
+                    payload.get("nonce"),
+                    url=self._url,
+                    preferred=self._auth_token,
+                    gateway_retry=retry_gateway is not None,
                 )
                 if "agentToken" not in auth and not (self._auth_token or "").startswith("pair:")
                 else None
             )
+            if retry_gateway and (gateway_id != retry_gateway or not proof):
+                raise GatewayHandshakeError(
+                    "Paired gateway changed during retry", code="UNAUTHORIZED"
+                )
+            device_token = None
             if proof is not None:
                 if device_token := proof.pop("device_token", None):
                     auth["token"] = device_token
@@ -470,7 +479,21 @@ class GatewayClient:
             raw = await ws.recv()
             hello = json.loads(raw)
             if hello.get("type") != "hello-ok":
-                raise GatewayHandshakeError.from_response(hello)
+                refusal = GatewayHandshakeError.from_response(hello)
+                if (
+                    device_token
+                    and retry_gateway is None
+                    and isinstance(gateway_id, str)
+                    and self._auth_token
+                    and not self._auth_token.startswith(("dt1_", "pk1_", "pair:"))
+                    and refusal.code == "UNAUTHORIZED"
+                    and not refusal.detail_code
+                ):
+                    # A changed gateway secret invalidates every derived credential. The
+                    # server decides whether this key may still use the original proof.
+                    await close_websocket(ws)
+                    return await self._open(retry_gateway=gateway_id)
+                raise refusal
         except BaseException:
             await close_websocket(ws)
             raise

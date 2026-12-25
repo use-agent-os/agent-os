@@ -408,7 +408,8 @@ regular pairing flow below with `enroll --new-key`.
    gateway restart, before anything used it) is opened with that password,
    as `agentos wallet unlock` would; one you locked on purpose
    (`agentos wallet lock`) stays locked, and the command says to unlock it. Asking again voids the previous code, and five
-   wrong guesses, from anywhere, void the live one. The label you give here
+   failed redemption attempts void the live one. Admission checks use the
+   per-address rate limiter. The label you give here
    is the name the device has in `agentos devices list`; the machine being
    paired names itself only when you gave none.
 
@@ -1086,11 +1087,12 @@ On the gateway host, unlock the vault and use `agentos devices rotate-token DEVI
 This ends just that device's sessions and signed sockets and prints a secret.
 Transfer it privately to the device. Use it as `AGENTOS_GATEWAY_TOKEN` for one
 CLI connection or enter it in the desktop or browser Auth token field. The
-same private key or passkey is still required. The browser keeps this token
-only for the tab. Save the replacement in a password manager for a new tab.
+same private key or passkey is still required. The browser remembers its scoped token across tabs on the
+gateway's HTTPS origin. If persistent storage is blocked, save the replacement
+privately for a new tab.
 `agentos devices revoke-token DEVICE_ID` suspends access until another rotation.
 For a lost key, unpair it instead. Changing the gateway token invalidates
-derived tokens for every device, so issue replacements on the host.
+derived tokens for every device. See [Rotating the Token](#rotating-the-token).
 
 ### Losing a device
 
@@ -1126,6 +1128,14 @@ Use at least 24 random characters (`doctor` warns below that as
 `gateway.token_short`). Clients holding the old token start getting
 `UNAUTHORIZED`, and repeated attempts count against the failed-auth limit, so
 update scripts and the desktop app's gateway settings promptly.
+
+On a paired CLI or desktop, configure the new gateway token. If the stored
+device credential is refused, the client retries once at the same endpoint
+with the configured gateway token and a fresh signature. On success it saves
+the new scoped token. Explicitly rotated or suspended devices cannot use
+this recovery path. Use `agentos devices rotate-token DEVICE_ID` on the host
+to issue a replacement for those devices or for clients kept free of the
+gateway token. Default ports such as `:443` on `wss` are optional.
 
 ## What Never to Do
 

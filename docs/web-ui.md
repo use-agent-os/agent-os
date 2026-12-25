@@ -349,6 +349,11 @@ rendered or requested. It takes the gateway token and, when the console should
 reach a different gateway, its WebSocket URL; it shows the gateway's address
 and where the token comes from (`auth.token`, or `AGENTOS_GATEWAY_TOKEN`).
 
+A paired browser remembers only its scoped passkey token across tabs on
+the gateway's HTTPS origin. Control access still needs the matching session
+cookie or a fresh passkey sign-in. Passkey sessions can sign out and cannot
+revoke devices. The gateway token stays in the current tab.
+
 - A rejected token keeps the screen up with "The gateway rejected this token."
   and keeps the URL you entered.
 - Too many failed sign-ins (`AUTH_RATE_LIMITED`) disable the form and say that

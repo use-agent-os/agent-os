@@ -1769,3 +1769,38 @@ def test_token_change_is_durable_and_rolls_back_failed_writes(host, tmp_path, mo
         again.change_token(device.device_id, revoke=True)
     assert again.get(device.device_id).token(_TOKEN, again.gateway_id()) == token
     assert again.epoch == registry.epoch
+
+
+def test_admission_probes_do_not_spend_the_live_code():
+    codes = devices_mod.PairingCodes()
+    code, _ = codes.mint("phone")
+    for _ in range(PAIRING_MAX_WRONG + 1):
+        assert not codes.admits_enrollment("invalid")
+    assert codes.admits_enrollment(code)
+    assert codes.redeem(code) == "phone"
+
+
+@pytest.mark.parametrize("suspend", [True, False])
+async def test_generation_changes_while_hello_is_in_flight(host, monkeypatch, suspend):
+    from starlette.websockets import WebSocket
+
+    from agentos.gateway.websocket import disconnect_device_credentials
+
+    registry, key, device, _ = host
+    send = WebSocket.send_text
+
+    async def rotate_during_hello(self, text):
+        if json.loads(text).get("type") == "hello-ok":
+            registry.change_token(device.device_id, revoke=suspend)
+            disconnect_device_credentials(device.device_id)
+        await send(self, text)
+
+    monkeypatch.setattr(WebSocket, "send_text", rotate_during_hello)
+    async with (
+        _gateway() as (addr, _app),
+        websockets.connect(f"ws://{addr}/ws", additional_headers=_REMOTE) as ws,
+    ):
+        _, hello = await _connect(ws, sign=_signer(key, device.device_id))
+        assert hello["type"] == "hello-ok"
+        await asyncio.wait_for(ws.wait_closed(), timeout=3)
+        assert ws.close_code == 1008

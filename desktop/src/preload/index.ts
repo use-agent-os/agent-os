@@ -59,8 +59,14 @@ const api: DesktopApi = {
   },
   device: {
     info: () => ipcRenderer.invoke(IPC.device.info),
-    signConnect: (gatewayId: string, nonce: string, url: string, replacement?: string) =>
-      ipcRenderer.invoke(IPC.device.signConnect, gatewayId, nonce, url, replacement),
+    signConnect: (
+      gatewayId: string,
+      nonce: string,
+      url: string,
+      replacement?: string,
+      gatewayRetry?: boolean,
+    ) =>
+      ipcRenderer.invoke(IPC.device.signConnect, gatewayId, nonce, url, replacement, gatewayRetry),
     signRequest: (request) => ipcRenderer.invoke(IPC.device.signRequest, request),
     remember: (gatewayId: string, epoch: number, url: string, publicKey: string, token?: string) =>
       ipcRenderer.invoke(IPC.device.remember, gatewayId, epoch, url, publicKey, token),

@@ -179,8 +179,30 @@ def paired_host(gateway_id: Any) -> str | None:
     return url_host(entry.get("url")) if isinstance(entry, dict) else None
 
 
+def _same_endpoint(left: Any, right: Any) -> bool:
+    """Treat the default WS port as implicit. Keep scheme, path and query pinned."""
+    from urllib.parse import urlsplit
+
+    def parts(url: Any) -> tuple[Any, ...]:
+        parsed = urlsplit(str(url))
+        if parsed.scheme not in {"ws", "wss"} or not parsed.hostname or parsed.username is not None:
+            raise ValueError
+        port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "wss" else 80)
+        return parsed.scheme, parsed.hostname, port, parsed.path or "/", parsed.query
+
+    try:
+        return parts(left) == parts(right)
+    except ValueError:
+        return False
+
+
 def connect_proof(
-    gateway_id: Any, nonce: Any, *, url: Any = None, preferred: str | None = None
+    gateway_id: Any,
+    nonce: Any,
+    *,
+    url: Any = None,
+    preferred: str | None = None,
+    gateway_retry: bool = False,
 ) -> dict[str, str] | None:
     """``auth.device`` for a gateway this machine is paired with, or ``None``.
 
@@ -205,9 +227,12 @@ def connect_proof(
     message = _CONNECT_CONTEXT + gateway_id.encode("utf-8") + b"\x00" + nonce.encode("utf-8")
     entry = data["gateways"][gateway_id]
     token = preferred if valid_device_token(preferred) else entry.get("device_token")
-    if valid_device_token(token):
-        if url != entry.get("url"):
+    if gateway_retry or valid_device_token(token):
+        if not _same_endpoint(url, entry.get("url")):
             return None
+    if gateway_retry:
+        token = None
+    if valid_device_token(token):
         fields = [
             gateway_id,
             nonce,
@@ -281,7 +306,9 @@ def note_epoch(gateway_id: str, epoch: Any, *, token: Any = None, url: Any = Non
     if epoch < seen:
         return seen
     changed = (
-        valid_device_token(token) and entry.get("url") == url and entry.get("device_token") != token
+        valid_device_token(token)
+        and _same_endpoint(url, entry.get("url"))
+        and entry.get("device_token") != token
     )
     if changed:
         entry["device_token"] = token

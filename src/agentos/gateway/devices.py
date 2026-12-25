@@ -1184,10 +1184,9 @@ class PairingCodes:
     """The one pairing code a gateway has out at a time. Only its digest is kept.
 
     A code is 8 base32 characters (40 bits), redeemable once within
-    :data:`PAIRING_CODE_TTL_S`. Minting a new one voids the old one. Wrong
-    guesses are counted for the gateway as a whole, not per client address:
-    after :data:`PAIRING_MAX_WRONG` the live code is void, so 40 bits are
-    never guessed at more than five times.
+    :data:`PAIRING_CODE_TTL_S`. Minting a new one voids the old one.
+    After :data:`PAIRING_MAX_WRONG` failed redemptions the live code is void.
+    Transport admission probes use their own per-address throttling.
     """
 
     def __init__(self, *, clock: Callable[[], float] | None = None) -> None:
@@ -1274,6 +1273,10 @@ class PairingCodes:
                 or not hmac.compare_digest(candidate, self._digest)
                 or (redeeming and self._bound_key is not None and pubkey != self._bound_key)
             ):
+                # Admission probes are charged by the transport's address limiter.
+                # Only a redemption attempt can spend the shared guess budget.
+                if not redeeming:
+                    return False
                 self._wrong += 1
                 if self._wrong >= PAIRING_MAX_WRONG:
                     self._digest = None

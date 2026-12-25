@@ -148,6 +148,18 @@ describe('Settings › Gateway paired devices', () => {
     expect(screen.queryByRole('heading', { name: 'Paired devices' })).not.toBeInTheDocument()
   })
 
+  it('keeps sign out but disables revocation from a passkey session', async () => {
+    const rpc = shellRpc()
+    rpc.handle('devices.list', { devices, state: 'ok' })
+    gatewayPage('none', rpc)
+    await screen.findByLabelText('WebSocket URL')
+    act(() => useDeviceGate.setState({ required: true, via: 'device_session' }))
+    await screen.findByText('iPhone')
+    expect(screen.getByRole('button', { name: 'Sign this browser out' })).toBeEnabled()
+    for (const label of ['iPhone', 'Laptop'])
+      expect(screen.getByText(label).closest('li')?.querySelector('button')).toBeDisabled()
+  })
+
   it('lists the devices and revokes one only after a second tap', async () => {
     const user = userEvent.setup()
     const rpc = shellRpc()
