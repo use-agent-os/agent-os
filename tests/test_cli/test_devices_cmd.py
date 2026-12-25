@@ -193,7 +193,7 @@ def test_enroll_refuses_the_gateways_own_machine(_key_home: Path) -> None:
     assert not _key_home.exists()  # no key is made for a refusal
 
 
-@pytest.mark.parametrize("command", [["pair"], ["revoke", "abc"], ["reset"]])
+@pytest.mark.parametrize("command", [["pair"], ["revoke", "abc"], ["revoke-sessions"], ["reset"]])
 def test_changing_who_is_paired_is_for_the_gateways_own_terminal(command: list[str]) -> None:
     result = runner.invoke(app, [*command, "--gateway-url", "wss://box.example/ws"])
     assert result.exit_code == 1
@@ -229,10 +229,37 @@ def test_a_paired_machine_may_ask_to_pair_or_revoke_but_never_reset(
 
 def test_nothing_is_done_from_an_agents_session(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agentos.cli.gateway_client.agent_session_marker", lambda: "agent:main")
-    for command in (["pair"], ["revoke", "abc"], ["enroll", "--code", "x"]):
+    for command in (["pair"], ["revoke", "abc"], ["revoke-sessions"], ["enroll", "--code", "x"]):
         result = runner.invoke(app, [*command, "--gateway-url", "ws://127.0.0.1:18789/ws"])
         assert result.exit_code == 1
         assert "agent's session" in result.output
+
+
+def test_revoke_sessions_keeps_pairing_and_accepts_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def call(method: str, params: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        calls.append((method, params))
+        return {"deviceId": "abc", "ended": 0}
+
+    monkeypatch.setattr("agentos.cli.devices_cmd._call", call)
+    local = ["--gateway-url", "ws://127.0.0.1:18789/ws"]
+    assert runner.invoke(app, ["revoke-sessions", *local]).exit_code == 1
+    assert not calls
+    result = runner.invoke(app, ["revoke-sessions", "abc", *local])
+    assert result.exit_code == 0, result.output
+    assert "Ended 0" in result.output and "abc stays paired" in result.output
+    device_key.ensure_key()
+    remote = "wss://box.example/ws"
+    device_key.remember_gateway("gw-1", url=remote, epoch=0)
+    result = runner.invoke(app, ["revoke-sessions", "--json", "--gateway-url", remote])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {"deviceId": "abc", "ended": 0}
+    assert calls == [
+        ("devices.session.revoke", {"deviceId": "abc"}),
+        ("devices.session.revoke", {}),
+    ]
+    assert device_key.paired_host("gw-1") == "box.example"
 
 
 def _free_port() -> int:

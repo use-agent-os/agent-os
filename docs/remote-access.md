@@ -303,6 +303,8 @@ half the gateway paired.
   `{"rotate": true}` to `devices.session.create` to replace all its HTTP
   sessions with a fresh one. This keeps its pairing and leaves every other
   device alone. By default earlier sessions stay valid.
+  Run `agentos devices revoke-sessions DEVICE_ID` on the gateway host or
+  `agentos devices revoke-sessions` on the paired machine itself. The RPC
   `devices.session.revoke` ends a device's HTTP sessions without issuing a
   new one and without unpairing it. A device that signed the handshake ends
   its own sessions. On the gateway's machine you can end the sessions of any
