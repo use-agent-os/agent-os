@@ -775,6 +775,18 @@ describe('buildSavePayload', () => {
     expect(res.payload.tz).toBe('Asia/Shanghai')
     expect(res.payload.schedule).toMatchObject({ kind: 'cron', tz: 'Asia/Shanghai' })
   })
+  it('edit: clearing the tz sends an explicit empty tz, not an omission', () => {
+    const res = buildSavePayload(
+      form({ name: 'X', cron: '0 9 * * *', tz: '' }),
+      { id: 'job-9', tz: 'America/New_York' },
+      '',
+    )
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    expect(res.method).toBe('cron.update')
+    expect(res.payload.tz).toBe('')
+    expect(res.payload.schedule).toEqual({ kind: 'cron', expr: '0 9 * * *', tz: '' })
+  })
   it('wakeMode is included only when not "now"', () => {
     const now = buildSavePayload(form({ name: 'X', cron: '* * * * *', wakeMode: 'now' }), null, '')
     expect(now.ok && now.payload).not.toHaveProperty('wakeMode')
