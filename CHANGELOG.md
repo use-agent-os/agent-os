@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.25] - 2026-12-25
+
 ### Added
 - **Choose the provider model per request on the OpenAI-compatible API.**
   Send `X-AgentOS-Model: <model id>` with `POST /v1/chat/completions` to run

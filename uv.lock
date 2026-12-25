@@ -4157,7 +4157,7 @@ wheels = [
 
 [[package]]
 name = "use-agent-os"
-version = "2026.12.22"
+version = "2026.12.25"
 source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },
