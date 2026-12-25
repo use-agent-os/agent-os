@@ -127,6 +127,11 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "cron.update",
         "devices.challenge",
         "node.describe",
+        # A dangerous command is refused in the handler unless the operator
+        # is on the gateway's own machine, which a paired device is not.
+        "node.invoke",
+        # A node's answer on its own connection; the Node surface only.
+        "node.invoke.result",
         "node.list",
         "node.pair.list",
         "node.pair.reject",
@@ -733,6 +738,8 @@ _BROWSER_SIGNED: frozenset[str] = frozenset(
         "mcp.oauth.clear",
         "mcp.oauth.complete",
         "mcp.oauth.start",
+        # Runs a command on another machine, with what the node was approved for.
+        "node.invoke",
         "onboarding.audio.configure",
         "onboarding.channel.disable",
         "onboarding.channel.enable",
@@ -805,9 +812,10 @@ _BROWSER_SIGNED: frozenset[str] = frozenset(
 )
 
 #: Never from a browser session: it is paired already, and a node is approved
-#: on the gateway's own machine (see ``_DEVICE_REFUSED``).
+#: on the gateway's own machine (see ``_DEVICE_REFUSED``). A node answers an
+#: invoke on a connection its device's key signed, which a session is not.
 _BROWSER_REFUSED: frozenset[str] = frozenset(
-    {"devices.enroll.complete", "node.pair.approve", "plugins.call"}
+    {"devices.enroll.complete", "node.invoke.result", "node.pair.approve", "plugins.call"}
 )
 
 DEVICE_METHOD_CLASSES: dict[str, dict[str, MethodClass]] = {

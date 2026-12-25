@@ -3,9 +3,10 @@
 A node (``client_kind: "node"``) declares commands, capabilities and
 permissions when it connects (``gateway.rpc_nodes``). The operator's decision
 about that declaration is kept here, per paired device: the exact set the
-operator approved and the scope tier it implies, or a rejection. Nothing reads
-it to run anything: no node command can be invoked yet. It is what the invoke
-path will require, beside the node's own declaration and the platform policy.
+operator approved and the scope tier it implies, or a rejection. A record runs
+nothing by itself. It is what ``node.invoke`` (``gateway.node_invoke``)
+requires at the moment of each call, beside the node's own declaration and
+the gateway's policy.
 
 * **Keyed by the paired device** (``gateway.devices``) whose own key signed
   the node's connection. Nothing else a node presents is stable and proved:

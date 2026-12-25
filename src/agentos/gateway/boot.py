@@ -2103,6 +2103,10 @@ class GatewayServer:
             await self._channel_manager.stop_all()
             log.info("gateway.channels_stopped")
 
+        # Whoever waits on a node's answer is told now, not at its timeout.
+        from agentos.gateway.node_invoke import get_node_invokes
+
+        get_node_invokes().fail_all()
         registry = get_registry()
         await registry.broadcast(
             "shutdown", {"reason": reason, "restart_expected_ms": restart_expected_ms}

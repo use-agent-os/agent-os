@@ -977,6 +977,8 @@ def test_a_browser_session_reads_and_stops_and_signs_for_the_rest() -> None:
             assert leaf in safe or leaf in _READ_LEAVES, method
     assert {m for m, c in table.items() if c == "refused"} == {
         "devices.enroll.complete",
+        # A node answers on a connection its device's key signed, never a session.
+        "node.invoke.result",
         "node.pair.approve",
         "plugins.call",
     }
