@@ -161,6 +161,11 @@ ROOT_COMMANDS: dict[str, LazyCommand | None] = {
         "app",
         "Pair this machine or another one with a gateway, and list or revoke paired devices.",
     ),
+    "nodes": LazyCommand(
+        "agentos.cli.nodes_cmd",
+        "app",
+        "Inspect connected nodes and manage their command approvals.",
+    ),
     "onboard": LazyCommand(
         "agentos.cli.onboard_cmd",
         "onboard_app",
