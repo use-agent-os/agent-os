@@ -1,4 +1,4 @@
-"""``RouterLoop``: router steps run off the caller's loop, each in isolation (#3819)."""
+"""``RouterStepRunner``: router steps run off the caller's loop, each in isolation (#3819)."""
 
 from __future__ import annotations
 
@@ -10,16 +10,18 @@ from collections.abc import Iterator
 
 import pytest
 
-from agentos.engine.router_loop import RouterLoop, RouterStepsStuckError, _Step
+from agentos.engine.router_step_runner import RouterStepRunner, RouterStepsStuckError, _Step
 
 
 @pytest.fixture
-def router() -> Iterator[RouterLoop]:
-    yield RouterLoop(name="test-router")
+def router() -> Iterator[RouterStepRunner]:
+    yield RouterStepRunner(name="test-router")
 
 
 @pytest.mark.asyncio
-async def test_steps_run_off_the_callers_loop_each_on_its_own_thread(router: RouterLoop) -> None:
+async def test_steps_run_off_the_callers_loop_each_on_its_own_thread(
+    router: RouterStepRunner,
+) -> None:
     async def which_thread() -> int:
         return threading.get_ident()
 
@@ -29,7 +31,9 @@ async def test_steps_run_off_the_callers_loop_each_on_its_own_thread(router: Rou
 
 
 @pytest.mark.asyncio
-async def test_a_blocking_step_does_not_hold_up_another_turns_step(router: RouterLoop) -> None:
+async def test_a_blocking_step_does_not_hold_up_another_turns_step(
+    router: RouterStepRunner,
+) -> None:
     # Synchronous router work (ONNX inference, a model load) in one turn must
     # not delay a concurrent turn's router: on a shared loop the second step
     # waited behind the first and timed out, failing open to the unrouted model.
@@ -49,7 +53,7 @@ async def test_a_blocking_step_does_not_hold_up_another_turns_step(router: Route
 
 
 @pytest.mark.asyncio
-async def test_a_step_error_reaches_the_caller(router: RouterLoop) -> None:
+async def test_a_step_error_reaches_the_caller(router: RouterStepRunner) -> None:
     async def broken() -> None:
         raise ValueError("router broke")
 
@@ -58,7 +62,7 @@ async def test_a_step_error_reaches_the_caller(router: RouterLoop) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_step_sees_the_callers_context(router: RouterLoop) -> None:
+async def test_the_step_sees_the_callers_context(router: RouterStepRunner) -> None:
     var: contextvars.ContextVar[str] = contextvars.ContextVar("router_test_var", default="unset")
     var.set("caller")
 
@@ -69,7 +73,7 @@ async def test_the_step_sees_the_callers_context(router: RouterLoop) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_blocking_step_still_times_out_for_the_caller(router: RouterLoop) -> None:
+async def test_a_blocking_step_still_times_out_for_the_caller(router: RouterStepRunner) -> None:
     async def blocking() -> str:
         time.sleep(0.2)
         return "late"
@@ -82,7 +86,7 @@ async def test_a_blocking_step_still_times_out_for_the_caller(router: RouterLoop
 
 
 @pytest.mark.asyncio
-async def test_a_timeout_cancels_the_step_on_the_router_loop(router: RouterLoop) -> None:
+async def test_a_timeout_cancels_the_step_on_its_own_loop(router: RouterStepRunner) -> None:
     cancelled = threading.Event()
 
     async def slow() -> None:
@@ -140,7 +144,7 @@ def test_a_step_finishing_after_its_callers_loop_closed_does_not_raise() -> None
 async def test_stuck_steps_are_capped_and_the_router_is_skipped_past_the_cap() -> None:
     # A router that hangs in synchronous code leaves its thread running after
     # each timeout; past the cap new steps are refused instead of piling up.
-    router = RouterLoop(name="test-router", max_stuck_steps=2)
+    router = RouterStepRunner(name="test-router", max_stuck_steps=2)
     release = threading.Event()
 
     async def hung() -> None:
@@ -183,7 +187,7 @@ async def test_stuck_steps_are_capped_and_the_router_is_skipped_past_the_cap() -
 async def test_concurrent_running_steps_do_not_count_as_stuck() -> None:
     # The cap counts abandoned steps only; turns whose router is merely
     # running concurrently are never refused.
-    router = RouterLoop(name="test-router", max_stuck_steps=1)
+    router = RouterStepRunner(name="test-router", max_stuck_steps=1)
     release = threading.Event()
 
     async def slow() -> str:
