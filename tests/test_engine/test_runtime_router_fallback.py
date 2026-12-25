@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from agentos.engine.pipeline import TurnContext
+from agentos.engine.router_loop import RouterLoop
 from agentos.engine.runtime import TurnRunner
 from agentos.engine.steps import agentos_router as agentos_router_step
 from agentos.gateway.config import AgentOSRouterConfig, GatewayConfig
@@ -280,3 +281,65 @@ async def test_agentos_router_timeout_fails_open_for_blocking_router(
     )
     assert router_record.applied is False
     assert "timed out" in (router_record.fallback_reason or "")
+
+
+@pytest.mark.asyncio
+async def test_pipeline_skips_router_at_four_stuck_threads_then_routes_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Exercise the production default and the pipeline together. Cancel only
+    # after each real worker entered synchronous code, even on a busy runner.
+    router = RouterLoop()
+    monkeypatch.setattr("agentos.engine.runtime.router_loop", lambda: router)
+    release = threading.Event()
+    workers: list[threading.Thread] = []
+    loop = asyncio.get_running_loop()
+
+    async def blocked(started: asyncio.Event) -> None:
+        workers.append(threading.current_thread())
+        loop.call_soon_threadsafe(started.set)
+        release.wait(_PIPELINE_PATIENCE)
+
+    calls = []
+
+    async def apply_agentos_router(ctx: TurnContext) -> TurnContext:
+        calls.append(ctx.message)
+        ctx.model = "test-routed"
+        return ctx
+
+    monkeypatch.setattr("agentos.engine.steps.apply_agentos_router", apply_agentos_router)
+    runner = TurnRunner(provider_selector=None, config=GatewayConfig())
+    provider = _Provider()
+
+    async def run(message: str) -> TurnContext:
+        turn, resolved = await runner._run_pipeline(
+            message, "agent:main:stuck", provider, None, [], "system prompt", []
+        )
+        assert resolved is provider
+        return turn
+
+    try:
+        for _ in range(4):
+            started = asyncio.Event()
+            future = router.run(blocked(started))
+            await asyncio.wait_for(started.wait(), timeout=_PIPELINE_PATIENCE)
+            future.cancel()
+        await asyncio.sleep(0)  # deliver the last cancellation callback
+        assert router.stuck_steps == 4
+        turn = await run("skip")
+        record = next(
+            step
+            for step in turn.metadata["pipeline_steps"]
+            if step.step_name == "apply_agentos_router"
+        )
+        assert not record.applied
+        assert "4 earlier router steps are still stuck" in (record.fallback_reason or "")
+        assert turn.model != "test-routed" and calls == []
+    finally:
+        release.set()
+        for worker in workers:
+            await asyncio.to_thread(worker.join, _PIPELINE_PATIENCE)
+
+    assert router.stuck_steps == 0
+    assert (await run("resume")).model == "test-routed"
+    assert calls == ["resume"]
