@@ -40,6 +40,7 @@ class PluginTools:
         self._open = True
         # Staged until the whole entry point succeeds.
         self.methods: dict[str, GatewayHandler] = {}
+        self.routes: dict[str, GatewayHandler] = {}
         #: The first refusal, kept so a plugin that swallows it still fails as a whole.
         self.error: str | None = None
 
@@ -58,6 +59,31 @@ class PluginTools:
             if current is not None and current.handler is handler:
                 self._registry.unregister(name)
         self._registered.clear()
+
+    def add_route(self, path: str, handler: GatewayHandler, auth: str) -> str:
+        error = None
+        if not self._open:
+            error = "routes can be registered only while the plugin loads"
+        elif auth != "operator":
+            error = "HTTP routes require operator authentication"
+        elif (
+            not isinstance(path, str)
+            or len(path) > 128
+            or not re.fullmatch(r"/[a-z][a-z0-9_-]*(?:/[a-z][a-z0-9_-]*)*", path)
+        ):
+            error = "invalid plugin HTTP path"
+        elif not inspect.iscoroutinefunction(handler):
+            error = "an HTTP handler must be an async function"
+        elif len(self.routes) >= 64:
+            error = "a plugin registers at most 64 HTTP routes"
+        elif f"/api/v1/plugins/{self._plugin}{path}" in self.routes:
+            error = "duplicate plugin HTTP route"
+        if error:
+            self.error = self.error or error
+            raise PluginError(error)
+        full = f"/api/v1/plugins/{self._plugin}{path}"
+        self.routes[full] = handler
+        return full
 
     def add_method(self, name: str, handler: GatewayHandler, surface: str) -> str:
         error = None
@@ -159,6 +185,12 @@ class PluginRegistrar:
 
     def __init__(self, tools: PluginTools) -> None:
         self._tools = tools
+
+    def register_http_route(
+        self, path: str, handler: GatewayHandler, *, auth: str = "operator"
+    ) -> str:
+        """Register a local operator's JSON POST endpoint and return its full path."""
+        return self._tools.add_route(path, handler, auth)
 
     def register_gateway_method(
         self, name: str, handler: GatewayHandler, *, surface: str = "control"

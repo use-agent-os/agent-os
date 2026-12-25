@@ -24,6 +24,7 @@ export type Plugin = {
   loaded?: boolean
   tools?: string[]
   methods?: string[]
+  routes?: string[]
   error?: string | null
 }
 

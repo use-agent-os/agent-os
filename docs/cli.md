@@ -2854,11 +2854,20 @@ register up to 64 methods. Each name starts with a lowercase ASCII letter
 and contains up to 64 lowercase ASCII letters, digits or underscores.
 The plugin prefix keeps these methods separate from built-in RPCs.
 
+**HTTP routes.** Add `api.register_http_route("/greet", greet, auth="operator")`
+inside the same entry point to accept JSON at `POST /api/v1/plugins/demo/greet`.
+The handler receives only the JSON object and returns a JSON object. The
+returned path always includes the plugin name. Up to 64 literal paths are
+allowed per plugin, each at most 128 characters. Start each slash-separated
+segment with a lowercase ASCII letter, followed by lowercase ASCII letters,
+digits, underscores or hyphens. Only the local desktop owner can call
+[plugin endpoints](http-api.md#plugin-endpoints).
+
 **Failures never stop the gateway.** A plugin that is not installed, has an
 `invalid` or `duplicate` manifest, raises while it is imported or while it
 registers, or asks for a tool name that is already registered, is skipped as
-a whole: none of its tools or gateway methods stay registered. `plugins.list` and
-`agentos doctor` show, for each plugin, `enabled`, `loaded`, the `tools` and `methods` it
+a whole: none of its tools, routes or gateway methods stay registered. `plugins.list` and
+`agentos doctor` show, for each plugin, `enabled`, `loaded`, the `tools`, `routes` and `methods` it
 registered and a short `error` (for example `import failed (ImportError)`);
 the full error is in the gateway log. An enabled name with no installed
 distribution is listed with the status `missing`. The listing describes the

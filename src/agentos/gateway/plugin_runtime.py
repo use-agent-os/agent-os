@@ -1,4 +1,4 @@
-"""Load the plugins the operator enabled and let each one register tools and methods.
+"""Load the plugins the operator enabled and let each one register tools, routes and methods.
 
 Discovery (``plugin_discovery``) never imports a plugin. This module does, for
 the names in ``[plugins] enabled`` only, once at boot and after the core tools:
@@ -27,12 +27,17 @@ _NOT_LOADABLE = {
     "duplicate": "name is duplicated",
 }
 
-# What this process did with each enabled plugin: name -> {loaded, tools, methods?, error?}.
+# Activation results for each enabled plugin, keyed by name.
 _results: dict[str, dict[str, Any]] = {}
 
 # Scope handlers to the service that loaded them, even when a standalone
 # tool registry is built in the same process as a gateway.
 _methods: WeakKeyDictionary[ToolRegistry, dict[str, GatewayHandler]] = WeakKeyDictionary()
+_routes: WeakKeyDictionary[ToolRegistry, dict[str, GatewayHandler]] = WeakKeyDictionary()
+
+
+def http_route(registry: ToolRegistry | None, path: str) -> GatewayHandler | None:
+    return _routes.get(registry, {}).get(path) if registry is not None else None
 
 
 def gateway_method(registry: ToolRegistry | None, name: str) -> GatewayHandler | None:
@@ -70,6 +75,7 @@ def activate_plugins(enabled: Iterable[str], registry: ToolRegistry) -> None:
     """
     _results.clear()
     _methods[registry] = {}
+    _routes[registry] = {}
     names = [name for name in dict.fromkeys(enabled) if PLUGIN_NAME.fullmatch(name)]
     if not names:
         return
@@ -82,6 +88,9 @@ def activate_plugins(enabled: Iterable[str], registry: ToolRegistry) -> None:
             error = _load(entries[name], tools)
         if error is None:
             _results[name] = {"loaded": True, "tools": tools.names}
+            if tools.routes:
+                _routes[registry].update(tools.routes)
+                _results[name]["routes"] = sorted(tools.routes)
             if tools.methods:
                 _methods[registry].update(tools.methods)
                 _results[name]["methods"] = sorted(tools.methods)
@@ -109,4 +118,5 @@ def plugin_rows() -> list[dict[str, Any]]:
 def reset() -> None:
     """Forget what was loaded (tests)."""
     _methods.clear()
+    _routes.clear()
     _results.clear()

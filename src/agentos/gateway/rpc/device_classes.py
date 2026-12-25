@@ -903,6 +903,7 @@ HTTP_ROUTE_CLASSES: dict[str, HttpRouteClass] = {
     "/api/v1/hooks/agent": "own",
     "/api/v1/hooks/wake": "own",
     "/api/v1/hooks/{name}": "own",
+    "/api/v1/plugins/{plugin}/{path:path}": "signed",
     "/api/v1/rpc": "rpc",
     # Runs a tool outside any turn, with the operator's reach.
     "/api/v1/tools/invoke": "signed",

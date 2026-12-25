@@ -91,6 +91,14 @@
                 "title": "Methods",
                 "type": "array"
               },
+              "routes": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "title": "Routes",
+                "type": "array"
+              },
               "error": {
                 "anyOf": [
                   {

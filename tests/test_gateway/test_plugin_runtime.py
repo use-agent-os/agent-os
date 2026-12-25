@@ -348,10 +348,13 @@ async def test_registrar_stops_working_once_the_entry_point_returns(
 
     assert [name for name in dir(api) if not name.startswith("_")] == [
         "register_gateway_method",
+        "register_http_route",
         "register_tool",
     ]
     with pytest.raises(PluginError, match="only while the plugin loads"):
         api.register_gateway_method("late", _core)
+    with pytest.raises(PluginError, match="only while the plugin loads"):
+        api.register_http_route("/late", _core)
     with pytest.raises(PluginError, match="only while the plugin loads"):
         api.register_tool("late", "Late.", registry.get("plugin_demo_hello").handler)
     assert registry.list_names() == ["plugin_demo_hello"]
@@ -424,6 +427,7 @@ def test_doctor_prints_what_each_plugin_did(capsys: pytest.CaptureFixture[str]) 
                     "loaded": True,
                     "tools": ["plugin_demo_hello"],
                     "methods": ["demo.greet"],
+                    "routes": ["/api/v1/plugins/demo/greet"],
                 },
                 {
                     "name": "bad",
@@ -438,7 +442,10 @@ def test_doctor_prints_what_each_plugin_did(capsys: pytest.CaptureFixture[str]) 
     )
     out = capsys.readouterr().out
     assert "Plugin idle (discovered)\n" in out
-    assert "Plugin demo (discovered, loaded: plugin_demo_hello, demo.greet)" in out
+    assert (
+        "Plugin demo (discovered, loaded: plugin_demo_hello, demo.greet, "
+        "/api/v1/plugins/demo/greet)" in out
+    )
     assert "Plugin bad (discovered, not loaded: import failed (ImportError))" in out
 
 
@@ -523,3 +530,97 @@ async def test_caught_method_error_discards_tools_and_methods(
     assert not (await _rows())["demo"]["loaded"]
     assert plugin_runtime.gateway_method(registry, "demo.hello") is None
     assert registry.list_names() == []
+
+
+async def test_plugin_post_is_local_and_only_receives_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from agentos.gateway.agent_surface import get_agent_surface
+    from agentos.gateway.app import create_gateway_app
+    from agentos.gateway.config import AuthConfig
+
+    _install(
+        tmp_path,
+        monkeypatch,
+        {
+            "demo": """
+calls = []
+async def run(body):
+    calls.append(body)
+    if body.get("fail"):
+        raise RuntimeError("private details")
+    return body
+
+def register(api):
+    path = api.register_http_route("/v1/hello", run, auth="operator")
+    assert path == "/api/v1/plugins/demo/v1/hello"
+"""
+        },
+    )
+    registry = ToolRegistry()
+    activate_plugins(["demo"], registry)
+    path = "/api/v1/plugins/demo/v1/hello"
+    assert (await _rows())["demo"]["routes"] == [path]
+    config = GatewayConfig(auth=AuthConfig(mode="token", token="test-token"))
+    app = create_gateway_app(config, tool_registry=registry)
+    surface = get_agent_surface()
+    surface.set_operator_secret("spawn-proof")
+    headers = {"Authorization": "Bearer test-token", "X-AgentOS-Operator-Secret": "spawn-proof"}
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
+        ) as client:
+            assert (await client.post(path, json={})).status_code == 401
+            for patch in (
+                {"X-AgentOS-Operator-Secret": ""},
+                {"X-Forwarded-For": "192.0.2.1"},
+                {"X-AgentOS-Agent-Token": "agent"},
+            ):
+                assert (
+                    await client.post(path, headers={**headers, **patch}, json={})
+                ).status_code == 403
+            assert (await client.post(path, headers=headers, json=[])).status_code == 400
+            assert (
+                await client.post(path, headers=headers, content=b"x" * 1048577)
+            ).status_code == 413
+            assert (await client.post(path + "/extra", headers=headers, json={})).status_code == 404
+            assert sys.modules[_module("demo")].calls == []
+            reply = await client.post(path, headers=headers, json={"name": "Ana"})
+            assert reply.json() == {"name": "Ana"}
+            failure = await client.post(path, headers=headers, json={"fail": True})
+            assert failure.status_code == 500 and "private" not in failure.text
+            assert plugin_runtime.http_route(ToolRegistry(), path) is None
+            activate_plugins([], registry)
+            assert (await client.post(path, headers=headers, json={})).status_code == 404
+    finally:
+        surface.set_operator_secret(None)
+
+
+@pytest.mark.parametrize(
+    "path,auth",
+    [("/hello", "operator"), ("/../rpc", "operator"), ("/{id}", "operator"), ("/open", "none")],
+)
+async def test_bad_route_rolls_back_the_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, auth: str
+) -> None:
+    _install(
+        tmp_path,
+        monkeypatch,
+        {
+            "demo": _HELLO
+            + f"""
+    api.register_http_route("/hello",hello)
+    try:
+        api.register_http_route({path!r},hello,auth={auth!r})
+    except Exception:
+        pass
+"""
+        },
+    )
+    registry = ToolRegistry()
+    activate_plugins(["demo"], registry)
+    assert registry.list_names() == []
+    assert plugin_runtime.http_route(registry, "/api/v1/plugins/demo/hello") is None
+    assert not (await _rows())["demo"]["loaded"]
