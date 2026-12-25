@@ -5185,6 +5185,11 @@ class TurnRunner:
         metadata: dict[str, Any] | None = None,
     ) -> tuple[list, ToolHandler | None]:
         """Build tool definitions and handler from registry, filtered by ToolContext."""
+        if ctx is not None and ctx.client_tools is not None:
+            from agentos.tools.deferred import forget_surface
+
+            forget_surface(ctx.session_key)
+            return list(ctx.client_tools.definitions), None
         tools_config = getattr(self._config, "tools", None)
         if (tools_config is not None and not getattr(tools_config, "enabled", True)) or (
             self._tool_registry is None
