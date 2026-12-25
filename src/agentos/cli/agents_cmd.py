@@ -275,6 +275,7 @@ def agents_list(
     table.add_column("name", no_wrap=True)
     table.add_column("type", no_wrap=True)
     table.add_column("enabled", no_wrap=True)
+    table.add_column("provider", no_wrap=True)
     table.add_column("model", no_wrap=True)
     table.add_column("workspace")
     if show_bindings:
@@ -285,6 +286,7 @@ def agents_list(
             str(agent.get("name", "")),
             str(agent.get("type", "")),
             str(agent.get("enabled", True)),
+            str(agent.get("provider") or ""),
             str(agent.get("model") or ""),
             str(agent.get("workspace") or ""),
         ]
@@ -297,6 +299,9 @@ def agents_list(
 @agents_app.command("add")
 def agents_add(
     agent_id: str = typer.Argument(..., help="Agent id to add."),
+    provider: str | None = typer.Option(
+        None, "--provider", help="Override the gateway provider. Requires --model."
+    ),
     model: str | None = typer.Option(None, "--model", help="Default model for this agent."),
     workspace: Path | None = typer.Option(None, "--workspace", help="Workspace directory."),
     name: str | None = typer.Option(None, "--name", help="Display name."),
@@ -332,6 +337,7 @@ def agents_add(
                 name=name or (template.title if template else None),
                 description=description or (template.description if template else None),
                 model=model,
+                provider=provider,
                 workspace=str(workspace) if workspace is not None else None,
                 skills=None if skills is None else skills.split(","),
                 created_via="template" if template else "operator",

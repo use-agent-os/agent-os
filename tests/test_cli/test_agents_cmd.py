@@ -931,3 +931,14 @@ def test_team_create_roles_file_is_checked_like_chat_and_writes_nothing(
     assert message in result.stdout + (result.stderr or "")
     assert not target.exists() or load_config(target).agents == []
     assert not (tmp_path / "ws").exists()
+
+
+def test_add_agent_provider_and_model(tmp_path, monkeypatch):
+    target = _setenv(monkeypatch, tmp_path)
+    args = ["agents", "add", "local", "--provider", "ollama"]
+    assert runner.invoke(app, args).exit_code == 2
+    result = runner.invoke(app, [*args, "--model", "qwen3:8b", "--json"])
+    assert result.exit_code == 0, result.stdout
+    assert json.loads(result.stdout)["provider"] == "ollama"
+    agent = load_config(target).agents[0]
+    assert (agent.provider, agent.model) == ("ollama", "qwen3:8b")

@@ -290,6 +290,23 @@ function AgentDialog({
               disabled={saving}
               onChange={(v) => set('description', v)}
             />
+            <div className="grid gap-3.5 sm:grid-cols-2">
+              <TextField
+                label={t('webSetAccess.agProvider')}
+                value={form.provider}
+                disabled={saving}
+                placeholder={t('webSetAccess.agGatewayDefault')}
+                onChange={(v) => set('provider', v)}
+              />
+              <TextField
+                label={t('webSetAccess.agModel')}
+                value={form.model}
+                disabled={saving}
+                placeholder={form.provider.trim() ? undefined : t('webSetAccess.agGatewayDefault')}
+                onChange={(v) => set('model', v)}
+              />
+            </div>
+            <p className="text-small text-text-muted">{t('webSetAccess.agModelHint')}</p>
             <TextField
               label={t('webSetAccess.agFieldTools')}
               value={toolsText}

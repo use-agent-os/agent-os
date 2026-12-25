@@ -27,7 +27,7 @@ _HARNESS_ALIASES = {"claude-code": "claude", "claudecode": "claude"}
 
 def job_harnesses(job: CronJob, config: Any) -> set[str]:
     """The subscription harnesses a run of *job* would use."""
-    from agentos.agents.scope import resolve_agent_model
+    from agentos.agents.scope import resolve_agent_provider
     from agentos.permissions import cron_tool_policy_acp
 
     from .payloads import payload_agent_id
@@ -37,10 +37,9 @@ def job_harnesses(job: CronJob, config: Any) -> set[str]:
     for agent in (grant or {}).get("agents") or ():
         name = str(agent).strip().lower()
         found.add(_HARNESS_ALIASES.get(name, name))
-    model = resolve_agent_model(payload_agent_id(job.payload, "main"), config) or ""
-    provider, sep, _rest = model.partition("/")
-    if not sep:
-        provider = str(getattr(getattr(config, "llm", None), "provider", "") or "")
+    provider = resolve_agent_provider(payload_agent_id(job.payload, "main"), config) or str(
+        getattr(getattr(config, "llm", None), "provider", "") or ""
+    )
     harness = _CLI_PROVIDER_HARNESS.get(provider)
     if harness is not None:
         found.add(harness)

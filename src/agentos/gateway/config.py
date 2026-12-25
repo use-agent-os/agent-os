@@ -2645,6 +2645,7 @@ class AgentEntryConfig(BaseModel):
     name: str | None = None
     description: str | None = None
     model: str | None = None
+    provider: str | None = None
     workspace: str | None = None
     agent_dir: str | None = None
     tools: dict[str, Any] | list[str] | str | None = None
@@ -2662,6 +2663,32 @@ class AgentEntryConfig(BaseModel):
     created_by: str | None = None
     """Name of the template that wrote the entry (``team``, or the role name), or
     for ``agent_proposal`` the id of the agent that filed the approved proposal."""
+
+    @field_validator("provider")
+    @classmethod
+    def _provider_id(cls, value: str | None) -> str | None:
+        from agentos.provider.registry import get_provider_spec
+
+        provider = (value or "").strip().lower()
+        if not provider:
+            return None
+        if not get_provider_spec(provider).runtime_supported:
+            raise ValueError(f"Unsupported agent provider: {provider}")
+        return provider
+
+    @model_validator(mode="after")
+    def _check_provider_model(self) -> AgentEntryConfig:
+        if self.provider:
+            from agentos.cli_provider_models import cli_model_for
+            from agentos.provider.registry import is_cli_provider
+
+            model = (self.model or "").strip()
+            if not model:
+                raise ValueError("An agent with a provider requires a model")
+            if is_cli_provider(self.provider) and not cli_model_for(self.provider, model):
+                raise ValueError(f"Model {model!r} cannot run on {self.provider}")
+            self.model = model
+        return self
 
     @model_validator(mode="after")
     def _template_entries_name_their_template(self) -> AgentEntryConfig:

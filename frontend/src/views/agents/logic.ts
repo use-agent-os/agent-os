@@ -14,6 +14,7 @@ export interface RawAgent {
   type?: string
   isBuiltin?: boolean
   description?: string
+  provider?: string
   model?: string
   tools?: string[]
   skills?: string[]
@@ -90,7 +91,7 @@ export function agentDisplay(agent: RawAgent): AgentDisplay {
     isBuiltin,
     tone,
     description: agent.description || '',
-    model: agent.model || '',
+    model: [agent.provider, agent.model].filter(Boolean).join(' · '),
     toolCount: tools.length,
     skillCount: skills.length,
     toolChips: tools.slice(0, TOOL_CHIP_LIMIT),
@@ -103,6 +104,8 @@ export interface AgentForm {
   id: string
   name: string
   description: string
+  provider: string
+  model: string
   tools: string[]
   workspace: string
   agentDir: string
@@ -115,6 +118,8 @@ export function agentToForm(agent: RawAgent): AgentForm {
     id: agent.id || '',
     name: agent.name || '',
     description: agent.description || '',
+    provider: agent.provider || '',
+    model: agent.model || '',
     tools: Array.isArray(agent.tools) ? agent.tools.slice() : [],
     workspace: agent.workspace || '',
     agentDir: agent.agentDir || agent.agent_dir || '',
@@ -154,6 +159,8 @@ export const EMPTY_FORM: AgentForm = {
   id: '',
   name: '',
   description: '',
+  provider: '',
+  model: '',
   tools: [],
   workspace: '',
   agentDir: '',
@@ -193,6 +200,8 @@ export function buildCreatePayload(form: CreateInput): CreatePayload {
   const agentDir = form.agentDir?.trim()
   if (name) payload.name = name
   if (description) payload.description = description
+  if (form.provider?.trim()) payload.provider = form.provider.trim()
+  if (form.model?.trim()) payload.model = form.model.trim()
   if (form.tools?.length) payload.tools = form.tools
   if (workspace) payload.workspace = workspace
   if (agentDir) payload.agentDir = agentDir
@@ -238,6 +247,9 @@ export function buildUpdatePayload(
   ]
   for (const k of scalarKeys) {
     if (initial[k] !== current[k]) payload[k] = current[k]
+  }
+  for (const key of ['provider', 'model'] as const) {
+    if (initial[key] !== current[key]) payload[key] = current[key].trim() || null
   }
   if (JSON.stringify(initial.tools || []) !== JSON.stringify(current.tools || [])) {
     payload.tools = current.tools

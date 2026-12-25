@@ -52,6 +52,48 @@ on the updated agent list:
 agentos gateway restart
 ```
 
+### Choose a provider and model
+
+Leave both fields blank to use the gateway's provider and normal model routing.
+Set only `model` to choose a model on that provider. A slash in the model id
+does not select a different provider.
+
+To run one agent on Ollama while the others continue to use Claude CLI,
+start Ollama with a model you have installed and run
+`agentos agents add analyst --provider ollama --model qwen3:8b`.
+For example, these settings keep a writer on Claude and run the analyst locally.
+
+```toml
+[llm]
+provider = "claude_cli"
+model = "sonnet"
+
+[[agents]]
+id = "writer"
+model = "opus"
+
+[[agents]]
+id = "analyst"
+provider = "ollama"
+model = "qwen3:8b"
+```
+
+An explicit `provider` requires a `model`. It bypasses the gateway's Pilot
+Router and fallback chain. A turn or session model still takes priority
+within the selected provider. Start a new session if an old one has a
+different model pinned.
+
+The active provider uses its current settings. Other providers use their
+own saved `[provider_profiles.<id>]` settings, provider-specific environment
+variables and built-in defaults. For example, set `OLLAMA_BASE_URL` for a
+different Ollama host. For a keyed provider, set its API key environment
+variable or the one named by its saved `api_key_env`. Missing credentials
+fail the turn without retrying on the gateway provider.
+
+Session titles and suggestions default to the agent's provider when set.
+Explicit auxiliary task overrides, external memory, tools and delegated
+agents can still use other services.
+
 ### Where an agent's workspace is
 
 `--workspace` puts it where you say. Without it, an agent gets a folder

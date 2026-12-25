@@ -32,6 +32,7 @@ import structlog
 
 from agentos import run_kinds
 from agentos.provider.auxiliary import AuxiliaryError, get_auxiliary_client
+from agentos.provider.selector import ProviderConfig
 from agentos.provider.types import ChatConfig, Message
 from agentos.session.naming import normalize_session_name
 
@@ -176,23 +177,41 @@ def _wrap(message: str) -> str:
     return USER_TEMPLATE.format(message=safe)
 
 
+def session_agent_target(config: Any, session_key: str, task: str) -> ProviderConfig | None:
+    """Resolve per call: a single titler and suggester serve all agents."""
+    from agentos.gateway.llm_runtime import agent_llm_runtime
+    from agentos.session.keys import parse_agent_id
+
+    if config is None:
+        return None
+    scoped, selector = agent_llm_runtime(config, None, parse_agent_id(session_key))
+    if scoped is config:
+        return None
+    if selector is None:
+        raise AuxiliaryError("Agent provider unavailable", task=task)
+    return selector.current_config
+
+
 async def generate_title(
     message: str,
     *,
     session_key: str,
     timeout: float = 30.0,
     hint: ModelHint = ("", ""),
+    config: Any = None,
 ) -> str | None:
     """Ask the auxiliary model for a title; fall back to a heuristic on failure."""
     prompt = (message or "").strip()[:MAX_PROMPT_CHARS]
     if not prompt:
         return None
     try:
+        target = session_agent_target(config, session_key, TASK)
         result = await get_auxiliary_client().complete(
             task=TASK,
             messages=[Message(role="user", content=_wrap(prompt))],
-            preferred_provider=hint[0],
-            preferred_model=hint[1],
+            preferred_provider="" if target else hint[0],
+            preferred_model="" if target else hint[1],
+            inherit=target,
             chat_config=ChatConfig(
                 max_tokens=TITLE_MAX_TOKENS, temperature=0.2, system=SYSTEM_PROMPT
             ),
@@ -245,6 +264,7 @@ class SessionTitler:
         *,
         run_kind: str | None = None,
         broadcast: Broadcast | None = None,
+        config: Any = None,
     ) -> bool:
         """Kick off titling if this session still needs a name. Never awaits the model.
 
@@ -261,19 +281,27 @@ class SessionTitler:
         if session_key in self._inflight:
             return False
         self._inflight.add(session_key)
-        task = asyncio.create_task(self._run(session_key, message, broadcast or self._broadcast))
+        task = asyncio.create_task(
+            self._run(session_key, message, broadcast or self._broadcast, config)
+        )
         # Keep a strong reference: the loop only weakly holds tasks, and a
         # GC'd task is cancelled silently mid-flight.
         self._pending.add(task)
         task.add_done_callback(self._pending.discard)
         return True
 
-    async def _run(self, session_key: str, message: str, broadcast: Broadcast | None) -> None:
+    async def _run(
+        self, session_key: str, message: str, broadcast: Broadcast | None, config: Any
+    ) -> None:
         try:
             if not await self._needs_title(session_key):
                 return
             title = await generate_title(
-                message, session_key=session_key, timeout=self._timeout, hint=self._hint
+                message,
+                session_key=session_key,
+                timeout=self._timeout,
+                hint=self._hint,
+                config=config,
             )
             if not title:
                 return

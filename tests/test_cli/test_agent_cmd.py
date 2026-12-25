@@ -91,7 +91,9 @@ def test_benchmark_transcript_preserves_tool_result_execution_status() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("provider", [None, "ollama"])
 async def test_run_agent_once_uses_agent_registry_model_when_model_not_explicit(
+    provider: str | None,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
@@ -120,6 +122,7 @@ async def test_run_agent_once_uses_agent_registry_model_when_model_not_explicit(
         agents=[
             AgentEntryConfig(
                 id="ops",
+                provider=provider,
                 model="agent/default",
                 workspace=str(agent_workspace),
             )
@@ -128,8 +131,10 @@ async def test_run_agent_once_uses_agent_registry_model_when_model_not_explicit(
     result = await run_agent_once(message="hello", agent_id="ops", config=cfg)
 
     assert result.text == "ok"
-    assert captured["service_config_model"] == "agent/default"
-    assert captured["runner_config_model"] == "agent/default"
+    # An Ollama model belongs to the turn, never to the gateway's provider.
+    expected = cfg.llm.model if provider else "agent/default"
+    assert captured["service_config_model"] == expected
+    assert captured["runner_config_model"] == expected
     assert captured["run_model"] == "agent/default"
     assert captured["tool_context"].workspace_dir == str(agent_workspace)
 

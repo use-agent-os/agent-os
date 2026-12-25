@@ -223,3 +223,21 @@ def test_the_gates_harness_aliases_match_the_acp_registry() -> None:
 
     wanted = {k: v for k, v in ALIASES.items() if v in sq.QUOTA_HARNESSES and k != v}
     assert _HARNESS_ALIASES == wanted
+
+
+@pytest.mark.asyncio
+async def test_cron_checks_the_agent_provider_even_for_namespaced_models():
+    config = GatewayConfig(
+        llm={"provider": "claude_cli", "model": "sonnet"},
+        agents=[
+            {"id": "local", "provider": "ollama", "model": "qwen3:8b"},
+            {"id": "writer", "model": "anthropic/claude-sonnet-4-6"},
+        ],
+    )
+    async with JobStore(":memory:") as store:
+        job = await store.get(await _due_job(store))
+        assert job is not None
+        job.payload["agent_id"] = "local"
+        assert job_harnesses(job, config) == set()
+        job.payload["agent_id"] = "writer"
+        assert job_harnesses(job, config) == {"claude"}

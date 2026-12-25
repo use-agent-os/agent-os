@@ -33,7 +33,7 @@ import structlog
 from agentos.provider.auxiliary import AuxiliaryError, get_auxiliary_client
 from agentos.provider.types import ChatConfig, Message
 
-from .session_titler import ModelHint
+from .session_titler import ModelHint, session_agent_target
 
 log = structlog.get_logger()
 
@@ -136,7 +136,7 @@ class SessionSuggester:
         self._cache: OrderedDict[CacheKey, str | None] = OrderedDict()
         self._inflight: dict[CacheKey, asyncio.Future[str | None]] = {}
 
-    async def suggest(self, session_key: str) -> str | None:
+    async def suggest(self, session_key: str, *, config: Any = None) -> str | None:
         entries = await self._settled_transcript(session_key)
         if entries is None:
             return None
@@ -155,7 +155,7 @@ class SessionSuggester:
         future: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
         self._inflight[key] = future
         try:
-            text = await self._generate(session_key, _prompt(user_text, reply_text))
+            text = await self._generate(session_key, _prompt(user_text, reply_text), config)
         except BaseException:
             # A cancelled asker must not strand the others on a future that
             # never resolves; they get no suggestion, and nothing is cached.
@@ -179,13 +179,15 @@ class SessionSuggester:
                 return list(entries)
             await asyncio.sleep(SETTLE_POLL_SECONDS)
 
-    async def _generate(self, session_key: str, prompt: str) -> str | None:
+    async def _generate(self, session_key: str, prompt: str, config: Any) -> str | None:
         try:
+            target = session_agent_target(config, session_key, TASK)
             result = await get_auxiliary_client().complete(
                 task=TASK,
                 messages=[Message(role="user", content=prompt)],
-                preferred_provider=self._hint[0],
-                preferred_model=self._hint[1],
+                preferred_provider="" if target else self._hint[0],
+                preferred_model="" if target else self._hint[1],
+                inherit=target,
                 chat_config=ChatConfig(
                     max_tokens=SUGGEST_MAX_TOKENS, temperature=0.3, system=SYSTEM_PROMPT
                 ),
