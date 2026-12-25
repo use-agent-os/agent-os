@@ -455,7 +455,7 @@ export const settings = {
   'settings.gateway.port': 'Port',
   'settings.gateway.token': 'Auth token',
   'settings.gateway.token.help':
-    'Sent as a bearer token. A managed gateway starts with it; empty means no auth.',
+    'For an external gateway requiring devices, enter pair:CODE to pair or a replacement device token. Managed gateways use a bearer token.',
   'settings.gateway.token.placeholder': 'None',
   'settings.gateway.token.show': 'Show token',
   'settings.gateway.token.hide': 'Hide token',

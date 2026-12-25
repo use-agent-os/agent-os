@@ -64,13 +64,20 @@ export function registerDeviceIpc(deviceKey: DeviceKeyStore): void {
 
   ipcMain.handle(
     IPC.device.signConnect,
-    async (_e, gatewayId: unknown, nonce: unknown, url: unknown): Promise<DeviceConnectResult> => {
+    async (
+      _e,
+      gatewayId: unknown,
+      nonce: unknown,
+      url: unknown,
+      replacement?: unknown,
+      gatewayRetry?: unknown,
+    ): Promise<DeviceConnectResult> => {
       // Not paired with this gateway, or not at this address: nothing to
       // sign, and no sheet either.
       const standing = deviceKey.standing(gatewayId, url)
       if (standing !== 'paired') return { proof: null, reason: standing }
       if (!(await gate.allow())) return { proof: null, reason: 'not_confirmed' }
-      const proof = deviceKey.signConnect(gatewayId, nonce, url)
+      const proof = deviceKey.signConnect(gatewayId, nonce, url, replacement, gatewayRetry === true)
       if (proof && typeof gatewayId === 'string' && typeof url === 'string') {
         connectedAt.set(gatewayId, url)
       }
@@ -96,10 +103,17 @@ export function registerDeviceIpc(deviceKey: DeviceKeyStore): void {
 
   ipcMain.handle(
     IPC.device.remember,
-    (_e, gatewayId: unknown, epoch: unknown, url: unknown, publicKey: unknown): boolean =>
+    (
+      _e,
+      gatewayId: unknown,
+      epoch: unknown,
+      url: unknown,
+      publicKey: unknown,
+      token?: unknown,
+    ): boolean =>
       // A caller that names no key gets nothing remembered: which key the
       // gateway paired is what decides the one that is kept.
-      typeof publicKey === 'string' && deviceKey.remember(gatewayId, epoch, url, publicKey),
+      typeof publicKey === 'string' && deviceKey.remember(gatewayId, epoch, url, publicKey, token),
   )
 
   ipcMain.handle(IPC.device.renew, (): DeviceInfo | null => deviceKey.renew())

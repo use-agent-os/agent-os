@@ -290,9 +290,9 @@ half the gateway paired.
   nginx `proxy_pass` with no forwarding header at all. Such a
   client is not asked for a device. It still cannot turn the mode off (see
   below), and it holds the gateway token and nothing more.
-- **The WebSocket.** A remote connection that proves no paired device is
-  refused at the handshake: `UNAUTHORIZED` with
-  `details.code = "DEVICE_REQUIRED"`.
+- **The WebSocket.** Without a paired device a remote client can reach at
+  most the enrollment surface. A valid code permits redemption. Requesting
+  a new pairing approval requires the gateway token.
 - **HTTP.** Every route under `/api/` (and the console's own
   `<base_path>/api/`) refuses a remote request that carries no device session
   with `401` and `code: "DEVICE_REQUIRED"`. A paired device takes a session
@@ -326,8 +326,14 @@ half the gateway paired.
   (`agentos config set auth.devices.mode off`), the desktop app that started
   the gateway, or a paired device. The gateway token alone, from loopback or
   not, cannot change it.
-- **The gateway token is still required.** A device proof is asked on top of
-  it, never instead.
+- **Per-device tokens.** In token mode the CLI, desktop and browser can pair
+  with a code and keep only a device credential. A native client signs the
+  nonce, gateway, device, client ID, operator role, token and platform.
+  A browser presents its token alongside its own passkey session cookie.
+  HTTP requests need a live session of that same device. A device token
+  cannot authenticate a node or access `/metrics`. A legacy client can
+  upgrade on a signed connect or passkey sign-in until the owner rotates
+  or suspends its token.
 - **Connections from the gateway's own machine are not affected.** The
   desktop app in Managed mode, the CLI on the host and a console on
   `localhost` connect as they do today. Do not pair the gateway host itself:
@@ -364,6 +370,31 @@ Revoking a device ends its connections and sessions at once. If the file
 cannot be written, the device is out only until the gateway restarts, and the
 gateway says so instead of reporting a revocation that will not last.
 
+### Requesting a key-bound pairing code
+
+When the gateway already requires paired devices, an unpaired machine
+with the gateway token can request approval first. Use this flow to
+restrict a code to one machine's current P-256 key.
+
+1. On the new machine run
+   `agentos devices request --label "Work laptop" --gateway-url wss://box.example/ws`.
+   The CLI creates a key if needed and prints the request and device IDs.
+2. On the gateway host run `agentos devices pending`. Compare **both IDs**
+   with the new machine through a trusted channel. Anyone with the gateway
+   token can submit a label. Run `agentos devices reject REQUEST_ID` to
+   discard a request.
+3. Within five minutes, run `agentos devices approve REQUEST_ID` on the host
+   and enter the vault password. This issues a single-use code for that key.
+   Issuing another code cancels the previous one.
+4. On the requesting machine run
+   `agentos devices enroll --code ABCD-EFGH --gateway-url wss://box.example/ws`
+   with the actual code within 120 seconds. Keep the same key. A browser
+   or a different key cannot redeem this code.
+
+Only enrollment grants access. The queue holds up to 32 requests in memory
+and clears on restart. For a replacement key after revocation use the
+regular pairing flow below with `enroll --new-key`.
+
 ### Pairing a machine
 
 1. On the gateway's machine, in your own terminal (not an agent's):
@@ -377,7 +408,8 @@ gateway says so instead of reporting a revocation that will not last.
    gateway restart, before anything used it) is opened with that password,
    as `agentos wallet unlock` would; one you locked on purpose
    (`agentos wallet lock`) stays locked, and the command says to unlock it. Asking again voids the previous code, and five
-   wrong guesses, from anywhere, void the live one. The label you give here
+   failed redemption attempts void the live one. Admission checks use the
+   per-address rate limiter. The label you give here
    is the name the device has in `agentos devices list`; the machine being
    paired names itself only when you gave none.
 
@@ -386,6 +418,11 @@ gateway says so instead of reporting a revocation that will not last.
    ```bash
    agentos devices enroll --code ABCD-EFGH --gateway-url wss://box.tail1234.ts.net/ws
    ```
+
+   With devices required and no gateway token configured, the CLI uses the
+   code itself to reach enrollment. It saves the issued token beside the
+   key for this exact URL. Remove any old gateway token from the remote
+   configuration and environment after pairing.
 
    The CLI makes a P-256 key in `~/.agentos/wallets/cli-device.json` (mode
    0600), sends the public half with the code, and from then on signs that
@@ -436,11 +473,12 @@ The desktop app does both ends without a terminal:
   (External) is refused; use `agentos devices pair` there instead. A paired
   Mac elsewhere can give a code too: it signs for it with Touch ID.
 - **Entering a code.** A desktop app in External mode, pointed at a gateway
-  that requires devices, says it is waiting to be paired; the code goes in
+  that requires devices, can use `pair:ABCD-EFGH` in the Auth token field
+  with a fresh code. Then enter the same code in
   Settings › Gateway › "Pair this Mac". Its P-256 key is made in the main
   process and sealed with the macOS keychain (`device-key.bin` in the app's
-  data folder); the window only ever gets the public half and signatures over
-  a connect challenge. Before the key signs a connection the app asks for
+  data folder) alongside its device token. The window receives only the public
+  key, signed proof and scoped token. Before the key signs a connection the app asks for
   Touch ID, once every 12 hours and once per launch. A Mac with no usable
   sensor (no Touch ID, or a laptop closed on a desk) is not asked: there the
   key is protected by the login session alone.
@@ -466,9 +504,9 @@ has shown and warn when it shows a lower one: the device list there was
 replaced by an older copy, which can bring back a device you revoked.
 
 With `required`, a remote connection that holds the gateway token but no
-paired key is admitted to a pairing-only surface: it can redeem a code
-(`devices.enroll.complete`) and nothing else, and is sent no events. Its
-hello carries no paths and no method list, and the connection is closed after
+paired key is admitted to a pairing-only surface: it can request approval
+(`devices.pair.request`) or redeem a code (`devices.enroll.complete`). It
+receives no events. Its hello lists just these two methods and no paths, and the connection is closed after
 five minutes with nothing said. Any other `agentos` command from an unpaired
 machine fails with `DEVICE_NOT_PAIRED` and the two commands to run; the same
 error says so when the machine was paired and has been revoked since.
@@ -486,7 +524,8 @@ name: change the address and the browsers must pair again. Without an https
 
 1. Mint a code as above (`agentos devices pair`, or Settings › Security in the
    desktop app).
-2. Open the console on the phone, enter the gateway token, then the code on
+2. Open the console on the phone. Enter `pair:ABCD-EFGH` with your code in
+   the token field, then the code itself on
    the **Pair this browser** screen. The browser asks to create a passkey.
 3. Sign in with that passkey. The gateway answers with a session cookie
    (`__Host-agentos-device`: `HttpOnly`, `Secure`, `SameSite=Strict`), which
@@ -530,8 +569,8 @@ console says the browser did not send the device session, open it at the
 gateway's own https address rather than inside another app's embedded view,
 and allow its cookies.
 
-`agentos devices list` shows the paired devices. A paired device can revoke
-another one (`agentos devices revoke`), and can mint a pairing code when it
+`agentos devices list` shows the paired devices. A machine that signed its connection can unpair
+only itself (`agentos devices revoke`), and can mint a pairing code when it
 signs the request: `agentos devices pair` from a paired machine does that and
 asks no vault password. On the gateway's machine both are done from a
 connection that came from that machine with no proxy in between: the
@@ -706,8 +745,8 @@ outside a turn (`POST /api/v1/tools/invoke` answers `403`).
 
 The session alone still does everything that is not in those lists: reading,
 chatting, uploads and downloads, and also deleting a chat session
-(`sessions.delete`), sending a message out through a channel (`send`), and
-revoking another paired device (`devices.revoke`).
+(`sessions.delete`) and sending a message out through a channel (`send`).
+A passkey session cannot revoke devices.
 
 Chatting from that session is not a way around the signature. A message sent
 from it without a signature starts a turn that is not counted as one you
@@ -1042,17 +1081,30 @@ fresh sign-in out; it does not separate that script from you. Lock the chat,
 sign out or revoke the device to end it at once; a lower `unlock_max_hours`
 is the real bound, and `unlock_idle_minutes = 0` turns unlocking off.
 
+### Changing a device token
+
+On the gateway host, unlock the vault and use `agentos devices rotate-token DEVICE_ID`.
+This ends just that device's sessions and signed sockets and prints a secret.
+Transfer it privately to the device. Use it as `AGENTOS_GATEWAY_TOKEN` for one
+CLI connection or enter it in the desktop or browser Auth token field. The
+same private key or passkey is still required. The browser remembers its scoped token across tabs on the
+gateway's HTTPS origin. If persistent storage is blocked, save the replacement
+privately for a new tab.
+`agentos devices revoke-token DEVICE_ID` suspends access until another rotation.
+For a lost key, unpair it instead. Changing the gateway token invalidates
+derived tokens for every device. See [Rotating the Token](#rotating-the-token).
+
 ### Losing a device
 
-1. On the gateway's machine (or from another paired device):
+1. On the gateway's machine:
    `agentos devices revoke <deviceId>`. Its open
    connections close and its sessions end at once; this works while the vault
    is locked. If the command fails with `devices.revoke_not_persisted`, the
    device is cut off for now but the paired-devices file could not be
    written, so it would be paired again after a restart: fix the file's
    permissions (`<state_dir>/wallets/`) and revoke it again.
-2. Rotate the gateway token ([Rotating the Token](#rotating-the-token)): the
-   lost machine held it too.
+2. [Rotate the gateway token](#rotating-the-token) if the lost machine held
+   it. A machine paired only by code never received it.
 3. If the machine was on your tailnet, remove the node there.
 
 `agentos devices reset` (gateway stopped, vault password) forgets every
@@ -1076,6 +1128,14 @@ Use at least 24 random characters (`doctor` warns below that as
 `gateway.token_short`). Clients holding the old token start getting
 `UNAUTHORIZED`, and repeated attempts count against the failed-auth limit, so
 update scripts and the desktop app's gateway settings promptly.
+
+On a paired CLI or desktop, configure the new gateway token. If the stored
+device credential is refused, the client retries once at the same endpoint
+with the configured gateway token and a fresh signature. On success it saves
+the new scoped token. Explicitly rotated or suspended devices cannot use
+this recovery path. Use `agentos devices rotate-token DEVICE_ID` on the host
+to issue a replacement for those devices or for clients kept free of the
+gateway token. Default ports such as `:443` on `wss` are optional.
 
 ## What Never to Do
 

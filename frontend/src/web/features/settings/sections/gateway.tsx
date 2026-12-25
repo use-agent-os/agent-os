@@ -445,6 +445,7 @@ function PairedDevices() {
   const queryClient = useQueryClient()
   const connection = useDisplayedConnection()
   const required = useDeviceGate((s) => s.required)
+  const via = useDeviceGate((s) => s.via)
   const [confirming, setConfirming] = useState<string | null>(null)
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
   const enabled = required && connection === 'connected'
@@ -537,7 +538,11 @@ function PairedDevices() {
             <Button
               variant={confirming === device.deviceId ? 'danger' : 'secondary'}
               size="sm"
-              disabled={revoke.isPending}
+              disabled={
+                revoke.isPending ||
+                via === 'device_session' ||
+                (via === 'device' && !device.current)
+              }
               onClick={() => {
                 if (confirming === device.deviceId) revoke.mutate(device.deviceId)
                 else setConfirming(device.deviceId)

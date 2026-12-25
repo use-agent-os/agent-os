@@ -16,7 +16,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp
 
 from agentos.gateway.access import is_loopback_address, peer_is_trusted_proxy, resolve_client_ip
-from agentos.gateway.auth import token_matches
+from agentos.gateway.auth import http_device_token, token_matches
 from agentos.gateway.auth_rate_limit import TOKEN_SCOPE, AuthGuard, retry_after_seconds
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.origin_policy import (
@@ -313,7 +313,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             token = self._extract_token(request)
             limiter = self._auth_guard.limiter if self._auth_guard is not None else None
             if limiter is None or not token:
-                if not token_matches(token, self._config.auth.token):
+                if not self._authenticated(request, token):
                     return JSONResponse(
                         {"error": "Unauthorized", "code": "UNAUTHORIZED"}, status_code=401
                     )
@@ -327,7 +327,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 decision = limiter.check(client_ip, TOKEN_SCOPE, origin=origin)
                 if not decision.allowed:
                     return _auth_rate_limited(decision.retry_after_ms)
-                if not token_matches(token, self._config.auth.token):
+                if not self._authenticated(request, token):
                     decision = limiter.record_failure(client_ip, TOKEN_SCOPE, origin=origin)
                     if decision.delay_s > 0:
                         await asyncio.sleep(decision.delay_s)
@@ -369,6 +369,35 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         return await self._past_devices(request, call_next)
 
+    def _authenticated(self, request: Request, token: str | None) -> bool:
+        if token_matches(token, self._config.auth.token):
+            return True
+        path = request.url.path
+        gated = _is_under(_API_PREFIX, path) or (
+            self._ui_prefix is not None and _is_under(self._ui_prefix + _API_PREFIX, path)
+        )
+        if path in _DEVICE_PAIRING_PATHS and token:
+            from agentos.gateway.devices import (
+                devices_required,
+                get_device_registry,
+                get_pairing_codes,
+            )
+
+            if not devices_required(self._config) or not self._config.auth.token:
+                return False
+            if token.startswith("pair:") and path in (
+                "/api/v1/devices/session/begin",
+                "/api/v1/devices/enroll/complete",
+            ):
+                return get_pairing_codes().admits_enrollment(token[5:])
+            if path in ("/api/v1/devices/session/begin", "/api/v1/devices/session/complete"):
+                return (
+                    get_device_registry().passkey_token(token, self._config.auth.token) is not None
+                )
+            if path != "/api/v1/devices/session/end":
+                return False
+        return gated and token_matches(token, http_device_token(self._config, request))
+
     async def _past_devices(self, request: Request, call_next: Callable) -> Response:
         """The paired-device gate, one place for every admitted route.
 
@@ -377,7 +406,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         not come from this machine (``devices.is_local_request``) must carry
         a live device session (the header, or a browser's cookie from one of
         this gateway's own origins), whatever the auth mode let through above: the
-        gateway token is still needed, and is no longer enough. This covers
+        bearer must also be valid for this device. This covers
         the routes that reach an RPC and the ones that never do (uploads,
         artifacts, attachments, audio, ``/api/elevated-mode``) alike.
 
@@ -395,7 +424,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         path = request.url.path
         # Where a browser pairs its passkey and trades an assertion for the
-        # session: by definition before it has one. The gateway token got it
+        # session: by definition before it has one. A credential got it
         # here; each route checks the rest itself (``http_devices``).
         if path in _DEVICE_PAIRING_PATHS:
             return await call_next(request)  # type: ignore[no-any-return]

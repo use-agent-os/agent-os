@@ -1154,6 +1154,10 @@ agentos nodes remove DEVICE_ID  # forget the decision, including for an offline 
 # Paired devices ([auth.devices] mode = "required": a remote connection must prove a device key
 # on top of the gateway token). The owner's own terminal only; never run these for the user from
 # an agent session (they are refused there).
+agentos devices request --gateway-url wss://HOST/ws [--label NAME]  # unpaired machine, paired devices required
+agentos devices pending                  # host owner compares request and device IDs with requester
+agentos devices approve REQUEST_ID       # host owner, vault password, within 5 min. Use the returned code with enroll on the same key within 120 s.
+agentos devices reject REQUEST_ID        # host owner discards a request
 agentos devices pair [--label NAME]      # on the gateway's machine: asks the vault password (opens a vault not open yet with it; one you locked stays locked), prints a code (120 s, one device); NAME is the device's name in the list;
                                          # from a machine already paired: no password, the request is signed with its device key
 agentos devices enroll --code CODE --gateway-url wss://HOST/ws [--new-key]   # on the machine being paired; refuses a gateway on this machine; an already-paired or revoked key is refused without spending the code; --new-key pairs a new key in place of a revoked one; the old key file is replaced only after the gateway pairs the new key (other gateways must then pair this machine again)
@@ -1162,7 +1166,10 @@ agentos devices enroll --code CODE --gateway-url wss://HOST/ws [--new-key]   # o
 # a browser (phone) pairs a passkey on the console's own screen with the same code; needs an https [gateway] public_origin
 agentos devices list                     # paired devices
 agentos devices revoke-sessions [DEVICE_ID]  # host must name a device, paired machine can end only its own HTTP sessions. Keeps pairing.
-agentos devices revoke DEVICE_ID         # on the gateway's machine or a paired one: closes its connections and sessions; works vault-locked; devices.revoke_not_persisted = cut off now, back after a restart until the file is writable
+# With devices required, a code suffices for enrollment. The CLI keeps a scoped token alongside the key.
+agentos devices rotate-token DEVICE_ID   # host owner, unlocked vault. Prints a secret for that device only. Transfer privately.
+agentos devices revoke-token DEVICE_ID   # host owner, unlocked vault. Suspends access until rotation.
+agentos devices revoke DEVICE_ID         # host owner or the signed device itself. closes its connections and sessions; works vault-locked; devices.revoke_not_persisted = cut off now, back after a restart until the file is writable
 agentos devices reset                    # gateway stopped + vault password: forget every device
 # Which sessions agents' session tools reach (the owner's CLI/web exempt), and
 # which agents may spawn/message each other. Defaults are fully open:

@@ -10,7 +10,7 @@ On the machine that runs the gateway (your own terminal, not an agent's):
 
 ``pair``, ``list`` and ``revoke`` also work from a machine already paired with
 the gateway: ``pair`` is then sent as a request this machine's key signs, and
-no vault password is asked.
+no vault password is asked. A paired device can revoke only itself.
 
 On the machine being paired, with the gateway elsewhere:
 
@@ -88,7 +88,11 @@ def _call(
         return await client.call(method, params)
 
     payload = run_gateway_sync(
-        action, gateway_url=gateway_url, config_path=config_path, json_output=json_output
+        action,
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+        pairing_code=params.get("code") if method == "devices.enroll.complete" else None,
     )
     return payload if isinstance(payload, dict) else {}
 
@@ -114,6 +118,10 @@ def pair_command(
         config_path=config_path,
         json_output=json_output,
     )
+    _show_code(payload, json_output)
+
+
+def _show_code(payload: dict[str, Any], json_output: bool) -> None:
     code = payload.get("code")
     if not isinstance(code, str) or not code:
         emit_error("The gateway did not issue a pairing code.", json_output=json_output)
@@ -127,6 +135,107 @@ def pair_command(
     typer.echo(
         f"  agentos devices enroll --code {code[:4]}-{code[4:]} --gateway-url <this gateway>"
     )
+
+
+@app.command("request")
+def request_command(
+    label: str = typer.Option("", "--label", help="A name for this machine."),
+    gateway_url: str | None = _GATEWAY_URL,
+    config_path: Path | None = _CONFIG,
+    json_output: bool = _JSON,
+) -> None:
+    """Ask the gateway owner for a pairing code bound to this machine's key."""
+    from agentos.cli import device_key
+    from agentos.cli.gateway_client import agent_session_marker, gateway_base_is_local
+
+    if agent_session_marker() is not None or gateway_base_is_local(
+        _target(gateway_url, config_path)
+    ):
+        emit_error(
+            "Request pairing from your own terminal on the remote machine.", json_output=json_output
+        )
+        raise typer.Exit(1)
+    key = device_key.ensure_key()
+    result = _call(
+        "devices.pair.request",
+        {"label": label, "pubkey": device_key.public_key_b64(key)},
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+    )
+    if result.get("deviceId") != device_key.device_id(key) or not result.get("requestId"):
+        emit_error("The gateway did not confirm the request.", json_output=json_output)
+        raise typer.Exit(1)
+    if json_output:
+        typer.echo(json.dumps(result))
+        return
+    typer.echo(f"Request {result['requestId']} for device {result['deviceId']}.")
+    typer.echo("Compare both IDs with the owner before approval. The request expires in 5 minutes.")
+
+
+@app.command("pending")
+def pending_command(
+    gateway_url: str | None = _GATEWAY_URL,
+    config_path: Path | None = _CONFIG,
+    json_output: bool = _JSON,
+) -> None:
+    """List pending requests on the gateway host. Check both IDs with the requester."""
+    _require_owner(gateway_url, config_path)
+    result = _call(
+        "devices.pair.list",
+        {},
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+    )
+    if json_output:
+        typer.echo(json.dumps(result))
+        return
+    if not result.get("requests"):
+        typer.echo("No pending pairing requests.")
+    for item in result.get("requests", []):
+        typer.echo(f"{item['requestId']}  {item['deviceId']}  {item['label']}")
+
+
+@app.command("approve")
+def approve_command(
+    request_id: str,
+    gateway_url: str | None = _GATEWAY_URL,
+    config_path: Path | None = _CONFIG,
+    json_output: bool = _JSON,
+) -> None:
+    """Approve a verified request on the host and print its single-use code."""
+    from agentos.cli.wallet_cmd import read_password
+
+    _require_owner(gateway_url, config_path)
+    password = read_password("Vault password", json_output=json_output)
+    result = _call(
+        "devices.pair.approve",
+        {"requestId": request_id, "password": password},
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+    )
+    _show_code(result, json_output)
+
+
+@app.command("reject")
+def reject_command(
+    request_id: str,
+    gateway_url: str | None = _GATEWAY_URL,
+    config_path: Path | None = _CONFIG,
+    json_output: bool = _JSON,
+) -> None:
+    """Discard a pending request on the gateway host."""
+    _require_owner(gateway_url, config_path)
+    result = _call(
+        "devices.pair.reject",
+        {"requestId": request_id},
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+    )
+    typer.echo(json.dumps(result) if json_output else f"Rejected {request_id}.")
 
 
 @app.command("list")
@@ -177,6 +286,44 @@ def revoke_command(
         typer.echo(json.dumps(payload))
         return
     typer.echo(f"Revoked {payload.get('revoked', device_id)}.")
+
+
+@app.command("rotate-token")
+def rotate_token_command(
+    device_id: str = typer.Argument(...),
+    gateway_url: str | None = _GATEWAY_URL,
+    config_path: Path | None = _CONFIG,
+    json_output: bool = _JSON,
+) -> None:
+    """End this device's connections and print a replacement secret. Host only."""
+    _require_owner(gateway_url, config_path)
+    payload = _call(
+        "devices.token.rotate",
+        {"deviceId": device_id},
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+    )
+    typer.echo(json.dumps(payload) if json_output else payload["device_token"])
+
+
+@app.command("revoke-token")
+def revoke_token_command(
+    device_id: str = typer.Argument(...),
+    gateway_url: str | None = _GATEWAY_URL,
+    config_path: Path | None = _CONFIG,
+    json_output: bool = _JSON,
+) -> None:
+    """Suspend one device until the host rotates its token. Host only."""
+    _require_owner(gateway_url, config_path)
+    payload = _call(
+        "devices.token.revoke",
+        {"deviceId": device_id},
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+    )
+    typer.echo(json.dumps(payload) if json_output else f"Suspended {device_id}.")
 
 
 @app.command("revoke-sessions")
@@ -262,7 +409,9 @@ def enroll_command(
         emit_error("The gateway did not confirm the pairing.", json_output=json_output)
         raise typer.Exit(1)
     forgotten = device_key.adopt(key) if new_key else 0
-    device_key.remember_gateway(gateway_id, url=url, epoch=int(payload.get("epoch") or 0))
+    device_key.remember_gateway(
+        gateway_id, url=url, epoch=int(payload.get("epoch") or 0), token=payload.get("device_token")
+    )
     if json_output:
         typer.echo(json.dumps({"deviceId": payload.get("deviceId"), "gatewayId": gateway_id}))
         return
