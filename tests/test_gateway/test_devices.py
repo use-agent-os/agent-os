@@ -389,6 +389,7 @@ def test_every_registered_method_is_classified_for_device_connections() -> None:
     assert {m for m, c in table.items() if c == "refused"} == {
         "devices.enroll.complete",
         "node.pair.approve",
+        "plugins.call",
     }
 
 

@@ -1,4 +1,4 @@
-"""Load the plugins the operator enabled and let each one register tools.
+"""Load the plugins the operator enabled and let each one register tools and methods.
 
 Discovery (``plugin_discovery``) never imports a plugin. This module does, for
 the names in ``[plugins] enabled`` only, once at boot and after the core tools:
@@ -11,11 +11,12 @@ import inspect
 from collections.abc import Iterable
 from importlib import metadata
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import structlog
 
 from agentos.gateway.plugin_discovery import PLUGIN_NAME, discover_plugins
-from agentos.tools.plugin_tools import PluginError, PluginRegistrar, PluginTools
+from agentos.tools.plugin_tools import GatewayHandler, PluginError, PluginRegistrar, PluginTools
 from agentos.tools.registry import ToolRegistry
 
 log = structlog.get_logger(__name__)
@@ -26,8 +27,16 @@ _NOT_LOADABLE = {
     "duplicate": "name is duplicated",
 }
 
-# What this process did with each enabled plugin: name -> {loaded, tools, error?}.
+# What this process did with each enabled plugin: name -> {loaded, tools, methods?, error?}.
 _results: dict[str, dict[str, Any]] = {}
+
+# Scope handlers to the service that loaded them, even when a standalone
+# tool registry is built in the same process as a gateway.
+_methods: WeakKeyDictionary[ToolRegistry, dict[str, GatewayHandler]] = WeakKeyDictionary()
+
+
+def gateway_method(registry: ToolRegistry | None, name: str) -> GatewayHandler | None:
+    return _methods.get(registry, {}).get(name) if registry is not None else None
 
 
 def _load(entry: metadata.EntryPoint, tools: PluginTools) -> str | None:
@@ -60,6 +69,7 @@ def activate_plugins(enabled: Iterable[str], registry: ToolRegistry) -> None:
     :func:`plugin_rows`. Nothing is imported when *enabled* is empty.
     """
     _results.clear()
+    _methods[registry] = {}
     names = [name for name in dict.fromkeys(enabled) if PLUGIN_NAME.fullmatch(name)]
     if not names:
         return
@@ -72,7 +82,12 @@ def activate_plugins(enabled: Iterable[str], registry: ToolRegistry) -> None:
             error = _load(entries[name], tools)
         if error is None:
             _results[name] = {"loaded": True, "tools": tools.names}
-            log.info("plugins.loaded", plugin=name, tools=tools.names)
+            if tools.methods:
+                _methods[registry].update(tools.methods)
+                _results[name]["methods"] = sorted(tools.methods)
+            log.info(
+                "plugins.loaded", plugin=name, tools=tools.names, methods=sorted(tools.methods)
+            )
         else:
             tools.rollback()
             _results[name] = {"loaded": False, "tools": [], "error": error}
@@ -93,4 +108,5 @@ def plugin_rows() -> list[dict[str, Any]]:
 
 def reset() -> None:
     """Forget what was loaded (tests)."""
+    _methods.clear()
     _results.clear()

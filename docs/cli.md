@@ -2801,7 +2801,7 @@ the config file is held until you run `agentos config reload` (see
 
 **Entry point contract.** At boot, after every built-in and MCP tool is
 registered, the gateway calls each enabled plugin's entry point once with a
-registrar whose only method is `register_tool`:
+registrar. To expose a tool, use `register_tool`.
 
 ```python
 # demo/__init__.py, advertised as  demo = "demo:register"  in agentos.plugins
@@ -2833,11 +2833,32 @@ pre-approved, so `POST /api/v1/tools/invoke` refuses it unless
 `[tools.invoke] allow` names it, and scheduled jobs do not get it by default.
 Its output reaches the model quoted as untrusted content.
 
+**Gateway methods.** A plugin can also register an async handler that takes
+one JSON object and returns a JSON object.
+
+```python
+async def greet(params):
+    return {"greeting": "Hello " + params.get("name", "there")}
+
+def register(api):
+    api.register_gateway_method("greet", greet, surface="control")
+```
+
+With the `demo` plugin enabled, call the Control RPC `plugins.call` with
+`{"method":"demo.greet","params":{"name":"Ana"}}` to get
+`{"result":{"greeting":"Hello Ana"}}`. Omit `params` to pass an empty object.
+The local owner must use the desktop app that started the gateway or a
+local operator file or console proof. Agents and paired devices cannot call
+plugin methods. Only the `control` surface is supported. A plugin may
+register up to 64 methods. Each name starts with a lowercase ASCII letter
+and contains up to 64 lowercase ASCII letters, digits or underscores.
+The plugin prefix keeps these methods separate from built-in RPCs.
+
 **Failures never stop the gateway.** A plugin that is not installed, has an
 `invalid` or `duplicate` manifest, raises while it is imported or while it
 registers, or asks for a tool name that is already registered, is skipped as
-a whole: none of its tools stay registered. `plugins.list` and
-`agentos doctor` show, for each plugin, `enabled`, `loaded`, the `tools` it
+a whole: none of its tools or gateway methods stay registered. `plugins.list` and
+`agentos doctor` show, for each plugin, `enabled`, `loaded`, the `tools` and `methods` it
 registered and a short `error` (for example `import failed (ImportError)`);
 the full error is in the gateway log. An enabled name with no installed
 distribution is listed with the status `missing`. The listing describes the

@@ -2143,7 +2143,7 @@ enabled = []                      # names of installed plugins to load at boot
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `plugins.enabled` | `[]` | Installed plugins (entry point group `agentos.plugins`) the gateway imports at boot and lets register tools. Empty: plugins are only listed by `agentos doctor` and `plugins.list`, and no plugin code is imported. |
+| `plugins.enabled` | `[]` | Installed plugins (entry point group `agentos.plugins`) the gateway imports at boot and lets register tools and owner-only gateway methods. Empty: plugins are only listed by `agentos doctor` and `plugins.list`, and no plugin code is imported. |
 
 Enabling a plugin runs its code inside the gateway process with the gateway's
 authority, outside the sandbox and the approval gates, so list only plugins
