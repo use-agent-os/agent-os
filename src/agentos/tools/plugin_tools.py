@@ -11,13 +11,15 @@ from __future__ import annotations
 
 import inspect
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from agentos.safety.injection_guard import wrap_untrusted_boundary
 from agentos.tools.registry import ToolRegistry
 from agentos.tools.schema_sanitize import sanitize_input_schema
 from agentos.tools.types import ToolError, ToolHandler, ToolSpec
+
+type GatewayHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 _TOOL_NAME = re.compile(r"[a-z][a-z0-9_]*")
 _MAX_TOOL_NAME = 64  # the longest function name every provider accepts
@@ -36,6 +38,8 @@ class PluginTools:
         self._registry = registry
         self._registered: list[tuple[str, ToolHandler]] = []
         self._open = True
+        # Staged until the whole entry point succeeds.
+        self.methods: dict[str, GatewayHandler] = {}
         #: The first refusal, kept so a plugin that swallows it still fails as a whole.
         self.error: str | None = None
 
@@ -54,6 +58,27 @@ class PluginTools:
             if current is not None and current.handler is handler:
                 self._registry.unregister(name)
         self._registered.clear()
+
+    def add_method(self, name: str, handler: GatewayHandler, surface: str) -> str:
+        error = None
+        if not self._open:
+            error = "methods can be registered only while the plugin loads"
+        elif surface != "control":
+            error = "gateway methods require the control surface"
+        elif not isinstance(name, str) or not _TOOL_NAME.fullmatch(name) or len(name) > 64:
+            error = "invalid gateway method name"
+        elif not inspect.iscoroutinefunction(handler):
+            error = "a gateway handler must be an async function"
+        elif len(self.methods) >= 64:
+            error = "a plugin registers at most 64 gateway methods"
+        elif f"{self._plugin}.{name}" in self.methods:
+            error = "duplicate gateway method"
+        if error:
+            self.error = self.error or error
+            raise PluginError(error)
+        full = f"{self._plugin}.{name}"
+        self.methods[full] = handler
+        return full
 
     def add(
         self,
@@ -128,12 +153,18 @@ class PluginTools:
 
 
 class PluginRegistrar:
-    """What an enabled plugin's entry point is called with: ``register_tool`` only."""
+    """What an enabled plugin's entry point is called with."""
 
     __slots__ = ("_tools",)
 
     def __init__(self, tools: PluginTools) -> None:
         self._tools = tools
+
+    def register_gateway_method(
+        self, name: str, handler: GatewayHandler, *, surface: str = "control"
+    ) -> str:
+        """Register an owner-only handler under <plugin>.<name> for plugins.call."""
+        return self._tools.add_method(name, handler, surface)
 
     def register_tool(
         self,

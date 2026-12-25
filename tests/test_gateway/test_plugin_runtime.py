@@ -1,4 +1,4 @@
-"""Plugin code runs only when the operator names the plugin, and only adds tools.
+"""Plugin code runs only when the operator explicitly enables it.
 
 Every plugin here is a fake distribution written under ``tmp_path``: nothing is
 installed, and a module is imported only by the activation under test.
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Iterator
+from dataclasses import replace
 from importlib import metadata
 from pathlib import Path
 
@@ -17,11 +18,13 @@ from pydantic import ValidationError
 from agentos.config_roots import OPERATOR_ONLY_CONFIG_ROOTS, UNBOUND_REFUSED_CONFIG_ROOTS
 from agentos.gateway import plugin_runtime
 from agentos.gateway.access import ConnectionSurface
+from agentos.gateway.agent_surface import AgentBinding
 from agentos.gateway.auth import AccessContext
 from agentos.gateway.boot import _activate_configured_plugins
 from agentos.gateway.config import GatewayConfig, PluginsConfig
 from agentos.gateway.config_commit import operator_only_paths
 from agentos.gateway.plugin_runtime import activate_plugins
+from agentos.gateway.rpc import get_dispatcher
 from agentos.gateway.rpc.registry import RpcContext
 from agentos.gateway.rpc_plugins import _plugins_list
 from agentos.gateway.tools_invoke import invocable
@@ -298,6 +301,10 @@ async def test_enabled_plugin_with_a_bad_or_missing_manifest_is_never_imported(
 @pytest.mark.parametrize(
     ("call", "error"),
     [
+        ('api.register_gateway_method("chat.send", run)', "invalid gateway method name"),
+        ('api.register_gateway_method("x", run, surface="node")', "control surface"),
+        ('api.register_gateway_method("x", lambda params: {})', "async function"),
+        ('[api.register_gateway_method("x", run) for _ in range(2)]', "duplicate gateway method"),
         ('api.register_tool("Bad-Name", "d", run)', "tool names are lowercase"),
         ('api.register_tool("x" * 80, "d", run)', "tool names are lowercase"),
         ('api.register_tool("ok", " ", run)', "a tool needs a description"),
@@ -339,7 +346,12 @@ async def test_registrar_stops_working_once_the_entry_point_returns(
     activate_plugins(["demo"], registry)
     api = sys.modules["plg_demo"].register.api
 
-    assert [name for name in dir(api) if not name.startswith("_")] == ["register_tool"]
+    assert [name for name in dir(api) if not name.startswith("_")] == [
+        "register_gateway_method",
+        "register_tool",
+    ]
+    with pytest.raises(PluginError, match="only while the plugin loads"):
+        api.register_gateway_method("late", _core)
     with pytest.raises(PluginError, match="only while the plugin loads"):
         api.register_tool("late", "Late.", registry.get("plugin_demo_hello").handler)
     assert registry.list_names() == ["plugin_demo_hello"]
@@ -411,6 +423,7 @@ def test_doctor_prints_what_each_plugin_did(capsys: pytest.CaptureFixture[str]) 
                     "enabled": True,
                     "loaded": True,
                     "tools": ["plugin_demo_hello"],
+                    "methods": ["demo.greet"],
                 },
                 {
                     "name": "bad",
@@ -425,5 +438,88 @@ def test_doctor_prints_what_each_plugin_did(capsys: pytest.CaptureFixture[str]) 
     )
     out = capsys.readouterr().out
     assert "Plugin idle (discovered)\n" in out
-    assert "Plugin demo (discovered, loaded: plugin_demo_hello)" in out
+    assert "Plugin demo (discovered, loaded: plugin_demo_hello, demo.greet)" in out
     assert "Plugin bad (discovered, not loaded: import failed (ImportError))" in out
+
+
+async def test_gateway_method_uses_the_locked_dispatcher_and_local_owner_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = """
+calls = []
+
+async def hello(params):
+    calls.append(params)
+    if params.get("fail"):
+        raise ValueError("private failure detail")
+    if params.get("invalid"):
+        return {"oops": object()}
+    return {"reply": params["text"]}
+
+def register(api):
+    api.register_gateway_method("hello", hello, surface="control")
+"""
+    dispatcher = get_dispatcher()
+    _install(tmp_path, monkeypatch, {"demo": source})
+    registry = ToolRegistry()
+    activate_plugins(["demo"], registry)
+    assert (await _rows())["demo"]["methods"] == ["demo.hello"]
+    assert dispatcher.get_entry("demo.hello") is None
+    ctx = _operator()
+    ctx.tool_registry = registry
+    owner = replace(ctx.access, operator_via="file", local=True)
+    payload = {"method": "demo.hello", "params": {"text": "hi"}}
+    for access in (
+        ctx.access,
+        replace(owner, operator_via="device_session"),
+        replace(owner, operator_via="remote"),
+        replace(owner, local=False),
+        replace(owner, agent=AgentBinding(via="unbound")),
+        replace(owner, surface=ConnectionSurface.NODE),
+    ):
+        denied = await dispatcher.dispatch(
+            "1", "plugins.call", payload, replace(ctx, access=access)
+        )
+        assert not denied.ok
+    assert sys.modules["plg_demo"].calls == []
+    ctx.access = owner
+    response = await dispatcher.dispatch("2", "plugins.call", payload, ctx)
+    assert response.ok and response.payload == {"result": {"reply": "hi"}}
+    assert sys.modules["plg_demo"].calls == [{"text": "hi"}]
+    failed = await dispatcher.dispatch(
+        "3", "plugins.call", {"method": "demo.hello", "params": {"fail": True}}, ctx
+    )
+    assert failed.error and failed.error.code == "plugins.call_failed"
+    assert "private" not in failed.error.message
+    invalid = await dispatcher.dispatch(
+        "invalid", "plugins.call", {"method": "demo.hello", "params": {"invalid": True}}, ctx
+    )
+    assert invalid.error and invalid.error.code == "plugins.call_failed"
+    other = replace(ctx, tool_registry=ToolRegistry())
+    assert not (await dispatcher.dispatch("other", "plugins.call", payload, other)).ok
+    for name in ("health", "demo.missing"):
+        missing = await dispatcher.dispatch("4", "plugins.call", {"method": name}, ctx)
+        assert missing.error and missing.error.code == "plugins.unknown_method"
+    activate_plugins([], registry)
+    assert not (await dispatcher.dispatch("5", "plugins.call", payload, ctx)).ok
+
+
+async def test_caught_method_error_discards_tools_and_methods(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = (
+        _HELLO
+        + """
+    api.register_gateway_method("hello", hello)
+    try:
+        api.register_gateway_method("hello", hello)
+    except Exception:
+        pass
+"""
+    )
+    _install(tmp_path, monkeypatch, {"demo": source})
+    registry = ToolRegistry()
+    activate_plugins(["demo"], registry)
+    assert not (await _rows())["demo"]["loaded"]
+    assert plugin_runtime.gateway_method(registry, "demo.hello") is None
+    assert registry.list_names() == []
