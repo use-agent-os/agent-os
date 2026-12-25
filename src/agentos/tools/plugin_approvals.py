@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentos.gateway.approval_queue import get_approval_queue
 from agentos.tools.batch_slot import wait_outside_tool_slot
-from agentos.tools.types import InteractionMode, SafeToolError, ToolContext
+from agentos.tools.types import CallerKind, InteractionMode, SafeToolError, ToolContext
 
 type Decision = dict[str, Any] | None
 type BeforeTool = Callable[[str, dict[str, Any]], Decision | Awaitable[Decision]]
@@ -45,6 +45,10 @@ async def check_plugin_approvals(
             raise SafeToolError(f"Plugin {plugin} failed to check this call.") from None
         if ctx is None or ctx.interaction_mode != InteractionMode.INTERACTIVE:
             raise SafeToolError(f"Plugin {plugin} requires an interactive approval.")
+        if ctx.caller_kind in {CallerKind.CLI, CallerKind.CHANNEL}:
+            raise SafeToolError(
+                f"Plugin {plugin} needs approval. Retry in the web or desktop console."
+            )
         if set(prompt.allowed_decisions) != {"approve", "deny"}:
             raise SafeToolError(f"Plugin {plugin} must allow both approval and denial.")
         queue = get_approval_queue()
@@ -66,7 +70,9 @@ async def check_plugin_approvals(
             ttl=timeout,
         )
         try:
-            approved = await wait_outside_tool_slot(queue.wait(approval_id, timeout=timeout))
+            approved = await wait_outside_tool_slot(
+                queue.wait(approval_id, timeout=timeout), pause_timeout=True
+            )
             if not approved:
                 raise SafeToolError(f"Plugin {plugin} approval denied or expired.")
             queue.consume(approval_id)

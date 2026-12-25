@@ -310,7 +310,7 @@ class _Admission:
     turns: _ExclusiveTurns | None = None
     # The running call's own timeout. It is paused while the call queues to
     # be admitted again (a queued call is not timed, as before its first
-    # admission); the time spent waiting for the approval itself does count.
+    # admission). Only separately bounded prompts opt out of the call timer.
     timeout_scope: asyncio.Timeout | None = None
     # Seconds left in the batch; a call admitted again with none left times
     # out without running, like a call still queued at the deadline.
@@ -377,7 +377,17 @@ class _Admission:
             self.skipped_for_steering = True
             raise SkippedForSteering
 
-    async def wait_outside[T](self, awaitable: Awaitable[T]) -> T:
+    def _pause_timeout(self) -> float | None:
+        scope = self.timeout_scope
+        if scope is None or (when := scope.when()) is None:
+            return None
+        remaining = max(0.0, when - asyncio.get_running_loop().time())
+        scope.reschedule(None)
+        return remaining
+
+    async def wait_outside[T](self, awaitable: Awaitable[T], *, pause_timeout: bool = False) -> T:
+        # The executor still cancels the entire batch at its deadline.
+        remaining = self._pause_timeout() if pause_timeout else None
         self.yielded = True
         self.release()
         try:
@@ -389,13 +399,13 @@ class _Admission:
             # Nothing is held; the call's own cleanup releases nothing more.
             raise
         except BaseException:
-            await self._readmit()
+            await self._readmit(remaining)
             raise
-        await self._readmit()
+        await self._readmit(remaining)
         self._pass_turn_checkpoint()
         return result
 
-    async def _readmit(self) -> None:
+    async def _readmit(self, left: float | None = None) -> None:
         # Queue again; the call runs its tool only once it is admitted under
         # its own policy again. An exclusive first run goes back to its place
         # in emission order and is admitted only in its turn; anything else
@@ -403,10 +413,8 @@ class _Admission:
         # resumes with the time it had left, capped by the batch.
         loop = asyncio.get_running_loop()
         scope = self.timeout_scope
-        when = scope.when() if scope is not None else None
-        left = None if when is None else max(0.0, when - loop.time())
-        if scope is not None and when is not None:
-            scope.reschedule(None)
+        if left is None:
+            left = self._pause_timeout()
         self.slot = self.gate.reserve(
             exclusive=self.exclusive,
             order=self.order if self.exclusive else None,

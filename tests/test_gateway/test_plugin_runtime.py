@@ -636,7 +636,9 @@ _CHANNEL = """
     import asyncio
     from unittest.mock import AsyncMock
     from agentos.channels.types import ManagedChannel
+    from agentos.channels._util import ChannelAccessPolicy
     adapter = AsyncMock(spec=ManagedChannel)
+    adapter.policy=ChannelAccessPolicy(dm_allowed=False,group_allowed=False)
     adapter.receive.side_effect = asyncio.Event().wait
     register.adapter = adapter
     api.register_channel("inbox", adapter)
@@ -785,3 +787,60 @@ async def test_invalid_or_unattended_plugin_prompt_fails_closed(tmp_path, monkey
     result = await handler(ToolCall(tool_use_id="t1", tool_name="plugin_demo_hello", arguments={}))
     assert result.is_error and "Plugin demo" in result.content
     assert "sensitive detail" not in result.content
+
+
+async def test_channel_requires_an_explicit_admission_policy(tmp_path, monkeypatch):
+    source = _CHANNEL.replace("    register.adapter = adapter", "    del adapter.policy")
+    _install(tmp_path, monkeypatch, {"demo": _HELLO + source})
+    registry = ToolRegistry()
+    activate_plugins(["demo"], registry)
+    assert "ChannelAccessPolicy" in (await _rows())["demo"]["error"]
+    assert not registry.list_names()
+    assert not plugin_runtime.plugin_channels(registry)
+
+
+async def test_stop_failure_does_not_strand_later_channels(tmp_path, monkeypatch):
+    from agentos.channels.manager import ChannelManager
+
+    _install(tmp_path, monkeypatch, {"first": _HELLO + _CHANNEL, "last": _HELLO + _CHANNEL})
+    registry = ToolRegistry()
+    activate_plugins(["first", "last"], registry)
+    adapters = plugin_runtime.plugin_channels(registry)
+    manager = ChannelManager.from_config(
+        [], turn_runner=None, session_manager=None, plugin_channels=adapters
+    )
+    first, last = adapters.values()
+    first.stop.side_effect = RuntimeError("broken adapter")
+    await manager.stop_all()
+    first.stop.assert_awaited_once()
+    last.stop.assert_awaited_once()
+
+
+@pytest.mark.parametrize("surface", ["cli", "channel"])
+async def test_plugin_prompt_refuses_surfaces_without_inline_delivery(
+    tmp_path, monkeypatch, surface
+):
+    from agentos.application.approval_queue import ApprovalQueue
+    from agentos.tools.types import CallerKind
+
+    _install(tmp_path, monkeypatch, {"demo": _HELLO})
+    registry = ToolRegistry()
+    activate_plugins(["demo"], registry)
+    registry.plugin_hooks["demo"] = lambda *_: {
+        "require_approval": {"title": "Review", "description": "Check", "timeout_ms": 10}
+    }
+    queue = ApprovalQueue(db_path=str(tmp_path / "queue.db"))
+    monkeypatch.setattr("agentos.tools.plugin_approvals.get_approval_queue", lambda: queue)
+    ctx = ToolContext(
+        session_key="agent:main:hook",
+        caller_kind=CallerKind(surface),
+        owner_dm=surface == "channel",
+    )
+    try:
+        result = await build_tool_handler(registry, ctx)(
+            ToolCall(tool_use_id="t", tool_name="plugin_demo_hello", arguments={})
+        )
+        assert result.is_error and "web or desktop console" in result.content
+        assert not queue.list_pending()
+    finally:
+        queue.close()

@@ -532,7 +532,10 @@ class ChannelManager:
     async def stop_all(self) -> None:
         """Stop every managed channel (dispatch task + adapter)."""
         for name in list(self._channels):
-            await self.stop_channel(name)
+            try:
+                await self.stop_channel(name)
+            except Exception:  # noqa: BLE001 - one broken adapter must not strand the rest.
+                log.exception("channel.stop_failed", channel=name)
         await self._debounce_coordinator.cancel_all()
 
     async def stop_channel(self, name: str) -> None:
@@ -561,9 +564,11 @@ class ChannelManager:
         if in_flight is not None:
             await in_flight.cancel_all()
         adapter = self._channels.get(name)
-        if adapter:
-            await adapter.stop()
-        self._unregister_tool_channel(name, adapter)
+        try:
+            if adapter:
+                await adapter.stop()
+        finally:
+            self._unregister_tool_channel(name, adapter)
 
     async def restart_channel(self, name: str) -> None:
         """Stop then re-start a single channel.

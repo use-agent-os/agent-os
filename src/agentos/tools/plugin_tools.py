@@ -78,6 +78,7 @@ class PluginTools:
         self.before = handler
 
     def add_channel(self, name: str, adapter: ManagedChannel) -> str:
+        from agentos.channels._util import ChannelAccessPolicy
         from agentos.channels.types import ManagedChannel
 
         if not self._open:
@@ -96,6 +97,15 @@ class PluginTools:
             )
         ):
             self.refuse("expected an async ManagedChannel instance")
+        evaluator = getattr(adapter, "evaluate_access", None)
+        if evaluator is not None and (
+            not callable(evaluator) or inspect.iscoroutinefunction(evaluator)
+        ):
+            self.refuse("expected a synchronous evaluate_access")
+        if evaluator is None and not isinstance(
+            getattr(adapter, "policy", None), ChannelAccessPolicy
+        ):
+            self.refuse("expected a ChannelAccessPolicy or evaluate_access")
         if hasattr(adapter, "create_webhook_route"):
             self.refuse("plugin channels cannot install webhook routes")
         self.channels[full] = adapter
