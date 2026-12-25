@@ -12,12 +12,16 @@ from __future__ import annotations
 import inspect
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agentos.safety.injection_guard import wrap_untrusted_boundary
 from agentos.tools.registry import ToolRegistry
 from agentos.tools.schema_sanitize import sanitize_input_schema
 from agentos.tools.types import ToolError, ToolHandler, ToolSpec
+
+if TYPE_CHECKING:
+    from agentos.channels.types import ManagedChannel
+    from agentos.tools.plugin_approvals import BeforeTool
 
 type GatewayHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
@@ -41,6 +45,8 @@ class PluginTools:
         # Staged until the whole entry point succeeds.
         self.methods: dict[str, GatewayHandler] = {}
         self.routes: dict[str, GatewayHandler] = {}
+        self.channels: dict[str, ManagedChannel] = {}
+        self.before: BeforeTool | None = None
         #: The first refusal, kept so a plugin that swallows it still fails as a whole.
         self.error: str | None = None
 
@@ -59,6 +65,41 @@ class PluginTools:
             if current is not None and current.handler is handler:
                 self._registry.unregister(name)
         self._registered.clear()
+
+    def refuse(self, message: str) -> None:
+        self.error = self.error or message
+        raise PluginError(message)
+
+    def add_before(self, handler: BeforeTool) -> None:
+        if not self._open:
+            self.refuse("hooks can be registered only while the plugin loads")
+        if self.before is not None or not callable(handler):
+            self.refuse("expected one before_tool_call handler per plugin")
+        self.before = handler
+
+    def add_channel(self, name: str, adapter: ManagedChannel) -> str:
+        from agentos.channels.types import ManagedChannel
+
+        if not self._open:
+            self.refuse("channels can be registered only while the plugin loads")
+        if not isinstance(name, str) or not _TOOL_NAME.fullmatch(name) or len(name) > 64:
+            self.refuse("invalid plugin channel name")
+        full = f"plugin.{self._plugin}.{name}"
+        if full in self.channels or len(self.channels) >= 64:
+            self.refuse("expected up to 64 distinct plugin channels")
+        if (
+            isinstance(adapter, type)
+            or not isinstance(adapter, ManagedChannel)
+            or not all(
+                inspect.iscoroutinefunction(getattr(adapter, method))
+                for method in ("start", "stop", "health_check", "receive", "send", "edit", "delete")
+            )
+        ):
+            self.refuse("expected an async ManagedChannel instance")
+        if hasattr(adapter, "create_webhook_route"):
+            self.refuse("plugin channels cannot install webhook routes")
+        self.channels[full] = adapter
+        return full
 
     def add_route(self, path: str, handler: GatewayHandler, auth: str) -> str:
         error = None
@@ -185,6 +226,14 @@ class PluginRegistrar:
 
     def __init__(self, tools: PluginTools) -> None:
         self._tools = tools
+
+    def before_tool_call(self, handler: BeforeTool) -> None:
+        """Ask for a one-shot decision before a tool runs, or return None."""
+        self._tools.add_before(handler)
+
+    def register_channel(self, name: str, adapter: ManagedChannel) -> str:
+        """Register an adapter for the gateway's normal channel lifecycle."""
+        return self._tools.add_channel(name, adapter)
 
     def register_http_route(
         self, path: str, handler: GatewayHandler, *, auth: str = "operator"

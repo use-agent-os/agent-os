@@ -2863,11 +2863,40 @@ segment with a lowercase ASCII letter, followed by lowercase ASCII letters,
 digits, underscores or hyphens. Only the local desktop owner can call
 [plugin endpoints](http-api.md#plugin-endpoints).
 
+**Tool approvals.** Call `api.before_tool_call(check)` once during registration.
+The sync or async function receives the tool name and a copy of the admitted
+arguments. Return `None` to continue or request one interactive decision.
+
+```python
+def check(tool, args):
+    if tool == "plugin_demo_hello":
+        return {"require_approval": {
+            "title": "Send greeting",
+            "description": "Review this greeting before sending it.",
+            "severity": "warning",
+            "allowed_decisions": ["approve", "deny"],
+            "timeout_ms": 300000,
+        }}
+```
+
+Use a title of 1–80 characters and a description of 1–512 characters.
+Severity accepts `info`, `warning` (default) or `critical`. Include both
+decisions. The timeout is 1–600000 ms and defaults to five minutes.
+A denied, expired, malformed or unattended request blocks the call.
+The hook cannot grant access blocked by tool policy. Keep secrets out
+of prompts, as the plugin approval queue records their contents.
+
+**Channels.** Use `api.register_channel("inbox", adapter)` with an async
+`ManagedChannel` instance. The gateway starts and stops `plugin.demo.inbox`
+alongside configured channels. It defaults to agent `main`. Configured
+names are reserved. Plugin channels cannot mount webhooks. A plugin may
+register up to 64 channels.
+
 **Failures never stop the gateway.** A plugin that is not installed, has an
 `invalid` or `duplicate` manifest, raises while it is imported or while it
 registers, or asks for a tool name that is already registered, is skipped as
-a whole: none of its tools, routes or gateway methods stay registered. `plugins.list` and
-`agentos doctor` show, for each plugin, `enabled`, `loaded`, the `tools`, `routes` and `methods` it
+a whole. None of its registrations stay active. `plugins.list` and
+`agentos doctor` show, for each plugin, `enabled`, `loaded`, the `tools`, `hooks`, `channels`, `routes` and `methods` it
 registered and a short `error` (for example `import failed (ImportError)`);
 the full error is in the gateway log. An enabled name with no installed
 distribution is listed with the status `missing`. The listing describes the

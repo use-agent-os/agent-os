@@ -682,6 +682,8 @@ def _render_report(report: dict[str, Any]) -> None:
                 *plugin.get("tools", []),
                 *plugin.get("methods", []),
                 *plugin.get("routes", []),
+                *plugin.get("channels", []),
+                *plugin.get("hooks", []),
             ]
             state += ", loaded: " + ", ".join(names)
         elif plugin.get("enabled"):

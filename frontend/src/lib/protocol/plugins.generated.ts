@@ -25,6 +25,8 @@ export type Plugin = {
   tools?: string[]
   methods?: string[]
   routes?: string[]
+  channels?: string[]
+  hooks?: string[]
   error?: string | null
 }
 

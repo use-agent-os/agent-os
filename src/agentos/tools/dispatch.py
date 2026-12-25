@@ -1034,6 +1034,12 @@ def build_tool_handler(
         artifact_start = len(effective_ctx.published_artifacts) if effective_ctx is not None else 0
         settled_result: ToolResult | None = None
         try:
+            if getattr(registry, "plugin_hooks", None):
+                from agentos.tools.plugin_approvals import check_plugin_approvals
+
+                await check_plugin_approvals(
+                    registry.plugin_hooks, tool_call.tool_name, reservation.arguments, effective_ctx
+                )
             raw_result = await registered.handler(**reservation.arguments)
             await run_budget_tracker.commit_tool_result(reservation, raw_result)
         except asyncio.CancelledError as exc:

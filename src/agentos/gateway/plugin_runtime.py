@@ -15,6 +15,7 @@ from weakref import WeakKeyDictionary
 
 import structlog
 
+from agentos.channels.types import ManagedChannel
 from agentos.gateway.plugin_discovery import PLUGIN_NAME, discover_plugins
 from agentos.tools.plugin_tools import GatewayHandler, PluginError, PluginRegistrar, PluginTools
 from agentos.tools.registry import ToolRegistry
@@ -34,6 +35,13 @@ _results: dict[str, dict[str, Any]] = {}
 # tool registry is built in the same process as a gateway.
 _methods: WeakKeyDictionary[ToolRegistry, dict[str, GatewayHandler]] = WeakKeyDictionary()
 _routes: WeakKeyDictionary[ToolRegistry, dict[str, GatewayHandler]] = WeakKeyDictionary()
+
+
+_channels: WeakKeyDictionary[ToolRegistry, dict[str, ManagedChannel]] = WeakKeyDictionary()
+
+
+def plugin_channels(registry: ToolRegistry | None) -> dict[str, ManagedChannel]:
+    return dict(_channels.get(registry, {})) if isinstance(registry, ToolRegistry) else {}
 
 
 def http_route(registry: ToolRegistry | None, path: str) -> GatewayHandler | None:
@@ -66,7 +74,9 @@ def _load(entry: metadata.EntryPoint, tools: PluginTools) -> str | None:
     return tools.error
 
 
-def activate_plugins(enabled: Iterable[str], registry: ToolRegistry) -> None:
+def activate_plugins(
+    enabled: Iterable[str], registry: ToolRegistry, *, reserved_channels: Iterable[str] = ()
+) -> None:
     """Load each plugin in *enabled* into *registry*; all or nothing per plugin.
 
     A plugin that is not installed, has a bad or duplicated manifest, raises,
@@ -76,6 +86,9 @@ def activate_plugins(enabled: Iterable[str], registry: ToolRegistry) -> None:
     _results.clear()
     _methods[registry] = {}
     _routes[registry] = {}
+    _channels[registry] = {}
+    registry.plugin_hooks.clear()
+    reserved = set(reserved_channels)
     names = [name for name in dict.fromkeys(enabled) if PLUGIN_NAME.fullmatch(name)]
     if not names:
         return
@@ -86,8 +99,16 @@ def activate_plugins(enabled: Iterable[str], registry: ToolRegistry) -> None:
         error = _NOT_LOADABLE.get(status.get(name, "missing"))
         if error is None:
             error = _load(entries[name], tools)
+            if error is None and reserved.intersection(tools.channels):
+                error = "channel name reserved by gateway configuration"
         if error is None:
             _results[name] = {"loaded": True, "tools": tools.names}
+            if tools.before is not None:
+                registry.plugin_hooks[name] = tools.before
+                _results[name]["hooks"] = ["before_tool_call"]
+            if tools.channels:
+                _channels[registry].update(tools.channels)
+                _results[name]["channels"] = sorted(tools.channels)
             if tools.routes:
                 _routes[registry].update(tools.routes)
                 _results[name]["routes"] = sorted(tools.routes)
@@ -119,4 +140,7 @@ def reset() -> None:
     """Forget what was loaded (tests)."""
     _methods.clear()
     _routes.clear()
+    for registry in list(_channels):
+        registry.plugin_hooks.clear()
+    _channels.clear()
     _results.clear()

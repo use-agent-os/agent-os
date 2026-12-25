@@ -42,6 +42,8 @@ def approval_once_only(namespace: str, params: Any) -> bool:
     The queue ignores both for such a prompt, and ``onceOnly`` tells the
     clients not to offer them.
     """
+    if namespace == "plugin" and isinstance(params, dict) and params.get("source") == "plugin_hook":
+        return True
     if namespace in ONCE_ONLY_NAMESPACES or approval_requested_via_rpc(params):
         return True
     return isinstance(params, dict) and params.get("source") == REPOSITORY_COMMAND_SOURCE
@@ -100,7 +102,10 @@ def approval_needs_a_person(params: Any) -> bool:
     """
     if not isinstance(params, dict):
         return False
-    return params.get("signing") is True or params.get("source") == REPOSITORY_COMMAND_SOURCE
+    return params.get("signing") is True or params.get("source") in (
+        REPOSITORY_COMMAND_SOURCE,
+        "plugin_hook",
+    )
 
 
 def approval_gate_refusal(

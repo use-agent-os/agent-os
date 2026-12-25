@@ -347,10 +347,16 @@ async def test_registrar_stops_working_once_the_entry_point_returns(
     api = sys.modules["plg_demo"].register.api
 
     assert [name for name in dir(api) if not name.startswith("_")] == [
+        "before_tool_call",
+        "register_channel",
         "register_gateway_method",
         "register_http_route",
         "register_tool",
     ]
+    with pytest.raises(PluginError, match="only while the plugin loads"):
+        api.before_tool_call(_core)
+    with pytest.raises(PluginError, match="only while the plugin loads"):
+        api.register_channel("late", object())
     with pytest.raises(PluginError, match="only while the plugin loads"):
         api.register_gateway_method("late", _core)
     with pytest.raises(PluginError, match="only while the plugin loads"):
@@ -624,3 +630,158 @@ async def test_bad_route_rolls_back_the_plugin(
     assert registry.list_names() == []
     assert plugin_runtime.http_route(registry, "/api/v1/plugins/demo/hello") is None
     assert not (await _rows())["demo"]["loaded"]
+
+
+_CHANNEL = """
+    import asyncio
+    from unittest.mock import AsyncMock
+    from agentos.channels.types import ManagedChannel
+    adapter = AsyncMock(spec=ManagedChannel)
+    adapter.receive.side_effect = asyncio.Event().wait
+    register.adapter = adapter
+    api.register_channel("inbox", adapter)
+    api.before_tool_call(lambda name, args: None)
+"""
+
+
+async def test_channel_uses_manager_lifecycle(tmp_path, monkeypatch):
+    from agentos.channels.manager import ChannelManager
+
+    _install(tmp_path, monkeypatch, {"demo": _HELLO + _CHANNEL})
+    registry = ToolRegistry()
+    activate_plugins(["demo"], registry)
+    adapters = plugin_runtime.plugin_channels(registry)
+    name = "plugin.demo.inbox"
+    assert list(adapters) == [name]
+    assert not plugin_runtime.plugin_channels(ToolRegistry())
+    row = (await _rows())["demo"]
+    assert row["channels"] == [name]
+    assert row["hooks"] == ["before_tool_call"]
+    manager = ChannelManager.from_config(
+        [], turn_runner=None, session_manager=None, plugin_channels=adapters
+    )
+    adapter = sys.modules["plg_demo"].register.adapter
+    assert manager.get(name) is adapter
+    try:
+        assert await manager.start_all() == {name: True}
+        adapter.start.assert_awaited_once()
+    finally:
+        await manager.stop_all()
+    adapter.stop.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "",
+        "    api.before_tool_call(hello)",
+        '    api.register_channel("extra", object())',
+        '    api.register_channel("inbox", adapter)',
+    ],
+)
+async def test_channel_collision_or_bad_registration_rolls_back_everything(
+    tmp_path, monkeypatch, extra
+):
+    _install(tmp_path, monkeypatch, {"demo": _HELLO + _CHANNEL + extra})
+    registry = ToolRegistry()
+    activate_plugins(["demo"], registry, reserved_channels=[] if extra else ["plugin.demo.inbox"])
+    assert (await _rows())["demo"]["error"]
+    assert not registry.plugin_hooks
+    assert not registry.list_names()
+    assert not plugin_runtime.plugin_channels(registry)
+
+
+@pytest.mark.parametrize("decision", ["approve", "deny", "expire", "cancel"])
+async def test_plugin_hook_one_shot(tmp_path, monkeypatch, decision):
+    import asyncio
+
+    from agentos.application.approval_queue import ApprovalQueue
+
+    source = (
+        _HELLO
+        + """
+    async def check(tool, args):
+        assert tool == "plugin_demo_hello"
+        args["name"] = "changed"
+        return {"require_approval":{"title":"Review", "description":"Confirm greeting",
+            "severity":"critical", "timeout_ms":600000}}
+    api.before_tool_call(check)
+"""
+    )
+    _install(tmp_path, monkeypatch, {"demo": source})
+    registry = ToolRegistry()
+    activate_plugins(["demo"], registry)
+    queue = ApprovalQueue(db_path=str(tmp_path / "queue.db"))
+    monkeypatch.setattr("agentos.tools.plugin_approvals.get_approval_queue", lambda: queue)
+    ids = []
+
+    async def wait(approval_id, timeout):
+        ids.append(approval_id)
+        row = queue.get(approval_id)
+        from agentos.application.approval_events import approval_needs_a_person, approval_once_only
+
+        assert approval_once_only(row.namespace, row.params)
+        assert approval_needs_a_person(row.params)
+        assert row.namespace == "plugin" and timeout == 600
+        assert row.params["permissions"]["severity"] == "critical"
+        assert row.params["sessionKey"] == "agent:main:hook"
+        assert "Ana" not in str(row.params)
+        if decision == "cancel":
+            raise asyncio.CancelledError
+        if decision == "expire":
+            return False
+        queue.resolve(approval_id, decision == "approve")
+        return decision == "approve"
+
+    monkeypatch.setattr(queue, "wait", wait)
+    handler = build_tool_handler(registry, ToolContext(session_key="agent:main:hook"))
+    call = ToolCall(tool_use_id="t1", tool_name="plugin_demo_hello", arguments={"name": "Ana"})
+    try:
+        if decision == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await handler(call)
+        else:
+            result = await handler(call)
+            assert result.is_error == (decision != "approve")
+            assert ("hi Ana" in result.content) == (decision == "approve")
+        assert len(ids) == 1 and queue.get(ids[0]).resolved
+        assert queue.get(ids[0]).consumed == (decision == "approve")
+    finally:
+        queue.close()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"title": "x" * 81},
+        {"description": "x" * 513},
+        {"timeout_ms": 600001},
+        {"timeout_ms": True},
+        {"allowed_decisions": ["always"]},
+        {"severity": "bad"},
+        None,
+        {},
+    ],
+)
+async def test_invalid_or_unattended_plugin_prompt_fails_closed(tmp_path, monkeypatch, bad):
+    from agentos.tools.types import InteractionMode
+
+    _install(
+        tmp_path, monkeypatch, {"demo": _HELLO + "    api.before_tool_call(lambda tool,args:None)"}
+    )
+    registry = ToolRegistry()
+    activate_plugins(["demo"], registry)
+
+    def hook(tool, args):
+        if bad is None:
+            raise RuntimeError("sensitive detail")
+        return {"require_approval": {"title": "title", "description": "why", **bad}}
+
+    registry.plugin_hooks["demo"] = hook
+    mode = InteractionMode.UNATTENDED if bad == {} else InteractionMode.INTERACTIVE
+    handler = build_tool_handler(
+        registry, ToolContext(session_key="agent:main:hook", interaction_mode=mode)
+    )
+    result = await handler(ToolCall(tool_use_id="t1", tool_name="plugin_demo_hello", arguments={}))
+    assert result.is_error and "Plugin demo" in result.content
+    assert "sensitive detail" not in result.content
