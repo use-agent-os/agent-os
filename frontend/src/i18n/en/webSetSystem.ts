@@ -53,6 +53,8 @@ export const webSetSystem = defineNamespace('webSetSystem', {
   gatewayConnecting: 'Connecting…',
   gatewayDisconnected: 'Offline',
   gatewayUrl: 'WebSocket URL',
+  switchedGateway:
+    'Limited mode. Open the connected gateway’s own console for its auth mode, artifact previews, MCP sign-in, elevated mode and uploads over 2 MB.',
   gatewayAuth: 'Auth mode',
   consoleVersion: 'Console version',
   gatewayVersion: 'Gateway version',

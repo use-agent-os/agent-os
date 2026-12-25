@@ -48,6 +48,8 @@ _TASK_STATES = {
     "failed": "failed",
     "timeout": "failed",
     "abandoned": "failed",
+    # A refused turn (a request hook's veto) did not finish its work.
+    "blocked": "failed",
     "cancelled": "cancelled",
 }
 #: Session row status -> state, for a child without any task row.

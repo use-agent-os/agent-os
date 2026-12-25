@@ -177,6 +177,7 @@ export type RunStatus =
   | 'failed'
   | 'timeout'
   | 'cancelled'
+  | 'blocked'
 
 /** The source a run status is derived from. */
 export interface RunStatusSource {
@@ -206,6 +207,7 @@ export function runStatusLabel(status: string): string {
     failed: t('chat.runFailed'),
     timeout: t('chat.runTimeout'),
     cancelled: t('chat.runCancelled'),
+    blocked: t('chat.runBlocked'),
     idle: t('chat.runIdle'),
   }
   return labels[status] || t('chat.runIdle')
@@ -227,6 +229,7 @@ export function normalizeRunStatus(status: unknown): RunStatus {
       'failed',
       'timeout',
       'cancelled',
+      'blocked',
     ].includes(value)
   ) {
     return value as RunStatus
@@ -247,6 +250,7 @@ export function runStatusChipClass(status: string): string {
     interrupted: 'chip-warn',
     failed: 'chip-danger',
     timeout: 'chip-warn',
+    blocked: 'chip-warn',
   }
   return map[status] || ''
 }
@@ -280,7 +284,7 @@ export function sessionChangeIsTerminal(payload: RunStatusSource | null | undefi
   const lifecycle = String(source.status || '').toLowerCase()
   if (['done', 'failed', 'killed', 'timeout'].includes(lifecycle)) return true
   const runStatus = normalizeRunStatus(source.run_status || source.runStatus)
-  return ['failed', 'timeout', 'cancelled', 'interrupted'].includes(runStatus)
+  return ['failed', 'timeout', 'cancelled', 'interrupted', 'blocked'].includes(runStatus)
 }
 
 /** — only unexpected replay gaps warrant a user-facing warning. */

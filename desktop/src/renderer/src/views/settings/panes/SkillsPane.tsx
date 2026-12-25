@@ -20,7 +20,6 @@ const SOURCES: readonly { brand: PartnerBrand | 'community'; hint: MessageKey }[
   { brand: 'robinhood', hint: 'skills.source.robinhood.hint' },
   { brand: 'bankr', hint: 'skills.source.partner.hint' },
   { brand: 'aeon', hint: 'skills.source.partner.hint' },
-  { brand: 'capminal', hint: 'skills.source.partner.hint' },
   { brand: 'community', hint: 'skills.source.community.hint' },
 ]
 

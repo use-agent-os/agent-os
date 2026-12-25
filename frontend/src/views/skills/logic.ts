@@ -721,14 +721,10 @@ export function filterRegistry(
 }
 
 /** — the empty message for a registry group + query. */
-export function registryEmptyMessage(
-  group: 'bankr' | 'capminal' | 'aeon' | 'community',
-  query: string,
-): string {
+export function registryEmptyMessage(group: 'bankr' | 'aeon' | 'community', query: string): string {
   const q = (query || '').trim()
   if (q) return t('skills.registryEmptyMatch', { query: q })
   if (group === 'bankr') return t('skills.registryEmptyBankr')
-  if (group === 'capminal') return t('skills.registryEmptyCapminal')
   if (group === 'aeon') return t('skills.registryEmptyAeon')
   return t('skills.registryEmptyCommunity')
 }

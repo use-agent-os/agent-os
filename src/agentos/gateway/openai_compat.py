@@ -16,6 +16,13 @@ endpoint") can then drive an AgentOS agent with the gateway token.
   with this gateway's own secret (:func:`user_hash_key`; the raw value is
   never part of a key, and a guess cannot be checked against it without the
   secret); else a throwaway session deleted once the request ends.
+* Provider model: the ``X-AgentOS-Model`` header names the provider model
+  for this request's turn, ahead of the agent's own and the Pilot Router. It
+  must be one the active provider (``llm.provider``) lists, the check
+  ``router.hold.set`` makes for a model named in a chat; anything else is
+  ``400`` before a session or a turn exists. It is never written on the
+  session, so the next request, a wake and a subagent run on the agent's
+  model again. The answer's ``model`` stays the agent the client named.
 * Parameters: ``n > 1``, a JSON ``response_format``, ``tools`` / ``functions``
   / ``tool_choice`` / ``function_call`` and ``logprobs`` change what the answer is, so they are
   ``400`` rather than silently not honoured (:func:`check_supported_params`).
@@ -83,6 +90,8 @@ COMPLETIONS_PATH = "/v1/chat/completions"
 #: ``model`` for the default agent; ``agentos/<agent_id>`` for any other.
 MODEL_PREFIX = "agentos"
 SESSION_KEY_HEADER = "x-agentos-session-key"
+#: Names the provider model for this request's turn (:func:`model_override_for`).
+MODEL_HEADER = "x-agentos-model"
 #: How long a request waits for its turn before giving up and cancelling it.
 TURN_TIMEOUT_S = 900.0
 #: Between retries of a throwaway session's delete that failed.
@@ -136,6 +145,7 @@ _USER_KEY_BYTES = 32
 
 _AGENT_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 _MAX_SESSION_KEY_CHARS = 256
+_MAX_MODEL_CHARS = 200
 _MAX_USER_CHARS = 512
 _TEXT_PART_TYPES = frozenset({"text", "input_text"})
 _INSTRUCTION_ROLES = frozenset({"system", "developer"})
@@ -384,6 +394,54 @@ def _invalid_session_key(own: str) -> OpenAIError:
         f"X-AgentOS-Session-Key must name a session this API keeps for the agent ({own}...)",
         openai_code="invalid_session_key",
     )
+
+
+def model_override_for(header: str | None) -> str | None:
+    """The provider model ``X-AgentOS-Model`` names, ``None`` without the header.
+
+    Only the shape is checked here; :func:`check_model_override` then asks
+    whether the active provider has it. An empty header is refused, never
+    read as "no override": the client asked for a model and named none.
+    """
+    if header is None:
+        return None
+    model = header.strip()
+    if (
+        not model
+        or len(model) > _MAX_MODEL_CHARS
+        or any(ch.isspace() or not ch.isprintable() for ch in model)
+    ):
+        raise OpenAIError(
+            400,
+            "X-AgentOS-Model must name one provider model: no spaces, at most "
+            f"{_MAX_MODEL_CHARS} characters",
+            openai_code="invalid_model_override",
+        )
+    return model
+
+
+async def check_model_override(ctx: Any, model: str) -> str:
+    """The active provider's id, or ``OpenAIError`` when it does not list *model*.
+
+    The check ``router.hold.set`` makes for a model named in a chat
+    (``rpc_router._resolve_named_model``): only the models of the one
+    provider every turn runs through (``llm.provider``) count, so the header
+    chooses among what the operator's provider already serves and cannot
+    reach another provider, endpoint or key. A list that cannot be read
+    confirms nothing, so the model is refused then too.
+    """
+    from agentos.gateway.rpc_models import active_provider_id, collect_models
+
+    provider = active_provider_id(ctx)
+    known = await collect_models(ctx, provider_filter=provider or None)
+    if not any(str(entry.get("id", "")) == model for entry in known):
+        raise OpenAIError(
+            400,
+            f"X-AgentOS-Model '{model[:80]}' is not a model of the gateway's provider"
+            + (f" ({provider})" if provider else ""),
+            openai_code="model_override_not_found",
+        )
+    return provider
 
 
 def _unsupported(param: str, message: str) -> OpenAIError:
@@ -822,6 +880,10 @@ def register_openai_compat_routes(
         return user_keys[0]
 
     app.state.openai_compat_boot_sweep = throwaways.boot_sweep
+    #: ``(provider, model)`` pairs the provider's list has confirmed: one
+    #: listing per model, not per request. Only names the provider itself
+    #: lists get in, so it is bounded by that list.
+    confirmed_models: set[tuple[str, str]] = set()
 
     def admit(request: Request) -> Any:
         """The caller's context, or ``OpenAIError`` when it may not use the endpoints."""
@@ -946,8 +1008,19 @@ def register_openai_compat_routes(
             user_key=user_key,
         )
         message = build_turn_message(body.get("messages"), stateful=not stateless)
+        model_override = model_override_for(request.headers.get(MODEL_HEADER))
+        # Check on every request, even if the provider confirmed the id before a reload.
+        allowed = config.gateway.http.model_override_allowlist
+        if model_override is not None and allowed is not None and model_override not in allowed:
+            raise OpenAIError(
+                403,
+                "X-AgentOS-Model is not allowed for this model",
+                type_="permission_error",
+                openai_code="model_override_denied",
+            )
 
         from agentos.gateway.agent_surface import AgentBinding
+        from agentos.gateway.rpc_models import active_provider_id
 
         # Never the operator's turn, whatever the caller proved.
         turn_ctx = rpc_ctx(
@@ -956,6 +1029,13 @@ def register_openai_compat_routes(
         )
         if turn_ctx.session_manager is None or turn_ctx.task_runtime is None:
             raise OpenAIError(503, "The gateway cannot run turns right now", type_="server_error")
+        if (
+            model_override is not None
+            and (active_provider_id(turn_ctx), model_override) not in confirmed_models
+        ):
+            # Before the session, the turn or a streamed header exists.
+            provider = await check_model_override(turn_ctx, model_override)
+            confirmed_models.add((provider, model_override))
         headers = {} if stateless else {"X-AgentOS-Session-Key": session_key}
         events = _TurnEvents(stream=stream)
         task_id: str | None = None
@@ -975,6 +1055,7 @@ def register_openai_compat_routes(
                 events,
                 stateless=stateless,
                 turn_key=turn_key,
+                model_override=model_override,
             )
             if stream is not None:
                 stream.start(task_id, str(model).strip(), headers)
@@ -1007,6 +1088,7 @@ def register_openai_compat_routes(
             agent_id=agent_id,
             stateless=stateless,
             task_id=task_id,
+            model_override=model_override,
         )
         return JSONResponse(payload, headers=headers)
 
@@ -1019,6 +1101,7 @@ def register_openai_compat_routes(
         *,
         stateless: bool,
         turn_key: str,
+        model_override: str | None = None,
     ) -> str:
         from agentos.chat.conversation import ChatSendRequest, sessions_send_params
         from agentos.chat.source import chat_source_metadata
@@ -1058,6 +1141,8 @@ def register_openai_compat_routes(
                 stream_event_sink=events,
                 authority=STATELESS_TURN_AUTHORITY if stateless else API_TURN_AUTHORITY,
                 api_turn=True,
+                # This turn only: the session's own model is left as it was.
+                model_override=model_override,
             )
         except OpenAIError:
             raise
@@ -1307,14 +1392,17 @@ __all__ = [
     "API_TURN_AUTHORITY",
     "COMPLETIONS_PATH",
     "MODELS_PATH",
+    "MODEL_HEADER",
     "MODEL_PREFIX",
     "STATELESS_TURN_AUTHORITY",
     "OpenAIError",
     "SESSION_KEY_HEADER",
     "agent_id_for_model",
     "build_turn_message",
+    "check_model_override",
     "check_supported_params",
     "enabled_agent_ids",
+    "model_override_for",
     "public_error_text",
     "read_bounded_body",
     "register_openai_compat_routes",

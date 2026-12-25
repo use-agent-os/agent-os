@@ -434,6 +434,18 @@
                 "default": null,
                 "title": "Split From"
               },
+              "idempotency_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Idempotency Key"
+              },
               "placeholder": {
                 "anyOf": [
                   {
@@ -857,6 +869,18 @@
                 ],
                 "default": null,
                 "title": "Split From"
+              },
+              "idempotency_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Idempotency Key"
               },
               "placeholder": {
                 "anyOf": [

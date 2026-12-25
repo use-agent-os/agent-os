@@ -2134,6 +2134,26 @@ allow = []                        # tools lifted off POST /api/v1/tools/invoke's
 
 All three are read per request: no restart.
 
+## Plugins
+
+```toml
+[plugins]
+enabled = []                      # names of installed plugins to load at boot
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `plugins.enabled` | `[]` | Installed plugins (entry point group `agentos.plugins`) the gateway imports at boot and lets register tools and owner-only gateway methods. Empty: plugins are only listed by `agentos doctor` and `plugins.list`, and no plugin code is imported. |
+
+Enabling a plugin runs its code inside the gateway process with the gateway's
+authority, outside the sandbox and the approval gates, so list only plugins
+you trust like AgentOS itself. `plugins` is an owner-only setting: an agent's
+connection cannot change it, and a file edit is held until
+`agentos config reload`. It is read at startup: restart the gateway to apply
+a change. A plugin that fails to load is skipped and reported, never fatal.
+See [Enabling a plugin](cli.md#enabling-a-plugin) for the entry point
+contract and how plugin tools are named and gated.
+
 ## Inbound Webhooks
 
 ```toml
@@ -2201,7 +2221,7 @@ event listing `hot` and `restartRequired` paths. Restart to apply those.
 `acp.agent_permission_modes`, `acp.owner_worktree_mode`, `acp.non_interactive_permissions`,
 `acp.agents`, `acp.allowed_agents`,
 `acp.allowed_cwds`, `acp.install_missing_adapters`, `gateway_control`, `mcp`,
-`skills.install_policy`, `browser.binary_path`, `browser.cdp_port`,
+`plugins`, `skills.install_policy`, `browser.binary_path`, `browser.cdp_port`,
 `browser.attach_confirmed`, `browser.allow_unsafe_evaluate`, `cors`,
 `control_ui.allowed_origins`, `gateway.bind`, `gateway.public_origin`,
 `gateway.http`, `state_dir` or `observability.otlp_*` is never applied from a file

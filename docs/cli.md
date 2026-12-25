@@ -28,6 +28,7 @@ available without `uv tool list` or `pip show`.
 | `agentos env` | Read or write `~/.agentos/.env` credentials (`list`/`get`/`set`/`import`/`unset`). |
 | `agentos gateway` | Run and manage the gateway server. |
 | `agentos console` | Print the web console's link; `--unlock` asks the running gateway for a single-use nonce (about two minutes) and carries only that in the link's fragment so the console can approve setup proposals; the browser it unlocks is remembered (30 days after its last use, never past 90 days after the unlock) so it needs no second unlock; `--unlock` never opens a browser (`--unlock --open` is refused: a browser's command line would expose the nonce): copy the printed link into your own browser. `--open` alone opens the plain link; `--lock-all` forgets every remembered browser (with the gateway stopped it deletes the stored proofs from the database instead). Local gateway and your own terminal only. |
+| `agentos nodes` | Inspect and decide on [node commands](remote-access.md#inspecting-connected-nodes). Use `list`, `describe NODE_ID`, `approve NODE_ID [--dangerous NAME] [--yes]`, `reject NODE_ID`, `approvals` or `remove DEVICE_ID`. Put `--json`, `--gateway-url` and `--config` before the subcommand. |
 | `agentos devices` | Paired devices, for a gateway with `[auth.devices] mode = "required"` (see [remote access](remote-access.md#paired-devices)). On the gateway's own machine, in your own terminal: `pair [--label NAME]` asks the vault password (and opens a vault that is not open yet with it, unless you locked it with `agentos wallet lock`) and prints a single-use code (8 characters, 120 seconds; a new code voids the last, and five wrong guesses from anywhere void the live one); `list`; `revoke DEVICE_ID` ends a device, closing its connections and sessions (works with the vault locked; `devices.revoke_not_persisted` means it is cut off now but the file could not be written, so it returns at the next restart until that is fixed); `reset` forgets every device (gateway stopped; asks the vault password). `pair`, `list` and `revoke` also work from a machine already paired with the gateway: `pair` then asks no password and is sent as a request signed with this machine's device key. On the machine being paired: `enroll --code CODE --gateway-url wss://… [--new-key]` makes this machine's P-256 key (`~/.agentos/wallets/cli-device.json`, 0600, never sent) and pairs its public half; it refuses a gateway on this same machine, and a key that is already paired, revoked or one too many is refused with its own error (`devices.already_paired`, `devices.key_revoked`, `devices.full`) without spending the code; `--new-key` pairs a new key, which is how a machine whose key was revoked pairs again; the key file is replaced only once the gateway has paired the new key, so a wrong or expired code leaves the old key and its pairings alone (after that, pairings with other gateways made with the old key are lost). The label given to `pair` is the device's name; `enroll` names it only when `pair` gave none. Once paired, every `agentos` command signs that gateway's connect challenge with the key, but only at the host it was paired at (the key file is not encrypted: anything running as you can read it), and signs the requests the gateway takes from a device only signed (approvals, key export, minting a pairing code; `device.signature_required` otherwise) by itself, without asking: a paired machine's key file is the whole proof. From a machine that is not paired, or was revoked, every other command fails with `DEVICE_NOT_PAIRED` and says how to pair. A browser pairs with a passkey instead, on the console's own screen, with the same code (needs an https `[gateway] public_origin`). `--json` on all but `reset`. |
 | `agentos chat` | Start interactive terminal chat. |
 | `agentos agent` | Run a single automation-friendly agent turn. |
@@ -43,7 +44,7 @@ available without `uv tool list` or `pip show`.
 | `agentos sandbox` | Inspect or change default sandbox posture. |
 | `agentos cron` | Manage scheduled AgentOS runs. |
 | `agentos flows` | List, inspect and run Image Flows (node-graph image workflows built in the desktop app): `list`, `show`, `nodes`, `models`, `run`, `runs`, `stop`. |
-| `agentos cost` | Inspect usage and estimated cost. |
+| `agentos cost` | Inspect usage and cost. |
 | `agentos cost savings` | Report what the Pilot Router saved against the priciest configured tier. |
 | `agentos usage quota` | Show the Claude Code and Codex subscription windows (5-hour, weekly). |
 | `agentos context` | Show the fixed per-request context cost and what each tool profile would cost. |
@@ -98,6 +99,10 @@ public_origin = "https://<the address you open>"` (or
 `control_ui.allowed_origins`); without it the gateway refuses to start and says
 so.
 See [Gateway → Host and Port](gateway.md#host-and-port).
+
+For the [OpenAI-compatible API](http-api.md), set `model_override_allowlist`
+in `[gateway.http]` to restrict `X-AgentOS-Model` to exact provider model IDs.
+Omit it to allow all listed models or use `[]` to disable header overrides.
 
 `agentos gateway status` (and `--json`) reports **both** the installed CLI
 version (`cliVersion`) and the running gateway's version (`gatewayVersion`);
@@ -1013,8 +1018,8 @@ agentos skills list --json
 agentos skills search pdf
 agentos skills view pdf-toolkit
 agentos skills install <skill-name>
-agentos skills install <skill-url> --source bankr
-agentos skills install <skill-url> --source aeon
+agentos skills install https://github.com/BankrBot/skills/tree/main/keldrin --source bankr
+agentos skills install https://github.com/aeonfun/diel-cloud/tree/main/skills/token-movers --source aeon
 agentos skills update --all
 agentos skills uninstall <skill-name>
 agentos skills publish <path-to-skill>
@@ -1943,6 +1948,9 @@ Read: [`features/memory.md`](features/memory.md)
 ```sh
 agentos agents list
 agentos agents add research --name Research --workspace /path/to/research --model gpt-5.4-mini --description "research agent"
+# Omit both flags to inherit gateway routing. --model alone uses the gateway provider.
+# An explicit provider requires a model and bypasses gateway routing and fallbacks.
+agentos agents add analyst --provider ollama --model qwen3:8b
 agentos agents add writer --skills summarize,docx   # offer only these skills ("" = none; default: all)
 agentos agents delete research -f
 agentos agents add ops --bind telegram:personal:group=-1001234567890   # add + bind
@@ -2057,6 +2065,7 @@ decide it with these RPCs. There is no CLI command for them yet.
 | `chat.lock` | `sessionKey` | the same object, `unlocked: false`: locks that chat for that browser's sign-in now; its next tool call asks again. Unsigned. `applies: false` from any other connection |
 | `chat.unlock.status` | `sessionKey` | the same object: whether that chat is unlocked for this browser's sign-in, and until when. `applies: false` from any other connection |
 | `devices.session.create` | none | `{session, expiresAt, header}`: a bearer session for the device whose key signed this connection, sent as `x-agentos-device-session` on HTTP requests |
+| `devices.session.revoke` | `deviceId?` | Run `agentos devices revoke-sessions DEVICE_ID` on the gateway host, or `agentos devices revoke-sessions` on the paired machine itself. `{deviceId, ended}`: ends every HTTP session of one paired device and leaves it paired; `ended` is how many sessions ended, `0` included. The owner on the gateway's own machine (as for `devices.pair.mint`, no password) names any paired device with `deviceId`. A paired device ends only its own, on a connection its key signed (`devices.proof_required` otherwise); it may omit `deviceId`, and any other device's id is refused with `devices.operator_required`. Refused to a browser session and to every agent binding. `devices.unknown` for a device that is not paired. A browser socket that came in on one of the ended sessions is closed, and the chats it unlocked lock again |
 | `operator.session.remember` | `label?` | `{proof, rememberedDays}`: mints a remembered proof for a console unlocked with the pasted secret; owner only |
 | `setup.proposals.revert` | `id` of an applied proposal | `{proposal, restartRequired}`: undoes it now by applying the inverse change, recorded as a proposal with `kind: "revert"` and `revertOf`; the original gets `revertedBy`. Refused with `setup.revert_conflict` (and `details.conflicts`, the paths) when the config changed since, `setup.not_revertable` (not applied, or itself an undo), `setup.already_reverted`. Owner only |
 | `setup.approvers.list` | none | `{codeChannels: [{channel, approvers}]}`: the channel entries that approve with a one-time code and who each may be given one (the console's code card; owner only) |
@@ -2507,7 +2516,10 @@ the command's own. Set `AGENTOS_LOG_LEVEL=debug` to see the debug-level events
 too (the gateway process keeps its own configured `log_level`, `DEBUG` by
 default, and `agentos chat` its `WARNING`).
 
-`agentos cost` aggregates and displays model usage and estimated cost reports from the gateway.
+`agentos cost` reports model usage and cost from the gateway. For each recorded
+call it uses a positive provider charge when available and the pricing-table
+estimate otherwise. The JSON breakdown keeps the original estimates in
+`estimatedCostUsd` and the provider charges in `billedCostUsd`.
 It reads the per-call usage history in `~/.agentos/state/usage.db`, so it
 reports usage recorded since the upgrade that introduced that file,
 one row per session and model (and tool or skill, when a call ran under one),
@@ -2769,3 +2781,134 @@ digits, underscores and hyphens up to 64 characters. Duplicate names are
 marked `duplicate`. Missing, unreadable, oversized (over 64 KiB) or
 mismatched manifests are marked `invalid`. The `discovered` status means
 the metadata matched. Discovery never imports or activates plugin code.
+
+### Enabling a plugin
+
+An installed plugin is only listed until you name it in `[plugins] enabled`
+and restart the gateway:
+
+```sh
+agentos config set plugins.enabled '["demo"]'   # replaces the whole list
+```
+
+**Trust model.** Enabling a plugin imports its package into the gateway
+process. Its code runs with the gateway's authority, outside the sandbox and
+the approval gates: it can read your config, credentials and wallets. Enable
+only plugins whose code you trust as much as AgentOS itself. `plugins` is an
+owner-only setting, so an agent's connection cannot change it and an edit of
+the config file is held until you run `agentos config reload` (see
+[Raw Config Editing](configuration.md#editing-the-file-while-the-gateway-runs)).
+
+**Entry point contract.** At boot, after every built-in and MCP tool is
+registered, the gateway calls each enabled plugin's entry point once with a
+registrar. To expose a tool, use `register_tool`.
+
+```python
+# demo/__init__.py, advertised as  demo = "demo:register"  in agentos.plugins
+async def hello(name: str = "you") -> str:
+    return f"hi {name}"
+
+def register(api):
+    api.register_tool(
+        "hello",
+        "Say hello.",
+        hello,
+        parameters={"name": {"type": "string"}},   # JSON Schema properties
+        required=[],
+    )
+```
+
+The entry point is a plain function. A handler is an async function that
+takes the declared parameters as keyword arguments and returns text. Tool
+names use lowercase letters, digits and underscores, and a plugin registers
+at most 64 tools, only while its entry point runs.
+
+**What a plugin tool may do.** The tool is registered as
+`plugin_<plugin>_<tool>` (hyphens in the plugin name become underscores),
+here `plugin_demo_hello`, so it can never take the name of a built-in tool.
+It goes through the same tool policy, argument checks, hooks and run budgets
+as every other tool: allow or deny it by that name in `[tools]` or an agent's
+tool policy. A plugin cannot mark its tool read-only, parallel or
+pre-approved, so `POST /api/v1/tools/invoke` refuses it unless
+`[tools.invoke] allow` names it, and scheduled jobs do not get it by default.
+Its output reaches the model quoted as untrusted content.
+
+**Gateway methods.** A plugin can also register an async handler that takes
+one JSON object and returns a JSON object.
+
+```python
+async def greet(params):
+    return {"greeting": "Hello " + params.get("name", "there")}
+
+def register(api):
+    api.register_gateway_method("greet", greet, surface="control")
+```
+
+With the `demo` plugin enabled, call the Control RPC `plugins.call` with
+`{"method":"demo.greet","params":{"name":"Ana"}}` to get
+`{"result":{"greeting":"Hello Ana"}}`. Omit `params` to pass an empty object.
+The local owner must use the desktop app that started the gateway or a
+local operator file or console proof. Agents and paired devices cannot call
+plugin methods. Only the `control` surface is supported. A plugin may
+register up to 64 methods. Each name starts with a lowercase ASCII letter
+and contains up to 64 lowercase ASCII letters, digits or underscores.
+The plugin prefix keeps these methods separate from built-in RPCs.
+
+**HTTP routes.** Add `api.register_http_route("/greet", greet, auth="operator")`
+inside the same entry point to accept JSON at `POST /api/v1/plugins/demo/greet`.
+The handler receives only the JSON object and returns a JSON object. The
+returned path always includes the plugin name. Up to 64 literal paths are
+allowed per plugin, each at most 128 characters. Start each slash-separated
+segment with a lowercase ASCII letter, followed by lowercase ASCII letters,
+digits, underscores or hyphens. Only the local desktop owner can call
+[plugin endpoints](http-api.md#plugin-endpoints).
+
+**Tool approvals.** Call `api.before_tool_call(check)` once during registration.
+The sync or async function receives the tool name and a copy of the admitted
+arguments. Return `None` to continue or request one interactive decision.
+
+```python
+def check(tool, args):
+    if tool == "plugin_demo_hello":
+        return {"require_approval": {
+            "title": "Send greeting",
+            "description": "Review this greeting before sending it.",
+            "severity": "warning",
+            "allowed_decisions": ["approve", "deny"],
+            "timeout_ms": 300000,
+        }}
+```
+
+Use a title of 1–80 characters and a description of 1–512 characters.
+Severity accepts `info`, `warning` (default) or `critical`. Include both
+decisions. The timeout is 1–600000 ms and defaults to five minutes.
+Approve a prompt in the web or desktop console. In terminal chat or a
+channel, including an owner DM, the call stops immediately and asks you to
+retry in a console. The prompt has its own timeout and leaves the remaining
+tool execution time intact. The batch deadline still applies.
+A denied, expired, malformed or unattended request blocks the call.
+A synchronous hook runs on the gateway event loop and blocks it until it
+returns. Use an async hook for work that waits on I/O.
+The hook cannot grant access blocked by tool policy. Keep secrets out
+of prompts, as the plugin approval queue records their contents.
+
+**Channels.** Use `api.register_channel("inbox", adapter)` with an async
+`ManagedChannel` instance. The gateway starts and stops `plugin.demo.inbox`
+alongside configured channels. It defaults to agent `main`. Configured
+names are reserved. Plugin channels cannot mount webhooks. A plugin may
+register up to 64 channels. Declare a `policy` of type `ChannelAccessPolicy`
+or a synchronous `evaluate_access` function on each adapter. Restrict direct
+messages to the intended senders. A default policy allows direct messages.
+
+**Failures never stop the gateway.** A plugin that is not installed, has an
+`invalid` or `duplicate` manifest, raises while it is imported or while it
+registers, or asks for a tool name that is already registered, is skipped as
+a whole. None of its registrations stay active. Calls run without that
+plugin's approval check. Check the loaded hooks before relying on them. `plugins.list` and
+`agentos doctor` show, for each plugin, `enabled`, `loaded`, the `tools`, `hooks`, `channels`, `routes` and `methods` it
+registered and a short `error` (for example `import failed (ImportError)`);
+the full error is in the gateway log. An enabled name with no installed
+distribution is listed with the status `missing`. The listing describes the
+running gateway, so a change of `plugins.enabled` shows after the restart.
+A run without a gateway (for example `agentos chat --standalone`) reads the
+config file itself and loads the plugins it enables.

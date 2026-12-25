@@ -172,6 +172,7 @@ class AgentRegistry:
         name: str | None = None,
         description: str | None = None,
         model: str | None = None,
+        provider: str | None = None,
         workspace: str | None = None,
         agent_dir: str | None = None,
         tools: dict[str, Any] | list[str] | str | None = None,
@@ -190,6 +191,7 @@ class AgentRegistry:
             name=(name or normalized).strip() or normalized,
             description=description or None,
             model=model or None,
+            provider=provider,
             workspace=workspace or None,
             agent_dir=agent_dir or None,
             tools=tools,
@@ -234,6 +236,7 @@ class AgentRegistry:
             "name",
             "description",
             "model",
+            "provider",
             "workspace",
             "agent_dir",
             "tools",
@@ -252,7 +255,9 @@ class AgentRegistry:
             updates["subagents"] = _subagents_value(fields["subagents"])
         if not updates:
             raise ValueError("No fields to update")
-        next_entry = entry.model_copy(update=updates)
+        next_entry = AgentEntryConfig.model_validate(
+            {**entry.model_dump(exclude_unset=True), **updates}
+        )
         self.config.agents[index] = next_entry
         await self._persist()
         return self._entry_summary(next_entry)
@@ -578,6 +583,8 @@ class AgentRegistry:
             "type": "custom",
             "tools": self._tool_summary(entry.tools),
         }
+        if entry.provider:
+            summary["provider"] = entry.provider
         if entry.subagents is not None:
             summary["subagents"] = entry.subagents.model_dump(exclude_none=True)
         if entry.skills is not None:

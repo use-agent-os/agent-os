@@ -10,6 +10,9 @@ from agentos.gateway.auth import AccessContext
 from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError
 from agentos.gateway.rpc_plugins import _plugins_list
 
+# Nothing is enabled, so nothing was loaded.
+_IDLE = {"enabled": False, "loaded": False, "tools": []}
+
 
 def _ctx(via: str | None) -> RpcContext:
     return RpcContext(
@@ -37,15 +40,15 @@ async def test_manifest_inventory(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(metadata, "entry_points", lambda *, group: entries.select(group=group))
     assert await _plugins_list(None, _ctx("device")) == {
         "plugins": [
-            {"name": "demo", "status": "discovered"},
-            {"name": "other", "status": "invalid"},
+            {"name": "demo", "status": "discovered", **_IDLE},
+            {"name": "other", "status": "invalid", **_IDLE},
         ]
     }
     monkeypatch.setattr(
         metadata, "entry_points", lambda *, group: [entries["demo"], entries["demo"]]
     )
     assert await _plugins_list(None, _ctx("device")) == {
-        "plugins": [{"name": "demo", "status": "duplicate"}]
+        "plugins": [{"name": "demo", "status": "duplicate", **_IDLE}]
     }
 
 

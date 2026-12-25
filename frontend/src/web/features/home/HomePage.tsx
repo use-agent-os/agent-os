@@ -51,7 +51,7 @@ import { Card } from '@/web/components/ui/card'
 import { PageHeader } from '@/web/components/ui/page-header'
 import { ErrorState, LoadingRegion, Skeleton, StaleBadge } from '@/web/components/ui/states'
 import { useCountUp } from '@/web/components/ui/use-count-up'
-import { useSessionsTotal } from '@/web/features/sessions/sessions-total'
+import { sessionsTotal } from '@/web/features/sessions/sessions-total'
 import {
   dailyCoverage,
   dailyParams,
@@ -947,7 +947,7 @@ export function HomePage() {
   // Hold the card's skeleton until today's figures have settled, so it does
   // not show all-time numbers first and then swap them.
   const usageQuery = { ...usage, isPending: usage.isPending || daily.isPending }
-  const totals = useSessionsTotal(sessions.data?.length ?? 0)
+  const totals = sessionsTotal(sessions.data?.rows.length ?? 0, sessions.data?.total ?? null)
   const nextJob = cron.data ? nextScheduledJob(cron.data) : null
   const routeLabel = route.data
     ? route.data.agentos_router?.enabled === true

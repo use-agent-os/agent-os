@@ -25,6 +25,7 @@ const DETAIL_KEY: Record<string, MessageKey> = {
   timeout: 'sessionTab.status.timeout',
   abandoned: 'sessionTab.status.abandoned',
   interrupted: 'sessionTab.status.interrupted',
+  blocked: 'sessionTab.status.blocked',
 }
 
 const PHASE_KEY: Record<StatusPhase, MessageKey> = {

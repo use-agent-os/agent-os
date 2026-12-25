@@ -94,9 +94,12 @@ _TASK_STATES = {
     "failed": "failed",
     "timeout": "failed",
     "abandoned": "failed",
+    # A refused turn (a request hook's veto) did not finish its work.
+    "blocked": "failed",
     "cancelled": "cancelled",
 }
-_FAILED_TASK_STATUSES = frozenset({"failed", "timeout", "abandoned"})
+#: Ends that carry a cause worth an ``error`` event (a veto names its code).
+_FAILED_TASK_STATUSES = frozenset({"failed", "timeout", "abandoned", "blocked"})
 _LIVE_TASK_STATUSES = frozenset({"queued", "running"})
 _SESSION_STATES = {
     "running": "running",

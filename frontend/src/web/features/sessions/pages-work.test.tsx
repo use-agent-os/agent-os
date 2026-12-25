@@ -273,15 +273,15 @@ describe('Sessions page: status, totals and failures', () => {
     const many = Array.from({ length: 500 }, (_, i) =>
       sessionRow(`agent:main:webchat:s${i}`, { display_name: `Chat ${i}` }),
     )
-    const rpc = shellRpc().handle('sessions.list', (p: Record<string, unknown>) =>
-      p.limit === 1 ? { sessions: [many[0]], total: 812 } : { sessions: many, total: 812 },
-    )
+    const rpc = shellRpc().handle('sessions.list', { sessions: many, total: 812 })
     renderShell('/sessions', rpc)
     await within(main()).findByRole('region', { name: 'Sessions table' }, { timeout: 5000 })
     expect(await within(main()).findByRole('note', {}, { timeout: 5000 })).toHaveTextContent(
       'Showing the newest 500 of 812 sessions.',
     )
     expect(summary()).toHaveTextContent('812 sessions')
+    // The total rides along with the list; no one-row count call is made.
+    expect(rpc.callsTo('sessions.list').filter((p) => p.limit === 1)).toEqual([])
   })
 
   it('reports a single delete the gateway refused, and keeps the row', async () => {

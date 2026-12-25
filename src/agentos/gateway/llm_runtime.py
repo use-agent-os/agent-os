@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from agentos.gateway.config import GatewayConfig
+    from agentos.provider.selector import ModelSelector
 
 OPENROUTER_DEFAULT_PROVIDER_ROUTING = {
     "anthropic/claude-haiku-5.5": "anthropic",
@@ -91,4 +95,62 @@ def resolve_llm_runtime_config(config: Any) -> LlmRuntimeConfig:
         ),
         api_key_from_env=bool(env_api_key),
         base_url_from_env=bool(env_base_url),
+    )
+
+
+def agent_llm_runtime(
+    config: GatewayConfig, selector: ModelSelector | None, agent_id: str
+) -> tuple[GatewayConfig, ModelSelector | None]:
+    """Bind an explicit agent route without mutating the gateway or its fallback chain."""
+    from agentos.agents.scope import resolve_agent_model, resolve_agent_provider
+
+    provider = resolve_agent_provider(agent_id, config)
+    if not provider:
+        return config, selector
+
+    from agentos.gateway.config import ProviderProfileConfig
+    from agentos.provider.registry import get_provider_spec
+    from agentos.provider.selector import ModelSelector, ProviderConfig, SelectorConfig
+
+    model = resolve_agent_model(agent_id, config)
+    # Only install-wide tuning survives a provider change. In particular, never
+    # forward the active provider's key, URL, routing preferences or proxy.
+    if provider == config.llm.provider:
+        llm = config.llm.model_copy(update={"model": model})
+    else:
+        profile = config.provider_profiles.get(provider) or ProviderProfileConfig()
+        llm = config.llm.model_copy(
+            update={
+                **profile.model_dump(exclude={"router"}),
+                "provider": provider,
+                "model": model,
+                "api_key": "",
+            }
+        )
+
+    scoped = config.model_copy(
+        update={
+            "llm": llm,
+            "agentos_router": config.agentos_router.model_copy(update={"enabled": False}),
+        }
+    )
+    # resolve_llm_runtime_config records env-sourced keys on the config.
+    scoped.inherit_runtime_secrets(config)
+    runtime = resolve_llm_runtime_config(scoped)
+    spec = get_provider_spec(provider)
+    if (spec.requires_api_key() and not runtime.api_key) or (
+        spec.requires_base_url() and not runtime.base_url
+    ):
+        return scoped, None
+
+    primary = ProviderConfig(
+        provider=provider,
+        model=runtime.model,
+        api_key=runtime.api_key,
+        base_url=runtime.base_url.removesuffix("/v1"),
+        proxy=runtime.proxy,
+        provider_routing=runtime.provider_routing,
+    )
+    return scoped, ModelSelector(
+        SelectorConfig(primary=primary), breaker=getattr(selector, "circuit_breaker", None)
     )

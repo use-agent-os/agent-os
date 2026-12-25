@@ -69,6 +69,8 @@ class AgentTaskStatus(StrEnum):
     CANCELLED = "cancelled"
     TIMEOUT = "timeout"
     ABANDONED = "abandoned"
+    #: Refused on purpose (a request hook's veto): ended, neither done nor broken.
+    BLOCKED = "blocked"
 
 
 class InputProvenanceKind(StrEnum):
@@ -240,6 +242,11 @@ class TranscriptEntry(SQLModel, table=True):
     # ``agentos.session_messaging.envelope``). The five columns above stay
     # what older readers filter on. ``None`` on rows without one.
     provenance_envelope: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
+    # The client-minted ``chat.send`` idempotency key that produced this
+    # user row (#3869), echoed by ``chat.history`` so the client can match
+    # its optimistic message to this row exactly instead of by text.
+    # ``None`` on rows written without one (and before the column existed).
+    idempotency_key: str | None = None
 
     # Schema generation (S-MIGRATE).
     schema_version: int = 1

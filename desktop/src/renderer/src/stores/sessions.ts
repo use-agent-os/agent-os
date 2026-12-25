@@ -55,6 +55,7 @@ const INVALIDATING_EVENTS = [
   'task.failed',
   'task.timeout',
   'task.abandoned',
+  'task.blocked',
   'task.cancelled',
   '_hello',
 ]

@@ -2645,6 +2645,7 @@ class AgentEntryConfig(BaseModel):
     name: str | None = None
     description: str | None = None
     model: str | None = None
+    provider: str | None = None
     workspace: str | None = None
     agent_dir: str | None = None
     tools: dict[str, Any] | list[str] | str | None = None
@@ -2662,6 +2663,32 @@ class AgentEntryConfig(BaseModel):
     created_by: str | None = None
     """Name of the template that wrote the entry (``team``, or the role name), or
     for ``agent_proposal`` the id of the agent that filed the approved proposal."""
+
+    @field_validator("provider")
+    @classmethod
+    def _provider_id(cls, value: str | None) -> str | None:
+        from agentos.provider.registry import get_provider_spec
+
+        provider = (value or "").strip().lower()
+        if not provider:
+            return None
+        if not get_provider_spec(provider).runtime_supported:
+            raise ValueError(f"Unsupported agent provider: {provider}")
+        return provider
+
+    @model_validator(mode="after")
+    def _check_provider_model(self) -> AgentEntryConfig:
+        if self.provider:
+            from agentos.cli_provider_models import cli_model_for
+            from agentos.provider.registry import is_cli_provider
+
+            model = (self.model or "").strip()
+            if not model:
+                raise ValueError("An agent with a provider requires a model")
+            if is_cli_provider(self.provider) and not cli_model_for(self.provider, model):
+                raise ValueError(f"Model {model!r} cannot run on {self.provider}")
+            self.model = model
+        return self
 
     @model_validator(mode="after")
     def _template_entries_name_their_template(self) -> AgentEntryConfig:
@@ -3068,6 +3095,8 @@ class GatewayHttpConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     chat_completions: bool = False
+    # Unset allows any provider-listed id. An explicit [] disables header overrides.
+    model_override_allowlist: list[str] | None = None
     max_body_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
     read_timeout_s: float = Field(default=60.0, gt=0, le=600)
     max_concurrent_completions: int = Field(default=8, ge=1, le=256)
@@ -3148,6 +3177,31 @@ class PushConfig(BaseModel):
         if not cleaned.startswith(("mailto:", "https://")):
             raise ValueError("push.vapid_subject must be a mailto: or https:// URL")
         return cleaned
+
+
+class PluginsConfig(BaseModel):
+    """Installed plugins the gateway loads at boot (``[plugins]``).
+
+    Empty by default: an installed plugin is only listed. Naming one here
+    imports its code into the gateway process with the gateway's authority.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: list[str] = Field(default_factory=list)
+
+    @field_validator("enabled")
+    @classmethod
+    def _validate_enabled(cls, value: list[str]) -> list[str]:
+        from agentos.gateway.plugin_discovery import PLUGIN_NAME
+
+        for name in value:
+            if not PLUGIN_NAME.fullmatch(name):
+                raise ValueError(
+                    "plugins.enabled takes plugin names: a lowercase letter, then "
+                    "lowercase letters, digits, underscores or hyphens (64 at most)"
+                )
+        return list(dict.fromkeys(value))
 
 
 class HookRouteConfig(BaseModel):
@@ -3544,6 +3598,7 @@ class GatewayConfig(BaseSettings):
     artifacts: ArtifactsConfig = Field(default_factory=ArtifactsConfig)
     push: PushConfig = Field(default_factory=PushConfig)
     hooks: HooksConfig = Field(default_factory=HooksConfig)
+    plugins: PluginsConfig = Field(default_factory=PluginsConfig)
 
     # Component enable flags
     control_ui: ControlUiConfig = Field(default_factory=ControlUiConfig)

@@ -393,9 +393,9 @@ def skills_install(
         "--source",
         "-s",
         help=(
-            "Source (clawhub, github, bankr, capminal, aeon). GitHub accepts owner/repo, "
-            "owner/repo:path, "
-            "or GitHub URLs. Bankr accepts a BankrBot/skills URL or a bankr.bot skill URL."
+            "Source (clawhub, github, bankr, aeon). GitHub accepts owner/repo, "
+            "owner/repo:path, or GitHub URLs. Bankr accepts a BankrBot/skills URL or "
+            "a bankr.bot skill URL. Aeon accepts an aeonfun/diel-cloud skill URL."
         ),
     ),
     force: bool = typer.Option(

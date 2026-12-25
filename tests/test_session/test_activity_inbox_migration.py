@@ -113,7 +113,11 @@ def test_v028_follows_v027_and_adds_its_tables_once() -> None:
 async def test_v028_upgrades_a_database_with_rows(tmp_path: Path) -> None:
     path = tmp_path / "sessions.db"
     await _database_before_v028(path)
-    assert apply_pending(str(path), MIGRATIONS) == [V028, "V029__retire_projects"]
+    assert apply_pending(str(path), MIGRATIONS) == [
+        V028,
+        "V029__retire_projects",
+        "V030__transcript_idempotency_key",
+    ]
     assert NEW_TABLES <= _tables(path)
     conn = sqlite3.connect(path)
     try:

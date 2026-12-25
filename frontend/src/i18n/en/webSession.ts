@@ -36,6 +36,7 @@ export const webSession = defineNamespace('webSession', {
   sessionStatusTimeout: 'Failed (timed out)',
   sessionStatusAbandoned: 'Failed (abandoned)',
   sessionStatusInterrupted: 'Failed (interrupted)',
+  sessionStatusBlocked: 'Blocked by a request hook',
   sessionNotePhaseWorking: 'Working',
   sessionNotePhaseBlocked: 'Blocked',
   sessionNotePhaseInReview: 'In review',

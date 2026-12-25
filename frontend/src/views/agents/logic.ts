@@ -14,6 +14,7 @@ export interface RawAgent {
   type?: string
   isBuiltin?: boolean
   description?: string
+  provider?: string
   model?: string
   tools?: string[]
   skills?: string[]
@@ -90,7 +91,7 @@ export function agentDisplay(agent: RawAgent): AgentDisplay {
     isBuiltin,
     tone,
     description: agent.description || '',
-    model: agent.model || '',
+    model: [agent.provider, agent.model].filter(Boolean).join(' · '),
     toolCount: tools.length,
     skillCount: skills.length,
     toolChips: tools.slice(0, TOOL_CHIP_LIMIT),
@@ -103,6 +104,8 @@ export interface AgentForm {
   id: string
   name: string
   description: string
+  provider: string
+  model: string
   tools: string[]
   workspace: string
   agentDir: string
@@ -115,6 +118,8 @@ export function agentToForm(agent: RawAgent): AgentForm {
     id: agent.id || '',
     name: agent.name || '',
     description: agent.description || '',
+    provider: agent.provider || '',
+    model: agent.model || '',
     tools: Array.isArray(agent.tools) ? agent.tools.slice() : [],
     workspace: agent.workspace || '',
     agentDir: agent.agentDir || agent.agent_dir || '',
@@ -131,10 +136,8 @@ export function parseToolsInput(value: string): string[] {
 }
 
 /** The create-dialog fields. */
-export interface CreateInput {
-  id: string
-  name: string
-}
+export type CreateInput = Pick<AgentForm, 'id' | 'name'> & Partial<AgentForm>
+type CreatePayload = Pick<AgentForm, 'id'> & Partial<AgentForm>
 
 /** — the agent ID is required (trimmed, non-empty). */
 export function validateAgentId(id: string): string | null {
@@ -152,14 +155,64 @@ export function validateCreate(input: CreateInput): CreateErrors {
   return errors
 }
 
-/** — the agents.create payload: {id} always, name only when
- * provided (both trimmed). */
-export function buildCreatePayload(input: CreateInput): { id: string; name?: string } {
-  const id = input.id.trim()
-  const name = input.name.trim()
-  const payload: { id: string; name?: string } = { id }
+export const EMPTY_FORM: AgentForm = {
+  id: '',
+  name: '',
+  description: '',
+  provider: '',
+  model: '',
+  tools: [],
+  workspace: '',
+  agentDir: '',
+  enabled: true,
+}
+
+/** Customize: a new agent seeded from a built-in one, under a free id. */
+export function copySeed(agent: RawAgent, taken: readonly RawAgent[]): AgentForm {
+  const d = agentDisplay(agent)
+  const ids = new Set(taken.map((a) => a.id?.toLowerCase()))
+  const base = `${agent.id || 'main'}-copy`
+  let id = base
+  for (let n = 2; ids.has(id.toLowerCase()); n++) id = `${base}-${n}`
+  return {
+    ...EMPTY_FORM,
+    id,
+    name: t('agents.copyName', { name: d.name }),
+    description: d.description,
+  }
+}
+
+/** The form as it would be saved: the tools field is free text until then. */
+export function withTools(form: AgentForm, toolsText: string): AgentForm {
+  return { ...form, tools: parseToolsInput(toolsText) }
+}
+
+/**
+ * The `agents.create` payload. The id always; every other field only when it
+ * says something, so the gateway's own defaults (name = id, the default
+ * workspace, enabled) stand for what was left alone.
+ */
+export function buildCreatePayload(form: CreateInput): CreatePayload {
+  const payload: CreatePayload = { id: form.id.trim() }
+  const name = form.name.trim()
+  const description = form.description?.trim()
+  const workspace = form.workspace?.trim()
+  const agentDir = form.agentDir?.trim()
   if (name) payload.name = name
+  if (description) payload.description = description
+  if (form.provider?.trim()) payload.provider = form.provider.trim()
+  if (form.model?.trim()) payload.model = form.model.trim()
+  if (form.tools?.length) payload.tools = form.tools
+  if (workspace) payload.workspace = workspace
+  if (agentDir) payload.agentDir = agentDir
+  if (form.enabled === false) payload.enabled = false
   return payload
+}
+
+/** A new id that is already taken, answered before the gateway is asked. */
+export function idTaken(id: string, agents: readonly RawAgent[]): boolean {
+  const wanted = id.trim().toLowerCase()
+  return wanted !== '' && agents.some((a) => (a.id ?? '').toLowerCase() === wanted)
 }
 
 /** — is the edited form dirty relative to its seed? A
@@ -194,6 +247,9 @@ export function buildUpdatePayload(
   ]
   for (const k of scalarKeys) {
     if (initial[k] !== current[k]) payload[k] = current[k]
+  }
+  for (const key of ['provider', 'model'] as const) {
+    if (initial[key] !== current[key]) payload[key] = current[key].trim() || null
   }
   if (JSON.stringify(initial.tools || []) !== JSON.stringify(current.tools || [])) {
     payload.tools = current.tools

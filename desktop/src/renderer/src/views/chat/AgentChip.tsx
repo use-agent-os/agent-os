@@ -34,7 +34,9 @@ export function AgentChip({
   // Floating closes on any press outside it, the trigger's included: the click
   // that follows must not open it again. The flag lives from the press to the
   // end of the press, wherever that is (a window listener sees a release off
-  // the button too), and survives a drag off and back on the button.
+  // the button too), and survives a drag off and back on the button. A window
+  // blur ends it too: a press whose release is never seen must not swallow
+  // the next click that has no press behind it (voice control).
   const pressedOpen = useRef(false)
   const release = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const stopWatching = useRef<(() => void) | undefined>(undefined)
@@ -50,13 +52,19 @@ export function AgentChip({
       stopWatching.current?.()
       release.current = setTimeout(letGo, 0)
     }
+    const blur = () => {
+      stopWatching.current?.()
+      letGo()
+    }
     stopWatching.current = () => {
       window.removeEventListener('pointerup', end, true)
       window.removeEventListener('pointercancel', end, true)
+      window.removeEventListener('blur', blur)
       stopWatching.current = undefined
     }
     window.addEventListener('pointerup', end, true)
     window.addEventListener('pointercancel', end, true)
+    window.addEventListener('blur', blur)
   }
   useEffect(
     () => () => {

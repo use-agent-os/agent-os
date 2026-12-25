@@ -89,6 +89,17 @@ ticketed downloads (`/api/v1/artifacts/download/...`, the ticket is the
 credential) and inbound webhooks (`/api/v1/hooks/...`, their own `[hooks]
 token`).
 
+## Plugin endpoints
+
+Enabled plugins can register [HTTP routes](cli.md#enabling-a-plugin) at
+`POST /api/v1/plugins/<plugin>/<path>`. Only a direct local connection
+with the desktop app's spawn secret in `X-AgentOS-Operator-Secret` can
+call them. Normal gateway authentication also applies. A paired device,
+agent or forwarded request receives `403`. Send a JSON object of at most
+1 MiB within 30 seconds. The result is a JSON object. Unknown paths return
+`404`, invalid bodies `400`, timeouts `408`, oversized bodies `413` and
+handler failures `500`. Handlers run inside the gateway with its privileges.
+
 ## Device Pairing (browsers)
 
 With `[auth.devices] mode = "required"`, a browser on another machine pairs a
@@ -388,7 +399,60 @@ print(reply.choices[0].message.content)
 agent (`main`); `agentos/<agent_id>` is any other enabled agent.
 `GET /v1/models` lists them. Anything else — a provider model name, an
 unknown or disabled agent — is `404` with `code: "model_not_found"`. The
-agent's own model and router settings decide which provider model answers.
+agent's own model and router settings decide which provider model answers,
+unless the request names one.
+
+**Choosing the provider model for one request.** Send
+`X-AgentOS-Model: <model id>` to run this request's turn on that provider
+model, ahead of the agent's own model and the Pilot Router:
+
+```sh
+curl -X POST -H "Authorization: Bearer $AGENTOS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "X-AgentOS-Model: anthropic/claude-haiku-4.5" \
+  -d '{"model": "agentos", "messages": [{"role": "user", "content": "Hello"}]}' \
+  http://127.0.0.1:18791/v1/chat/completions
+```
+
+```python
+reply = client.chat.completions.create(
+    model="agentos",
+    messages=[{"role": "user", "content": "Hello"}],
+    extra_headers={"X-AgentOS-Model": "anthropic/claude-haiku-4.5"},
+)
+```
+
+- The id must be one the gateway's provider (`llm.provider`) lists — the
+  ids `agentos models list` shows, and the same check a model pinned from a
+  chat goes through. The header cannot name another provider, endpoint or
+  key. An id the provider does not list, or a list the gateway cannot read,
+  is `400` with `code: "model_override_not_found"`; an empty value, one with
+  spaces or control characters, or one over 200 characters is `400` with
+  `code: "invalid_model_override"`. Either way nothing has started: no
+  session is created, no turn runs, and a `stream: true` request gets the
+  JSON error instead of an event stream.
+- It applies to this request's turn only. Nothing is stored on the session,
+  so the next request without the header runs on the agent's model again,
+  and so do the turn's subagents and anything the gateway runs on the
+  session after the request has ended.
+- `model` in the response stays the agent you asked for (`agentos`,
+  `agentos/<agent_id>`), with or without the header.
+- It changes the model and nothing else: the turn has the same tools and
+  the same limits (*What the turn may do* below).
+
+By default, a client can request any model the provider lists, including
+expensive ones. To limit this header, list exact model IDs in your config.
+
+```toml
+[gateway.http]
+chat_completions = true
+model_override_allowlist = ["anthropic/claude-haiku-4.5"]
+```
+
+Set `model_override_allowlist = []` to disable overrides. A disallowed ID
+returns HTTP 403 (`model_override_denied`) before a session or stream starts.
+An allowed ID still has to pass the provider check. This setting leaves
+requests without the header and the agent's normal routing unchanged.
 
 **Which session the turn runs in**, first match wins:
 
@@ -559,7 +623,7 @@ public_origin`). Server-side clients send no `Origin` and are unaffected.
 
 - Client-side function tools and `tool_choice` (the agent runs its own
   tools), several choices (`n`), JSON mode, log-probabilities, and choosing
-  the provider model or sampling settings per request.
+  sampling settings per request.
 - A separate, scoped API key for these endpoints (for example
   `[gateway.http] api_keys`, stored hashed, good for chat completions only),
   so a client never needs the full gateway token. Until then the gateway
@@ -829,6 +893,12 @@ did not mint (one from before a restart), and any connection opened while an
 agent command was running that proves nothing stronger (`via: "window"`,
 your own CLI or loopback console included: reconnect when the command ends,
 or use the desktop app or a paired device).
+
+Even in an allowed session, a turn sent by an agent with `sessions.send`
+or `chat.send` does not speak for the operator. Session tools apply the
+configured access policy, and operator-only actions such as scheduling a
+script require your own console. Use the agent's session or its direct
+children for agent messages.
 
 Every method that reads, subscribes to, stops or changes one session by its
 key checks this: `sessions.get`, `sessions.resolve`,
@@ -1118,7 +1188,9 @@ parentSessionKey, title, currentTool, toolStartedAt, acpActivity?, usage,
 cancel}`:
 
 - `status`: `queued`, `running`, or how it ended (`succeeded`, `failed`,
-  `cancelled`, `timeout`, `abandoned`).
+  `cancelled`, `timeout`, `abandoned`, `blocked`). `blocked` is a turn a
+  request hook refused (`terminal_reason: request_vetoed`): neither done nor
+  broken. A client that does not know a status should show it as ended.
 - `kind`: any run in a coding-agent session is `acp`.
 - `currentTool`: the tool a running turn is in, as the tool's identifier
   (`exec_command`), with `toolStartedAt`; `null` between tools. Never set on

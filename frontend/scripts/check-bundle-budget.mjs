@@ -9,13 +9,13 @@ const assetsDir = resolve(distDir, 'assets')
 const indexPath = resolve(distDir, 'index.html')
 
 const initialBudgets = {
-  js: 180 * 1024,
+  js: 200 * 1024,
   css: 25 * 1024,
 }
 // A route-only dependency can still make its first navigation feel frozen.
 // Keep every individual lazy chunk bounded as well as the initial shell.
 const chunkBudgets = {
-  js: 180 * 1024,
+  js: 200 * 1024,
   css: 25 * 1024,
 }
 

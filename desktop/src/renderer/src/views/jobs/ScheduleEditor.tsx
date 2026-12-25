@@ -66,7 +66,9 @@ export function ScheduleEditor({
   const natural = builder.natural
   const expression = form.cron.trim()
   const parsed = expression ? parseCron(expression) : null
-  const preview = parsed ? nextRuns(parsed, 3) : []
+  // Computed in the job's timezone (empty: UTC, as the scheduler runs it),
+  // like the web editor; clockLabel then shows each run in local time.
+  const preview = parsed ? nextRuns(parsed, 3, undefined, form.tz) : []
   const sentence = parsed ? explainCron(expression) : ''
 
   return (

@@ -54,7 +54,7 @@ Rules that prevent broken commands:
 
 ```sh
 agentos onboard              # first-run setup wizard (or: agentos init, agentos configure)
-agentos doctor               # diagnose readiness, print recovery steps and list discovered plugins as operator
+agentos doctor               # diagnose readiness, print recovery steps and list plugins (loaded tools, load errors) as operator
 agentos gateway run          # gateway + Web UI, foreground (default port 18791)
 agentos chat                 # interactive terminal chat
 agentos agent -m "..."       # one-shot, automation-friendly agent turn
@@ -273,10 +273,12 @@ Main `agentos.toml` sections (full commented reference:
 | `[scheduler]` | `startup_agent_delay_seconds` (default 120; 0 = none): agent jobs missed while the gateway was down wait this long after boot; reminders and script jobs catch up at once (at most 5, staggered over 10 s). Restart the gateway after changes |
 | `[auth]` | gateway admission: `mode` (`none` on loopback, `token`, or `trusted-proxy` behind an authenticating reverse proxy), `token`, `trusted_proxy` (proxy IPs or CIDR blocks; `X-Forwarded-For` is read only from them, right to left); `[auth.rate_limit]` throttles wrong tokens per client address, whatever its `Origin` (`enabled`, `max_failures` 10, `window_seconds` 60, `lockout_seconds` 300, `exempt_loopback` true — loopback is only slowed down, except browser attempts, which have their own lockable budget): a locked-out client gets HTTP 429 + `Retry-After`, or `UNAUTHORIZED` with `details.code = "AUTH_RATE_LIMITED"` on the WebSocket; `[auth.devices]` `mode` (`off` default \| `required`: a connection from another machine must prove a paired device key on top of the gateway token, on the WebSocket and every `/api/*` route, else `DEVICE_REQUIRED`; connections from the gateway's own machine are unaffected; pair machines with `agentos devices pair` / `enroll` before turning it on, or every remote client is locked out (a browser pairs a passkey on the console's own screen with the same code; that needs an https `[gateway] public_origin`, and from a browser every trading or wallet write, settings change and tool approval is a signed request: the console lists what is signed and asks the passkey each time); the paired set lives in `<state_dir>/wallets/devices.json`, sealed with the vault's key; see docs/remote-access.md#paired-devices); `unlock_idle_minutes` (default 15, 0-1440) and `unlock_max_hours` (default 8, 1-168): a paired browser's chat runs at Ask until its passkey unlocks that chat (`chat.unlock`, signed), and the unlock lapses after that many minutes with no turn from that browser (`0`: no unlocking, and live unlocks end when the change applies) or that many hours at most; see docs/remote-access.md#chats-from-a-browser) |
 | `[gateway]` | `bind` (`loopback` \| `lan` = 0.0.0.0, token required \| `tailnet` = `tailscale ip -4` address + 127.0.0.1, never a wildcard \| `custom` = `host`; unset = `host` decides), `public_origin` (the https origin a public console is opened at; required before the Control UI starts on a public address), `config_reload` (default true: edits to the active config file apply live, restart-only keys are reported as pending; changes to the owner-only settings — `trading`, `hooks`, `tools`, `permissions`, `sandbox`, `auth`, `safety`, `workspace_dir`, `workspace_strict`, `acp.permission_mode`, `acp.agent_permission_modes`, `acp.non_interactive_permissions`, plus `gateway_control`, `mcp`, the ACP launch settings, `skills.install_policy`, the browser binary/CDP settings, `cors`, `control_ui.allowed_origins`, `gateway.bind`/`public_origin`/`http`, `state_dir`, `observability.otlp_*`, `observability.activation_ping` — are *held*, never applied from a file edit alone and not by a restart either (boot runs on the values approved in `~/.agentos/config-approval.toml`), until the user runs `agentos config reload`; `agentos doctor` lists them); `[gateway.http]` `chat_completions` (default false; restart to turn on if it was off at startup) serves OpenAI-compatible `GET /v1/models` and `POST /v1/chat/completions` (set `stream: true` for SSE text), where `model` is `agentos` or `agentos/<agent_id>` and the gateway token runs any agent's turns — refused with `auth.mode = "none"` unless loopback with no `public_origin`; `max_body_bytes` (20 MiB), `read_timeout_s` (60), `max_concurrent_completions` (8 in flight and 8 bodies uploading, then 429); the OpenAI `user` field maps to a session keyed with the secret in `<state_dir>/openai-user-key`; owner-only, see docs/http-api.md#openai-compatible-endpoints |
+| `[gateway.http]` | `chat_completions` enables the OpenAI-compatible API. `model_override_allowlist` limits `X-AgentOS-Model` to exact provider model IDs. Omit for all listed IDs, use `[]` to disable overrides. |
 | `[control_ui]` | `allowed_origins` for reverse-proxy setups (joins the origin allowlist with `cors.allowed_origins` and `[gateway] public_origin`; every bind refuses other browser origins except a private same-origin address or the gateway's own localhost); `show_thinking` (default true) streams model reasoning to the WebUI as collapsible blocks — WebUI-only, channels never receive it |
 | `[updates]` | `notify` (default true) — the once-per-24h "new release available" notice |
 | `[artifacts]` | `legacy_session_key_urls` (default true): the deprecated `?sessionKey=` artifact/attachment URLs keep working this release; clients mint ticketed URLs with the `artifacts.download` RPC (5-minute, connection-bound `/api/v1/artifacts/download/<conn>/<ticket>`, no auth header) |
 | `[push]` | `web_enabled` (default true) — Web Push for approval prompts (the console's Settings toggle; VAPID keys in `<state_dir>/web_push_vapid.json`), `vapid_subject` |
+| `[plugins]` | `enabled` (default `[]`): names of installed plugins (entry point group `agentos.plugins`) the gateway imports at boot; each may register tools named `plugin_<plugin>_<tool>`, gated by the normal tool policy. Gateway methods listed under `methods` in `plugins.list` are callable only by the local owner via `plugins.call`. HTTP POST paths listed under `routes` require a direct local desktop operator connection. The `hooks` list shows one-shot before-tool approval checks (web and desktop console only, retry there from the terminal or a channel) and `channels` lists managed adapters named `plugin.<plugin>.<channel>`. Enabling one runs its code in the gateway with the gateway's authority. Owner-only: an agent's config write is refused and a file edit is held until `agentos config reload`; restart to apply. `agentos doctor` lists each plugin with what it loaded or why it did not |
 | `[hooks]` | inbound webhooks `POST /api/v1/hooks/agent\|wake\|<name>`: `token` (own bearer, never the gateway token; unset = routes 404), `rate_limit_per_minute` (60), `max_sessions_per_hook` (1 per rolling hour), `[hooks.routes.<name>]` `agent`/`session_key`/`template` (`{{ payload.a.b }}`); `[hooks.lifecycle]` `startup`/`shutdown`/`pre_restart` shell commands (`/bin/sh`, not run on Windows; budgets 10/5/10 s). `token` and `lifecycle` are file-only (config RPCs refuse to set them) |
 | `[acp]` | ACP coding harnesses spawned with `sessions_spawn(runtime="acp")`: `allowed_cwds` (default `[]`) lists extra directories a harness may use as `cwd` besides the agent workspace and managed worktrees; the workspace suits read-only work in a read-only `harness_mode`, a harness that writes needs its project listed (`agentos config set acp.allowed_cwds '["~/Code/my-app"]'` replaces the whole list) or `worktree: true`. A repository can prepare each new worktree with `.agentos/worktree.toml` (`include` copies ignored, untracked files such as `.env`; `shared_dirs` links ignored directories such as `node_modules`; `setup` runs a command in the worktree before the harness starts; the repository wrote it, so it always needs the owner's approval (tool `worktree_setup`, bound to the base commit and the bytes `include` copied in; the card lists `include` and `shared_dirs`) unless the mode is Bypass, the approval queue is on auto-approve or a scheduled job's harness grant is approve-all, and an approved setup runs on the host like any approved command; `setup_timeout_s`, default 600) or a `.worktreeinclude` path list, both read from the repository's main checkout, found on disk (the nearest directory at or above `cwd` holding the repository's real `.git` directory; never git config, never a worktree, even when `cwd` is a managed worktree; when that checkout cannot be found (a linked worktree outside it, a submodule, a `--separate-git-dir` repository) or is outside the allowed directories the worktree is left unprepared and the spawn result says so in `worktree.preparation_skipped`); when the setup needs approval the spawn returns `approval_required` and is retried with the same `worktree_name` plus `setup_approval_id` (docs/acp-agents.md#preparing-a-worktree). A finished `oneshot` child still takes `sessions_send` follow-ups (its harness session is resumed); only `acp close` / `subagents kill` end it. Gateway RPC: `acp.sessions` (live harnesses with `activity`, `activity_kind`, `turn_tool_calls`), `acp.status {session_key}` (any ACP session: `idle`, `closed`, `last_turn`, ...), `acp.cancel`, `acp.close` |
 | `[channels]` | messaging channels (`[[channels.channels]]` entries) |
@@ -538,7 +540,7 @@ agentos skills search <query>
 agentos skills install <name>                    # from ClawHub (default source)
 agentos skills install owner/repo:path -s github # from a GitHub repo/URL
 agentos skills install <bankr-skill-url> -s bankr # from Bankr (repo or bankr.bot URL)
-agentos skills install <aeon-skill-url> -s aeon   # from Aeon (aeonfun/aeon skills/<slug>)
+agentos skills install <aeon-skill-url> -s aeon   # from Aeon (aeonfun/diel-cloud skills/<slug>)
 agentos skills tap add owner/repo      # register a GitHub repo as a skill source
 agentos skills tap list
 agentos skills tap remove owner/repo
@@ -1087,6 +1089,9 @@ agentos acp sessions                         # then: agentos acp cancel|close <f
 agentos config set acp.permission_mode approve-reads   # reads auto-allowed, rest asks
 agentos config set acp.permission_mode auto            # asks only before a command that cannot be taken back
 agentos agents add research --name Research --model gpt-5.4-mini --description "research agent"
+# Omit both flags to inherit gateway routing. --model alone uses the gateway provider.
+# An explicit provider requires a model and bypasses gateway routing and fallbacks.
+agentos agents add analyst --provider ollama --model qwen3:8b
 agentos agents add writer --skills summarize,docx   # only these skills ("" = none; default all)
 agentos agents delete research -f   # also drops it from other agents' allow_agents
 # A team (coordinator + researcher + writer + reviewer, role contracts, one config
@@ -1139,6 +1144,13 @@ agentos agents bindings --json
 agentos console            # the console link, no secret
 agentos console --unlock   # the unlock link (owner only; printed, never opened: --open is refused with it)
 agentos console --lock-all # forget every remembered console browser (owner only; works with the gateway stopped)
+# Node declarations and approvals, operator terminal only. These commands never run node actions.
+agentos nodes list
+agentos nodes describe NODE_ID
+agentos nodes approvals
+agentos nodes approve NODE_ID [--dangerous NAME]  # gateway host only. Replaces the decision. Repeat for each dangerous command.
+agentos nodes reject NODE_ID
+agentos nodes remove DEVICE_ID  # forget the decision, including for an offline node
 # Paired devices ([auth.devices] mode = "required": a remote connection must prove a device key
 # on top of the gateway token). The owner's own terminal only; never run these for the user from
 # an agent session (they are refused there).
@@ -1149,6 +1161,7 @@ agentos devices enroll --code CODE --gateway-url wss://HOST/ws [--new-key]   # o
 # revoked machine fails with DEVICE_NOT_PAIRED (pair + enroll again).
 # a browser (phone) pairs a passkey on the console's own screen with the same code; needs an https [gateway] public_origin
 agentos devices list                     # paired devices
+agentos devices revoke-sessions [DEVICE_ID]  # host must name a device, paired machine can end only its own HTTP sessions. Keeps pairing.
 agentos devices revoke DEVICE_ID         # on the gateway's machine or a paired one: closes its connections and sessions; works vault-locked; devices.revoke_not_persisted = cut off now, back after a restart until the file is writable
 agentos devices reset                    # gateway stopped + vault password: forget every device
 # Which sessions agents' session tools reach (the owner's CLI/web exempt), and
@@ -1305,7 +1318,7 @@ agentos auth logout xai
 agentos dist -o workspace-state.json
 agentos reset --key <session-key>
 agentos replay -s <session-key> -t <turn-id>   # print a recorded turn; read-only
-agentos cost                   # usage + estimated spend
+agentos cost                   # usage + billed spend, estimated for calls without a positive charge
 # cost support filtering and grouping:
 # agentos cost [--by-model] [--json] [--csv]
 # agentos cost --start-date YYYY-MM-DD --end-date YYYY-MM-DD

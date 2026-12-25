@@ -509,6 +509,8 @@ async def _chat_history_summaries(
 
 
 async def _build_context_overflow_compaction_config(ctx: RpcContext, session_key: str):
+    from agentos.gateway.rpc_sessions import _session_compaction_selector
+
     session = None
     storage = getattr(getattr(ctx, "session_manager", None), "_storage", None)
     if storage is not None:
@@ -516,9 +518,10 @@ async def _build_context_overflow_compaction_config(ctx: RpcContext, session_key
             session = await storage.get_session(session_key)
         except Exception:  # noqa: BLE001
             session = None
+    selector = _session_compaction_selector(ctx, session_key, session)
     model = effective_compaction_model(session)
     return build_compaction_config_from_provider(
-        resolve_compaction_provider(getattr(ctx, "provider_selector", None), model),
+        resolve_compaction_provider(selector, model),
         model_override=model,
         compaction_config=getattr(getattr(ctx, "config", None), "compaction", None),
     )
@@ -619,6 +622,7 @@ def _schedule_session_title(ctx: RpcContext, session_key: str, message: Any, ext
         message,
         run_kind=str(run_kind) if run_kind is not None else None,
         broadcast=broadcast,
+        config=getattr(ctx, "config", None),
     )
 
 
@@ -789,7 +793,7 @@ async def _handle_chat_suggest_next(params: dict | None, ctx: RpcContext) -> dic
         timeout=timeout,
         hint=fast_model_hint(getattr(ctx, "config", None), task=TASK),
     )
-    return {"text": await suggester.suggest(session_key)}
+    return {"text": await suggester.suggest(session_key, config=getattr(ctx, "config", None))}
 
 
 @_d.method("chat.abort")

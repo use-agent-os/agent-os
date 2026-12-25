@@ -36,6 +36,13 @@ def test_recognized_publishers_carry_the_labels_the_ui_shows() -> None:
         assert publisher.url.startswith("https://")
 
 
+def test_retired_capminal_source_no_longer_supplies_a_catalog_or_brand() -> None:
+    from agentos.skills.hub.defaults import get_default_skill_router
+
+    assert get_default_skill_router().get_source("capminal") is None
+    assert resolve_publisher("capminal") == SkillPublisher()
+
+
 def test_unrecognized_id_resolves_to_no_publisher() -> None:
     assert resolve_publisher({"id": "acme-capital", "name": "Acme"}) == SkillPublisher()
 

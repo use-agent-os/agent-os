@@ -436,3 +436,42 @@ async def test_a_desk_chat_a_person_renamed_stays_named(desk_ctx, monkeypatch):
 
     assert await _listed_name(desk_ctx) == "DCA tuần này"
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_agent_provider_is_scoped_to_each_title_and_suggestion(manager, monkeypatch):
+    from agentos.gateway import session_suggester
+    from agentos.gateway.rpc_chat import _handle_chat_suggest_next
+
+    config = GatewayConfig(
+        llm={"provider": "claude_cli", "model": "sonnet"},
+        agents=[{"id": "local", "provider": "ollama", "model": "qwen3:8b"}],
+    )
+    key = "agent:local:webchat:abc12345"
+    await manager.create(key, agent_id="local")
+    await manager.append_message(key, "user", "Review the diff")
+    await manager.append_message(key, "assistant", "Done")
+    ctx = RpcContext(conn_id="test", session_manager=manager, config=config)
+    calls = []
+
+    class Client:
+        async def complete(self, **kwargs):
+            calls.append(kwargs)
+            return aux.AuxResult(text="Review changes", model="qwen3:8b", provider="ollama")
+
+    monkeypatch.setattr(titler_mod, "get_auxiliary_client", Client)
+    monkeypatch.setattr(session_suggester, "get_auxiliary_client", Client)
+    titler = titler_for(manager, hint=("claude_cli", "haiku"))
+    _schedule_session_title(ctx, key, "Review the diff", {})
+    await titler.drain()
+    await _handle_chat_suggest_next({"sessionKey": key}, ctx)
+    assert len(calls) == 2
+    for call in calls:
+        assert call["inherit"].provider == "ollama"
+        assert call["inherit"].model == "qwen3:8b"
+        assert not call["preferred_provider"] and not call["preferred_model"]
+    await manager.create(KEY)
+    _schedule_session_title(ctx, KEY, "Check changes", {})
+    await titler.drain()
+    assert calls[-1]["inherit"] is None
+    assert calls[-1]["preferred_provider"] == "claude_cli"

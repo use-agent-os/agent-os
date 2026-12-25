@@ -425,6 +425,7 @@ export function foldHistory(
           text: userText(row),
           timestamp: at,
           attachments: Array.isArray(row.attachments) ? row.attachments : [],
+          ...(row.idempotency_key ? { idempotencyKey: row.idempotency_key } : {}),
           ...(peer ? { peer } : {}),
         },
         items: [],
@@ -532,6 +533,7 @@ export const TASK_TERMINALS: ReadonlySet<string> = new Set([
   'task.failed',
   'task.timeout',
   'task.abandoned',
+  'task.blocked',
 ])
 
 const LIVE_STARTERS = new Set([
@@ -876,19 +878,42 @@ function newestRowId(rows: readonly HistoryRow[]): string | null | undefined {
   return undefined
 }
 
+/** The unused history row a send's idempotency key names exactly, if any. */
+function exactKeyRow(
+  rows: readonly HistoryRow[],
+  used: ReadonlySet<number>,
+  idempotencyKey: string,
+): number {
+  return rows.findIndex(
+    (r, i) => !used.has(i) && r.role === 'user' && r.idempotency_key === idempotencyKey,
+  )
+}
+
 /**
- * The history row of a live turn's user message. With an anchor, only rows
- * after it count and the oldest such row wins (two sends of the same text
- * match in order); without one, the newest row with that text.
+ * The history row of a live turn's user message. The send's idempotency
+ * key, when history echoes it, names the row exactly; otherwise, with an
+ * anchor, only rows after it count and the oldest such row wins (two
+ * sends of the same text match in order), and without one, the newest
+ * row with that text. The text fallback never takes a row keyed to a
+ * different send — identical text under another key is another message —
+ * but legacy rows written without a key still match by text.
  */
 function matchUserRow(
   rows: readonly HistoryRow[],
   used: ReadonlySet<number>,
   text: string,
   anchor: string | null | undefined,
+  idempotencyKey?: string,
 ): number {
+  if (idempotencyKey) {
+    const byKey = exactKeyRow(rows, used, idempotencyKey)
+    if (byKey >= 0) return byKey
+  }
   const isMatch = (i: number) =>
-    !used.has(i) && rows[i]!.role === 'user' && userText(rows[i]!) === text
+    !used.has(i) &&
+    rows[i]!.role === 'user' &&
+    userText(rows[i]!) === text &&
+    !(idempotencyKey && rows[i]!.idempotency_key && rows[i]!.idempotency_key !== idempotencyKey)
   let start = -1
   if (anchor === null) start = 0
   else if (anchor !== undefined) {
@@ -920,6 +945,18 @@ function reconcile(
   failures: Record<string, string>,
 ): { liveTurns: Turn[]; failures: Record<string, string> } {
   const used = new Set<number>()
+  // Reserve every exact key match first, so an earlier turn's text
+  // fallback cannot consume a row another live turn owns by key.
+  const reserved = new Map<Turn, number>()
+  for (const turn of liveTurns) {
+    const key = turn.userMessage?.idempotencyKey
+    if (!key || turn.userMessage?.delivery === 'not_sent') continue
+    const at = exactKeyRow(rows, used, key)
+    if (at >= 0) {
+      reserved.set(turn, at)
+      used.add(at)
+    }
+  }
   const kept: Turn[] = []
   let nextFailures = failures
   for (const turn of liveTurns) {
@@ -931,7 +968,15 @@ function reconcile(
       kept.push(turn)
       continue
     }
-    const match = matchUserRow(rows, used, turn.userMessage.text, turn.userMessage.anchor)
+    const match =
+      reserved.get(turn) ??
+      matchUserRow(
+        rows,
+        used,
+        turn.userMessage.text,
+        turn.userMessage.anchor,
+        turn.userMessage.idempotencyKey,
+      )
     if (match < 0) {
       kept.push(turn)
       continue

@@ -73,7 +73,15 @@ export function agentIdFromKey(key: unknown): string {
 
 // ── Run-status normalization / folding ───────────────────────────────────────
 
-const KNOWN_RUN_STATUSES = ['queued', 'running', 'interrupted', 'failed', 'timeout', 'cancelled']
+const KNOWN_RUN_STATUSES = [
+  'queued',
+  'running',
+  'interrupted',
+  'failed',
+  'timeout',
+  'cancelled',
+  'blocked',
+]
 
 /** — normalize a raw run status: abandoned→interrupted,
  * succeeded/success/complete→idle, known tokens pass through lowercased, else
@@ -93,7 +101,7 @@ export function terminalRunStatus(row: RawSession): string {
   const lastTask = row.last_task || row.lastTask || null
   const rawStatus = lastTask?.status || row.terminal_status || row.terminalStatus || ''
   const status = normalizeRunStatus(rawStatus)
-  return ['failed', 'timeout', 'cancelled', 'interrupted'].includes(status) ? status : ''
+  return ['failed', 'timeout', 'cancelled', 'interrupted', 'blocked'].includes(status) ? status : ''
 }
 
 /** — the effective run status of a session: a live
@@ -207,6 +215,7 @@ function runStatusLabels(): Record<string, string> {
     failed: t('sessions.runFailed'),
     timeout: t('sessions.runTimeout'),
     cancelled: t('sessions.runCancelled'),
+    blocked: t('sessions.runBlocked'),
   }
 }
 const RUN_STATUS_CHIP: Record<string, Tone> = {
@@ -214,6 +223,7 @@ const RUN_STATUS_CHIP: Record<string, Tone> = {
   running: 'ok',
   interrupted: 'warn',
   failed: 'danger',
+  blocked: 'warn',
   timeout: 'warn',
 }
 

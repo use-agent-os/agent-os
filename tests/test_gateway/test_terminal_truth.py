@@ -124,6 +124,9 @@ def test_a_published_run_cannot_be_held() -> None:
         ("cancelled", None, "session.event.done", "aborted"),
         ("failed", None, "session.event.error", "error"),
         ("timeout", None, "session.event.error", "error"),
+        # A turn a request hook refused ends on an error frame, like a failure.
+        ("blocked", None, "session.event.error", "error"),
+        ("blocked", ("session.event.error", {"code": "x"}), "session.event.error", "error"),
         # A run that finished on its own while an abort held it keeps its done.
         ("succeeded", ("session.event.done", {"text": "all"}), "session.event.done", "done"),
         # A cancelled run reads as a stop, even if the stream parked an error.

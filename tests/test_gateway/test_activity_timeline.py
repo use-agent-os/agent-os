@@ -344,6 +344,26 @@ async def test_an_interrupted_turns_tool_is_not_running_forever(mgr: SessionMana
     assert [(e["id"], e["state"]) for e in page["events"]] == [("tool:1:0", "unknown")]
 
 
+async def test_a_blocked_turn_ends_with_the_veto_as_its_cause(mgr: SessionManager) -> None:
+    """A request hook refused the turn: it is over, and the timeline says why."""
+    await mgr.create(MAIN, agent_id="main")
+    await _task(
+        mgr,
+        MAIN,
+        "vetoed",
+        start=1_000,
+        end=2_000,
+        status="blocked",
+        error_class="request_vetoed",
+        error_message="The daily spend limit is reached.",
+    )
+    page = await _ok(_console(mgr), {"sessionKey": MAIN, "kinds": ["turn", "error"]})
+    by_id = {e["id"]: e for e in page["events"]}
+    assert by_id["error:vetoed"]["title"] == "request_vetoed"
+    states = {e["state"] for e in page["events"]}
+    assert "unknown" not in states and "running" not in states
+
+
 async def test_a_steered_message_is_part_of_its_turn(mgr: SessionManager) -> None:
     await mgr.create(MAIN, agent_id="main")
     await _task(mgr, MAIN, "turn", start=1_000, end=9_000)

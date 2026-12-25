@@ -76,7 +76,11 @@ from agentos.permissions import (
 )
 from agentos.router_tiers import DEFAULT_ROUTER_STRATEGY
 from agentos.session.models import AgentTaskStatus
-from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
+from agentos.session.terminal_reply import (
+    REQUEST_VETOED_REASON,
+    build_terminal_reply,
+    sanitize_agent_error,
+)
 from agentos.session_messaging import envelope as peer_envelope
 from agentos.tools.ssrf import clear_gateway_listener, set_gateway_listener
 
@@ -1025,6 +1029,8 @@ async def dispatch_task_runtime_turn(
         model=resolve_agent_model(
             run.agent_id,
             config,
+            # This turn's own choice (``TaskRun.model_override``), when it has one.
+            explicit_model=getattr(run, "model_override", None),
             session_model=getattr(session, "model", None),
         ),
     )
@@ -1174,7 +1180,7 @@ def _task_run_status_for_session_change(event: TaskLifecycleEvent) -> str:
         return "idle"
     if status == "abandoned":
         return "interrupted"
-    if status in {"failed", "timeout", "cancelled"}:
+    if status in {"failed", "timeout", "cancelled", "blocked"}:
         return status
     return "idle"
 
@@ -1502,6 +1508,8 @@ async def _emit_task_runtime_stream_events(
             is_timeout = "timeout" in code_text or "stream idle" in error_message.lower()
             is_output_truncated = code_text == "provider_output_truncated"
             is_cancelled = "cancelled" in code_text
+            # A request hook refused the turn: a refusal, not a failure.
+            is_vetoed = code_text == REQUEST_VETOED_REASON
             terminal_reason = (
                 "timeout"
                 if is_timeout
@@ -1509,10 +1517,18 @@ async def _emit_task_runtime_stream_events(
                 if is_cancelled
                 else "output_truncated"
                 if is_output_truncated
+                else REQUEST_VETOED_REASON
+                if is_vetoed
                 else "error"
             )
             terminal_payload = {
-                "status": "timeout" if is_timeout else "cancelled" if is_cancelled else "failed",
+                "status": "timeout"
+                if is_timeout
+                else "cancelled"
+                if is_cancelled
+                else "blocked"
+                if is_vetoed
+                else "failed",
                 "terminal_reason": terminal_reason,
                 "error_class": code,
                 "error_message": error_message,
@@ -2593,6 +2609,20 @@ async def _discover_configured_mcp_servers(
             supervisor.schedule_retry(mcp_cfg, error=str(outcome), reason="boot")
 
 
+def _activate_configured_plugins(config: GatewayConfig, tool_registry: ToolRegistry) -> None:
+    """Load the plugins ``[plugins] enabled`` names; with none, import nothing."""
+    try:
+        from agentos.gateway.plugin_runtime import activate_plugins
+
+        activate_plugins(
+            config.plugins.enabled,
+            tool_registry,
+            reserved_channels=(entry.name for entry in config.channels.channels),
+        )
+    except Exception as exc:  # noqa: BLE001 - a plugin must never stop the gateway.
+        log.warning("build_services.plugins_failed", error=str(exc))
+
+
 def _is_private_base_url(base_url: str) -> bool:
     """Whether ``base_url`` names this machine or a private network host.
 
@@ -3295,6 +3325,9 @@ async def build_services(
 
     # ── MCP discovery (boot order 22) ───────────────────────────────
     await _discover_configured_mcp_servers(config, tool_registry)
+
+    # ── Plugins: after every core and MCP tool, so none can be shadowed ──
+    _activate_configured_plugins(config, tool_registry)
 
     # ── Observability: OTLP trace export & log retention sweeper ────
     otlp_trace_sink = None
@@ -4201,7 +4234,10 @@ async def start_gateway_server(
 
     # Build channel adapters (don't start yet -- app doesn't exist)
     webhook_routes: list = []
-    if channel_manager is None and config.channels.channels:
+    from agentos.gateway.plugin_runtime import plugin_channels
+
+    adapters = plugin_channels(svc.tool_registry)
+    if channel_manager is None and (config.channels.channels or adapters):
         from agentos.channels.manager import ChannelManager
         from agentos.gateway.event_bridge import EventBridge
 
@@ -4220,6 +4256,7 @@ async def start_gateway_server(
         )
         channel_manager = ChannelManager.from_config(
             config.channels.channels,
+            plugin_channels=adapters,
             turn_runner=turn_runner,
             session_manager=svc.session_manager,
             event_bridge=event_bridge,

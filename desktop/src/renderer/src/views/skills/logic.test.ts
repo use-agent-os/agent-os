@@ -22,6 +22,7 @@ import {
 
 describe('sources', () => {
   it('lists Installed first and Community last, one entry per catalog', () => {
+    expect(SKILL_SOURCES).not.toContain('capminal')
     expect(SKILL_SOURCES[0]).toBe('installed')
     expect(SKILL_SOURCES[SKILL_SOURCES.length - 1]).toBe('community')
     expect(new Set(SKILL_SOURCES).size).toBe(SKILL_SOURCES.length)
@@ -35,7 +36,7 @@ describe('sources', () => {
   })
 
   it('hides every partner that owns a rail entry from Community', () => {
-    expect([...HIDDEN_COMMUNITY_SOURCES].sort()).toEqual(['aeon', 'bankr', 'capminal'])
+    expect([...HIDDEN_COMMUNITY_SOURCES].sort()).toEqual(['aeon', 'bankr'])
     expect(HIDDEN_COMMUNITY_SOURCES.has('robinhood')).toBe(false)
   })
 })
@@ -47,8 +48,9 @@ describe('partner brand', () => {
     expect(partnerBrandOf({ publisher: { id: 'someone-else' } })).toBeNull()
   })
 
-  it('accepts exactly the four bundled brands', () => {
-    expect(['robinhood', 'bankr', 'aeon', 'capminal'].every(isPartnerBrand)).toBe(true)
+  it('accepts only the three supported rail brands', () => {
+    expect(['robinhood', 'bankr', 'aeon'].every(isPartnerBrand)).toBe(true)
+    expect(isPartnerBrand('capminal')).toBe(false)
     expect(isPartnerBrand('gmgn')).toBe(false)
   })
 })

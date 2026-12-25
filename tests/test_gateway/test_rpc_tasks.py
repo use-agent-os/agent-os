@@ -733,8 +733,9 @@ async def test_the_finished_read_walks_an_index(mgr: SessionManager, kinds: Any)
         await mgr.storage.conn.set_trace_callback(None)
 
     reads = [sql for sql in ran if "FROM agent_tasks" in sql]
-    # One read per end status, each bounded by the limit.
-    assert len(reads) == 5, reads
+    # One read per end status (``blocked`` among them), each bounded by the limit.
+    assert len(reads) == 6, reads
+    assert any("status = 'blocked'" in sql for sql in reads), reads
     for sql in reads:
         assert sql.rstrip().endswith("LIMIT 50"), sql
         async with mgr.storage.conn.execute("EXPLAIN QUERY PLAN " + sql) as cur:

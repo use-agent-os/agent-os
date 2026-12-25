@@ -393,6 +393,12 @@ for this browser only after that gateway connects; until then a reload returns
 to the previous gateway. The switch replaces this tab's stored token, so the
 previous gateway's token must be entered again to switch back.
 
+**Settings → Gateway** shows limited mode when connected to a different
+address. The console version describes the page you loaded. The new
+gateway decides whether you need a token when you connect. Open its own
+console for auth details, artifact previews, MCP sign-in, elevated mode
+and uploads over 2 MB.
+
 ### Short drops and restarts
 
 A connection loss shorter than 2 seconds changes nothing on screen: the status
@@ -902,7 +908,7 @@ edited. Appearance and other browser-only preferences apply at once.
 | General | Notifications | The Web Push toggle for approval notifications. |
 | Connections | Gateway | Connection URL, auth mode, version and identity; change credentials, reconnect, disconnect, restart. |
 | Connections | Channels | Adapter status, pairing approve, deny and revoke (Telegram, and Discord, Slack or MS Teams with pairing on), and the channel setup dialog. |
-| Agents | Agents | Create, edit, customize and delete agents. |
+| Agents | Agents | Create, edit and delete agents. **Customize** starts an editable copy of a built-in agent with a new ID. Set a description, tools and enabled status. Leave Provider and Model blank for gateway defaults. Model alone uses the gateway provider. To change provider, fill in both fields. See [agent models](agents.md#choose-a-provider-and-model). Expand **Advanced** to set the workspace and agent directory. |
 | Agents | Approvals | The [permission mode](approvals-and-permissions.md#permission-modes) (Ask, Auto or Bypass permissions; writes `permissions.mode`), setup requests from chat, remembered browsers, pending requests (with **Refresh**). |
 | Capabilities | Providers & Routers | The language model (provider, current values, router support), Pilot Router mode, judge / safety-net / Jev settings, translation cap and the tier table including the image tier, subscription logins. Every model is picked from the provider's own list, with a search field. |
 | Capabilities | Web search | Web search and X search setup, X search sign-in. |
@@ -1092,6 +1098,13 @@ missing, a tool it needs is not enabled in this session, a native tool
 supersedes it, relevance filtering skipped it for that message, or the injected
 skills block hit its character budget. Nothing is shown when the skill is
 offered — the absence of a label is the normal case.
+
+#### Partner catalogs
+
+The **Bankr** and **Aeon** tabs list optional skills. Check each card for
+setup requirements before installing. See [market research and trading skills](features/agentic-trading.md#partner-trading-skills)
+for examples. Removing a catalog from AgentOS leaves previously installed
+skills under **Installed**, where you can uninstall them.
 
 #### Community tab
 
@@ -1460,7 +1473,8 @@ ran: `48s`, `2m 13s`, `1h 04m`, counting every second while it runs and the
 page is in front (the gateway's `duration_ms` is used once it ended). Finished
 rows are drawn in the muted text colour, the running one at full contrast,
 and its badge is a filled disk with a pulsing ring (a slow breathe under
-reduced motion). A failed run that timed out or was abandoned says so in
+reduced motion). A failed run that timed out, was abandoned or was
+blocked by a request hook says so in
 its name for screen readers and in the tooltip. Click a row, or focus it and
 press Enter, to open the child's session (a modified click opens it in a new
 browser tab); ↑ and ↓ move between rows. The list scrolls on its own, and more

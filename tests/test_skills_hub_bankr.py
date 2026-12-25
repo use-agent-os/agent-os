@@ -292,6 +292,8 @@ class _DefaultAllowlistClient(_AsyncClient):
     catalogs = {
         "bankr": _catalog("bankr", logo=None),
         "bankr-token-scam-analysis": _catalog("bankr-token-scam-analysis", logo=None),
+        "keldrin": _catalog("keldrin"),
+        "empire-builder": _catalog("empire-builder"),
         "aero-stock-lp": _catalog("aero-stock-lp", logo="logo.svg"),
     }
     skill_mds = {
@@ -299,6 +301,8 @@ class _DefaultAllowlistClient(_AsyncClient):
         "bankr-token-scam-analysis": (
             b"---\nname: scam\ndescription: Scans tokens for scams\n---\n# Scan\n"
         ),
+        "keldrin": b"---\nname: keldrin\ndescription: Stock data on Base\n---\n",
+        "empire-builder": b"---\nname: empire-builder\ndescription: Treasury leaderboards\n---\n",
         "aero-stock-lp": (
             b"---\nname: aero-stock-lp\ndescription: LP tokenized stocks onchain\n"
             b"---\n# Aero stock LP\n"
@@ -321,21 +325,26 @@ async def test_default_allowlist_loads_exactly_the_shipped_repo_skills(monkeypat
     # Defaults (no allowlist args) → exactly these, nothing else. The registry
     # half ships empty: ``stock-premium-lp-manager`` was retired in favour of
     # the repo-published ``aero-stock-lp``.
-    assert _ALLOWED_SLUGS == ("bankr", "bankr-token-scam-analysis", "aero-stock-lp")
+    assert _ALLOWED_SLUGS == (
+        "bankr",
+        "bankr-token-scam-analysis",
+        "aero-stock-lp",
+        "keldrin",
+        "empire-builder",
+    )
     assert _ALLOWED_USER_SKILLS == ()
 
     results = await BankrSource().search("")
 
-    assert {r.name for r in results} == {
-        "bankr",
-        "bankr-token-scam-analysis",
-        "aero-stock-lp",
-    }
-    # Three repo skills → three catalog.json + three SKILL.md fetches, no tree
+    assert {r.name for r in results} == set(_ALLOWED_SLUGS)
+    by_name = {r.name: r for r in results}
+    assert "EMPIRE_API_KEY" in by_name["empire-builder"].setup[0]
+    assert by_name["keldrin"].setup == ["Install keldrin", "Set env var"]
+    # One catalog.json + one SKILL.md fetch per repo skill, no tree
     # crawl. No registry skill is allowlisted, so the client's api.bankr.bot
     # branch is never reached.
-    assert _DefaultAllowlistClient.catalog_calls == 3
-    assert _DefaultAllowlistClient.skill_md_calls == 3
+    assert _DefaultAllowlistClient.catalog_calls == len(_ALLOWED_SLUGS)
+    assert _DefaultAllowlistClient.skill_md_calls == len(_ALLOWED_SLUGS)
 
 
 @pytest.mark.asyncio

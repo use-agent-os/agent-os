@@ -64,6 +64,7 @@ from agentos.gateway.terminal_events import mark_aborted_done
 from agentos.goals import get_goal_service
 from agentos.paths import media_root_from_config
 from agentos.session.compaction import (
+    CompactionConfig,
     build_compaction_config_from_provider,
     call_compact_with_optional_config,
     effective_compaction_model,
@@ -781,7 +782,7 @@ def _task_summary(row: Any) -> dict[str, Any]:
     terminal_reason = getattr(row, "terminal_reason", None)
     if terminal_reason is not None:
         summary["terminal_reason"] = terminal_reason
-    if summary.get("status") in {"failed", "timeout", "abandoned", "cancelled"}:
+    if summary.get("status") in {"failed", "timeout", "abandoned", "cancelled", "blocked"}:
         summary["terminal_message"] = build_terminal_reply(
             {
                 "status": summary.get("status"),
@@ -857,7 +858,7 @@ def _task_run_status(active_task: dict[str, Any] | None, last_task: dict[str, An
     status = str(last_task.get("status") or "")
     if status == "abandoned":
         return "interrupted"
-    if status in {"failed", "timeout", "cancelled"}:
+    if status in {"failed", "timeout", "cancelled", "blocked"}:
         return status
     return "idle"
 
@@ -1392,6 +1393,7 @@ async def _sessions_send_impl(
     stream_event_sink: Callable[[Any], Awaitable[None]] | None = None,
     authority: ToolAuthority | None = None,
     api_turn: bool = False,
+    model_override: str | None = None,
 ) -> dict:
     """Persist the user message and start its turn.
 
@@ -1400,7 +1402,10 @@ async def _sessions_send_impl(
     ``authority`` caps the turn's tools and elevation and records who asked
     (``tools.authority``), as for a turn one session queues on another;
     ``api_turn`` runs it in the HTTP API's own route
-    (``routing.build_api_route_envelope``), never the console's.
+    (``routing.build_api_route_envelope``), never the console's;
+    ``model_override`` is the provider model for this turn alone, ahead of
+    the session's and the agent's, which the caller has already checked
+    (``openai_compat``). It is not written on the session.
     """
     key = _require_key(params)
     if not isinstance(params, dict) or "message" not in params:
@@ -1644,6 +1649,17 @@ async def _sessions_send_impl(
     persisted_entry: Any = None
     fresh_user_session = False
 
+    def _idempotency_kwargs() -> dict[str, Any]:
+        # Record the send's key on the user row itself (#3869) so
+        # ``chat.history`` can echo it; managers that predate the
+        # parameter (fakes included) simply do not get it.
+        send_key = _recorded_idempotency(params, "key")
+        if send_key and accepts_keyword_arg(
+            ctx.session_manager.append_message, "idempotency_key"
+        ):
+            return {"idempotency_key": send_key}
+        return {}
+
     async def _persist_user_message() -> None:
         nonlocal message_text, persisted_entry, fresh_user_session
         get_transcript = getattr(ctx.session_manager, "get_transcript", None)
@@ -1683,11 +1699,11 @@ async def _sessions_send_impl(
                 disk_budget_bytes=disk_budget if isinstance(disk_budget, int) else None,
             )
             persisted_entry = await ctx.session_manager.append_message(
-                key, role="user", content=persist_content
+                key, role="user", content=persist_content, **_idempotency_kwargs()
             )
         else:
             persisted_entry = await ctx.session_manager.append_message(
-                key, role="user", content=message_text
+                key, role="user", content=message_text, **_idempotency_kwargs()
             )
             if persisted_entry is not None and isinstance(persisted_entry.content, str):
                 message_text = persisted_entry.content
@@ -1750,6 +1766,7 @@ async def _sessions_send_impl(
                 idempotency_fingerprint=_recorded_idempotency(params, "fingerprint"),
                 deferred_input=_deferred_user_message if steer_running_turn else None,
                 stream_event_sink=stream_event_sink,
+                model_override=model_override,
             )
         except Exception as exc:
             # Ensure the uuid eviction does NOT fire on this
@@ -1904,7 +1921,7 @@ async def _sessions_send_impl(
                 key,
                 tool_context=tool_ctx,
                 agent_id=agent_id,
-                model=_session_turn_model(ctx, session, agent_id),
+                model=_model_value(model_override) or _session_turn_model(ctx, session, agent_id),
                 attachments=raw_attachments,
                 session_intent=session_intent.value,
                 input_provenance=route_envelope.input_provenance,
@@ -2909,6 +2926,29 @@ async def _review_memory_before_manual_compaction(
         log.warning("sessions.contextCompact.review_failed", session_key=key, error=str(exc))
 
 
+def _session_compaction_selector(ctx: RpcContext, key: str, session: Any) -> Any:
+    """Use the chat agent's selector for both manual and overflow summaries."""
+    from agentos.gateway.llm_runtime import agent_llm_runtime
+
+    config = getattr(ctx, "config", None)
+    selector = getattr(ctx, "provider_selector", None)
+    if config is not None:
+        _, selector = agent_llm_runtime(
+            config, selector, _effective_agent_id_for_session(session, key)
+        )
+    return selector
+
+
+def _session_compaction_config(ctx: RpcContext, key: str, session: Any) -> CompactionConfig:
+    selector = _session_compaction_selector(ctx, key, session)
+    model = effective_compaction_model(session)
+    return build_compaction_config_from_provider(
+        resolve_compaction_provider(selector, model),
+        model_override=model,
+        compaction_config=getattr(getattr(ctx, "config", None), "compaction", None),
+    )
+
+
 async def _manual_compaction_skip_reason(
     ctx: RpcContext, key: str, session: Any, context_window_tokens: int
 ) -> str | None:
@@ -2917,12 +2957,7 @@ async def _manual_compaction_skip_reason(
     if not callable(precheck):
         return None
     try:
-        compaction_model = effective_compaction_model(session)
-        config = build_compaction_config_from_provider(
-            resolve_compaction_provider(getattr(ctx, "provider_selector", None), compaction_model),
-            model_override=compaction_model,
-            compaction_config=getattr(getattr(ctx, "config", None), "compaction", None),
-        )
+        config = _session_compaction_config(ctx, key, session)
         reason = await precheck(key, context_window_tokens, config)
     except Exception:  # noqa: BLE001 - an unknown outcome still gets its review
         return None
@@ -3025,14 +3060,7 @@ async def _handle_sessions_context_compact(params: dict | None, ctx: RpcContext)
             **compaction_lifecycle_payload(compaction_id, COMPACTION_TRIGGERED_EVENT),
         )
         try:
-            compaction_model = effective_compaction_model(session)
-            compaction_config = build_compaction_config_from_provider(
-                resolve_compaction_provider(
-                    getattr(ctx, "provider_selector", None), compaction_model
-                ),
-                model_override=compaction_model,
-                compaction_config=getattr(getattr(ctx, "config", None), "compaction", None),
-            )
+            compaction_config = _session_compaction_config(ctx, key, session)
 
             chunk_count = 0
             coverage_status = "unknown"

@@ -101,6 +101,9 @@ export AGENTOS_VAULT_KEK_DIR="$scratch/vault-keys"
   `Closes #123` when the PR fully resolves it, `Refs #123` when it does not.
   Open an issue first if none exists. Preserve co-authorship with
   `Co-authored-by:` trailers on squash/rebase.
+- After merging a PR that partially resolves an issue (`Refs`), leave the
+  issue open and [update its progress](docs/development/code-review.md#after-merge).
+  Link the merged PR and list what it completed and what remains.
 - Follow the [PR template](.github/pull_request_template.md). Never tag,
   push a tag or publish a release without explicit authorization.
 

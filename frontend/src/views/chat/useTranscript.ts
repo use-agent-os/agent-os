@@ -97,6 +97,16 @@ function getAuthToken(): string {
   return readStoredToken()
 }
 
+/** The statuses a task ends in (`task.<status>`). */
+const TASK_TERMINAL_STATUSES = [
+  'succeeded',
+  'failed',
+  'timeout',
+  'abandoned',
+  'cancelled',
+  'blocked',
+]
+
 /**
  * Fetch an inline artifact body for the card mounters (chart.ts, cards.ts, …).
  *
@@ -2342,12 +2352,7 @@ export function useTranscript(opts: {
           if (rawEvent.startsWith('task.')) {
             const p = rawPayload as { key?: string; session_key?: string; sessionKey?: string }
             const key = p.key || p.session_key || p.sessionKey || ''
-            if (
-              key &&
-              ['succeeded', 'failed', 'timeout', 'abandoned', 'cancelled'].includes(
-                rawEvent.slice('task.'.length),
-              )
-            ) {
+            if (key && TASK_TERMINAL_STATUSES.includes(rawEvent.slice('task.'.length))) {
               controller.discardParkedStreamState(key)
             }
           }
@@ -2373,7 +2378,7 @@ export function useTranscript(opts: {
         }
 
         const taskTerminal = rawEvent.startsWith('task.') ? rawEvent.slice('task.'.length) : ''
-        if (['succeeded', 'failed', 'timeout', 'abandoned', 'cancelled'].includes(taskTerminal)) {
+        if (TASK_TERMINAL_STATUSES.includes(taskTerminal)) {
           const terminalStatus =
             taskTerminal === 'succeeded'
               ? 'idle'
@@ -2423,7 +2428,7 @@ export function useTranscript(opts: {
           (rawEvent.endsWith('.done') && !rawEvent.includes('.task_group.'))
         const normalizedError =
           controller.isStreaming() &&
-          ['task.failed', 'task.timeout', 'task.abandoned'].includes(rawEvent)
+          ['task.failed', 'task.timeout', 'task.abandoned', 'task.blocked'].includes(rawEvent)
         const isError =
           normalizedError || (rawEvent.endsWith('.error') && !rawEvent.includes('.task_group.'))
 
@@ -2525,7 +2530,11 @@ export function useTranscript(opts: {
             activeTaskGroupsRef.current.size > 0
               ? { run_status: 'running', active_task: { status: 'running' } }
               : {
-                  run_status: code.includes('timeout') ? 'timeout' : 'failed',
+                  run_status: code.includes('timeout')
+                    ? 'timeout'
+                    : code === 'request_vetoed'
+                      ? 'blocked'
+                      : 'failed',
                   last_task: { ...rawPayload, status: code || 'failed' },
                 },
           )

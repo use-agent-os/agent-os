@@ -128,9 +128,13 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "devices.challenge",
         "node.describe",
         "node.list",
+        "node.pair.list",
+        "node.pair.reject",
+        "node.pair.remove",
         "devices.list",
         "devices.revoke",
         "devices.session.create",
+        "devices.session.revoke",
         "diagnostics.set",
         "diagnostics.status",
         "doctor.memory.status",
@@ -409,8 +413,13 @@ _DEVICE_SIGNED: frozenset[str] = frozenset(
     }
 )
 
-#: Never from a device: it is paired already.
-_DEVICE_REFUSED: frozenset[str] = frozenset({"devices.enroll.complete"})
+#: Never from a device: it is paired already. Approving what a node may be
+#: asked to run (``node.pair.approve``) is decided on the gateway's own
+#: machine for now; rejecting and removing only take away, and are ``session``.
+#: Enabled plugin handlers run with gateway authority and are local-owner only.
+_DEVICE_REFUSED: frozenset[str] = frozenset(
+    {"devices.enroll.complete", "node.pair.approve", "plugins.call"}
+)
 
 #: What a browser's passkey session may call with the session alone
 #: (``operator_via == "device_session"``). A browser is a weaker place than a
@@ -487,9 +496,13 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "devices.challenge",
         "node.describe",
         "node.list",
+        "node.pair.list",
+        "node.pair.reject",
+        "node.pair.remove",
         "devices.list",
         "devices.revoke",
         "devices.session.create",
+        "devices.session.revoke",
         "diagnostics.status",
         "doctor.memory.status",
         "doctor.status",
@@ -791,8 +804,11 @@ _BROWSER_SIGNED: frozenset[str] = frozenset(
     }
 )
 
-#: Never from a browser session: it is paired already.
-_BROWSER_REFUSED: frozenset[str] = frozenset({"devices.enroll.complete"})
+#: Never from a browser session: it is paired already, and a node is approved
+#: on the gateway's own machine (see ``_DEVICE_REFUSED``).
+_BROWSER_REFUSED: frozenset[str] = frozenset(
+    {"devices.enroll.complete", "node.pair.approve", "plugins.call"}
+)
 
 DEVICE_METHOD_CLASSES: dict[str, dict[str, MethodClass]] = {
     "device": {
@@ -887,6 +903,7 @@ HTTP_ROUTE_CLASSES: dict[str, HttpRouteClass] = {
     "/api/v1/hooks/agent": "own",
     "/api/v1/hooks/wake": "own",
     "/api/v1/hooks/{name}": "own",
+    "/api/v1/plugins/{plugin}/{path:path}": "signed",
     "/api/v1/rpc": "rpc",
     # Runs a tool outside any turn, with the operator's reach.
     "/api/v1/tools/invoke": "signed",

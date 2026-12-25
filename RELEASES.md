@@ -2,6 +2,7 @@
 
 | Version | Tag | Date | Notes |
 |---|---|---|---|
+| 2026.12.25 | v2026.12.25 | 2026-12-25 | Per-request model selection, plugin tools, device session revocation, node approvals, and fixes for trading, usage reporting and voice input. |
 | 2026.12.22 | v2026.12.22 | 2026-12-22 | Activity Timeline, reading X posts with your own API key, tighter session isolation for agents, and Claude 5.6 router defaults |
 | 2026.12.20.post1 | v2026.12.20.post1 | 2026-12-20 | Same-day follow-up to 2026.12.20: a scheduled job refuses an approval nobody can give at once, in its own run and every subagent, instead of waiting for it to time out (#4484); Auto stops asking about four kinds of harmless command (#4483); see CHANGELOG. |
 | 2026.12.20 | v2026.12.20 | 2026-12-20 | The agent is told how to work with code and its file/search tools are sharper: `grep_search`/`glob_search` skip ignored paths, `read_file` is capped at 2000 lines, `edit_file`/`write_file` refuse a file the session has not read, `git_diff` takes `base`/`stat`, bundled `code-review` skill (#4469); usage by agent, live (#4478); recurring owner preferences and workflows to review (#4470); a CLI provider can call a tool loaded in the same turn (#4471); Auto reads a program named by a variable (#4467); see CHANGELOG. |

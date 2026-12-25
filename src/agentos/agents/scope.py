@@ -220,6 +220,11 @@ def default_agent_workspace_dir(root: str | Path, agent_id: str) -> Path:
     return legacy if unmigrated else sibling
 
 
+def resolve_agent_provider(agent_id: str, config: object | None = None) -> str | None:
+    """Explicit provider of an enabled custom agent, or None to use the gateway."""
+    return _string_value(_configured_agent_field(config, normalize_agent_id(agent_id), "provider"))
+
+
 def resolve_agent_model(
     agent_id: str,
     config: object | None = None,

@@ -246,6 +246,18 @@ class TestQuote:
             "amount": str(25 * 10**6),
         }
 
+    async def test_bridge_all_eth_keeps_gas_reserve(
+        self,
+        funded_service: TradingService,
+        robinhood_tokens: FakeChain,
+        fake_bridge: FakeDexBridge,
+    ) -> None:
+        quote = await funded_service.bridge_quote(
+            origin=BASE, destination=ROBINHOOD, token="ETH", amount_pct=100
+        )
+        assert quote["amountIn"] == "0.9995"
+        assert fake_bridge.calls[-1]["params"]["amount"] == str(10**18 - 5 * 10**14)
+
     async def test_quote_says_which_bridge_and_whether_it_refunds(
         self,
         funded_service: TradingService,

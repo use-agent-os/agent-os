@@ -16,6 +16,7 @@ from agentos.gateway.devices import (
     get_device_registry,
     get_pairing_codes,
 )
+from agentos.gateway.rpc.device_classes import DEVICE_VIAS
 from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 
 _dispatcher = get_dispatcher()
@@ -327,3 +328,54 @@ async def _devices_session_create(params: dict | None, ctx: RpcContext) -> dict[
         raise ValueError("rotate must be a boolean")
     session, expires_at = registry.sessions.mint(access.device_id, rotate=rotate)
     return {"session": session, "expiresAt": expires_at, "header": DEVICE_SESSION_HEADER}
+
+
+@_dispatcher.method("devices.session.revoke")
+async def _devices_session_revoke(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """End every bearer session of one paired device. The device stays paired.
+
+    The owner on the gateway's own machine names any paired device
+    (``deviceId``). A paired device ends only its own sessions, on a
+    connection its own key signed: the proof ``devices.session.create`` asks,
+    so what cannot make a session cannot end the others either. It need not
+    name itself, and naming any other device is refused instead of being read
+    as its own. A browser's session never reaches here
+    (``rpc.device_classes``), and an agent's connection is refused whatever
+    else it proved.
+
+    The sessions end in one step (``websocket.end_device_sessions``). None
+    left to end is not an error: ``ended`` is ``0``.
+    """
+    from agentos.gateway.websocket import end_device_sessions
+
+    body = params if isinstance(params, dict) else {}
+    access = ctx.access
+    if agent_binding(ctx) is not None:
+        raise RpcHandlerError(
+            "devices.operator_required", "An agent cannot end a device's sessions."
+        )
+    named = body.get("deviceId")
+    if access.operator_via in DEVICE_VIAS:
+        if access.operator_via != "device" or not access.device_id or not access.device_signed:
+            raise RpcHandlerError(
+                "devices.proof_required",
+                "Only a connection a paired device signed can end that device's sessions.",
+            )
+        if named is not None and (not isinstance(named, str) or not named):
+            raise ValueError("deviceId must be a device id")
+        if named is not None and named != access.device_id:
+            raise RpcHandlerError(
+                "devices.operator_required",
+                "A paired device ends only its own sessions. Ending another device's is "
+                "for the gateway's owner, on the machine that runs the gateway.",
+            )
+        device_id = access.device_id
+    else:
+        _require_host_operator(ctx, "Ending a device's sessions")
+        if not isinstance(named, str) or not named:
+            raise ValueError("deviceId is required")
+        device_id = named
+    ended = end_device_sessions(device_id)
+    if ended is None:
+        raise RpcHandlerError("devices.unknown", f"No paired device {device_id!r}.")
+    return {"deviceId": device_id, "ended": ended}

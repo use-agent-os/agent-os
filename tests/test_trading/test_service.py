@@ -801,7 +801,7 @@ class TestSwapFlow:
     ) -> None:
         service = funded_service
         wallet = service.test_wallet  # type: ignore[attr-defined]
-        fake_aggregator.tx_value = str(10**18 - 10**15)
+        fake_aggregator.tx_value = str(10**18 - 5 * 10**14)
         _wire_swap_effects(base_chain, wallet, out_token=USDC, out_amount=1990 * 10**6)
         orders = await service.swap(
             chain=BASE,
@@ -817,9 +817,9 @@ class TestSwapFlow:
             wait=True,
         )
         assert orders[0]["status"] == "confirmed"
-        assert orders[0]["amountIn"] == "0.999"  # 1 ETH minus the 0.001 gas reserve
+        assert orders[0]["amountIn"] == "0.9995"
         tx = decode_fake_raw(base_chain.sent[-1])
-        assert tx["value"] == 10**18 - 10**15
+        assert tx["value"] == 10**18 - 5 * 10**14
 
     async def test_reverted_swap_is_failed_with_gas_entry(
         self, funded_service: TradingService, base_chain: FakeChain
@@ -2364,7 +2364,7 @@ class TestGasReserveMessage:
     async def test_selling_all_of_a_dust_balance_says_why(
         self, funded_service: TradingService, base_chain: FakeChain
     ) -> None:
-        """B7: 0.0005 ETH minus the 0.001 reserve is not 'amount must be greater than zero'."""
+        """A balance equal to the gas reserve is not 'amount must be greater than zero'."""
         service = funded_service
         wallet = service.test_wallet  # type: ignore[attr-defined]
         base_chain.set_native(wallet, 5 * 10**14)
@@ -2382,7 +2382,7 @@ class TestGasReserveMessage:
         )
         assert orders[0]["status"] == "failed"
         assert (
-            "balance 0.0005 ETH is below the 0.001 ETH gas reserve; nothing to sell"
+            "balance 0.0005 ETH is at or below the 0.0005 ETH gas reserve; nothing to sell"
             in orders[0]["reason"]
         )
         assert base_chain.sent == []

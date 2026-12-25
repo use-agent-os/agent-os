@@ -7,7 +7,7 @@ import tomllib
 from collections import Counter
 from importlib import metadata
 
-_NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+PLUGIN_NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 
 
 def discover_plugins() -> list[dict[str, str]]:
@@ -16,7 +16,7 @@ def discover_plugins() -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     for entry in sorted(entries, key=lambda ep: ep.name):
         name = entry.name
-        if not _NAME.fullmatch(name):
+        if not PLUGIN_NAME.fullmatch(name):
             continue
         if counts[name] > 1:
             if not rows or rows[-1]["name"] != name:

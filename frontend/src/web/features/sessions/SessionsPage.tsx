@@ -69,7 +69,12 @@ import {
   DropdownMenuTrigger,
 } from '@/web/components/ui/dropdown-menu'
 import { EmptyState, ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
-import { useAgents, useSessionsList, SESSIONS_QUERY_KEY } from '@/web/shell/session-data'
+import {
+  useAgents,
+  useSessionsList,
+  SESSIONS_QUERY_KEY,
+  type SessionsListData,
+} from '@/web/shell/session-data'
 import {
   sessionAgent,
   sessionChannel,
@@ -84,7 +89,7 @@ import { PAGE_CLASS } from '@/web/features/home/overview-ui'
 import { hueOf } from './hue'
 import { FilterMenu, type FilterOption } from './FilterMenu'
 import { NewSessionDialog } from './session-dialogs'
-import { useSessionsTotal, type SessionsTotal } from './sessions-total'
+import { sessionsTotal, type SessionsTotal } from './sessions-total'
 import { useArrival, useFreshKeys } from './use-arrival'
 import '@/web/styles/page-sessions.css'
 
@@ -163,7 +168,7 @@ export function SessionsPage() {
   }, [rows, activeAgent, statusFilter, search, sortCol, sortAsc])
   const visible = filtered.slice(0, limit)
   const stats = useMemo(() => sessionStats(rows), [rows])
-  const totals = useSessionsTotal(sessions.data?.length ?? 0)
+  const totals = sessionsTotal(sessions.data?.rows.length ?? 0, sessions.data?.total ?? null)
 
   // Selection only ever holds keys that are still listed: a row deleted
   // elsewhere drops out instead of lingering in the bulk count.
@@ -921,8 +926,15 @@ function SessionTableRow({
     setError(null)
     try {
       await rpc.call('sessions.rename', { key: row.key, name })
-      queryClient.setQueryData<SessionRow[]>(SESSIONS_QUERY_KEY, (prev) =>
-        prev?.map((r) => (r.key === row.key ? { ...r, display_name: name, displayName: name } : r)),
+      queryClient.setQueryData<SessionsListData>(SESSIONS_QUERY_KEY, (prev) =>
+        prev
+          ? {
+              ...prev,
+              rows: prev.rows.map((r) =>
+                r.key === row.key ? { ...r, display_name: name, displayName: name } : r,
+              ),
+            }
+          : prev,
       )
       setRenaming(false)
       setRenamedAt(Date.now())

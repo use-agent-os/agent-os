@@ -200,13 +200,11 @@ function ConnectedSkills({ titleId, onClose }: { titleId: string; onClose: () =>
   const [catalogText, setCatalogText] = useState<Record<RegistrySource, string>>({
     bankr: '',
     aeon: '',
-    capminal: '',
     community: '',
   })
   const [catalogCat, setCatalogCat] = useState<Record<RegistrySource, string>>({
     bankr: 'all',
     aeon: 'all',
-    capminal: 'all',
     community: 'all',
   })
   // The committed community query: a non-empty one hits the server, since the
@@ -252,7 +250,6 @@ function ConnectedSkills({ titleId, onClose }: { titleId: string; onClose: () =>
   // ── Catalogs ──────────────────────────────────────────────────────────
   const bankr = useCatalog('bankr', source === 'bankr')
   const aeon = useCatalog('aeon', source === 'aeon')
-  const capminal = useCatalog('capminal', source === 'capminal')
   const community = useCatalog('community', source === 'community')
   const communitySearch = useQuery<RegistryItem[]>({
     queryKey: ['skills.search', 'community', communityQuery],
@@ -452,23 +449,19 @@ function ConnectedSkills({ titleId, onClose }: { titleId: string; onClose: () =>
   const robinhoodRows = filterSkills(robinhoodAll, robinhoodText.trim(), robinhoodStatus)
   const robinhoodStats = skillStats(robinhoodAll)
 
-  const catalogQuery = { bankr, aeon, capminal, community } as const
+  const catalogQuery = { bankr, aeon, community } as const
   // A row installed while browsing survives the refetch gap: the session's
   // own rows are merged under the server's, which wins on a collision.
   const catalogRows = useMemo<Record<RegistrySource, RegistryItem[]>>(
     () => ({
       bankr: mergeRegistryRows(bankr.data ?? [], sessionInstallsFor('bankr', sessionInstalls)),
       aeon: mergeRegistryRows(aeon.data ?? [], sessionInstallsFor('aeon', sessionInstalls)),
-      capminal: mergeRegistryRows(
-        capminal.data ?? [],
-        sessionInstallsFor('capminal', sessionInstalls),
-      ),
       community: mergeRegistryRows(
         community.data ?? [],
         sessionInstallsFor('community', sessionInstalls),
       ),
     }),
-    [bankr.data, aeon.data, capminal.data, community.data, sessionInstalls],
+    [bankr.data, aeon.data, community.data, sessionInstalls],
   )
 
   const communityLive = communityQuery ? communitySearch.data : undefined
@@ -792,14 +785,6 @@ function ConnectedSkills({ titleId, onClose }: { titleId: string; onClose: () =>
               notice={tw('skills.aeonNotice')}
               count={catalogRows.aeon.length}
             />
-          ) : source === 'capminal' ? (
-            <SourceIntro
-              brand="capminal"
-              title={tw('skills.capminalTitle')}
-              description={tw('skills.capminalDesc')}
-              notice={tw('skills.capminalNotice')}
-              count={catalogRows.capminal.length}
-            />
           ) : source === 'community' ? (
             <div className="sk-intro">
               <span className="sk-intro__glyph" aria-hidden>
@@ -918,7 +903,7 @@ function SourceIntro({
   notice,
   count,
 }: {
-  brand: 'robinhood' | 'bankr' | 'aeon' | 'capminal'
+  brand: 'robinhood' | 'bankr' | 'aeon'
   title: string
   description: string
   notice?: string

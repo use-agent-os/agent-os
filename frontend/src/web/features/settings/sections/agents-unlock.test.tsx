@@ -73,7 +73,11 @@ describe('Edit from a setup request', () => {
     expect(screen.getByDisplayValue('Scout')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /create/i }))
     await waitFor(() => expect(rpc.callsTo('agents.create')).toHaveLength(1))
-    expect(rpc.callsTo('agents.create')[0]).toMatchObject({ id: 'scout', name: 'Scout' })
+    expect(rpc.callsTo('agents.create')[0]).toEqual({
+      id: 'scout',
+      name: 'Scout',
+      description: 'Finds things',
+    })
     await waitFor(() =>
       expect(rpc.callsTo('setup.proposals.deny')).toEqual([
         { id: 'sp_demo0001', reason: 'Edited and applied by the gateway owner' },
@@ -128,6 +132,7 @@ describe('Edit when the deny does not land', () => {
     useSetupProposals.setState({ supported: true, items: { [proposal.id]: proposal } })
     renderShell(`/settings/agents?proposal=${proposal.id}`, agents())
     const dialog = await screen.findByRole('dialog')
-    expect(dialog).toHaveTextContent('no input for: description, model')
+    expect(screen.getByLabelText('Description')).toHaveValue('d')
+    expect(dialog).toHaveTextContent('no input for: model')
   })
 })

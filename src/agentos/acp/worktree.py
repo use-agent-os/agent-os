@@ -26,6 +26,7 @@ import shutil
 import signal
 import stat
 import sys
+import tempfile
 import time
 import tomllib
 from collections import deque
@@ -199,11 +200,61 @@ async def _git(
     overrides: list[str] = []
     for where in (cwd, *also):
         overrides += await _filter_overrides(where)
+    if args[0] in {"reset", "diff", "status"}:
+        return await _worktree_git(*args, cwd=cwd)
     return await _run_git(*overrides, *args, cwd=cwd)
 
 
-async def _run_git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, str, str]:
-    env = dict(os.environ)
+async def _worktree_git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, str, str]:
+    """Use the linked index and objects without reopening repository config.
+
+    These calls need a checkout and its HEAD, never a writable branch. A
+    detached HEAD in a private git directory also keeps config.worktree and
+    conditional includes out of the command that actually converts files.
+    """
+    rc, out, _ = await _run_git(
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "objects",
+        "--git-path",
+        "index",
+        "--verify",
+        "HEAD^{commit}",
+        cwd=cwd,
+    )
+    parts = out.splitlines()
+    if rc or len(parts) != 3 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", parts[-1]):
+        raise WorktreeGitConfigError("cannot resolve the worktree index, objects and HEAD")
+    objects, index, head = parts
+    if not Path(objects).is_absolute() or not Path(index).is_absolute():
+        raise WorktreeGitConfigError("expected absolute git paths")
+    with tempfile.TemporaryDirectory(prefix="agentos-git-") as directory:
+        private = Path(directory)
+        (private / "refs").mkdir()
+        (private / "HEAD").write_text(head + "\n", encoding="ascii")
+        if len(head) == 64:
+            (private / "config").write_text(
+                "[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n",
+                encoding="ascii",
+            )
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+        env.update(
+            GIT_DIR=directory,
+            GIT_WORK_TREE=os.path.abspath(cwd),
+            GIT_INDEX_FILE=index,
+            GIT_OBJECT_DIRECTORY=objects,
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+        )
+        return await _run_git(*args, cwd=cwd, env=env)
+
+
+async def _run_git(
+    *args: str, cwd: str | os.PathLike[str], env: dict[str, str] | None = None
+) -> tuple[int, str, str]:
+    if env is None:
+        env = dict(os.environ)
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
     proc = await asyncio.create_subprocess_exec(
         "git",

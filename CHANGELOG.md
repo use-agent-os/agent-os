@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.25] - 2026-12-25
+
+### Added
+- **Choose the provider model per request on the OpenAI-compatible API.**
+  Send `X-AgentOS-Model: <model id>` with `POST /v1/chat/completions` to run
+  that request's turn on a model your provider lists, ahead of the agent's own
+  model and the Pilot Router. It applies to that request only and nothing is
+  stored on the session. An id the provider does not list is refused with
+  `400` before a turn starts. Whoever holds the gateway token can pick any
+  listed model, including a more expensive one.
+- **End a paired device's HTTP sessions without unpairing it.** The new RPC
+  `devices.session.revoke` ends every HTTP session of one paired device and
+  leaves it paired. On the gateway's machine you name any device; a device
+  ends only its own. A browser socket that came in on an ended session is
+  closed. There is no CLI command for it yet.
+- **Plugins can add tools.** An installed plugin is loaded only when you name
+  it in `[plugins] enabled` (empty by default) and restart the gateway.
+  Enabling a plugin runs its code inside the gateway with the gateway's
+  authority, so enable only plugins you trust. A plugin's tools are named
+  `plugin_<plugin>_<tool>`, cannot replace another tool, and follow the same
+  tool policy as the rest. A plugin that fails to load adds nothing and does
+  not stop the gateway. `plugins.list` and `agentos doctor` show what loaded.
+- **Record which of a node's commands you approve.** The new RPCs
+  `node.pair.list`, `node.pair.approve`, `node.pair.reject` and
+  `node.pair.remove` keep your decision about what a connected node declared,
+  for the paired device behind it. `screen.capture`, `camera.*` and
+  `system.run` are approved only when you name them. Nothing can be invoked on
+  a node yet, so an approval grants nothing today. It needs
+  `[auth.devices] mode = "required"` and an unlocked vault.
+
 ### Changed
 - **Desktop: Settings > Trading > Networks saves to `RPC_BASE_URL` and
   `RPC_ROBINHOOD_URL`.** The Base and Robinhood Chain fields show and save
@@ -27,6 +57,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `sessions_yield` with a long timeout, can now wait up to
   `tool_wait_timeout_s` under `[cli_providers.claude_cli]` (30 minutes by
   default) instead of being aborted by the CLI after 5 minutes.
+- **A turn refused by a request hook ends as blocked, not failed.** When a
+  request hook (a spend limit, a policy check) refuses a turn, its task now
+  ends with the status `blocked` and the hook's reason, instead of `failed`.
+  The web console and desktop app label it "Blocked", a parent agent waiting
+  on that turn is told the reason, and a refused turn is not retried after a
+  restart. Clients that read task events see `task.blocked` where they saw
+  `task.failed`.
 
 ## [2026.12.22] - 2026-12-22
 

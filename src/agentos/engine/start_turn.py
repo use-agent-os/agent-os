@@ -38,6 +38,7 @@ async def start_turn_via_runtime(
     idempotency_key: str | None = None,
     idempotency_fingerprint: str | None = None,
     deferred_input: Callable[[], Awaitable[tuple[str, str | None]]] | None = None,
+    model_override: str | None = None,
 ) -> TaskHandle:
     """Enqueue a turn. Exceptions propagate — recovery is surface-specific.
 
@@ -55,7 +56,8 @@ async def start_turn_via_runtime(
 
     ``no_memory_capture`` is forwarded only when truthy for the same
     legacy-compatibility reason, as is ``deferred_input`` (a ``steer``
-    message whose user row is written when a running turn takes it).
+    message whose user row is written when a running turn takes it) and
+    ``model_override`` (the provider model for this turn alone).
     """
     kwargs: dict[str, Any] = {
         "attachments": attachments,
@@ -80,4 +82,6 @@ async def start_turn_via_runtime(
             kwargs["idempotency_fingerprint"] = idempotency_fingerprint
     if deferred_input is not None:
         kwargs["deferred_input"] = deferred_input
+    if model_override:
+        kwargs["model_override"] = model_override
     return await runtime.enqueue(envelope, message, **kwargs)

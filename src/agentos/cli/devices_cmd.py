@@ -5,6 +5,7 @@ On the machine that runs the gateway (your own terminal, not an agent's):
     agentos devices pair [--label NAME]   print a pairing code (asks the vault password)
     agentos devices list                  the paired devices
     agentos devices revoke DEVICE_ID      end one: its sessions and connections close
+    agentos devices revoke-sessions DEVICE_ID   end HTTP sessions and keep the pairing
     agentos devices reset                 forget every device (gateway stopped; vault password)
 
 ``pair``, ``list`` and ``revoke`` also work from a machine already paired with
@@ -176,6 +177,33 @@ def revoke_command(
         typer.echo(json.dumps(payload))
         return
     typer.echo(f"Revoked {payload.get('revoked', device_id)}.")
+
+
+@app.command("revoke-sessions")
+def revoke_sessions_command(
+    device_id: str | None = typer.Argument(None, help="Omit only on the paired machine itself."),
+    gateway_url: str | None = _GATEWAY_URL,
+    config_path: Path | None = _CONFIG,
+    json_output: bool = _JSON,
+) -> None:
+    """End HTTP sessions while keeping the device paired. A remote device can end only its own."""
+    local = _require_owner(gateway_url, config_path, paired_device=True)
+    if local and device_id is None:
+        emit_error("Give a DEVICE_ID from agentos devices list.", json_output=json_output)
+        raise typer.Exit(1)
+    payload = _call(
+        "devices.session.revoke",
+        {"deviceId": device_id} if device_id is not None else {},
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+    )
+    if json_output:
+        typer.echo(json.dumps(payload))
+        return
+    typer.echo(
+        f"Ended {payload['ended']} HTTP session(s). Device {payload['deviceId']} stays paired."
+    )
 
 
 @app.command("enroll")

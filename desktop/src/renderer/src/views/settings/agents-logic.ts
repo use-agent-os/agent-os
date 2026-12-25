@@ -1,11 +1,7 @@
-import {
-  agentDisplay,
-  isBuiltinAgent,
-  parseToolsInput,
-  type AgentForm,
-  type RawAgent,
-} from '@/views/agents/logic'
+import { isBuiltinAgent, type RawAgent } from '@/views/agents/logic'
 import { TRADING_AGENT_ID } from '~/views/trading/desk/agent'
+
+export { buildCreatePayload, copySeed, EMPTY_FORM, idTaken, withTools } from '@/views/agents/logic'
 
 /**
  * Pure helpers for Settings › Agents. The derivations the web console's
@@ -49,57 +45,6 @@ export function agentCounts(agents: readonly RawAgent[]): AgentCounts {
     custom: agents.filter((a) => !isBuiltinAgent(a)).length,
     disabled: agents.filter((a) => a.enabled === false).length,
   }
-}
-
-export const EMPTY_FORM: AgentForm = {
-  id: '',
-  name: '',
-  description: '',
-  tools: [],
-  workspace: '',
-  agentDir: '',
-  enabled: true,
-}
-
-/** Customize: a new agent seeded from a built-in one, under a free id. */
-export function copySeed(agent: RawAgent, taken: readonly RawAgent[]): AgentForm {
-  const d = agentDisplay(agent)
-  const ids = new Set(taken.map((a) => a.id))
-  const base = `${agent.id || 'main'}-copy`
-  let id = base
-  for (let n = 2; ids.has(id); n++) id = `${base}-${n}`
-  return { ...EMPTY_FORM, id, name: `${d.name} (copy)`, description: d.description }
-}
-
-/** The form as it would be saved: the tools field is free text until then. */
-export function withTools(form: AgentForm, toolsText: string): AgentForm {
-  return { ...form, tools: parseToolsInput(toolsText) }
-}
-
-/**
- * The `agents.create` payload. The id always; every other field only when it
- * says something, so the gateway's own defaults (name = id, the default
- * workspace, enabled) stand for what was left alone.
- */
-export function buildCreatePayload(form: AgentForm): Record<string, unknown> {
-  const payload: Record<string, unknown> = { id: form.id.trim() }
-  const name = form.name.trim()
-  const description = form.description.trim()
-  const workspace = form.workspace.trim()
-  const agentDir = form.agentDir.trim()
-  if (name) payload.name = name
-  if (description) payload.description = description
-  if (form.tools.length > 0) payload.tools = form.tools
-  if (workspace) payload.workspace = workspace
-  if (agentDir) payload.agentDir = agentDir
-  if (!form.enabled) payload.enabled = false
-  return payload
-}
-
-/** A new id that is already taken, answered before the gateway is asked. */
-export function idTaken(id: string, agents: readonly RawAgent[]): boolean {
-  const wanted = id.trim().toLowerCase()
-  return wanted !== '' && agents.some((a) => (a.id ?? '').toLowerCase() === wanted)
 }
 
 /** `rpc_agents._refuse_agent_caller`: the write came from a window that is not the owner's. */

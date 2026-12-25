@@ -381,6 +381,7 @@ class AgentConfig:
     # router's cheapest text tier, filled in by the runtime.
     compaction_summary_timeout_seconds: float = 45.0
     compaction_summary_model_hint: tuple[str, str] = ("", "")
+    compaction_use_turn_provider: bool = False
     # Retry policy for transient LLM errors (429, 500, 503): same-model retries
     # are bounded by this count and by ``retry_budget_seconds`` of waiting
     # (agentos.engine.policy.attempt).

@@ -1,6 +1,43 @@
 {
   "module": "plugins",
   "methods": {
+    "plugins.call": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Params",
+            "type": "object"
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "title": "PluginCallParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "result": {
+            "additionalProperties": true,
+            "title": "Result",
+            "type": "object"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "PluginCallResult",
+        "type": "object"
+      }
+    },
     "plugins.list": {
       "params": {
         "additionalProperties": true,
@@ -22,10 +59,73 @@
                 "enum": [
                   "discovered",
                   "duplicate",
-                  "invalid"
+                  "invalid",
+                  "missing"
                 ],
                 "title": "Status",
                 "type": "string"
+              },
+              "enabled": {
+                "default": false,
+                "title": "Enabled",
+                "type": "boolean"
+              },
+              "loaded": {
+                "default": false,
+                "title": "Loaded",
+                "type": "boolean"
+              },
+              "tools": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "title": "Tools",
+                "type": "array"
+              },
+              "methods": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "title": "Methods",
+                "type": "array"
+              },
+              "routes": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "title": "Routes",
+                "type": "array"
+              },
+              "channels": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "title": "Channels",
+                "type": "array"
+              },
+              "hooks": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "title": "Hooks",
+                "type": "array"
+              },
+              "error": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Error"
               }
             },
             "required": [

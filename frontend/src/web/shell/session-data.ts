@@ -25,9 +25,17 @@ const LIST_RACE_MS = 10_000
 
 interface SessionsListResponse {
   sessions?: SessionRow[]
+  total?: unknown
 }
 
-export async function fetchSessions(rpc: WsRpcClient): Promise<SessionRow[]> {
+/** The shared sessions cache: the listed rows plus the gateway's own count. */
+export interface SessionsListData {
+  rows: SessionRow[]
+  /** Every stored session, as `sessions.list` reported it; null if it did not. */
+  total: number | null
+}
+
+export async function fetchSessions(rpc: WsRpcClient): Promise<SessionsListData> {
   await rpc.waitForConnection()
   // includePinned: a pinned session stays listed however far it has fallen
   // behind the newest `limit` rows, so the Pinned section never loses one.
@@ -35,7 +43,12 @@ export async function fetchSessions(rpc: WsRpcClient): Promise<SessionRow[]> {
     limit: SESSIONS_LIST_LIMIT,
     includePinned: true,
   })
-  return (data?.sessions ?? []).filter((row): row is SessionRow => typeof row?.key === 'string')
+  const total = data?.total
+  return {
+    rows: (data?.sessions ?? []).filter((row): row is SessionRow => typeof row?.key === 'string'),
+    // Null from a gateway that does not report a total (or reports a bogus one).
+    total: typeof total === 'number' && Number.isFinite(total) && total >= 0 ? total : null,
+  }
 }
 
 /**
@@ -105,10 +118,10 @@ export function useSessionsList() {
   // prove a session gone, so a list cut at the limit prunes nothing.
   const { data, dataUpdatedAt, isSuccess } = query
   useEffect(() => {
-    if (!isSuccess || !data || data.length >= SESSIONS_LIST_LIMIT) return
+    if (!isSuccess || !data || data.rows.length >= SESSIONS_LIST_LIMIT) return
     usePendingQuestions
       .getState()
-      .retainSessions(new Set(data.map((r) => r.key)), dataUpdatedAt - LIST_RACE_MS)
+      .retainSessions(new Set(data.rows.map((r) => r.key)), dataUpdatedAt - LIST_RACE_MS)
   }, [data, dataUpdatedAt, isSuccess])
 
   useEffect(
@@ -121,7 +134,7 @@ export function useSessionsList() {
 
   const provisional = useProvisionalSessions((s) => s.rows)
   const rows = useMemo(() => {
-    const listed = query.data ?? []
+    const listed = query.data?.rows ?? []
     const known = new Set(listed.map((r) => r.key))
     return [...provisional.filter((r) => !known.has(r.key)), ...listed]
   }, [query.data, provisional])

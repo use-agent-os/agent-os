@@ -105,53 +105,71 @@ export function AgentSwitcher({
   // result that comes back after the panel closed or the chat changed is dropped.
   const [pending, setPending] = useState<string | null>(null)
   const lookupToken = useRef(0)
+  // The lookup's timeout, held so closing or unmounting can stop it instead
+  // of leaving it to fire into a panel that is already gone.
+  const lookupTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const clearLookupTimer = () => {
+    clearTimeout(lookupTimer.current)
+    lookupTimer.current = undefined
+  }
   useEffect(() => {
     const token = lookupToken
     return () => {
       token.current += 1
     }
   }, [currentId])
+  useEffect(() => () => clearTimeout(lookupTimer.current), [])
+  const close = (restoreFocus: boolean) => {
+    clearLookupTimer()
+    onClose(restoreFocus)
+  }
 
   const choose = (agent: SwitcherAgent, mode: SwitchMode) => {
     // One lookup at a time; a new chat never waits for one (it looks at nothing).
     if (!agent.enabled || (pending && mode === 'open')) return
     // Picking the agent you are already in is a no-op; ⌘Enter still starts a fresh chat there.
     if (mode === 'open' && agent.id === currentId) {
-      onClose(true)
+      close(true)
       return
     }
     if (mode === 'open' && !agent.newestKey && lookup) {
       const token = ++lookupToken.current
       setPending(agent.id)
       // A gateway that never answers must not hold the panel: after a while it is a new chat.
-      let timer: ReturnType<typeof setTimeout> | undefined
+      clearLookupTimer()
       const gone = new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), LOOKUP_TIMEOUT_MS)
+        lookupTimer.current = setTimeout(() => resolve(null), LOOKUP_TIMEOUT_MS)
       })
       void Promise.race([lookup(agent.id), gone]).then((found) => {
-        clearTimeout(timer)
+        clearLookupTimer()
         if (token !== lookupToken.current) return
         onSwitch(
           found ? { ...agent, newestKey: found.key, lastActive: found.updatedAt } : agent,
           'open',
         )
-        onClose(true)
+        close(true)
       })
       return
     }
+    if (mode === 'new') {
+      // Drop a pending lookup explicitly: a new chat must not be overtaken by
+      // its result, without relying on the panel unmounting to drop it.
+      lookupToken.current += 1
+      clearLookupTimer()
+    }
     onSwitch(agent, mode)
-    onClose(true)
+    close(true)
   }
 
   const newAgent = () => {
     if (locked) return
     jumpTo('agents', 'new')
     openSettings('agents')
-    onClose(false)
+    close(false)
   }
   const manage = () => {
     openSettings('agents')
-    onClose(false)
+    close(false)
   }
 
   const searching = query.trim().length > 0
@@ -163,7 +181,7 @@ export function AgentSwitcher({
   return (
     <Floating
       anchor={anchor}
-      onClose={() => onClose(true)}
+      onClose={() => close(true)}
       label={t('chat.agentSwitcher.title')}
       className="asw-pop"
     >

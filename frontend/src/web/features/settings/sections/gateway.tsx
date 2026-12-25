@@ -90,6 +90,7 @@ function ConnectionDetails({ url }: { url: string }) {
     enabled: connection === 'connected',
     retry: false,
   })
+  const switched = url !== resolveWsUrl(bootstrap.ws_url)
   const s = status.data
   const dash = t('webSetSystem.none')
   return (
@@ -100,6 +101,7 @@ function ConnectionDetails({ url }: { url: string }) {
         headingId="gateway-details"
         title={t('webSetSystem.gatewayDetails')}
       />
+      {switched && <p className="px-5 pb-3 text-small">{t('webSetSystem.switchedGateway')}</p>}
       <dl data-field-id="gatewayUrl" className="divide-y divide-border border-t border-border">
         <Detail
           label={t('webSetSystem.gatewayState')}
@@ -118,7 +120,10 @@ function ConnectionDetails({ url }: { url: string }) {
           label={t('webSetSystem.gatewayUrl')}
           value={<span className="set-key">{url}</span>}
         />
-        <Detail label={t('webSetSystem.gatewayAuth')} value={bootstrap.auth_mode || dash} />
+        <Detail
+          label={t('webSetSystem.gatewayAuth')}
+          value={switched ? dash : bootstrap.auth_mode || dash}
+        />
         <Detail
           label={t('webSetSystem.consoleVersion')}
           value={<span className="font-mono text-small">{bootstrap.version || dash}</span>}
@@ -171,7 +176,8 @@ function Credentials({ url: currentUrl, defaultUrl }: { url: string; defaultUrl:
   const attemptUrl = useConnectAttempt((s) => s.url)
   const unreachable = useConnectAttempt((s) => s.unreachable)
   const connection = useConnection((s) => s.state)
-  const tokenRequired = bootstrap.auth_mode === 'token'
+  const pageGateway = (url.trim() || defaultUrl) === defaultUrl
+  const tokenRequired = pageGateway && bootstrap.auth_mode === 'token'
   const failed = sent !== null && attemptUrl === sent && unreachable
   // The attempt is over once that gateway answers (connectGateway forgets
   // its url on the handshake).
@@ -204,7 +210,7 @@ function Credentials({ url: currentUrl, defaultUrl }: { url: string; defaultUrl:
         </label>
         <p id={`${tokenId}-help`} className="set-row-help">
           {t('webSetSystem.tokenHelp')}
-          {tokenRequired ? null : ` ${t('webConnection.settingsTokenOptional')}`}
+          {tokenRequired || !pageGateway ? null : ` ${t('webConnection.settingsTokenOptional')}`}
         </p>
         <div className="set-row-control">
           <span className="relative block min-w-0">

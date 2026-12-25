@@ -66,10 +66,11 @@ class CompactionCoordinator:
             "provider": self._provider,
             "ratio": float(self._config.context_overflow_threshold),
             "session_key": self._session_key,
-            # Summaries go through the auxiliary side-task client (cheap model,
-            # no thinking, accounted as aux:compaction), never the turn's own
-            # model, and are bounded by their own timeout.
-            "chunk_summarizer": auxiliary_chunk_summarizer(
+            # A provider-pinned agent summarizes with its own client. Otherwise
+            # the auxiliary client uses the gateway's inexpensive summary model.
+            "chunk_summarizer": None
+            if getattr(self._config, "compaction_use_turn_provider", False)
+            else auxiliary_chunk_summarizer(
                 hint=(str(hint[0] or ""), str(hint[1] or "")),
                 session_key=self._session_key,
             ),
