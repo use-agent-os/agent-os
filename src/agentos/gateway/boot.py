@@ -3697,832 +3697,839 @@ async def start_gateway_server(
         # ran first would fail missed jobs with "No handler registered".
         start_scheduler=False,
     )
-
-    # Record boot time for uptime calculation (gateway-specific)
-    global _boot_time_ms
-    _boot_time_ms = int(time.time() * 1000)
-
-    log.info(
-        "gateway.starting",
-        host=config.host,
-        port=config.port,
-        auth_mode=config.auth.mode,
-    )
-
-    # ── Diagnostics runtime state ───────────────────────────────────
-    from agentos.gateway.diagnostics import DiagnosticsState
-
-    diagnostics_state = DiagnosticsState.from_config(config)
-
-    # ── TurnRunner (shared agent orchestration layer) ────────────────
-    turn_runner = build_turn_runner_from_services(
-        svc,
-        config=config,
-        diagnostics_state=diagnostics_state,
-    )
-
-    # Lazy ref for channel_manager — cron handler captures it via closure,
-    # populated after channel_manager is constructed below.
-    _cm_holder: list = [None]
-
-    # The cron tool checks a requested delivery channel against the configured
-    # ones, so a model cannot save a job aimed at a channel that does not exist.
-    from agentos.tools.builtin.control import set_channel_manager_ref
-
-    set_channel_manager_ref(lambda: _cm_holder[0])
-
-    from agentos.scheduler.heartbeat import (
-        HeartbeatConfigWatcher,
-        HeartbeatRunner,
-    )
-    from agentos.scheduler.heartbeat_loop import HeartbeatLoop
-    from agentos.scheduler.heartbeat_service import HeartbeatService
-
-    heartbeat_service = HeartbeatService(
-        turn_runner=turn_runner,
-        session_storage=get_session_storage(svc.session_manager) or svc.session_manager,
-        channel_manager_ref=lambda: _cm_holder[0],
-    )
-    heartbeat_loop = HeartbeatLoop(
-        config=config,
-        heartbeat_service=heartbeat_service,
-    )
-
-    from agentos.gateway.background_completion import BackgroundCompletionManager
-    from agentos.gateway.event_bridge import EventBridge
-    from agentos.gateway.subagent_announce import (
-        end_parent_of_dropped_wake,
-        set_background_completion_manager,
-    )
-    from agentos.gateway.task_runtime import TaskRun, TaskRuntime
-
-    runtime_event_bridge = EventBridge(
-        subscription_manager=subscription_manager,
-        connection_registry=get_registry(),
-    )
-
-    from agentos.engine.cache_break_monitor import add_compaction_listener
-
-    def _emit_runtime_compaction_event(
-        session_key: str,
-        payload: dict[str, Any],
-    ) -> None:
-        event_payload = dict(payload or {})
-        event_payload.setdefault("status", "completed")
-        event_payload.setdefault("source", "automatic")
-        emit_coro = runtime_event_bridge.emit(
-            session_key,
-            "session.event.compaction",
-            event_payload,
-        )
-        try:
-            create_background_task(emit_coro)
-        except RuntimeError:
-            emit_coro.close()
-
-    svc._compaction_listener_remove = add_compaction_listener(_emit_runtime_compaction_event)
-
-    # Approval queue changes reach the consoles as ``approval.requested`` /
-    # ``approval.resolved`` instead of waiting for a REST poll.
-    from agentos.gateway.approval_broadcast import install_approval_broadcaster
-
-    svc._approval_broadcaster = install_approval_broadcaster()
-
-    # The "needs you" inbox changed (a prompt, a child's end, a failed cron
-    # run, a read mark): ``activity.changed`` tells clients to read it again.
-    from agentos.gateway.activity_inbox import install_activity_broadcaster
-
-    svc._activity_broadcaster = install_activity_broadcaster()
-
-    from agentos.gateway.subagent_announce import deliver_pending_wake
-    from agentos.gateway.subagent_wakes import (
-        SubagentWakeOutbox,
-        SubagentWakeWorker,
-        set_wake_outbox,
-    )
-
-    subagent_wake_worker: SubagentWakeWorker | None = None
-    _wake_outbox: SubagentWakeOutbox | None = None
-    _wake_storage = get_session_storage(svc.session_manager)
-    if _wake_storage is not None and hasattr(_wake_storage, "put_turn_delivery"):
-        _wake_outbox = SubagentWakeOutbox(_wake_storage)
-        set_wake_outbox(_wake_outbox)
-
-        async def _deliver_pending_wake(row: dict[str, Any], report: Any) -> None:
-            await deliver_pending_wake(
-                row, report, task_runtime=task_runtime, session_manager=svc.session_manager
-            )
-
-        subagent_wake_worker = SubagentWakeWorker(_wake_outbox, _deliver_pending_wake)
-
-    background_completion_manager = BackgroundCompletionManager(
-        session_manager=svc.session_manager,
-        event_emitter=runtime_event_bridge.emit,
-        channel_manager_ref=lambda: _cm_holder[0],
-    )
-    set_background_completion_manager(background_completion_manager)
-    if _wake_outbox is not None:
-
-        async def _wake_given_up(
-            parent_session_key: str, parent_task_id: str | None, reason: str
-        ) -> None:
-            # A wake the outbox gives up on is the group's terminal failure,
-            # and the end of a subagent parent that waited for it.
-            await end_parent_of_dropped_wake(
-                parent_session_key,
-                parent_task_id,
-                reason,
-                session_manager=svc.session_manager,
-                task_runtime=task_runtime,
-            )
-
-        _wake_outbox.set_drop_listener(_wake_given_up)
-
-    async def _subagent_completion_listener(event: Any) -> None:
-        from agentos.gateway.subagent_announce import announce_subagent_completion
-
-        await announce_subagent_completion(
-            event,
-            session_manager=svc.session_manager,
-            event_emitter=runtime_event_bridge.emit,
-            channel_manager=_cm_holder[0],
-            task_runtime=task_runtime,
-        )
-
-    async def _task_runtime_turn_handler(run: TaskRun) -> None:
-        await dispatch_task_runtime_turn(
-            run,
-            config=config,
-            session_manager=svc.session_manager,
-            turn_runner=turn_runner,
-            event_emitter=runtime_event_bridge.emit,
-        )
-
-    task_runtime = TaskRuntime(
-        storage=get_session_storage(svc.session_manager) or svc.session_manager,
-        turn_handler=_task_runtime_turn_handler,
-        event_emitter=runtime_event_bridge.emit,
-        terminal_listener=_subagent_completion_listener,
-        lifecycle_listener=_make_task_session_lifecycle_listener(
-            session_manager=svc.session_manager,
-            event_emitter=runtime_event_bridge.emit,
-            goal_service_ref=get_goal_service,
-        ),
-        max_concurrency=_task_runtime_max_concurrency(config),
-        max_pending_per_session=_task_runtime_max_pending_per_session(config),
-        subagent_reserved_slots=int(
-            getattr(getattr(config, "subagents", None), "subagent_reserved_slots", 0)
-        ),
-        max_concurrent_children=_task_runtime_max_concurrent_children(config),
-        max_nested_concurrency=_task_runtime_max_nested_concurrency(config),
-        children_limit_resolver=_make_children_limit_resolver(svc.session_manager),
-        turn_hard_deadline_s=_task_runtime_turn_hard_deadline_s(config),
-        cancel_grace_s=_task_runtime_cancel_grace_s(config),
-        pending_overflow_policy=getattr(
-            config.task_runtime, "pending_overflow_policy", "reject_newest"
-        ),
-    )
-    task_runtime.set_owner_standing(lambda route: console_standing(route, config))
-    # Work queued, started, ended, or a turn's current tool changed:
-    # ``tasks.changed`` (reason words only) tells consoles to read ``tasks.active``.
-    from agentos.gateway.tasks_broadcast import install_tasks_broadcaster
-
-    svc._tasks_broadcaster = install_tasks_broadcaster(task_runtime)
-    # Wire task_runtime's short write-lock provider into turn_runner.
-    turn_runner.set_session_lock_provider(task_runtime._get_session_lock_for_turn)
-    svc.task_runtime = task_runtime
-    # Wire the runtime into SessionManager so kill_session can cascade-cancel.
-    attach_runtime = getattr(svc.session_manager, "attach_task_runtime", None)
-    if callable(attach_runtime):
-        attach_runtime(task_runtime)
-    attach_lifecycle = getattr(svc.session_manager, "attach_lifecycle_listener", None)
-    if callable(attach_lifecycle):
-        attach_lifecycle(
-            _make_session_lifecycle_announcer(runtime_event_bridge.emit, svc.session_manager)
-        )
-
-    async def _stop_turn_children(session_key: str, task_id: str) -> list[str]:
-        from agentos.gateway.run_abort import stop_turn_children
-
-        return await stop_turn_children(task_runtime, svc.session_manager, session_key, task_id)
-
-    def _note_turn_stop(session_key: str, by: str) -> None:
-        # A coding-harness turn records who stopped it on the turn itself.
-        from agentos.acp.manager import get_acp_manager
-        from agentos.session.keys import is_acp_key
-
-        acp = get_acp_manager()
-        if acp is not None and is_acp_key(session_key):
-            acp.note_stop(session_key, by)
-
-    # A turn that is preempted takes what it started down with it.
-    task_runtime.set_turn_children_stopper(_stop_turn_children, note_stop=_note_turn_stop)
-    from agentos.tools.builtin.sessions import set_peer_exchange, set_task_runtime
-    from agentos.tools.builtin.status_note import set_status_note_emitter
-
-    set_task_runtime(task_runtime)
-    set_status_note_emitter(runtime_event_bridge.emit)
-
-    # Replies between sessions: a request's answer goes back to the session
-    # that asked, through the durable outbox (agentos.session_messaging.replies).
-    peer_replies: Any = None
-    _reply_storage = get_session_storage(svc.session_manager)
-    if _reply_storage is not None and hasattr(_reply_storage, "put_turn_delivery"):
-        from agentos.gateway.peer_replies import build_peer_replies
-
-        peer_replies = build_peer_replies(
-            storage=_reply_storage,
-            session_manager=svc.session_manager,
-            task_runtime=task_runtime,
-            completion_manager=background_completion_manager,
-            # Created below: a message queued behind a person's interrupted
-            # turn is queued again only after that turn's resume.
-            turn_recovery_ref=lambda: svc.turn_recovery,
-        )
-        task_runtime.set_turn_end_listener(peer_replies.on_turn_end)
-    set_peer_exchange(
-        peer_replies.router if peer_replies is not None else None,
-        _reply_storage if peer_replies is not None else None,
-    )
-
-    if config.goals.enabled:
-        from agentos.gateway.goal_wiring import build_goal_service
-
-        goal_storage = get_session_storage(svc.session_manager)
-        if goal_storage is not None:
-            goal_service = build_goal_service(
-                config=config,
-                storage=goal_storage,
-                session_manager=svc.session_manager,
-                task_runtime_ref=lambda: task_runtime,
-                event_emitter=runtime_event_bridge.emit,
-                channel_manager_ref=lambda: _cm_holder[0],
-            )
-            await goal_service.restore()
-            set_goal_service(goal_service)
-    else:
-        set_goal_service(None)
-
-    # Turns a restart or crash cut short: found and resumed once channels are
-    # up (started below). Listening from now on, so a user message that
-    # arrives first cancels the resume of its session.
-    from agentos.gateway.restart import peek_request
-    from agentos.gateway.turn_recovery import TurnRecovery, set_turn_recovery
-
-    # Read before the restart announce consumes it: the session that asked
-    # for this restart does not get its turn resumed.
-    previous_restart = peek_request(config) if run else None
-    svc.turn_recovery = TurnRecovery(
-        restart_requested_by=(
-            previous_restart.origin.session_key if previous_restart is not None else None
-        ),
-        storage=get_session_storage(svc.session_manager) or svc.session_manager,
-        session_manager=svc.session_manager,
-        task_runtime=task_runtime,
-        auto_resume=bool(getattr(config.task_runtime, "resume_interrupted_turns", True)),
-        channel_manager_ref=lambda: _cm_holder[0],
-        safe_mode_active=lambda: boot_tracker.safe_mode_active,
-    )
-    set_turn_recovery(svc.turn_recovery)
-
-    # ACP coding harnesses: reap processes a crashed gateway left behind and
-    # publish the session manager. Degrades to "ACP unavailable", never fails boot.
     try:
-        from agentos.gateway.acp_wiring import start_acp
 
-        svc.acp_manager = await start_acp(config, session_manager=svc.session_manager)
-    except Exception:  # noqa: BLE001
-        log.warning("acp.boot_failed", exc_info=True)
+        # Record boot time for uptime calculation (gateway-specific)
+        global _boot_time_ms
+        _boot_time_ms = int(time.time() * 1000)
 
-    # Resolve HEARTBEAT.md path; instantiate Runner + Watcher;
-    # start Watcher BEFORE the Loop so the first tick already sees any
-    # frontmatter overrides. ``reload_now()`` runs synchronously at start.
-    heartbeat_runner = HeartbeatRunner()
-    workspace_dir = config.workspace_dir or ""
-    md_path_setting = getattr(config.heartbeat, "config_path", None)
-    if md_path_setting:
-        heartbeat_md_path = Path(md_path_setting).expanduser()
-    elif workspace_dir:
-        heartbeat_md_path = Path(workspace_dir).expanduser() / "HEARTBEAT.md"
-    else:
-        heartbeat_md_path = Path.home() / ".agentos" / "workspace" / "HEARTBEAT.md"
-    heartbeat_watcher = HeartbeatConfigWatcher(
-        heartbeat_runner,
-        heartbeat_md_path,
-        loop_listener=heartbeat_loop.apply_overrides,
-    )
-    await heartbeat_watcher.start()
-    svc.heartbeat_watcher = heartbeat_watcher
-
-    if not held_back["heartbeat"]:
-        await heartbeat_loop.start()
-    svc.heartbeat_loop = heartbeat_loop
-
-    # Register cron agent_run handler (DI-based, no monkey-patch)
-    if svc.cron_scheduler is not None:
-        from agentos.scheduler.delivery import DeliveryChain
-        from agentos.scheduler.handlers import (
-            make_agent_run_handler,
-            make_script_run_handler,
-            make_static_message_handler,
-            make_system_event_handler,
+        log.info(
+            "gateway.starting",
+            host=config.host,
+            port=config.port,
+            auth_mode=config.auth.mode,
         )
+
+        # ── Diagnostics runtime state ───────────────────────────────────
+        from agentos.gateway.diagnostics import DiagnosticsState
+
+        diagnostics_state = DiagnosticsState.from_config(config)
+
+        # ── TurnRunner (shared agent orchestration layer) ────────────────
+        turn_runner = build_turn_runner_from_services(
+            svc,
+            config=config,
+            diagnostics_state=diagnostics_state,
+        )
+
+        # Lazy ref for channel_manager — cron handler captures it via closure,
+        # populated after channel_manager is constructed below.
+        _cm_holder: list = [None]
+
+        # The cron tool checks a requested delivery channel against the configured
+        # ones, so a model cannot save a job aimed at a channel that does not exist.
+        from agentos.tools.builtin.control import set_channel_manager_ref
+
+        set_channel_manager_ref(lambda: _cm_holder[0])
+
+        from agentos.scheduler.heartbeat import (
+            HeartbeatConfigWatcher,
+            HeartbeatRunner,
+        )
+        from agentos.scheduler.heartbeat_loop import HeartbeatLoop
         from agentos.scheduler.heartbeat_service import HeartbeatService
 
-        async def _cron_ws_emitter(topic: str, event: str, payload: dict) -> int:
-            """Targeted WS push with per-connection error isolation."""
-            if not fan_out_allowed(event):
-                return 0
-            _registry = get_registry()
-            _sub_mgr = subscription_manager
-            if _sub_mgr is None:
-                return 0
-            conn_ids = _sub_mgr.get_topic_subscribers(topic)
-            conn_ids |= _sub_mgr.get_topic_subscribers("cron:*")
-            sent = 0
-            for conn_id in conn_ids:
-                conn = _registry.get(conn_id)
-                if conn:
-                    try:
-                        await conn.send_event(event, payload)
-                        sent += 1
-                    except Exception:
-                        pass
-            return sent
-
-        async def _session_forwarder(
-            origin_session_key: str,
-            text: str,
-            provenance: dict,
-        ) -> bool:
-            """Mirror a cron result into the originating session's transcript.
-
-            Returns ``False`` when the origin session no longer exists so the
-            delivery chain can treat it as "nothing to mirror" instead of a
-            failed run. See :func:`mirror_cron_result_to_session`.
-            """
-            entry = await mirror_cron_result_to_session(
-                svc.session_manager,
-                origin_session_key,
-                text,
-                provenance,
-            )
-            if entry is None:
-                return False
-
-            _sub_mgr = subscription_manager
-            if _sub_mgr is None:
-                return True
-
-            payload = build_cron_result_payload(origin_session_key, text, entry)
-
-            _registry = get_registry()
-            stream_payload = get_session_streams().record(
-                origin_session_key,
-                "session.event.cron_result",
-                payload,
-            )
-            for conn_id in await deliverable_subscribers(
-                _sub_mgr, origin_session_key, "session.event.cron_result"
-            ):
-                conn = _registry.get(conn_id)
-                if conn:
-                    try:
-                        await conn.send_event("session.event.cron_result", stream_payload)
-                    except Exception:
-                        pass
-
-            sessions_changed_payload = get_session_streams().record(
-                origin_session_key,
-                "sessions.changed",
-                build_sessions_changed_payload(origin_session_key, "cron_result"),
-            )
-            for conn_id in await deliverable_subscribers(
-                _sub_mgr, origin_session_key, "sessions.changed"
-            ):
-                conn = _registry.get(conn_id)
-                if conn:
-                    try:
-                        await conn.send_event("sessions.changed", sessions_changed_payload)
-                    except Exception:
-                        pass
-
-            return True
-
-        async def _emit_session_event(
-            session_key: str,
-            event_name: str,
-            payload: dict[str, Any],
-        ) -> None:
-            if not fan_out_allowed(event_name):
-                return
-            _sub_mgr = subscription_manager
-            if _sub_mgr is None:
-                return
-
-            _registry = get_registry()
-            stream_payload = get_session_streams().record_if_replayable(
-                session_key, event_name, payload
-            )
-            conn_ids = await deliverable_subscribers(_sub_mgr, session_key, event_name)
-
-            for conn_id in conn_ids:
-                conn = _registry.get(conn_id)
-                if conn:
-                    try:
-                        await conn.send_event(event_name, stream_payload)
-                    except Exception:
-                        pass
-
-        from agentos.gateway.rpc_cron import _job_to_wire
-
-        delivery_chain = DeliveryChain(
+        heartbeat_service = HeartbeatService(
+            turn_runner=turn_runner,
+            session_storage=get_session_storage(svc.session_manager) or svc.session_manager,
             channel_manager_ref=lambda: _cm_holder[0],
-            ws_emitter=_cron_ws_emitter,
-            session_forwarder=_session_forwarder,
-            job_serializer=_job_to_wire,
-            on_chat_delivered=_activation_ping_hook(config),
         )
-        # cron.run.finished goes out once the run and the job's health are on
-        # record, so a client re-reading cron.list on it sees the new state.
-        add_run_listener = getattr(svc.cron_scheduler, "add_run_listener", None)
-        if callable(add_run_listener):
-            add_run_listener(delivery_chain.publish_run_finished)
-            from agentos.gateway.activity_inbox import cron_run_listener
-
-            add_run_listener(cron_run_listener)
-
-        # Plug DeliveryChain.dispatch_failure_alert into execute_with_timeout
-        # so every failed cron run (agent_run raise, system_event raise,
-        # TimeoutError, generic exception) reaches the job's configured
-        # FailureDestination at runtime. Without this wire the dispatch
-        # plumbing is dead in production even though unit tests cover the
-        # hook directly.
-        from agentos.scheduler.jobs import set_failure_dispatcher
-
-        set_failure_dispatcher(delivery_chain.dispatch_failure_alert)
-
-        def _cron_workspace_resolver(agent_id: str) -> tuple[str | None, bool]:
-            workspace_dir = resolve_agent_workspace_dir(agent_id, config)
-            workspace_strict = getattr(config, "workspace_strict", None)
-            if not isinstance(workspace_strict, bool):
-                workspace_strict = bool(workspace_dir)
-            return str(workspace_dir), workspace_strict
-
-        agent_handler = make_agent_run_handler(
-            delivery_chain=delivery_chain,
-            turn_runner_ref=lambda: turn_runner,
-            session_manager_ref=lambda: svc.session_manager,
-            task_runtime_ref=lambda: task_runtime,
-            workspace_resolver=_cron_workspace_resolver,
-            default_elevated=lambda: configured_default_elevated(config),
-            cron_default_elevated=lambda: configured_cron_default_elevated(config),
-            owner_dm_mode=lambda: configured_owner_dm_mode(config),
+        heartbeat_loop = HeartbeatLoop(
+            config=config,
+            heartbeat_service=heartbeat_service,
         )
-        system_handler = make_system_event_handler(
-            delivery_chain=delivery_chain,
-            turn_runner_ref=lambda: turn_runner,
-            session_manager_ref=lambda: svc.session_manager,
-            session_event_emitter=_emit_session_event,
-            heartbeat_service_ref=lambda: heartbeat_service,
-            heartbeat_loop_ref=lambda: heartbeat_loop,
-            workspace_resolver=_cron_workspace_resolver,
-            default_elevated=lambda: configured_default_elevated(config),
-            cron_default_elevated=lambda: configured_cron_default_elevated(config),
-        )
-        static_handler = make_static_message_handler(delivery_chain=delivery_chain)
-        script_handler = make_script_run_handler(delivery_chain=delivery_chain)
-        svc.cron_scheduler.register_handler("agent_run", agent_handler)
-        svc.cron_scheduler.register_handler("static_message", static_handler)
-        svc.cron_scheduler.register_handler("system_event", system_handler)
-        svc.cron_scheduler.register_handler("script_run", script_handler)
-        log.info("gateway.cron_handler_registered", handler_key="agent_run")
-        log.info("gateway.cron_handler_registered", handler_key="static_message")
-        log.info("gateway.cron_handler_registered", handler_key="system_event")
-        log.info("gateway.cron_handler_registered", handler_key="script_run")
-        # Agent jobs on a used-up subscription window wait for its reset
-        # ([usage] quota_defer_pct, read live so a config reload applies).
-        set_quota_gate = getattr(svc.cron_scheduler, "set_quota_gate", None)
-        if set_quota_gate is not None:
-            from agentos.scheduler.quota_gate import make_quota_gate
 
-            set_quota_gate(make_quota_gate(lambda: getattr(svc, "config", None) or config))
-        # Dream was removed; pause any cron rows an older install left behind
-        # so they cannot keep firing against a handler that no longer exists.
-        await _pause_orphaned_dream_crons(
-            scheduler=svc.cron_scheduler,
-            agent_ids=_configured_agent_ids(config),
-        )
-        # Every handler is registered: now the startup catch-up and the timer
-        # may run (unless safe mode holds them; its resume hook starts them).
-        start_scheduler = getattr(svc.cron_scheduler, "start", None)
-        if not held_back["scheduler"] and callable(start_scheduler):
-            await start_scheduler()
-            log.info("gateway.cron_scheduler_started")
-
-    # The trading engine's clock (DCA buys, price triggers, brackets, wallet
-    # sync) used to start on the first trading RPC, so after a restart every
-    # mandate and stop-loss waited until someone opened the Trading page or
-    # ran a trade command. It starts with the gateway, as the cron scheduler
-    # does; safe mode holds it back the same way and its resume hook starts it.
-    if not held_back["scheduler"]:
-        _start_trading_engine(config)
-
-    # Build channel adapters (don't start yet -- app doesn't exist)
-    webhook_routes: list = []
-    if channel_manager is None and config.channels.channels:
-        from agentos.channels.manager import ChannelManager
+        from agentos.gateway.background_completion import BackgroundCompletionManager
         from agentos.gateway.event_bridge import EventBridge
+        from agentos.gateway.subagent_announce import (
+            end_parent_of_dropped_wake,
+            set_background_completion_manager,
+        )
+        from agentos.gateway.task_runtime import TaskRun, TaskRuntime
 
-        event_bridge = EventBridge(
+        runtime_event_bridge = EventBridge(
             subscription_manager=subscription_manager,
             connection_registry=get_registry(),
         )
-        channel_rpc_context_factory = _make_channel_rpc_context_factory(
-            svc,
-            config,
-            subscription_manager=subscription_manager,
-            channel_manager_ref=lambda: _cm_holder[0],
-            turn_runner=turn_runner,
-            heartbeat_service=heartbeat_service,
-            diagnostics_state=diagnostics_state,
-        )
-        channel_manager = ChannelManager.from_config(
-            config.channels.channels,
-            turn_runner=turn_runner,
-            session_manager=svc.session_manager,
-            event_bridge=event_bridge,
-            config=config,
-            task_runtime=task_runtime,
-            rpc_dispatcher=get_dispatcher(),
-            channel_rpc_context_factory=channel_rpc_context_factory,
-        )
-        webhook_routes = channel_manager.collect_webhook_routes()
-        # Populate lazy ref so cron handler can deliver to channels
-        _cm_holder[0] = channel_manager
-        log.info(
-            "gateway.channels_built",
-            count=len(config.channels.channels),
-            webhooks=len(webhook_routes),
-        )
 
-    # Ensure lazy ref covers pre-injected channel_manager too
-    if channel_manager is not None:
-        _cm_holder[0] = channel_manager
-        install_setup_channel_approvals(config, channel_manager)
+        from agentos.engine.cache_break_monitor import add_compaction_listener
 
-    # ── ASGI app ─────────────────────────────────────────────────────
-    app = create_gateway_app(
-        config,
-        session_manager=svc.session_manager,
-        provider_selector=svc.provider_selector,
-        tool_registry=svc.tool_registry,
-        subscription_manager=subscription_manager,
-        channel_manager=channel_manager,
-        usage_tracker=svc.usage_tracker,
-        skill_loader=svc.skill_loader,
-        cron_scheduler=svc.cron_scheduler,
-        turn_runner=turn_runner,
-        task_runtime=task_runtime,
-        heartbeat_service=heartbeat_service,
-        heartbeat_loop=heartbeat_loop,
-        agent_registry=svc.agent_registry,
-        diagnostics_state=diagnostics_state,
-        memory_managers=svc.memory_managers,
-        memory_stores=svc.memory_stores,
-        memory_retrievers=svc.memory_retrievers,
-        extra_routes=webhook_routes or None,
-    )
-    app.state.gateway_ready = False
-    app.state.readiness = readiness
-    app.state.boot_tracker = boot_tracker
-    readiness.attach_active_turns(lambda: int(getattr(task_runtime, "active_turns", 0)))
-    if svc.turn_recovery is not None:
-        readiness.attach_turn_recovery(svc.turn_recovery.snapshot)
-
-    server_handle = GatewayServer(app=app, config=config)
-    server_handle._channel_manager = channel_manager
-    server_handle._services = svc
-    server_handle._background_completion_manager = background_completion_manager
-    server_handle._subagent_wake_worker = subagent_wake_worker
-    server_handle._peer_reply_worker = peer_replies.worker if peer_replies is not None else None
-    server_handle._peer_replies = peer_replies
-    server_handle._wake_outbox_installed = _wake_outbox is not None
-    server_handle._pid_lock = _pid_lock
-    server_handle.readiness = readiness
-    server_handle._boot_tracker = boot_tracker
-    # Registered before uvicorn listens, so a handshake that lands while the
-    # channels are still connecting is told to retry (STARTUP_SIDECARS).
-    readiness.begin_sidecar(SIDECAR_CHANNELS)
-
-    if run:
-        # In-place restart (``/restart``, ``gateway.restart``, the ``gateway``
-        # tool, the CLI fallback). Wired only for a real ``gateway run``: an
-        # embedded boot has no ``run_gateway`` to perform the exec.
-        from agentos.gateway.restart import GatewayRestarter, set_restarter
-
-        restarter = GatewayRestarter(server_handle, config, pid_lock=_pid_lock)
-        server_handle._restarter = restarter
-        set_restarter(restarter)
-
-        uv_config = uvicorn.Config(**uvicorn_config_kwargs(app, config))
-        server = uvicorn.Server(uv_config)
-        server_handle._server = server
-        if server_handle.install_signal_handlers():
-            # The gateway owns SIGTERM/SIGINT now. uvicorn's own capture would
-            # record the signal, return from serve() and re-raise it once the
-            # handlers are restored: the process died before close() ran.
-            setattr(server, "capture_signals", contextlib.nullcontext)
-
-        listen_hosts = list(dict.fromkeys([config.host, *extra_listen_hosts]))
-        # Agent HTTP tools refuse this listener (tools.ssrf); publish where it is.
-        set_gateway_listener(listen_hosts, config.port)
-        if len(listen_hosts) > 1:
-            # One app, several listeners: uvicorn serves pre-bound sockets.
-            sockets = [bind_listen_socket(host, config.port) for host in listen_hosts]
-            task = create_background_task(server.serve(sockets=sockets))
-        else:
-            task = create_background_task(server.serve())
-        server_handle._task = task
-
-        # Warn loudly before the normal started line so operators
-        # see the network-exposure notice even on info-level log streams.
-        if is_public_bind(config.host):
-            log.warning(
-                "gateway.bind.public",
-                host=config.host,
-                port=config.port,
-                message=(
-                    "gateway bound to a wildcard address; reachable from "
-                    "every interface. Opt-in required — only expose behind "
-                    "a trusted reverse proxy or VPN."
-                ),
+        def _emit_runtime_compaction_event(
+            session_key: str,
+            payload: dict[str, Any],
+        ) -> None:
+            event_payload = dict(payload or {})
+            event_payload.setdefault("status", "completed")
+            event_payload.setdefault("source", "automatic")
+            emit_coro = runtime_event_bridge.emit(
+                session_key,
+                "session.event.compaction",
+                event_payload,
             )
-        log.info(
-            "gateway.started",
-            host=config.host,
-            port=config.port,
-            extra_hosts=list(extra_listen_hosts) or None,
+            try:
+                create_background_task(emit_coro)
+            except RuntimeError:
+                emit_coro.close()
+
+        svc._compaction_listener_remove = add_compaction_listener(_emit_runtime_compaction_event)
+
+        # Approval queue changes reach the consoles as ``approval.requested`` /
+        # ``approval.resolved`` instead of waiting for a REST poll.
+        from agentos.gateway.approval_broadcast import install_approval_broadcaster
+
+        svc._approval_broadcaster = install_approval_broadcaster()
+
+        # The "needs you" inbox changed (a prompt, a child's end, a failed cron
+        # run, a read mark): ``activity.changed`` tells clients to read it again.
+        from agentos.gateway.activity_inbox import install_activity_broadcaster
+
+        svc._activity_broadcaster = install_activity_broadcaster()
+
+        from agentos.gateway.subagent_announce import deliver_pending_wake
+        from agentos.gateway.subagent_wakes import (
+            SubagentWakeOutbox,
+            SubagentWakeWorker,
+            set_wake_outbox,
         )
 
-    # Start channels (after app is ready to receive webhooks)
-    channel_start_error: str | None = None
-    if channel_manager is not None and not safe_mode.active:
-        started = await _start_all_channels(channel_manager)
-        failed_at_boot = sorted(name for name, ok in started.items() if not ok)
-        if failed_at_boot:
-            errors_fn = getattr(channel_manager, "start_errors", None)
-            errors = errors_fn() if callable(errors_fn) else {}
-            channel_start_error = "; ".join(
-                f"{name}: {errors.get(name, {}).get('error_type', 'error')}: "
-                f"{errors.get(name, {}).get('error', '')}".rstrip(": ")
-                for name in failed_at_boot
-            )
-    elif channel_manager is not None:
-        log.warning(
-            "gateway.safe_mode.channels_held",
-            count=len(list(channel_manager.items())),
-            hint="run 'agentos channels start --yes' to start them now",
-        )
-    readiness.settle_sidecar(SIDECAR_CHANNELS, error=channel_start_error)
-    failed_channels = getattr(channel_manager, "failed_channels", None)
-    if callable(failed_channels):
-        # Live, not a boot snapshot: a channel the sweep brings back drops out.
-        readiness.attach_failing_channels(lambda: list(failed_channels()))
+        subagent_wake_worker: SubagentWakeWorker | None = None
+        _wake_outbox: SubagentWakeOutbox | None = None
+        _wake_storage = get_session_storage(svc.session_manager)
+        if _wake_storage is not None and hasattr(_wake_storage, "put_turn_delivery"):
+            _wake_outbox = SubagentWakeOutbox(_wake_storage)
+            set_wake_outbox(_wake_outbox)
 
-    async def _resume_after_safe_mode(reason: str) -> None:
-        """Start what safe mode held back; runs once, when it clears."""
-        if channel_manager is not None:
-            # Not start_all: an operator may have started one channel by name
-            # while safe mode held (channels.start <name>).
-            start_stopped = getattr(channel_manager, "start_stopped", None)
-            if callable(start_stopped):
-                await _log_channel_results(channel_manager, await start_stopped())
-            else:
-                await _start_all_channels(channel_manager)
-        if held_back["scheduler"]:
-            held_back["scheduler"] = False
-            if svc.cron_scheduler is not None:
-                await svc.cron_scheduler.start()
-            _start_trading_engine(config)
-        if held_back["heartbeat"]:
-            held_back["heartbeat"] = False
-            await heartbeat_loop.start()
-        log.info("gateway.safe_mode_resumed", reason=reason)
-
-    boot_tracker.set_resume_hook(_resume_after_safe_mode)
-
-    if run:
-        server_handle._web_push = wire_approval_delivery(
-            config, channel_manager_ref=lambda: _cm_holder[0]
-        )
-        if config.config_path:
-            from types import SimpleNamespace
-
-            from agentos.gateway.config_watcher import ConfigWatcher, broadcast_to_control
-
-            watcher = ConfigWatcher(
-                lambda: SimpleNamespace(config=config, provider_selector=svc.provider_selector),
-                emit=broadcast_to_control,
-            )
-            watcher.start()
-            server_handle._config_watcher = watcher
-        from agentos.gateway.lifecycle_hooks import STARTUP, run_lifecycle_hooks
-
-        create_background_task(run_lifecycle_hooks(STARTUP, config=config, reason="boot"))
-        readiness.begin_sidecar(SIDECAR_ROUTER)
-        create_background_task(_router_preload_sidecar(config, readiness, SIDECAR_ROUTER))
-        # If the previous image restarted in place on request, tell the chat
-        # that asked. Channels are up by now, which is what the send needs.
-        from agentos.gateway.restart import announce_restart_completion
-
-        create_background_task(
-            announce_restart_completion(
-                config,
-                channel_manager=channel_manager,
-                session_manager=svc.session_manager,
-            )
-        )
-        if svc.turn_recovery is not None:
-            svc.turn_recovery.start()
-
-        # Children a restart cut off were marked abandoned without an event;
-        # tell their parents now that channels and the runtime are up. Then
-        # wake the parents of groups that completed without a recorded wake.
-        create_background_task(
-            _recover_subagent_wakes(
-                svc,
-                listener=_subagent_completion_listener,
-                task_runtime=task_runtime,
-            )
-        )
-        # Parent wakes a failure or a previous process left pending are
-        # retried from the durable outbox.
-        if subagent_wake_worker is not None:
-            subagent_wake_worker.start()
-        # Replies between sessions a previous process still owed: answer the
-        # requests whose turn ended with it, then retry what is pending.
-        # The worker starts once that is done: after the recovery scan.
-        if peer_replies is not None:
-            create_background_task(peer_replies.start())
-
-        # Thaw detection, the channel health sweep and safe-mode
-        # re-evaluation share one 30 s tick (gateway/maintenance.py).
-        from agentos.gateway.maintenance import GatewayMaintenance, set_maintenance
-
-        maintenance = GatewayMaintenance(
-            channel_manager_ref=lambda: _cm_holder[0],
-            scheduler_ref=lambda: svc.cron_scheduler,
-            safe_mode_active=lambda: boot_tracker.safe_mode_active,
-            on_tick=[boot_tracker.heartbeat, boot_tracker.reevaluate],
-            broadcast=get_registry().broadcast,
-        )
-        maintenance.start()
-        server_handle._maintenance = maintenance
-        set_maintenance(maintenance)
-
-        # Daily, idle-only skill curator (learning.curator.*): archives local
-        # skills nobody has used for a while. Reversible; see agentos.learning.
-        try:
-            from agentos.learning.curator import SkillCurator, cron_referenced_text
-            from agentos.learning.loop import CuratorLoop
-
-            _scheduler_db = Path(
-                os.environ.get("AGENTOS_SCHEDULER_DB", str(_state_path(config, "scheduler.db")))
-            )
-
-            def _build_curator() -> Any | None:
-                if svc.skill_loader is None:
-                    return None
-                return SkillCurator(
-                    svc.skill_loader,
-                    stale_days=config.learning.curator.stale_days,
-                    cron_text_fn=lambda: cron_referenced_text(_scheduler_db),
+            async def _deliver_pending_wake(row: dict[str, Any], report: Any) -> None:
+                await deliver_pending_wake(
+                    row, report, task_runtime=task_runtime, session_manager=svc.session_manager
                 )
 
-            learning_curator = CuratorLoop(
-                config_fn=lambda: config.learning,
-                curator_fn=_build_curator,
-                idle_fn=lambda: task_runtime.active_turns == 0,
-            )
-            learning_curator.start()
-            server_handle._learning_curator = learning_curator
-        except Exception:
-            log.warning("gateway.learning_curator_start_failed", exc_info=True)
+            subagent_wake_worker = SubagentWakeWorker(_wake_outbox, _deliver_pending_wake)
 
-        # Image Flows: built at boot so runs a previous process left queued or
-        # running are marked interrupted now, and run events reach control
-        # connections. RPC handlers reuse this instance (and refresh its config).
+        background_completion_manager = BackgroundCompletionManager(
+            session_manager=svc.session_manager,
+            event_emitter=runtime_event_bridge.emit,
+            channel_manager_ref=lambda: _cm_holder[0],
+        )
+        set_background_completion_manager(background_completion_manager)
+        if _wake_outbox is not None:
+
+            async def _wake_given_up(
+                parent_session_key: str, parent_task_id: str | None, reason: str
+            ) -> None:
+                # A wake the outbox gives up on is the group's terminal failure,
+                # and the end of a subagent parent that waited for it.
+                await end_parent_of_dropped_wake(
+                    parent_session_key,
+                    parent_task_id,
+                    reason,
+                    session_manager=svc.session_manager,
+                    task_runtime=task_runtime,
+                )
+
+            _wake_outbox.set_drop_listener(_wake_given_up)
+
+        async def _subagent_completion_listener(event: Any) -> None:
+            from agentos.gateway.subagent_announce import announce_subagent_completion
+
+            await announce_subagent_completion(
+                event,
+                session_manager=svc.session_manager,
+                event_emitter=runtime_event_bridge.emit,
+                channel_manager=_cm_holder[0],
+                task_runtime=task_runtime,
+            )
+
+        async def _task_runtime_turn_handler(run: TaskRun) -> None:
+            await dispatch_task_runtime_turn(
+                run,
+                config=config,
+                session_manager=svc.session_manager,
+                turn_runner=turn_runner,
+                event_emitter=runtime_event_bridge.emit,
+            )
+
+        task_runtime = TaskRuntime(
+            storage=get_session_storage(svc.session_manager) or svc.session_manager,
+            turn_handler=_task_runtime_turn_handler,
+            event_emitter=runtime_event_bridge.emit,
+            terminal_listener=_subagent_completion_listener,
+            lifecycle_listener=_make_task_session_lifecycle_listener(
+                session_manager=svc.session_manager,
+                event_emitter=runtime_event_bridge.emit,
+                goal_service_ref=get_goal_service,
+            ),
+            max_concurrency=_task_runtime_max_concurrency(config),
+            max_pending_per_session=_task_runtime_max_pending_per_session(config),
+            subagent_reserved_slots=int(
+                getattr(getattr(config, "subagents", None), "subagent_reserved_slots", 0)
+            ),
+            max_concurrent_children=_task_runtime_max_concurrent_children(config),
+            max_nested_concurrency=_task_runtime_max_nested_concurrency(config),
+            children_limit_resolver=_make_children_limit_resolver(svc.session_manager),
+            turn_hard_deadline_s=_task_runtime_turn_hard_deadline_s(config),
+            cancel_grace_s=_task_runtime_cancel_grace_s(config),
+            pending_overflow_policy=getattr(
+                config.task_runtime, "pending_overflow_policy", "reject_newest"
+            ),
+        )
+        task_runtime.set_owner_standing(lambda route: console_standing(route, config))
+        # Work queued, started, ended, or a turn's current tool changed:
+        # ``tasks.changed`` (reason words only) tells consoles to read ``tasks.active``.
+        from agentos.gateway.tasks_broadcast import install_tasks_broadcaster
+
+        svc._tasks_broadcaster = install_tasks_broadcaster(task_runtime)
+        # Wire task_runtime's short write-lock provider into turn_runner.
+        turn_runner.set_session_lock_provider(task_runtime._get_session_lock_for_turn)
+        svc.task_runtime = task_runtime
+        # Wire the runtime into SessionManager so kill_session can cascade-cancel.
+        attach_runtime = getattr(svc.session_manager, "attach_task_runtime", None)
+        if callable(attach_runtime):
+            attach_runtime(task_runtime)
+        attach_lifecycle = getattr(svc.session_manager, "attach_lifecycle_listener", None)
+        if callable(attach_lifecycle):
+            attach_lifecycle(
+                _make_session_lifecycle_announcer(runtime_event_bridge.emit, svc.session_manager)
+            )
+
+        async def _stop_turn_children(session_key: str, task_id: str) -> list[str]:
+            from agentos.gateway.run_abort import stop_turn_children
+
+            return await stop_turn_children(task_runtime, svc.session_manager, session_key, task_id)
+
+        def _note_turn_stop(session_key: str, by: str) -> None:
+            # A coding-harness turn records who stopped it on the turn itself.
+            from agentos.acp.manager import get_acp_manager
+            from agentos.session.keys import is_acp_key
+
+            acp = get_acp_manager()
+            if acp is not None and is_acp_key(session_key):
+                acp.note_stop(session_key, by)
+
+        # A turn that is preempted takes what it started down with it.
+        task_runtime.set_turn_children_stopper(_stop_turn_children, note_stop=_note_turn_stop)
+        from agentos.tools.builtin.sessions import set_peer_exchange, set_task_runtime
+        from agentos.tools.builtin.status_note import set_status_note_emitter
+
+        set_task_runtime(task_runtime)
+        set_status_note_emitter(runtime_event_bridge.emit)
+
+        # Replies between sessions: a request's answer goes back to the session
+        # that asked, through the durable outbox (agentos.session_messaging.replies).
+        peer_replies: Any = None
+        _reply_storage = get_session_storage(svc.session_manager)
+        if _reply_storage is not None and hasattr(_reply_storage, "put_turn_delivery"):
+            from agentos.gateway.peer_replies import build_peer_replies
+
+            peer_replies = build_peer_replies(
+                storage=_reply_storage,
+                session_manager=svc.session_manager,
+                task_runtime=task_runtime,
+                completion_manager=background_completion_manager,
+                # Created below: a message queued behind a person's interrupted
+                # turn is queued again only after that turn's resume.
+                turn_recovery_ref=lambda: svc.turn_recovery,
+            )
+            task_runtime.set_turn_end_listener(peer_replies.on_turn_end)
+        set_peer_exchange(
+            peer_replies.router if peer_replies is not None else None,
+            _reply_storage if peer_replies is not None else None,
+        )
+
+        if config.goals.enabled:
+            from agentos.gateway.goal_wiring import build_goal_service
+
+            goal_storage = get_session_storage(svc.session_manager)
+            if goal_storage is not None:
+                goal_service = build_goal_service(
+                    config=config,
+                    storage=goal_storage,
+                    session_manager=svc.session_manager,
+                    task_runtime_ref=lambda: task_runtime,
+                    event_emitter=runtime_event_bridge.emit,
+                    channel_manager_ref=lambda: _cm_holder[0],
+                )
+                await goal_service.restore()
+                set_goal_service(goal_service)
+        else:
+            set_goal_service(None)
+
+        # Turns a restart or crash cut short: found and resumed once channels are
+        # up (started below). Listening from now on, so a user message that
+        # arrives first cancels the resume of its session.
+        from agentos.gateway.restart import peek_request
+        from agentos.gateway.turn_recovery import TurnRecovery, set_turn_recovery
+
+        # Read before the restart announce consumes it: the session that asked
+        # for this restart does not get its turn resumed.
+        previous_restart = peek_request(config) if run else None
+        svc.turn_recovery = TurnRecovery(
+            restart_requested_by=(
+                previous_restart.origin.session_key if previous_restart is not None else None
+            ),
+            storage=get_session_storage(svc.session_manager) or svc.session_manager,
+            session_manager=svc.session_manager,
+            task_runtime=task_runtime,
+            auto_resume=bool(getattr(config.task_runtime, "resume_interrupted_turns", True)),
+            channel_manager_ref=lambda: _cm_holder[0],
+            safe_mode_active=lambda: boot_tracker.safe_mode_active,
+        )
+        set_turn_recovery(svc.turn_recovery)
+
+        # ACP coding harnesses: reap processes a crashed gateway left behind and
+        # publish the session manager. Degrades to "ACP unavailable", never fails boot.
         try:
-            from agentos.gateway.flows_wiring import flow_service
-            from agentos.gateway.rpc_flows import broadcast_flow_event
+            from agentos.gateway.acp_wiring import start_acp
 
-            server_handle._flows = flow_service(
-                config, broadcast=broadcast_flow_event, usage_tracker=svc.usage_tracker
+            svc.acp_manager = await start_acp(config, session_manager=svc.session_manager)
+        except Exception:  # noqa: BLE001
+            log.warning("acp.boot_failed", exc_info=True)
+
+        # Resolve HEARTBEAT.md path; instantiate Runner + Watcher;
+        # start Watcher BEFORE the Loop so the first tick already sees any
+        # frontmatter overrides. ``reload_now()`` runs synchronously at start.
+        heartbeat_runner = HeartbeatRunner()
+        workspace_dir = config.workspace_dir or ""
+        md_path_setting = getattr(config.heartbeat, "config_path", None)
+        if md_path_setting:
+            heartbeat_md_path = Path(md_path_setting).expanduser()
+        elif workspace_dir:
+            heartbeat_md_path = Path(workspace_dir).expanduser() / "HEARTBEAT.md"
+        else:
+            heartbeat_md_path = Path.home() / ".agentos" / "workspace" / "HEARTBEAT.md"
+        heartbeat_watcher = HeartbeatConfigWatcher(
+            heartbeat_runner,
+            heartbeat_md_path,
+            loop_listener=heartbeat_loop.apply_overrides,
+        )
+        await heartbeat_watcher.start()
+        svc.heartbeat_watcher = heartbeat_watcher
+
+        if not held_back["heartbeat"]:
+            await heartbeat_loop.start()
+        svc.heartbeat_loop = heartbeat_loop
+
+        # Register cron agent_run handler (DI-based, no monkey-patch)
+        if svc.cron_scheduler is not None:
+            from agentos.scheduler.delivery import DeliveryChain
+            from agentos.scheduler.handlers import (
+                make_agent_run_handler,
+                make_script_run_handler,
+                make_static_message_handler,
+                make_system_event_handler,
             )
-        except Exception as exc:  # noqa: BLE001 - flows must never block the gateway
-            log.warning("gateway.flows_init_failed", error=str(exc))
+            from agentos.scheduler.heartbeat_service import HeartbeatService
 
-    app.state.gateway_ready = True
-    readiness.mark_serving()
+            async def _cron_ws_emitter(topic: str, event: str, payload: dict) -> int:
+                """Targeted WS push with per-connection error isolation."""
+                if not fan_out_allowed(event):
+                    return 0
+                _registry = get_registry()
+                _sub_mgr = subscription_manager
+                if _sub_mgr is None:
+                    return 0
+                conn_ids = _sub_mgr.get_topic_subscribers(topic)
+                conn_ids |= _sub_mgr.get_topic_subscribers("cron:*")
+                sent = 0
+                for conn_id in conn_ids:
+                    conn = _registry.get(conn_id)
+                    if conn:
+                        try:
+                            await conn.send_event(event, payload)
+                            sent += 1
+                        except Exception:
+                            pass
+                return sent
+
+            async def _session_forwarder(
+                origin_session_key: str,
+                text: str,
+                provenance: dict,
+            ) -> bool:
+                """Mirror a cron result into the originating session's transcript.
+
+                Returns ``False`` when the origin session no longer exists so the
+                delivery chain can treat it as "nothing to mirror" instead of a
+                failed run. See :func:`mirror_cron_result_to_session`.
+                """
+                entry = await mirror_cron_result_to_session(
+                    svc.session_manager,
+                    origin_session_key,
+                    text,
+                    provenance,
+                )
+                if entry is None:
+                    return False
+
+                _sub_mgr = subscription_manager
+                if _sub_mgr is None:
+                    return True
+
+                payload = build_cron_result_payload(origin_session_key, text, entry)
+
+                _registry = get_registry()
+                stream_payload = get_session_streams().record(
+                    origin_session_key,
+                    "session.event.cron_result",
+                    payload,
+                )
+                for conn_id in await deliverable_subscribers(
+                    _sub_mgr, origin_session_key, "session.event.cron_result"
+                ):
+                    conn = _registry.get(conn_id)
+                    if conn:
+                        try:
+                            await conn.send_event("session.event.cron_result", stream_payload)
+                        except Exception:
+                            pass
+
+                sessions_changed_payload = get_session_streams().record(
+                    origin_session_key,
+                    "sessions.changed",
+                    build_sessions_changed_payload(origin_session_key, "cron_result"),
+                )
+                for conn_id in await deliverable_subscribers(
+                    _sub_mgr, origin_session_key, "sessions.changed"
+                ):
+                    conn = _registry.get(conn_id)
+                    if conn:
+                        try:
+                            await conn.send_event("sessions.changed", sessions_changed_payload)
+                        except Exception:
+                            pass
+
+                return True
+
+            async def _emit_session_event(
+                session_key: str,
+                event_name: str,
+                payload: dict[str, Any],
+            ) -> None:
+                if not fan_out_allowed(event_name):
+                    return
+                _sub_mgr = subscription_manager
+                if _sub_mgr is None:
+                    return
+
+                _registry = get_registry()
+                stream_payload = get_session_streams().record_if_replayable(
+                    session_key, event_name, payload
+                )
+                conn_ids = await deliverable_subscribers(_sub_mgr, session_key, event_name)
+
+                for conn_id in conn_ids:
+                    conn = _registry.get(conn_id)
+                    if conn:
+                        try:
+                            await conn.send_event(event_name, stream_payload)
+                        except Exception:
+                            pass
+
+            from agentos.gateway.rpc_cron import _job_to_wire
+
+            delivery_chain = DeliveryChain(
+                channel_manager_ref=lambda: _cm_holder[0],
+                ws_emitter=_cron_ws_emitter,
+                session_forwarder=_session_forwarder,
+                job_serializer=_job_to_wire,
+                on_chat_delivered=_activation_ping_hook(config),
+            )
+            # cron.run.finished goes out once the run and the job's health are on
+            # record, so a client re-reading cron.list on it sees the new state.
+            add_run_listener = getattr(svc.cron_scheduler, "add_run_listener", None)
+            if callable(add_run_listener):
+                add_run_listener(delivery_chain.publish_run_finished)
+                from agentos.gateway.activity_inbox import cron_run_listener
+
+                add_run_listener(cron_run_listener)
+
+            # Plug DeliveryChain.dispatch_failure_alert into execute_with_timeout
+            # so every failed cron run (agent_run raise, system_event raise,
+            # TimeoutError, generic exception) reaches the job's configured
+            # FailureDestination at runtime. Without this wire the dispatch
+            # plumbing is dead in production even though unit tests cover the
+            # hook directly.
+            from agentos.scheduler.jobs import set_failure_dispatcher
+
+            set_failure_dispatcher(delivery_chain.dispatch_failure_alert)
+
+            def _cron_workspace_resolver(agent_id: str) -> tuple[str | None, bool]:
+                workspace_dir = resolve_agent_workspace_dir(agent_id, config)
+                workspace_strict = getattr(config, "workspace_strict", None)
+                if not isinstance(workspace_strict, bool):
+                    workspace_strict = bool(workspace_dir)
+                return str(workspace_dir), workspace_strict
+
+            agent_handler = make_agent_run_handler(
+                delivery_chain=delivery_chain,
+                turn_runner_ref=lambda: turn_runner,
+                session_manager_ref=lambda: svc.session_manager,
+                task_runtime_ref=lambda: task_runtime,
+                workspace_resolver=_cron_workspace_resolver,
+                default_elevated=lambda: configured_default_elevated(config),
+                cron_default_elevated=lambda: configured_cron_default_elevated(config),
+                owner_dm_mode=lambda: configured_owner_dm_mode(config),
+            )
+            system_handler = make_system_event_handler(
+                delivery_chain=delivery_chain,
+                turn_runner_ref=lambda: turn_runner,
+                session_manager_ref=lambda: svc.session_manager,
+                session_event_emitter=_emit_session_event,
+                heartbeat_service_ref=lambda: heartbeat_service,
+                heartbeat_loop_ref=lambda: heartbeat_loop,
+                workspace_resolver=_cron_workspace_resolver,
+                default_elevated=lambda: configured_default_elevated(config),
+                cron_default_elevated=lambda: configured_cron_default_elevated(config),
+            )
+            static_handler = make_static_message_handler(delivery_chain=delivery_chain)
+            script_handler = make_script_run_handler(delivery_chain=delivery_chain)
+            svc.cron_scheduler.register_handler("agent_run", agent_handler)
+            svc.cron_scheduler.register_handler("static_message", static_handler)
+            svc.cron_scheduler.register_handler("system_event", system_handler)
+            svc.cron_scheduler.register_handler("script_run", script_handler)
+            log.info("gateway.cron_handler_registered", handler_key="agent_run")
+            log.info("gateway.cron_handler_registered", handler_key="static_message")
+            log.info("gateway.cron_handler_registered", handler_key="system_event")
+            log.info("gateway.cron_handler_registered", handler_key="script_run")
+            # Agent jobs on a used-up subscription window wait for its reset
+            # ([usage] quota_defer_pct, read live so a config reload applies).
+            set_quota_gate = getattr(svc.cron_scheduler, "set_quota_gate", None)
+            if set_quota_gate is not None:
+                from agentos.scheduler.quota_gate import make_quota_gate
+
+                set_quota_gate(make_quota_gate(lambda: getattr(svc, "config", None) or config))
+            # Dream was removed; pause any cron rows an older install left behind
+            # so they cannot keep firing against a handler that no longer exists.
+            await _pause_orphaned_dream_crons(
+                scheduler=svc.cron_scheduler,
+                agent_ids=_configured_agent_ids(config),
+            )
+            # Every handler is registered: now the startup catch-up and the timer
+            # may run (unless safe mode holds them; its resume hook starts them).
+            start_scheduler = getattr(svc.cron_scheduler, "start", None)
+            if not held_back["scheduler"] and callable(start_scheduler):
+                await start_scheduler()
+                log.info("gateway.cron_scheduler_started")
+
+        # The trading engine's clock (DCA buys, price triggers, brackets, wallet
+        # sync) used to start on the first trading RPC, so after a restart every
+        # mandate and stop-loss waited until someone opened the Trading page or
+        # ran a trade command. It starts with the gateway, as the cron scheduler
+        # does; safe mode holds it back the same way and its resume hook starts it.
+        if not held_back["scheduler"]:
+            _start_trading_engine(config)
+
+        # Build channel adapters (don't start yet -- app doesn't exist)
+        webhook_routes: list = []
+        if channel_manager is None and config.channels.channels:
+            from agentos.channels.manager import ChannelManager
+            from agentos.gateway.event_bridge import EventBridge
+
+            event_bridge = EventBridge(
+                subscription_manager=subscription_manager,
+                connection_registry=get_registry(),
+            )
+            channel_rpc_context_factory = _make_channel_rpc_context_factory(
+                svc,
+                config,
+                subscription_manager=subscription_manager,
+                channel_manager_ref=lambda: _cm_holder[0],
+                turn_runner=turn_runner,
+                heartbeat_service=heartbeat_service,
+                diagnostics_state=diagnostics_state,
+            )
+            channel_manager = ChannelManager.from_config(
+                config.channels.channels,
+                turn_runner=turn_runner,
+                session_manager=svc.session_manager,
+                event_bridge=event_bridge,
+                config=config,
+                task_runtime=task_runtime,
+                rpc_dispatcher=get_dispatcher(),
+                channel_rpc_context_factory=channel_rpc_context_factory,
+            )
+            webhook_routes = channel_manager.collect_webhook_routes()
+            # Populate lazy ref so cron handler can deliver to channels
+            _cm_holder[0] = channel_manager
+            log.info(
+                "gateway.channels_built",
+                count=len(config.channels.channels),
+                webhooks=len(webhook_routes),
+            )
+
+        # Ensure lazy ref covers pre-injected channel_manager too
+        if channel_manager is not None:
+            _cm_holder[0] = channel_manager
+            install_setup_channel_approvals(config, channel_manager)
+
+        # ── ASGI app ─────────────────────────────────────────────────────
+        app = create_gateway_app(
+            config,
+            session_manager=svc.session_manager,
+            provider_selector=svc.provider_selector,
+            tool_registry=svc.tool_registry,
+            subscription_manager=subscription_manager,
+            channel_manager=channel_manager,
+            usage_tracker=svc.usage_tracker,
+            skill_loader=svc.skill_loader,
+            cron_scheduler=svc.cron_scheduler,
+            turn_runner=turn_runner,
+            task_runtime=task_runtime,
+            heartbeat_service=heartbeat_service,
+            heartbeat_loop=heartbeat_loop,
+            agent_registry=svc.agent_registry,
+            diagnostics_state=diagnostics_state,
+            memory_managers=svc.memory_managers,
+            memory_stores=svc.memory_stores,
+            memory_retrievers=svc.memory_retrievers,
+            extra_routes=webhook_routes or None,
+        )
+        app.state.gateway_ready = False
+        app.state.readiness = readiness
+        app.state.boot_tracker = boot_tracker
+        readiness.attach_active_turns(lambda: int(getattr(task_runtime, "active_turns", 0)))
+        if svc.turn_recovery is not None:
+            readiness.attach_turn_recovery(svc.turn_recovery.snapshot)
+
+        server_handle = GatewayServer(app=app, config=config)
+        server_handle._channel_manager = channel_manager
+        server_handle._services = svc
+        server_handle._background_completion_manager = background_completion_manager
+        server_handle._subagent_wake_worker = subagent_wake_worker
+        server_handle._peer_reply_worker = peer_replies.worker if peer_replies is not None else None
+        server_handle._peer_replies = peer_replies
+        server_handle._wake_outbox_installed = _wake_outbox is not None
+        server_handle._pid_lock = _pid_lock
+        server_handle.readiness = readiness
+        server_handle._boot_tracker = boot_tracker
+        # Registered before uvicorn listens, so a handshake that lands while the
+        # channels are still connecting is told to retry (STARTUP_SIDECARS).
+        readiness.begin_sidecar(SIDECAR_CHANNELS)
+
+        if run:
+            # In-place restart (``/restart``, ``gateway.restart``, the ``gateway``
+            # tool, the CLI fallback). Wired only for a real ``gateway run``: an
+            # embedded boot has no ``run_gateway`` to perform the exec.
+            from agentos.gateway.restart import GatewayRestarter, set_restarter
+
+            restarter = GatewayRestarter(server_handle, config, pid_lock=_pid_lock)
+            server_handle._restarter = restarter
+            set_restarter(restarter)
+
+            uv_config = uvicorn.Config(**uvicorn_config_kwargs(app, config))
+            server = uvicorn.Server(uv_config)
+            server_handle._server = server
+            if server_handle.install_signal_handlers():
+                # The gateway owns SIGTERM/SIGINT now. uvicorn's own capture would
+                # record the signal, return from serve() and re-raise it once the
+                # handlers are restored: the process died before close() ran.
+                setattr(server, "capture_signals", contextlib.nullcontext)
+
+            listen_hosts = list(dict.fromkeys([config.host, *extra_listen_hosts]))
+            # Agent HTTP tools refuse this listener (tools.ssrf); publish where it is.
+            set_gateway_listener(listen_hosts, config.port)
+            if len(listen_hosts) > 1:
+                # One app, several listeners: uvicorn serves pre-bound sockets.
+                sockets = [bind_listen_socket(host, config.port) for host in listen_hosts]
+                task = create_background_task(server.serve(sockets=sockets))
+            else:
+                task = create_background_task(server.serve())
+            server_handle._task = task
+
+            # Warn loudly before the normal started line so operators
+            # see the network-exposure notice even on info-level log streams.
+            if is_public_bind(config.host):
+                log.warning(
+                    "gateway.bind.public",
+                    host=config.host,
+                    port=config.port,
+                    message=(
+                        "gateway bound to a wildcard address; reachable from "
+                        "every interface. Opt-in required — only expose behind "
+                        "a trusted reverse proxy or VPN."
+                    ),
+                )
+            log.info(
+                "gateway.started",
+                host=config.host,
+                port=config.port,
+                extra_hosts=list(extra_listen_hosts) or None,
+            )
+
+        # Start channels (after app is ready to receive webhooks)
+        channel_start_error: str | None = None
+        if channel_manager is not None and not safe_mode.active:
+            started = await _start_all_channels(channel_manager)
+            failed_at_boot = sorted(name for name, ok in started.items() if not ok)
+            if failed_at_boot:
+                errors_fn = getattr(channel_manager, "start_errors", None)
+                errors = errors_fn() if callable(errors_fn) else {}
+                channel_start_error = "; ".join(
+                    f"{name}: {errors.get(name, {}).get('error_type', 'error')}: "
+                    f"{errors.get(name, {}).get('error', '')}".rstrip(": ")
+                    for name in failed_at_boot
+                )
+        elif channel_manager is not None:
+            log.warning(
+                "gateway.safe_mode.channels_held",
+                count=len(list(channel_manager.items())),
+                hint="run 'agentos channels start --yes' to start them now",
+            )
+        readiness.settle_sidecar(SIDECAR_CHANNELS, error=channel_start_error)
+        failed_channels = getattr(channel_manager, "failed_channels", None)
+        if callable(failed_channels):
+            # Live, not a boot snapshot: a channel the sweep brings back drops out.
+            readiness.attach_failing_channels(lambda: list(failed_channels()))
+
+        async def _resume_after_safe_mode(reason: str) -> None:
+            """Start what safe mode held back; runs once, when it clears."""
+            if channel_manager is not None:
+                # Not start_all: an operator may have started one channel by name
+                # while safe mode held (channels.start <name>).
+                start_stopped = getattr(channel_manager, "start_stopped", None)
+                if callable(start_stopped):
+                    await _log_channel_results(channel_manager, await start_stopped())
+                else:
+                    await _start_all_channels(channel_manager)
+            if held_back["scheduler"]:
+                held_back["scheduler"] = False
+                if svc.cron_scheduler is not None:
+                    await svc.cron_scheduler.start()
+                _start_trading_engine(config)
+            if held_back["heartbeat"]:
+                held_back["heartbeat"] = False
+                await heartbeat_loop.start()
+            log.info("gateway.safe_mode_resumed", reason=reason)
+
+        boot_tracker.set_resume_hook(_resume_after_safe_mode)
+
+        if run:
+            server_handle._web_push = wire_approval_delivery(
+                config, channel_manager_ref=lambda: _cm_holder[0]
+            )
+            if config.config_path:
+                from types import SimpleNamespace
+
+                from agentos.gateway.config_watcher import ConfigWatcher, broadcast_to_control
+
+                watcher = ConfigWatcher(
+                    lambda: SimpleNamespace(config=config, provider_selector=svc.provider_selector),
+                    emit=broadcast_to_control,
+                )
+                watcher.start()
+                server_handle._config_watcher = watcher
+            from agentos.gateway.lifecycle_hooks import STARTUP, run_lifecycle_hooks
+
+            create_background_task(run_lifecycle_hooks(STARTUP, config=config, reason="boot"))
+            readiness.begin_sidecar(SIDECAR_ROUTER)
+            create_background_task(_router_preload_sidecar(config, readiness, SIDECAR_ROUTER))
+            # If the previous image restarted in place on request, tell the chat
+            # that asked. Channels are up by now, which is what the send needs.
+            from agentos.gateway.restart import announce_restart_completion
+
+            create_background_task(
+                announce_restart_completion(
+                    config,
+                    channel_manager=channel_manager,
+                    session_manager=svc.session_manager,
+                )
+            )
+            if svc.turn_recovery is not None:
+                svc.turn_recovery.start()
+
+            # Children a restart cut off were marked abandoned without an event;
+            # tell their parents now that channels and the runtime are up. Then
+            # wake the parents of groups that completed without a recorded wake.
+            create_background_task(
+                _recover_subagent_wakes(
+                    svc,
+                    listener=_subagent_completion_listener,
+                    task_runtime=task_runtime,
+                )
+            )
+            # Parent wakes a failure or a previous process left pending are
+            # retried from the durable outbox.
+            if subagent_wake_worker is not None:
+                subagent_wake_worker.start()
+            # Replies between sessions a previous process still owed: answer the
+            # requests whose turn ended with it, then retry what is pending.
+            # The worker starts once that is done: after the recovery scan.
+            if peer_replies is not None:
+                create_background_task(peer_replies.start())
+
+            # Thaw detection, the channel health sweep and safe-mode
+            # re-evaluation share one 30 s tick (gateway/maintenance.py).
+            from agentos.gateway.maintenance import GatewayMaintenance, set_maintenance
+
+            maintenance = GatewayMaintenance(
+                channel_manager_ref=lambda: _cm_holder[0],
+                scheduler_ref=lambda: svc.cron_scheduler,
+                safe_mode_active=lambda: boot_tracker.safe_mode_active,
+                on_tick=[boot_tracker.heartbeat, boot_tracker.reevaluate],
+                broadcast=get_registry().broadcast,
+            )
+            maintenance.start()
+            server_handle._maintenance = maintenance
+            set_maintenance(maintenance)
+
+            # Daily, idle-only skill curator (learning.curator.*): archives local
+            # skills nobody has used for a while. Reversible; see agentos.learning.
+            try:
+                from agentos.learning.curator import SkillCurator, cron_referenced_text
+                from agentos.learning.loop import CuratorLoop
+
+                _scheduler_db = Path(
+                    os.environ.get("AGENTOS_SCHEDULER_DB", str(_state_path(config, "scheduler.db")))
+                )
+
+                def _build_curator() -> Any | None:
+                    if svc.skill_loader is None:
+                        return None
+                    return SkillCurator(
+                        svc.skill_loader,
+                        stale_days=config.learning.curator.stale_days,
+                        cron_text_fn=lambda: cron_referenced_text(_scheduler_db),
+                    )
+
+                learning_curator = CuratorLoop(
+                    config_fn=lambda: config.learning,
+                    curator_fn=_build_curator,
+                    idle_fn=lambda: task_runtime.active_turns == 0,
+                )
+                learning_curator.start()
+                server_handle._learning_curator = learning_curator
+            except Exception:
+                log.warning("gateway.learning_curator_start_failed", exc_info=True)
+
+            # Image Flows: built at boot so runs a previous process left queued or
+            # running are marked interrupted now, and run events reach control
+            # connections. RPC handlers reuse this instance (and refresh its config).
+            try:
+                from agentos.gateway.flows_wiring import flow_service
+                from agentos.gateway.rpc_flows import broadcast_flow_event
+
+                server_handle._flows = flow_service(
+                    config, broadcast=broadcast_flow_event, usage_tracker=svc.usage_tracker
+                )
+            except Exception as exc:  # noqa: BLE001 - flows must never block the gateway
+                log.warning("gateway.flows_init_failed", error=str(exc))
+
+        app.state.gateway_ready = True
+        readiness.mark_serving()
+    except BaseException:
+        try:
+            await svc.close()
+        except Exception:  # noqa: BLE001 - best-effort teardown
+            pass
+        raise
     return server_handle
