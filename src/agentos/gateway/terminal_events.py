@@ -27,6 +27,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from agentos.session.turn_write import REPLY_NOT_SAVED, REPLY_NOT_SAVED_MESSAGE
+
 TERMINAL_STREAM_EVENTS = frozenset({"session.event.done", "session.event.error"})
 
 TerminalState = Literal["done", "error", "aborted"]
@@ -177,10 +179,16 @@ def runtime_terminal_frame(
     payload, usage and final text included; so does a turn that honoured a
     cooperative abort and ended with an ``aborted`` done). A cancelled run
     always ends with ``done`` / ``state: aborted`` -- the frame every client
-    already treats as "stopped", rather than an error.
+    already treats as "stopped", rather than an error. One that was stopped
+    while its reply was being written and ended without it says so on that
+    frame (``code`` and ``terminal_message``): the reply the client streamed
+    is not in history.
     """
 
     identity = {"run_id": task_id, "task_id": task_id, "terminal_reason": terminal_reason}
+    if status == "cancelled" and error_class == REPLY_NOT_SAVED:
+        identity["code"] = REPLY_NOT_SAVED
+        identity["terminal_message"] = terminal_message or REPLY_NOT_SAVED_MESSAGE
     if parked is not None:
         event_name, payload = parked
         state = terminal_state(event_name, payload)

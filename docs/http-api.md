@@ -813,6 +813,23 @@ still waiting, does not queue behind it: it starts at once, cancels the turn
 without waiting out `turn_cancel_grace_seconds`, and both answer with the
 stopped run ids. Requests sent after the stops still wait for both.
 
+A stop that lands while the gateway is storing the turn's reply waits for
+that write for up to five seconds (not at all after a second stop), and then
+goes by what the store holds:
+
+- The store has committed the reply, or has begun to: the reply stays in
+  history and its usage is added to the session totals, even when the rest of
+  the write finishes later. A run whose whole reply was produced ends
+  `succeeded` / `completed`. The session's next turn starts once that write
+  is over.
+- Otherwise the reply is not kept, and its write is refused for good: it
+  cannot appear in history later, behind a newer turn. The run ends
+  `cancelled` with `error_class: "reply_not_saved"`. `task.cancelled` says so
+  in `terminal_message`, and the run's `session.event.done` (`state:
+  "aborted"`), when the gateway is the one to publish it, carries `code:
+  "reply_not_saved"` and `terminal_message`, so a client that streamed the
+  reply knows it will not be there after a reload.
+
 A session's `stream_seq` keeps counting for as long as the session exists (a
 follow-up turn on a finished child continues it); it restarts only with the
 gateway, which a subscribe answer shows as a `current_stream_seq` below the

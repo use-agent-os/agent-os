@@ -903,13 +903,14 @@ async def test_a_reply_that_committed_before_its_write_stalled_is_stored_once(
     record, elapsed = await _stop_during_reply_write(runner, manager, store)
 
     assert elapsed < _short_stop_budget + 0.5
-    # The row is in once; the turn could not confirm it, so it is not
-    # reported completed.
+    # The row is in once. The store had committed it when the stop gave up
+    # waiting for the rest of the append, so the run is the completed one its
+    # history shows (tests/test_engine/test_late_reply_write.py).
     assert [(role, content) for role, content, _ in await _rows(storage)] == [
         ("user", "Say hello."),
         ("assistant", "Hello there."),
     ]
-    assert record.status == AgentTaskStatus.CANCELLED
+    assert record.status == AgentTaskStatus.SUCCEEDED
 
     await _turn(runner, manager, "And now?")
     request = provider.calls[-1].messages

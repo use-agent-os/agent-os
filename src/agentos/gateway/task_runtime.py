@@ -64,6 +64,7 @@ from agentos.session.terminal_reply import (
     is_context_payload_too_large,
     sanitize_agent_error,
 )
+from agentos.session.turn_write import REPLY_NOT_SAVED, REPLY_NOT_SAVED_MESSAGE
 from agentos.session_messaging import envelope as peer_envelope
 from agentos.session_messaging.errors import QueueFullError
 from agentos.session_messaging.queue_modes import RunningTurn
@@ -3400,10 +3401,16 @@ class TaskRuntime:
                 reason=reason,
                 session_key=task.envelope.session_key,
             )
+            # A stop that outlasted the reply write: the reply the client
+            # streamed is not in the transcript and its late write is refused.
+            # Still a cancelled run, but one that says what was not kept.
+            reply_lost = terminal_reason == "cancelled" and task.stop_signal.reply_lost
             await self._mark_terminal(
                 task,
                 AgentTaskStatus.CANCELLED,
                 terminal_reason=terminal_reason,
+                error_class=REPLY_NOT_SAVED if reply_lost else None,
+                error_message=REPLY_NOT_SAVED_MESSAGE if reply_lost else None,
             )
         except _TurnHardDeadlineExceeded as exc:
             _emit_metric(

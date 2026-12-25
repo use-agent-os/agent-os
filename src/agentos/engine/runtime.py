@@ -657,6 +657,7 @@ _SAFETY_MODULES: Final[tuple[Any, ...]] = (
 if TYPE_CHECKING:
     from agentos.observability.turn_call_log import TurnCallLogger
     from agentos.provider.protocol import LLMProvider
+    from agentos.session.turn_write import TurnWriteToken
 
 log = structlog.get_logger(__name__)
 
@@ -2686,6 +2687,7 @@ class TurnRunner:
         provider_messages: dict[str, Any] | None = None,
         replaces_message_id: str | None = None,
         message_id: str | None = None,
+        write_token: TurnWriteToken | None = None,
     ) -> bool:
         session_manager = self._session_manager
         if session_manager is None:
@@ -2715,6 +2717,10 @@ class TurnRunner:
             session_manager.append_message, "message_id"
         ):
             append_kwargs["message_id"] = message_id
+        if write_token is not None and accepts_keyword_arg(
+            session_manager.append_message, "write_token"
+        ):
+            append_kwargs["write_token"] = write_token
         await self._append_session_message(session_key, **append_kwargs)
         return True
 
