@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { deviceSessionReady } from '@/lib/credentials'
 import {
   canRecord,
   fetchVoiceAvailable,
@@ -54,11 +55,13 @@ export interface VoiceInput {
 export function useVoiceInput(
   onTranscript: (text: string) => void,
   onNotice: (notice: VoiceNotice) => void,
+  gatewayReady = true,
 ): VoiceInput {
-  const [state, setState] = useState<VoiceState>('unavailable')
+  const [available, setAvailable] = useState(false)
+  const [state, setState] = useState<VoiceState>('idle')
   const [recording, setRecording] = useState<Recording | null>(null)
   const recordingRef = useRef<Recording | null>(null)
-  const stateRef = useRef<VoiceState>('unavailable')
+  const stateRef = useRef<VoiceState>('idle')
   const mountedRef = useRef(true)
   const onTranscriptRef = useRef(onTranscript)
   const onNoticeRef = useRef(onNotice)
@@ -72,25 +75,35 @@ export function useVoiceInput(
     if (mountedRef.current) setState(next)
   }, [])
 
+  // A paired gateway can open the socket before its HTTP session arrives.
+  // Recheck on reconnect without tearing down a recording in progress.
   useEffect(() => {
-    mountedRef.current = true
+    if (!gatewayReady) return
     const controller = new AbortController()
-    void fetchVoiceAvailable(controller.signal).then((available) => {
-      if (!controller.signal.aborted && available && stateRef.current === 'unavailable') {
-        move('idle')
-      }
+    const { signal } = controller
+    void deviceSessionReady().then(async () => {
+      if (signal.aborted) return
+      const enabled = await fetchVoiceAvailable(signal)
+      if (!signal.aborted) setAvailable(enabled)
     })
     return () => {
-      mountedRef.current = false
       controller.abort()
+      setAvailable(false)
+    }
+  }, [gatewayReady])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
       // Leaving the chat mid-take must not leave the microphone open.
       recordingRef.current?.cancel()
       recordingRef.current = null
     }
-  }, [move])
+  }, [])
 
   const start = useCallback(async () => {
-    if (stateRef.current !== 'idle') return
+    if (!available || stateRef.current !== 'idle') return
     if (!canRecord()) return onNoticeRef.current('unsupported')
     move('starting')
     try {
@@ -106,7 +119,7 @@ export function useVoiceInput(
       onNoticeRef.current(denied ? 'denied' : 'noMic')
       move('idle')
     }
-  }, [move])
+  }, [available, move])
 
   const cancel = useCallback(() => {
     if (stateRef.current !== 'recording') return
@@ -156,5 +169,11 @@ export function useVoiceInput(
     }
   }, [state, cancel, stop])
 
-  return { state, recording, start, stop, cancel }
+  return {
+    state: state === 'idle' && !available ? 'unavailable' : state,
+    recording,
+    start,
+    stop,
+    cancel,
+  }
 }

@@ -1,4 +1,5 @@
 import { toast } from 'sonner'
+import { useConnection } from '@/stores/connection'
 import {
   useVoiceInput as useSharedVoiceInput,
   type VoiceInput,
@@ -27,5 +28,7 @@ function notify(notice: VoiceNotice) {
 
 /** The composer's voice input, with the desktop app's own wording. */
 export function useVoiceInput(onTranscript: (text: string) => void): VoiceInput {
-  return useSharedVoiceInput(onTranscript, notify)
+  // Chat can mount before GatewayProviders has installed the HTTP origin and token.
+  const connected = useConnection((s) => s.state === 'connected')
+  return useSharedVoiceInput(onTranscript, notify, connected)
 }

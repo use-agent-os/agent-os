@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { expectDeviceSession, storeDeviceSession } from '@/lib/credentials'
 import type { Recording } from '@/lib/voice-input'
+import { useConnection } from '@/stores/connection'
 import { Composer } from './Composer'
 
 // Voice input in the composer: the microphone is off until the gateway has an
@@ -41,6 +43,7 @@ async function renderWithVoice() {
 }
 
 beforeEach(() => {
+  useConnection.setState({ state: 'connected' })
   // jsdom has no canvas; the waveform draws nothing without a context.
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   voice.fetchVoiceAvailable.mockReset().mockResolvedValue(true)
@@ -48,7 +51,69 @@ beforeEach(() => {
   voice.transcribeRecording.mockReset()
 })
 
+afterEach(() => {
+  storeDeviceSession(null)
+  useConnection.setState({ state: 'disconnected' })
+})
+
 describe('Composer · voice input', () => {
+  it('checks voice when the gateway connects after chat opens, and again on reconnect', async () => {
+    useConnection.setState({ state: 'connecting' })
+    render(<Composer onSend={vi.fn()} busy={false} />)
+    await act(async () => {})
+    expect(mic().disabled).toBe(true)
+    expect(voice.fetchVoiceAvailable).not.toHaveBeenCalled()
+
+    await act(async () => useConnection.setState({ state: 'connected' }))
+    expect(mic().disabled).toBe(false)
+    await act(async () => useConnection.setState({ state: 'disconnected' }))
+    expect(mic().disabled).toBe(true)
+
+    voice.fetchVoiceAvailable.mockResolvedValue(false)
+    await act(async () => useConnection.setState({ state: 'connected' }))
+    expect(voice.fetchVoiceAvailable).toHaveBeenCalledTimes(2)
+    expect(mic().disabled).toBe(true)
+  })
+
+  it('waits for the paired device session before checking voice', async () => {
+    expectDeviceSession()
+    render(<Composer onSend={vi.fn()} busy={false} />)
+    await act(async () => {})
+    expect(voice.fetchVoiceAvailable).not.toHaveBeenCalled()
+
+    await act(async () => storeDeviceSession('test-session'))
+    expect(voice.fetchVoiceAvailable).toHaveBeenCalledOnce()
+    expect(mic().disabled).toBe(false)
+  })
+
+  it('ignores a late reply from a previous connection', async () => {
+    let reply!: (available: boolean) => void
+    voice.fetchVoiceAvailable
+      .mockImplementationOnce(() => new Promise((resolve) => (reply = resolve)))
+      .mockResolvedValue(false)
+    render(<Composer onSend={vi.fn()} busy={false} />)
+    await act(async () => {})
+    await act(async () => useConnection.setState({ state: 'disconnected' }))
+    await act(async () => useConnection.setState({ state: 'connected' }))
+    await act(async () => reply(true))
+    expect(mic().disabled).toBe(true)
+  })
+
+  it('keeps a recording in progress while the gateway reconnects', async () => {
+    const take = fakeRecording()
+    voice.startRecording.mockResolvedValue(take)
+    await renderWithVoice()
+    fireEvent.click(mic())
+    await screen.findByTestId('composer-voice-wave')
+
+    await act(async () => useConnection.setState({ state: 'disconnected' }))
+    await act(async () => useConnection.setState({ state: 'connected' }))
+    expect(take.cancel).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard recording' }))
+    expect(take.cancel).toHaveBeenCalledOnce()
+    expect(mic().disabled).toBe(false)
+  })
+
   it('keeps the microphone off when the gateway has no key, and says why', async () => {
     voice.fetchVoiceAvailable.mockResolvedValue(false)
     render(<Composer onSend={vi.fn()} busy={false} />)
