@@ -73,5 +73,24 @@ Never force-push, bypass branch protection or use admin merge. Verify the
 head SHA before approval and require that exact SHA when merging. If new
 commits appear, repeat the review before proceeding.
 
+## After merge
+
+Once GitHub confirms the merge, update each open issue the PR partially
+resolves (`Refs`). Do this as part of the authorized merge workflow. Approval
+or a place in the merge queue is insufficient.
+
+1. Re-read the issue and recent comments. Compare its acceptance criteria
+   with the merged diff and test results.
+2. Leave the issue open. If it has a checklist you can edit, check off only
+   items the PR fully completed. Preserve all other edits and leave partially
+   completed items unchecked.
+3. Post a comment on the issue linking the merged PR. List the completed
+   items and the remaining work, including any unfinished parts of an item.
+   If you already posted an update for this PR, edit it instead of posting
+   a duplicate.
+
+## Reporting
+
 Report one line per PR with its number, verdict or skip status, action taken,
-reason and anything you could not verify.
+reason and anything you could not verify. When a merged PR leaves work
+outstanding, link to the issue comment or report what prevented the update.
