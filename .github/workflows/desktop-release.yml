@@ -67,7 +67,7 @@ env:
 jobs:
   build-desktop:
     name: Build macOS app
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - name: Validate tag
@@ -117,7 +117,13 @@ jobs:
 
       - name: Quality gate
         working-directory: desktop
-        run: npm run check
+        run: |
+          set -euo pipefail
+          # Give the large diff rendering test the runner to itself. Both
+          # invocations use the default timeout and must pass before signing.
+          session_suite=src/renderer/src/views/session/SessionView.test.tsx
+          ./node_modules/.bin/vitest run "$session_suite" --no-file-parallelism
+          npm run check -- --exclude "$session_suite"
 
       - name: Decide whether signing secrets are present
         id: signing
