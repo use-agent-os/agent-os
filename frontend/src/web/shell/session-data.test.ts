@@ -22,6 +22,8 @@ describe('fetchSessions', () => {
       { sessions: [] },
       { sessions: [], total: '812' },
       { sessions: [], total: -1 },
+      { sessions: [], total: Infinity },
+      { sessions: [], total: NaN },
     ]) {
       const rpc = new FakeRpc().handle('sessions.list', answer)
       await expect(fetchSessions(rpc.asClient())).resolves.toEqual({ rows: [], total: null })

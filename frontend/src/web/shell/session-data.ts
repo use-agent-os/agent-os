@@ -47,7 +47,7 @@ export async function fetchSessions(rpc: WsRpcClient): Promise<SessionsListData>
   return {
     rows: (data?.sessions ?? []).filter((row): row is SessionRow => typeof row?.key === 'string'),
     // Null from a gateway that does not report a total (or reports a bogus one).
-    total: typeof total === 'number' && total >= 0 ? total : null,
+    total: typeof total === 'number' && Number.isFinite(total) && total >= 0 ? total : null,
   }
 }
 
