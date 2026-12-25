@@ -51,6 +51,7 @@ export type ChatMessage = {
   output_tokens?: number | null
   cost_usd?: number | null
   split_from?: string | null
+  idempotency_key?: string | null
   placeholder?: boolean | null
   truncated?: boolean | null
   byte_size?: number | null

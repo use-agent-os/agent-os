@@ -31,3 +31,42 @@ def test_transcript_entries_to_chat_messages_preserves_usage_and_artifacts() -> 
     assert messages[0]["input_tokens"] == 1
     assert messages[0]["output_tokens"] == 2
     assert messages[0]["model"] == "openai/test"
+
+
+def test_user_row_echoes_its_chat_send_idempotency_key() -> None:
+    entry = SimpleNamespace(
+        id=43,
+        message_id="m2",
+        role="user",
+        content="hello",
+        created_at="now",
+        provenance_kind=None,
+        provenance_source_session_key=None,
+        provenance_source_tool=None,
+        turn_usage=None,
+        tool_calls=None,
+        idempotency_key="send-1",
+    )
+
+    messages = transcript_entries_to_chat_messages([entry])
+
+    assert messages[0]["idempotency_key"] == "send-1"
+
+
+def test_row_without_an_idempotency_key_omits_it() -> None:
+    entry = SimpleNamespace(
+        id=44,
+        message_id="m3",
+        role="user",
+        content="hello",
+        created_at="now",
+        provenance_kind=None,
+        provenance_source_session_key=None,
+        provenance_source_tool=None,
+        turn_usage=None,
+        tool_calls=None,
+    )
+
+    messages = transcript_entries_to_chat_messages([entry])
+
+    assert "idempotency_key" not in messages[0]
