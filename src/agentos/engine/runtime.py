@@ -5336,6 +5336,7 @@ class TurnRunner:
             x_search=detected.x_search,
             browser=detected.browser,
             flows=detected.flows,
+            nodes=detected.nodes,
         )
         return resolve_runtime_tool_surface(ctx, capabilities=capabilities)
 

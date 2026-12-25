@@ -24,6 +24,7 @@ _NAMES = [
     "goal",
     "media",
     "messaging",
+    "node_tool",
     "patch",
     "router_control",
     "sessions",

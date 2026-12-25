@@ -299,6 +299,8 @@ SUBAGENT_TOOL_DENY: frozenset[str] = frozenset(
         "message",
         "publish_artifact",
         "propose_setup",
+        # The owner's devices: only a turn the owner typed (``builtin.node_tool``).
+        "node",
     }
 )
 
@@ -358,6 +360,8 @@ CRON_AGENT_DENY: frozenset[str] = frozenset(
         # turn's surface, and the work they start runs on another session.
         "sessions_spawn",
         "sessions_send",
+        # The owner's devices: nobody is at the console when a job fires.
+        "node",
     }
 )
 
