@@ -6,7 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { testQueryClient, WebTestProviders } from '@/test/render-web'
 import { renderShell, resetShellState, sessionRow, shellRpc } from '@/test/web-shell'
 import { webRoutes } from '@/web/app/WebApp'
-import { createSessionOptimistic, SESSIONS_REFRESH_MS } from './session-data'
+import {
+  createSessionOptimistic,
+  SESSIONS_QUERY_KEY,
+  SESSIONS_REFRESH_MS,
+  type SessionsListData,
+} from './session-data'
 import { sessionHeadline } from './SessionList'
 import { PINS_ADOPTED_KEY, PINS_KEY } from './session-list'
 
@@ -24,6 +29,47 @@ function list() {
 async function openRowMenu(user: ReturnType<typeof userEvent.setup>, title: string) {
   await user.click(await screen.findByRole('button', { name: `Actions for ${title}` }))
   return screen.findByRole('menu')
+}
+
+async function confirmDelete(user: ReturnType<typeof userEvent.setup>, title: string) {
+  const menu = await openRowMenu(user, title)
+  await user.click(within(menu).getByRole('menuitem', { name: 'Delete' }))
+  await user.click(await screen.findByRole('button', { name: 'Delete session' }))
+}
+
+// Two rows and a total of 2; once `failRefetch` is called every further
+// sessions.list fails, so the cache a delete leaves behind is the delete's
+// own doing and no refetch can quietly correct it.
+function deleteCacheRpc() {
+  let failList = false
+  const rpc = shellRpc().handle('sessions.list', () => {
+    if (failList) throw new Error('gateway down')
+    return {
+      sessions: [
+        sessionRow(A, { display_name: 'Doomed' }),
+        sessionRow(B, { display_name: 'Safe' }),
+      ],
+      total: 2,
+    }
+  })
+  return {
+    rpc,
+    failRefetch: () => {
+      failList = true
+    },
+  }
+}
+
+async function cacheAfterFailedRefetch(
+  rpc: ReturnType<typeof deleteCacheRpc>['rpc'],
+  queryClient: ReturnType<typeof renderShell>['queryClient'],
+  listCallsBefore: number,
+) {
+  await waitFor(() => {
+    expect(rpc.callsTo('sessions.list').length).toBeGreaterThan(listCallsBefore)
+    expect(queryClient.getQueryState(SESSIONS_QUERY_KEY)?.fetchStatus).toBe('idle')
+  })
+  return queryClient.getQueryData<SessionsListData>(SESSIONS_QUERY_KEY)
 }
 
 describe('session rows', () => {
@@ -242,7 +288,8 @@ describe('row actions', () => {
   it('asks before deleting, names the session, and returns focus on cancel', async () => {
     const user = userEvent.setup()
     const rpc = shellRpc([sessionRow(A, { display_name: 'Doomed' })]).handle('sessions.delete', {
-      ok: true,
+      deleted: [A],
+      errors: [],
     })
     renderShell('/home', rpc)
     const menu = await openRowMenu(user, 'Doomed')
@@ -258,6 +305,64 @@ describe('row actions', () => {
     await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
     await user.click(await screen.findByRole('button', { name: 'Delete session' }))
     await waitFor(() => expect(rpc.callsTo('sessions.delete')).toEqual([{ key: A }]))
+  })
+
+  it('keeps the row and the total when sessions.delete reports an error', async () => {
+    const user = userEvent.setup()
+    const { rpc, failRefetch } = deleteCacheRpc()
+    rpc.handle('sessions.delete', () => {
+      failRefetch()
+      return { deleted: [], errors: [`${A}: storage locked`] }
+    })
+    const { queryClient } = renderShell('/home', rpc)
+    await screen.findByRole('link', { name: /Doomed/ })
+    const listCalls = rpc.callsTo('sessions.list').length
+    await confirmDelete(user, 'Doomed')
+    expect(await screen.findByText(`Couldn't delete: ${A}: storage locked`)).toBeInTheDocument()
+    const cache = await cacheAfterFailedRefetch(rpc, queryClient, listCalls)
+    expect(cache?.total).toBe(2)
+    expect(cache?.rows.map((r) => r.key)).toEqual([A, B])
+    expect(screen.getByRole('link', { name: /Doomed/ })).toBeInTheDocument()
+  })
+
+  it('does not decrement the total again when a refresh already removed the row', async () => {
+    const user = userEvent.setup()
+    const { rpc, failRefetch } = deleteCacheRpc()
+    let resolveDelete: (result: unknown) => void = () => {}
+    rpc.handle('sessions.delete', () => new Promise((resolve) => (resolveDelete = resolve)))
+    const { queryClient } = renderShell('/home', rpc)
+    await screen.findByRole('link', { name: /Doomed/ })
+    const listCalls = rpc.callsTo('sessions.list').length
+    await confirmDelete(user, 'Doomed')
+    await waitFor(() => expect(rpc.callsTo('sessions.delete')).toEqual([{ key: A }]))
+    failRefetch()
+    // A refresh lands while the delete is in flight: the row is gone and the
+    // total it brought already excludes it.
+    act(() => {
+      queryClient.setQueryData<SessionsListData>(SESSIONS_QUERY_KEY, (prev) =>
+        prev ? { rows: prev.rows.filter((r) => r.key !== A), total: 1 } : prev,
+      )
+    })
+    await act(async () => resolveDelete({ deleted: [A], errors: [] }))
+    const cache = await cacheAfterFailedRefetch(rpc, queryClient, listCalls)
+    expect(cache?.total).toBe(1)
+    expect(cache?.rows.map((r) => r.key)).toEqual([B])
+  })
+
+  it('removes the row and decrements the total when the delete lands', async () => {
+    const user = userEvent.setup()
+    const { rpc, failRefetch } = deleteCacheRpc()
+    rpc.handle('sessions.delete', () => {
+      failRefetch()
+      return { deleted: [A], errors: [] }
+    })
+    const { queryClient } = renderShell('/home', rpc)
+    await screen.findByRole('link', { name: /Doomed/ })
+    const listCalls = rpc.callsTo('sessions.list').length
+    await confirmDelete(user, 'Doomed')
+    const cache = await cacheAfterFailedRefetch(rpc, queryClient, listCalls)
+    expect(cache?.total).toBe(1)
+    expect(cache?.rows.map((r) => r.key)).toEqual([B])
   })
 
   it('opens the menu with Shift+F10 on a focused row', async () => {
