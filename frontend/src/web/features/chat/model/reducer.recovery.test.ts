@@ -598,4 +598,110 @@ describe('history matching by idempotency key', () => {
     expect(live[0]!.historyRowId).toBe('u2')
     expect(live[0]!.userMessage?.idempotencyKey).toBe('k2')
   })
+
+  it('never matches a different keyed send by text: k1 alone, then k2', () => {
+    let state = page(initialTranscript(), {
+      messages: [row('u0', 'user', 'hi', 1), row('a0', 'assistant', 'hello', 2)],
+      in_flight_run: null,
+    })
+    state = sent(state, 'go', 'k2', 100)
+    // A refresh holding only the identical text under k1 (already
+    // answered) must not drop or suppress the pending k2 send.
+    state = page(
+      state,
+      {
+        messages: [
+          row('u0', 'user', 'hi', 1),
+          row('a0', 'assistant', 'hello', 2),
+          { ...row('u1', 'user', 'go', 90), idempotency_key: 'k1' },
+          row('a1', 'assistant', 'other answer', 95),
+        ],
+        in_flight_run: { run_id: 'r2', started_at: 100 },
+      },
+      110,
+    )
+    expect(state.turns.map((t) => t.userMessage?.idempotencyKey ?? null)).toEqual([
+      null,
+      'k1',
+      'k2',
+    ])
+    const pending = state.turns.filter((t) => t.status === 'live')
+    expect(pending).toHaveLength(1)
+    expect(pending[0]!.historyRowId).toBeUndefined()
+    // Once k2's own row arrives, both messages keep their identities.
+    state = page(
+      state,
+      {
+        messages: [
+          row('u0', 'user', 'hi', 1),
+          row('a0', 'assistant', 'hello', 2),
+          { ...row('u1', 'user', 'go', 90), idempotency_key: 'k1' },
+          row('a1', 'assistant', 'other answer', 95),
+          { ...row('u2', 'user', 'go', 100), idempotency_key: 'k2' },
+        ],
+        in_flight_run: { run_id: 'r2', started_at: 100 },
+      },
+      120,
+    )
+    expect(state.turns.map((t) => t.userMessage?.idempotencyKey ?? null)).toEqual([
+      null,
+      'k1',
+      'k2',
+    ])
+    const live = state.turns.filter((t) => t.status === 'live')
+    expect(live).toHaveLength(1)
+    expect(live[0]!.historyRowId).toBe('u2')
+  })
+
+  it('reserves an exact key match before an earlier text fallback can take it', () => {
+    // Opened mid-run: the adopted live turn carries no key of its own.
+    let state = page(
+      initialTranscript(),
+      {
+        messages: [{ ...row('u1', 'user', 'go', 90), idempotency_key: 'k1' }],
+        in_flight_run: { run_id: 'r1', started_at: 90 },
+      },
+      95,
+    )
+    state = sent(state, 'go', 'k2', 100)
+    state = page(
+      state,
+      {
+        messages: [
+          { ...row('u1', 'user', 'go', 90), idempotency_key: 'k1' },
+          row('a1', 'assistant', 'other answer', 95),
+          { ...row('u2', 'user', 'go', 100), idempotency_key: 'k2' },
+        ],
+        in_flight_run: { run_id: 'r2', started_at: 100 },
+      },
+      110,
+    )
+    expect(state.turns.map((t) => t.userMessage?.idempotencyKey ?? null)).toEqual(['k1', 'k2'])
+    const live = state.turns.filter((t) => t.status === 'live')
+    expect(live).toHaveLength(1)
+    expect(live[0]!.historyRowId).toBe('u2')
+  })
+
+  it('still matches legacy unkeyed history by text', () => {
+    let state = page(initialTranscript(), {
+      messages: [row('u0', 'user', 'hi', 1), row('a0', 'assistant', 'hello', 2)],
+      in_flight_run: null,
+    })
+    state = sent(state, 'go', 'k2', 100)
+    state = page(
+      state,
+      {
+        messages: [
+          row('u0', 'user', 'hi', 1),
+          row('a0', 'assistant', 'hello', 2),
+          row('u1', 'user', 'go', 100),
+          row('a1', 'assistant', 'done', 105),
+        ],
+        in_flight_run: null,
+      },
+      110,
+    )
+    expect(state.liveTurns).toEqual([])
+    expect(state.turns.map((t) => t.userMessage?.text ?? null)).toEqual(['hi', 'go'])
+  })
 })
