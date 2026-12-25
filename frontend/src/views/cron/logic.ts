@@ -1310,8 +1310,12 @@ export function buildSavePayload(
     payload.schedule = { kind: 'at', at }
   }
 
+  // On edit the tz is always sent, empty included: an omitted tz means
+  // "keep the old zone" to the gateway, so clearing a zone back to UTC
+  // (the editors preview an empty tz as UTC) has to travel as an explicit
+  // empty string. A create with no zone still omits it.
   const tz = form.tz.trim()
-  if (tz) {
+  if (tz || editingJob) {
     payload.tz = tz
     const sched = payload.schedule as { kind?: string } | undefined
     if (sched && sched.kind === 'cron') (sched as Record<string, unknown>).tz = tz
