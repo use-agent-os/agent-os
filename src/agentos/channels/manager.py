@@ -156,6 +156,7 @@ class ChannelManager:
         cls,
         entries: list,
         *,
+        plugin_channels: dict[str, ManagedChannel] | None = None,
         turn_runner: Any,
         session_manager: Any,
         event_bridge: Any = None,
@@ -221,6 +222,14 @@ class ChannelManager:
             setattr(adapter, "debounce_window_s", getattr(entry, "debounce_window_s", 0.0))
             log.info("channel.adapter_created", name=entry.name, type=entry.type)
 
+        for name, channel in (plugin_channels or {}).items():
+            if name in channels:
+                raise ValueError(f"Channel {name!r} is already configured")
+            channels[name] = channel
+            channel_types[name] = name
+            agent_ids[name] = "main"
+            cls._register_tool_channel(name, channel)
+
         bindings, unusable = _startup_bindings(config, agent_ids, channel_types)
         return cls(
             _channels=channels,
@@ -272,6 +281,8 @@ class ChannelManager:
         routes: list[Route] = []
         owners: dict[str, list[tuple[str, Route]]] = {}
         for name, adapter in self._channels.items():
+            if self._channel_types.get(name, "").startswith("plugin."):
+                continue
             if getattr(adapter, "transport_name", "webhook") != "webhook":
                 continue
             if hasattr(adapter, "create_webhook_route"):
@@ -521,7 +532,10 @@ class ChannelManager:
     async def stop_all(self) -> None:
         """Stop every managed channel (dispatch task + adapter)."""
         for name in list(self._channels):
-            await self.stop_channel(name)
+            try:
+                await self.stop_channel(name)
+            except Exception:  # noqa: BLE001 - one broken adapter must not strand the rest.
+                log.exception("channel.stop_failed", channel=name)
         await self._debounce_coordinator.cancel_all()
 
     async def stop_channel(self, name: str) -> None:
@@ -550,9 +564,11 @@ class ChannelManager:
         if in_flight is not None:
             await in_flight.cancel_all()
         adapter = self._channels.get(name)
-        if adapter:
-            await adapter.stop()
-        self._unregister_tool_channel(name, adapter)
+        try:
+            if adapter:
+                await adapter.stop()
+        finally:
+            self._unregister_tool_channel(name, adapter)
 
     async def restart_channel(self, name: str) -> None:
         """Stop then re-start a single channel.

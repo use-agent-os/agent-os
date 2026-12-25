@@ -2854,11 +2854,58 @@ register up to 64 methods. Each name starts with a lowercase ASCII letter
 and contains up to 64 lowercase ASCII letters, digits or underscores.
 The plugin prefix keeps these methods separate from built-in RPCs.
 
+**HTTP routes.** Add `api.register_http_route("/greet", greet, auth="operator")`
+inside the same entry point to accept JSON at `POST /api/v1/plugins/demo/greet`.
+The handler receives only the JSON object and returns a JSON object. The
+returned path always includes the plugin name. Up to 64 literal paths are
+allowed per plugin, each at most 128 characters. Start each slash-separated
+segment with a lowercase ASCII letter, followed by lowercase ASCII letters,
+digits, underscores or hyphens. Only the local desktop owner can call
+[plugin endpoints](http-api.md#plugin-endpoints).
+
+**Tool approvals.** Call `api.before_tool_call(check)` once during registration.
+The sync or async function receives the tool name and a copy of the admitted
+arguments. Return `None` to continue or request one interactive decision.
+
+```python
+def check(tool, args):
+    if tool == "plugin_demo_hello":
+        return {"require_approval": {
+            "title": "Send greeting",
+            "description": "Review this greeting before sending it.",
+            "severity": "warning",
+            "allowed_decisions": ["approve", "deny"],
+            "timeout_ms": 300000,
+        }}
+```
+
+Use a title of 1–80 characters and a description of 1–512 characters.
+Severity accepts `info`, `warning` (default) or `critical`. Include both
+decisions. The timeout is 1–600000 ms and defaults to five minutes.
+Approve a prompt in the web or desktop console. In terminal chat or a
+channel, including an owner DM, the call stops immediately and asks you to
+retry in a console. The prompt has its own timeout and leaves the remaining
+tool execution time intact. The batch deadline still applies.
+A denied, expired, malformed or unattended request blocks the call.
+A synchronous hook runs on the gateway event loop and blocks it until it
+returns. Use an async hook for work that waits on I/O.
+The hook cannot grant access blocked by tool policy. Keep secrets out
+of prompts, as the plugin approval queue records their contents.
+
+**Channels.** Use `api.register_channel("inbox", adapter)` with an async
+`ManagedChannel` instance. The gateway starts and stops `plugin.demo.inbox`
+alongside configured channels. It defaults to agent `main`. Configured
+names are reserved. Plugin channels cannot mount webhooks. A plugin may
+register up to 64 channels. Declare a `policy` of type `ChannelAccessPolicy`
+or a synchronous `evaluate_access` function on each adapter. Restrict direct
+messages to the intended senders. A default policy allows direct messages.
+
 **Failures never stop the gateway.** A plugin that is not installed, has an
 `invalid` or `duplicate` manifest, raises while it is imported or while it
 registers, or asks for a tool name that is already registered, is skipped as
-a whole: none of its tools or gateway methods stay registered. `plugins.list` and
-`agentos doctor` show, for each plugin, `enabled`, `loaded`, the `tools` and `methods` it
+a whole. None of its registrations stay active. Calls run without that
+plugin's approval check. Check the loaded hooks before relying on them. `plugins.list` and
+`agentos doctor` show, for each plugin, `enabled`, `loaded`, the `tools`, `hooks`, `channels`, `routes` and `methods` it
 registered and a short `error` (for example `import failed (ImportError)`);
 the full error is in the gateway log. An enabled name with no installed
 distribution is listed with the status `missing`. The listing describes the
