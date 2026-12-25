@@ -348,6 +348,14 @@ async def test_the_client_signs_the_challenge_and_takes_a_session(
             assert await client.device_session_headers() == headers  # kept, not minted again
         finally:
             await client.close()
+        token = device_key.paired_gateways()[registry.gateway_id()]["device_token"]
+        assert token.startswith("dt1_") and token != _TOKEN
+        client = GatewayClient(auto_reconnect=False)
+        await client.connect(url, token=None)
+        try:
+            assert client.operator_proved and await client.device_session_headers()
+        finally:
+            await client.close()
 
 
 async def test_the_client_signs_a_request_the_gateway_asks_a_signature_for(

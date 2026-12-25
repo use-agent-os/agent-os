@@ -424,6 +424,8 @@ _DEVICE_REFUSED: frozenset[str] = frozenset(
         "devices.pair.list",
         "devices.pair.reject",
         "devices.pair.request",
+        "devices.token.revoke",
+        "devices.token.rotate",
         "node.pair.approve",
         "plugins.call",
     }
@@ -508,7 +510,6 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "node.pair.reject",
         "node.pair.remove",
         "devices.list",
-        "devices.revoke",
         "devices.session.create",
         "devices.session.revoke",
         "diagnostics.status",
@@ -819,8 +820,11 @@ _BROWSER_REFUSED: frozenset[str] = frozenset(
         "devices.enroll.complete",
         "devices.pair.approve",
         "devices.pair.list",
+        "devices.revoke",
         "devices.pair.reject",
         "devices.pair.request",
+        "devices.token.revoke",
+        "devices.token.rotate",
         "node.pair.approve",
         "plugins.call",
     }

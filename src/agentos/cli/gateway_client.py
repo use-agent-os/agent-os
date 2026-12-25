@@ -434,7 +434,7 @@ class GatewayClient:
             # Send connect request
             req_id = str(uuid.uuid4())
             auth: dict[str, Any] = {}
-            if self._auth_token:
+            if self._auth_token and not self._auth_token.startswith("dt1_"):
                 auth["token"] = self._auth_token
             auth.update(agent_surface_auth(self._url))
             # A gateway that requires paired devices names itself in the
@@ -444,11 +444,15 @@ class GatewayClient:
             payload = challenge.get("payload") if isinstance(challenge.get("payload"), dict) else {}
             gateway_id = payload.get("gatewayId")
             proof = (
-                device_key.connect_proof(gateway_id, payload.get("nonce"), url=self._url)
-                if "agentToken" not in auth
+                device_key.connect_proof(
+                    gateway_id, payload.get("nonce"), url=self._url, preferred=self._auth_token
+                )
+                if "agentToken" not in auth and not (self._auth_token or "").startswith("pair:")
                 else None
             )
             if proof is not None:
+                if device_token := proof.pop("device_token", None):
+                    auth["token"] = device_token
                 auth["device"] = proof
             params = build_connect_params(client_id="agentos-cli", mode="cli", auth=auth or None)
             await ws.send(
@@ -482,7 +486,16 @@ class GatewayClient:
         self._device_session = None
         self._enroll_only = self._unpaired_reason(gateway_id, signed=proof is not None)
         if isinstance(gateway_id, str) and proof is not None:
-            went_back = device_key.note_epoch(gateway_id, self.devices.get("epoch"))
+            issued = hello_auth.get("device_token")
+            if self.devices.get("via") != "device" or self.devices.get("deviceId") != proof.get(
+                "deviceId"
+            ):
+                issued = None
+            went_back = device_key.note_epoch(
+                gateway_id, self.devices.get("epoch"), token=issued, url=self._url
+            )
+            if device_key.valid_device_token(issued) and went_back is None:
+                self._auth_token = issued
             if went_back is not None:
                 warning = (
                     "This gateway's device list is older than the one this machine saw "

@@ -127,10 +127,10 @@ export function DeviceScreen() {
     setBusy(true)
     setError(null)
     try {
-      await signInWithPasskey(challenge)
+      const { deviceToken } = await signInWithPasskey(challenge)
       noteSignedIn()
       // The cookie rides the next upgrade request.
-      rpc.reconnect({ force: true })
+      rpc.reconnect({ force: true, ...(deviceToken ? { deviceToken } : {}) })
     } catch (err) {
       setError(errorKey(err))
       void refresh()

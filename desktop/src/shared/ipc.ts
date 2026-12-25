@@ -216,7 +216,12 @@ export interface DesktopApi {
      * address it was paired at (`url` is where the connection is being made);
      * may put up the Touch ID sheet first. Says why when it signs nothing.
      */
-    signConnect(gatewayId: string, nonce: string, url: string): Promise<DeviceConnectResult>
+    signConnect(
+      gatewayId: string,
+      nonce: string,
+      url: string,
+      replacement?: string,
+    ): Promise<DeviceConnectResult>
     /**
      * Sign one request to a gateway this key is paired with. Main words the
      * Touch ID sheet from the request itself and asks every time; for an
@@ -229,7 +234,13 @@ export interface DesktopApi {
      * or the new one `renew` handed out, which then takes its place on disk,
      * and every pairing made with the old key goes with it.
      */
-    remember(gatewayId: string, epoch: number, url: string, publicKey: string): Promise<boolean>
+    remember(
+      gatewayId: string,
+      epoch: number,
+      url: string,
+      publicKey: string,
+      token?: string,
+    ): Promise<boolean>
     /**
      * A new key for this Mac, for a key a gateway revoked (a revoked key is
      * never paired again). It is kept in the main process's memory and

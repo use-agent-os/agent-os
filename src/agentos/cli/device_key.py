@@ -22,6 +22,8 @@ import contextlib
 import hashlib
 import json
 import os
+import re
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -141,11 +143,17 @@ def device_id(data: dict[str, Any]) -> str:
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
-def remember_gateway(gateway_id: str, *, url: str, epoch: int) -> None:
+def valid_device_token(token: Any) -> bool:
+    return isinstance(token, str) and re.fullmatch(r"dt1_[0-9a-f]{64}", token) is not None
+
+
+def remember_gateway(gateway_id: str, *, url: str, epoch: int, token: str | None = None) -> None:
     """Record that *gateway_id* paired this machine's key."""
     data = ensure_key()
     gateways = data.setdefault("gateways", {})
     gateways[gateway_id] = {"url": url, "epoch": int(epoch)}
+    if valid_device_token(token):
+        gateways[gateway_id]["device_token"] = token
     _write(data)
 
 
@@ -171,7 +179,9 @@ def paired_host(gateway_id: Any) -> str | None:
     return url_host(entry.get("url")) if isinstance(entry, dict) else None
 
 
-def connect_proof(gateway_id: Any, nonce: Any, *, url: Any = None) -> dict[str, str] | None:
+def connect_proof(
+    gateway_id: Any, nonce: Any, *, url: Any = None, preferred: str | None = None
+) -> dict[str, str] | None:
     """``auth.device`` for a gateway this machine is paired with, or ``None``.
 
     Nothing is signed for a gateway that never paired this key, and nothing
@@ -193,10 +203,30 @@ def connect_proof(gateway_id: Any, nonce: Any, *, url: Any = None) -> dict[str, 
     if os.environ.get(AGENT_TOKEN_ENV, "").strip() or agent_session_marker() is not None:
         return None
     message = _CONNECT_CONTEXT + gateway_id.encode("utf-8") + b"\x00" + nonce.encode("utf-8")
+    entry = data["gateways"][gateway_id]
+    token = preferred if valid_device_token(preferred) else entry.get("device_token")
+    if valid_device_token(token):
+        if url != entry.get("url"):
+            return None
+        fields = [
+            gateway_id,
+            nonce,
+            device_id(data),
+            "agentos-cli",
+            "operator",
+            token,
+            sys.platform,
+        ]
+        message = (
+            b"agentos/device-connect/v2\0" + json.dumps(fields, separators=(",", ":")).encode()
+        )
     signature = _sign(data, message)
     if signature is None:
         return None
-    return {"deviceId": device_id(data), "signature": signature}
+    proof = {"deviceId": device_id(data), "signature": signature}
+    if isinstance(token, str) and valid_device_token(token):
+        proof["device_token"] = token
+    return proof
 
 
 def _sign(data: dict[str, Any], message: bytes) -> str | None:
@@ -232,7 +262,7 @@ def request_proof(gateway_id: Any, statement: str) -> str | None:
     return _sign(data, _REQUEST_CONTEXT + statement.encode("utf-8"))
 
 
-def note_epoch(gateway_id: str, epoch: Any) -> int | None:
+def note_epoch(gateway_id: str, epoch: Any, *, token: Any = None, url: Any = None) -> int | None:
     """Remember the highest epoch *gateway_id* has shown.
 
     Returns the remembered epoch when the gateway now shows a lower one, else ``None``.
@@ -250,7 +280,12 @@ def note_epoch(gateway_id: str, epoch: Any) -> int | None:
     seen = int(entry.get("epoch") or 0)
     if epoch < seen:
         return seen
-    if epoch > seen:
+    changed = (
+        valid_device_token(token) and entry.get("url") == url and entry.get("device_token") != token
+    )
+    if changed:
+        entry["device_token"] = token
+    if epoch > seen or changed:
         entry["epoch"] = epoch
         _write(data)
     return None

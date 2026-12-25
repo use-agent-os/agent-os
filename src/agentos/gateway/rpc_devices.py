@@ -166,8 +166,10 @@ async def _authorize_pairing(ctx: RpcContext, body: dict, *, allow_device: bool)
 async def _devices_pair_request(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Queue a public key only. No access, pairing or live code changes here."""
     binding = agent_binding(ctx)
-    if binding is not None and binding.recognized:
-        raise RpcHandlerError("devices.operator_required", "An agent cannot request pairing.")
+    if not ctx.access.credential_verified or (binding is not None and binding.recognized):
+        raise RpcHandlerError(
+            "devices.operator_required", "Request pairing with the gateway token."
+        )
     body = params or {}
     key = _b64decode(body.get("pubkey"))
     label = body.get("label", "")
@@ -268,7 +270,14 @@ async def _devices_enroll_complete(params: dict | None, ctx: RpcContext) -> dict
         raise RpcHandlerError("devices.vault_locked", str(exc)) from exc
     except DeviceRegistryWriteError as exc:
         raise RpcHandlerError("devices.not_saved", str(exc)) from exc
+    auth = getattr(ctx.config, "auth", None)
+    token = (
+        device.token(auth.token, registry.gateway_id())
+        if auth is not None and auth.mode == "token"
+        else None
+    )
     return {
+        **({"device_token": token} if token else {}),
         "deviceId": device.device_id,
         "label": device.label,
         "gatewayId": registry.gateway_id(),
@@ -297,10 +306,12 @@ async def _devices_revoke(params: dict | None, ctx: RpcContext) -> dict[str, Any
 
     body = params if isinstance(params, dict) else {}
     # No signature asked of a paired device: revoking only ever takes access away.
-    _require_host_operator(ctx, "Revoking a device", device=True)
+    via = _require_host_operator(ctx, "Revoking a device", device=True)
     device_id = body.get("deviceId")
     if not isinstance(device_id, str) or not device_id:
         raise ValueError("deviceId is required")
+    if via == "device" and (not ctx.access.device_signed or ctx.access.device_id != device_id):
+        raise RpcHandlerError("devices.operator_required", "A device can unpair only itself.")
     outcome = await revoke_device(device_id)
     if outcome is None:
         raise RpcHandlerError("devices.unknown", f"No paired device {device_id!r}.")
@@ -312,6 +323,42 @@ async def _devices_revoke(params: dict | None, ctx: RpcContext) -> dict[str, Any
             "permissions on the gateway's machine and revoke it again.",
         )
     return {"revoked": device_id, "epoch": get_device_registry().epoch}
+
+
+def _change_token(params: dict | None, ctx: RpcContext, *, revoke: bool) -> dict[str, Any]:
+    from agentos.gateway.websocket import disconnect_device_credentials
+
+    _require_host_operator(ctx, "Changing a device token")
+    device_id = (params or {}).get("deviceId")
+    if not isinstance(device_id, str) or not device_id:
+        raise ValueError("deviceId is required")
+    auth = ctx.config.auth
+    if auth.mode != "token" or not auth.token:
+        raise RpcHandlerError("devices.token_required", "This gateway does not use tokens.")
+    registry = get_device_registry()
+    try:
+        device = registry.change_token(device_id, revoke=revoke)
+    except DevicePairingError as exc:
+        raise RpcHandlerError(exc.code, str(exc)) from exc
+    except DeviceRegistryLockedError as exc:
+        raise RpcHandlerError("devices.vault_locked", _VAULT_LOCKED) from exc
+    except DeviceRegistryWriteError as exc:
+        raise RpcHandlerError("devices.not_saved", str(exc)) from exc
+    disconnect_device_credentials(device_id)
+    result: dict[str, Any] = {"deviceId": device_id, "epoch": registry.epoch}
+    if not revoke:
+        result["device_token"] = device.token(auth.token, registry.gateway_id())
+    return result
+
+
+@_dispatcher.method("devices.token.rotate")
+async def _devices_token_rotate(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    return _change_token(params, ctx, revoke=False)
+
+
+@_dispatcher.method("devices.token.revoke")
+async def _devices_token_revoke(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    return _change_token(params, ctx, revoke=True)
 
 
 @_dispatcher.method("devices.challenge")

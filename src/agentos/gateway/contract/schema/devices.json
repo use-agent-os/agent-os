@@ -262,6 +262,81 @@
         "title": "DeviceSessionRevokeResult",
         "type": "object"
       }
+    },
+    "devices.token.revoke": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "deviceId": {
+            "title": "Deviceid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deviceId"
+        ],
+        "title": "DeviceTarget",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "deviceId": {
+            "title": "Deviceid",
+            "type": "string"
+          },
+          "epoch": {
+            "title": "Epoch",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deviceId",
+          "epoch"
+        ],
+        "title": "TokenRevoked",
+        "type": "object"
+      }
+    },
+    "devices.token.rotate": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "deviceId": {
+            "title": "Deviceid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deviceId"
+        ],
+        "title": "DeviceTarget",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "deviceId": {
+            "title": "Deviceid",
+            "type": "string"
+          },
+          "epoch": {
+            "title": "Epoch",
+            "type": "integer"
+          },
+          "device_token": {
+            "title": "Device Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deviceId",
+          "epoch",
+          "device_token"
+        ],
+        "title": "TokenRotated",
+        "type": "object"
+      }
     }
   }
 }

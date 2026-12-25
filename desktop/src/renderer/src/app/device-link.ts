@@ -1,7 +1,8 @@
-import { expectDeviceSession, storeDeviceSession } from '@/lib/credentials'
+import { expectDeviceSession, storeDeviceSession, storeToken } from '@/lib/credentials'
 import type { HandshakeAuthProvider, WsRpcClient } from '@/lib/ws-rpc'
 import type { DeviceConnectRefusal } from '@shared/device'
 import type { DesktopApi } from '@shared/ipc'
+import { useSettings } from '~/stores/settings'
 import { desktopApi } from '~/lib/desktop-api'
 import { deviceRequestSigner } from '~/lib/signed-request'
 import { type DeviceHold, NO_DEVICE_ACCESS, useDeviceAccess } from '~/stores/device-access'
@@ -58,7 +59,13 @@ export function bindDeviceLink(rpc: WsRpcClient): () => void {
     challenged = { gatewayId, proved: false, reason: null }
     const bridge = deviceBridge()
     if (!bridge || !nonce || !gatewayId) return null
-    const answer = await bridge.signConnect(gatewayId, nonce, url).catch(() => null)
+    const configured = useSettings.getState().settings.gateway.token
+    if (configured?.startsWith('pair:')) return null
+    const answer = await (
+      configured?.startsWith('dt1_')
+        ? bridge.signConnect(gatewayId, nonce, url, configured)
+        : bridge.signConnect(gatewayId, nonce, url)
+    ).catch(() => null)
     if (!answer?.proof) {
       challenged = { gatewayId, proved: false, reason: answer?.reason ?? 'failed' }
       return null
@@ -67,7 +74,9 @@ export function bindDeviceLink(rpc: WsRpcClient): () => void {
     // HTTP requests made from here on wait for the session this handshake
     // will bring (the first approvals backfill starts as the socket opens).
     expectDeviceSession()
-    return { device: answer.proof }
+    const { token, ...device } = answer.proof
+    if (token) storeToken(token)
+    return { device, ...(token ? { token } : {}) }
   }
 
   const stopRefresh = () => {
@@ -119,6 +128,36 @@ export function bindDeviceLink(rpc: WsRpcClient): () => void {
     }
     const bridge = deviceBridge()
     if (bridge && devices.epoch !== null) {
+      const auth = (
+        hello as {
+          auth?: { device_token?: unknown; devices?: { via?: string; deviceId?: string } }
+        }
+      ).auth
+      const issued = auth?.device_token
+      const url = rpc.currentUrl
+      const epoch = devices.epoch
+      if (
+        typeof issued === 'string' &&
+        /^dt1_[a-f0-9]{64}$/.test(issued) &&
+        auth?.devices?.via === 'device'
+      ) {
+        storeToken(issued)
+        void bridge
+          .info()
+          .then(async (info) => {
+            if (!info || info.deviceId !== auth.devices?.deviceId || mine !== generation) return
+            if (!(await bridge.remember(gatewayId, epoch, url, info.publicKey, issued))) return
+            const settings = useSettings.getState()
+            if (
+              mine === generation &&
+              settings.settings.gateway.mode === 'external' &&
+              settings.settings.gateway.token
+            ) {
+              await settings.update({ gateway: { token: null } })
+            }
+          })
+          .catch(() => undefined)
+      }
       void bridge
         .noteEpoch(gatewayId, devices.epoch)
         .catch(() => null)
@@ -182,13 +221,16 @@ export async function pairThisDevice(rpc: WsRpcClient, code: string, label: stri
   if (!bridge || !info) throw new Error('NO_DEVICE_KEY')
   const url = rpc.currentUrl
   const enroll = (publicKey: string) =>
-    rpc.call<{ gatewayId?: unknown; epoch?: unknown }>('devices.enroll.complete', {
-      code,
-      pubkey: publicKey,
-      keyFormat: 'p256-raw',
-      ...(label.trim() ? { label: label.trim() } : {}),
-    })
-  let res: { gatewayId?: unknown; epoch?: unknown }
+    rpc.call<{ gatewayId?: unknown; epoch?: unknown; device_token?: unknown }>(
+      'devices.enroll.complete',
+      {
+        code,
+        pubkey: publicKey,
+        keyFormat: 'p256-raw',
+        ...(label.trim() ? { label: label.trim() } : {}),
+      },
+    )
+  let res: { gatewayId?: unknown; epoch?: unknown; device_token?: unknown }
   try {
     res = await enroll(info.publicKey)
   } catch (err) {
@@ -201,8 +243,21 @@ export async function pairThisDevice(rpc: WsRpcClient, code: string, label: stri
   const epoch = typeof res?.epoch === 'number' ? res.epoch : 0
   const challenged = useDeviceAccess.getState().gatewayId
   if (!gatewayId || !challenged || gatewayId !== challenged) throw new Error('GATEWAY_MISMATCH')
-  if (!(await bridge.remember(gatewayId, epoch, url, info.publicKey))) {
+  const remembered =
+    typeof res.device_token === 'string'
+      ? await bridge.remember(gatewayId, epoch, url, info.publicKey, res.device_token)
+      : await bridge.remember(gatewayId, epoch, url, info.publicKey)
+  if (!remembered) {
     throw new Error('NOT_REMEMBERED')
+  }
+  const settings = useSettings.getState()
+  if (
+    res.device_token &&
+    settings.settings.gateway.mode === 'external' &&
+    settings.settings.gateway.token?.startsWith('pair:')
+  ) {
+    await settings.update({ gateway: { token: null } })
+    return // GatewayProviders reconnects when the bootstrap credential is cleared.
   }
   rpc.reconnect({ force: true })
 }

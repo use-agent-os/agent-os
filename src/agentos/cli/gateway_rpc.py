@@ -181,6 +181,7 @@ async def run_gateway_call(
     *,
     gateway_url: str | None = None,
     config_path: str | Path | None = None,
+    pairing_code: str | None = None,
     json_output: bool = False,
 ) -> Any:
     """Connect to the gateway, run ``action(client)``, and close cleanly."""
@@ -190,7 +191,10 @@ async def run_gateway_call(
     client = gateway_client_module.GatewayClient()
     try:
         target_url = _target_gateway_url(gateway_url=gateway_url, config_path=config_path)
-        await client.connect(target_url, token=default_gateway_token(config_path))
+        token = default_gateway_token(config_path)
+        if pairing_code and not token:
+            token = "pair:" + pairing_code
+        await client.connect(target_url, token=token)
         _apply_version_skew_policy(client, json_output=json_output)
         result = await action(client)
         _maybe_emit_update_notice(config_path=config_path)
@@ -219,6 +223,7 @@ def run_gateway_sync(
     *,
     gateway_url: str | None = None,
     config_path: str | Path | None = None,
+    pairing_code: str | None = None,
     json_output: bool = False,
 ) -> Any:
     """Synchronous Typer-friendly wrapper around :func:`run_gateway_call`."""
@@ -226,6 +231,7 @@ def run_gateway_sync(
     return asyncio.run(
         run_gateway_call(
             action,
+            pairing_code=pairing_code,
             gateway_url=gateway_url,
             config_path=config_path,
             json_output=json_output,

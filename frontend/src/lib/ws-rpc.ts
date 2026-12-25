@@ -227,9 +227,10 @@ export class WsRpcClient {
    * drop goes through "disconnected" like any other, so everything that
    * resubscribes on (re)connect does so again.
    */
-  reconnect(options: { force?: boolean } = {}): void {
+  reconnect(options: { force?: boolean; deviceToken?: string } = {}): void {
     if (!this.url) return
     if (this.stateValue === 'connected' && !options.force) return
+    if (options.deviceToken) this.token = options.deviceToken
     this.autoReconnect = true
     this.clearReconnectTimer()
     this.reconnectDelay = 800
@@ -432,7 +433,8 @@ export class WsRpcClient {
   /** Reply to the pending challenge with `connect`; `computed` is the provider's answer. */
   private sendConnect(computed: Record<string, unknown> | null): void {
     const auth: Record<string, unknown> = { ...(computed ?? {}), ...(this.extraAuth ?? {}) }
-    if (this.token) auth.token = this.token
+    // A challenge-bound device credential takes precedence over bootstrap auth.
+    if (this.token && !auth.token && !this.token.startsWith('dt1_')) auth.token = this.token
     const authParams = Object.keys(auth).length ? { auth } : {}
     const id = String(++this.reqId)
     this.pending.set(id, {

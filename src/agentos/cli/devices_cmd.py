@@ -10,7 +10,7 @@ On the machine that runs the gateway (your own terminal, not an agent's):
 
 ``pair``, ``list`` and ``revoke`` also work from a machine already paired with
 the gateway: ``pair`` is then sent as a request this machine's key signs, and
-no vault password is asked.
+no vault password is asked. A paired device can revoke only itself.
 
 On the machine being paired, with the gateway elsewhere:
 
@@ -88,7 +88,11 @@ def _call(
         return await client.call(method, params)
 
     payload = run_gateway_sync(
-        action, gateway_url=gateway_url, config_path=config_path, json_output=json_output
+        action,
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+        pairing_code=params.get("code") if method == "devices.enroll.complete" else None,
     )
     return payload if isinstance(payload, dict) else {}
 
@@ -284,6 +288,44 @@ def revoke_command(
     typer.echo(f"Revoked {payload.get('revoked', device_id)}.")
 
 
+@app.command("rotate-token")
+def rotate_token_command(
+    device_id: str = typer.Argument(...),
+    gateway_url: str | None = _GATEWAY_URL,
+    config_path: Path | None = _CONFIG,
+    json_output: bool = _JSON,
+) -> None:
+    """End this device's connections and print a replacement secret. Host only."""
+    _require_owner(gateway_url, config_path)
+    payload = _call(
+        "devices.token.rotate",
+        {"deviceId": device_id},
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+    )
+    typer.echo(json.dumps(payload) if json_output else payload["device_token"])
+
+
+@app.command("revoke-token")
+def revoke_token_command(
+    device_id: str = typer.Argument(...),
+    gateway_url: str | None = _GATEWAY_URL,
+    config_path: Path | None = _CONFIG,
+    json_output: bool = _JSON,
+) -> None:
+    """Suspend one device until the host rotates its token. Host only."""
+    _require_owner(gateway_url, config_path)
+    payload = _call(
+        "devices.token.revoke",
+        {"deviceId": device_id},
+        gateway_url=gateway_url,
+        config_path=config_path,
+        json_output=json_output,
+    )
+    typer.echo(json.dumps(payload) if json_output else f"Suspended {device_id}.")
+
+
 @app.command("revoke-sessions")
 def revoke_sessions_command(
     device_id: str | None = typer.Argument(None, help="Omit only on the paired machine itself."),
@@ -367,7 +409,9 @@ def enroll_command(
         emit_error("The gateway did not confirm the pairing.", json_output=json_output)
         raise typer.Exit(1)
     forgotten = device_key.adopt(key) if new_key else 0
-    device_key.remember_gateway(gateway_id, url=url, epoch=int(payload.get("epoch") or 0))
+    device_key.remember_gateway(
+        gateway_id, url=url, epoch=int(payload.get("epoch") or 0), token=payload.get("device_token")
+    )
     if json_output:
         typer.echo(json.dumps({"deviceId": payload.get("deviceId"), "gatewayId": gateway_id}))
         return

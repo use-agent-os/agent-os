@@ -221,6 +221,25 @@ describe('handshake', () => {
     expect(ws.sent).toHaveLength(2)
   })
 
+  it('uses a signed device token even when a bootstrap token was configured', async () => {
+    vi.useRealTimers()
+    const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
+    const token = 'dt1_' + 'a'.repeat(64)
+    client.setHandshakeAuth(async () => ({ device: { deviceId: 'd', signature: 's' }, token }))
+    client.connect('ws://test/ws', 'master')
+    const ws = FakeWebSocket.instances.at(-1)!
+    ws.serverOpen()
+    ws.serverSend({
+      type: 'event',
+      event: 'connect.challenge',
+      payload: { nonce: 'n', gatewayId: 'gw' },
+    })
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(1))
+    expect(JSON.parse(ws.sent[0]!).params.auth.token).toBe(token)
+    expect(ws.sent[0]).not.toContain('master')
+    client.disconnect()
+  })
+
   it('asks the handshake auth provider about each challenge and sends its answer', async () => {
     vi.useRealTimers()
     const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })

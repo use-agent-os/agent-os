@@ -392,6 +392,8 @@ def test_every_registered_method_is_classified_for_device_connections() -> None:
         "devices.pair.list",
         "devices.pair.reject",
         "devices.pair.request",
+        "devices.token.revoke",
+        "devices.token.rotate",
         "node.pair.approve",
         "plugins.call",
     }
@@ -1334,7 +1336,7 @@ async def test_pairing_end_to_end(host: Any) -> None:
             assert refused["error"]["details"] == {"code": "DEVICE_METHOD_REFUSED"}
             # Revoking only takes access away, so it needs no signature.
             unknown = await _call(ws, "devices.revoke", {"deviceId": "0" * 16})
-            assert unknown["error"]["code"] == "devices.unknown"
+            assert unknown["error"]["code"] == "devices.operator_required"
 
             # The host revokes it: its socket closes.
             async with websockets.connect(f"ws://{addr}/ws") as cli:
@@ -1646,3 +1648,124 @@ async def test_requested_pairing_needs_host_approval_and_matching_enrollment(hos
         assert done["payload"]["deviceId"] == entry["deviceId"]
         assert done["payload"]["label"] == "tablet"
         assert registry.get(entry["deviceId"]) is not None
+
+
+def _scoped_signer(key, device_id, token):
+    def sign(challenge):
+        message = devices_mod.token_connect_message(
+            challenge["gatewayId"], challenge["nonce"], device_id, token, "", ""
+        )
+        return {"deviceId": device_id, "signature": key.sign(message)}
+
+    return sign
+
+
+async def test_pair_by_code_then_connect_without_gateway_secret(host):
+    registry, _, other, _ = host
+    new = _Key()
+    code, _ = get_pairing_codes().mint("phone")
+    async with _gateway() as (addr, _app):
+        url = f"ws://{addr}/ws"
+        async with websockets.connect(url, additional_headers=_REMOTE) as ws:
+            _, hello = await _connect(ws, {"token": "pair:" + code})
+            assert hello["auth"]["devices"]["enroll"]
+            assert "device_token" not in hello["auth"]
+            assert not (await _call(ws, "devices.list"))["ok"]
+            paired = await _call(
+                ws,
+                "devices.enroll.complete",
+                {"code": code, "pubkey": base64.b64encode(new.public).decode()},
+            )
+            assert paired["ok"], paired
+            device_id = paired["payload"]["deviceId"]
+            token = paired["payload"]["device_token"]
+            assert token.startswith("dt1_") and token != _TOKEN
+        async with websockets.connect(url, additional_headers=_REMOTE) as ws:
+            _, denied = await _connect(ws, {"token": "pair:" + code})
+            assert not denied["ok"]
+        async with websockets.connect(url, additional_headers=_REMOTE) as ws:
+            _, hello = await _connect(
+                ws, {"token": token}, sign=_scoped_signer(new, device_id, token)
+            )
+            assert hello["auth"]["device_token"] == token
+            assert hello["auth"]["operator"]["proved"]
+            assert token not in str(await _call(ws, "devices.list"))
+            session = (await _call(ws, "devices.session.create"))["payload"]["session"]
+            unrelated, _ = registry.sessions.mint(other.device_id)
+            headers = {"authorization": f"Bearer {token}", **_REMOTE}
+            async with httpx.AsyncClient(base_url=f"http://{addr}") as http:
+                for value, status in [(session, 200), (unrelated, 401), ("", 401)]:
+                    res = await http.post(
+                        "/api/v1/rpc",
+                        json={"method": "health", "params": {}},
+                        headers={**headers, DEVICE_SESSION_HEADER: value},
+                    )
+                    assert res.status_code == status, res.text
+                assert (
+                    await http.get("/metrics", headers={**headers, DEVICE_SESSION_HEADER: session})
+                ).status_code != 200
+
+
+async def test_host_rotates_and_suspends_only_one_device(host):
+    registry, key, device, _ = host
+    other_key = _Key()
+    other = registry.add(label="other", pubkey=other_key.public)
+    target = {"deviceId": device.device_id}
+    other_token = other.token(_TOKEN, registry.gateway_id())
+    async with _gateway() as (addr, _app):
+        url = f"ws://{addr}/ws"
+        async with (
+            websockets.connect(url) as owner,
+            websockets.connect(url, additional_headers=_REMOTE) as ws,
+        ):
+            await _connect(owner, {"operatorSecret": "file-secret"})
+            _, hello = await _connect(ws, sign=_signer(key, device.device_id))
+            old = hello["auth"]["device_token"]
+            assert not (await _call(ws, "devices.token.rotate", target))["ok"]
+            assert not (await _call(ws, "devices.token.revoke", target))["ok"]
+            session = (await _call(ws, "devices.session.create"))["payload"]["session"]
+            changed = await _call(owner, "devices.token.rotate", target)
+            assert changed["ok"], changed
+            fresh = changed["payload"]["device_token"]
+            assert fresh != old and registry.resolve_session(session) is None
+            await asyncio.wait_for(ws.wait_closed(), timeout=5)
+            for bearer, sign in [
+                (old, _scoped_signer(key, device.device_id, old)),
+                (fresh, None),
+                (fresh, _signer(key, device.device_id)),
+                (fresh, _scoped_signer(other_key, other.device_id, fresh)),
+            ]:
+                async with websockets.connect(url, additional_headers=_REMOTE) as wrong:
+                    _, refusal = await _connect(wrong, {"token": bearer}, sign=sign)
+                    assert not refusal["ok"]
+            async with websockets.connect(url, additional_headers=_REMOTE) as renewed:
+                _, hello = await _connect(
+                    renewed, {"token": fresh}, sign=_scoped_signer(key, device.device_id, fresh)
+                )
+                assert hello["auth"]["operator"]["proved"]
+                assert (await _call(owner, "devices.token.revoke", target))["ok"]
+                await asyncio.wait_for(renewed.wait_closed(), timeout=5)
+            assert device.token(_TOKEN, registry.gateway_id()) is None
+            assert other.token(_TOKEN, registry.gateway_id()) == other_token
+            assert registry.get(device.device_id) is device
+            async with websockets.connect(url, additional_headers=_REMOTE) as suspended:
+                _, refusal = await _connect(
+                    suspended, {"token": fresh}, sign=_scoped_signer(key, device.device_id, fresh)
+                )
+                assert not refusal["ok"]
+
+
+def test_token_change_is_durable_and_rolls_back_failed_writes(host, tmp_path, monkeypatch):
+    registry, _key, device, vault = host
+    registry.change_token(device.device_id, revoke=False)
+    token = device.token(_TOKEN, registry.gateway_id())
+    path = tmp_path / "wallets" / "devices.json"
+    assert token not in path.read_text()
+    again = DeviceRegistry(path=path, seal_key=vault)
+    assert again.state() == "verified"
+    assert again.get(device.device_id).token(_TOKEN, again.gateway_id()) == token
+    monkeypatch.setattr(again, "_write", lambda seal_key: False)
+    with pytest.raises(devices_mod.DeviceRegistryWriteError):
+        again.change_token(device.device_id, revoke=True)
+    assert again.get(device.device_id).token(_TOKEN, again.gateway_id()) == token
+    assert again.epoch == registry.epoch

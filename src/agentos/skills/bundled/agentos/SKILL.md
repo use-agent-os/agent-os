@@ -1166,7 +1166,10 @@ agentos devices enroll --code CODE --gateway-url wss://HOST/ws [--new-key]   # o
 # a browser (phone) pairs a passkey on the console's own screen with the same code; needs an https [gateway] public_origin
 agentos devices list                     # paired devices
 agentos devices revoke-sessions [DEVICE_ID]  # host must name a device, paired machine can end only its own HTTP sessions. Keeps pairing.
-agentos devices revoke DEVICE_ID         # on the gateway's machine or a paired one: closes its connections and sessions; works vault-locked; devices.revoke_not_persisted = cut off now, back after a restart until the file is writable
+# With devices required, a code suffices for enrollment. The CLI keeps a scoped token alongside the key.
+agentos devices rotate-token DEVICE_ID   # host owner, unlocked vault. Prints a secret for that device only. Transfer privately.
+agentos devices revoke-token DEVICE_ID   # host owner, unlocked vault. Suspends access until rotation.
+agentos devices revoke DEVICE_ID         # host owner or the signed device itself. closes its connections and sessions; works vault-locked; devices.revoke_not_persisted = cut off now, back after a restart until the file is writable
 agentos devices reset                    # gateway stopped + vault password: forget every device
 # Which sessions agents' session tools reach (the owner's CLI/web exempt), and
 # which agents may spawn/message each other. Defaults are fully open:
