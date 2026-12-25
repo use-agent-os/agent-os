@@ -752,6 +752,7 @@ _FAILURE_FOOTER_PHRASES = {
     "timeout": "timed out",
     "cancelled": "was cancelled",
     "abandoned": "was abandoned",
+    "blocked": "was blocked",
 }
 
 #: Longest helper name shown in the failure footer, as in the completion

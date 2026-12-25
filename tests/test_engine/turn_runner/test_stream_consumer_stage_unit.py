@@ -1019,11 +1019,12 @@ async def test_outer_stage_disclosure_names_failed_and_abandoned_helpers_only() 
             "kind": "internal_system",
             "runtime_partial_failure_disclosure_required": True,
             "subagent_group_outcome": {
-                "total": 3,
+                "total": 4,
                 "succeeded": 1,
                 "failed": 1,
                 "abandoned": 1,
-                "non_success": 2,
+                "blocked": 1,
+                "non_success": 3,
                 "failed_children": [
                     {
                         "child_session_key": "agent:researcher:subagent:one",
@@ -1045,6 +1046,16 @@ async def test_outer_stage_disclosure_names_failed_and_abandoned_helpers_only() 
                         "error_class": "ProviderError",
                         "error_message": "503: another raw provider error",
                     },
+                    {
+                        "child_session_key": "agent:guard:subagent:three",
+                        "task_id": "task-three",
+                        "agent_id": "guard",
+                        "display_name": "Guard",
+                        "status": "blocked",
+                        "terminal_reason": "request_vetoed",
+                        "error_class": "request_vetoed",
+                        "error_message": "The daily spend limit is reached.",
+                    },
                 ],
             },
         }
@@ -1055,7 +1066,8 @@ async def test_outer_stage_disclosure_names_failed_and_abandoned_helpers_only() 
     disclosure = yielded[0]
     assert isinstance(disclosure, TextDeltaEvent)
     assert (
-        "Subagents: 1/3 succeeded; failures: Researcher failed; Writer was abandoned."
+        "Subagents: 1/4 succeeded; failures: Researcher failed; "
+        "Writer was abandoned; Guard was blocked."
         in disclosure.text
     )
     for internal in (

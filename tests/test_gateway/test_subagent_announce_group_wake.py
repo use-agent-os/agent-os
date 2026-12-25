@@ -595,6 +595,61 @@ async def test_parent_wake_is_deferred_until_yield_and_sent_once() -> None:
 
 
 @pytest.mark.asyncio
+async def test_parent_is_woken_for_a_blocked_child_with_the_hooks_reason() -> None:
+    reason = "The daily spend limit is reached."
+    child = "agent:worker:subagent:blocked"
+    manager = _SessionManager(
+        [_SessionRow(child, status="failed", agent_id="worker-a")],
+        tasks_by_session={
+            child: [
+                SimpleNamespace(
+                    task_id="task-blocked",
+                    agent_id="worker-a",
+                    status=AgentTaskStatus.BLOCKED,
+                    run_kind="subagent",
+                    terminal_reason="request_vetoed",
+                    error_class="request_vetoed",
+                    error_message=reason,
+                    created_at=1,
+                    updated_at=2,
+                    finished_at=3,
+                )
+            ],
+        },
+        transcripts={child: ""},
+    )
+    runtime = _TaskRuntime()
+
+    assert await close_subagent_spawn_group(
+        PARENT,
+        PARENT_TASK,
+        session_manager=manager,
+        task_runtime=runtime,
+    )
+
+    assert len(runtime.sent) == 1
+    _, wake_message, provenance = runtime.sent[0]
+    assert "status=blocked" in wake_message
+    assert f"error_message={reason}" in wake_message
+    assert provenance is not None
+    outcome = provenance["subagent_group_outcome"]
+    assert (outcome["blocked"], outcome["failed"], outcome["non_success"]) == (1, 0, 1)
+    assert outcome["failed_children"] == [
+        {
+            "child_session_key": child,
+            "task_id": "task-blocked",
+            "agent_id": "worker-a",
+            "display_name": "worker-a",
+            "status": "blocked",
+            "terminal_reason": "request_vetoed",
+            "error_class": "request_vetoed",
+            "error_message": reason,
+            "error_message_truncated": False,
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_parent_wake_provenance_carries_group_outcome_for_mixed_children() -> None:
     child_done = "agent:worker:subagent:done"
     child_failed = "agent:worker:subagent:failed"
