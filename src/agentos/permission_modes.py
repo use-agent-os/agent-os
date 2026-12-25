@@ -1016,6 +1016,8 @@ _PARAMETER_EXPANSION = re.compile(
 _NAMED_DESCRIPTOR = re.compile("\ue000[A-Za-z_][A-Za-z0-9_]*\ue002")
 #: Redirections that open a descriptor for reading or as a copy of another.
 _INPUT_REDIRECTS: frozenset[str] = frozenset({"<", "<&", "<>"})
+#: Redirections that only write to the file their target names.
+_OUTPUT_REDIRECTS: frozenset[str] = frozenset({">", ">>", ">|", "&>", "&>>"})
 
 
 def _brace_group(raw: str) -> tuple[int, int, list[int]] | None:
@@ -1129,6 +1131,8 @@ class _Command:
     piped: bool = False
     #: Heredoc bodies and here-strings: text its program reads on stdin.
     inputs: list[_Word] = field(default_factory=list)
+    #: How many ``$(…)``, backticks or ``<(…)`` it is inside; 0 on the line itself.
+    nesting: int = 0
 
     @property
     def stdin_unknown(self) -> bool:
@@ -1176,6 +1180,9 @@ class _Lexer:
         self._target_fd = ""
         #: (command, delimiter, strip tabs, expands, feeds standard input, nesting)
         self._heredocs: list[tuple[_Command, str, bool, bool, bool, int]] = []
+        #: Where each heredoc body of the line itself starts and ends, its
+        #: delimiter line included (:func:`_constant_programs`).
+        self.heredoc_spans: list[tuple[int, int]] = []
         self._backticks = 0
         self._nesting = 0
         #: A quote left open or a ``\\`` at the very end: text the shell refuses.
@@ -1238,7 +1245,7 @@ class _Lexer:
 
     def _read(self, nesting: int, closer: str) -> None:
         text, n = self.text, len(self.text)
-        cmd = _Command()
+        cmd = _Command(nesting=nesting)
         word: _Word | None = None
         parens = 0
         closed = not closer
@@ -1303,7 +1310,7 @@ class _Lexer:
         return following
 
     def _next(self, cmd: _Command, sep: str) -> _Command:
-        following = _Command()
+        following = _Command(nesting=self._nesting)
         if cmd.words or cmd.inputs:
             cmd.sep = sep
             self.commands.append(cmd)
@@ -1334,8 +1341,17 @@ class _Lexer:
                 # but its text here is a placeholder, so where the body ends
                 # is not known. That moves structure, so it is checked always.
                 self._unmodelled()
-            if word.runs and not word.process and not self.structure_only:
-                # ``> "$(…)"``: where the output goes depends on a command's output.
+            if (
+                word.runs
+                and not word.process
+                and not self.structure_only
+                and self._target not in _OUTPUT_REDIRECTS
+            ):
+                # ``< "$(…)"``, ``<<< "$(…)"``, ``>& "$(…)"``: what is read, or
+                # which descriptor is copied, depends on a command's output.
+                # Output to a file one names (``> "$(…)"``) is read: the
+                # command inside is a command of its own, and where output
+                # goes is as little known with ``> $f``.
                 self._unmodelled()
             if heredoc:
                 self._heredocs.append(
@@ -1612,6 +1628,7 @@ class _Lexer:
             self._spans(self.i - 1, self.i)
         for cmd, delimiter, strip_tabs, expands, stdin, _ in self._heredocs:
             lines: list[str] = []
+            body_start = self.i
             while True:
                 if self.i >= n:
                     if nesting:
@@ -1627,6 +1644,8 @@ class _Lexer:
                 if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                     break
                 lines.append(line)
+            if not nesting:
+                self.heredoc_spans.append((body_start, self.i))
             body = _Word(text="\n".join(lines))
             if expands:
                 inner = _Lexer(
@@ -1636,6 +1655,11 @@ class _Lexer:
                 self.comments = self.comments or inner.comments
                 body.text = "".join(body.parts)
                 body.parts = []
+                for command in inner.commands:
+                    if command.start >= 0:
+                        # Where it stands in this text, as every other command says.
+                        command.start += body_start
+                        command.end += body_start
                 self.commands.extend(inner.commands)
             if stdin:
                 cmd.inputs.append(body)
@@ -2065,8 +2089,9 @@ class _Reading:
     #: ``alias NAME=VALUE`` defined on the line: NAME -> VALUE.
     aliases: dict[str, str] = field(default_factory=dict)
     #: The top-level line's variables that hold one known path
-    #: (:func:`_constant_programs`): NAME -> path.
-    constants: dict[str, str] = field(default_factory=dict)
+    #: (:func:`_constant_programs`): NAME -> the path, and where on the line
+    #: the assignment ends.
+    constants: dict[str, tuple[str, int]] = field(default_factory=dict)
     #: The top-level line's command when it is its only one (``sh``), else ``None``.
     lone_command: _Command | None = None
     #: The top-level line is input a running shell is still reading: a
@@ -2095,6 +2120,9 @@ class _Reading:
     payloads: set[tuple[object, ...]] = field(default_factory=set)
     #: An ``rm`` was taken for scratch cleanup and left out (:func:`_read`).
     scratch_exempted: bool = False
+    #: The first word that names a program only when the line runs (``$E``,
+    #: ``"$@"``), as the reader saw it (:func:`unread_program`).
+    unread_program: str | None = None
 
     def ask(self, rule: str) -> None:
         if rule == _CANNOT_READ:
@@ -2117,22 +2145,36 @@ class _Reading:
 #
 # ``P=/opt/venv/bin/python; for q in a b; do $P search.py "$q"; done`` names its
 # program as plainly as the path written out would, and an agent writes it so
-# whenever the path is long. It is read as that path, but only where nothing
-# the line can do leaves ``$P`` holding anything else when it runs.
+# whenever the path is long. So does ``W=/srv/checkout; $W/.venv/bin/python``.
+# Either is read as that path, but only where nothing the line can do leaves
+# the variable holding anything else when the program runs.
 
-#: ``NAME=/absolute/path`` and the ``;`` or newline that ends it, at the start
-#: of the line or after another one. The value is letters, digits and
-#: ``_ . / -`` only: no quote, expansion, glob or ``~`` the shell would
-#: replace, and nothing an unquoted ``$NAME`` would be split at.
-_CONSTANT_ASSIGNMENT = re.compile(
-    r"[ \t\n]*([A-Za-z_][A-Za-z0-9_]*)=(/[A-Za-z0-9_./-]*)[ \t]*(?:;(?![;&|])|\n)"
-)
-#: A word that is one such variable and nothing else: ``$P``, ``"$P"``.
-_CONSTANT_USE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
+#: A word that is ``NAME=/absolute/path`` and nothing else. The value is
+#: letters, digits and ``_ . / -`` only: no quote, expansion, glob or ``~`` the
+#: shell would replace, and nothing an unquoted ``$NAME`` would be split at.
+_CONSTANT_ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(/[A-Za-z0-9_./-]*)")
+#: A word that is one such variable and nothing else (``$P``, ``"$P"``), or a
+#: path under it spelled in the same plain characters (``$W/bin/tool``).
+_CONSTANT_USE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)(/[A-Za-z0-9_./-]*)?")
 #: Text that may change a variable, or how its value is split into words,
 #: without spelling a name: arithmetic, which assigns to a name put together
 #: when it runs (``$((${A}Y=1))``, ``[[ ${A}Y=1 -eq 0 ]]``), and ``IFS``.
 _CONSTANT_BLIND_SPOTS = re.compile(r"\(\(|\[\[|(?<![A-Za-z0-9_])IFS(?![A-Za-z0-9_])")
+#: What may stand before the line's first command, and between two commands
+#: of its top level: blanks, and one operator that starts no group. Anything
+#: else there (``(``, ``)``, ``&``, ``;;``, a comment) ends the stretch of the
+#: line that is known to run from its first command on, one after another.
+_LINE_START = re.compile(r"[ \t\n]*")
+_BETWEEN_COMMANDS = re.compile(r"[ \t]*(;|\n|&&|\|\||\|)[ \t\n]*")
+#: Reserved words that open, continue or close a compound command or a
+#: function. A command with one of them, wherever it stands, may be inside a
+#: branch or a loop.
+_COMPOUND_WORDS: frozenset[str] = frozenset(
+    """
+    ! { } [[ ]] case coproc do done elif else esac fi for function if in select
+    then time until while
+    """.split()
+)
 #: Builtins of bash, zsh, dash and ksh, less the ones that set no variable of
 #: the caller's choosing (``echo``, ``test``, ``cd``, ``command``, ``exit``, …).
 #: A builtin is the only thing that can set a shell variable besides an
@@ -2179,58 +2221,157 @@ _SHELL_SET_VARIABLES: frozenset[str] = frozenset(
 _SHELL_SET_PREFIXES = ("_", "BASH", "ZSH", "zsh", "COMP", "LC_", "dis_", "functions_")
 
 
-def _constant_programs(line: str, commands: list[_Command]) -> dict[str, str]:
-    """The variables of *line* that hold one known path wherever the line uses them.
+def _line_between(line: str, start: int, end: int, heredocs: list[tuple[int, int]]) -> str:
+    """``line[start:end]`` without the heredoc bodies that lie in it."""
+    kept: list[str] = []
+    for body_start, body_end in heredocs:
+        if start <= body_start and body_end <= end:
+            kept.append(line[start:body_start])
+            start = body_end
+    kept.append(line[start:end])
+    return "".join(kept)
 
-    Claim: a shell runs the assignments a line starts with, each ended by
-    ``;`` or a newline, before anything else and in the shell that runs the
-    rest, so a name set there (:data:`_CONSTANT_ASSIGNMENT`) holds its path
-    from then on unless the line sets it again. Only an assignment or a
-    builtin can. An assignment spells the name, so the name must appear
-    nowhere else on the line except as ``$NAME`` (with ``\\``-newlines
-    joined, as the shell joins them before it reads a name); that also rules
-    out ``for NAME in``, ``${NAME:=…}`` and a function that sets it. A builtin
-    may be handed the name at run time, so no word of any command may be one
-    that could set a variable (:data:`_MAY_SET_A_VARIABLE`), however it is
-    spelled or wrapped; a word filled in at run time cannot stand for one
-    unseen, since a program named that way is asked about already. A name the
-    shell sets itself (:data:`_SHELL_SET_VARIABLES`) and a line with
-    arithmetic or ``IFS`` in it (:data:`_CONSTANT_BLIND_SPOTS`) are left out;
-    arithmetic a ``test`` or ``[`` operand runs can leave only a number there.
-    What a child process does (``bash -c``, ``xargs``, a pipeline's parts)
-    cannot reach this shell's variables.
+
+def _constant_programs(
+    line: str, commands: list[_Command], heredocs: list[tuple[int, int]]
+) -> dict[str, tuple[str, int]]:
+    """The variables of *line* that hold one known path, and from where on the line.
+
+    Claim: a shell runs the commands of a line's own top level one after
+    another from the first, so an assignment that is one of them
+    (:data:`_CONSTANT_ASSIGNMENT`, ended by ``;`` or a newline, with ``;``, a
+    newline or the start of the line before it) has run by the time anything
+    written after it runs, in the shell that runs the rest. It is one of them
+    when every command before it is a plain one: none inside a substitution,
+    nothing but blanks and one of ``; && || |`` or a newline between two of
+    them (:data:`_BETWEEN_COMMANDS`; a heredoc's body aside), and no reserved
+    word in any (:data:`_COMPOUND_WORDS`), so no group, branch, loop or
+    function has begun. Text written before the assignment may run after it
+    (a function's body), so the name stands for the path only in a command
+    that starts after the assignment ends (:func:`_constant_program`).
+
+    The name holds that path from then on unless the line sets it again. Only
+    an assignment or a builtin can. An assignment spells the name, so the name
+    must appear nowhere else on the line except as ``$NAME`` (with
+    ``\\``-newlines joined, as the shell joins them before it reads a name);
+    that also rules out ``for NAME in``, ``${NAME:=…}`` and a function that
+    sets it. A builtin may be handed the name at run time, so no word of any
+    command may be one that could set a variable (:data:`_MAY_SET_A_VARIABLE`),
+    however it is spelled or wrapped, other than an ``export`` of names it
+    spells (:func:`_spelled_export`); a word filled in at run time cannot
+    stand for one unseen, since a program named that way is asked about
+    already. A name the shell sets itself (:data:`_SHELL_SET_VARIABLES`) and a
+    line with arithmetic or ``IFS`` in it (:data:`_CONSTANT_BLIND_SPOTS`) are
+    left out; arithmetic a ``test`` or ``[`` operand runs can leave only a
+    number there. What a child process does (``bash -c``, ``xargs``, a
+    pipeline's parts) cannot reach this shell's variables.
     """
-    found: list[tuple[str, str]] = []
-    at = 0
-    while match := _CONSTANT_ASSIGNMENT.match(line, at):
-        found.append((match.group(1), match.group(2)))
-        at = match.end()
     joined = line.replace("\\\n", "")
-    if not found or _CONSTANT_BLIND_SPOTS.search(joined):
+    if _CONSTANT_BLIND_SPOTS.search(joined):
         return {}
-    for (name, value), cmd in zip(found, commands, strict=False):
-        # The lexer must read the same assignments there, each a command of its own.
-        word = cmd.words[0] if len(cmd.words) == 1 else None
-        if word is None or word.text != f"{name}={value}" or word.quoted or _runtime_word(word):
-            return {}
-    if len(commands) <= len(found):
-        return {}
-    if any(word.text in _MAY_SET_A_VARIABLE for cmd in commands for word in cmd.words):
-        return {}
-    constants: dict[str, str] = {}
-    for name, value in found:
+    found: list[tuple[str, str, int]] = []
+    end, before = 0, ""
+    first = True
+    for cmd in commands:
+        if cmd.nesting:
+            continue
+        between = _line_between(line, end, cmd.start, heredocs)
+        if first:
+            if _LINE_START.fullmatch(between) is None:
+                break
+        else:
+            gap = _BETWEEN_COMMANDS.fullmatch(between)
+            if gap is None or gap.group(1) != before:
+                break
+        if any(not word.quoted and word.text in _COMPOUND_WORDS for word in cmd.words):
+            break
+        word = cmd.words[0] if len(cmd.words) == 1 and not cmd.inputs else None
+        assignment = None if word is None else _CONSTANT_ASSIGNMENT.fullmatch(word.text)
+        if (
+            word is not None
+            and assignment is not None
+            and (first or before in (";", "\n"))
+            and cmd.sep in (";", "\n")
+            and not (word.quoted or word.braces or word.redirect or _runtime_word(word))
+        ):
+            found.append((assignment.group(1), assignment.group(2), cmd.end))
+        if cmd.sep not in (";", "\n", "&&", "||", "|"):
+            break
+        end, before, first = cmd.end, cmd.sep, False
+    constants: dict[str, tuple[str, int]] = {}
+    for name, value, assigned in found:
         named = re.findall(rf"(?<![A-Za-z0-9_$]){name}(?![A-Za-z0-9_])", joined)
         if (
             len(named) == 1
             and name not in _SHELL_SET_VARIABLES
             and not name.startswith(_SHELL_SET_PREFIXES)
         ):
-            constants[name] = value
+            constants[name] = (value, assigned)
+    if not constants:
+        return {}
+    for cmd in commands:
+        if _spelled_export(cmd, constants):
+            continue
+        if any(word.text in _MAY_SET_A_VARIABLE for word in cmd.words):
+            return {}
     return constants
 
 
-def _constant_program(program: _Word, reading: _Reading) -> _Word:
-    """*program*, or the path it stands for when it is one of the line's constants."""
+#: An operand of ``export`` that is ``NAME=value`` with the name spelled out,
+#: and a value of plain characters and ``$NAME`` only.
+_EXPORT_OPERAND = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]*=((?:[A-Za-z0-9_./:@%+,=-]|\$[A-Za-z_][A-Za-z0-9_]*)*)"
+)
+
+
+def _spelled_export(cmd: _Command, constants: dict[str, tuple[str, int]]) -> bool:
+    """Whether *cmd* is ``export`` setting only the names it spells.
+
+    ``export`` sets the name each operand begins with, and an operand it is
+    handed may begin with any name: one filled in when the line runs
+    (``export "$N=…"``), or a word a splitting shell makes of a value
+    (``export T=$N`` in ``dash``, where ``N`` holds ``x W=/bin/sh``). Neither
+    can happen when every operand is, as written, ``NAME=value`` with no
+    quote, escape, glob, brace or ``~``, and a value of plain characters and
+    ``$NAME`` of the line's constants only, used after they are set: those
+    hold plain characters, which no shell splits or expands
+    (:data:`_CONSTANT_BLIND_SPOTS` leaves ``IFS`` alone). The names it then
+    sets are spelled on the line, so none is a constant
+    (:func:`_constant_programs`). Options, a bare name, a wrapper before it or
+    a redirection are not read.
+    """
+    words = cmd.words
+    if len(words) < 2 or not _reserved(words[0], "export"):
+        return False
+    for word in words[1:]:
+        if (
+            word.quoted
+            or word.runs
+            or word.globs
+            or word.tilde
+            or word.braces
+            or word.process
+            or word.redirect
+        ):
+            return False
+        operand = _EXPORT_OPERAND.fullmatch(word.text)
+        if operand is None:
+            return False
+        for name in _CONSTANT_USE.findall(operand.group(1)):
+            constant = constants.get(name[0])
+            if constant is None or cmd.start < constant[1]:
+                return False
+    return True
+
+
+def _constant_program(program: _Word, reading: _Reading, start: int) -> _Word:
+    """*program*, or the path it stands for when it names one of the line's constants.
+
+    *start* is where the command begins on the line: a constant stands for its
+    path only after its assignment (:func:`_constant_programs`). The rest of
+    the word, if any, is a path under it in plain characters, so the whole is
+    one word the shell neither splits nor expands.
+    """
     match = _CONSTANT_USE.fullmatch(program.text)
     if (
         match is None
@@ -2243,8 +2384,107 @@ def _constant_program(program: _Word, reading: _Reading) -> _Word:
         or program.redirect
     ):
         return program
-    value = reading.constants.get(match.group(1))
-    return program if value is None else _Word(text=value)
+    constant = reading.constants.get(match.group(1))
+    if constant is None or start < constant[1]:
+        return program
+    return _Word(text=constant[0] + (match.group(2) or ""))
+
+
+# --- the patterns of a ``case`` statement ------------------------------------
+#
+# ``case "$r" in ""|*queued*) sleep 15;; *) break;; esac``: the words between
+# ``in`` (or ``;;``) and ``)`` are matched against the subject and never run.
+# Read as commands, a pattern such as ``*`` is a program named by a glob.
+
+#: Reserved words of every POSIX shell that a ``case`` may follow in a command.
+_BEFORE_CASE: frozenset[str] = frozenset(
+    {"!", "if", "then", "else", "elif", "do", "while", "until"}
+)
+#: Reserved words that close a compound command, after which another may close.
+_CLOSERS: frozenset[str] = frozenset({"fi", "done", "}", "esac"})
+_CLAUSE_ENDS: frozenset[str] = frozenset({";;", ";&", ";;&"})
+
+
+def _reserved(word: _Word, names: frozenset[str] | str) -> bool:
+    """Whether *word* is, as written, one of the reserved words *names*."""
+    if (
+        word.quoted
+        or word.unknown
+        or word.globs
+        or word.tilde
+        or word.braces
+        or word.process
+        or word.redirect
+    ):
+        return False
+    return word.text == names if isinstance(names, str) else word.text in names
+
+
+def _case_patterns(commands: list[_Command]) -> set[int]:
+    """The commands of a line that are ``case`` patterns, by ``id``.
+
+    Claim: in a line a new shell runs from its start, a command of the line
+    itself (in no substitution) whose words are ``case WORD in``, after
+    reserved words only (:data:`_BEFORE_CASE`), begins a ``case`` statement:
+    a reserved word is one where a command may begin, and that is where the
+    reader's commands begin. From there, and again after each ``;;``, ``;&``
+    or ``;;&`` of the statement, the shell reads patterns until a ``)``: one
+    word each, ``|`` between them, an optional ``(`` first. It matches them
+    and runs none; a substitution inside one is a command of its own and is
+    read as one. ``esac`` where a pattern or a command may begin ends the
+    statement.
+
+    Only one-word commands ended by ``|`` or ``)`` are taken for patterns.
+    Any other shape there is text the shell refuses, or that this reader does
+    not follow, and the line cannot be read. Where the shell is not in the
+    statement this reader takes it to be in, a ``;;`` is a syntax error there
+    and nothing after it runs, so a command taken for a pattern never runs.
+    A ``case`` this reader does not recognise is read as before: its patterns
+    as commands.
+    """
+    patterns: set[int] = set()
+    #: One entry for each statement open: whether its patterns are being read.
+    open_statements: list[bool] = []
+    for cmd in commands:
+        if cmd.nesting:
+            continue
+        words = cmd.words
+        at = 0
+        if open_statements and open_statements[-1]:
+            if words and _reserved(words[0], "esac"):
+                open_statements.pop()
+                at = 1
+            elif len(words) == 1 and not words[0].redirect and cmd.sep in ("|", ")"):
+                patterns.add(id(cmd))
+                open_statements[-1] = cmd.sep == "|"
+                continue
+            else:
+                raise _UnreadableError
+        while at < len(words) and _reserved(words[at], _CLOSERS):
+            if words[at].text == "esac" and open_statements:
+                open_statements.pop()
+            at += 1
+        while at < len(words) and _reserved(words[at], _BEFORE_CASE):
+            at += 1
+        rest = words[at + 3 :]
+        if (
+            len(words) >= at + 3
+            and _reserved(words[at], "case")
+            and not words[at + 1].redirect
+            and _reserved(words[at + 2], "in")
+            and not (rest and _reserved(rest[0], "esac"))
+        ):
+            if any(word.redirect for word in words):
+                raise _UnreadableError
+            if not rest and cmd.sep in ("\n", "("):
+                open_statements.append(True)
+            elif len(rest) == 1 and cmd.sep in ("|", ")"):
+                open_statements.append(cmd.sep == "|")
+            else:
+                raise _UnreadableError
+        elif open_statements and cmd.sep in _CLAUSE_ENDS:
+            open_statements[-1] = True
+    return patterns
 
 
 #: How a separator is shown to the patterns. The ``)`` that ends a group or a
@@ -2794,7 +3034,7 @@ def _read_command(
     with its quotes, escapes and directory taken out, and a program the text
     does not spell (``$X``, ``$(…)``, a glob, a ``~`` with no ``/`` after
     it) cannot be read, unless it is a variable the line set first to one path
-    (:func:`_constant_programs`). The command is
+    (:func:`_constant_programs`), or a path under one. The command is
     shown as ``program args…`` with every word quoted the way ``shlex`` would,
     redirections kept, so the patterns read it like a command typed plainly.
 
@@ -2826,8 +3066,8 @@ def _read_command(
     if not core:
         return ""
     if depth == 0 and not run_by:
-        # ``$P`` where the line began with ``P=/a/path;``: read as that path.
-        core = [_constant_program(core[0], reading), *core[1:]]
+        # ``$P`` after the line's own ``P=/a/path;``: read as that path.
+        core = [_constant_program(core[0], reading, cmd.start), *core[1:]]
     reading.started.append((core, env_filled_in))
     program = core[0]
     name = _program_name(program)
@@ -2838,6 +3078,8 @@ def _read_command(
         or program.text.startswith(_SELF_EXEC_PATHS)
         or (run_by and (program.braces or "{" in program.text))
     ):
+        if reading.unread_program is None:
+            reading.unread_program = program.text
         reading.ask(_CANNOT_READ)
     if not run_by and not program.quoted and program.text in reading.aliases:
         # The alias's text stands where its name was, the arguments after it.
@@ -2956,15 +3198,23 @@ def _read_line(
             raise _UnreadableError
         if (each.heredoc_open or each._heredocs) and not (depth == 0 and reading.unfinished):
             raise _UnreadableError
+    patterns: set[int] = set()
     if depth == 0:
         reading.lone_command = lexer.commands[0] if len(lexer.commands) == 1 else None
         # Only in a line a new shell runs from its start, read one way.
         plain = comments == "always" and not reading.unfinished
-        reading.constants = _constant_programs(line, lexer.commands) if plain else {}
+        reading.constants = (
+            _constant_programs(line, lexer.commands, lexer.heredoc_spans) if plain else {}
+        )
+        # ``alias case=…``: the word may not be the reserved one.
+        if plain and "alias" not in line:
+            patterns = _case_patterns(lexer.commands)
     outer, reading.line_comments = reading.line_comments, comments
     for each in lexers:
         own: list[str] = []
         for cmd in each.commands:
+            if id(cmd) in patterns:
+                continue
             shown = _read_command(cmd, line, depth, reading, scratch_cleanup=scratch_cleanup)
             separator = _SHOWN_SEPARATOR.get(cmd.sep, cmd.sep)
             reading.parts += (shown, separator)
@@ -3037,6 +3287,34 @@ def irreversible_rule(
     if comments == "either":
         return _rule(command, unfinished, "zsh") or _rule(command, unfinished, "text")
     return _rule(command, unfinished, comments)
+
+
+def cannot_read_command(command: str) -> bool:
+    """Whether Auto asks about *command* only because it cannot read what it runs.
+
+    :func:`irreversible_rule` gave :data:`_CANNOT_READ`: no pattern matched
+    the text as written, and the first thing the reader stopped at was a
+    program it could not name or syntax it does not model. The same command
+    spelled so that it reads may still be one Auto asks about; that is decided
+    when it is sent.
+    """
+    return irreversible_rule(command) == _CANNOT_READ
+
+
+def unread_program(command: str) -> str | None:
+    """The first word of *command* that names a program only when it runs.
+
+    As the reader saw it (``$E``, ``$@``), for telling whoever wrote the
+    command what to spell out. ``None`` when the command is not read for
+    another reason (syntax the reader does not model), or reads.
+    """
+    if len(command) > MAX_CLASSIFIED_COMMAND_CHARS:
+        return None
+    try:
+        reading, _ = _read(command)
+    except _UnreadableError:
+        return None
+    return reading.unread_program
 
 
 def _rule(command: str, unfinished: bool, comments: str) -> str | None:
@@ -3586,6 +3864,7 @@ __all__ = [
     "PermissionMode",
     "ShellsStarted",
     "Verdict",
+    "cannot_read_command",
     "classify_command",
     "configured_mode",
     "decide",
@@ -3600,4 +3879,5 @@ __all__ = [
     "parse_mode",
     "public_mode_name",
     "shells_started",
+    "unread_program",
 ]
