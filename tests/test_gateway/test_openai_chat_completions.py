@@ -570,6 +570,32 @@ async def test_the_model_header_applies_to_a_throwaway_and_a_streamed_turn(
     assert gw.models.listings == 1
 
 
+@pytest.mark.parametrize("stream", [False, True])
+async def test_model_allowlist_is_checked_before_lookup_and_again_after_reload(
+    gw: SimpleNamespace, stream: bool
+) -> None:
+    http = gw.config.gateway.http
+    headers = {"x-agentos-model": BACKEND_MODEL}
+    url = "/v1/chat/completions"
+    body = _body(stream=stream, user="bob")
+    http.model_override_allowlist = [BACKEND_MODEL + "-other"]
+    denied = await gw.client.post(url, json=body, headers=headers)
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "model_override_denied"
+    assert gw.models.listings == 0 and gw.model.calls == []
+    assert await _session_keys(gw.storage) == []
+    assert await gw.runtime.list() == []
+
+    http.model_override_allowlist = [BACKEND_MODEL, "vendor/unknown"]
+    unknown = await gw.client.post(url, json=body, headers={"x-agentos-model": "vendor/unknown"})
+    assert unknown.json()["error"]["code"] == "model_override_not_found"
+    assert (await gw.client.post(url, json=body, headers=headers)).status_code == 200
+    http.model_override_allowlist = []
+    assert (await gw.client.post(url, json=body, headers=headers)).status_code == 403
+    assert (await gw.client.post(url, json=body)).status_code == 200
+    assert [call["model"] for call in gw.model.calls] == [BACKEND_MODEL, None]
+
+
 async def test_without_the_model_header_the_provider_is_never_asked(gw: SimpleNamespace) -> None:
     resp = await gw.client.post("/v1/chat/completions", json=_body())
     assert resp.status_code == 200, resp.text

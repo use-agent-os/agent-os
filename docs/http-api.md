@@ -427,9 +427,21 @@ reply = client.chat.completions.create(
 - `model` in the response stays the agent you asked for (`agentos`,
   `agentos/<agent_id>`), with or without the header.
 - It changes the model and nothing else: the turn has the same tools and
-  the same limits (*What the turn may do* below). Whoever holds the gateway
-  token can pick any model the provider lists, including a more expensive
-  one than the agent's.
+  the same limits (*What the turn may do* below).
+
+By default, a client can request any model the provider lists, including
+expensive ones. To limit this header, list exact model IDs in your config.
+
+```toml
+[gateway.http]
+chat_completions = true
+model_override_allowlist = ["anthropic/claude-haiku-4.5"]
+```
+
+Set `model_override_allowlist = []` to disable overrides. A disallowed ID
+returns HTTP 403 (`model_override_denied`) before a session or stream starts.
+An allowed ID still has to pass the provider check. This setting leaves
+requests without the header and the agent's normal routing unchanged.
 
 **Which session the turn runs in**, first match wins:
 

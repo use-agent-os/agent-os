@@ -99,6 +99,10 @@ public_origin = "https://<the address you open>"` (or
 so.
 See [Gateway → Host and Port](gateway.md#host-and-port).
 
+For the [OpenAI-compatible API](http-api.md), set `model_override_allowlist`
+in `[gateway.http]` to restrict `X-AgentOS-Model` to exact provider model IDs.
+Omit it to allow all listed models or use `[]` to disable header overrides.
+
 `agentos gateway status` (and `--json`) reports **both** the installed CLI
 version (`cliVersion`) and the running gateway's version (`gatewayVersion`);
 when they differ it sets `versionMismatch` and prints a diagnostic advising a

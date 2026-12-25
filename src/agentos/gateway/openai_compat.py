@@ -1009,6 +1009,15 @@ def register_openai_compat_routes(
         )
         message = build_turn_message(body.get("messages"), stateful=not stateless)
         model_override = model_override_for(request.headers.get(MODEL_HEADER))
+        # Check on every request, even if the provider confirmed the id before a reload.
+        allowed = config.gateway.http.model_override_allowlist
+        if model_override is not None and allowed is not None and model_override not in allowed:
+            raise OpenAIError(
+                403,
+                "X-AgentOS-Model is not allowed for this model",
+                type_="permission_error",
+                openai_code="model_override_denied",
+            )
 
         from agentos.gateway.agent_surface import AgentBinding
         from agentos.gateway.rpc_models import active_provider_id

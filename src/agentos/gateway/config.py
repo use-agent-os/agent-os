@@ -3095,6 +3095,8 @@ class GatewayHttpConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     chat_completions: bool = False
+    # Unset allows any provider-listed id. An explicit [] disables header overrides.
+    model_override_allowlist: list[str] | None = None
     max_body_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
     read_timeout_s: float = Field(default=60.0, gt=0, le=600)
     max_concurrent_completions: int = Field(default=8, ge=1, le=256)
