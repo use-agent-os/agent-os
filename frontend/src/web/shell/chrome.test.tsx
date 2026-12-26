@@ -155,7 +155,8 @@ describe('pending questions of deleted sessions', () => {
     // Newer than any list read, so only the delete itself can clear it.
     usePendingQuestions.getState().present(question(key, Date.now() + 60_000))
     const rpc = shellRpc([sessionRow(key, { display_name: 'Asking' })]).handle('sessions.delete', {
-      ok: true,
+      deleted: [key],
+      errors: [],
     })
     renderShell('/home', rpc)
     await user.click(await screen.findByRole('button', { name: 'Actions for Asking' }))

@@ -14,6 +14,7 @@ from agentos.gateway import node_invoke
 from agentos.gateway.access import NODE_RPC_METHODS, ConnectionSurface
 from agentos.gateway.agent_surface import AgentBinding
 from agentos.gateway.node_invoke import NodeInvokes, policy_allows
+from agentos.gateway.rpc import get_dispatcher
 from agentos.gateway.rpc.device_classes import DEVICE_METHOD_CLASSES
 from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError
 from agentos.gateway.websocket import WsConnection, request_lane
@@ -472,3 +473,78 @@ async def test_a_malformed_invoke_reaches_no_node(gw: _Invoking, fields: dict[st
         await gw.call("node.invoke", {"id": "n", **fields})
     assert refused.value.code == "node.invoke.invalid"
     assert gw.requests(node) == [] and len(gw.invokes) == 0
+
+
+async def test_node_error_is_serializable_on_the_callers_socket(gw: _Invoking):
+    from agentos.gateway.websocket import _dispatch_and_send
+
+    node = await _approved(gw, ["notify"])
+    caller = gw.registry.get(gw.owner.conn_id)
+    caller.ws.client_state = WebSocketState.CONNECTED
+    caller.ws.send_text = AsyncMock()
+    task = asyncio.create_task(
+        _dispatch_and_send(
+            caller,
+            get_dispatcher(),
+            "req",
+            "node.invoke",
+            {"id": "n", "command": "notify"},
+            gw.owner,
+        )
+    )
+    while not gw.requests(node) and not task.done():
+        await asyncio.sleep(0)
+    await gw.answer(
+        node,
+        gw.requests(node)[0]["invokeId"],
+        ok=False,
+        error={"code": "x\udfff", "message": "bad \ud800 name"},
+    )
+    await task
+    caller.ws.send_text.assert_awaited_once()
+    response = json.loads(caller.ws.send_text.await_args.args[0])
+    assert response["payload"]["error"] == {"code": "x?", "message": "bad ? name"}
+    assert not gw.invokes
+
+
+async def test_clipboard_read_requires_explicit_approval_and_local_operator(gw: _Invoking):
+    node = gw.node("n", ["clipboard.read"])
+    await gw.call("node.pair.approve", {"id": "n"})
+    assert await gw.refused("n", "clipboard.read") == "node.invoke.not_approved"
+    await gw.call("node.pair.approve", {"id": "n", "dangerous": ["clipboard.read"]})
+    remote = RpcContext("remote", _access(ConnectionSurface.CONTROL, "device", device_id="dev-2"))
+    assert await gw.refused("n", "clipboard.read", remote) == "node.invoke.local_operator_required"
+    assert not gw.requests(node)
+    task, request = await gw.start(node, "clipboard.read")
+    await gw.answer(node, request["invokeId"], ok=True)
+    assert (await task)["ok"]
+
+
+async def test_waiting_invokes_leave_a_slot_on_each_callers_socket(gw: _Invoking):
+    from agentos.gateway.websocket import MAX_CONCURRENT_REQUESTS
+
+    node = await _approved(gw, ["notify"])
+    other = gw.node("other", ["notify"], device_id="dev-2")
+    await gw.call("node.pair.approve", {"id": "other"})
+    waiting = [await gw.start(node, "notify") for _ in range(MAX_CONCURRENT_REQUESTS - 1)]
+    try:
+        with pytest.raises(RpcHandlerError) as exc:
+            await gw.call("node.invoke", {"id": "other", "command": "notify"})
+        assert exc.value.code == "node.invoke.capacity"
+        assert not gw.requests(other)
+        waiting.append(await gw.start(node, "notify", RpcContext("another", gw.owner.access)))
+        for task, request in waiting:
+            await gw.answer(node, request["invokeId"], ok=True)
+            assert (await task)["ok"]
+    finally:
+        gw.invokes.fail_all()
+        await asyncio.gather(*(task for task, _ in waiting), return_exceptions=True)
+
+
+async def test_timeout_does_not_suggest_retrying_a_command(gw: _Invoking):
+    await _approved(gw, ["system.run"])
+    response = await get_dispatcher().dispatch(
+        "req", "node.invoke", {"id": "n", "command": "system.run", "timeoutMs": 1}, gw.owner
+    )
+    assert response.error.code == "node.invoke.timeout"
+    assert not response.error.retryable

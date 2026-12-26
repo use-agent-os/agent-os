@@ -743,6 +743,23 @@ def _subagent_partial_failure_disclosure(
     return f"Subagents: {succeeded}/{total} succeeded{suffix}."
 
 
+#: Fixed chat wording per non-success status. The footer is chat text: it
+#: carries the helper's display name and one of these phrases, never a
+#: session key, a task id, a terminal reason, or a raw provider error
+#: (those stay in the parent session's own wake report).
+_FAILURE_FOOTER_PHRASES = {
+    "failed": "failed",
+    "timeout": "timed out",
+    "cancelled": "was cancelled",
+    "abandoned": "was abandoned",
+    "blocked": "was blocked",
+}
+
+#: Longest helper name shown in the failure footer, as in the completion
+#: notice (``_NOTICE_NAME_MAX_CHARS`` in gateway/subagent_announce.py).
+_FAILURE_FOOTER_NAME_MAX_CHARS = 80
+
+
 def _format_subagent_failure_children(value: Any) -> str:
     if not isinstance(value, list):
         return ""
@@ -750,44 +767,34 @@ def _format_subagent_failure_children(value: Any) -> str:
     for child in value[:3]:
         if not isinstance(child, dict):
             continue
-        child_id = _first_text(
-            child.get("child_session_key"),
-            child.get("task_id"),
-            child.get("agent_id"),
-            default="unknown child",
+        status = child.get("status")
+        phrase = (
+            _FAILURE_FOOTER_PHRASES.get(status, "did not succeed")
+            if isinstance(status, str)
+            else "did not succeed"
         )
-        status = _first_text(child.get("status"), default="non-success")
-        reason = _first_text(child.get("terminal_reason"), default="")
-        detail = f"{child_id} {status}"
-        if reason:
-            detail = f"{detail} ({reason})"
-        error = _format_subagent_failure_error(child)
-        if error:
-            detail = f"{detail}: {error}"
-        parts.append(detail)
+        parts.append(f"{_failure_footer_child_name(child)} {phrase}")
     remaining = len(value) - len(parts)
     if remaining > 0:
         parts.append(f"{remaining} more")
     return "; ".join(parts)
 
 
-def _format_subagent_failure_error(child: dict[str, Any]) -> str:
-    error_class = _first_text(child.get("error_class"), default="")
-    error_message = _first_text(child.get("error_message"), default="")
-    if error_class in {"current_turn_context_exhausted", "provider_request_too_large"}:
-        return "provider_request_too_large"
-    if error_message and len(error_message) > 160:
-        error_message = f"{error_message[:157]}..."
-    if error_class and error_message:
-        return f"{error_class}: {error_message}"
-    return error_message or error_class
+def _failure_footer_child_name(child: dict[str, Any]) -> str:
+    """The helper's display name for the chat footer; ``a helper`` without one.
 
-
-def _first_text(*values: Any, default: str) -> str:
-    for value in values:
-        if isinstance(value, str) and value:
-            return value
-    return default
+    Only the ``display_name`` the gateway recorded for chat is shown.
+    Provenance recorded before that field existed has none, and the other
+    identifiers in the outcome (session key, task id, agent id) are not
+    chat text, so they are never substituted here.
+    """
+    name = child.get("display_name")
+    if not isinstance(name, str):
+        return "a helper"
+    text = " ".join(name.split())[:_FAILURE_FOOTER_NAME_MAX_CHARS]
+    if not text or ":subagent:" in text or text.startswith("agent:"):
+        return "a helper"
+    return text
 
 
 def _int_value(value: Any) -> int:

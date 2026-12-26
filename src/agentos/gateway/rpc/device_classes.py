@@ -418,12 +418,22 @@ _DEVICE_SIGNED: frozenset[str] = frozenset(
     }
 )
 
-#: Never from a device: it is paired already. Approving what a node may be
-#: asked to run (``node.pair.approve``) is decided on the gateway's own
+#: Pairing requests come from unpaired clients and only the host decides them.
+#: Approving what a node may be asked to run (``node.pair.approve``) is decided on the gateway's own
 #: machine for now; rejecting and removing only take away, and are ``session``.
 #: Enabled plugin handlers run with gateway authority and are local-owner only.
 _DEVICE_REFUSED: frozenset[str] = frozenset(
-    {"devices.enroll.complete", "node.pair.approve", "plugins.call"}
+    {
+        "devices.enroll.complete",
+        "devices.pair.approve",
+        "devices.pair.list",
+        "devices.pair.reject",
+        "devices.pair.request",
+        "devices.token.revoke",
+        "devices.token.rotate",
+        "node.pair.approve",
+        "plugins.call",
+    }
 )
 
 #: What a browser's passkey session may call with the session alone
@@ -505,7 +515,6 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "node.pair.reject",
         "node.pair.remove",
         "devices.list",
-        "devices.revoke",
         "devices.session.create",
         "devices.session.revoke",
         "diagnostics.status",
@@ -815,7 +824,19 @@ _BROWSER_SIGNED: frozenset[str] = frozenset(
 #: on the gateway's own machine (see ``_DEVICE_REFUSED``). A node answers an
 #: invoke on a connection its device's key signed, which a session is not.
 _BROWSER_REFUSED: frozenset[str] = frozenset(
-    {"devices.enroll.complete", "node.invoke.result", "node.pair.approve", "plugins.call"}
+    {
+        "devices.enroll.complete",
+        "devices.pair.approve",
+        "devices.pair.list",
+        "devices.revoke",
+        "devices.pair.reject",
+        "devices.pair.request",
+        "devices.token.revoke",
+        "devices.token.rotate",
+        "node.invoke.result",
+        "node.pair.approve",
+        "plugins.call",
+    }
 )
 
 DEVICE_METHOD_CLASSES: dict[str, dict[str, MethodClass]] = {
@@ -911,6 +932,7 @@ HTTP_ROUTE_CLASSES: dict[str, HttpRouteClass] = {
     "/api/v1/hooks/agent": "own",
     "/api/v1/hooks/wake": "own",
     "/api/v1/hooks/{name}": "own",
+    "/api/v1/plugins/{plugin}/{path:path}": "signed",
     "/api/v1/rpc": "rpc",
     # Runs a tool outside any turn, with the operator's reach.
     "/api/v1/tools/invoke": "signed",

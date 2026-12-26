@@ -2618,7 +2618,11 @@ def _activate_configured_plugins(config: GatewayConfig, tool_registry: ToolRegis
     try:
         from agentos.gateway.plugin_runtime import activate_plugins
 
-        activate_plugins(config.plugins.enabled, tool_registry)
+        activate_plugins(
+            config.plugins.enabled,
+            tool_registry,
+            reserved_channels=(entry.name for entry in config.channels.channels),
+        )
     except Exception as exc:  # noqa: BLE001 - a plugin must never stop the gateway.
         log.warning("build_services.plugins_failed", error=str(exc))
 
@@ -4234,7 +4238,10 @@ async def start_gateway_server(
 
     # Build channel adapters (don't start yet -- app doesn't exist)
     webhook_routes: list = []
-    if channel_manager is None and config.channels.channels:
+    from agentos.gateway.plugin_runtime import plugin_channels
+
+    adapters = plugin_channels(svc.tool_registry)
+    if channel_manager is None and (config.channels.channels or adapters):
         from agentos.channels.manager import ChannelManager
         from agentos.gateway.event_bridge import EventBridge
 
@@ -4253,6 +4260,7 @@ async def start_gateway_server(
         )
         channel_manager = ChannelManager.from_config(
             config.channels.channels,
+            plugin_channels=adapters,
             turn_runner=turn_runner,
             session_manager=svc.session_manager,
             event_bridge=event_bridge,

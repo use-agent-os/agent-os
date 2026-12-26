@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { storeToken } from './credentials'
+import { readStoredToken, storeToken } from './credentials'
 import { bindDeviceGate, NO_DEVICE_GATE, noteSignedIn, useDeviceGate } from './device-gate'
 import {
   DeviceAuthError,
@@ -162,6 +162,17 @@ describe('signInWithPasskey', () => {
       signature: bytes(3),
     },
   } as unknown as Credential
+
+  it('replaces the tab bootstrap token for the next socket and API call', async () => {
+    const token = 'pk1_' + 'a'.repeat(16) + '_' + 'c'.repeat(64)
+    get.mockResolvedValueOnce(asserted)
+    fetchMock.mockResolvedValueOnce(answer({ deviceId: 'dev-1', device_token: token }))
+    await expect(signInWithPasskey(PREPARED)).resolves.toEqual({
+      deviceId: 'dev-1',
+      deviceToken: token,
+    })
+    expect(readStoredToken()).toBe(token)
+  })
 
   it('asks any passkey of this gateway, verified, and trades the answer for the session', async () => {
     get.mockResolvedValueOnce(asserted)

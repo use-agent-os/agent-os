@@ -12,7 +12,7 @@ import { bindRuntimeSignals } from '@/lib/runtime-signals'
 import { loadOnHello } from '@/lib/load-on-hello'
 import type { RpcState } from '@/lib/ws-rpc'
 import { KeyboardShortcutProvider, type ShortcutHelpRenderer } from '@/components/KeyboardShortcuts'
-import { readStoredToken, readStoredWsUrl } from '@/lib/credentials'
+import { restorePasskeyToken, readStoredWsUrl } from '@/lib/credentials'
 import { bindGatewaySocket } from '@/lib/api-origin'
 import { bindDeviceGate, useDeviceGate } from '@/lib/device-gate'
 
@@ -138,12 +138,12 @@ export function AppProviders({
         // lives in sessionStorage (per-tab session tier, NOT localStorage).
         // Both reads tolerate storage access errors like legacy.
         const storedUrl = readStoredWsUrl()
-        const token = readStoredToken()
         // Stored override wins verbatim (legacy loadConnectionSettings returned
         // it unchanged). Otherwise use the server-computed ws_url, but restore
         // the legacy location-derived scheme when a proxy drops x-forwarded-proto
         // and downgrades a same-host https page to ws:// (resolveWsUrl).
         const url = storedUrl || resolveWsUrl(b.ws_url)
+        const token = restorePasskeyToken(url)
         // The proof goes to the console's own loopback/TLS gateway only.
         connectWithOperatorProof(rpc, url, token, () => !cancelled)
       })

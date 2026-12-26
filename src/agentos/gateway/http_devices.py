@@ -14,7 +14,8 @@ for browsers both steps are HTTP:
 * ``POST /api/v1/devices/session/end``: ends the session and removes the
   cookie.
 
-All four sit behind the gateway token like every ``/api`` route, and outside
+All four require a credential (a live code for enrollment, a passkey token
+for sign-in, or the gateway token for legacy clients). They sit outside
 the paired-device gate (``middleware._DEVICE_PAIRING_PATHS``): they are how a
 session comes to exist. Wrong codes and wrong assertions count against the
 failed-auth budget the handshake uses.
@@ -37,6 +38,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from agentos.gateway.auth import extract_http_token, token_matches
 from agentos.gateway.auth_rate_limit import AuthGuard, retry_after_seconds
 from agentos.gateway.devices import (
     DEVICE_COOKIE,
@@ -96,6 +98,13 @@ def device_pairing_routes(
 ) -> list[Route]:
     """The four routes, bound to *config* and the app's failed-auth budget."""
     limiter = auth_guard.limiter if auth_guard is not None else None
+
+    def _credential(device: Any) -> dict[str, str]:
+        if config.auth.mode == "token" and (
+            token := device.token(config.auth.token, get_device_registry().gateway_id())
+        ):
+            return {"device_token": token}
+        return {}
 
     def _unavailable() -> JSONResponse:
         return _error(
@@ -222,6 +231,7 @@ def device_pairing_routes(
         _passed(request)
         return JSONResponse(
             {
+                **_credential(device),
                 "deviceId": device.device_id,
                 "label": device.label,
                 "gatewayId": registry.gateway_id(),
@@ -261,6 +271,14 @@ def device_pairing_routes(
                 challenge=challenge,
                 rp=rp,
             )
+        if found and config.auth.mode == "token":
+            presented = extract_http_token(request)
+            # A rotated credential cannot be recovered with the shared token.
+            if found[0].token_generation or not token_matches(presented, config.auth.token):
+                if not token_matches(
+                    presented, found[0].token(config.auth.token, registry.gateway_id())
+                ):
+                    found = None
         if found is None:
             await _failed(request)
             log.warning("devices.passkey_refused", client_ip=client_ip(request))
@@ -274,7 +292,12 @@ def device_pairing_routes(
         device, _standing = found
         value, expires_at = registry.sessions.mint(device.device_id)
         response = JSONResponse(
-            {"deviceId": device.device_id, "label": device.label, "expiresAt": expires_at},
+            {
+                **_credential(device),
+                "deviceId": device.device_id,
+                "label": device.label,
+                "expiresAt": expires_at,
+            },
             headers={"Cache-Control": "no-store"},
         )
         response.headers.append(

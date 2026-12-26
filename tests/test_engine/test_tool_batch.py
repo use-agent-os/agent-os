@@ -15,6 +15,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 import agentos.engine.runtime as runtime_module
 from agentos.engine import Agent, AgentConfig, ToolResult
 from agentos.engine.tool_batch import (
@@ -1131,3 +1133,52 @@ async def test_exclusive_call_does_not_overtake_shared_calls_emitted_before_it()
 
     assert started == ["t0", "t1", "t2", "t3"]
     assert [o.result.tool_use_id for o in executor.outcomes] == ["t0", "t1", "t2", "t3"]
+
+
+@pytest.mark.parametrize("expire_batch", [False, True])
+async def test_plugin_prompt_has_a_separate_timeout_bounded_by_batch(
+    tmp_path, monkeypatch, expire_batch
+):
+    from agentos.application.approval_queue import ApprovalQueue
+    from agentos.tools.dispatch import build_tool_handler
+    from agentos.tools.types import CallerKind, ToolContext
+
+    queue = ApprovalQueue(db_path=str(tmp_path / "queue.db"))
+    monkeypatch.setattr("agentos.tools.plugin_approvals.get_approval_queue", lambda: queue)
+    ran = []
+
+    async def body():
+        await asyncio.sleep(0.04)
+        ran.append(True)
+        return "done"
+
+    spec = _spec("greet")
+    registry = ToolRegistry()
+    registry.register(spec, body)
+    registry.plugin_hooks["demo"] = lambda *_: {
+        "require_approval": {"title": "Review", "description": "Check"}
+    }
+    ctx = ToolContext(session_key="agent:main:web:hook", caller_kind=CallerKind.WEB)
+    handler = build_tool_handler(registry, ctx)
+    executor = _executor(
+        handler, {"greet": spec}, tool_seconds=0.2, batch_seconds=0.4 if expire_batch else 5
+    )
+    running = asyncio.create_task(_drain(executor, [_call(0, "greet")]))
+    try:
+        await _until(lambda: bool(queue.list_pending("plugin")))
+        approval_id = queue.list_pending("plugin")[0]["id"]
+        if not expire_batch:
+            await asyncio.sleep(0.3)
+            assert not queue.get(approval_id).resolved
+            queue.resolve(approval_id, True)
+        await asyncio.wait_for(running, timeout=3)
+        result = executor.outcomes[0].result
+        assert not queue.list_pending("plugin")
+        if expire_batch:
+            assert result.is_error and "timed out" in result.content and not ran
+        else:
+            assert not result.is_error and result.content == "done" and ran == [True]
+    finally:
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+        queue.close()

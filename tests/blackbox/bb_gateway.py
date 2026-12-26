@@ -40,6 +40,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -278,7 +279,15 @@ def _wait_ready(gateway: Gateway) -> None:
     )
 
 
-def _spawn(root: Path, port: int, stub_url: str) -> Gateway:
+#: How the gateway's CLI is started. A test that has to reach inside the
+#: process (a router that hangs) passes its own launcher instead: a script
+#: that changes one thing and then runs this same module.
+CLI_LAUNCHER = (sys.executable, "-m", "agentos.cli.main")
+
+
+def _spawn(
+    root: Path, port: int, stub_url: str, launcher: Sequence[str] = CLI_LAUNCHER
+) -> Gateway:
     log_path = root / f"gateway-{port}.log"
     netguard_log = root / "netguard.log"
     creationflags = 0
@@ -289,9 +298,7 @@ def _spawn(root: Path, port: int, stub_url: str) -> Gateway:
     with open(log_path, "wb") as log:
         proc = subprocess.Popen(
             [
-                sys.executable,
-                "-m",
-                "agentos.cli.main",
+                *launcher,
                 "gateway",
                 "run",
                 "--port",
@@ -312,7 +319,12 @@ def _spawn(root: Path, port: int, stub_url: str) -> Gateway:
     return Gateway(proc=proc, port=port, root=root, log_path=log_path, netguard_log=netguard_log)
 
 
-def start_gateway(stub_base_url: str, config_text: str | None = None) -> Gateway:
+def start_gateway(
+    stub_base_url: str,
+    config_text: str | None = None,
+    *,
+    launcher: Sequence[str] = CLI_LAUNCHER,
+) -> Gateway:
     """Boot a gateway; retry on a port another process grabbed meanwhile."""
     sweep_stale_scratch(Path(tempfile.gettempdir()))
     root = Path(tempfile.mkdtemp(prefix=SCRATCH_PREFIX))
@@ -324,7 +336,7 @@ def start_gateway(stub_base_url: str, config_text: str | None = None) -> Gateway
     (root / "config.toml").write_text(config_text, encoding="utf-8")
     last_error: AssertionError | None = None
     for _attempt in range(3):
-        gateway = _spawn(root, free_port(), stub_base_url)
+        gateway = _spawn(root, free_port(), stub_base_url, launcher)
         try:
             _wait_ready(gateway)
             atexit.register(stop_gateway, gateway)

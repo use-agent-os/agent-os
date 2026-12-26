@@ -49,7 +49,9 @@ def test_the_answer_is_printed_for_a_person(rpc: AsyncMock) -> None:
     assert json.loads(result.output) == _ANSWER and "\n" in result.output.strip()
 
 
-@pytest.mark.parametrize("command", ["system.run", "screen.capture", "camera.snap", "SYSTEM.RUN"])
+@pytest.mark.parametrize(
+    "command", ["system.run", "clipboard.read", "screen.capture", "camera.snap", "SYSTEM.RUN"]
+)
 def test_a_dangerous_command_is_confirmed(
     rpc: AsyncMock, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
@@ -94,4 +96,12 @@ def test_bad_input_sends_nothing(rpc: AsyncMock, args: list[str]) -> None:
 def test_an_agent_session_cannot_invoke(rpc: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agentos.cli.gateway_client.agent_session_marker", lambda: "agent:main")
     assert CliRunner().invoke(app, ["invoke", "n", "notify"]).exit_code == 1
+    rpc.assert_not_awaited()
+
+
+def test_system_run_shows_params_before_confirmation(rpc, monkeypatch):
+    monkeypatch.setattr("agentos.cli.gateway_rpc._stdin_isatty", lambda: True)
+    args = ["invoke", "n", "system.run", "--params", '{"argv": ["uptime"]}']
+    result = CliRunner().invoke(app, args, input="n\\n")
+    assert result.exit_code != 0 and '"argv": ["uptime"]' in result.output
     rpc.assert_not_awaited()

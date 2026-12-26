@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from agentos.engine.pipeline import TurnContext
-from agentos.engine.router_loop import RouterLoop
+from agentos.engine.router_step_runner import RouterStepRunner
 from agentos.engine.runtime import TurnRunner
 from agentos.engine.steps import agentos_router as agentos_router_step
 from agentos.gateway.config import AgentOSRouterConfig, GatewayConfig
@@ -289,8 +289,8 @@ async def test_pipeline_skips_router_at_four_stuck_threads_then_routes_again(
 ) -> None:
     # Exercise the production default and the pipeline together. Cancel only
     # after each real worker entered synchronous code, even on a busy runner.
-    router = RouterLoop()
-    monkeypatch.setattr("agentos.engine.runtime.router_loop", lambda: router)
+    router = RouterStepRunner()
+    monkeypatch.setattr("agentos.engine.runtime.router_step_runner", lambda: router)
     release = threading.Event()
     workers: list[threading.Thread] = []
     loop = asyncio.get_running_loop()

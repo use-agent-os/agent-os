@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useConnection } from '@/stores/connection'
 import type { RawJob } from '@/views/cron/logic'
 import { JobSheet } from './JobSheet'
+import { clockLabel } from './logic'
 
 const rpc = {
   call: vi.fn(async (method: string) =>
@@ -148,5 +149,35 @@ describe('JobSheet agent picker', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     expect(onSubmit.mock.calls[0]?.[0].payload.agentId).toBe('retired')
+  })
+})
+
+describe('JobSheet timezone edit', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('previews UTC after clearing a New York zone and sends the clear on save', () => {
+    // Thu 10 Sep 2026, 12:00 UTC: daily 09:00 is 13:00 UTC in New York
+    // (EDT) but 09:00 UTC the next day once the zone is cleared to UTC.
+    const now = Date.UTC(2026, 8, 10, 12, 0, 0)
+    vi.useFakeTimers()
+    vi.setSystemTime(now)
+    const onSubmit = renderEdit({ ...AGENT_JOB, tz: 'America/New_York' })
+    const preview = () => screen.getAllByRole('listitem').map((li) => li.textContent ?? '')
+    expect(preview()[0]).toBe(clockLabel(new Date(Date.UTC(2026, 8, 10, 13, 0, 0)), now))
+
+    const zone = screen.getByRole('combobox', { name: 'Time zone' }) as HTMLSelectElement
+    expect(zone.value).toBe('America/New_York')
+    fireEvent.change(zone, { target: { value: 'UTC' } })
+    expect(preview()[0]).toBe(clockLabel(new Date(Date.UTC(2026, 8, 11, 9, 0, 0)), now))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(onSubmit.mock.calls[0]?.[0].method).toBe('cron.update')
+    // An omitted tz means "keep the old zone" to the gateway, so the clear
+    // has to travel as an explicit empty tz, top-level and on the schedule.
+    expect(sentPayload(onSubmit).tz).toBe('')
+    expect(sentPayload(onSubmit).schedule).toEqual({ kind: 'cron', expr: '0 9 * * *', tz: '' })
   })
 })

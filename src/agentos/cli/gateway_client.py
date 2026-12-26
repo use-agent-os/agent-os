@@ -416,7 +416,7 @@ class GatewayClient:
                     ) from None
                 await asyncio.sleep(delay)
 
-    async def _open(self) -> None:
+    async def _open(self, *, retry_gateway: str | None = None) -> None:
         """One connection attempt: socket, handshake, listener, heartbeat."""
         assert self._url is not None
         try:
@@ -434,7 +434,7 @@ class GatewayClient:
             # Send connect request
             req_id = str(uuid.uuid4())
             auth: dict[str, Any] = {}
-            if self._auth_token:
+            if self._auth_token and not self._auth_token.startswith("dt1_"):
                 auth["token"] = self._auth_token
             auth.update(agent_surface_auth(self._url))
             # A gateway that requires paired devices names itself in the
@@ -444,11 +444,24 @@ class GatewayClient:
             payload = challenge.get("payload") if isinstance(challenge.get("payload"), dict) else {}
             gateway_id = payload.get("gatewayId")
             proof = (
-                device_key.connect_proof(gateway_id, payload.get("nonce"), url=self._url)
-                if "agentToken" not in auth
+                device_key.connect_proof(
+                    gateway_id,
+                    payload.get("nonce"),
+                    url=self._url,
+                    preferred=self._auth_token,
+                    gateway_retry=retry_gateway is not None,
+                )
+                if "agentToken" not in auth and not (self._auth_token or "").startswith("pair:")
                 else None
             )
+            if retry_gateway and (gateway_id != retry_gateway or not proof):
+                raise GatewayHandshakeError(
+                    "Paired gateway changed during retry", code="UNAUTHORIZED"
+                )
+            device_token = None
             if proof is not None:
+                if device_token := proof.pop("device_token", None):
+                    auth["token"] = device_token
                 auth["device"] = proof
             params = build_connect_params(client_id="agentos-cli", mode="cli", auth=auth or None)
             await ws.send(
@@ -466,7 +479,21 @@ class GatewayClient:
             raw = await ws.recv()
             hello = json.loads(raw)
             if hello.get("type") != "hello-ok":
-                raise GatewayHandshakeError.from_response(hello)
+                refusal = GatewayHandshakeError.from_response(hello)
+                if (
+                    device_token
+                    and retry_gateway is None
+                    and isinstance(gateway_id, str)
+                    and self._auth_token
+                    and not self._auth_token.startswith(("dt1_", "pk1_", "pair:"))
+                    and refusal.code == "UNAUTHORIZED"
+                    and not refusal.detail_code
+                ):
+                    # A changed gateway secret invalidates every derived credential. The
+                    # server decides whether this key may still use the original proof.
+                    await close_websocket(ws)
+                    return await self._open(retry_gateway=gateway_id)
+                raise refusal
         except BaseException:
             await close_websocket(ws)
             raise
@@ -482,7 +509,16 @@ class GatewayClient:
         self._device_session = None
         self._enroll_only = self._unpaired_reason(gateway_id, signed=proof is not None)
         if isinstance(gateway_id, str) and proof is not None:
-            went_back = device_key.note_epoch(gateway_id, self.devices.get("epoch"))
+            issued = hello_auth.get("device_token")
+            if self.devices.get("via") != "device" or self.devices.get("deviceId") != proof.get(
+                "deviceId"
+            ):
+                issued = None
+            went_back = device_key.note_epoch(
+                gateway_id, self.devices.get("epoch"), token=issued, url=self._url
+            )
+            if device_key.valid_device_token(issued) and went_back is None:
+                self._auth_token = issued
             if went_back is not None:
                 warning = (
                     "This gateway's device list is older than the one this machine saw "
@@ -775,8 +811,11 @@ class GatewayClient:
         """Send one JSON-RPC request and await its response."""
         if self._connection_error is not None:
             raise self._connection_error
-        if self._enroll_only and method != "devices.enroll.complete":
-            raise GatewayRPCError(method, code="DEVICE_NOT_PAIRED", message=self._enroll_only)
+        if self._enroll_only:
+            from agentos.gateway.access import ENROLL_RPC_METHODS
+
+            if method not in ENROLL_RPC_METHODS:
+                raise GatewayRPCError(method, code="DEVICE_NOT_PAIRED", message=self._enroll_only)
         if self._ws is None:
             await self._await_reconnect()
         req_id = str(uuid.uuid4())

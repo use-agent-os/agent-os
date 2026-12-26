@@ -1649,6 +1649,17 @@ async def _sessions_send_impl(
     persisted_entry: Any = None
     fresh_user_session = False
 
+    def _idempotency_kwargs() -> dict[str, Any]:
+        # Record the send's key on the user row itself (#3869) so
+        # ``chat.history`` can echo it; managers that predate the
+        # parameter (fakes included) simply do not get it.
+        send_key = _recorded_idempotency(params, "key")
+        if send_key and accepts_keyword_arg(
+            ctx.session_manager.append_message, "idempotency_key"
+        ):
+            return {"idempotency_key": send_key}
+        return {}
+
     async def _persist_user_message() -> None:
         nonlocal message_text, persisted_entry, fresh_user_session
         get_transcript = getattr(ctx.session_manager, "get_transcript", None)
@@ -1688,11 +1699,11 @@ async def _sessions_send_impl(
                 disk_budget_bytes=disk_budget if isinstance(disk_budget, int) else None,
             )
             persisted_entry = await ctx.session_manager.append_message(
-                key, role="user", content=persist_content
+                key, role="user", content=persist_content, **_idempotency_kwargs()
             )
         else:
             persisted_entry = await ctx.session_manager.append_message(
-                key, role="user", content=message_text
+                key, role="user", content=message_text, **_idempotency_kwargs()
             )
             if persisted_entry is not None and isinstance(persisted_entry.content, str):
                 message_text = persisted_entry.content

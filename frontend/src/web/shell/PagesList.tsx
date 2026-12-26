@@ -32,7 +32,7 @@ function usePageCounts() {
     staleTime: SESSIONS_REFRESH_MS,
   })
   const inbox = useAttentionInbox().count
-  const rows = sessions.data ?? []
+  const rows = sessions.data?.rows ?? []
   return {
     sessions: sessions.data ? rows.length : null,
     running: rows.filter(sessionIsRunning).length,

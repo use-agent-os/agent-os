@@ -221,6 +221,25 @@ describe('handshake', () => {
     expect(ws.sent).toHaveLength(2)
   })
 
+  it('uses a signed device token even when a bootstrap token was configured', async () => {
+    vi.useRealTimers()
+    const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
+    const token = 'dt1_' + 'a'.repeat(64)
+    client.setHandshakeAuth(async () => ({ device: { deviceId: 'd', signature: 's' }, token }))
+    client.connect('ws://test/ws', 'master')
+    const ws = FakeWebSocket.instances.at(-1)!
+    ws.serverOpen()
+    ws.serverSend({
+      type: 'event',
+      event: 'connect.challenge',
+      payload: { nonce: 'n', gatewayId: 'gw' },
+    })
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(1))
+    expect(JSON.parse(ws.sent[0]!).params.auth.token).toBe(token)
+    expect(ws.sent[0]).not.toContain('master')
+    client.disconnect()
+  })
+
   it('asks the handshake auth provider about each challenge and sends its answer', async () => {
     vi.useRealTimers()
     const client = new WsRpcClient({ WebSocketImpl: FakeWebSocket as unknown as typeof WebSocket })
@@ -673,6 +692,45 @@ describe('handshake refusal and manual retry', () => {
     const req = JSON.parse(ws.sent.at(-1)!)
     ws.serverSend({ type: 'res', id: req.id, ok: false, error: { code, message } })
   }
+
+  it('retries a rejected saved token once with a fresh gateway proof', async () => {
+    vi.useRealTimers()
+    const { client, ws } = newClient()
+    client.setHandshakeAuth(async ({ nonce, gatewayRetry }) => ({
+      device: { deviceId: 'phone', signature: nonce },
+      ...(gatewayRetry ? {} : { token: 'dt1_old' }),
+    }))
+    const challenge = (socket: FakeWebSocket, nonce: string) =>
+      socket.serverSend({
+        type: 'event',
+        event: 'connect.challenge',
+        payload: { nonce, gatewayId: 'gw' },
+      })
+    const deny = (socket: FakeWebSocket) =>
+      socket.serverSend({
+        type: 'res',
+        id: JSON.parse(socket.sent[0]!).id,
+        ok: false,
+        error: { code: 'UNAUTHORIZED' },
+      })
+    challenge(ws, 'one')
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(1))
+    expect(JSON.parse(ws.sent[0]!).params.auth.token).toBe('dt1_old')
+    deny(ws)
+    const next = FakeWebSocket.instances.at(-1)!
+    expect(next).not.toBe(ws)
+    next.serverOpen()
+    challenge(next, 'two')
+    await vi.waitFor(() => expect(next.sent).toHaveLength(1))
+    expect(JSON.parse(next.sent[0]!).params.auth).toEqual({
+      token: 'tok-1',
+      device: { deviceId: 'phone', signature: 'two' },
+    })
+    deny(next)
+    expect(client.state).toBe('disconnected')
+    expect(FakeWebSocket.instances.at(-1)).toBe(next)
+    client.disconnect()
+  })
 
   it('emits the typed refusal and does not retry by itself', () => {
     const { client, ws } = newClient()
