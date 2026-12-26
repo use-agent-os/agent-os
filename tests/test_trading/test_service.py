@@ -7,6 +7,7 @@ import pytest
 
 from agentos.trading import service as service_module
 from agentos.trading.chains import BASE, NATIVE_ADDRESS, ROBINHOOD
+from agentos.trading.evm import EvmRpcError
 from agentos.trading.service import DUST_USD, TradingError, TradingService
 from tests.test_trading.conftest import PASSWORD
 from tests.test_trading.fakes import (
@@ -206,7 +207,10 @@ class TestTokensAndBalances:
         service = funded_service
         wallet = service.test_wallet  # type: ignore[attr-defined]
         await service.sync_all()
-        service._hidden_sync_at = service._now()  # the hourly pass is not due
+        # The hourly pass is not due for any pair.
+        service._hidden_sync_at = {
+            (chain.chain_id, wallet.lower()): service._now() for chain in service.chains()
+        }
         stray = "0x9999000000000000000000000000000000000002"
         service.ledger.upsert_token(8453, stray, symbol="S", name="Stray", decimals=18)
         service.ledger.set_balance(8453, wallet.lower(), stray, 0)
@@ -219,6 +223,50 @@ class TestTokensAndBalances:
         service.request_sync(wallet=wallet)
         await asyncio.gather(*service._confirm_tasks)
         assert service.ledger.get_balance(8453, wallet, stray) == 4
+
+    async def test_a_failed_pair_keeps_its_hourly_hidden_read_due(
+        self, funded_service: TradingService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A chain that fails the hourly pass is retried on the next one.
+
+        The stamp used to be taken before any wallet synced, so the failed
+        pair waited another hour for its hidden tokens while the pair that
+        succeeded was (correctly) not read again.
+        """
+        service = funded_service
+        clock = [10_000.0]  # far enough past 0.0 for the hourly read to be due
+        monkeypatch.setattr(service, "_now", lambda: clock[0])
+        seen: list[tuple[int, bool]] = []
+        failing = {8453}
+
+        async def fake_sync(record: object, chain: object, **kwargs: object) -> bool:
+            chain_id = chain.chain_id  # type: ignore[attr-defined]
+            seen.append((chain_id, bool(kwargs["include_hidden"])))
+            if chain_id in failing:
+                raise EvmRpcError("node down")
+            return False
+
+        monkeypatch.setattr(service.syncer, "sync", fake_sync)
+
+        # Base fails its hourly hidden read; Robinhood's succeeds.
+        await service.sync_all()
+        assert seen == [(8453, True), (4663, True)]
+
+        # The next pass retries Base's hidden read at once, and only Base's:
+        # Robinhood keeps its hourly cadence.
+        seen.clear()
+        failing.clear()
+        await service.sync_all()
+        assert seen == [(8453, True), (4663, False)]
+
+        # Once Base has succeeded, neither pair is due again until the hour.
+        seen.clear()
+        await service.sync_all()
+        assert seen == [(8453, False), (4663, False)]
+        clock[0] += service_module.HIDDEN_RESCAN_S
+        seen.clear()
+        await service.sync_all()
+        assert seen == [(8453, True), (4663, True)]
 
     async def test_sync_kind_tells_the_routine_pass_from_one_someone_waits_on(
         self, funded_service: TradingService, monkeypatch: pytest.MonkeyPatch
@@ -397,7 +445,7 @@ class TestTokensAndBalances:
         await service.sync_all()
         reads = base_chain.balance_reads()
         assert junk not in reads
-        service._hidden_sync_at = 0.0
+        service._hidden_sync_at = {}  # the hourly read falls due again
         base_chain.calls.clear()
         await service.sync_all()
         reads = base_chain.balance_reads()

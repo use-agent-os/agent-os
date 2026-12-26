@@ -643,7 +643,10 @@ class TradingService:
         self.last_sync_at: float | None = None
         self.discovery = BlockscoutDiscovery(http=self._http, now=now)
         self.curator = TokenCurator(self.ledger, self.prices, now=now)
-        self._hidden_sync_at = 0.0
+        # (chain id, wallet key) -> when that pair last read its hidden tokens.
+        # Per pair, and stamped only on success, so a pair whose chain fails
+        # the hourly pass stays due for the next one instead of waiting an hour.
+        self._hidden_sync_at: dict[tuple[int, str], float] = {}
         self.syncer = WalletSyncer(
             self.ledger,
             self.prices,
@@ -2627,10 +2630,6 @@ class TradingService:
             try:
                 if wallets is None:
                     wallets = self.vault.list() if wallet is None else [self.vault.resolve(wallet)]
-                # Hidden tokens ride along once an hour; the fast lane skips them.
-                include_hidden = self._now() - self._hidden_sync_at >= HIDDEN_RESCAN_S
-                if include_hidden and wallet is None and not chains:
-                    self._hidden_sync_at = self._now()
                 for record in wallets:
                     for chain in chains or self.chains():
                         paused = self._auth_paused(chain)
@@ -2641,6 +2640,14 @@ class TradingService:
                                 chain, record.key, f"paused, key refused: {paused.reason}"
                             )
                             continue
+                        # Hidden tokens ride along once an hour per pair; the
+                        # fast lane skips them. The stamp is taken below, only
+                        # once this pair's sync has succeeded.
+                        hidden_key = (chain.chain_id, record.key)
+                        include_hidden = (
+                            self._now() - self._hidden_sync_at.get(hidden_key, 0.0)
+                            >= HIDDEN_RESCAN_S
+                        )
                         self._sync_first_sweep = (
                             full
                             or self.ledger.sync_state(chain.chain_id, record.key) is None
@@ -2669,6 +2676,8 @@ class TradingService:
                             self._auth_refused(chain, exc)
                         else:
                             self._auth_answered(chain)
+                            if include_hidden:
+                                self._hidden_sync_at[hidden_key] = self._now()
                 self.last_sync_at = self._now()
             finally:
                 self.syncing = False
