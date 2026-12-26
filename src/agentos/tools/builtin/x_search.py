@@ -57,7 +57,10 @@ import structlog
 from agentos.env import trust_env as _trust_env
 from agentos.sandbox.integration import sandboxed
 from agentos.tools.registry import tool
-from agentos.tools.ssrf import assert_not_metadata_endpoint
+from agentos.tools.ssrf import (  # noqa: F401 - kept for request-path reuse
+    _is_metadata_address,
+    is_metadata_hostname,
+)
 from agentos.tools.ssrf_client import ssrf_guarded_client, validate_metadata_only_address
 
 log = structlog.get_logger(__name__)
@@ -105,7 +108,17 @@ def _normalize_base_url(raw: str) -> str:
     not an SSRF boundary in the ``web_fetch`` sense. It is still worth refusing
     the instance-credential endpoint and plain HTTP: a bearer token is attached
     to every request this URL receives.
+
+    Only the cheap, synchronous checks run here (https, metadata hostnames,
+    literal metadata IPs). The DNS resolution step is deliberately deferred to
+    request time, where ``ssrf_guarded_client`` already re-validates the address
+    the socket dials: running it here blocked the event loop on every boot, even
+    with x_search disabled (issue: gateway boot resolves the x_search host by
+    DNS on the event loop).
     """
+    import ipaddress
+    from urllib.parse import urlparse
+
     candidate = (raw or "").strip().rstrip("/")
     if not candidate:
         return DEFAULT_X_SEARCH_BASE_URL
@@ -113,9 +126,20 @@ def _normalize_base_url(raw: str) -> str:
         log.warning("x_search.base_url_rejected", reason="not_https", base_url=candidate)
         return DEFAULT_X_SEARCH_BASE_URL
     try:
-        assert_not_metadata_endpoint(candidate)
-    except Exception:  # noqa: BLE001 - configuration must not take the gateway down
-        log.warning("x_search.base_url_rejected", reason="metadata_endpoint")
+        parsed = urlparse(candidate)
+    except ValueError:  # noqa: BLE001
+        parsed = None
+    hostname = (parsed.hostname if parsed is not None else None) or ""
+    hostname = hostname.strip().lower().rstrip(".")
+    if hostname and is_metadata_hostname(hostname):
+        log.warning("x_search.base_url_rejected", reason="metadata_hostname", base_url=candidate)
+        return DEFAULT_X_SEARCH_BASE_URL
+    try:
+        literal = ipaddress.ip_address(hostname.strip("[]"))
+    except ValueError:
+        literal = None
+    if literal is not None and _is_metadata_address(literal):
+        log.warning("x_search.base_url_rejected", reason="metadata_address", base_url=candidate)
         return DEFAULT_X_SEARCH_BASE_URL
     return candidate
 
@@ -134,7 +158,14 @@ def configure_x_search(config: Any | None = None) -> None:
 
     _active_enabled = bool(_get("enabled", True))
     _active_model = str(_get("model", DEFAULT_X_SEARCH_MODEL)).strip() or DEFAULT_X_SEARCH_MODEL
-    _active_base_url = _normalize_base_url(str(_get("base_url", DEFAULT_X_SEARCH_BASE_URL)))
+    if _active_enabled:
+        _active_base_url = _normalize_base_url(str(_get("base_url", DEFAULT_X_SEARCH_BASE_URL)))
+    else:
+        # Skip all validation while disabled: keep the configured string and
+        # validate it when the tool is enabled or first used (issue: gateway
+        # boot resolves the x_search host by DNS on the event loop).
+        raw = str(_get("base_url", DEFAULT_X_SEARCH_BASE_URL)).strip().rstrip("/")
+        _active_base_url = raw or DEFAULT_X_SEARCH_BASE_URL
     _active_api_key = str(_get("api_key", "")).strip()
     _active_api_key_env = (
         str(_get("api_key_env", DEFAULT_X_SEARCH_API_KEY_ENV)).strip()
