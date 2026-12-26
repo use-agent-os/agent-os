@@ -1003,9 +1003,14 @@ class TurnHarness:
 
         The stop cut the finalizer short (or never let it start) after the
         reply row was in, so the session totals would miss the turn's tokens
-        although the spend ledger has them. Within the stop budget, and only
-        when the finalizer did not begin the rollup itself (it may have
-        committed), so the tokens are counted at most once.
+        although the spend ledger has them. Only when the finalizer did not
+        begin the rollup itself (it may have committed), so the tokens are
+        counted at most once.
+
+        The stop waits for the rollup within its budget and no longer; a
+        rollup still running then (or a row whose commit is still under way)
+        is left to finish on its own rather than dropped, so a reply that is
+        in history is always in the totals too.
         """
         persistence, state, build_input = (
             run.reply_persistence,
@@ -1021,9 +1026,21 @@ class TurnHarness:
         ):
             return
         inp = build_input()
-        await persistence.bounded(
-            lambda: self.stages.turn_finalizer.rollup_totals(inp), what="totals_rollup"
-        )
+        session_key = run.request.session_key
+
+        async def roll_up() -> None:
+            if not await persistence.confirmed():
+                # The commit the store had begun when the stop gave up on
+                # waiting failed after all: the row is not there to count.
+                log.error(
+                    "turn_runner.kept_reply_not_stored",
+                    session_key=session_key,
+                    message_id=persistence.message_id,
+                )
+                return
+            await self.stages.turn_finalizer.rollup_totals(inp)
+
+        await persistence.settle(roll_up, what="totals_rollup")
 
     async def _on_cancelled(self, run: _TurnRun) -> None:
         """Keep what already streamed of a cancelled turn (the caller re-raises).
@@ -1040,12 +1057,18 @@ class TurnHarness:
         one identity for the reply row (stored at most once whatever path
         writes it) and one stop budget for the turn, so a slow or stuck store
         holds a stop for at most that budget and a second stop not at all.
+
+        When the budget ends with the write still running, the store decides
+        and the turn goes by it: a row the store had begun to commit is the
+        turn's reply (stored, counted), any other write is revoked and can
+        never land. A reply the turn had and could not store is reported on
+        the stop signal (``reply_lost``), so whoever ends the run can say so.
         """
         from agentos.engine.runtime import (
             _cancelled_partial_response_text,
             _fill_tool_use_inputs_from_record,
         )
-        from agentos.engine.turn_progress import stopped_by_shutdown
+        from agentos.engine.turn_progress import current_turn_stop_signal, stopped_by_shutdown
 
         runner, session_key = self._runner, run.request.session_key
         partial_text = "".join(run.final_text_parts).rstrip()
@@ -1106,6 +1129,10 @@ class TurnHarness:
                     runner._session_manager.append_message, "message_id"
                 ):
                     cancel_kwargs["message_id"] = persistence.message_id
+                    if accepts_keyword_arg(
+                        runner._session_manager.append_message, "write_token"
+                    ):
+                        cancel_kwargs["write_token"] = persistence.token
                 tool_calls = turn_segments if turn_segments else None
 
                 async def append_partial() -> bool:
@@ -1134,6 +1161,18 @@ class TurnHarness:
                 log.warning(
                     "turn_runner.cancelled_persist_failed", session_key=session_key, exc_info=True
                 )
+        # The turn is over: from here no write of its reply may land.
+        lost = persistence.close()
+        if lost and not shutdown and (partial_text or turn_segments or turn_artifacts):
+            log.warning(
+                "turn_runner.cancelled_reply_not_saved",
+                session_key=session_key,
+                message_id=persistence.message_id,
+                text_chars=len(partial_text),
+            )
+            signal = current_turn_stop_signal()
+            if signal is not None:
+                signal.reply_lost = True
         if not shutdown:
             await self._roll_up_stopped_totals(run)
         if run.turn_call_logger is not None:

@@ -50,6 +50,7 @@ from agentos.session.runtime_state import (
 )
 from agentos.session.storage import SessionStorage
 from agentos.session.tokenizer import estimate_tokens
+from agentos.session.turn_write import TurnWriteToken
 from agentos.session_messaging import envelope as peer_envelope
 
 
@@ -1252,6 +1253,7 @@ class SessionManager:
         replaces_message_id: str | None = None,
         message_id: str | None = None,
         idempotency_key: str | None = None,
+        write_token: TurnWriteToken | None = None,
     ) -> TranscriptEntry:
         """Append a message to the session transcript and touch updated_at.
 
@@ -1268,6 +1270,12 @@ class SessionManager:
         earlier attempt committed), nothing is written and the session is not
         touched again. A turn names its reply row this way, so however often
         and from wherever the reply is persisted, it is stored at most once.
+
+        *write_token* is the writing turn's permission to store the row
+        (:mod:`agentos.session.turn_write`). The store checks it inside the
+        insert's transaction: once the turn gave up on this write, the append
+        raises ``TurnWriteRefusedError`` and stores nothing, however late it
+        reaches the store.
         """
         session_key = canonicalize_session_key(session_key)
         node = await self._storage.get_session(session_key)
@@ -1312,6 +1320,8 @@ class SessionManager:
             store_kwargs["replaces_message_id"] = replaces_message_id
         if message_id:
             store_kwargs["if_absent"] = True
+        if write_token is not None:
+            store_kwargs["write_token"] = write_token
         inserted = await self._storage.append_transcript_entry(entry, **store_kwargs)
         if message_id and inserted is False:
             # An earlier attempt with this identity already stored the row

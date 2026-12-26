@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 import structlog
 
 from agentos import run_kinds
+from agentos.session.turn_write import TurnWriteToken
 
 if TYPE_CHECKING:
     from agentos.engine.turn_runner.outcome import StageOutcome
@@ -119,6 +120,10 @@ class TranscriptAppendPort(Protocol):
     attempt; an append with an identity the session already holds stores
     nothing and still reports ``True`` (the reply is stored).
 
+    *write_token* is the turn's permission to store the row, checked by the
+    store inside the insert's transaction: once the turn gave up on the
+    write, the append raises ``TurnWriteRefusedError`` and stores nothing.
+
     Exceptions propagate to the harness's terminal error handler -- no
     try/except wraps ``append_message``.
     """
@@ -136,6 +141,7 @@ class TranscriptAppendPort(Protocol):
         provider_messages: dict[str, Any] | None = None,
         replaces_message_id: str | None = None,
         message_id: str | None = None,
+        write_token: TurnWriteToken | None = None,
     ) -> bool: ...
 
 
@@ -416,33 +422,80 @@ class PersistedReply:
 _APPEND_CANCEL_GRACE_S = 5.0
 
 
+#: Work a stopped turn left running: the rest of an append whose row the
+#: store had begun to commit, a totals rollup that outlasted the stop budget.
+#: Held here so it is not garbage-collected half-way, and so its outcome is
+#: read (and logged) when it ends.
+_DETACHED: set[asyncio.Future[Any]] = set()
+
+
+def _detach(task: asyncio.Future[Any], *, what: str, message_id: str | None) -> None:
+    """Let *task* run to its end without its turn; log how it ended."""
+    if task.done():
+        if not task.cancelled():
+            task.exception()  # retrieved
+        return
+
+    def _ended(done: asyncio.Future[Any]) -> None:
+        _DETACHED.discard(done)
+        if done.cancelled():
+            return
+        exc = done.exception()
+        log.info(
+            "turn_runner.detached_write_ended",
+            step=what,
+            message_id=message_id,
+            error=type(exc).__name__ if exc is not None else None,
+        )
+
+    _DETACHED.add(task)
+    task.add_done_callback(_ended)
+
+
+async def settle_detached_writes() -> None:
+    """Wait for everything stopped turns left running (for a caller that needs
+    the store quiet, such as a test)."""
+    while _DETACHED:
+        await asyncio.wait(set(_DETACHED))
+
+
 class ReplyPersistence:
     """The one write of a turn's reply row, shared by every path that stores it.
 
     A turn stores its reply from the finalizer (the normal path) or, when a
     cancel cuts in, from the harness's cancel path (a finished reply the
     finalizer did not reach, or a stopped turn's partial). Both go through
-    one instance, which gives a stop two guarantees:
+    one instance, which gives a stop three guarantees:
 
     * At most once, by construction. The row's identity (:attr:`message_id`)
       is fixed before the first attempt and the store's append is idempotent
       on it (``SessionManager.append_message(message_id=...)``), so neither a
-      retry nor an abandoned attempt that committed anyway can leave a second
-      row. And only one attempt runs at a time: a later path waits on the
-      write already in flight instead of starting its own.
+      retry nor an attempt that committed anyway can leave a second row. And
+      only one attempt runs at a time: a later path waits on the write
+      already in flight instead of starting its own.
     * Bounded. Once a cancel reached the turn (:meth:`note_cancel`) the write
       has until ``_APPEND_CANCEL_GRACE_S`` after the stop -- one budget for
       the whole turn, whichever path waits -- and a further cancel ends the
-      wait at once. A write still running then is abandoned: the row is
-      absent or present once, and :attr:`stored` stays ``False`` so the turn
-      does not claim a reply it could not confirm.
+      wait at once.
+    * Never late, and never in doubt. A write still running when the wait
+      ends is settled through the turn's write :attr:`token`, which the
+      store checks inside the insert's transaction. Either the store had
+      begun committing the row -- it stays, :attr:`stored` is ``True`` and
+      the rest of the append is left to finish on its own -- or the token is
+      revoked, the store refuses the write whenever it gets to it, and
+      :attr:`stored` stays ``False`` for good. The turn's answer is the
+      store's answer, without waiting for the store.
     """
 
     def __init__(self, message_id: str | None = None) -> None:
         #: The reply row's identity (``None``: the store picks one, no
         #: idempotency -- test doubles and bare stage runs).
         self.message_id = message_id
-        #: The write finished within the bounds and reported the row stored.
+        #: The turn's permission to store the row. Revoked when the turn
+        #: gives up on the write; sealed by the store once it commits.
+        self.token = TurnWriteToken()
+        #: The row is stored: the write reported it, or the store had begun
+        #: its commit when the stop's wait ended.
         self.stored = False
         #: The finalizer began the session-totals rollup for this turn.
         self.totals_started = False
@@ -451,6 +504,7 @@ class ReplyPersistence:
         self._on_stored: Callable[[], None] | None = None
         self._deadline: float | None = None
         self._stopped = False
+        self._wanted = False
 
     @property
     def attempted(self) -> bool:
@@ -461,6 +515,15 @@ class ReplyPersistence:
     def cancelled(self) -> bool:
         """A cancel reached the turn: waits from now on are bounded."""
         return self._deadline is not None
+
+    @property
+    def lost(self) -> bool:
+        """The turn had a reply to store and ended without it.
+
+        Meaningful once the turn is over (:meth:`close`): the row is not in
+        the transcript and no write of it can land any more.
+        """
+        return self._wanted and not self.stored
 
     def remaining(self) -> float:
         """Seconds left of the stop budget (unbounded before any cancel)."""
@@ -504,6 +567,11 @@ class ReplyPersistence:
         """
         if self.stored:
             return True
+        if factory is not None:
+            self._wanted = True
+        if self.token.revoked:
+            # The turn gave up on the write: nothing may start or land now.
+            return False
         task = self._write
         if task is None or self._failed(task):
             factory = factory or self._factory
@@ -511,7 +579,7 @@ class ReplyPersistence:
                 return False
             task = self._start(factory, on_stored)
         if self.cancelled:
-            await self._wait(task)
+            await self._wait_for_write(task)
             return self._collect(task)
         try:
             await asyncio.shield(task)
@@ -519,21 +587,57 @@ class ReplyPersistence:
             if task.done() and task.cancelled():
                 raise
             self.note_cancel()
-            await self._wait(task)
+            await self._wait_for_write(task)
             self._collect(task)
             raise
         return self._collect(task)
 
-    async def bounded(self, factory: Callable[[], Awaitable[Any]], *, what: str) -> bool:
-        """Run another step of a cancelled turn within what is left of the budget."""
-        if self.remaining() <= 0:
-            return False
+    async def settle(self, factory: Callable[[], Awaitable[Any]], *, what: str) -> bool:
+        """Run a step of a cancelled turn that must not be dropped half-way.
+
+        The stop waits for it only within what is left of the budget. A
+        step still running then is neither skipped nor cancelled: it is left
+        to finish on its own, so what it accounts for (a stored reply's
+        usage) is counted exactly once whenever the store gets to it.
+        Returns whether it ended in time.
+        """
         task = asyncio.ensure_future(factory())
-        await self._wait(task, what=what)
-        if task.done() and not task.cancelled():
+        await self._wait(task)
+        if not task.done():
+            _detach(task, what=what, message_id=self.message_id)
+            return False
+        if not task.cancelled():
             task.exception()  # retrieved: the step logs its own failures
             return True
         return False
+
+    async def confirmed(self) -> bool:
+        """The row is durable. Waits, without a bound, for a commit under way.
+
+        For work detached from the turn (:meth:`settle`): the turn itself
+        goes by :attr:`stored`, which is already ``True`` while a commit the
+        store began is still running.
+        """
+        if not self.stored:
+            return False
+        task = self._write
+        if self.token.committed or task is None:
+            return True
+        if not task.done():
+            await asyncio.wait({task})
+        return self.token.committed or (
+            not task.cancelled() and task.exception() is None and bool(task.result())
+        )
+
+    def close(self) -> bool:
+        """The turn is over: no write of the reply may land from now on.
+
+        Revokes the token unless the row is stored (or the store has begun
+        committing it, which makes it stored). Returns :attr:`lost`.
+        """
+        if not self.stored and not self.token.revoke():
+            self._mark_stored()
+        return self.lost
 
     def _start(
         self, factory: Callable[[], Awaitable[bool]], on_stored: Callable[[], None] | None
@@ -548,7 +652,7 @@ class ReplyPersistence:
     def _failed(task: asyncio.Future[Any]) -> bool:
         return task.done() and not task.cancelled() and task.exception() is not None
 
-    async def _wait(self, task: asyncio.Future[Any], *, what: str = "reply_write") -> None:
+    async def _wait(self, task: asyncio.Future[Any]) -> None:
         """Wait for *task* until the budget runs out or another cancel arrives."""
         while not task.done():
             remaining = self.remaining()
@@ -559,18 +663,44 @@ class ReplyPersistence:
             except asyncio.CancelledError:
                 # The user insisted (a second stop): end the wait now.
                 self._stopped = True
-        if not task.done():
+
+    async def _wait_for_write(self, task: asyncio.Future[bool]) -> None:
+        """Wait for the reply write within the budget; settle it if it outlasts it."""
+        await self._wait(task)
+        if task.done():
+            return
+        if not self.token.revoke():
+            # The store had begun committing the row: it cannot be taken
+            # back, so it is the turn's reply. The rest of the append (the
+            # session touch) finishes on its own.
+            self._mark_stored()
+            _detach(task, what="reply_write", message_id=self.message_id)
+        elif self.token.in_store:
+            # Inside the store's transaction a cancel would cut the writer
+            # off from a statement the database thread still runs, and from
+            # the rollback that belongs to it. The store sees the revoked
+            # token before it commits and rolls back itself.
+            _detach(task, what="reply_write", message_id=self.message_id)
+        else:
             task.cancel()
-            log.warning(
-                "turn_runner.cancelled_write_abandoned",
-                step=what,
-                message_id=self.message_id,
-                second_stop=self._stopped,
-            )
+        log.warning(
+            "turn_runner.cancelled_write_abandoned",
+            step="reply_write",
+            message_id=self.message_id,
+            second_stop=self._stopped,
+            kept=self.stored,
+        )
+
+    def _mark_stored(self) -> None:
+        if self.stored:
+            return
+        self.stored = True
+        if self._on_stored is not None:
+            self._on_stored()
 
     def _collect(self, task: asyncio.Future[bool]) -> bool:
         if not task.done() or task.cancelled():
-            return False
+            return self.stored
         exc = task.exception()
         if exc is not None:
             log.warning(
@@ -578,11 +708,9 @@ class ReplyPersistence:
                 message_id=self.message_id,
                 error=str(exc),
             )
-            return False
-        if task.result() and not self.stored:
-            self.stored = True
-            if self._on_stored is not None:
-                self._on_stored()
+            return self.stored
+        if task.result():
+            self._mark_stored()
         return self.stored
 
 
@@ -616,7 +744,9 @@ class TurnFinalizerStage:
      call. Any exception there propagates to the harness's terminal error
      handler. A cancel does not interrupt the append half-way: it waits
      for the write within the stop budget (:class:`ReplyPersistence`),
-     reports it through ``on_transcript_appended``, then propagates. The
+     reports it through ``on_transcript_appended``, then propagates; a
+     write that outlasts the budget is kept or refused by the store, never
+     stored late. The
      memory-capture and totals-rollup ports each have their own
      log-and-continue try/except inside the stage body.
 
@@ -715,6 +845,7 @@ class TurnFinalizerStage:
             persistence = inp.reply_persistence or ReplyPersistence()
             if persistence.message_id is not None:
                 append_kwargs["message_id"] = persistence.message_id
+                append_kwargs["write_token"] = persistence.token
             port, session_key = self._transcript_append, inp.session_key
             turn_usage = _turn_usage_payload(inp.done_event, resolved_model=inp.resolved_model)
             tool_calls = turn_segments if turn_segments else None

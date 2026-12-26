@@ -26,6 +26,7 @@ from agentos.session.models import (
     SessionSummary,
     TranscriptEntry,
 )
+from agentos.session.turn_write import TurnWriteRefusedError, TurnWriteToken
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +51,13 @@ def _serialized_write[**P, R](
 
 class StaleEpochError(Exception):
     """Raised when a write is rejected because the session epoch has advanced."""
+
+
+def _turn_write_refusal(entry: TranscriptEntry) -> str:
+    return (
+        f"Write of {entry.role} row {entry.message_id} for {entry.session_key} "
+        "refused: its turn ended before the row was committed"
+    )
 
 
 #: ``agent_tasks.details`` key of a child run's report to its parent
@@ -2956,13 +2964,14 @@ class SessionStorage:
         expected_epoch: int | None = None,
         replaces_message_id: str | None = None,
         if_absent: bool = False,
+        write_token: TurnWriteToken | None = None,
     ) -> bool:
         """Insert *entry*; with *replaces_message_id*, swap that row out for it.
 
         The replaced row(s) of the same session are deleted in the same
         transaction as the insert, so a reader (or a crash) sees either the
         old row or the new one, never both and never neither. A refused
-        insert (stale epoch) rolls the delete back too.
+        insert (stale epoch, revoked token) rolls the delete back too.
 
         With *if_absent* the entry's ``message_id`` is its identity: when the
         session already holds a row with that id, nothing is inserted and
@@ -2970,7 +2979,65 @@ class SessionStorage:
         that cannot tell whether an earlier attempt committed, can append
         again without ever storing the row twice. Returns ``True`` when the
         row was inserted.
+
+        *write_token* is the writing turn's permission to store the row
+        (:mod:`agentos.session.turn_write`). It is checked when the
+        transaction begins and again right before the commit: a write whose
+        turn gave up on it meanwhile raises :class:`TurnWriteRefusedError`
+        and stores nothing, however late it gets here. Once the commit has
+        begun the token is sealed, and the turn can no longer revoke it.
         """
+        if write_token is None:
+            return await self._append_transcript_entry(
+                entry,
+                expected_epoch=expected_epoch,
+                replaces_message_id=replaces_message_id,
+                if_absent=if_absent,
+                write_token=None,
+            )
+        if not write_token.enter():
+            raise TurnWriteRefusedError(_turn_write_refusal(entry))
+        committed: bool | None = False
+        try:
+            inserted = await self._append_transcript_entry(
+                entry,
+                expected_epoch=expected_epoch,
+                replaces_message_id=replaces_message_id,
+                if_absent=if_absent,
+                write_token=write_token,
+            )
+            committed = True
+            return inserted
+        except asyncio.CancelledError:
+            # The writer was cancelled under a statement the database thread
+            # still runs: whether a commit landed is not known here.
+            committed = None
+            raise
+        finally:
+            write_token.leave(committed=committed)
+
+    async def _commit_turn_write(
+        self, entry: TranscriptEntry, write_token: TurnWriteToken | None
+    ) -> None:
+        """Commit an append, unless its turn gave up on it meanwhile.
+
+        Sealing and the commit call are not separated by an await, so a
+        revoke lands either before the seal (refused here, rolled back by
+        the caller) or after it (too late: the commit is under way).
+        """
+        if write_token is not None and not write_token.seal():
+            raise TurnWriteRefusedError(_turn_write_refusal(entry))
+        await self.conn.commit()
+
+    async def _append_transcript_entry(
+        self,
+        entry: TranscriptEntry,
+        *,
+        expected_epoch: int | None,
+        replaces_message_id: str | None,
+        if_absent: bool,
+        write_token: TurnWriteToken | None,
+    ) -> bool:
         entry.session_key = canonicalize_session_key(entry.session_key)
         data = entry.model_dump(exclude={"id"})
         cols = list(data.keys())
@@ -3017,7 +3084,7 @@ class SessionStorage:
                         f"Epoch mismatch for {entry.session_key}: "
                         f"expected {expected_epoch}, got {actual}"
                     )
-            await self.conn.commit()
+            await self._commit_turn_write(entry, write_token)
             return inserted > 0
 
         if expected_epoch is not None:
@@ -3051,11 +3118,11 @@ class SessionStorage:
                     f"Epoch mismatch for {entry.session_key}: "
                     f"expected {expected_epoch}, got {actual}"
                 )
-            await self.conn.commit()
+            await self._commit_turn_write(entry, write_token)
         else:
             sql = f"INSERT INTO transcript_entries ({', '.join(cols)}) VALUES ({placeholders})"
             await self.conn.execute(sql, values)
-            await self.conn.commit()
+            await self._commit_turn_write(entry, write_token)
         return True
 
     async def get_transcript(
