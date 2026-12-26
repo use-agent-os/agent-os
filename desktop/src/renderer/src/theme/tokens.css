@@ -500,6 +500,11 @@
   .mac-search input::placeholder {
     color: var(--dim);
   }
+  /* A field that draws its own clear button drops the engine's, so there is
+     one "x", not two. */
+  .mac-search[data-clear='own'] input::-webkit-search-cancel-button {
+    display: none;
+  }
 
   /* Session row: state glyph + title + age, with a "…" that surfaces on
      hover in the age's place. The glyph at the left is the row's state: a
