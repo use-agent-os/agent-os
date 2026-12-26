@@ -679,9 +679,28 @@ def _expand_env_vars(text: str) -> str:
         return text
 
 
+def _is_rooted_path_text(normalized: str) -> bool:
+    """Whether a ``/``-separated path text is rooted, on either platform.
+
+    ``/etc`` and a UNC ``//server/share`` are, and so is a Windows drive
+    path (``C:/Users/...``): home expansion on Windows produces the last
+    of these, so a check that only knew ``/`` read the expanded vault as
+    a relative word and prepended the working directory to it. A
+    drive-relative ``C:notes`` is not rooted -- it hangs off that
+    drive's own working directory.
+    """
+    return normalized.startswith("/") or (
+        len(normalized) > 2
+        and normalized[1] == ":"
+        and normalized[2] == "/"
+        and normalized[0].isascii()
+        and normalized[0].isalpha()
+    )
+
+
 def _looks_like_rooted_path_text(path: str) -> bool:
     normalized = str(path).strip().replace("\\", "/")
-    return normalized.startswith(("/", "~/")) and not normalized.startswith("//")
+    return _is_rooted_path_text(normalized) or normalized.startswith("~/")
 
 
 def _path_name(path: str) -> str:
@@ -1066,8 +1085,20 @@ def _working_directory_is_below_root(text: str, cwd: str | Path | None) -> bool:
     """
     if cwd is None:
         return False
-    base = str(cwd)
-    if not base.startswith("/") or not posixpath.normpath(base).strip("/"):
+    # The starting directory as the host spells it: ``/home/me/work`` on
+    # POSIX, ``C:\\Users\\me\\work`` on Windows, where ``$PWD`` holds the
+    # drive path and ``$PWD/dev`` is that directory's ``dev`` -- only a
+    # command started in a root itself (``/``, ``C:\\``, a bare UNC
+    # share) can make it ``/dev``.
+    base = str(cwd).replace("\\", "/")
+    if not _is_rooted_path_text(base):
+        return False
+    segments = [seg for seg in posixpath.normpath(base).split("/") if seg]
+    if segments and len(segments[0]) == 2 and segments[0][1] == ":":
+        segments = segments[1:]  # the drive letter is not a directory
+    elif base.startswith("//"):
+        segments = segments[2:]  # nor are a UNC server and its share
+    if not segments:
         return False
     if len(_PWD_NAME_RE.findall(text)) != len(_PWD_USE_RE.findall(text)):
         return False
@@ -1367,7 +1398,7 @@ def _glob_targets() -> list[tuple[list[str], str]]:
         entries = (*_home_prefixes(), *runtime_sensitive_prefixes())
         for entry in entries:
             for candidate in _comparison_path_candidates(entry):
-                if candidate.startswith("/") and os.path.lexists(candidate):
+                if _is_rooted_path_text(candidate) and os.path.lexists(candidate):
                     targets.append(([seg for seg in candidate.split("/") if seg], entry))
         return targets
 
@@ -1399,16 +1430,23 @@ def _pattern_reaches(pattern: list[str], target: list[str]) -> bool:
 
 def _absolute_text(word: str, base: Path | None) -> str | None:
     expanded = _expand_env_vars(word)
-    if expanded == "~" or expanded.startswith("~/"):
+    if expanded == "~" or expanded.startswith(("~/", "~\\")):
         home = _home()
         if home is None:
             return None
         expanded = str(home) + expanded[1:]
-    if not expanded.startswith("/"):
+    # ``/``-separated from here: on Windows the home expansion above is
+    # ``C:\\Users\\...``, which is rooted even though it does not start
+    # with ``/`` -- prepending *base* to it (or answering ``None`` with
+    # no base) is how ``cd ~/.agentos && cat wallets`` and a recursive
+    # read of ``~/.agentos`` slipped past the floor there.
+    normalized = expanded.replace("\\", "/")
+    if not _is_rooted_path_text(normalized):
         if base is None:
             return None
-        expanded = f"{base}/{expanded}"
-    return os.path.normpath(expanded).replace("\\", "/")
+        base_text = str(base).replace("\\", "/").rstrip("/")
+        normalized = f"{base_text}/{normalized}"
+    return posixpath.normpath(normalized)
 
 
 def _glob_config_copy_marker(segments: list[str]) -> str | None:
@@ -1426,8 +1464,8 @@ def _glob_config_copy_marker(segments: list[str]) -> str | None:
         parent, last = segments[:-1], segments[-1]
         for entry in _protected_config_files():
             for candidate in _comparison_path_candidates(entry):
-                if not candidate.startswith("/"):
-                    continue  # as in ``_glob_targets``: a shell glob is POSIX-rooted
+                if not _is_rooted_path_text(candidate):
+                    continue  # as in ``_glob_targets``: rooted spellings only
                 directory, _, name = candidate.rpartition("/")
                 wanted = [seg for seg in directory.split("/") if seg]
                 if len(wanted) != len(parent) or not all(
@@ -1458,7 +1496,9 @@ def _glob_marker(word: str, bases: list[Path]) -> str | None:
 def _glob_marker_uncached(word: str, bases: list[Path]) -> str | None:
     pattern_text = _UNEVALUATED_RE.sub("*", _expand_env_vars(word))
     anchors: list[Path | None] = (
-        [None] if pattern_text.startswith(("/", "~")) else list(bases) or [None]
+        [None]
+        if pattern_text.startswith("~") or _is_rooted_path_text(pattern_text.replace("\\", "/"))
+        else list(bases) or [None]
     )
     targets = _glob_targets()
     for base in anchors:
@@ -1596,7 +1636,7 @@ def _shell_marker(
             if marker is not None:
                 return marker
             continue
-        if word.startswith(("/", "~")):
+        if word.startswith("~") or _is_rooted_path_text(word.replace("\\", "/")):
             if word == literal:
                 continue  # absolute: the literal scan already saw it
             # An assignment spelled it (``A=~/.agentos; cp x $A/config.toml``);
@@ -1823,14 +1863,14 @@ def _recursive_protected_targets() -> list[tuple[str, str]]:
         targets: list[tuple[str, str]] = []
         for entry in entries:
             for candidate in _comparison_path_candidates(entry):
-                if candidate.startswith("/") and os.path.lexists(candidate):
+                if _is_rooted_path_text(candidate) and os.path.lexists(candidate):
                     targets.append((candidate.rstrip("/"), entry))
         # A config file's backup and staging copies (WAL-17) are the file as far
         # as the floor is concerned, and they outlive it: a backup left beside a
         # deleted config.toml still makes its directory's ancestors sensitive.
         for entry in _protected_config_files():
             for candidate in _comparison_path_candidates(entry):
-                if not candidate.startswith("/"):
+                if not _is_rooted_path_text(candidate):
                     continue
                 directory, _, name = candidate.rpartition("/")
                 try:
@@ -1990,7 +2030,11 @@ def _recursive_marker_for_command(
         if option_dir is not None:
             bases.append(Path(option_dir))
     for operand in operands:
-        anchors: list[Path | None] = [None] if operand.startswith(("/", "~")) else list(bases)
+        anchors: list[Path | None] = (
+            [None]
+            if operand.startswith("~") or _is_rooted_path_text(operand.replace("\\", "/"))
+            else list(bases)
+        )
         for anchor in anchors:
             marker = _ancestor_marker(_absolute_text(operand, anchor), targets)
             if marker is not None:

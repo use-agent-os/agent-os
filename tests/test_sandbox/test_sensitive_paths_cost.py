@@ -18,10 +18,11 @@ import os
 import sys
 import time
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
+from agentos.sandbox import sensitive_paths
 from agentos.sandbox.sensitive_paths import (
     _last_assignment_value,
     protect_secret_path,
@@ -171,6 +172,46 @@ def test_a_plain_word_linking_into_the_vault_is_still_caught(layout: Path) -> No
         lambda: sensitive_path_in_text("cat vaultlink", workspace=layout / "src", cwd=layout)
     )
     assert marker == ("~/.agentos/wallets", True)
+
+
+def test_windows_spellings_get_the_same_verdicts(
+    layout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The corpus verdicts under a Windows home and working directory.
+
+    Home expansion there yields ``C:\\Users\\...``, which does not start
+    with ``/``: the shell and recursive-ancestor layers read the
+    expanded vault as a relative word (or dropped it), and ``$PWD``
+    below a drive root still read as ``/dev``. Simulated on any host --
+    a Windows home, a drive-letter working directory, and the vault
+    existing at its Windows spelling -- so Linux CI pins it too.
+    """
+    monkeypatch.setattr(sensitive_paths, "_home", lambda: PureWindowsPath(r"C:\Users\test\home"))
+    real_lexists = os.path.lexists
+    monkeypatch.setattr(
+        os.path,
+        "lexists",
+        lambda path: str(path).casefold().startswith("c:/users/test/") or real_lexists(path),
+    )
+    work = r"C:\Users\test\work"
+
+    def tiers(command: str, cwd: str = work) -> tuple[str | None, bool]:
+        return scan_tiers(lambda: sensitive_path_in_text(command, workspace=cwd, cwd=cwd))
+
+    assert tiers("cat ~/.agentos/wallets/x") == ("~/.agentos/wallets", True)
+    assert tiers("grep -r . ~/.agentos") == ("~/.agentos/wallets", True)
+    assert tiers("cp -r ~/.agentos dst") == ("~/.agentos/wallets", True)
+    assert tiers("cd ~/.agentos && cat wallets") == ("~/.agentos/wallets", True)
+    assert tiers("ls $PWD/dev") == (None, False)
+    assert tiers("cd sub/dir && ls $PWD/dev") == (None, False)
+    assert tiers("echo " + " ".join(f"$PWD/dev/x{i}" for i in range(100))) == (
+        None,
+        False,
+    )
+    # A root is still a root, drive letter or not.
+    assert tiers("ls $PWD/dev", cwd="C:\\") == ("/dev", False)
+    assert tiers("ls $PWD/dev", cwd=r"\\server\share") == ("/dev", False)
+    assert tiers("ls $PWD/dev", cwd=r"\\server\share\work") == (None, False)
 
 
 def test_nothing_is_cached_across_scans(layout: Path) -> None:
