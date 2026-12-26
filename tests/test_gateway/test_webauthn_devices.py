@@ -983,6 +983,8 @@ def test_a_browser_session_reads_and_stops_and_signs_for_the_rest() -> None:
         "devices.pair.request",
         "devices.token.revoke",
         "devices.token.rotate",
+        # A node answers on a connection its device's key signed, never a session.
+        "node.invoke.result",
         "node.pair.approve",
         "plugins.call",
     }

@@ -62,7 +62,9 @@ CHANNEL_RPC_METHODS: frozenset[str] = frozenset(
     }
 )
 
-NODE_RPC_METHODS: frozenset[str] = frozenset({"skills.bins"})
+#: ``node.invoke.result`` is a node's alone: its answer to an invoke the
+#: gateway sent on that connection (``gateway.node_invoke``).
+NODE_RPC_METHODS: frozenset[str] = frozenset({"node.invoke.result", "skills.bins"})
 
 #: Everything a connection waiting to be paired may call.
 ENROLL_RPC_METHODS: frozenset[str] = frozenset({"devices.enroll.complete", "devices.pair.request"})

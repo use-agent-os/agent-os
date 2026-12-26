@@ -25,6 +25,41 @@ export type NodeApproval = {
   decidedAt: number | null
 }
 
+export type NodeInvokeParams = {
+  id: string
+  command: string
+  params?: Record<string, unknown> | null
+  timeoutMs?: number | null
+}
+
+/** A node's answer. ``result`` and ``error`` are the node's, passed on unread. */
+export type NodeInvokeResult = {
+  id: string
+  command: string
+  ok: boolean
+  result?: unknown
+  error?: NodeInvokeError | null
+  durationMs: number
+}
+
+/** What a node said went wrong. The node's own words: data, not a gateway code. */
+export type NodeInvokeError = {
+  code: string
+  message: string
+}
+
+/** What a node sends back for one ``node.invoke.request``. */
+export type NodeInvokeAnswer = {
+  invokeId: string
+  ok: boolean
+  result?: unknown
+  error?: NodeInvokeError | null
+}
+
+export type NodeInvokeAccepted = {
+  accepted: boolean
+}
+
 /** Params of a method that reads none (any object is accepted). */
 export type NoParams = Record<string, unknown>
 
@@ -62,6 +97,8 @@ export type NodeApprovalRemoved = {
 /** The methods `contract/methods/nodes.py` specifies. */
 export type NodesMethods = {
   'node.describe': { params: NodeId; result: OnlineNode }
+  'node.invoke': { params: NodeInvokeParams; result: NodeInvokeResult }
+  'node.invoke.result': { params: NodeInvokeAnswer; result: NodeInvokeAccepted }
   'node.list': { params: NoParams; result: NodeList }
   'node.pair.approve': { params: NodeApproveParams; result: OnlineNode }
   'node.pair.list': { params: NoParams; result: RecordedApprovals }

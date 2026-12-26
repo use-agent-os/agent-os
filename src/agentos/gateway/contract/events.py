@@ -87,6 +87,8 @@ FIXED_EVENTS: frozenset[str] = frozenset(
         "trading.trigger.fired",
         "trading.bracket.changed",
         "trading.integrity.alert",
+        # To one node's own connection: a command to run (``gateway.node_invoke``).
+        "node.invoke.request",
         # Channel-kind connections only (``agentos.channels.websocket``).
         "channel.message",
         "channel.edit",

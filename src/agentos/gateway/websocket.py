@@ -308,6 +308,7 @@ class WsConnection:
         """
         was_cut_off = self._cut_off
         self._cut_off = True
+        _end_node_invokes(self)
         if was_cut_off or last is None:
             return False
         if not self._queue_enabled or self._outbox is None or self._closing:
@@ -1187,6 +1188,7 @@ async def handle_ws_connection(
         # Download tickets are bound to this socket and die with it. Revoked
         # before the first await below so a cancelled handler cannot skip it.
         _revoke_download_grants(conn_id)
+        _end_node_invokes(conn)
         # Stop the writer FIRST, before tick_task.cancel() and before
         # registry.unregister. Otherwise an EventBridge.emit on another
         # coroutine could still hold a reference to this connection while
@@ -1247,6 +1249,15 @@ def _revoke_download_grants(conn_id: str) -> None:
     from agentos.gateway.download_grants import get_download_grants
 
     get_download_grants().revoke_connection(conn_id)
+
+
+def _end_node_invokes(conn: WsConnection) -> None:
+    """A node's connection is over: what it was asked to run gets no answer."""
+    if conn.node_declaration is None:
+        return
+    from agentos.gateway.node_invoke import get_node_invokes
+
+    get_node_invokes().fail_connection(conn.conn_id)
 
 
 def _transport_peer(ws: WebSocket) -> tuple[str, int] | None:
@@ -1992,6 +2003,9 @@ UNORDERED_METHODS: frozenset[str] = frozenset(
         "providers.probe",
         "onboarding.channel.probe",
         "trading.probe",
+        # Waits on another machine, up to minutes: as a barrier it would hold
+        # every later request on the operator's connection for as long.
+        "node.invoke",
     }
 )
 

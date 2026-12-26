@@ -41,6 +41,8 @@ def _approve(store: NodeApprovals, device_id: str = "dev-1", commands: tuple[str
         ("system.run", True),
         ("System.Run", True),
         ("screen.capture", True),
+        ("Clipboard.Read", True),
+        ("clipboard.write", False),
         ("camera", True),
         ("camera.snap", True),
         ("CAMERA.clip", True),
