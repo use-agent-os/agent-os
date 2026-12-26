@@ -192,7 +192,7 @@ TRADING_LEDGER_NAME = "trading.sqlite"
 TRADING_LEDGER_SIDECARS: tuple[str, ...] = ("-wal", "-shm", "-journal")
 
 
-def runtime_sensitive_prefixes() -> tuple[str, ...]:
+def _runtime_sensitive_prefixes_uncached() -> tuple[str, ...]:
     """AgentOS's own operator proof and config, wherever the state root really is.
 
     ``~/.agentos/wallets`` above is only the default layout. The vault and the
@@ -251,6 +251,11 @@ def runtime_sensitive_prefixes() -> tuple[str, ...]:
     return tuple(entries)
 
 
+def runtime_sensitive_prefixes() -> tuple[str, ...]:
+    """Memoized within one scan; see :func:`_memoized_scan`."""
+    return _memo(("runtime_prefixes",), _runtime_sensitive_prefixes_uncached)
+
+
 # ── two tiers ────────────────────────────────────────────────────────────────
 #
 # Everything above is a *secret*: the owner's permission mode decides whether a
@@ -283,17 +288,62 @@ def floor_only() -> Iterator[None]:
         _floor_only.reset(token)
 
 
+# ── one scan, one snapshot ───────────────────────────────────────────────────
+#
+# A single command scan asks the same questions for every word: where home
+# is, what the protected roots resolve to, whether a word was already judged.
+# Answering each from scratch -- resolving every protected root again for
+# every word -- cost ~1.8 ms a word, so a many-thousand-word line held the
+# event loop for seconds before any length cap could ask about it (#4456).
+#
+# The memo below lives for one top-level scan only. Within it the protected
+# roots, the environment and the filesystem are read as one snapshot, which
+# is what a verdict on one command line means anyway; a registration, an
+# environment change or a new symlink takes effect from the next scan, the
+# next tool call. Nothing is cached across scans, so no verdict can go stale
+# between commands. Tier-dependent answers are keyed by the active tier, so
+# the floor pass and the full pass of :func:`scan_tiers` share the answers
+# that do not depend on the tier and never each other's verdicts.
+
+_scan_cache: contextvars.ContextVar[dict[tuple[object, ...], object] | None] = (
+    contextvars.ContextVar("sensitive_paths_scan_cache", default=None)
+)
+
+
+@contextlib.contextmanager
+def _memoized_scan() -> Iterator[None]:
+    """Memoize within the outermost scan; nested scans reuse its snapshot."""
+    if _scan_cache.get() is not None:
+        yield
+        return
+    token = _scan_cache.set({})
+    try:
+        yield
+    finally:
+        _scan_cache.reset(token)
+
+
+def _memo[T](key: tuple[object, ...], compute: Callable[[], T]) -> T:
+    cache = _scan_cache.get()
+    if cache is None:
+        return compute()
+    if key not in cache:
+        cache[key] = compute()
+    return cache[key]  # type: ignore[return-value]
+
+
 def scan_tiers(scan: Callable[[], str | None]) -> tuple[str | None, bool]:
     """Run *scan* (any marker function here) and say which tier it hit.
 
     Returns ``(marker, on_floor)``. The floor is checked first and on its own,
     so a command naming both an SSH key and the vault reports the vault.
     """
-    with floor_only():
-        marker = scan()
-    if marker is not None:
-        return marker, True
-    return scan(), False
+    with _memoized_scan():
+        with floor_only():
+            marker = scan()
+        if marker is not None:
+            return marker, True
+        return scan(), False
 
 
 def _home_prefixes() -> tuple[str, ...]:
@@ -325,22 +375,29 @@ def _is_dotenv_secret_name(name: str) -> bool:
 
 
 def _all_sensitive_prefixes() -> tuple[str, ...]:
-    if _floor_only.get():
-        return (*_FLOOR_HOME_PREFIXES, *runtime_sensitive_prefixes())
-    return (*_SENSITIVE_PREFIXES, *runtime_sensitive_prefixes())
+    def compute() -> tuple[str, ...]:
+        if _floor_only.get():
+            return (*_FLOOR_HOME_PREFIXES, *runtime_sensitive_prefixes())
+        return (*_SENSITIVE_PREFIXES, *runtime_sensitive_prefixes())
+
+    return _memo(("all_prefixes", _floor_only.get()), compute)
 
 
 def _protected_config_files() -> list[str]:
     """The config files on the floor: the state root's and the active one."""
-    from agentos.paths import default_agentos_home
 
-    files: list[str] = []
-    try:
-        files.append(str(default_agentos_home() / "config.toml"))
-    except (OSError, RuntimeError):
-        pass
-    files.extend(sorted(_protected_config_paths - set(files)))
-    return files
+    def compute() -> tuple[str, ...]:
+        from agentos.paths import default_agentos_home
+
+        files: list[str] = []
+        try:
+            files.append(str(default_agentos_home() / "config.toml"))
+        except (OSError, RuntimeError):
+            pass
+        files.extend(sorted(_protected_config_paths - set(files)))
+        return tuple(files)
+
+    return list(_memo(("config_files",), compute))
 
 
 def _is_config_copy_name(leaf: str, name: str) -> bool:
@@ -360,15 +417,25 @@ def _is_config_copy_name(leaf: str, name: str) -> bool:
 
 
 def _config_copy_marker(candidates: list[str], *, fold: bool = False) -> str | None:
-    for entry in _protected_config_files():
-        for normalized in _comparison_path_candidates(entry):
-            if fold:
-                normalized = normalized.casefold()
-            directory, _, name = normalized.rpartition("/")
-            for expanded in candidates:
-                parent, _, leaf = expanded.rpartition("/")
-                if parent == directory and _is_config_copy_name(leaf, name):
-                    return entry
+    def compute() -> tuple[tuple[str, str, str], ...]:
+        forms: list[tuple[str, str, str]] = []
+        for entry in _protected_config_files():
+            for normalized in _comparison_path_candidates(entry):
+                if fold:
+                    normalized = normalized.casefold()
+                directory, _, name = normalized.rpartition("/")
+                forms.append((entry, directory, name))
+        return tuple(forms)
+
+    forms = _memo(("config_copy_forms", fold), compute)
+    parents = {expanded.rpartition("/")[0] for expanded in candidates}
+    if parents.isdisjoint(directory for _entry, directory, _name in forms):
+        return None
+    for entry, directory, name in forms:
+        for expanded in candidates:
+            parent, _, leaf = expanded.rpartition("/")
+            if parent == directory and _is_config_copy_name(leaf, name):
+                return entry
     return None
 
 
@@ -410,6 +477,11 @@ def floor_runtime_spec() -> dict[str, object] | None:
     """
     if _DISABLED:
         return None
+    with _memoized_scan():
+        return _floor_runtime_spec_uncached()
+
+
+def _floor_runtime_spec_uncached() -> dict[str, object] | None:
     with floor_only():
         entries = _all_sensitive_prefixes()
         suffixes = _active_suffixes()
@@ -473,6 +545,12 @@ _SENSITIVE_SUFFIXES: tuple[str, ...] = (
     *(f"/{name}" for name in _HOST_CREDENTIAL_FILES),
 )
 
+#: The file names the suffixes above end in, case-folded, for the leaf
+#: check's fast reject (:func:`_sensitive_leaf_marker`).
+_SUFFIX_LEAF_NAMES: frozenset[str] = frozenset(
+    suffix[1:].casefold() for suffix in _SENSITIVE_SUFFIXES
+)
+
 _WORKSPACE_PARENT_EXCEPTION_MARKERS: tuple[str, ...] = ("/root",)
 
 # Marker reported when a destructive intent targets the filesystem root. Root
@@ -530,10 +608,14 @@ def _expanduser(path: str | Path) -> Path:
 
 def _home() -> Path | None:
     """``Path.home()``, or ``None`` where the home directory is indeterminate."""
-    try:
-        return Path.home()
-    except (OSError, RuntimeError):
-        return None
+
+    def compute() -> Path | None:
+        try:
+            return Path.home()
+        except (OSError, RuntimeError):
+            return None
+
+    return _memo(("home",), compute)
 
 
 def _expand(path: str) -> str:
@@ -550,22 +632,32 @@ def _comparison_path(path: str) -> str:
 
 
 def _comparison_path_candidates(path: str) -> list[str]:
-    candidates = [_comparison_path(path)]
-    raw = str(path).strip().replace("\\", "/")
-    if raw:
-        candidates.append(raw.casefold() if os.name == "nt" else raw)
-    home = _home()
-    if raw.startswith("~/") and home is not None:
-        expanded_home = str(home).replace("\\", "/") + raw[1:]
-        candidates.append(expanded_home.casefold() if os.name == "nt" else expanded_home)
-    # ``%APPDATA%`` is ``~/AppData/Roaming`` by default but can be redirected
-    # (roaming profiles, folder redirection), so the ``~/AppData/Roaming/...``
-    # entries also match wherever it actually points.
-    appdata = os.environ.get("APPDATA")
-    if appdata and raw.casefold().startswith(_APPDATA_ROAMING + "/"):
-        expanded_appdata = appdata.replace("\\", "/").rstrip("/") + raw[len(_APPDATA_ROAMING) :]
-        candidates.append(expanded_appdata.casefold() if os.name == "nt" else expanded_appdata)
-    return list(dict.fromkeys(candidates))
+    """The spellings *path* is compared as; memoized within one scan.
+
+    This is the expensive step -- it resolves the path -- and the protected
+    roots go through it too, so without the memo every word of a command
+    re-resolved every root.
+    """
+
+    def compute() -> tuple[str, ...]:
+        candidates = [_comparison_path(path)]
+        raw = str(path).strip().replace("\\", "/")
+        if raw:
+            candidates.append(raw.casefold() if os.name == "nt" else raw)
+        home = _home()
+        if raw.startswith("~/") and home is not None:
+            expanded_home = str(home).replace("\\", "/") + raw[1:]
+            candidates.append(expanded_home.casefold() if os.name == "nt" else expanded_home)
+        # ``%APPDATA%`` is ``~/AppData/Roaming`` by default but can be redirected
+        # (roaming profiles, folder redirection), so the ``~/AppData/Roaming/...``
+        # entries also match wherever it actually points.
+        appdata = os.environ.get("APPDATA")
+        if appdata and raw.casefold().startswith(_APPDATA_ROAMING + "/"):
+            expanded_appdata = appdata.replace("\\", "/").rstrip("/") + raw[len(_APPDATA_ROAMING) :]
+            candidates.append(expanded_appdata.casefold() if os.name == "nt" else expanded_appdata)
+        return tuple(dict.fromkeys(candidates))
+
+    return list(_memo(("candidates", path), compute))
 
 
 def _expand_env_vars(text: str) -> str:
@@ -646,6 +738,11 @@ def is_sensitive_path(path: str) -> str | None:
 
     Honors :data:`_DISABLED` (env var ``AGENTOS_SENSITIVE_PATHS_DISABLED``).
     """
+    with _memoized_scan():
+        return _is_sensitive_path_uncached(path)
+
+
+def _is_sensitive_path_uncached(path: str) -> str | None:
     if _DISABLED:
         return None
     if not path:
@@ -673,68 +770,130 @@ def is_sensitive_path(path: str) -> str | None:
     return None
 
 
+def _listed_prefix_forms(
+    fold: bool,
+) -> tuple[tuple[tuple[str, str], ...], frozenset[str], tuple[str, ...]]:
+    """Protected roots as ``(prefix, form)`` pairs, plus fast-reject shapes.
+
+    Precomputed once per scan: the roots do not move between words of one
+    command, and rebuilding their spellings per word was the cost #4456
+    reports. The set and the ``form + "/"`` tuple let a benign candidate
+    be rejected by C-level ``startswith`` over every root at once; a hit
+    still walks the pairs in order, so the marker reported is the first
+    matching prefix exactly as before.
+    """
+
+    def compute() -> tuple[tuple[tuple[str, str], ...], frozenset[str], tuple[str, ...]]:
+        pairs: list[tuple[str, str]] = []
+        for prefix in _all_sensitive_prefixes():
+            for normalized in _comparison_path_candidates(prefix):
+                if fold:
+                    normalized = normalized.casefold()
+                pairs.append((prefix, normalized))
+        forms = frozenset(form for _prefix, form in pairs)
+        return tuple(pairs), forms, tuple(f"{form}/" for form in forms)
+
+    return _memo(("listed_prefix_forms", _floor_only.get(), fold), compute)
+
+
 def _listed_path_marker(candidates: list[str], *, fold: bool) -> str | None:
     """The listed prefix, config copy or name tail *candidates* match.
 
     With *fold* both sides are compared without regard to letter case (the
     candidates arrive folded): ``~/.AGENTOS/wallets`` on a macOS volume.
     """
-    for prefix in _all_sensitive_prefixes():
-        for expanded in candidates:
-            for normalized in _comparison_path_candidates(prefix):
-                if fold:
-                    normalized = normalized.casefold()
-                if expanded == normalized or expanded.startswith(normalized + "/"):
-                    return prefix
+    pairs, forms, form_prefixes = _listed_prefix_forms(fold)
+    if any(expanded in forms or expanded.startswith(form_prefixes) for expanded in candidates):
+        for prefix, normalized in pairs:
+            if any(
+                expanded == normalized or expanded.startswith(normalized + "/")
+                for expanded in candidates
+            ):
+                return prefix
     config_copy = _config_copy_marker(candidates, fold=fold)
     if config_copy is not None:
         return config_copy
-    for suffix in _active_suffixes():
-        normalized_suffix = suffix.replace("\\", "/")
-        if fold or os.name == "nt":
-            normalized_suffix = normalized_suffix.casefold()
-        if any(expanded.endswith(normalized_suffix) for expanded in candidates):
-            return suffix
+    suffixes = tuple(
+        suffix.replace("\\", "/").casefold()
+        if fold or os.name == "nt"
+        else suffix.replace("\\", "/")
+        for suffix in _active_suffixes()
+    )
+    if any(expanded.endswith(suffixes) for expanded in candidates):
+        for suffix, normalized_suffix in zip(_active_suffixes(), suffixes, strict=True):
+            if any(expanded.endswith(normalized_suffix) for expanded in candidates):
+                return suffix
     return None
 
 
 def _workspace_contains(path: str, workspace: str | Path | None) -> bool:
     if workspace is None:
         return False
-    try:
-        candidate = Path(path).expanduser().resolve(strict=False)
-        root = Path(workspace).expanduser().resolve(strict=False)
-        candidate.relative_to(root)
-        return True
-    except (OSError, RuntimeError, ValueError):
-        pass
-    candidate_paths = _comparison_path_candidates(str(path))
-    workspace_paths = _comparison_path_candidates(str(workspace))
-    return any(
-        _path_contains(candidate, root) for candidate in candidate_paths for root in workspace_paths
-    )
+
+    def compute() -> bool:
+        try:
+            candidate = Path(path).expanduser().resolve(strict=False)
+            root = Path(workspace).expanduser().resolve(strict=False)
+            candidate.relative_to(root)
+            return True
+        except (OSError, RuntimeError, ValueError):
+            pass
+        candidate_paths = _comparison_path_candidates(str(path))
+        workspace_paths = _comparison_path_candidates(str(workspace))
+        return any(
+            _path_contains(candidate, root)
+            for candidate in candidate_paths
+            for root in workspace_paths
+        )
+
+    return _memo(("workspace_contains", path, str(workspace)), compute)
 
 
 def _workspace_nested_under_marker(workspace: str | Path | None, marker: str) -> bool:
     if workspace is None or marker not in _WORKSPACE_PARENT_EXCEPTION_MARKERS:
         return False
-    try:
-        root = Path(workspace).expanduser().resolve(strict=False)
-        marker_root = Path(marker).expanduser().resolve(strict=False)
-        if root == marker_root:
-            return False
-        root.relative_to(marker_root)
-        return True
-    except (OSError, RuntimeError, ValueError):
-        pass
-    for workspace_text in _comparison_path_candidates(str(workspace)):
-        for marker_text in _comparison_path_candidates(marker):
-            if workspace_text != marker_text and _path_contains(workspace_text, marker_text):
-                return True
-    return False
+
+    def compute() -> bool:
+        try:
+            root = Path(workspace).expanduser().resolve(strict=False)
+            marker_root = Path(marker).expanduser().resolve(strict=False)
+            if root == marker_root:
+                return False
+            root.relative_to(marker_root)
+            return True
+        except (OSError, RuntimeError, ValueError):
+            pass
+        for workspace_text in _comparison_path_candidates(str(workspace)):
+            for marker_text in _comparison_path_candidates(marker):
+                if workspace_text != marker_text and _path_contains(workspace_text, marker_text):
+                    return True
+        return False
+
+    return _memo(("workspace_nested", str(workspace), marker), compute)
 
 
 def _sensitive_leaf_marker(path: str) -> str | None:
+    # Fast reject for the ordinary word. A leaf marker can only come from a
+    # candidate spelling ending in a suffix name or a dotenv name, and every
+    # spelling of *path* -- as written, home-expanded, resolved -- ends in
+    # the same final segment unless that segment is ``.``/``..``, a ``~``
+    # expansion, a drive-relative name, or a symbolic link whose target is
+    # named differently (``notes`` -> ``unlock.key``). Those take the full
+    # check below; everything else is decided by the segment alone, without
+    # resolving the word. A trailing slash is stripped before the link test,
+    # because ``islink("notes/")`` follows the link it should report.
+    normalized = str(path).strip().replace("\\", "/").rstrip("/")
+    leaf = normalized.rpartition("/")[2]
+    if (
+        leaf
+        and leaf not in {".", ".."}
+        and ":" not in leaf
+        and not normalized.startswith("~")
+        and leaf.casefold() not in _SUFFIX_LEAF_NAMES
+        and not _is_dotenv_secret_name(leaf.lower())
+        and not os.path.islink(str(path).strip().rstrip("/\\"))
+    ):
+        return None
     candidates = _comparison_path_candidates(path)
     fold = os.name == "nt" or _CASE_INSENSITIVE_HOST
     if _CASE_INSENSITIVE_HOST:
@@ -762,7 +921,33 @@ def sensitive_path_marker(
     make that configured workspace unusable, but credential-like leaf files
     such as ``.env`` and private-key names remain blocked.
     """
+    # The ordinary word of a long command: no variable, separator or drive
+    # to expand, not a credential name, not a link to one. The full check
+    # below routes it to the leaf marker, whose fast reject answers None
+    # for exactly these words; answering here skips the path machinery a
+    # many-thousand-word line would otherwise pay per word.
+    if (
+        path
+        and path == path.strip()
+        and path not in {".", ".."}
+        and not any(char in path for char in "$%~\\/:")
+        and path.casefold() not in _SUFFIX_LEAF_NAMES
+        and not _is_dotenv_secret_name(path.lower())
+        and not os.path.islink(path)
+    ):
+        return None
+    with _memoized_scan():
+        return _memo(
+            ("marker", path, str(workspace) if workspace is not None else None, _floor_only.get()),
+            lambda: _sensitive_path_marker_uncached(path, workspace=workspace),
+        )
 
+
+def _sensitive_path_marker_uncached(
+    path: str,
+    *,
+    workspace: str | Path | None = None,
+) -> str | None:
     # Expand first: `$HOME/.ssh` is a relative-looking token that the shell
     # turns into an absolute sensitive path, and the narrow leaf-marker
     # fallback below would be the only check it ever faced.
@@ -785,11 +970,74 @@ def sensitive_path_marker(
     return marker
 
 
-#: A ``$NAME`` / ``${NAME}`` reference (closing quote allowed) ending where a
-#: rooted-path match starts.
-_PARAM_BEFORE_RE = re.compile(
-    r"(?:\$\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)\}|\$(?P<bare>[A-Za-z_][A-Za-z0-9_]*))[\"']?$"
-)
+def _param_before(text: str, start: int) -> tuple[str, int] | None:
+    """The ``$NAME`` / ``${NAME}`` reference ending where a match starts.
+
+    Returns ``(name, index of the ``$``)``, a closing quote allowed after
+    the reference. Read backwards from *start* -- the reference must end
+    there (or just before a newline there, where a ``$``-anchored regex
+    would also end) -- instead of searching the whole prefix for every
+    rooted-path match, which is quadratic on a line naming ``$PWD/…``
+    or ``$VAR/…`` thousands of times.
+    """
+    end = start
+    if end > 0 and text[end - 1] == "\n":
+        end -= 1
+    if end > 0 and text[end - 1] in "\"'":
+        end -= 1
+    if end == 0:
+        return None
+    braced = text[end - 1] == "}"
+    name_end = end - 1 if braced else end
+    index = name_end
+    while (
+        index > 0
+        and text[index - 1].isascii()
+        and (text[index - 1].isalnum() or text[index - 1] == "_")
+    ):
+        index -= 1
+    name = text[index:name_end]
+    if not name or not (name[0].isascii() and (name[0].isalpha() or name[0] == "_")):
+        return None
+    if braced:
+        if index >= 2 and text[index - 2] == "$" and text[index - 1] == "{":
+            return name, index - 2
+        return None
+    if index >= 1 and text[index - 1] == "$":
+        return name, index - 1
+    return None
+
+
+_ASSIGNMENT_VALUE_RE = re.compile(r"[^\s;&|)]*")
+_ASSIGNMENT_SEPARATOR_RE = re.compile(r"[\s;&|(]")
+
+
+def _last_assignment_value(text: str, name: str, before: int) -> str | None:
+    """The value of the last ``name=…`` assignment starting before *before*.
+
+    The same assignment a ``findall`` of ``(?:^|[\\s;&|(])name=([^\\s;&|)]*)``
+    over ``text[:before]`` would report last, found from the occurrences of
+    ``name=`` instead of rescanning the whole prefix for every rooted-path
+    match -- on a line of many ``$VAR/path`` words that rescan is
+    quadratic. Occurrences are few where the prefix is long, and replaying
+    the forward scan over just them -- an occurrence counts only at a
+    separator the previous match did not consume, which is how a ``(``
+    inside an earlier value (``R=re(R=l``) hides the inner assignment --
+    lands on the same last assignment.
+    """
+    needle = f"{name}="
+    last: str | None = None
+    consumed_until = 0
+    index = text.find(needle, 0, before)
+    while index != -1:
+        if index == 0 or _ASSIGNMENT_SEPARATOR_RE.match(text[index - 1]):
+            match_start = index - 1 if index else 0
+            if match_start >= consumed_until:
+                value = _ASSIGNMENT_VALUE_RE.match(text, index + len(needle), before)
+                last = value.group(0) if value is not None else ""
+                consumed_until = value.end() if value is not None else index + len(needle)
+        index = text.find(needle, index + 1, before)
+    return last
 
 
 #: ``PWD`` as a name of its own, and the two ways a command reads it whole.
@@ -851,17 +1099,21 @@ def _continues_a_path(text: str, start: int, cwd: str | Path | None = None) -> b
     """
     if start == 0:
         return False
-    param = _PARAM_BEFORE_RE.search(text, 0, start)
+    param = _param_before(text, start)
     if param is not None:
-        name = param.group("braced") or param.group("bare")
-        before = text[: param.start()]
-        assignments = re.findall(rf"(?:^|[\s;&|(]){name}=([^\s;&|)]*)", before)
-        if not assignments and name == "PWD":
-            return _working_directory_is_below_root(text, cwd)
-        if not assignments:
+        name, param_start = param
+        assigned = _last_assignment_value(text, name, param_start)
+        if assigned is None and name == "PWD":
+            # Memoized: a long line may name ``$PWD/…`` many times, and
+            # this reads the whole line each time it is asked.
+            return _memo(
+                ("below_root", text, str(cwd) if cwd is not None else None),
+                lambda: _working_directory_is_below_root(text, cwd),
+            )
+        if assigned is None:
             return False
         # ``R=`` and ``R=/`` make ``$R/dev`` the rooted ``/dev`` (or ``//dev``).
-        value = assignments[-1].strip("'\"")
+        value = assigned.strip("'\"")
         return bool(value) and (value[-1].isalnum() or value[-1] in "._-")
     segment_start = start
     while segment_start > 0 and text[segment_start - 1] not in _TOKEN_EDGE_CHARS + "/=:@":
@@ -872,6 +1124,16 @@ def _continues_a_path(text: str, start: int, cwd: str | Path | None = None) -> b
     return all(char.isalnum() or char in "._-" for char in segment)
 
 
+def _shlex_split(text: str) -> tuple[str, ...]:
+    def compute() -> tuple[str, ...]:
+        try:
+            return tuple(shlex.split(text))
+        except ValueError:
+            return tuple(text.split())
+
+    return _memo(("shlex_split", text), compute)
+
+
 def _scan_text_for_marker(
     text: str,
     *,
@@ -880,10 +1142,7 @@ def _scan_text_for_marker(
 ) -> str | None:
     candidates: list[str] = []
     with_context: list[tuple[str, int]] = []
-    try:
-        candidates.extend(shlex.split(text))
-    except ValueError:
-        candidates.extend(text.split())
+    candidates.extend(_shlex_split(text))
     candidates.extend(text.split())
     with_context.extend(
         (match.group(0), match.start()) for match in _ABSOLUTE_OR_TILDE_PATH_RE.finditer(text)
@@ -892,12 +1151,17 @@ def _scan_text_for_marker(
         (match.group("path"), match.start("path")) for match in _DOTENV_LITERAL_RE.finditer(text)
     )
 
+    # The shlex and plain splits name most words twice; a word already
+    # judged in this scan cannot change the first marker, so judge each
+    # distinct candidate once, in first-seen order.
+    seen: set[str] = set()
     for raw in candidates:
         if "://" in raw:
             continue
         candidate = raw.strip(_TOKEN_EDGE_CHARS)
-        if not candidate:
+        if not candidate or candidate in seen:
             continue
+        seen.add(candidate)
         marker = sensitive_path_marker(candidate, workspace=workspace)
         if marker is not None:
             return marker
@@ -933,14 +1197,22 @@ def sensitive_path_in_text(
 
     Honors :data:`_DISABLED` (env var ``AGENTOS_SENSITIVE_PATHS_DISABLED``).
     """
-    text = _without_search_patterns(text)
-    marker = _literal_marker_in_text(text, workspace=workspace, cwd=cwd)
-    if marker is not None or _DISABLED or not text:
-        return marker
-    marker = _shell_marker(text, workspace=workspace, cwd=cwd)
-    if marker is not None:
-        return marker
-    return _recursive_ancestor_marker(text, workspace=workspace, cwd=cwd)
+    with _memoized_scan():
+        # The inert-pattern spelling is what every layer below scans, as
+        # before; memoized so the floor and full passes of one scan (and
+        # a long line) pay the substitution once.
+        original = text
+        text = _memo(
+            ("without_search_patterns", original),
+            lambda: _without_search_patterns(original),
+        )
+        marker = _literal_marker_in_text(text, workspace=workspace, cwd=cwd)
+        if marker is not None or _DISABLED or not text:
+            return marker
+        marker = _shell_marker(text, workspace=workspace, cwd=cwd)
+        if marker is not None:
+            return marker
+        return _recursive_ancestor_marker(text, workspace=workspace, cwd=cwd)
 
 
 #: ``grep``, at the start of a command, flags that take no value, then one
@@ -1055,12 +1327,22 @@ _GLOB_NAME_MIN_LITERALS = 6
 
 
 def _shell_words(text: str) -> list[str]:
-    try:
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        return list(lexer)
-    except ValueError:
-        return text.split()
+    """The shell's words for *text*; memoized within one scan.
+
+    The literal, shell and recursive-ancestor layers each parse the same
+    line, in both tiers, and ``shlex`` is the slowest part of a long line
+    once the per-word checks are cheap.
+    """
+
+    def compute() -> tuple[str, ...]:
+        try:
+            lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            return tuple(lexer)
+        except ValueError:
+            return tuple(text.split())
+
+    return list(_memo(("shell_words", text), compute))
 
 
 def _expand_assignments(word: str, assigned: dict[str, str]) -> str:
@@ -1079,13 +1361,17 @@ def _glob_targets() -> list[tuple[list[str], str]]:
     ``ls /*`` stays an ordinary command. A glob only ever expands to paths
     that exist, so a location that does not is not a target.
     """
-    targets: list[tuple[list[str], str]] = []
-    entries = (*_home_prefixes(), *runtime_sensitive_prefixes())
-    for entry in entries:
-        for candidate in _comparison_path_candidates(entry):
-            if candidate.startswith("/") and os.path.lexists(candidate):
-                targets.append(([seg for seg in candidate.split("/") if seg], entry))
-    return targets
+
+    def compute() -> list[tuple[list[str], str]]:
+        targets: list[tuple[list[str], str]] = []
+        entries = (*_home_prefixes(), *runtime_sensitive_prefixes())
+        for entry in entries:
+            for candidate in _comparison_path_candidates(entry):
+                if candidate.startswith("/") and os.path.lexists(candidate):
+                    targets.append(([seg for seg in candidate.split("/") if seg], entry))
+        return targets
+
+    return _memo(("glob_targets", _floor_only.get()), compute)
 
 
 def _segment_matches(pattern: str, name: str) -> bool:
@@ -1135,30 +1421,41 @@ def _glob_config_copy_marker(segments: list[str]) -> str | None:
     """
     if not segments:
         return None
-    parent, last = segments[:-1], segments[-1]
-    for entry in _protected_config_files():
-        for candidate in _comparison_path_candidates(entry):
-            if not candidate.startswith("/"):
-                continue  # as in ``_glob_targets``: a shell glob is POSIX-rooted
-            directory, _, name = candidate.rpartition("/")
-            wanted = [seg for seg in directory.split("/") if seg]
-            if len(wanted) != len(parent) or not all(
-                _segment_matches(pattern, actual)
-                for pattern, actual in zip(parent, wanted, strict=True)
-            ):
-                continue
-            try:
-                leaves = os.listdir(directory or "/")
-            except OSError:
-                continue
-            for leaf in leaves:
-                folded = leaf.casefold() if os.name == "nt" else leaf
-                if _is_config_copy_name(folded, name) and _segment_matches(last, leaf):
-                    return entry
-    return None
+
+    def compute() -> str | None:
+        parent, last = segments[:-1], segments[-1]
+        for entry in _protected_config_files():
+            for candidate in _comparison_path_candidates(entry):
+                if not candidate.startswith("/"):
+                    continue  # as in ``_glob_targets``: a shell glob is POSIX-rooted
+                directory, _, name = candidate.rpartition("/")
+                wanted = [seg for seg in directory.split("/") if seg]
+                if len(wanted) != len(parent) or not all(
+                    _segment_matches(pattern, actual)
+                    for pattern, actual in zip(parent, wanted, strict=True)
+                ):
+                    continue
+                try:
+                    leaves = os.listdir(directory or "/")
+                except OSError:
+                    continue
+                for leaf in leaves:
+                    folded = leaf.casefold() if os.name == "nt" else leaf
+                    if _is_config_copy_name(folded, name) and _segment_matches(last, leaf):
+                        return entry
+        return None
+
+    return _memo(("glob_config_copy", tuple(segments)), compute)
 
 
 def _glob_marker(word: str, bases: list[Path]) -> str | None:
+    return _memo(
+        ("glob_marker", word, tuple(str(base) for base in bases), _floor_only.get()),
+        lambda: _glob_marker_uncached(word, bases),
+    )
+
+
+def _glob_marker_uncached(word: str, bases: list[Path]) -> str | None:
     pattern_text = _UNEVALUATED_RE.sub("*", _expand_env_vars(word))
     anchors: list[Path | None] = (
         [None] if pattern_text.startswith(("/", "~")) else list(bases) or [None]
@@ -1187,11 +1484,56 @@ def _glob_marker(word: str, bases: list[Path]) -> str | None:
 def _within(path: Path, root: Path | None) -> bool:
     if root is None:
         return False
-    try:
-        path.resolve(strict=False).relative_to(root.resolve(strict=False))
-    except (OSError, RuntimeError, ValueError):
-        return False
-    return True
+
+    def compute() -> bool:
+        try:
+            path.resolve(strict=False).relative_to(root.resolve(strict=False))
+        except (OSError, RuntimeError, ValueError):
+            return False
+        return True
+
+    return _memo(("within", str(path), str(root)), compute)
+
+
+def _is_glob_or_unevaluated(word: str) -> bool:
+    """Whether *word* carries a glob or a substitution the shell expands."""
+    if not _GLOB_CHARS.isdisjoint(word):
+        return True
+    return ("$" in word or "`" in word) and _UNEVALUATED_RE.search(word) is not None
+
+
+def _base_reach(base: Path) -> tuple[bool, frozenset[str]]:
+    """What a plain relative word under *base* could reach, precomputed.
+
+    ``(inside, children)``: whether *base* itself sits inside a protected
+    root, and the first segment of every protected root directly below
+    it. A plain word -- one segment, no variable -- resolved against
+    *base* can only match a protected prefix when the base is inside one
+    or the word names the next segment of one (``wallets`` under
+    ``~/.agentos``); the leaf-name, config-copy and link cases are the
+    caller's to exclude. The ``/root/.ssh`` spelling the prefix scan
+    reports wherever it appears makes ``.ssh`` a child of any ``root``.
+    """
+
+    def compute() -> tuple[bool, frozenset[str]]:
+        # Folded on every host: over-approximating reach only costs the
+        # full check, while a case-insensitive volume must not slip past.
+        base_forms = [form.casefold() for form in _comparison_path_candidates(str(base))]
+        inside = False
+        children: set[str] = set()
+        pairs, _forms, _prefixes = _listed_prefix_forms(fold=True)
+        for _prefix, form in pairs:
+            for base_form in base_forms:
+                root = base_form.rstrip("/")
+                if root == form or root.startswith(form + "/"):
+                    inside = True
+                elif form.startswith(root + "/"):
+                    children.add(form[len(root) + 1 :].split("/")[0].casefold())
+        if any(form.rstrip("/").casefold().endswith("/root") for form in base_forms):
+            children.add(".ssh")
+        return inside, frozenset(children)
+
+    return _memo(("base_reach", str(base), _floor_only.get()), compute)
 
 
 def _shell_marker(
@@ -1211,7 +1553,7 @@ def _shell_marker(
     # (``A=~/.agentos; B=$A/config.toml``).
     assigned: dict[str, str] = {}
     for word in words:
-        match = _ASSIGNMENT_RE.match(word)
+        match = _ASSIGNMENT_RE.match(word) if "=" in word else None
         if match is not None:
             assigned[match.group(1)] = _expand_assignments(match.group(2), assigned)
     literal_words = words
@@ -1229,7 +1571,7 @@ def _shell_marker(
         absolute = _absolute_text(target, current)
         if absolute is None:
             continue
-        if any(char in _GLOB_CHARS for char in target) or _UNEVALUATED_RE.search(target):
+        if _is_glob_or_unevaluated(target):
             marker = _glob_marker(target, [current] if current is not None else [])
         else:
             marker = sensitive_path_marker(absolute, workspace=workspace)
@@ -1237,6 +1579,8 @@ def _shell_marker(
             return marker
         current = Path(absolute)
         bases.append(current)
+    bases = list(dict.fromkeys(bases))
+    outside_bases = [base for base in bases if not _within(base, workspace_root)]
 
     for literal, word in zip(literal_words, words, strict=True):
         if (
@@ -1244,10 +1588,10 @@ def _shell_marker(
             or word in _SHELL_OPERATORS
             or word.startswith("-")
             or "://" in word
-            or _ASSIGNMENT_RE.match(word)
+            or ("=" in word and _ASSIGNMENT_RE.match(word))
         ):
             continue
-        if any(char in _GLOB_CHARS for char in word) or _UNEVALUATED_RE.search(word):
+        if _is_glob_or_unevaluated(word):
             marker = _glob_marker(word, bases)
             if marker is not None:
                 return marker
@@ -1271,9 +1615,25 @@ def _shell_marker(
         # out of it with ``..``; only those are resolved, so ordinary words in
         # an ordinary command are never read as paths.
         climbs = ".." in word.replace("\\", "/").split("/")
-        for base in bases:
-            if not climbs and _within(base, workspace_root):
-                continue
+        # A plain word resolved against a base outside the workspace is
+        # the many-thousand-word case: skip the bases it cannot reach a
+        # protected root from (:func:`_base_reach`), unless it is itself
+        # a credential name, a config-copy name or a link to one.
+        plain = (
+            not climbs
+            and word not in {".", ".."}
+            and not any(char in word for char in "/\\$%:")
+            and word.casefold() not in _SUFFIX_LEAF_NAMES
+            and not _is_dotenv_secret_name(word.lower())
+            and ".backup." not in word.casefold()
+            and not (word.startswith(".") and word.casefold().endswith(".tmp"))
+        )
+        for base in bases if climbs else outside_bases:
+            if plain:
+                inside, children = _base_reach(base)
+                if not inside and word.casefold() not in children:
+                    if not os.path.islink(base / word):
+                        continue
             absolute = _absolute_text(word, base)
             if absolute is None:
                 continue
@@ -1457,29 +1817,33 @@ def _recursive_protected_targets() -> list[tuple[str, str]]:
     work, not an exfiltration. Only existing locations count -- a recursion
     cannot read what is not there -- which also keeps ``tree ~`` fast.
     """
-    entries = (*_home_prefixes(), *runtime_sensitive_prefixes())
-    targets: list[tuple[str, str]] = []
-    for entry in entries:
-        for candidate in _comparison_path_candidates(entry):
-            if candidate.startswith("/") and os.path.lexists(candidate):
-                targets.append((candidate.rstrip("/"), entry))
-    # A config file's backup and staging copies (WAL-17) are the file as far
-    # as the floor is concerned, and they outlive it: a backup left beside a
-    # deleted config.toml still makes its directory's ancestors sensitive.
-    for entry in _protected_config_files():
-        for candidate in _comparison_path_candidates(entry):
-            if not candidate.startswith("/"):
-                continue
-            directory, _, name = candidate.rpartition("/")
-            try:
-                leaves = os.listdir(directory or "/")
-            except OSError:
-                continue
-            for leaf in leaves:
-                folded = leaf.casefold() if os.name == "nt" else leaf
-                if _is_config_copy_name(folded, name):
-                    targets.append((f"{directory}/{folded}", entry))
-    return targets
+
+    def compute() -> list[tuple[str, str]]:
+        entries = (*_home_prefixes(), *runtime_sensitive_prefixes())
+        targets: list[tuple[str, str]] = []
+        for entry in entries:
+            for candidate in _comparison_path_candidates(entry):
+                if candidate.startswith("/") and os.path.lexists(candidate):
+                    targets.append((candidate.rstrip("/"), entry))
+        # A config file's backup and staging copies (WAL-17) are the file as far
+        # as the floor is concerned, and they outlive it: a backup left beside a
+        # deleted config.toml still makes its directory's ancestors sensitive.
+        for entry in _protected_config_files():
+            for candidate in _comparison_path_candidates(entry):
+                if not candidate.startswith("/"):
+                    continue
+                directory, _, name = candidate.rpartition("/")
+                try:
+                    leaves = os.listdir(directory or "/")
+                except OSError:
+                    continue
+                for leaf in leaves:
+                    folded = leaf.casefold() if os.name == "nt" else leaf
+                    if _is_config_copy_name(folded, name):
+                        targets.append((f"{directory}/{folded}", entry))
+        return targets
+
+    return _memo(("recursive_targets", _floor_only.get()), compute)
 
 
 def _ancestor_marker(absolute: str | None, targets: list[tuple[str, str]]) -> str | None:
@@ -1598,14 +1962,15 @@ def recursive_read_ancestor_marker(path: str) -> str | None:
     """
     if _DISABLED or not path:
         return None
-    targets = _recursive_protected_targets()
-    if not targets:
+    with _memoized_scan():
+        targets = _recursive_protected_targets()
+        if not targets:
+            return None
+        for candidate in _comparison_path_candidates(path):
+            marker = _ancestor_marker(candidate, targets)
+            if marker is not None:
+                return marker
         return None
-    for candidate in _comparison_path_candidates(path):
-        marker = _ancestor_marker(candidate, targets)
-        if marker is not None:
-            return marker
-    return None
 
 
 def _recursive_marker_for_command(
@@ -1661,12 +2026,13 @@ def sensitive_target_in_command(
     # boundary there is -- the ``/root`` container exception hangs off it.
     effective_workspace = workspace if workspace is not None else base_dir
 
-    for _kind, target in _extract_intents(command, base_dir=base_dir):
-        if _is_root_target(target):
-            return _ROOT_TARGET_MARKER
-        marker = sensitive_path_marker(target, workspace=effective_workspace)
-        if marker is not None:
-            return marker
+    with _memoized_scan():
+        for _kind, target in _extract_intents(command, base_dir=base_dir):
+            if _is_root_target(target):
+                return _ROOT_TARGET_MARKER
+            marker = sensitive_path_marker(target, workspace=effective_workspace)
+            if marker is not None:
+                return marker
     return None
 
 
