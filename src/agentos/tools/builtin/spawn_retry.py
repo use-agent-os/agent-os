@@ -437,7 +437,24 @@ async def _close_harness_row(mgr: Any, key: str, *, cancel: bool = False) -> Non
 
 
 async def finish_retry(mgr: Any, plan: RetryPlan, new_session_key: str) -> None:
-    """The new attempt runs: name it on the previous one, stop and close that one."""
+    """The new attempt runs: name it on the previous one, stop and close that one.
+
+    It runs on its own (shielded), as the release path does: a cancel of the
+    parent's call after the retry has started does not leave the attempt it
+    replaced neither stopped nor closed beside the new one.
+    """
+    finish = asyncio.get_running_loop().create_task(_finish_rows(mgr, plan, new_session_key))
+    _finishes.add(finish)
+    finish.add_done_callback(_finishes.discard)
+    await asyncio.shield(finish)
+
+
+#: Row writes of finished retries still running (a strong reference each).
+_finishes: set[asyncio.Task[None]] = set()
+
+
+async def _finish_rows(mgr: Any, plan: RetryPlan, new_session_key: str) -> None:
+    """The previous attempt names its successor, and is stopped and closed."""
     for item in attempts.retry_started(str(plan.previous_record.get("id") or "")):
         # The retry runs: a completion of the previous attempt held meanwhile is stale.
         log.info("subagent.retry.held_completion_dropped", previous=plan.previous_key)
