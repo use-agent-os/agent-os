@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.27] - 2026-12-27
+
 ### Changed
 - **In Auto, a command it cannot read goes back to the agent before it asks
   you.** When the only reason to ask is that Auto cannot tell which program a

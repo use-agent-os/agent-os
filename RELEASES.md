@@ -2,6 +2,7 @@
 
 | Version | Tag | Date | Notes |
 |---|---|---|---|
+| 2026.12.27 | v2026.12.27 | 2026-12-27 | Per-agent LLM providers, a node tool and `agentos nodes` CLI for invoking approved commands on connected nodes, scoped tokens for paired devices, plugin channels, gateway methods and HTTP routes, a model allowlist for the per-request header, and fixes for Auto prompts, late reply writes and the desktop app. |
 | 2026.12.25 | v2026.12.25 | 2026-12-25 | Per-request model selection, plugin tools, device session revocation, node approvals, and fixes for trading, usage reporting and voice input. |
 | 2026.12.22 | v2026.12.22 | 2026-12-22 | Activity Timeline, reading X posts with your own API key, tighter session isolation for agents, and Claude 5.6 router defaults |
 | 2026.12.20.post1 | v2026.12.20.post1 | 2026-12-20 | Same-day follow-up to 2026.12.20: a scheduled job refuses an approval nobody can give at once, in its own run and every subagent, instead of waiting for it to time out (#4484); Auto stops asking about four kinds of harmless command (#4483); see CHANGELOG. |
