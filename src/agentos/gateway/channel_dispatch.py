@@ -111,6 +111,26 @@ def _terminal_reply_suffix(message: str) -> str:
     return f"\n\n({message})"
 
 
+#: ``details.cancellation.reason`` of a turn ``/abort`` or ``/reset`` stopped
+#: (``sessions.abort`` / ``sessions.reset`` in ``rpc_sessions``).
+_ANSWERED_CANCEL_REASONS = frozenset({"user_abort", "session_reset"})
+
+
+def _stop_already_answered(record: Any) -> bool:
+    """Whether the chat was already told this turn stopped.
+
+    ``/abort`` answers "Turn aborted." and ``/reset`` "Conversation context
+    reset.", so the cancelled turn's own terminal line ("The task was
+    cancelled before it finished.") is the same news a second time. A turn
+    cancelled any other way (preempted, deleted, dropped, ...) keeps its
+    line: nothing else tells the chat it ended.
+    """
+    details = getattr(record, "details", None)
+    cancellation = details.get("cancellation") if isinstance(details, dict) else None
+    reason = cancellation.get("reason") if isinstance(cancellation, dict) else None
+    return reason in _ANSWERED_CANCEL_REASONS
+
+
 def _emit_metric(name: str, value: int = 1, **labels: Any) -> None:
     """Emit a structured log line for a core metric (mirrors task_runtime._emit_metric).
 
@@ -3176,6 +3196,10 @@ async def _send_runtime_channel_reply(
             session_key,
             transcript_watermark,
         )
+    elif status == "cancelled" and _stop_already_answered(record):
+        # /abort or /reset stopped this turn and its reply already said so;
+        # do not send the cancelled line next to it.
+        return
     else:
         content = build_terminal_reply(record)
         if (
