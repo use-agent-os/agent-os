@@ -152,7 +152,7 @@ def protect_config_path(path: str | Path | None) -> None:
         return
     try:
         _protected_config_paths.add(str(_expanduser(path).resolve(strict=False)))
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         _protected_config_paths.add(str(path))
 
 
@@ -176,7 +176,7 @@ def protect_secret_path(path: str | Path | None) -> None:
         return
     try:
         _protected_secret_paths.add(str(_expanduser(path).resolve(strict=False)))
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         _protected_secret_paths.add(str(path))
 
 
@@ -281,6 +281,21 @@ def floor_only() -> Iterator[None]:
         yield
     finally:
         _floor_only.reset(token)
+
+
+def names_floor_file(text: str) -> bool:
+    """Whether *text* spells a floor location's name anywhere, as plain text.
+
+    For when the scans here cannot run on *text* (the OS refuses it as a
+    path): no path is resolved, so a name anywhere counts, ``\\`` read as ``/``
+    and case ignored.
+    """
+    lowered = text.replace("\\", "/").lower()
+    names = (
+        *(prefix.removeprefix("~/") for prefix in _FLOOR_HOME_PREFIXES),
+        *(suffix.lstrip("/") for suffix in _FLOOR_SUFFIXES),
+    )
+    return any(name.lower() in lowered for name in names)
 
 
 def scan_tiers(scan: Callable[[], str | None]) -> tuple[str | None, bool]:
@@ -520,11 +535,16 @@ def _expanduser(path: str | Path) -> Path:
     check into a tool crash, so every expansion in this module goes through
     here and falls back to the unexpanded path. The string-level candidates in
     ``_comparison_path_candidates`` still catch the sensitive cases.
+
+    ``ValueError`` too: the OS refuses some text as a path before looking at
+    the disk -- an embedded NUL anywhere, and past 32,767 characters on
+    Windows ("path too long for Windows") -- and both come straight from the
+    command text the model wrote.
     """
     candidate = Path(path)
     try:
         return candidate.expanduser()
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return candidate
 
 
@@ -540,7 +560,7 @@ def _expand(path: str) -> str:
     """Expand ``~`` and resolve to absolute without requiring existence."""
     try:
         return str(_expanduser(path).resolve(strict=False))
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return path
 
 
@@ -1149,7 +1169,7 @@ def _glob_config_copy_marker(segments: list[str]) -> str | None:
                 continue
             try:
                 leaves = os.listdir(directory or "/")
-            except OSError:
+            except (OSError, ValueError):
                 continue
             for leaf in leaves:
                 folded = leaf.casefold() if os.name == "nt" else leaf
@@ -1473,7 +1493,7 @@ def _recursive_protected_targets() -> list[tuple[str, str]]:
             directory, _, name = candidate.rpartition("/")
             try:
                 leaves = os.listdir(directory or "/")
-            except OSError:
+            except (OSError, ValueError):
                 continue
             for leaf in leaves:
                 folded = leaf.casefold() if os.name == "nt" else leaf

@@ -259,6 +259,88 @@ the command line:
   `>>`, `>|`, `&>`) does not: the command inside is read like any other.
   `bash <<'EOF'` with its program in the heredoc, `bash script.sh`,
   `python3 - <<'EOF'` and `mkdir -p src/{a,b}` run unasked.
+- **Windows `cmd.exe` and PowerShell.** On Windows the shell tool runs a line
+  through `cmd.exe`, so there the line is also read as `cmd.exe` reads it:
+  carets (`^`) taken out outside quotes, split at `&`, `&&`, `||`, `|` and
+  newlines, a command found at the start, after `@`, `(`, `do`, `else`, an
+  `if` test, `call` and `start`. On any host, a `cmd`, `powershell` or
+  `pwsh` (WSL's `cmd.exe`, PowerShell on Linux) where a command starts (after
+  a pipe or a wrapper, `exec`, inside `$(…)` or `bash -c`, run by a program
+  like `find -exec`, or at the start of a command line handed to another
+  program as one argument, as `su -c`, `tmux new` and `watch` take it) is read
+  the same way, on a Windows host too (WSL's `bash -c "cmd.exe /c …"`); one
+  that is only a word of `grep`, `tee` and the like is text (`ps aux | grep
+  cmd` runs unasked), as is one that `findstr` or `clip` is handed, or, on a
+  Windows host, `cmd.exe`'s own `find`, `more` or `sort` (`dir | findstr cmd`;
+  a `find` with `-exec`, `-execdir`, `-ok` or `-okdir` is POSIX `find`, which
+  runs what it names).
+  A Windows shell in a command line nested deeper than three quoted arguments,
+  or in one the reader cannot follow to its end (a `find -exec` there with no
+  `;` of its own), cannot be read, so it asks. This only adds to the list above. Auto asks before:
+  - `rd`/`rmdir` with `/s` (any order, case or gluing: `rd/s/q`); `del` or
+    `erase` with any switches or none (like `rm x`); `format`, `diskpart`,
+    `cipher /w`, `sdelete`; `robocopy` with `/mir` or `/purge`; `icacls … /t`
+    with a change (`/reset`, `/grant`, `/deny`, `/remove`, `/inheritance`,
+    `/setowner`, …), `takeown /r`, `cacls /t`; `vssadmin`/`wbadmin delete`,
+    `wmic shadowcopy delete`; `wsl --unregister`; the command `forfiles /c`
+    runs (with its `0xHH` decoded); text `echo` writes to a `.cmd`, `.bat` or
+    `.ps1` file on the same line (`forfiles -c` read as `/c`);
+  - in PowerShell: `Remove-Item` by any of its names (`ri`, `rm`, `del`,
+    `erase`, `rd`, `rmdir`), `Clear-Content`, `Format-Volume`, `Clear-Disk`,
+    `Initialize-Disk`, `Remove-Partition`, `Clear-RecycleBin`, and a .NET or
+    COM delete (`::Delete`, `.Delete()`, `DeleteFile`, `DeleteFolder`,
+    `DeleteDirectory`); curly quotes and en/em dashes read as PowerShell
+    reads them;
+  - the text `cmd /c`, `/k` or `/r` runs (also `start cmd /c …`, with the
+    quotes `cmd.exe` may strip read both ways), `powershell`/`pwsh`
+    `-Command` text (or the words after its parameters), and the base64
+    UTF-16LE of `-EncodedCommand` (`-enc`, `-e`, `-ec`), decoded, also with
+    the value glued on (`-Command:…`); `cmd x/c` read as `cmd /c`; up to four
+    layers;
+  - what `cmd.exe` fills in at run time where it names the program or a
+    switch (the rule `cannot read what runs`): `%VAR%`, `!VAR!`, `%~dp0`, a
+    `for` variable as the program, a variable among the words of `rd`,
+    `robocopy`, `cipher`, `icacls`, `takeown`; `call` with a `%` on its line;
+    any `%NAME%` in text a second `cmd.exe` reads (`cmd /c`, `cmd /k`, a
+    `for /f` command, `start`, `forfiles /c`), since the line may set it by
+    then; `cmd` or PowerShell reading a pipe, `<`, a heredoc or a
+    here-string (PowerShell whatever its parameters, and `-`, `-File -`); `-EncodedCommand` text that is not
+    base64 of UTF-16LE; PowerShell's `iex`, `& $x`, `& (…)`,
+    `Invoke-Command`/`Start-Job` without a `{…}` block, `[scriptblock]::Create`,
+    a method named by a variable, a string or an expression (`.InvokeMember`
+    too), a function or alias made from text (`function:`, `alias:`, and
+    `New-Item`/`Set-Item` whose path is a variable or an expression),
+    `Set-Alias`/`New-Alias`, `New-PSDrive` (`ndr`, `mount`), `Add-Type` with anything but `-AssemblyName`
+    (code compiled from text or loaded from a file), a variable, a splat
+    (`@args`, `@{…}`) or `(…)` handed to `cmd`, `powershell` or
+    `Start-Process`; matched by name wherever it appears: `ScriptBlock` (by
+    any type name), any `.…Invoke…(` call (`BeginInvoke`, `InvokeAsync`),
+    `AddScript`, `CreatePipeline`, `InvokeProvider`, `Diagnostics.Process`
+    and `ProcessStartInfo` (but `GetCurrentProcess`, `GetProcesses`,
+    `GetProcessById`), `Activator`, `[type]` made at run time, a `::` call
+    on anything but a `[Type]` literal (`(…).GetType()::Start(…)`, `$t::…`),
+    `using namespace`, `New-Object` whose type is a variable or an
+    expression, `New-Object -ComObject` (any class), and the COM launchers
+    `WScript.Shell`, `Shell.Application`, `ShellExecute`, `CreateObject`,
+    `ExecuteShellCommand`, `BindToMoniker`, `GetActiveObject`; `Set-Content`, `Add-Content`, `Set-Location`, `cd`,
+    `Push-Location` whose path is a variable or an expression (it may be
+    `function:`); `ForEach-Object`
+    calling a member named by a wildcard, a variable or an expression; `mshta`
+    with anything but an `.hta` file or an http(s) page; `robocopy /job:`
+    (its switches come from a file);
+  - a line where a `%NAME%` the call's own `env` sets would, once `cmd.exe`
+    expands it, be any of the above (`cmd.exe` expands it before it splits
+    the line; `%X:~0,4%`, `%X:a=b%` and names with blanks count by their
+    name), and a line with a `%` when a value the call's `env` sets holds
+    `&`, `|`, `<`, `>`, `^`, `%`, `!`, a quote or a newline, or `(`/`)` on a
+    line with a bracket or a `%X:…%` modifier of its own. The call's `env`
+    only ever adds an ask: a line that asks without it still asks.
+
+  `move`, `ren`, `copy`, `xcopy` and `robocopy` without `/mir`/`/purge` run
+  unasked, as `mv` and `cp` do; so do `rd` of an empty directory (no `/s`),
+  `echo %PATH%`, `set X=1`, `cd /d C:\x`, `icacls x` and `takeown /f x`. On a
+  Windows host, a line with `%`, `!VAR!` or `^` does not get the `/tmp` cleanup
+  exception for `rm`.
 - **Anything on a warnlist you wrote** (`AGENTOS_SAFE_BIN_WARN`). The built-in
   warnlist does not add to this list for your own turns: the entries above
   cover what it names, without its false alarms (`docker run --rm`, a commit

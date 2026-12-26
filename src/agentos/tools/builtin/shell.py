@@ -25,6 +25,7 @@ from typing import IO, Any, cast
 
 import structlog
 
+from agentos import permission_modes_windows
 from agentos.gateway.agent_surface import AGENT_TOKEN_ENV, get_agent_surface
 from agentos.gateway.approval_queue import (
     REPOSITORY_COMMAND_SOURCE,
@@ -33,6 +34,7 @@ from agentos.gateway.approval_queue import (
     get_approval_queue,
 )
 from agentos.permission_modes import (
+    MAX_CLASSIFIED_COMMAND_CHARS,
     ActionClass,
     CommentRule,
     PermissionMode,
@@ -41,6 +43,7 @@ from agentos.permission_modes import (
     classify_command,
     decide,
     irreversible_rule,
+    is_irreversible_command,
     leaves_shell_waiting,
     mode_for_elevation,
     shells_started,
@@ -331,7 +334,7 @@ def _workdir_is_configured_workspace(workdir: str | None) -> bool:
         cwd = Path(workdir).expanduser().resolve(strict=False)
         workspace = Path(workspace_dir).expanduser().resolve(strict=False)
         return cwd == workspace or workspace in cwd.parents
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
@@ -383,16 +386,32 @@ def _has_network_egress(command: str) -> bool:
     return any(token in lowered for token in _NETWORK_EGRESS_TOKENS)
 
 
-def secret_action(scan: Callable[[], str | None]) -> tuple[str | None, ActionClass | None]:
+#: The marker :func:`secret_action` reports when its scan could not run.
+UNREADABLE_PATH_MARKER = "a path the protected-path check could not read"
+
+
+def secret_action(
+    scan: Callable[[], str | None], *, text: str | None = None
+) -> tuple[str | None, ActionClass | None]:
     """Run a ``sandbox.sensitive_paths`` marker *scan* and class what it found.
 
     ``(marker, ActionClass.PROTECTED)`` for AgentOS's own vault, operator proof
     and config (refused in every mode), ``(marker, ActionClass.SECRET)`` for any
-    other protected path, ``(None, None)`` for none.
+    other protected path, ``(None, None)`` for none. A scan that raises (the
+    OS refusing the text as a path, say) cannot tell, so it is asked about as
+    a protected path: never a crash, never a pass. When the *text* scanned
+    spells a floor file's name (:func:`~agentos.sandbox.sensitive_paths.names_floor_file`),
+    it is refused as a floor hit would be.
     """
-    from agentos.sandbox.sensitive_paths import scan_tiers
+    from agentos.sandbox.sensitive_paths import names_floor_file, scan_tiers
 
-    marker, on_floor = scan_tiers(scan)
+    try:
+        marker, on_floor = scan_tiers(scan)
+    except (OSError, RuntimeError, ValueError) as exc:
+        log.warning("sensitive_path_scan_failed", error=type(exc).__name__)
+        if text is not None and names_floor_file(text):
+            return UNREADABLE_PATH_MARKER, ActionClass.PROTECTED
+        return UNREADABLE_PATH_MARKER, ActionClass.SECRET
     if marker is None:
         return None, None
     return marker, ActionClass.PROTECTED if on_floor else ActionClass.SECRET
@@ -412,16 +431,17 @@ def _shell_secret_marker(
     ctx = current_tool_context.get()
     workspace = ctx.workspace_dir if ctx is not None else None
 
+    values = " ".join(str(value) for value in env.values()) if env else ""
+
     def scan() -> str | None:
         marker = sensitive_path_in_text(checked_text, workspace=workspace, cwd=workdir)
-        if marker is None and env:
+        if marker is None and values:
             # ``cat "$F"`` with ``env={"F": "~/.ssh/id_rsa"}``: the path is in a
             # value the model chose, not in the command text.
-            values = " ".join(str(value) for value in env.values())
             marker = sensitive_path_in_text(values, workspace=workspace, cwd=workdir)
         return marker
 
-    marker, action = secret_action(scan)
+    marker, action = secret_action(scan, text=f"{checked_text} {values}")
     return checked_text, marker, action
 
 
@@ -529,7 +549,10 @@ def _workspace_lockdown_roots() -> list[Path]:
 
 
 def _path_inside_any_root(path: Path, roots: list[Path]) -> bool:
-    candidate = path.expanduser().resolve(strict=False)
+    try:
+        candidate = path.expanduser().resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return False  # cannot tell where it lands: outside, so lockdown blocks it
     for root in roots:
         try:
             candidate.relative_to(root)
@@ -545,7 +568,13 @@ def _resolve_shell_write_target(raw_target: str, workdir: str | None) -> Path:
     if not path.is_absolute():
         base = Path(workdir).expanduser() if workdir else Path.cwd()
         path = base / path
-    return path.resolve(strict=False)
+    try:
+        return path.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        # A target the OS refuses as a path (an embedded NUL; past 32,767
+        # characters on Windows) is checked as written; a crash here would end
+        # the call instead of the checks after it.
+        return path
 
 
 # ``2>&1``, ``>&2`` and ``>&-`` duplicate or close a descriptor: what follows the
@@ -2521,6 +2550,51 @@ async def command_permission(
         _restore_approval_elevation(prior)
 
 
+#: Classes no mode decides more leniently than ``irreversible``.
+_ABOVE_IRREVERSIBLE: frozenset[ActionClass] = frozenset(
+    {ActionClass.IRREVERSIBLE, ActionClass.SECRET, ActionClass.PROTECTED, ActionClass.MONEY}
+)
+
+
+def _cmd_env_action(command: str, env: dict[str, str] | None, action: ActionClass) -> ActionClass:
+    """*command*'s class once ``cmd.exe`` may have expanded the call's own *env* into it.
+
+    Claim: ``cmd.exe`` replaces ``%NAME%`` before it splits the line, so a
+    value the call's own *env* sets may be part of the line it runs. Only where
+    :mod:`agentos.permission_modes_windows` reads the line. A value with a
+    character that starts a command, escapes, quotes or names another
+    variable (:func:`~agentos.permission_modes_windows.env_value_specials`),
+    on a line with a ``%``, cannot be read: what a substring (``%X:~2%``)
+    makes of it is not worked out. Otherwise the expanded line
+    (:func:`expand_cmd_variables`, stopped past
+    :data:`MAX_CLASSIFIED_COMMAND_CHARS`, which then asks) is classified too,
+    and when it asks, so does *command*.
+
+    This step only ever raises *action*. The expanded line is not the one
+    that runs: on a POSIX host bash runs the line as written, a substring or
+    replacement (``%X:~1%``, ``%X:a=b%``) cuts the value, and under ``/v:on``
+    a ``!X!`` is expanded only when cmd.exe reaches it, after the line's own
+    ``set``.
+    """
+    if not env or not permission_modes_windows.applies(command):
+        return action
+    # A class that asks or refuses more than ``irreversible`` keeps its own.
+    raised = action if action in _ABOVE_IRREVERSIBLE else ActionClass.IRREVERSIBLE
+    if len(command) > MAX_CLASSIFIED_COMMAND_CHARS:
+        return raised  # too long to classify already asks; nothing is scanned
+    specials = permission_modes_windows.env_value_specials(command)
+    if "%" in command and any(specials.search(str(value)) for value in env.values()):
+        return raised
+    expanded = permission_modes_windows.expand_cmd_variables(
+        command, env, limit=MAX_CLASSIFIED_COMMAND_CHARS
+    )
+    if expanded is None:
+        return action
+    if len(expanded) > MAX_CLASSIFIED_COMMAND_CHARS or is_irreversible_command(expanded):
+        return raised
+    return action
+
+
 def _command_action(
     command: str,
     result: Any,
@@ -2536,6 +2610,7 @@ def _command_action(
     # warnlist the owner wrote (``AGENTOS_SAFE_BIN_WARN``) still counts.
     warned = bool(result.needs_approval) and (mode is None or not get_policy().warnlist_is_builtin)
     action = classify_command(command, warned=warned, mode=mode, secret=secret is not None)
+    action = _cmd_env_action(command, env, action)
     if secret is not None:
         return action, f"touches a protected path: {secret}"
     if warned or (result.needs_approval and action is ActionClass.IRREVERSIBLE):
@@ -2815,7 +2890,8 @@ async def _check_exec_approval(
             command,
             workspace=ctx.workspace_dir if ctx is not None else None,
             cwd=workdir,
-        )
+        ),
+        text=command,
     )
     if sensitive is not None and sensitive_action is not None:
         sensitive_verdict = decide(sensitive_action, mode)
