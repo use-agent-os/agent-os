@@ -335,7 +335,7 @@ name floor holds even if a flag changes: shell, terminal and code execution,
 file writes, deletes and moves (including `memory`, memory and skill writes,
 document creation, `publish_artifact`, `env_set`, `http_request`),
 session renames, `sessions_spawn`, `sessions_send`, `subagents`, `acp`,
-`message`, `cron` and scheduler tools, `gateway`, `browser`,
+`message`, `cron` and scheduler tools, `gateway`, `node`, `browser`,
 `router_control`, the paid media generators (`image_generate`, `tts`,
 `music_generate`, `song_generate`, `voice_clone`, `voice_convert`,
 `dubbing_*`), and any `trade*`/`trading*` tool. Lift a single tool with
@@ -534,8 +534,8 @@ the API's route too, unattended, and also records `api` as who asked.
   operator's chats, an owner DM, a channel or another agent's sessions.
 - **Subagents** of another agent only where the agent's own
   `subagents.allow_agents` names it; every subagent keeps the same ceiling.
-- **No cron jobs, ACP harnesses, or gateway control.** The `cron`, `acp`, and
-  `gateway` tools are not offered, and `sessions_spawn(runtime="acp")` is
+- **No cron jobs, ACP harnesses, gateway control or node commands.** The
+  `cron`, `acp`, `gateway` and `node` tools are not offered, and `sessions_spawn(runtime="acp")` is
   refused, whatever `[acp]` says. A cron job would run later outside these
   limits (in the operator's main session, delivering to the operator's
   channels), a harness runs on the host with its own shell and file tools, and

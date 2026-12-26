@@ -2123,6 +2123,9 @@ vapid_subject = "https://useagentos.dev"   # VAPID `sub`: a mailto: or https: co
 
 [tools.invoke]
 allow = []                        # tools lifted off POST /api/v1/tools/invoke's hard deny list
+
+[tools.node]
+enabled = false                   # the agent's node tool, for turns you typed yourself
 ```
 
 | Key | Default | Meaning |
@@ -2131,8 +2134,10 @@ allow = []                        # tools lifted off POST /api/v1/tools/invoke's
 | `push.web_enabled` | `true` | Web Push for approvals. The VAPID key pair is generated once into `<state_dir>/web_push_vapid.json` (0600); subscriptions live in `<state_dir>/web_push.sqlite`. |
 | `push.vapid_subject` | `https://useagentos.dev` | Contact push services may use to reach the sender. |
 | `tools.invoke.allow` | `[]` | Exact tool names `POST /api/v1/tools/invoke` may run although it would refuse them (not declared read-only, or on its name floor). The configured `[tools]` policy still applies. File-only: config RPC writes cannot add an entry. |
+| `tools.node.enabled` | `false` | `true` gives the agent the [`node` tool](remote-access.md#the-agents-node-tool) in a turn you typed at the desktop app, the console or the CLI, and in no other turn. With the `coding`, `messaging` or `minimal` profile, also add `node` to `tools.allow`. It runs `notify` and `clipboard.write` on a node you approved them for, under your permission mode, and never a dangerous command. File-only: a config RPC write cannot turn it on. Owner-only, refused to an `unbound` connection. |
 
-All three are read per request: no restart.
+The first three are read per request and `tools.node.enabled` at every call:
+no restart.
 
 ## Plugins
 
@@ -2216,7 +2221,7 @@ audited live list) are recorded as pending instead: `agentos doctor` reports
 event listing `hot` and `restartRequired` paths. Restart to apply those.
 
 **Owner-only settings are held.** A change to `trading`, `hooks`,
-`tools` (including `tools.invoke`), `permissions`, `sandbox`, `auth`,
+`tools` (including `tools.invoke` and `tools.node`), `permissions`, `sandbox`, `auth`,
 `safety`, `workspace_dir`, `workspace_strict`, `acp.permission_mode`,
 `acp.agent_permission_modes`, `acp.owner_worktree_mode`, `acp.non_interactive_permissions`,
 `acp.agents`, `acp.allowed_agents`,

@@ -824,6 +824,11 @@ cron_default_mode = "bypass"            # off | bypass | full
 # the gateway's authority; see docs/cli.md "Enabling a plugin".
 # enabled = ["demo"]
 
+# [tools.node]
+# Owner console turns only. Run agentos config reload after editing this file.
+# For coding, messaging or minimal profiles also add "node" to tools.allow.
+# enabled = false
+
 # [tools.invoke]
 # Tools POST /api/v1/tools/invoke may run although they are on its hard deny
 # list (shell, file writes, session spawning/sending, cron, gateway, trading).

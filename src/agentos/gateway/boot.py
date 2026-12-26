@@ -971,6 +971,11 @@ async def dispatch_task_runtime_turn(
     # The same watch the task runtime sets when another message joins or follows
     # this turn: from then on the text above is not shown to the judge.
     tool_context.owner_request_watch = getattr(run, "input_watch", None)
+    from agentos.tools.builtin.node_tool import surface_for_operator_turn
+
+    # The ``node`` tool, for a turn you typed yourself and no other. After the
+    # watch: a turn that began as several messages merged is not one.
+    surface_for_operator_turn(tool_context)
     from agentos.gateway.turn_recovery import apply_restart_recovery_tool_policy
 
     apply_restart_recovery_tool_policy(tool_context, run.envelope)
@@ -2107,6 +2112,9 @@ class GatewayServer:
         from agentos.gateway.node_invoke import get_node_invokes
 
         get_node_invokes().fail_all()
+        from agentos.tools.builtin.node_tool import set_node_service
+
+        set_node_service(None)
         registry = get_registry()
         await registry.broadcast(
             "shutdown", {"reason": reason, "restart_expected_ms": restart_expected_ms}
@@ -3705,6 +3713,13 @@ async def start_gateway_server(
         # ran first would fail missed jobs with "No handler registered".
         start_scheduler=False,
     )
+
+    # The ``node`` tool exists only here, where a gateway holds the node
+    # registry: never in a run that only built the services (``agentos agent``).
+    from agentos.gateway.node_tool import AgentNodes
+    from agentos.tools.builtin.node_tool import set_node_service
+
+    set_node_service(AgentNodes(), config)
 
     # Record boot time for uptime calculation (gateway-specific)
     global _boot_time_ms

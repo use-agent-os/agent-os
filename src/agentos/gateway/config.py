@@ -306,6 +306,21 @@ class ToolsInvokeConfig(BaseModel):
     allow: list[str] = Field(default_factory=list)
 
 
+class ToolsNodeConfig(BaseModel):
+    """``[tools.node]`` — the agent's ``node`` tool.
+
+    ``enabled`` offers the tool to a turn the owner typed at a console that
+    proved the operator, and to no other turn. With it the agent runs the
+    commands ``notify`` and ``clipboard.write`` on a connected node the owner approved them for
+    (``agentos nodes approve``), under the owner's permission mode. Off by
+    default.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+
+
 class ToolsConfig(BaseModel):
     """Top-level runtime tool policy configuration."""
 
@@ -329,6 +344,8 @@ class ToolsConfig(BaseModel):
     trusted_fake_ip_cidrs: list[str] = Field(default_factory=list)
     # ``POST /api/v1/tools/invoke`` (``[tools.invoke]``). Read per request.
     invoke: ToolsInvokeConfig = Field(default_factory=ToolsInvokeConfig)
+    # The agent's ``node`` tool (``[tools.node]``). Read at every call.
+    node: ToolsNodeConfig = Field(default_factory=ToolsNodeConfig)
 
     @field_validator("trusted_fake_ip_cidrs")
     @classmethod
@@ -4271,6 +4288,8 @@ def _drop_default_sections(data: dict[str, Any], config: GatewayConfig) -> None:
     tools = data.get("tools")
     if isinstance(tools, dict) and config.tools.invoke == ToolsInvokeConfig():
         tools.pop("invoke", None)
+    if isinstance(tools, dict) and config.tools.node == ToolsNodeConfig():
+        tools.pop("node", None)
     gateway = data.get("gateway")
     if isinstance(gateway, dict) and config.gateway.http == GatewayHttpConfig():
         gateway.pop("http", None)

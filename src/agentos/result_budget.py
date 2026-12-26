@@ -482,7 +482,12 @@ def resolve_budget_class(tool_name: str, explicit: Any = None) -> ToolResultBudg
             pass
     if tool_name in CONTROL_TOOL_NAMES:
         return ToolResultBudgetClass.CONTROL
-    if tool_name in EXTERNAL_TOOL_NAMES or tool_name.startswith(MCP_TOOL_PREFIX):
+    # Node responses are external data, but node calls do not spend web fetches.
+    if (
+        tool_name == "node"
+        or tool_name in EXTERNAL_TOOL_NAMES
+        or tool_name.startswith(MCP_TOOL_PREFIX)
+    ):
         return ToolResultBudgetClass.EXTERNAL
     return ToolResultBudgetClass.UNKNOWN
 

@@ -508,3 +508,13 @@ async def invoke_node(
     else:
         answer["error"] = outcome.error
     return answer
+
+
+def invoke_refusal(conn: Any, command: str, *, local_operator: bool) -> tuple[str, str] | None:
+    """Why :func:`invoke_node` would refuse *command* on *conn* now, or ``None``.
+
+    The same check, asked without running anything: for a caller that shows
+    what a node could be asked (the agent's ``node`` tool). It decides nothing;
+    :func:`invoke_node` asks again when the command is run.
+    """
+    return _refusal(conn, command, local_operator=local_operator)

@@ -1246,9 +1246,9 @@ the node's own declaration and the gateway's policy.
 ### Running a command on a node
 
 `node.invoke` runs one command on one connected node and returns what the node
-answered. Nothing connects as a node from the desktop app yet, and the agent
-has no node tool yet. Today this method is for you, on the Control surface,
-against a node client of your own.
+answered. Nothing connects as a node from the desktop app yet. This method is
+for you, on the Control surface, against a node client of your own. The agent
+has its own, narrower way in: [the `node` tool](#the-agents-node-tool).
 
 | Method | Caller | Params | Result |
 |---|---|---|---|
@@ -1342,3 +1342,63 @@ the wait times out. Check the outcome before trying again.
 - **The log holds no payload.** Each call writes one `node.invoke` line with the
   node, the device, the command, the outcome and the duration. `params` and the
   answer are never logged.
+
+### The agent's node tool
+
+The agent has a `node` tool. It is off until you turn it on in `agentos.toml`:
+
+```toml
+[tools.node]
+enabled = true   # default false
+```
+
+For the `coding`, `messaging` or `minimal` profile, add `node` to `tools.allow`.
+Apply changes with `agentos config reload` without restarting the gateway.
+
+| Action | Arguments | Result |
+|---|---|---|
+| `list` | none | Each node's `id`, the declared commands the tool supports, their `runnable` status and any refusal reason, plus a count of `other_commands`. Up to 32 nodes and 16,000 characters. |
+| `invoke` | `node`, `command`, `params?`, `timeout_ms?` | `{action, node, command, ok, duration_ms, result or error, note}` |
+
+`invoke` goes through the same check as `node.invoke`. The node has to declare
+the command, your approval has to hold it and the gateway's policy has to allow
+it. The tool is narrower than the method in these ways, and each one refuses by
+itself.
+
+- **Only a turn you typed yourself gets it.** That is a turn from the desktop
+  app, the console or the CLI on a connection that proved the operator. A
+  subagent, a scheduled job, a channel message (your own direct message
+  included), an OpenAI-compatible API turn, `POST /api/v1/tools/invoke`, an
+  agent's connection and a turn queued on your session by anything else do not
+  see the tool. A call from one is refused. A browser console that holds only
+  the gateway token is refused too. So is a turn that another message joined
+  or followed while it ran: send the request again by itself.
+- **Dangerous commands are never run.** `clipboard.read`, `screen.capture`, `system.run` and
+  `camera` commands are refused under every permission mode. Run one yourself
+  with `agentos nodes invoke` on the gateway's machine.
+- **It runs only `notify` and `clipboard.write`.**
+  A command the gateway's policy gains later is not added
+  to the tool.
+- **Your [permission mode](approvals-and-permissions.md) decides.** The tool
+  cannot ask you, so it refuses what your mode would ask about first.
+
+| Mode | `notify`, `clipboard.write` |
+|---|---|
+| Ask | Refused |
+| Auto | Runs |
+| Bypass | Runs |
+
+A turn with no mode (a sandboxed console) runs nothing.
+
+- **The answer is untrusted.** `result` and `error` come back as JSON text
+  inside an `<untrusted source='node:ID/COMMAND'>` envelope, cut at 16000
+  characters. A cut answer has `truncated: true` and `result_chars`.
+- **A refusal names its reason** with the code of the table above, such as
+  `node.invoke.not_approved`. The tool tells the agent what you have to do and
+  offers no other way to run the command.
+- **The log holds no payload.** A refusal writes one `node_tool.refused` line
+  with the reason only.
+- **The switch is yours.** `tools.node.enabled` is an owner-only setting. It
+  can be turned on only in `agentos.toml`, never by a config RPC. A file edit
+  is [held](configuration.md#editing-the-file-while-the-gateway-runs) until you apply it with
+  `agentos config reload`.
