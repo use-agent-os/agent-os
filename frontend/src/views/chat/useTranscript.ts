@@ -2395,7 +2395,7 @@ export function useTranscript(opts: {
           )
           if (taskTerminal === 'succeeded') {
             // task.succeeded is a terminal backstop for
-            // providers whose chat.done frame is missing or delayed. Give the
+            // providers whose done frame is missing or delayed. Give the
             // normal done path 75ms to win; otherwise end only the same stream
             // generation, resync history and release the pending queue.
             const streamGeneration = controller.streamGeneration()
@@ -2423,9 +2423,7 @@ export function useTranscript(opts: {
         // run-state-only and must not duplicate the transcript/recovery path.
         const normalizedDone = rawEvent === 'task.cancelled' && controller.isStreaming()
         const isDone =
-          normalizedDone ||
-          rawEvent === 'chat.done' ||
-          (rawEvent.endsWith('.done') && !rawEvent.includes('.task_group.'))
+          normalizedDone || (rawEvent.endsWith('.done') && !rawEvent.includes('.task_group.'))
         const normalizedError =
           controller.isStreaming() &&
           ['task.failed', 'task.timeout', 'task.abandoned', 'task.blocked'].includes(rawEvent)
