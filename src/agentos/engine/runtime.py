@@ -79,7 +79,7 @@ from agentos.engine.repetition_guard import (
     RepetitionGuardSettings,
     repetition_guard_settings_from,
 )
-from agentos.engine.router_loop import router_loop
+from agentos.engine.router_step_runner import router_step_runner
 from agentos.engine.turn_policy import TurnPolicyResolver
 from agentos.engine.turn_progress import TurnProgressWriter
 from agentos.engine.turn_runner import (
@@ -6022,11 +6022,11 @@ class TurnRunner:
                 return await prompt_steps.apply_agentos_router(_copy_router_turn(turn))
 
             try:
-                # On its own thread and event loop (``engine.router_loop``): a
+                # On its own thread and event loop (``engine.router_step_runner``): a
                 # blocking router still times out here and the turn fails open,
                 # as it does when too many earlier steps are still stuck.
                 routed = await asyncio.wait_for(
-                    router_loop().run(_run_router_step()), timeout=router_timeout
+                    router_step_runner().run(_run_router_step()), timeout=router_timeout
                 )
                 return commit_deferred_router_history(routed)
             except TimeoutError as exc:

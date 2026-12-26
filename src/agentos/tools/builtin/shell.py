@@ -7,6 +7,7 @@ import codecs
 import contextlib
 import contextvars
 import functools
+import hashlib
 import importlib.util
 import json
 import os
@@ -36,12 +37,14 @@ from agentos.permission_modes import (
     CommentRule,
     PermissionMode,
     Verdict,
+    cannot_read_command,
     classify_command,
     decide,
     irreversible_rule,
     leaves_shell_waiting,
     mode_for_elevation,
     shells_started,
+    unread_program,
 )
 from agentos.redact import redact_terminal_output
 from agentos.sandbox.backend.bubblewrap import BubblewrapBackend, build_bwrap_argv
@@ -1386,6 +1389,7 @@ async def exec_command(
             background=False,
             env=env,
             action=action,
+            unread=_only_unread(command, result),
         )
         if approval_response is not None:
             status = approval_response.get("status")
@@ -1938,6 +1942,7 @@ async def background_process(
                 approval_id=approval_id,
                 background=True,
                 action=action,
+                unread=_only_unread(command, result),
             )
             approval_granted = approval_response is None and _approval_elevation_state()
         finally:
@@ -2545,6 +2550,99 @@ def _command_action(
 _JUDGED_TOOLS: frozenset[str] = frozenset({"exec_command", "background_process"})
 
 
+# --- a command Auto cannot read goes back to the agent first -----------------
+#
+# Auto asks about a command when it cannot tell which program it runs
+# (``E="env -i"; $E pytest``, a function that runs ``"$@"``). The owner can do
+# nothing with that prompt but approve a command they cannot read either,
+# while the agent can nearly always say the same thing so that it reads. So
+# the first time, nothing runs and nobody is asked: the agent is told what to
+# spell out. What it sends next is classed like any other command, so this
+# lets nothing run that Auto would not have run anyway. The same command sent
+# again unchanged asks the owner, as it always did.
+
+#: How many commands sent back are remembered, across all sessions. One
+#: dropped is sent back once more before it asks.
+SENT_BACK_COMMANDS_KEPT = 512
+
+#: (session, digest of the tool, command, workdir and env) of each command
+#: sent back, so that the same one sent again asks.
+_sent_back: BoundedRegistry[tuple[str, str], bool] = BoundedRegistry(
+    shape="cache",
+    name="shell._sent_back",
+    max_entries=SENT_BACK_COMMANDS_KEPT,
+    session_of=lambda key, _sent: key[0],
+    keep_until_deleted=True,
+)
+
+
+def reset_sent_back_commands() -> None:
+    """Forget which commands were sent back (tests)."""
+    _sent_back.clear()
+
+
+def sent_back_commands_kept() -> int:
+    """How many sent-back commands are remembered."""
+    return len(_sent_back)
+
+
+def _only_unread(command: str, result: Any) -> bool:
+    """Whether Auto asks about *command* only because it cannot read what it runs.
+
+    Not when the owner's own warnlist names it: that asks however the command
+    is spelled. (The built-in warnlist is not consulted on an owner's turn:
+    :func:`_command_action`.)
+    """
+    if _permission_mode() is not PermissionMode.AUTO:
+        return False
+    if result.needs_approval and not get_policy().warnlist_is_builtin:
+        return False
+    return cannot_read_command(command)
+
+
+def _send_back_unread(
+    tool_name: str,
+    command: str,
+    args: Mapping[str, object],
+    session_key: str,
+) -> dict[str, object] | None:
+    """The reply that sends an unread *command* back, or ``None`` once it was sent back."""
+    digest = hashlib.sha256(
+        json.dumps([tool_name, args], sort_keys=True, default=str).encode()
+    ).hexdigest()
+    key = (session_key, digest)
+    if key in _sent_back:
+        return None
+    _sent_back[key] = True
+    word = unread_program(command)
+    named = (
+        f" It runs `{word[:80]}`, which names a program only when the command runs." if word else ""
+    )
+    log.info(
+        "shell_command_sent_back_unread",
+        command=_audit_command(command),
+        tool=tool_name,
+        session_key=session_key,
+        unread=word[:80] if word else None,
+    )
+    return {
+        "status": "command_not_read",
+        "command": command,
+        "message": (
+            "Nothing ran, and nobody was asked. Auto mode reads a command to see which "
+            f"programs it runs, and could not read this one.{named} Send it again with "
+            "every program written out where it runs: a literal name or path, or a "
+            "variable this same command sets to a plain absolute path first "
+            "(`W=/abs/dir; $W/bin/tool`). What does not read: a program and its arguments "
+            'kept in a variable (`E="env -i ..."; $E tool`, `${=E}`), a function that '
+            'runs `"$@"`, an array, `eval`, or a path under a directory known only '
+            "when the command runs (`S=$(mktemp -d); $S/run.sh`). Write "
+            "`env -i NAME=value ... tool` out on each command instead. "
+            "Sending this same command again unchanged asks the owner to approve it."
+        ),
+    }
+
+
 def _judge_config() -> Any | None:
     """The live gateway config (``permissions.auto_judge``, the model hint)."""
     from agentos.tools.builtin import control
@@ -2626,6 +2724,7 @@ async def _check_exec_approval(
     source: Mapping[str, str] | None = None,
     asks: bool = False,
     target: dict[str, str] | None = None,
+    unread: bool = False,
 ) -> dict[str, object] | None:
     """Ask for (or check) the operator's approval of one command.
 
@@ -2651,6 +2750,10 @@ async def _check_exec_approval(
     ``target`` names what *command* is fed to (a background process: its id
     and its command). It is part of the args, so the card shows it and an
     approval is spent only on that target.
+
+    ``unread`` says Auto asks about *command* only because it cannot read
+    what it runs (:func:`_only_unread`). The first time, it goes back to the
+    agent instead of to the owner (:func:`_send_back_unread`).
     """
     queue = get_approval_queue()
     settings = queue.get_settings()
@@ -2781,6 +2884,24 @@ async def _check_exec_approval(
     if settings.mode == "auto-approve" and not sandbox_off_requires_approval and not human_only:
         _elevate_current_call.set(True)
         return None
+
+    # Every hard block has passed and the command would now go to a person
+    # (or be refused for want of one). One Auto cannot read goes back to the
+    # agent once instead; never a command asked about for any other reason.
+    if (
+        unread
+        and approval_id is None
+        and tool_name in _JUDGED_TOOLS
+        and not human_only
+        and not source
+        and not asks
+        and target is None
+        and action is ActionClass.IRREVERSIBLE
+        and mode is PermissionMode.AUTO
+    ):
+        sent_back = _send_back_unread(tool_name, command, args, str(params["sessionKey"]))
+        if sent_back is not None:
+            return sent_back
 
     if (
         ctx is not None

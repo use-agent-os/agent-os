@@ -186,7 +186,8 @@ CREATE TABLE IF NOT EXISTS transcript_entries (
     provenance_source_tool TEXT,
     schema_version INTEGER NOT NULL DEFAULT 1,
     provider_messages TEXT,
-    provenance_envelope TEXT
+    provenance_envelope TEXT,
+    idempotency_key TEXT
 )
 """
 
@@ -222,7 +223,8 @@ CREATE TABLE IF NOT EXISTS compacted_transcript_entries (
     archived_at INTEGER NOT NULL,
     schema_version INTEGER NOT NULL DEFAULT 1,
     provider_messages TEXT,
-    provenance_envelope TEXT
+    provenance_envelope TEXT,
+    idempotency_key TEXT
 )
 """
 
@@ -883,6 +885,7 @@ class SessionStorage:
         await self._migrate_transcript_turn_usage_column()
         await self._migrate_transcript_provider_messages_column()
         await self._migrate_transcript_provenance_envelope_column()
+        await self._migrate_transcript_idempotency_key_column()
         await self._migrate_summary_metadata_columns()
         await self._migrate_memory_durable_receipt_coverage_columns()
         await self._retire_projects()
@@ -1007,6 +1010,20 @@ class SessionStorage:
                 columns = [row[1] for row in await cur.fetchall()]
             if "provenance_envelope" not in columns:
                 await self._conn.execute(f"ALTER TABLE {table} ADD COLUMN provenance_envelope TEXT")
+                await self._conn.commit()
+
+    async def _migrate_transcript_idempotency_key_column(self) -> None:
+        """Idempotently add the ``chat.send`` idempotency key to transcripts.
+
+        Same column as migrations/V030__transcript_idempotency_key.py. Old
+        rows keep ``NULL``: they were written without a key to echo.
+        """
+        assert self._conn is not None
+        for table in ("transcript_entries", "compacted_transcript_entries"):
+            async with self._conn.execute(f"PRAGMA table_info({table})") as cur:
+                columns = [row[1] for row in await cur.fetchall()]
+            if "idempotency_key" not in columns:
+                await self._conn.execute(f"ALTER TABLE {table} ADD COLUMN idempotency_key TEXT")
                 await self._conn.commit()
 
     async def _migrate_summary_metadata_columns(self) -> None:
@@ -3152,7 +3169,8 @@ class SessionStorage:
                 provenance_source_tool,
                 schema_version,
                 provider_messages,
-                provenance_envelope
+                provenance_envelope,
+                idempotency_key
             FROM compacted_transcript_entries
             WHERE session_id = ?
             UNION ALL
@@ -3176,7 +3194,8 @@ class SessionStorage:
                 provenance_source_tool,
                 schema_version,
                 provider_messages,
-                provenance_envelope
+                provenance_envelope,
+                idempotency_key
             FROM transcript_entries
             WHERE session_id = ?
             ORDER BY created_at ASC, id ASC
@@ -3220,7 +3239,8 @@ class SessionStorage:
                 archived_at,
                 schema_version,
                 provider_messages,
-                provenance_envelope
+                provenance_envelope,
+                idempotency_key
             )
             SELECT
                 ?,
@@ -3245,7 +3265,8 @@ class SessionStorage:
                 archived_at,
                 schema_version,
                 provider_messages,
-                provenance_envelope
+                provenance_envelope,
+                idempotency_key
             FROM compacted_transcript_entries
             WHERE session_id = ?
             ORDER BY created_at ASC, original_entry_id ASC, id ASC
@@ -3552,7 +3573,8 @@ class SessionStorage:
                 provenance_source_tool,
                 schema_version,
                 provider_messages,
-                provenance_envelope
+                provenance_envelope,
+                idempotency_key
             FROM compacted_transcript_entries
             WHERE session_id = ? AND compaction_id = ?
             ORDER BY created_at ASC, original_entry_id ASC, id ASC

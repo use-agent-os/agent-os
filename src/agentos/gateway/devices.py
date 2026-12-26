@@ -164,6 +164,13 @@ def connect_message(gateway_id: str, nonce: str) -> bytes:
     return CONNECT_CONTEXT + gateway_id.encode("utf-8") + b"\x00" + nonce.encode("utf-8")
 
 
+def token_connect_message(
+    gateway_id: str, nonce: str, device_id: str, token: str, client_id: str, platform: str
+) -> bytes:
+    fields = [gateway_id, nonce, device_id, client_id, "operator", token, platform]
+    return b"agentos/device-connect/v2\0" + json.dumps(fields, separators=(",", ":")).encode()
+
+
 def verify_p256(pubkey: bytes, message: bytes, signature: bytes) -> bool:
     """An ECDSA P-256 / SHA-256 signature, ``r || s`` (64 bytes), by a SEC1 uncompressed key."""
     if len(pubkey) != 65 or pubkey[0] != 0x04 or len(signature) != 64:
@@ -407,6 +414,24 @@ class Device:
     #: until one did. Not sealed: the authenticator says it, and it can change.
     synced: bool | None = None
 
+    # Empty for legacy pairings. Rotation changes only this device's credential.
+    token_generation: str = ""
+
+    def token(self, master: str | None, gateway_id: str) -> str | None:
+        """Domain-separated Control credential. Never stored or included in list views."""
+        if not master or self.token_generation == "revoked":
+            return None
+        fields = [
+            gateway_id,
+            self.device_id,
+            self.pubkey.hex(),
+            self.created_at,
+            self.token_generation,
+        ]
+        payload = b"agentos/device-token/v1\0" + json.dumps(fields, separators=(",", ":")).encode()
+        prefix = f"pk1_{self.device_id}_" if self.key_format == "webauthn" else "dt1_"
+        return prefix + hmac.digest(master.encode(), payload, "sha256").hex()
+
     def sealed(self) -> dict[str, Any]:
         """The fields the MAC covers (``last_used_at`` and ``synced`` move on their own)."""
         fields: dict[str, Any] = {
@@ -417,6 +442,8 @@ class Device:
             "created_at": self.created_at,
         }
         # Only a passkey has one, so a raw key's entry seals as it always did.
+        if self.token_generation:
+            fields["token_generation"] = self.token_generation
         if self.credential_id:
             fields["credential_id"] = self.credential_id
         return fields
@@ -543,6 +570,7 @@ class DeviceRegistry:
                 created_at=int(item.get("created_at") or 0),
                 last_used_at=int(item.get("last_used_at") or 0),
                 credential_id=str(item.get("credential_id") or ""),
+                token_generation=str(item.get("token_generation") or ""),
                 synced=item["synced"] if isinstance(item.get("synced"), bool) else None,
             )
             if device.device_id != device_id_for(pubkey):
@@ -658,7 +686,15 @@ class DeviceRegistry:
 
     # ── Proofs ───────────────────────────────────────────────────────────────
 
-    def verify_connect(self, proof: Any, nonce: str | None) -> tuple[Device, DeviceStanding] | None:
+    def verify_connect(
+        self,
+        proof: Any,
+        nonce: str | None,
+        *,
+        token: str | None = None,
+        client_id: str = "",
+        platform: str = "",
+    ) -> tuple[Device, DeviceStanding] | None:
         """The device behind an ``auth.device`` block that answers *nonce*, or ``None``."""
         if not isinstance(proof, dict) or not nonce:
             return None
@@ -672,11 +708,36 @@ class DeviceRegistry:
             # A passkey signs a WebAuthn assertion, not this message (PR 3b).
             if device.key_format != "p256-raw":
                 return None
-            message = connect_message(self._gateway_id, nonce)
+            if token is not None:
+                message = token_connect_message(
+                    self._gateway_id, nonce, device.device_id, token, client_id, platform
+                )
+            elif device.token_generation:
+                # The host rotated or suspended this credential. No legacy fallback.
+                return None
+            else:
+                message = connect_message(self._gateway_id, nonce)
             if not verify_p256(device.pubkey, message, signature):
                 return None
             device.last_used_at = self._clock_ms()
             return device, standing
+
+    def passkey_token(self, bearer: str, master: str | None) -> Device | None:
+        """Identify the passkey allowed to sign in. This is not a session."""
+        if not bearer.startswith("pk1_") or len(bearer) != 85:
+            return None
+        with self._lock:
+            device = self.get(bearer[4:20])
+            if (
+                device is None
+                or device.key_format != "webauthn"
+                or not self.standing(device.device_id)
+            ):
+                return None
+            expected = device.token(master, self.gateway_id())
+            if expected and hmac.compare_digest(expected.encode(), bearer.encode()):
+                return device
+            return None
 
     def by_credential(self, credential_id: Any) -> Device | None:
         """The passkey device a browser names by *credential_id* (base64 or base64url)."""
@@ -855,6 +916,22 @@ class DeviceRegistry:
                     "new code."
                 )
             log.info("devices.paired", device_id=device_id, key_format=key_format)
+            return device
+
+    def change_token(self, device_id: str, *, revoke: bool) -> Device:
+        """Commit the new generation before disconnecting any client."""
+        with self._lock:
+            if self.state() != "verified" or not (key := self._seal_key()):
+                raise DeviceRegistryLockedError("Unlock the vault before changing device tokens.")
+            device = self.get(device_id)
+            if device is None:
+                raise DevicePairingError("devices.unknown", "No such paired device.")
+            old = device.token_generation, self._mac, self._epoch
+            device.token_generation = "revoked" if revoke else secrets.token_hex(16)
+            self._epoch += 1
+            if not self._write(key):
+                device.token_generation, self._mac, self._epoch = old
+                raise DeviceRegistryWriteError("The device credential could not be saved.")
             return device
 
     def revoke(self, device_id: Any) -> RevokeOutcome | None:
@@ -1074,6 +1151,7 @@ def forget_all_devices_offline(password: Callable[[], str], state_dir: Path | No
 
 #: How long a pairing code can be redeemed.
 PAIRING_CODE_TTL_S = 120.0
+PAIRING_REQUEST_TTL_S = 300.0
 PAIRING_CODE_CHARS = 8
 #: Wrong codes, from anywhere, after which the live code is void.
 PAIRING_MAX_WRONG = 5
@@ -1087,19 +1165,35 @@ def normalize_pairing_code(value: Any) -> str:
     return "".join(ch for ch in value.upper() if ch in _CODE_ALPHABET)[:64]
 
 
+@dataclass(frozen=True)
+class _PairRequest:
+    pubkey: bytes
+    label: str
+    expires: float
+
+    def view(self, request_id: str, now: float) -> dict[str, Any]:
+        return {
+            "requestId": request_id,
+            "deviceId": device_id_for(self.pubkey),
+            "label": self.label,
+            "expiresInMs": int((self.expires - now) * 1000),
+        }
+
+
 class PairingCodes:
     """The one pairing code a gateway has out at a time. Only its digest is kept.
 
     A code is 8 base32 characters (40 bits), redeemable once within
-    :data:`PAIRING_CODE_TTL_S`. Minting a new one voids the old one. Wrong
-    guesses are counted for the gateway as a whole, not per client address:
-    after :data:`PAIRING_MAX_WRONG` the live code is void, so 40 bits are
-    never guessed at more than five times.
+    :data:`PAIRING_CODE_TTL_S`. Minting a new one voids the old one.
+    After :data:`PAIRING_MAX_WRONG` failed redemptions the live code is void.
+    Transport admission probes use their own per-address throttling.
     """
 
     def __init__(self, *, clock: Callable[[], float] | None = None) -> None:
         self._clock = clock or time.monotonic
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._requests: dict[str, _PairRequest] = {}
+        self._bound_key: bytes | None = None
         self._digest: str | None = None
         self._label = ""
         self._expires_at = 0.0
@@ -1108,21 +1202,94 @@ class PairingCodes:
     def reset(self) -> None:
         with self._lock:
             self._digest = None
+            self._bound_key = None
+            self._requests.clear()
             self._wrong = 0
+
+    def _prune(self) -> float:
+        now = self._clock()
+        self._requests = {i: r for i, r in self._requests.items() if r.expires > now}
+        return now
+
+    def request(self, pubkey: bytes, label: str) -> dict[str, Any]:
+        # Do not disclose whether a key is already paired or revoked.
+        if not p256_point_ok(pubkey):
+            raise DevicePairingError("devices.key_format", "Invalid P-256 public key.")
+        with self._lock:
+            now = self._prune()
+            if len(self._requests) >= MAX_DEVICES:
+                raise DevicePairingError("devices.queue_full", "Too many pending pairing requests.")
+            request_id = secrets.token_hex(16)
+            entry = _PairRequest(
+                pubkey, clean_label(label or "Device"), now + PAIRING_REQUEST_TTL_S
+            )
+            self._requests[request_id] = entry
+            return entry.view(request_id, now)
+
+    def pending(self) -> list[dict[str, Any]]:
+        with self._lock:
+            now = self._prune()
+            return [r.view(i, now) for i, r in self._requests.items()]
+
+    def decide(self, request_id: str, *, approve: bool) -> tuple[str, float] | None:
+        with self._lock:
+            self._prune()
+            entry = self._requests.pop(request_id, None)
+            if entry is None:
+                raise DevicePairingError("devices.request_unknown", "Unknown or expired request.")
+            if not approve:
+                return None
+            return self._issue(entry.label, entry.pubkey)
 
     def mint(self, label: Any = None) -> tuple[str, float]:
         """A new code and how many seconds it lasts; the previous one is void."""
-        code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(PAIRING_CODE_CHARS))
         with self._lock:
-            self._digest = hashlib.sha256(code.encode("ascii")).hexdigest()
-            # Empty when the owner named nothing: the device may then name itself.
-            self._label = clean_label(label) if label else ""
-            self._expires_at = self._clock() + PAIRING_CODE_TTL_S
-            self._wrong = 0
+            return self._issue(clean_label(label) if label else "", None)
+
+    def _issue(self, label: str, pubkey: bytes | None) -> tuple[str, float]:
+        code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(PAIRING_CODE_CHARS))
+        self._digest = hashlib.sha256(code.encode("ascii")).hexdigest()
+        self._bound_key = pubkey
+        self._label = label
+        self._expires_at = self._clock() + PAIRING_CODE_TTL_S
+        self._wrong = 0
         return code, PAIRING_CODE_TTL_S
 
+    def admits_enrollment(self, presented: str) -> bool:
+        """Only ENROLL. Redemption still checks the key, expiry and one-use code."""
+        return self._matches(presented, redeeming=False)
+
+    def _matches(self, presented: Any, *, redeeming: bool, pubkey: bytes | None = None) -> bool:
+        code = normalize_pairing_code(presented)
+        with self._lock:
+            if self._digest is None:
+                return False
+            if self._clock() >= self._expires_at:
+                self._digest = None
+                return False
+            candidate = hashlib.sha256(code.encode("ascii")).hexdigest()
+            if (
+                len(code) != PAIRING_CODE_CHARS
+                or not hmac.compare_digest(candidate, self._digest)
+                or (redeeming and self._bound_key is not None and pubkey != self._bound_key)
+            ):
+                # Admission probes are charged by the transport's address limiter.
+                # Only a redemption attempt can spend the shared guess budget.
+                if not redeeming:
+                    return False
+                self._wrong += 1
+                if self._wrong >= PAIRING_MAX_WRONG:
+                    self._digest = None
+                    log.warning("devices.pairing_code_voided", wrong=self._wrong)
+                return False
+            return True
+
     def redeem(
-        self, presented: Any, *, before_spending: Callable[[], None] | None = None
+        self,
+        presented: Any,
+        *,
+        pubkey: bytes | None = None,
+        before_spending: Callable[[], None] | None = None,
     ) -> str | None:
         """Spend the live code; ``None`` when it is not the live code.
 
@@ -1132,19 +1299,8 @@ class PairingCodes:
         that cannot be paired does not cost the owner a second trip to the
         gateway's machine. A wrong code is counted before it is ever called.
         """
-        code = normalize_pairing_code(presented)
         with self._lock:
-            if self._digest is None:
-                return None
-            if self._clock() >= self._expires_at:
-                self._digest = None
-                return None
-            candidate = hashlib.sha256(code.encode("ascii")).hexdigest()
-            if len(code) != PAIRING_CODE_CHARS or not hmac.compare_digest(candidate, self._digest):
-                self._wrong += 1
-                if self._wrong >= PAIRING_MAX_WRONG:
-                    self._digest = None
-                    log.warning("devices.pairing_code_voided", wrong=self._wrong)
+            if not self._matches(presented, redeeming=True, pubkey=pubkey):
                 return None
             if before_spending is not None:
                 before_spending()

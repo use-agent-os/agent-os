@@ -22,7 +22,7 @@ class ConnectionSurface(StrEnum):
     NODE = "node"
     SYSTEM = "system"
     #: A connection from another machine that proved the gateway token but no
-    #: paired device, while devices are required: it may redeem a pairing code
+    #: paired device, while devices are required: it may request pairing or redeem a code
     #: (``ENROLL_RPC_METHODS``) and nothing else, and is sent no events.
     ENROLL = "enroll"
 
@@ -65,7 +65,7 @@ CHANNEL_RPC_METHODS: frozenset[str] = frozenset(
 NODE_RPC_METHODS: frozenset[str] = frozenset({"skills.bins"})
 
 #: Everything a connection waiting to be paired may call.
-ENROLL_RPC_METHODS: frozenset[str] = frozenset({"devices.enroll.complete"})
+ENROLL_RPC_METHODS: frozenset[str] = frozenset({"devices.enroll.complete", "devices.pair.request"})
 
 
 def normalize_audiences(

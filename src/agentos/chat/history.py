@@ -65,6 +65,12 @@ def transcript_entries_to_chat_messages(
         envelope = getattr(entry, "provenance_envelope", None)
         if isinstance(envelope, dict):
             msg["provenance_envelope"] = envelope
+        # The ``chat.send`` key that produced this user row (#3869): the
+        # client matches its optimistic message by it before falling
+        # back to text. Absent on rows written without one.
+        idempotency_key = getattr(entry, "idempotency_key", None)
+        if isinstance(idempotency_key, str) and idempotency_key:
+            msg["idempotency_key"] = idempotency_key
         transcript_id = getattr(entry, "id", None)
         if transcript_id is not None:
             msg["transcript_id"] = transcript_id

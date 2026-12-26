@@ -34,7 +34,9 @@ class BatchAdmission(Protocol):
     @property
     def yielded(self) -> bool: ...
 
-    async def wait_outside[T](self, awaitable: Awaitable[T]) -> T: ...
+    async def wait_outside[T](
+        self, awaitable: Awaitable[T], *, pause_timeout: bool = False
+    ) -> T: ...
 
     async def wait_turn(self) -> None: ...
 
@@ -53,7 +55,7 @@ current_admission: ContextVar[BatchAdmission | None] = ContextVar(
 )
 
 
-async def wait_outside_tool_slot[T](awaitable: Awaitable[T]) -> T:
+async def wait_outside_tool_slot[T](awaitable: Awaitable[T], *, pause_timeout: bool = False) -> T:
     """Await *awaitable* without holding this tool call's batch admission.
 
     Meant for a wait on an operator approval: while the operator decides, the
@@ -63,6 +65,9 @@ async def wait_outside_tool_slot[T](awaitable: Awaitable[T]) -> T:
     so whatever the tool runs next still respects it. Outside a batch (direct
     tool calls, tests) this is a plain ``await``.
 
+    Set ``pause_timeout`` for a separately bounded prompt. The batch deadline
+    still applies. Other waits keep counting against the tool's timeout.
+
     Do not hold any other lock across this call that a later call of the same
     batch could need.
     """
@@ -70,7 +75,7 @@ async def wait_outside_tool_slot[T](awaitable: Awaitable[T]) -> T:
     admission = current_admission.get()
     if admission is None or admission.yielded:
         return await awaitable
-    return await admission.wait_outside(awaitable)
+    return await admission.wait_outside(awaitable, pause_timeout=pause_timeout)
 
 
 async def wait_for_batch_turn() -> None:

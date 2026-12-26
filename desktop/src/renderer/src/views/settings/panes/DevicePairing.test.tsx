@@ -178,6 +178,14 @@ describe('PairedDevicesCard', () => {
     expect(call).not.toHaveBeenCalled()
   })
 
+  it('a paired Mac may unpair only itself', async () => {
+    useDeviceAccess.setState({ required: true, proved: true })
+    call.mockResolvedValue({ devices, state: 'verified', epoch: 1 })
+    mount(<PairedDevicesCard />)
+    expect(await screen.findByTestId('device-revoke-aaaa')).toBeEnabled()
+    expect(screen.getByTestId('device-revoke-bbbb')).toBeDisabled()
+  })
+
   it('lists devices and revokes one on the second click', async () => {
     call.mockImplementation(async (method) =>
       method === 'devices.list' ? { devices, state: 'verified', epoch: 1 } : { revoked: 'bbbb' },

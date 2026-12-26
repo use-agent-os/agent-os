@@ -1,8 +1,35 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
-import { onSessionsChanged, SESSIONS_CHANGED_THROTTLE_MS } from './session-data'
+import { fetchSessions, onSessionsChanged, SESSIONS_CHANGED_THROTTLE_MS } from './session-data'
 
 afterEach(() => vi.useRealTimers())
+
+describe('fetchSessions', () => {
+  it('keeps the total sessions.list reports alongside the rows', async () => {
+    const rpc = new FakeRpc().handle('sessions.list', {
+      sessions: [{ key: 'agent:main:webchat:a' }, { display_name: 'no key' }],
+      total: 812,
+    })
+    await expect(fetchSessions(rpc.asClient())).resolves.toEqual({
+      rows: [{ key: 'agent:main:webchat:a' }],
+      total: 812,
+    })
+    expect(rpc.callsTo('sessions.list')).toEqual([{ limit: 500, includePinned: true }])
+  })
+
+  it('reports a null total when the gateway sends none, or a bogus one', async () => {
+    for (const answer of [
+      { sessions: [] },
+      { sessions: [], total: '812' },
+      { sessions: [], total: -1 },
+      { sessions: [], total: Infinity },
+      { sessions: [], total: NaN },
+    ]) {
+      const rpc = new FakeRpc().handle('sessions.list', answer)
+      await expect(fetchSessions(rpc.asClient())).resolves.toEqual({ rows: [], total: null })
+    }
+  })
+})
 
 describe('onSessionsChanged', () => {
   it('runs at once for the first event, then once more for the rest of a burst', () => {

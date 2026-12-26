@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **In Auto, a command it cannot read goes back to the agent before it asks
+  you.** When the only reason to ask is that Auto cannot tell which program a
+  command runs (`E="env -i ..."; $E pytest`, a function that runs `"$@"`),
+  `exec_command` and `background_process` now answer `command_not_read` the
+  first time: nothing runs, nobody is asked, and the agent is told to write
+  each program out. What it sends next is decided like any other command.
+  The same command sent again unchanged asks you as before. A command that
+  cannot be undone, touches a protected path or is on your own warnlist
+  still asks straight away.
+
+### Fixed
+- **Fewer false Auto prompts for commands that read plainly.** Auto now
+  reads a program under a directory the line itself sets
+  (`W=/srv/checkout; $W/.venv/bin/pytest`), also when the assignment is not
+  the line's first command and when the line has an `export NAME=value`
+  written out; the patterns of a `case` statement, which the shell matches
+  and never runs; and output sent to a file a command names
+  (`ls > "out-$(date +%F).txt"`).
+- **Fewer false protected-path prompts.** `$PWD/dev/...` is no longer taken
+  for `/dev` when the command starts below the root and cannot have moved
+  there, and a credential file's name inside the single-quoted pattern
+  `grep` searches for (`grep -Ei 'lock|\.npmrc'`) is no longer taken for the
+  file.
+
 ## [2026.12.25] - 2026-12-25
 
 ### Added

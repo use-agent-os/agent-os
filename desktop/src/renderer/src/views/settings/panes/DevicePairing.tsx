@@ -225,6 +225,7 @@ export function PairedDevicesCard() {
 }
 
 function DeviceList() {
+  const paired = useDeviceAccess((s) => s.proved)
   const rpc = useRpc()
   const queryClient = useQueryClient()
   const passwordId = useId()
@@ -327,7 +328,7 @@ function DeviceList() {
           ) : null}
           <Button
             variant={confirming === device.deviceId ? 'danger' : undefined}
-            disabled={revoke.isPending}
+            disabled={revoke.isPending || (paired && !device.current)}
             onClick={() => {
               if (confirming === device.deviceId) revoke.mutate(device.deviceId)
               else setConfirming(device.deviceId)

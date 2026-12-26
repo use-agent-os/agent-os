@@ -27,7 +27,7 @@ interface StoredKey {
    * The gateways this key was paired with: the highest epoch each showed,
    * and the host it was reached at when it paired.
    */
-  gateways: Record<string, { epoch: number; host: string }>
+  gateways: Record<string, { epoch: number; host: string; token?: string; url?: string }>
 }
 
 /** Whether, and where, this key is paired with a gateway. */
@@ -45,6 +45,18 @@ export function hostOf(url: unknown): string {
 
 function isToken(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= max && TOKEN.test(value)
+}
+
+function sameEndpoint(a: unknown, b: unknown): boolean {
+  try {
+    return typeof a === 'string' && typeof b === 'string' && new URL(a).href === new URL(b).href
+  } catch {
+    return false
+  }
+}
+
+function isDeviceToken(token: unknown): token is string {
+  return typeof token === 'string' && /^dt1_[0-9a-f]{64}$/.test(token)
 }
 
 function base64url(buffer: Buffer): string {
@@ -140,24 +152,55 @@ export class DeviceKeyStore {
    * `auth.device` for one challenge of a gateway this key is paired with,
    * being connected to at the address it was paired at; else null.
    */
-  signConnect(gatewayId: unknown, nonce: unknown, url: unknown): DeviceConnectProof | null {
+  signConnect(
+    gatewayId: unknown,
+    nonce: unknown,
+    url: unknown,
+    replacement?: unknown,
+    gatewayRetry = false,
+  ): DeviceConnectProof | null {
     if (!isToken(gatewayId, GATEWAY_ID_MAX) || !isToken(nonce, NONCE_MAX)) return null
     if (this.standing(gatewayId, url) !== 'paired') return null
     const key = this.load(false)
     const info = this.info()
     if (!key || !info) return null
     try {
-      const message = Buffer.concat([
-        CONNECT_CONTEXT,
-        Buffer.from(gatewayId, 'utf8'),
-        Buffer.from([0]),
-        Buffer.from(nonce, 'utf8'),
-      ])
+      const entry = key.gateways[gatewayId]
+      if (entry?.url && !sameEndpoint(entry.url, url)) return null
+      if (gatewayRetry && !entry?.token) return null
+      const token = gatewayRetry
+        ? undefined
+        : isDeviceToken(replacement)
+          ? replacement
+          : entry?.token
+      const message = token
+        ? Buffer.from(
+            'agentos/device-connect/v2\0' +
+              JSON.stringify([
+                gatewayId,
+                nonce,
+                info.deviceId,
+                'agentos-desktop',
+                'operator',
+                token,
+                'darwin',
+              ]),
+          )
+        : Buffer.concat([
+            CONNECT_CONTEXT,
+            Buffer.from(gatewayId, 'utf8'),
+            Buffer.from([0]),
+            Buffer.from(nonce, 'utf8'),
+          ])
       const signature = sign('sha256', message, {
         key: createPrivateKey(key.privateKey),
         dsaEncoding: 'ieee-p1363',
       })
-      return { deviceId: info.deviceId, signature: base64url(signature) }
+      return {
+        deviceId: info.deviceId,
+        signature: base64url(signature),
+        ...(token ? { token } : {}),
+      }
     } catch {
       return null
     }
@@ -216,7 +259,13 @@ export class DeviceKeyStore {
    * made with the old key go with it). False when it could not be stored,
    * the address names no host, or `publicKey` is neither key's.
    */
-  remember(gatewayId: unknown, epoch: unknown, url: unknown, publicKey?: unknown): boolean {
+  remember(
+    gatewayId: unknown,
+    epoch: unknown,
+    url: unknown,
+    publicKey?: unknown,
+    token?: unknown,
+  ): boolean {
     if (!isToken(gatewayId, GATEWAY_ID_MAX)) return false
     const host = hostOf(url)
     if (!host) return false
@@ -226,11 +275,21 @@ export class DeviceKeyStore {
       if (this.pending && infoOf(this.pending)?.publicKey === publicKey) key = this.pending
       else if (infoOf(key)?.publicKey !== publicKey) return false
     }
-    const seen = key.gateways[gatewayId]?.epoch ?? 0
+    const previous = key.gateways[gatewayId]
+    const seen = previous?.epoch ?? 0
+    if (token !== undefined && (!isDeviceToken(token) || typeof url !== 'string')) return false
+    if (previous?.token && (!sameEndpoint(previous.url, url) || !token)) return false
     const shown = typeof epoch === 'number' && Number.isSafeInteger(epoch) && epoch > 0 ? epoch : 0
     const stored = this.write({
       ...key,
-      gateways: { ...key.gateways, [gatewayId]: { epoch: Math.max(seen, shown), host } },
+      gateways: {
+        ...key.gateways,
+        [gatewayId]: {
+          epoch: Math.max(seen, shown),
+          host,
+          ...(isDeviceToken(token) && typeof url === 'string' ? { token, url } : {}),
+        },
+      },
     })
     // Whichever key was paired, a new key nobody paired is of no use now.
     if (stored) this.pending = null
@@ -316,6 +375,9 @@ export class DeviceKeyStore {
             epoch: Number.isSafeInteger(epoch) && epoch > 0 ? epoch : 0,
             // A pairing with no host on record signs nowhere until it is made again.
             host: typeof host === 'string' ? host : '',
+            ...(isDeviceToken(entry?.token) && typeof entry?.url === 'string'
+              ? { token: entry.token, url: entry.url }
+              : {}),
           }
         }
       }

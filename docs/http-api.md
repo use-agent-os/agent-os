@@ -89,6 +89,17 @@ ticketed downloads (`/api/v1/artifacts/download/...`, the ticket is the
 credential) and inbound webhooks (`/api/v1/hooks/...`, their own `[hooks]
 token`).
 
+## Plugin endpoints
+
+Enabled plugins can register [HTTP routes](cli.md#enabling-a-plugin) at
+`POST /api/v1/plugins/<plugin>/<path>`. Only a direct local connection
+with the desktop app's spawn secret in `X-AgentOS-Operator-Secret` can
+call them. Normal gateway authentication also applies. A paired device,
+agent or forwarded request receives `403`. Send a JSON object of at most
+1 MiB within 30 seconds. The result is a JSON object. Unknown paths return
+`404`, invalid bodies `400`, timeouts `408`, oversized bodies `413` and
+handler failures `500`. Handlers run inside the gateway with its privileges.
+
 ## Device Pairing (browsers)
 
 With `[auth.devices] mode = "required"`, a browser on another machine pairs a

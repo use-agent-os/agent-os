@@ -161,6 +161,7 @@ def resolve_auth(
     *,
     peer_ip: str | None = None,
     transport: TransportEnds | None,
+    signed_device_token: str | None = None,
 ) -> AccessContext | None:
     """Authenticate one connection and return its fixed protocol surface.
 
@@ -192,7 +193,9 @@ def resolve_auth(
 
     if config.auth.mode == "token":
         provided = (auth_params or {}).get("token")
-        if not token_matches(provided, config.auth.token):
+        if not token_matches(provided, config.auth.token) and not (
+            surface is ConnectionSurface.CONTROL and token_matches(provided, signed_device_token)
+        ):
             log.warning("auth.failed", mode=config.auth.mode, error="invalid token")
             return None
         return AccessContext(
@@ -254,6 +257,24 @@ def extract_http_token(request: Request | None) -> str | None:
     return request.headers.get("x-agentos-token")
 
 
+def http_device_token(config: GatewayConfig, request: Request) -> str | None:
+    """A scoped bearer is usable only with a live session of the same device."""
+    from agentos.gateway.devices import (
+        devices_required,
+        get_device_registry,
+        presented_device_session,
+    )
+
+    if not devices_required(config) or "/api/" not in request.url.path:
+        return None
+    token = extract_http_token(request)
+    if not token or not token.startswith(("dt1_", "pk1_")):
+        return None
+    registry = get_device_registry()
+    session = registry.resolve_session(presented_device_session(request.headers, config))
+    return session[0].token(config.auth.token, registry.gateway_id()) if session else None
+
+
 def resolve_http_auth(config: GatewayConfig, request: Request) -> AccessContext | None:
     """``resolve_auth`` for a plain HTTP request, against its transport peer.
 
@@ -267,6 +288,7 @@ def resolve_http_auth(config: GatewayConfig, request: Request) -> AccessContext 
     return resolve_auth(
         config,
         auth_params={"token": token} if token else {},
+        signed_device_token=http_device_token(config, request),
         client_kind=ConnectionSurface.CONTROL,
         peer_ip=request.client.host if request.client else None,
         transport=(

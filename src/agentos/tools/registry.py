@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import functools
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -23,6 +23,9 @@ from agentos.tools.types import (
     ToolSpec,
 )
 
+if TYPE_CHECKING:
+    from agentos.tools.plugin_approvals import BeforeTool
+
 log = structlog.get_logger(__name__)
 
 ToolProfile = visibility_policy.ToolProfile
@@ -34,6 +37,7 @@ class ToolRegistry:
 
     def __init__(self) -> None:
         self._tools: dict[str, RegisteredTool] = {}
+        self.plugin_hooks: dict[str, BeforeTool] = {}
 
     def register(self, spec: ToolSpec, handler: ToolHandler) -> None:
         if spec.name in self._tools:
