@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     # Type-check only: runtime import would cycle through agentos.tools.
     from agentos.gateway.routing import RouteEnvelope
     from agentos.gateway.task_runtime import TaskHandle, TaskRuntime
+    from agentos.tools.types import ClientTools
 
 
 def _ingress_step_record() -> PipelineStepRecord:
@@ -39,6 +40,7 @@ async def start_turn_via_runtime(
     idempotency_fingerprint: str | None = None,
     deferred_input: Callable[[], Awaitable[tuple[str, str | None]]] | None = None,
     model_override: str | None = None,
+    client_tools: ClientTools | None = None,
 ) -> TaskHandle:
     """Enqueue a turn. Exceptions propagate — recovery is surface-specific.
 
@@ -84,4 +86,6 @@ async def start_turn_via_runtime(
         kwargs["deferred_input"] = deferred_input
     if model_override:
         kwargs["model_override"] = model_override
+    if client_tools is not None:
+        kwargs["client_tools"] = client_tools
     return await runtime.enqueue(envelope, message, **kwargs)

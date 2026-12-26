@@ -23,8 +23,8 @@ endpoint") can then drive an AgentOS agent with the gateway token.
   ``400`` before a session or a turn exists. It is never written on the
   session, so the next request, a wake and a subagent run on the agent's
   model again. The answer's ``model`` stays the agent the client named.
-* Parameters: ``n > 1``, a JSON ``response_format``, ``tools`` / ``functions``
-  / ``tool_choice`` / ``function_call`` and ``logprobs`` change what the answer is, so they are
+* Parameters: ``n > 1``, a JSON ``response_format``, unsupported function options
+  and ``logprobs`` change what the answer is, so they are
   ``400`` rather than silently not honoured (:func:`check_supported_params`).
   Sampling and length knobs (``temperature``, ``max_tokens``, ``stop``...)
   are ignored: clients send them by default, and the agent's own settings
@@ -48,7 +48,8 @@ endpoint") can then drive an AgentOS agent with the gateway token.
   to arrive, ``max_concurrent_completions`` requests in flight gateway-wide
   and as many bodies being read at once (``429`` past either). The shared
   rate limit, auth and CORS middleware apply as to every other route.
-* ``stream: true`` sends sanitized assistant text as server-sent events.
+* Client functions replace local tools for one request. Streaming sends sanitized
+  text and completed function calls as server-sent events.
 
 Errors use OpenAI's shape, ``{"error": {"message", "type", "param", "code"}}``.
 A failed turn's message (the engine's or provider's own words) goes through
@@ -81,7 +82,7 @@ from starlette.types import Receive, Scope, Send
 
 from agentos.gateway.config import GatewayConfig, chat_completions_auth_problem
 from agentos.tools.authority import API_DENIED_TOOLS as API_DENIED_TOOLS
-from agentos.tools.types import CallerKind, ToolAuthority
+from agentos.tools.types import CallerKind, ClientTools, ToolAuthority
 
 log = structlog.get_logger(__name__)
 
@@ -448,10 +449,74 @@ def _unsupported(param: str, message: str) -> OpenAIError:
     return OpenAIError(400, message, param=param, openai_code="unsupported_parameter")
 
 
-def check_supported_params(body: dict[str, Any]) -> None:
+def _client_tools(body: dict[str, Any]) -> ClientTools | None:
+    from agentos.provider.types import ClientToolInputSchema, ToolDefinition
+
+    legacy = body.get("functions") is not None or body.get("function_call") is not None
+    if legacy and (body.get("tools") is not None or body.get("tool_choice") is not None):
+        raise _unsupported("functions", "Use either tools or legacy functions")
+    param, selection = ("functions", "function_call") if legacy else ("tools", "tool_choice")
+    items = body.get(param)
+    choice = body.get(selection)
+    parallel = body.get("parallel_tool_calls")
+    if parallel is not None and not isinstance(parallel, bool):
+        raise _unsupported("parallel_tool_calls", "parallel_tool_calls must be a boolean")
+    single_call = legacy or parallel is False
+    if (items is None or items == []) and choice in (None, "auto"):
+        return None
+    if items is None:
+        items = []
+    if not isinstance(items, list) or len(items) > 128:
+        raise _unsupported(param, "Expected a list of up to 128 functions")
+    definitions: dict[str, ToolDefinition] = {}
+    for item in items:
+        fn = item
+        if not legacy:
+            if not isinstance(item, dict) or item.get("type") != "function":
+                raise _unsupported(param, "Only function tools are supported")
+            fn = item.get("function")
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name)
+            or name in definitions
+        ):
+            raise _unsupported(param, "Each function needs a valid, unique name")
+        try:
+            schema = fn.get("parameters", {})
+            if "strict" in fn and not isinstance(fn["strict"], bool | None):
+                raise ValueError
+            if not isinstance(schema, dict):
+                raise ValueError
+            definitions[name] = ToolDefinition(
+                name=name,
+                description=fn.get("description", ""),
+                input_schema=ClientToolInputSchema.model_validate(schema, strict=True),
+                strict=fn.get("strict"),
+            )
+        except ValueError as exc:
+            raise _unsupported(param, "Invalid function definition or unsupported schema") from exc
+    if isinstance(choice, dict):
+        target = choice if legacy else choice.get("function")
+        if not legacy and choice.get("type") != "function":
+            raise _unsupported(selection, "Only function tools are supported")
+        name = target.get("name") if isinstance(target, dict) else None
+        if not isinstance(name, str) or name not in definitions:
+            raise _unsupported(selection, "Choose a declared function")
+        return ClientTools([definitions[name]], "required", single_call=single_call)
+    if choice == "none":
+        return ClientTools([], "none")
+    if choice not in (None, "auto", "required") or (choice == "required" and not definitions):
+        raise _unsupported(
+            selection, "Use auto, none, required with functions, or a named function"
+        )
+    return ClientTools(list(definitions.values()), choice or "auto", single_call=single_call)
+
+
+def check_supported_params(body: dict[str, Any]) -> ClientTools | None:
     """Refuse the parameters that change what the answer is, which this API cannot honour.
 
-    A client asking for three choices, strict JSON, its own function calls or
+    A client asking for three choices, strict JSON or
     log-probabilities must not get a ``200`` with one free-text answer it
     then trusts. Everything else that only tunes sampling or length is
     ignored (see the module docstring).
@@ -478,18 +543,9 @@ def check_supported_params(body: dict[str, Any]) -> None:
                 "response_format other than {'type': 'text'} is not supported: the agent "
                 "answers in free text (ask for JSON in the message instead)",
             )
-    for name in ("tools", "functions"):
-        if body.get(name):
-            raise _unsupported(
-                name,
-                f"{name} is not supported: the agent runs its own tools; send messages only",
-            )
-    # Each on its own: ``tool_choice: null`` must not hide a ``function_call``.
-    for name in ("tool_choice", "function_call"):
-        if body.get(name) not in (None, "none", "auto"):
-            raise _unsupported(name, f"{name} is not supported: send no tools")
     if body.get("logprobs") or body.get("top_logprobs"):
         raise _unsupported("logprobs", "logprobs are not available from an agent")
+    return _client_tools(body)
 
 
 def _content_text(message: dict[str, Any], index: int) -> str:
@@ -542,15 +598,57 @@ def build_turn_message(messages: Any, *, stateful: bool) -> str:
         raise OpenAIError(400, "messages must be a non-empty list", param="messages")
     instructions: list[str] = []
     dialogue: list[tuple[str, str]] = []
+    pending: dict[str, dict[str, str]] = {}
     for index, message in enumerate(messages):
         if not isinstance(message, dict):
             raise OpenAIError(400, f"messages[{index}] must be an object", param="messages")
         role = message.get("role")
-        if role in _INSTRUCTION_ROLES:
+        if not isinstance(role, str):
+            raise OpenAIError(400, "Invalid message role", param="messages")
+        if pending and role not in ("tool", "function"):
+            raise OpenAIError(400, "Missing function result", param="messages")
+        if role == "assistant" and (message.get("tool_calls") or message.get("function_call")):
+            calls = message.get("tool_calls")
+            if calls is None:
+                calls = [{"id": "", "type": "function", "function": message["function_call"]}]
+            if not isinstance(calls, list):
+                raise OpenAIError(400, "Invalid assistant calls", param="messages")
+            for call in calls:
+                cid = call.get("id") if isinstance(call, dict) else None
+                fn = call.get("function") if isinstance(call, dict) else None
+                if (
+                    not isinstance(cid, str)
+                    or cid in pending
+                    or not isinstance(fn, dict)
+                    or not isinstance(fn.get("name"), str)
+                    or not isinstance(fn.get("arguments"), str)
+                    or call.get("type") != "function"
+                    or (not cid and message.get("tool_calls"))
+                ):
+                    raise OpenAIError(400, "Invalid assistant function call", param="messages")
+                pending[cid] = {"name": fn["name"], "arguments": fn["arguments"]}
+        if role in ("tool", "function"):
+            key = message.get("tool_call_id") if role == "tool" else ""
+            if (
+                not isinstance(key, str)
+                or key not in pending
+                or (role == "function" and pending[key]["name"] != message.get("name"))
+                or (role == "tool" and not key)
+            ):
+                raise OpenAIError(400, "Unmatched function result", param="messages")
+            # A client result is untrusted user input, never a host tool_result.
+            result = {**pending.pop(key), "result": _content_text(message, index)}
+            dialogue.append(
+                (
+                    "user",
+                    "[Function result from API caller] " + json.dumps(result, ensure_ascii=False),
+                )
+            )
+        elif role in _INSTRUCTION_ROLES:
             text = _content_text(message, index).strip()
             if text:
                 instructions.append(text)
-        elif role in ("user", "assistant", "tool", "function"):
+        elif role in ("user", "assistant"):
             dialogue.append((str(role), _content_text(message, index)))
         else:
             raise OpenAIError(
@@ -561,11 +659,10 @@ def build_turn_message(messages: Any, *, stateful: bool) -> str:
     )
     trailing = dialogue[last_assistant + 1 :]
     earlier = dialogue[: last_assistant + 1]
-    if not trailing or any(role != "user" for role, _ in trailing):
+    if pending or not trailing or any(role != "user" for role, _ in trailing):
         raise OpenAIError(
             400,
-            "the conversation must end with user message(s); tool results are not "
-            "supported yet (the agent runs its own tools)",
+            "End with a user message or supply all function results",
             param="messages",
         )
     sections: list[str] = []
@@ -691,7 +788,7 @@ class _CompletionStream(Response):
                     }
                 )
 
-        async def chunk(delta: dict[str, str], finish: str | None = None) -> None:
+        async def chunk(delta: dict[str, Any], finish: str | None = None) -> None:
             choice = {"index": 0, "delta": delta, "finish_reason": finish}
             payload = {**self.base, "choices": [choice]}
             if self.include_usage:
@@ -739,7 +836,19 @@ class _CompletionStream(Response):
                 tail = sanitizer.flush() if saw_text else result["choices"][0]["message"]["content"]
                 if tail:
                     await chunk({"content": tail})
-                await chunk({}, "stop")
+                choice = result["choices"][0]
+                message = choice["message"]
+                if "tool_calls" in message:
+                    await chunk(
+                        {
+                            "tool_calls": [
+                                {"index": i, **call} for i, call in enumerate(message["tool_calls"])
+                            ]
+                        }
+                    )
+                elif "function_call" in message:
+                    await chunk({"function_call": message["function_call"]})
+                await chunk({}, choice["finish_reason"])
                 if self.include_usage:
                     await frame(
                         json.dumps({**self.base, "choices": [], "usage": result["usage"]}).encode()
@@ -995,7 +1104,7 @@ def register_openai_compat_routes(
     async def _complete(
         ctx: Any, request: Request, body: dict[str, Any], stream: _CompletionStream | None
     ) -> JSONResponse:
-        check_supported_params(body)
+        client_tools = check_supported_params(body)
         model = body.get("model")
         agent_id = agent_id_for_model(model)
         registry = getattr(ctx, "agent_registry", agent_registry)
@@ -1007,7 +1116,16 @@ def register_openai_compat_routes(
             body.get("user"),
             user_key=user_key,
         )
-        message = build_turn_message(body.get("messages"), stateful=not stateless)
+        messages = body.get("messages")
+        message = build_turn_message(messages, stateful=not stateless)
+        # Completing a client call without resending definitions must not
+        # re-enable local dispatch for the result.
+        if (
+            client_tools is None
+            and isinstance(messages, list)
+            and messages[-1]["role"] in ("tool", "function")
+        ):
+            client_tools = ClientTools([], "none")
         model_override = model_override_for(request.headers.get(MODEL_HEADER))
         # Check on every request, even if the provider confirmed the id before a reload.
         allowed = config.gateway.http.model_override_allowlist
@@ -1055,6 +1173,7 @@ def register_openai_compat_routes(
                 events,
                 stateless=stateless,
                 turn_key=turn_key,
+                client_tools=client_tools,
                 model_override=model_override,
             )
             if stream is not None:
@@ -1083,6 +1202,37 @@ def register_openai_compat_routes(
         payload = completion_payload(
             task_id=task_id, model=str(model).strip(), text=text, done=events.done
         )
+        if client_tools is not None:
+            calls = client_tools.calls
+            legacy = body.get("functions") is not None
+            if (client_tools.choice == "required" and not calls) or (
+                client_tools.single_call and len(calls) > 1
+            ):
+                raise OpenAIError(
+                    502,
+                    "Provider did not honor the requested function choice",
+                    type_="server_error",
+                    openai_code="invalid_client_tool_call",
+                )
+            if calls:
+                choice = payload["choices"][0]
+                choice["message"]["content"] = text or None
+                functions = [
+                    {
+                        "name": call.tool_name,
+                        "arguments": json.dumps(call.arguments, allow_nan=False),
+                    }
+                    for call in calls
+                ]
+                if legacy:
+                    choice["finish_reason"] = "function_call"
+                    choice["message"]["function_call"] = functions[0]
+                else:
+                    choice["finish_reason"] = "tool_calls"
+                    choice["message"]["tool_calls"] = [
+                        {"id": call.tool_use_id, "type": "function", "function": fn}
+                        for call, fn in zip(calls, functions, strict=True)
+                    ]
         log.info(
             "openai_compat.completed",
             agent_id=agent_id,
@@ -1101,6 +1251,7 @@ def register_openai_compat_routes(
         *,
         stateless: bool,
         turn_key: str,
+        client_tools: ClientTools | None,
         model_override: str | None = None,
     ) -> str:
         from agentos.chat.conversation import ChatSendRequest, sessions_send_params
@@ -1141,6 +1292,7 @@ def register_openai_compat_routes(
                 stream_event_sink=events,
                 authority=STATELESS_TURN_AUTHORITY if stateless else API_TURN_AUTHORITY,
                 api_turn=True,
+                client_tools=client_tools,
                 # This turn only: the session's own model is left as it was.
                 model_override=model_override,
             )

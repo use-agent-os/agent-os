@@ -6,9 +6,23 @@ import contextvars
 from collections.abc import Awaitable, Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from agentos.channel_pairing import ChannelAdmission
+
+if TYPE_CHECKING:
+    from agentos.provider.types import ToolDefinition
+    from agentos.tool_boundary import ToolCall
+
+
+@dataclass
+class ClientTools:
+    """One request's client-owned functions. Never dispatched on this host."""
+
+    definitions: list[ToolDefinition]
+    choice: str
+    calls: list[ToolCall] = field(default_factory=list)
+    single_call: bool = False
 
 
 class CallerKind(StrEnum):
@@ -188,6 +202,7 @@ class ToolContext:
     a ToolContext. There is no default — omitting it is a TypeError.
     """
 
+    client_tools: ClientTools | None = field(default=None, kw_only=True, repr=False)
     caller_kind: CallerKind = CallerKind.AGENT
     interaction_mode: InteractionMode = InteractionMode.INTERACTIVE
     subagent_depth: int = 0

@@ -767,9 +767,7 @@ class Agent:
         self._session_key = session_key
         self._turn_call_logger = turn_call_logger
         self._tool_registry: ToolRegistry | None = tool_registry
-        # Accepted for callers that pass it; tools receive their context
-        # through ``tool_handler``, so the agent keeps no copy.
-        del tool_context
+        self._client_tools = tool_context.client_tools if tool_context is not None else None
         # Cumulative spend ceilings, re-read between iterations. The turn-start
         # gate alone would let one turn with an unbounded tool loop run
         # arbitrarily far past a ceiling, which is the shape a runaway
@@ -1389,9 +1387,14 @@ class Agent:
                 self.config.thinking if isinstance(self.config.thinking, ThinkingLevel) else None
             ),
             provider_request_max_chars=self._provider_request_proof_max_chars(),
-            tool_choice=None,
-            # Only an opt-in: the providers drop it where the API would reject it.
-            parallel_tool_calls=True if self.config.parallel_tool_calls else None,
+            tool_choice=self._client_tools.choice if self._client_tools else None,
+            parallel_tool_calls=(
+                False
+                if self._client_tools and self._client_tools.single_call
+                else True
+                if self.config.parallel_tool_calls
+                else None
+            ),
             context_window_tokens=self.config.context_window_tokens,
             session_key=self._session_key,
         )
@@ -3262,6 +3265,37 @@ class Agent:
         if t.visible_text:
             t.final_text_parts.append(t.visible_text)
 
+        # A client call ends this response. Never rehydrate host data into its
+        # arguments, append an unmatched tool_use to history or run local tools.
+        if self._client_tools is not None:
+            offered = {tool.name for tool in self._client_tools.definitions}
+            ids = {call.tool_use_id for call in t.tool_calls}
+            if (
+                (self._client_tools.choice == "required" and not t.tool_calls)
+                or (self._client_tools.single_call and len(t.tool_calls) > 1)
+                or bool(t.pending_tools)
+                or len(ids) != len(t.tool_calls)
+                or any(not i for i in ids)
+                or any(
+                    call.tool_name not in offered
+                    or not isinstance(call.arguments, dict)
+                    # Providers and the stream accumulator use this marker on a
+                    # parse failure. Refuse it just as local dispatch does.
+                    or (set(call.arguments) == {"_raw"} and isinstance(call.arguments["_raw"], str))
+                    for call in t.tool_calls
+                )
+            ):
+                yield self._transition(AgentState.ERROR)
+                t.terminal_error = ErrorEvent(
+                    message="Provider did not honor the client's function choice",
+                    code="invalid_client_tool_call",
+                )
+                yield t.terminal_error
+                t.stop = True
+                return
+            self._client_tools.calls[:] = t.tool_calls
+            t.tool_calls = []
+
         t.preflight_tool_results = {}
         t.terminal_projection_preflight_error = False
         resolved_tool_calls: list[ToolCall] = []
@@ -4240,7 +4274,7 @@ class Agent:
         carry the registered name. Pass ``tool_use_id`` to log the rewrite.
         """
         offered = [definition.name for definition in self.tool_definitions]
-        if not offered or name in offered:
+        if self._client_tools is not None or not offered or name in offered:
             return name
         from agentos.tools.tool_name_resolution import resolve_tool_name_among
 
@@ -4266,6 +4300,8 @@ class Agent:
         the value that actually runs. Rejection stays in dispatch: arguments
         that do not fully validate are returned unchanged.
         """
+        if self._client_tools is not None:
+            return arguments
         definition = self._tool_definition_by_name.get(tool_name)
         if definition is None:
             definition = next(

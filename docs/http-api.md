@@ -506,8 +506,7 @@ earlier messages folded into one user turn as a transcript block. `system`
 and `developer` messages become an instruction block at the top of this
 turn's user message, for this turn only: they are never written to the
 agent's configuration. Message content is text (a string, or `text` parts);
-other part types (images, audio) and a conversation ending in `tool`
-results are `400`. Requests on one session run one after another, like any
+other part types (images, audio) are `400`. Requests on one session run one after another, like any
 other message to that session.
 
 **What the turn may do.** A turn started here is never the operator's,
@@ -563,10 +562,44 @@ process runs), and a process an agent detached so it outlives its command
 token is then the only line, which is why it must not sit where an agent can
 read it.
 
+**Client functions.** Supply `tools` to replace the agent's local tools for
+one request. The client decides whether to execute each call. Validate the
+name and arguments first, even for a function with the same name as a local tool.
+
+```json
+{
+  "model": "agentos",
+  "messages": [{"role": "user", "content": "Look up order 42."}],
+  "tools": [{"type": "function", "function": {
+    "name": "lookup_order",
+    "parameters": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}
+  }}],
+  "tool_choice": "required"
+}
+```
+
+Up to 128 unique functions are accepted. The object schema supports
+`properties`, `required`, `additionalProperties`, `title`, `description`, `$schema`,
+`$defs` and `$ref`. An empty list with no choice or `auto` keeps the agent's
+own tools. Set `parallel_tool_calls` to `false` to allow at most one call.
+Malformed arguments or extra calls in single-call mode fail the turn.
+Choose `auto` (default),
+`none` (no tools), `required` (at least one call), or a single function
+with `{"type":"function","function":{"name":"lookup_order"}}`. A provider
+that ignores a required choice fails the turn.
+
+A call ends the reply with `finish_reason` set to `tool_calls`. Append the
+returned assistant message and one `{"role":"tool","tool_call_id":"<id>","content":"..."}`
+per call to the next request. Results enter the user message as caller-supplied
+text. Resend `tools` to allow more calls. Legacy `functions` and `function_call`
+use a single call and a `function` reply with the matching `name`.
+
 **Streaming.** Set `stream` to `true` to receive server-sent events
 (`text/event-stream`). Each `data:` frame carries a `chat.completion.chunk`.
 The first sets the assistant role, then `delta.content` carries display text.
-A successful turn ends with `finish_reason` set to `stop`. To receive usage
+A text answer ends with `finish_reason` set to `stop`. Completed calls arrive
+in an indexed `delta.tool_calls` array before the `tool_calls` finish chunk
+(or `delta.function_call` and `function_call` for legacy requests). To receive usage
 in a final chunk with empty `choices`, set `stream_options.include_usage`
 to `true`. The stream ends with `data: [DONE]`. Validation and admission
 errors use HTTP status codes. Once streaming starts, a failed turn sends an
@@ -587,7 +620,7 @@ with credentials and local paths removed from `message`:
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
-| `400` | `unsupported_parameter` | `n > 1`, JSON `response_format`, `tools`, `tool_choice`, `logprobs` (above). |
+| `400` | `unsupported_parameter` | `n > 1`, JSON `response_format`, invalid function parameters, `logprobs` (above). |
 | `400` | `invalid_session_key`, `unsupported_content`, … | A bad body, header or message. |
 | `401` | — | Missing or wrong token (the gateway's own `{"error", "code"}` body). |
 | `403` | `agent_caller` | The caller is an agent (above). |
@@ -604,8 +637,7 @@ with `400` (`code: "unsupported_parameter"`, `param` naming it), so a client
 never takes one free-text answer for what it asked: `n` other than the
 number 1 (`true` included), a
 `response_format` other than `{"type": "text"}` (JSON mode and JSON
-schema), non-empty `tools` or `functions`, `tool_choice` or the legacy
-`function_call` other than `"none"`/`"auto"` (each checked on its own), and `logprobs` / `top_logprobs`. Parameters that only tune
+schema), unsupported function options, and `logprobs` / `top_logprobs`. Parameters that only tune
 sampling or length — `temperature`, `top_p`, `max_tokens`,
 `max_completion_tokens`, `stop`, the penalties, `seed`, `metadata` and the
 like — are accepted and ignored: OpenAI clients send many of them by
@@ -621,8 +653,7 @@ public_origin`). Server-side clients send no `Origin` and are unaffected.
 
 **Not covered** (yet):
 
-- Client-side function tools and `tool_choice` (the agent runs its own
-  tools), several choices (`n`), JSON mode, log-probabilities, and choosing
+- Several choices (`n`), JSON mode, log-probabilities, and choosing
   sampling settings per request.
 - A separate, scoped API key for these endpoints (for example
   `[gateway.http] api_keys`, stored hashed, good for chat completions only),
