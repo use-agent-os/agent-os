@@ -75,7 +75,9 @@ program: `VAR=x`, `env` (its `-S` text split by GNU `env`'s own rules),
 `stdbuf`, `chrt`, `taskset`, `xargs`, `busybox`, `sudo` and `doas` (the last
 two still count as running as root), `function NAME` and `coproc`. It reads
 the commands inside `$(…)`, backticks and `<(…)`, after a `case` pattern's
-`)`, and the text these run: `-c` of a POSIX shell by any of its names
+`)` (the patterns themselves are matched, never run, so
+`case "$r" in ""|*queued*) sleep 15;; *) break;; esac` is not taken for a
+program named `*`), and the text these run: `-c` of a POSIX shell by any of its names
 (`sh`, `bash`, `dash`, `zsh`, `ksh`, `mksh`, `ash`, `yash`, `posh`, `rbash`,
 `static-sh`, a versioned name such as `bash5.2`; also found among another
 program's arguments, as in `find -exec sh -c`), `eval`, `trap`'s action, an
@@ -157,16 +159,23 @@ the command line:
 - **A command whose program it cannot read** (the rule `cannot read what
   runs`):
   - the program is a variable or another command's output (`$X …`,
-    `"$(…)" …`, a glob such as `/bin/r?`). One variable is read: a line
-    that starts by setting it to a plain absolute path, each such
-    assignment ended by `;` or a newline
-    (`P=/opt/venv/bin/python; for q in a b; do $P search.py "$q"; done`),
-    runs `$P` or `"$P"` as that path. That holds only when nothing on the
-    line could change it: the name appears nowhere else except as `$P`, and
-    the line has no builtin that sets a variable (`read`, `printf`,
-    `export`, `declare`, `unset`, `eval`, `source`, `set`, …), no `((` or
-    `[[`, and no `IFS`. A path with a space, quote, `~`, glob or `$` in it,
-    and a name the shell sets itself (`PWD`, `REPLY`, `PATH`), still ask.
+    `"$(…)" …`, a glob such as `/bin/r?`). One kind of variable is read: one
+    the line itself sets to a plain absolute path, as a command of its own
+    ended by `;` or a newline, before any group, branch, loop or function
+    begins (`P=/opt/venv/bin/python; for q in a b; do $P search.py "$q"; done`,
+    `cd repo; W=/srv/checkout; $W/.venv/bin/pytest -q`). After that
+    assignment, `$P`, `"$P"` and a path under it in plain characters
+    (`$W/.venv/bin/pytest`) run as that path. That holds only when nothing
+    on the line could change it: the name appears nowhere else except as
+    `$P`, and the line has no builtin that sets a variable (`read`,
+    `printf`, `declare`, `unset`, `eval`, `source`, `set`, …), no `((` or
+    `[[`, and no `IFS`. `export` is allowed where every operand is written
+    out as `NAME=value`, with no quote and nothing in the value but plain
+    characters and such variables (`export TMPDIR=$W/tmp`); `export "$N"`,
+    `export T=$OTHER` and `export -n` are not. A path with a space, quote,
+    `~`, glob or `$` in it, `${W}/…`, a variable set inside `( … )`,
+    `{ …; }`, `if` or a loop, or after `&`, and a name the shell sets itself
+    (`PWD`, `REPLY`, `PATH`), still ask.
     A program spelled `"$HOME/…"` (in double quotes) is read as `~/…`: its
     name is known (`"$HOME/.venv/bin/tool" --help` runs unasked). Unquoted
     `$HOME/…` still asks, since the shell splits its value into words;
@@ -238,13 +247,16 @@ the command line:
   - shell syntax the reading does not model exactly: a `${…}` beyond a name,
     `[@]`/`[N]`, `#` and a plain operator word (`${!x}`, `${x@P}`,
     `${ cmd; }`, a quoted word inside), `$[…]`, `case` inside `$(…)`, a
-    heredoc whose body would start inside `$(…)`, a `{NAME}` or unusual
-    descriptor, a redirection with no word after it, a redirection target or
-    heredoc delimiter that holds a substitution, and a `$(` never closed.
+    `case` whose patterns it cannot follow (more than one word, a
+    redirection, an `alias` on the line), a heredoc whose body would start
+    inside `$(…)`, a `{NAME}` or unusual descriptor, a redirection with no
+    word after it, a heredoc delimiter or the target of `<`, `<<<`, `<>`,
+    `<&` or `>&` that holds a substitution, and a `$(` never closed.
 
   So `eval "$(ssh-agent -s)"`, `"$EDITOR" notes.md`, `bash -c "cd $DIR && make"`
-  (any `$` in a double-quoted `-c` text), `ls > "out-$(date +%F).txt"` and
-  `fish -c '…'` ask in Auto.
+  (any `$` in a double-quoted `-c` text) and `fish -c '…'` ask in Auto.
+  Output sent to a file a command names (`ls > "out-$(date +%F).txt"`,
+  `>>`, `>|`, `&>`) does not: the command inside is read like any other.
   `bash <<'EOF'` with its program in the heredoc, `bash script.sh`,
   `python3 - <<'EOF'` and `mkdir -p src/{a,b}` run unasked.
 - **Anything on a warnlist you wrote** (`AGENTOS_SAFE_BIN_WARN`). The built-in
@@ -253,6 +265,25 @@ the command line:
   message with "drop" in it). It still applies as it is to turns you did not
   start. So `pip install` runs unasked in Auto unless your own warnlist names
   it.
+
+**A command Auto cannot read goes back to the agent first.** When the only
+reason to ask is `cannot read what runs`, you could do nothing with the prompt
+but approve a command you cannot read either, while the agent can nearly
+always write the same thing so that it reads. So the first time, nothing runs
+and you are not asked: `exec_command` and `background_process` answer with
+`status: "command_not_read"`, naming the word that hides the program
+(`$E`, `"$@"`) and telling the agent to write each program out where it runs
+(`env -i NAME=value … tool` on each command, not `E="env -i …"; $E tool`, a
+function that runs `"$@"`, an array, or a path under a directory known only
+when the command runs, as in `S=$(mktemp -d); $S/run.sh`).
+What the agent sends next is decided like any other command, so this lets
+nothing run that Auto would not have run anyway; a rewritten `rm -rf` still
+asks. The same command sent again unchanged, in the same directory and
+session, asks you as before (a scheduled run with nobody to ask is refused
+then, as before). It applies only in Auto and only to that one reason: a
+command that matches the list above, touches a protected path, or is on your
+own warnlist asks straight away. The gateway remembers the last 512 commands
+it sent back; one sent back is logged as `shell_command_sent_back_unread`.
 
 Approving a delete with **remember** stops the asking for that same delete
 (same target) in that session for half an hour, in Auto too. It covers
@@ -1245,10 +1276,21 @@ For contributors. The design in one place:
   is matched where it starts a path, not inside a longer one: `projects/dev`,
   `./dev` and `R=/repo; ls $R/dev` are not `/dev`. A variable the command
   does not assign may be unset, so `$UNSET/dev` and `../dev` still count.
+  `$PWD` is never unset: `$PWD/dev` is not `/dev` when the command starts
+  below the root and every `cd` in it names a plain directory that cannot be
+  the root (no `..`, no option, no variable); with `cd -`, `cd ..`, `pushd`,
+  `eval` or `PWD=` on the line it still counts. A credential file's name in
+  the pattern `grep` searches for is not that file
+  (`git ls-files | grep -Ei 'lock|\.npmrc'`): only the single-quoted
+  pattern operand of `grep`, `egrep` or `fgrep`, after flags that take no
+  value. With `-e`, `-f`, `-r` or `--include`, in double quotes, as a file
+  operand (`grep token .npmrc`), or for any other program, it still counts.
 - **Why it asked.** Every approval it queues logs `shell_approval_requested`
   with the class (`irreversible`, `secret`, ...), the reason shown on the
   card (a protected path names its marker) and, for a command that cannot be
-  undone, the `rule` that matched.
+  undone, the `rule` that matched. A command sent back to the agent instead
+  (`cannot read what runs`, the first time) logs
+  `shell_command_sent_back_unread` with the word it could not read.
 - **The mode travels as a token.** Inside the runtime a mode is the elevation
   token it replaced (`ToolContext.elevated`, authority ceilings, stored job
   policies): `on` is Ask, `bypass` is Auto, `full` is Bypass, no token is "not

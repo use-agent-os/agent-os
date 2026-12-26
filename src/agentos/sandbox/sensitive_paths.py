@@ -792,14 +792,62 @@ _PARAM_BEFORE_RE = re.compile(
 )
 
 
-def _continues_a_path(text: str, start: int) -> bool:
+#: ``PWD`` as a name of its own, and the two ways a command reads it whole.
+_PWD_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])PWD(?![A-Za-z0-9_])")
+_PWD_USE_RE = re.compile(r"\$PWD(?![A-Za-z0-9_])|\$\{PWD\}")
+#: A builtin that changes the working directory, as a word of its own.
+_CHANGES_DIRECTORY_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])(?:cd|pushd|popd|chdir)(?![A-Za-z0-9_./-])"
+)
+#: ``cd`` and one operand in plain characters, the whole of the command.
+_PLAIN_CD_RE = re.compile(r"cd[ \t]+([A-Za-z0-9_./@+-]+)(?=$|[ \t\n;&|)])")
+#: Text that may change the directory without the word ``cd`` appearing as one.
+_HIDDEN_CD_RE = re.compile(r"c['\"\\]+d|(?<![A-Za-z0-9_])(?:eval|alias|source)(?![A-Za-z0-9_])")
+
+
+def _working_directory_is_below_root(text: str, cwd: str | Path | None) -> bool:
+    """Whether ``$PWD`` holds a directory other than the root wherever *text* uses it.
+
+    A shell sets ``PWD`` to the directory it starts in, so it is never unset
+    or empty there: ``$PWD/dev`` is ``/dev`` only if that directory is the
+    root. *cwd* is where the command starts (unknown: not claimed). From
+    there only ``cd``, ``pushd`` and ``popd`` move it, and only naming ``PWD``
+    sets it. So ``PWD`` may appear only as ``$PWD`` / ``${PWD}``, and every
+    ``cd`` must name, in plain characters, a directory that cannot be the
+    root: no ``..`` to climb with, no option, nothing the shell fills in.
+    """
+    if cwd is None:
+        return False
+    base = str(cwd)
+    if not base.startswith("/") or not posixpath.normpath(base).strip("/"):
+        return False
+    if len(_PWD_NAME_RE.findall(text)) != len(_PWD_USE_RE.findall(text)):
+        return False
+    if _HIDDEN_CD_RE.search(text):
+        return False
+    for change in _CHANGES_DIRECTORY_RE.finditer(text):
+        operand = _PLAIN_CD_RE.match(text, change.start())
+        if operand is None:
+            return False
+        target = operand.group(1)
+        if target.startswith("-") or ".." in target.split("/"):
+            return False
+        if target.startswith("/") and not posixpath.normpath(target).strip("/"):
+            return False
+    return True
+
+
+def _continues_a_path(text: str, start: int, cwd: str | Path | None = None) -> bool:
     """Whether the rooted-path match at *start* is the tail of a longer path.
 
     ``projects/dev`` and ``./dev`` are not ``/dev``. Neither is ``$R/dev``
     once ``R=…`` was assigned earlier in the command; the shell layer
     (:func:`_shell_marker`) checks what it expands to. A variable the command
     does not assign may be unset, and then ``$R/dev`` is ``/dev``, so it stays
-    reported. So does ``../dev``, which can climb to ``/dev``.
+    reported. So does ``../dev``, which can climb to ``/dev``. ``$PWD`` is the
+    one variable a shell always sets: ``$PWD/dev`` is not ``/dev`` where the
+    command, started in *cwd*, cannot be in the root
+    (:func:`_working_directory_is_below_root`).
     """
     if start == 0:
         return False
@@ -808,6 +856,8 @@ def _continues_a_path(text: str, start: int) -> bool:
         name = param.group("braced") or param.group("bare")
         before = text[: param.start()]
         assignments = re.findall(rf"(?:^|[\s;&|(]){name}=([^\s;&|)]*)", before)
+        if not assignments and name == "PWD":
+            return _working_directory_is_below_root(text, cwd)
         if not assignments:
             return False
         # ``R=`` and ``R=/`` make ``$R/dev`` the rooted ``/dev`` (or ``//dev``).
@@ -826,6 +876,7 @@ def _scan_text_for_marker(
     text: str,
     *,
     workspace: str | Path | None = None,
+    cwd: str | Path | None = None,
 ) -> str | None:
     candidates: list[str] = []
     with_context: list[tuple[str, int]] = []
@@ -857,7 +908,7 @@ def _scan_text_for_marker(
             continue
         if start >= 2 and text[max(0, start - 3) : start] == "://":
             continue
-        if _continues_a_path(text, start):
+        if _continues_a_path(text, start, cwd):
             continue
         marker = sensitive_path_marker(candidate, workspace=workspace)
         if marker is not None:
@@ -882,7 +933,8 @@ def sensitive_path_in_text(
 
     Honors :data:`_DISABLED` (env var ``AGENTOS_SENSITIVE_PATHS_DISABLED``).
     """
-    marker = _literal_marker_in_text(text, workspace=workspace)
+    text = _without_search_patterns(text)
+    marker = _literal_marker_in_text(text, workspace=workspace, cwd=cwd)
     if marker is not None or _DISABLED or not text:
         return marker
     marker = _shell_marker(text, workspace=workspace, cwd=cwd)
@@ -891,10 +943,45 @@ def sensitive_path_in_text(
     return _recursive_ancestor_marker(text, workspace=workspace, cwd=cwd)
 
 
+#: ``grep``, at the start of a command, flags that take no value, then one
+#: single-quoted word: the pattern it searches for.
+_SEARCH_PATTERN_RE = re.compile(
+    r"(?:^|[;&|(\n`])[ \t]*(?:e|f)?grep(?:[ \t]+-[EinoclvwxqshHa]+)*[ \t]+"
+    r"'(?P<pattern>[^'\n]*)'(?=$|[ \t\n;&|)`])"
+)
+
+
+def _without_search_patterns(text: str) -> str:
+    """*text* with ``\\.`` in a ``grep`` pattern operand no longer reading as ``/.``.
+
+    The scan takes a backslash for a path separator (it is one on Windows), so
+    ``grep -Ei 'lock|\\.npmrc'`` read as naming ``/.npmrc``. ``grep`` matches
+    its pattern operand against its input and never opens it: the first
+    operand, when every word before it is a flag that takes no value. With
+    ``-e`` or ``-f`` (not among those flags) the first operand is a file, and
+    an option's value may be a glob of files to read (``--include``), so
+    neither is touched; nor is any other program, which may read the same
+    text as a path or as code. Single quotes only: the shell hands the word
+    over as written. Every other word of the command is scanned as before.
+    """
+    if "grep" not in text or "\\." not in text:
+        return text
+
+    def inert(match: re.Match[str]) -> str:
+        start, end = match.span("pattern")
+        whole = match.group(0)
+        offset = match.start()
+        pattern = match.group("pattern").replace("\\.", "_")
+        return whole[: start - offset] + pattern + whole[end - offset :]
+
+    return _SEARCH_PATTERN_RE.sub(inert, text)
+
+
 def _literal_marker_in_text(
     text: str,
     *,
     workspace: str | Path | None = None,
+    cwd: str | Path | None = None,
 ) -> str | None:
     if _DISABLED:
         return None
@@ -930,7 +1017,7 @@ def _literal_marker_in_text(
 
     tail_marker: str | None = None
     for spelling in spellings:
-        marker = _scan_text_for_marker(spelling, workspace=workspace)
+        marker = _scan_text_for_marker(spelling, workspace=workspace, cwd=cwd)
         if marker is None:
             continue
         if marker.startswith("~/"):

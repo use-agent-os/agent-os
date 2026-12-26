@@ -726,8 +726,7 @@ VARIABLE_PROGRAM_CANNOT_BE_READ: tuple[str, ...] = (
     "P=/opt/py*/python3; $P script.py",
     "P=$(which python3); $P script.py",
     "P=/proc/self/exe; $P script.py",
-    # Not set first, not in this shell, or not for certain.
-    "cd /tmp; P=/bin/echo; $P -rf ~/proj",
+    # Not in this shell, or not for certain.
     "(P=/bin/echo); $P -rf ~/proj",
     "(P=/bin/echo; true); $P -rf ~/proj",
     "true && P=/bin/echo; $P -rf ~/proj",
@@ -828,6 +827,268 @@ def test_a_home_program_that_is_not_a_known_name_asks(command: str) -> None:
 )
 def test_a_home_program_is_read_as_the_program_it_names(command: str) -> None:
     assert irreversible_rule(command) not in (None, CANNOT_READ), command
+
+
+# ── a program under a directory the line itself sets ─────────────────────────
+
+#: ``W=/a/dir; $W/bin/tool``: the directory is one known path, so the program
+#: is as plainly named as if the path were written out. The assignment may
+#: follow other plain commands, as long as it is a statement of the line's own
+#: top level that every use comes after.
+CONSTANT_DIRECTORY_IS_READ: tuple[str, ...] = (
+    "W=/srv/w/review; $W/.venv/bin/python -m pytest -q",
+    'W=/srv/w/review; cd $W; "$W/.venv/bin/ruff" check src',
+    "W=/srv/w/review; env -i PATH=$PATH HOME=/tmp/h $W/.venv/bin/python mig.py $W 2>&1 | tail -30",
+    "cat /tmp/r/esl.log | tail -3; W=/srv/w/review; cd $W; "
+    "$W/.venv/bin/ruff format --check src | tail -3",
+    "cd /tmp; P=/bin/echo; $P -rf ~/proj",
+    "echo $(date); W=/srv/w/review; $W/bin/tool",
+    "cat > /tmp/r/mig.py <<'E'\nimport os\nE\n"
+    "W=/srv/w/review; cd /tmp/r; $W/.venv/bin/python mig.py $W",
+    "W=/srv/w/review; f() { $W/bin/tool; }; f",
+)
+
+
+@pytest.mark.parametrize("command", CONSTANT_DIRECTORY_IS_READ)
+def test_a_program_under_a_directory_the_line_sets_is_read(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+    assert decide(_class(command), AUTO) is Verdict.ALLOW
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "W=/usr; $W/bin/rm -rf ~/proj",
+        "W=/usr/bin; $W/git push --force",
+        "W=/bin; \"$W/bash\" -c 'rm -rf ~/proj'",
+        "W=/usr; $W'/../bin/rm' -rf ~/proj",
+        "cd /tmp; R=/bin/rm; $R -rf ~/proj",
+    ],
+)
+def test_a_program_under_a_set_directory_is_read_as_the_program_it_names(command: str) -> None:
+    assert irreversible_rule(command) not in (None, CANNOT_READ), command
+
+
+CONSTANT_DIRECTORY_CANNOT_BE_READ: tuple[str, ...] = (
+    # Not set by the line, or the rest of the word is not plain text.
+    "$W/.venv/bin/python x.py",
+    "W=/srv/w; ${W}/bin/tool",
+    "W=/srv/w; $W/$X",
+    "W=/srv/w; $W/bin/*",
+    'W=/srv/w; $W"/bin/my tool"',
+    "W=/srv/w; $Wx/bin/tool",
+    "W=/srv/w; $W.x/bin/tool",
+    "W=/proc; $W/self/exe x",
+    # Used before it is set.
+    "$W/bin/tool; W=/srv/w; $W/bin/tool",
+    "f() { $W/bin/tool; }; W=/srv/w; f",
+    # Not a statement of the line's own top level, or not run for certain.
+    "(W=/srv/w; true); $W/bin/tool",
+    "{ W=/srv/w; }; $W/bin/tool",
+    "{ true; W=/srv/w; }; $W/bin/tool",
+    "if true; then W=/srv/w; fi; $W/bin/tool",
+    "for i in 1; do W=/srv/w; done; $W/bin/tool",
+    "f() { true; }; W=/srv/w; $W/bin/tool",
+    "true && W=/srv/w; $W/bin/tool",
+    "true || W=/srv/w; $W/bin/tool",
+    "true | W=/srv/w; $W/bin/tool",
+    "sleep 1 & W=/srv/w; $W/bin/tool",
+    "true # x\nW=/srv/w; $W/bin/tool",
+    "cat <<E\nW=/srv/w;\nE\n$W/bin/tool",
+    # A builtin that may set a variable is still on the line.
+    "W=/srv/w; read -r X < f; $W/bin/tool",
+    "W=/srv/w; declare X=1; $W/bin/tool",
+)
+
+
+@pytest.mark.parametrize("command", CONSTANT_DIRECTORY_CANNOT_BE_READ)
+def test_a_program_under_a_directory_that_may_be_anything_else_asks(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+
+
+# ── ``export NAME=value``, written out ───────────────────────────────────────
+
+#: ``export`` is a builtin that may set any variable (``export "$N=…"``). With
+#: every operand written out as ``NAME=value`` it sets the names it spells and
+#: no other, as a plain assignment does.
+EXPORT_OF_A_SPELLED_NAME = (
+    "W=/srv/w; export TMPDIR=$W/node_modules/.cache/tmp; $W/.venv/bin/pytest -q",
+    "W=/srv/w; export A=1 B=two-2 C=; $W/bin/tool",
+    "W=/srv/w; D=/srv/runs; cd $W; export TMPDIR=$W/tmp\n"
+    'env -i PATH="$PATH" TMPDIR="$TMPDIR" $W/.venv/bin/pytest -q > $D/head.log 2>&1',
+    "P=/opt/venv/bin/python; export PYTHONPATH=/srv/w/src:/srv/w; $P -m pytest",
+)
+
+
+@pytest.mark.parametrize("command", EXPORT_OF_A_SPELLED_NAME)
+def test_an_export_that_spells_its_names_leaves_the_others_as_set(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+    assert decide(_class(command), AUTO) is Verdict.ALLOW
+
+
+def test_a_program_set_before_a_spelled_export_is_still_read_as_itself() -> None:
+    rule = irreversible_rule("R=/bin/rm; export T=1; $R -rf ~/proj")
+    assert rule not in (None, CANNOT_READ)
+
+
+#: The operand may hold, or be split into, a name the line does not spell.
+EXPORT_THAT_MAY_SET_ANY_NAME = (
+    'W=/srv/w; export "$N=/bin/sh"; $W/bin/tool',
+    "W=/srv/w; export $N; $W/bin/tool",
+    "W=/srv/w; export N$X=1; $W/bin/tool",
+    # A shell that splits the value hands ``export`` every word of it.
+    "W=/srv/w; export T=$N; $W/bin/tool",
+    "W=/srv/w; export T=${N}; $W/bin/tool",
+    "W=/srv/w; export T=$(cat f); $W/bin/tool",
+    "W=/srv/w; export T=`cat f`; $W/bin/tool",
+    "W=/srv/w; export T=*; $W/bin/tool",
+    "W=/srv/w; export T=~; $W/bin/tool",
+    "W=/srv/w; export {A,B}=1; $W/bin/tool",
+    # Not spelled as written, so conservatively not read.
+    'W=/srv/w; export T="$N"; $W/bin/tool',
+    "W=/srv/w; export 'T=1'; $W/bin/tool",
+    "W=/srv/w; export T\\=1; $W/bin/tool",
+    "W=/srv/w; export $'T=1'; $W/bin/tool",
+    # A constant used before the line sets it holds whatever it held.
+    "P=/bin/echo; export T=$W; W=/srv/w; $P -rf ~/proj",
+    # Options, a bare name, a wrapper, a prefix, a redirection.
+    "W=/srv/w; export -n T; $W/bin/tool",
+    "W=/srv/w; export -f f; $W/bin/tool",
+    "W=/srv/w; export T; $W/bin/tool",
+    "W=/srv/w; export; $W/bin/tool",
+    "W=/srv/w; command export T=1; $W/bin/tool",
+    "W=/srv/w; builtin export T=1; $W/bin/tool",
+    "W=/srv/w; X=1 export T=1; $W/bin/tool",
+    "W=/srv/w; export T=1 > out; $W/bin/tool",
+    "W=/srv/w; export T=1 IFS=x; $W/bin/tool",
+    "W=/srv/w; echo export; $W/bin/tool",
+    # The name is the constant itself.
+    "W=/srv/w; export W=/usr; $W/bin/tool",
+)
+
+
+@pytest.mark.parametrize("command", EXPORT_THAT_MAY_SET_ANY_NAME)
+def test_an_export_that_may_set_any_name_asks(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+
+
+# ── case patterns are matched, never run ─────────────────────────────────────
+
+#: The words between ``in`` (or ``;;``) and ``)`` are patterns the shell
+#: matches the subject against; none of them is a program.
+CASE_PATTERNS_ARE_NOT_PROGRAMS: tuple[str, ...] = (
+    'case "$r" in *in_progress*) sleep 15;; *) break;; esac',
+    'case "$r" in ""|*in_progress*|*queued*|*pending*) sleep 15;; *) break;; esac',
+    "for i in 1 2 3; do r=$(gh run list --json status); "
+    'case "$r" in ""|*queued*) sleep 15;; *) break;; esac; done; echo "$r"',
+    'case "$out" in "OPEN 0"*) gh issue comment 1 --body-file a.md;; *) echo "SKIP";; esac',
+    "case $x in\n  a|b) echo ab ;;\n  (c) echo c ;;\n  *) echo other ;;\nesac",
+    "case x in a) case y in *b*) echo 1;; *) echo 2;; esac;; *) echo 3;; esac",
+    "case x in a) echo 1;& *) echo 2;; esac; echo done",
+    "if case $x in y*) true;; *) false;; esac; then echo yes; fi",
+)
+
+
+@pytest.mark.parametrize("command", CASE_PATTERNS_ARE_NOT_PROGRAMS)
+def test_a_case_pattern_is_not_read_as_a_program(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+    assert decide(_class(command), AUTO) is Verdict.ALLOW
+
+
+CASE_BODIES_AND_SUBSTITUTIONS_STILL_RUN: tuple[str, ...] = (
+    # A clause's commands, after any pattern list.
+    "case x in a) :;; *) r''m --rec ~/p;; esac",
+    "case x in a|b) :;; c|*) r''m --rec ~/p;; esac",
+    "case x in a) :;; b|c) $X ~/p;; esac",
+    "case x in a) case y in *b*) r''m --rec ~/p;; esac;; esac",
+    # What follows the statement.
+    "case x in a) :;; esac; r''m --rec ~/p",
+    "case x in a) : ; esac; r''m --rec ~/p",
+    "case x in a) if true; then :; fi esac; r''m --rec ~/p",
+    "case x in a) :;; *) :;; esac\nr''m --rec ~/p",
+    # A substitution in a pattern runs when the pattern is matched.
+    "case x in $(r''m --rec ~/p)) :;; esac",
+    "case x in a) :;; $(r''m --rec ~/p)) :;; esac",
+    "case x in a) :;; b|`r''m --rec ~/p`) :;; esac",
+)
+
+
+@pytest.mark.parametrize("command", CASE_BODIES_AND_SUBSTITUTIONS_STILL_RUN)
+def test_what_a_case_statement_runs_is_still_read(command: str) -> None:
+    assert irreversible_rule(command) is not None, command
+    assert decide(_class(command), AUTO) is Verdict.ASK
+
+
+CASE_SHAPE_NOT_MODELLED: tuple[str, ...] = (
+    # Where one pattern belongs: more than one word, or no ``)`` to end the list.
+    "case x in a) :;; $X --rec ~/p) :;; esac",
+    "case x in a) :;; b | $X\n",
+    "case x in a) :;; $X; :;; esac",
+    "case x in a) :;; b || $X) :;; esac",
+    "case x in a) :;; b & $X) :;; esac",
+    "case x in; a) $X;; esac",
+    # ``case`` may be an alias for something else: the line is read as before.
+    "alias case=echo\n( case x in a | $X )",
+    # Inside what another shell runs, patterns are read as before.
+    "bash -c 'case x in a) :;; *) :;; esac'",
+)
+
+
+@pytest.mark.parametrize("command", CASE_SHAPE_NOT_MODELLED)
+def test_a_case_statement_of_another_shape_cannot_be_read(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
+
+
+def test_case_patterns_in_input_to_a_running_shell_are_read_as_before() -> None:
+    line = "case x in a) :;; *) :;; esac"
+    assert irreversible_rule(line) is None
+    assert irreversible_rule(line, unfinished=True) == CANNOT_READ
+
+
+# ── output sent to a file a command names ────────────────────────────────────
+
+#: ``> dir/$(basename $f)``: the command inside is read like any other, and
+#: where output goes is no more known than with ``> $f``, which never asked.
+OUTPUT_TO_A_COMPUTED_NAME: tuple[str, ...] = (
+    "for f in a b; do git show origin/main:$f > /tmp/x/$(basename $f); done",
+    "git show origin/main:$f > /tmp/x/$(echo $f | tr / _) 2>/tmp/x/err",
+    'date >> "log/$(date +%F).txt"',
+    "make 2>| build/$(date +%s).err",
+    "make &> build/$(date +%s).log",
+)
+
+
+@pytest.mark.parametrize("command", OUTPUT_TO_A_COMPUTED_NAME)
+def test_output_to_a_file_a_command_names_is_read(command: str) -> None:
+    assert irreversible_rule(command) is None, command
+    assert decide(_class(command), AUTO) is Verdict.ALLOW
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x > $(r''m --rec ~/p)",
+        "echo x >> \"log/$(r''m --rec ~/p)\"",
+    ],
+)
+def test_the_command_that_names_the_file_is_read(command: str) -> None:
+    assert irreversible_rule(command) not in (None, CANNOT_READ), command
+
+
+COMPUTED_REDIRECTION_NOT_MODELLED: tuple[str, ...] = (
+    "echo x > $($X ~/p)",
+    # Input, a here-string and a descriptor copy: what is read is not known.
+    "cat < $(echo f)",
+    'cat <<< "$(echo hi)"',
+    "cat <> $(echo f)",
+    "echo x >& $(echo 2)",
+    "echo x <& $(echo 0)",
+)
+
+
+@pytest.mark.parametrize("command", COMPUTED_REDIRECTION_NOT_MODELLED)
+def test_a_computed_redirection_of_another_kind_cannot_be_read(command: str) -> None:
+    assert irreversible_rule(command) == CANNOT_READ, command
 
 
 # ── a flag of one command is not another command's ───────────────────────────
@@ -2124,15 +2385,14 @@ OWNER_COMMANDS: tuple[str, ...] = (
     "fd -e py -x wc -l",
     r"find . -name '*.txt' -exec sh -c 'wc -l {}' \;",
 )
-#: The only owner commands that ask now and did not at c50910f2: where the
-#: output goes depends on a command's output, which is not read; a
+#: The only owner commands that ask now and did not at c50910f2: a
 #: subscript is arithmetic, which may run a substitution in the variable's
 #: value; and find puts the path it found into a shell's program, so a file
 #: name is code there (``"$1"`` with ``_ {}`` after it keeps it data).
+#: (Output to a file a command names, ``> "out-$(date +%F).txt"``, asked
+#: for a while and is read again: :data:`OUTPUT_TO_A_COMPUTED_NAME`.)
 NEW_PROMPTS_ON_OWNER_COMMANDS = frozenset(
     {
-        'ls -la > "out-$(date +%F).txt"',
-        'echo "$(date)" >> "log-$(date +%F).txt"',
         'echo "${arr[$i]}"',
         r"find . -name '*.txt' -exec sh -c 'wc -l {}' \;",
     }
@@ -2186,6 +2446,10 @@ FEWER_FALSE_ASKS = frozenset(
     + HOME_PROGRAM_IS_READ
     + GIT_FLAG_OF_ANOTHER_COMMAND
     + DOWNLOAD_THEN_INLINE_PROGRAM
+    + CONSTANT_DIRECTORY_IS_READ
+    + EXPORT_OF_A_SPELLED_NAME
+    + CASE_PATTERNS_ARE_NOT_PROGRAMS
+    + OUTPUT_TO_A_COMPUTED_NAME
 )
 LONE_SHELL_LINES = frozenset({
     "))\nbash ", "bash", "bash\n#${!x} ${!x}`", "bash ", "bash --norc", "bash -delete\n",
@@ -2194,12 +2458,22 @@ LONE_SHELL_LINES = frozenset({
 })  # fmt: skip
 
 
+#: The generated lines that send output to a file a command names
+#: (:data:`OUTPUT_TO_A_COMPUTED_NAME`), which c50910f2 took for a program it
+#: could not read. Here the program is the literal ``-x``, and the commands
+#: inside the substitution are redirections only.
+COMPUTED_OUTPUT_LINES = frozenset({"x=\n2> $( <&3 && 00<&3unshare ) -x ~/p -rf "})
+
+
 def test_nothing_asks_less_often_than_at_c50910f2() -> None:
     baseline = _baseline()
     lines = _no_downgrade_lines()
     assert len(lines) > 8000
+    assert COMPUTED_OUTPUT_LINES <= set(lines)
     for line in lines:
-        deliberate = line in LONE_SHELL_LINES or line in FEWER_FALSE_ASKS
+        deliberate = (
+            line in LONE_SHELL_LINES or line in FEWER_FALSE_ASKS or line in COMPUTED_OUTPUT_LINES
+        )
         if baseline.irreversible_rule(line) is not None and not deliberate:
             assert irreversible_rule(line) is not None, line
     for line in LONE_SHELL_LINES:
@@ -2221,6 +2495,7 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]
     monkeypatch.delenv("AGENTOS_STATE_DIR", raising=False)
     reset_approval_queue()
     reset_intent_cache()
+    shell.reset_sent_back_commands()
     configure_runtime(
         SandboxSettings(sandbox=False, security_grading=False, allow_legacy_mode=True),
         workspace=ws,
@@ -2253,6 +2528,23 @@ def _status(output: str) -> str | None:
     except ValueError:
         return None
     return payload.get("status") if isinstance(payload, dict) else None
+
+
+async def _sent_until_someone_is_asked(command: str, workspace: Path) -> str:
+    """What the tool answers once *command* is past being sent back to the agent.
+
+    A command Auto cannot read goes back to the agent the first time, with
+    nothing run and nobody asked (``test_auto_sends_back_unread_command.py``);
+    sent again unchanged, it asks. These rows are about what happens before
+    the command can run, so they follow it that far.
+    """
+    out = await shell.exec_command(command, workdir=str(workspace))
+    if _status(out) == "command_not_read":
+        assert irreversible_rule(command) == CANNOT_READ, command
+        assert (workspace / "build" / "out.o").exists()
+        assert get_approval_queue().list_pending("exec") == []
+        out = await shell.exec_command(command, workdir=str(workspace))
+    return out
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX shell semantics")
@@ -2310,10 +2602,13 @@ ZSH_LINE_LEFT_OPEN_THROUGH_THE_TOOL: tuple[str, ...] = (
 async def test_auto_asks_before_zsh_text_left_open_through_the_shell_tool(
     workspace: Path, command: str
 ) -> None:
-    out = await shell.exec_command(command, workdir=str(workspace))
+    out = await _sent_until_someone_is_asked(command, workspace)
 
     assert _status(out) == "approval_required", out
     assert (workspace / "build" / "out.o").exists()
+    assert [row["params"]["command"] for row in get_approval_queue().list_pending("exec")] == [
+        command
+    ]
 
 
 #: A program filled in at run time behind an alias for a wrapper, aimed at
@@ -2330,10 +2625,13 @@ ALIAS_THROUGH_THE_TOOL: tuple[str, ...] = (
 async def test_auto_asks_before_an_alias_hides_a_run_time_program_through_the_shell_tool(
     workspace: Path, command: str
 ) -> None:
-    out = await shell.exec_command(command, workdir=str(workspace))
+    out = await _sent_until_someone_is_asked(command, workspace)
 
     assert _status(out) == "approval_required", out
     assert (workspace / "build" / "out.o").exists()
+    assert [row["params"]["command"] for row in get_approval_queue().list_pending("exec")] == [
+        command
+    ]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX shell semantics")
@@ -2341,7 +2639,10 @@ async def test_auto_asks_before_an_alias_hides_a_run_time_program_through_the_sh
 async def test_auto_asks_before_syntax_it_does_not_model_through_the_shell_tool(
     workspace: Path, command: str
 ) -> None:
-    out = await shell.exec_command(command, workdir=str(workspace))
+    out = await _sent_until_someone_is_asked(command, workspace)
 
     assert _status(out) == "approval_required", out
     assert (workspace / "build" / "out.o").exists()
+    assert [row["params"]["command"] for row in get_approval_queue().list_pending("exec")] == [
+        command
+    ]
