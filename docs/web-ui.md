@@ -1213,7 +1213,8 @@ like the loaded list, so an older session may still be missed. Closing the
 switcher while it waits cancels the move. **New chat** on a row (or `Mod+Enter`)
 always starts a fresh session, also while a lookup waits (the lookup is
 dropped). The current session is left as it is. On `/new` choosing an agent
-re-aims the page and keeps the draft. The switcher does not change the rail's agent filter.
+re-aims the page and keeps the draft. The switcher does not change the rail's
+agent filter.
 **New agent…** opens Settings › Agents with the new-agent form (`?new=1`); on a
 console that has not proved the operator it is disabled with the reason and
 makes no request. **Manage agents** opens Settings › Agents. With only `main`
