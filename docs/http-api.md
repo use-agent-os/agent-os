@@ -568,7 +568,11 @@ name and arguments first, even for a function with the same name as a local tool
 ```
 
 Up to 128 unique functions are accepted. The object schema supports
-`properties`, `required` and `additionalProperties`. Choose `auto` (default),
+`properties`, `required`, `additionalProperties`, `title`, `description`, `$schema`,
+`$defs` and `$ref`. An empty list with no choice or `auto` keeps the agent's
+own tools. Set `parallel_tool_calls` to `false` to allow at most one call.
+Malformed arguments or extra calls in single-call mode fail the turn.
+Choose `auto` (default),
 `none` (no tools), `required` (at least one call), or a single function
 with `{"type":"function","function":{"name":"lookup_order"}}`. A provider
 that ignores a required choice fails the turn.

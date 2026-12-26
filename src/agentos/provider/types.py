@@ -253,7 +253,7 @@ StreamEvent = (
 # Tool definition (Pydantic BaseModel — external API boundary)
 # ---------------------------------------------------------------------------
 
-from pydantic import BaseModel  # noqa: E402
+from pydantic import BaseModel, Field  # noqa: E402
 
 
 class ToolParam(BaseModel):
@@ -273,6 +273,16 @@ class ToolInputSchema(BaseModel):
     # JSON Schema ``additionalProperties``. ``None`` leaves it out of the wire
     # schema (unchanged payloads); strict tools must set it to ``False``.
     additionalProperties: bool | dict[str, Any] | None = None  # noqa: N815
+
+
+class ClientToolInputSchema(ToolInputSchema, extra="forbid", serialize_by_alias=True):
+    """Preserve JSON Schema annotations and local references on client functions."""
+
+    title: str | None = None
+    description: str | None = None
+    dialect: str | None = Field(default=None, alias="$schema")
+    definitions: dict[str, Any] | None = Field(default=None, alias="$defs")
+    reference: str | None = Field(default=None, alias="$ref")
 
 
 class ToolDefinition(BaseModel):

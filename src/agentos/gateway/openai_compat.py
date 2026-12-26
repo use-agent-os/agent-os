@@ -450,7 +450,7 @@ def _unsupported(param: str, message: str) -> OpenAIError:
 
 
 def _client_tools(body: dict[str, Any]) -> ClientTools | None:
-    from agentos.provider.types import ToolDefinition, ToolInputSchema
+    from agentos.provider.types import ClientToolInputSchema, ToolDefinition
 
     legacy = body.get("functions") is not None or body.get("function_call") is not None
     if legacy and (body.get("tools") is not None or body.get("tool_choice") is not None):
@@ -458,7 +458,11 @@ def _client_tools(body: dict[str, Any]) -> ClientTools | None:
     param, selection = ("functions", "function_call") if legacy else ("tools", "tool_choice")
     items = body.get(param)
     choice = body.get(selection)
-    if items is None and choice in (None, "auto"):
+    parallel = body.get("parallel_tool_calls")
+    if parallel is not None and not isinstance(parallel, bool):
+        raise _unsupported("parallel_tool_calls", "parallel_tool_calls must be a boolean")
+    single_call = legacy or parallel is False
+    if (items is None or items == []) and choice in (None, "auto"):
         return None
     if items is None:
         items = []
@@ -482,12 +486,12 @@ def _client_tools(body: dict[str, Any]) -> ClientTools | None:
             schema = fn.get("parameters", {})
             if "strict" in fn and not isinstance(fn["strict"], bool | None):
                 raise ValueError
-            if not isinstance(schema, dict) or schema.keys() - ToolInputSchema.model_fields.keys():
+            if not isinstance(schema, dict):
                 raise ValueError
             definitions[name] = ToolDefinition(
                 name=name,
                 description=fn.get("description", ""),
-                input_schema=ToolInputSchema.model_validate(schema, strict=True),
+                input_schema=ClientToolInputSchema.model_validate(schema, strict=True),
                 strict=fn.get("strict"),
             )
         except ValueError as exc:
@@ -499,14 +503,14 @@ def _client_tools(body: dict[str, Any]) -> ClientTools | None:
         name = target.get("name") if isinstance(target, dict) else None
         if not isinstance(name, str) or name not in definitions:
             raise _unsupported(selection, "Choose a declared function")
-        return ClientTools([definitions[name]], "required")
+        return ClientTools([definitions[name]], "required", single_call=single_call)
     if choice == "none":
         return ClientTools([], "none")
     if choice not in (None, "auto", "required") or (choice == "required" and not definitions):
         raise _unsupported(
             selection, "Use auto, none, required with functions, or a named function"
         )
-    return ClientTools(list(definitions.values()), choice or "auto")
+    return ClientTools(list(definitions.values()), choice or "auto", single_call=single_call)
 
 
 def check_supported_params(body: dict[str, Any]) -> ClientTools | None:
@@ -634,7 +638,12 @@ def build_turn_message(messages: Any, *, stateful: bool) -> str:
                 raise OpenAIError(400, "Unmatched function result", param="messages")
             # A client result is untrusted user input, never a host tool_result.
             result = {**pending.pop(key), "result": _content_text(message, index)}
-            dialogue.append(("user", "[Function result from API caller] " + json.dumps(result)))
+            dialogue.append(
+                (
+                    "user",
+                    "[Function result from API caller] " + json.dumps(result, ensure_ascii=False),
+                )
+            )
         elif role in _INSTRUCTION_ROLES:
             text = _content_text(message, index).strip()
             if text:
@@ -1196,7 +1205,9 @@ def register_openai_compat_routes(
         if client_tools is not None:
             calls = client_tools.calls
             legacy = body.get("functions") is not None
-            if (client_tools.choice == "required" and not calls) or (legacy and len(calls) > 1):
+            if (client_tools.choice == "required" and not calls) or (
+                client_tools.single_call and len(calls) > 1
+            ):
                 raise OpenAIError(
                     502,
                     "Provider did not honor the requested function choice",

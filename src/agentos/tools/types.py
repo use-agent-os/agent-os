@@ -22,6 +22,7 @@ class ClientTools:
     definitions: list[ToolDefinition]
     choice: str
     calls: list[ToolCall] = field(default_factory=list)
+    single_call: bool = False
 
 
 class CallerKind(StrEnum):

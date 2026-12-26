@@ -1388,8 +1388,13 @@ class Agent:
             ),
             provider_request_max_chars=self._provider_request_proof_max_chars(),
             tool_choice=self._client_tools.choice if self._client_tools else None,
-            # Only an opt-in: the providers drop it where the API would reject it.
-            parallel_tool_calls=True if self.config.parallel_tool_calls else None,
+            parallel_tool_calls=(
+                False
+                if self._client_tools and self._client_tools.single_call
+                else True
+                if self.config.parallel_tool_calls
+                else None
+            ),
             context_window_tokens=self.config.context_window_tokens,
             session_key=self._session_key,
         )
@@ -3267,11 +3272,16 @@ class Agent:
             ids = {call.tool_use_id for call in t.tool_calls}
             if (
                 (self._client_tools.choice == "required" and not t.tool_calls)
+                or (self._client_tools.single_call and len(t.tool_calls) > 1)
                 or bool(t.pending_tools)
                 or len(ids) != len(t.tool_calls)
                 or any(not i for i in ids)
                 or any(
-                    call.tool_name not in offered or not isinstance(call.arguments, dict)
+                    call.tool_name not in offered
+                    or not isinstance(call.arguments, dict)
+                    # Providers and the stream accumulator use this marker on a
+                    # parse failure. Refuse it just as local dispatch does.
+                    or (set(call.arguments) == {"_raw"} and isinstance(call.arguments["_raw"], str))
                     for call in t.tool_calls
                 )
             ):

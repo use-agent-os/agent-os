@@ -1719,6 +1719,7 @@ def test_a_user_key_readable_by_others_is_logged(tmp_path: Path) -> None:
         ("tools", [{"type": "function", "function": {"name": "bad name"}}]),
         ("functions", [{"name": "f", "parameters": {"type": "string"}}]),
         ("tool_choice", "required"),
+        ("parallel_tool_calls", "false"),
         ("logprobs", True),
         ("n", True),  # not a count, though ``True == 1``
         ("function_call", {"name": "f"}),
@@ -1886,7 +1887,7 @@ async def test_client_calls_end_the_turn_without_local_dispatch(
         messages=[
             *body["messages"],
             {"role": "assistant", "tool_calls": calls},
-            {"role": "tool", "tool_call_id": "b", "content": "second result"},
+            {"role": "tool", "tool_call_id": "b", "content": "kết quả"},
             {"role": "tool", "tool_call_id": "a", "content": "first result"},
         ],
     )
@@ -1894,7 +1895,7 @@ async def test_client_calls_end_the_turn_without_local_dispatch(
     assert reply.status_code == 200, reply.text
     assert reply.json()["choices"][0]["message"]["content"] == "received"
     assert not provider.calls[1].tools
-    assert "second result" in str(provider.calls[1].messages)
+    assert "kết quả" in str(provider.calls[1].messages)
 
 
 @pytest.mark.parametrize("wrong", [True, False])
@@ -1921,7 +1922,7 @@ async def test_client_required_refuses_unoffered_calls_and_plain_answers(
 async def test_legacy_function_call(gw: SimpleNamespace) -> None:
     from tests.fakes import done, tool_call
 
-    _function_runner(gw, [[tool_call("lookup"), done("tool_use")]])
+    provider = _function_runner(gw, [[tool_call("lookup"), done("tool_use")]])
     response = await gw.client.post(
         "/v1/chat/completions",
         json=_body(
@@ -1930,6 +1931,7 @@ async def test_legacy_function_call(gw: SimpleNamespace) -> None:
         ),
     )
     choice = response.json()["choices"][0]
+    assert provider.calls[0].config.parallel_tool_calls is False
     assert choice["finish_reason"] == "function_call"
     assert choice["message"]["function_call"] == {"name": "lookup", "arguments": "{}"}
 
@@ -1944,3 +1946,69 @@ async def test_client_functions_are_request_scoped(gw: SimpleNamespace) -> None:
     assert first.choice == "auto"
     assert second.definitions == [] and second.choice == "none"
     assert third is None
+
+
+async def test_nested_client_schema_and_single_call_reach_provider(gw: SimpleNamespace) -> None:
+    from pydantic import BaseModel
+
+    from agentos.provider.openai import _build_openai_tool
+    from tests.fakes import done, tool_call
+
+    class Address(BaseModel):
+        city: str
+
+    class Lookup(BaseModel):
+        address: Address
+
+    schema = Lookup.model_json_schema()
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    provider = _function_runner(gw, [[tool_call("lookup"), done("tool_use")]])
+    response = await gw.client.post(
+        "/v1/chat/completions",
+        json=_body(
+            tools=[{"type": "function", "function": {"name": "lookup", "parameters": schema}}],
+            parallel_tool_calls=False,
+            tool_choice={"type": "function", "function": {"name": "lookup"}},
+        ),
+    )
+    assert response.status_code == 200, response.text
+    request = provider.calls[0]
+    assert request.config.parallel_tool_calls is False
+    assert _build_openai_tool(request.tools[0])["function"]["parameters"] == schema
+
+
+@pytest.mark.parametrize("choice", [None, "auto", "none"])
+async def test_empty_client_tools_keep_local_tools_unless_disabled(gw: SimpleNamespace, choice):
+    response = await gw.client.post(
+        "/v1/chat/completions", json=_body(tools=[], **({"tool_choice": choice} if choice else {}))
+    )
+    assert response.status_code == 200
+    client = gw.model.calls[0]["tool_context"].client_tools
+    if choice == "none":
+        assert client.choice == "none" and not client.definitions
+    else:
+        assert client is None
+
+
+@pytest.mark.parametrize("failure", ["parallel", "malformed", "fragment"])
+async def test_invalid_provider_calls_never_reach_the_client(gw: SimpleNamespace, failure):
+    from agentos.provider.types import ToolUseDeltaEvent
+    from tests.fakes import done, tool_call
+
+    raw = '{"id":42,}'
+    events = tool_call("lookup", {"_raw": raw}, tool_use_id="a")
+    if failure == "parallel":
+        events = [tool_call("lookup"), tool_call("lookup")]
+    elif failure == "fragment":
+        events.insert(1, ToolUseDeltaEvent(tool_use_id="a", json_fragment=raw))
+    provider = _function_runner(gw, [[*events, done("tool_use")]])
+    response = await gw.client.post(
+        "/v1/chat/completions",
+        json=_body(
+            tools=[{"type": "function", "function": {"name": "lookup"}}],
+            parallel_tool_calls=False,
+        ),
+    )
+    assert response.status_code >= 500, response.text
+    assert "_raw" not in response.text
+    assert provider.calls[0].config.parallel_tool_calls is False
