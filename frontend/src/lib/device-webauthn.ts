@@ -1,4 +1,5 @@
 import { apiUrl } from './api-origin'
+import { storePasskeyToken } from './credentials'
 import { authenticatedHeaders } from './http-auth'
 
 /**
@@ -189,14 +190,18 @@ export async function pairPasskey(
   const response = created?.response as AuthenticatorAttestationResponse | undefined
   const publicKey = typeof response?.getPublicKey === 'function' ? response.getPublicKey() : null
   if (!created || !response || !publicKey) throw new DeviceAuthError('key_format')
-  const res = await post<{ deviceId?: unknown; label?: unknown }>('enroll/complete', {
-    code,
-    label: name,
-    pubkey: b64url(publicKey),
-    credentialId: b64url(created.rawId),
-    challenge: prepared.challenge,
-    clientDataJSON: b64url(response.clientDataJSON),
-  })
+  const res = await post<{ deviceId?: unknown; label?: unknown; device_token?: unknown }>(
+    'enroll/complete',
+    {
+      code,
+      label: name,
+      pubkey: b64url(publicKey),
+      credentialId: b64url(created.rawId),
+      challenge: prepared.challenge,
+      clientDataJSON: b64url(response.clientDataJSON),
+    },
+  )
+  storePasskeyToken(res.device_token, apiUrl('/api/v1/devices/enroll/complete'))
   return {
     deviceId: typeof res.deviceId === 'string' ? res.deviceId : '',
     label: typeof res.label === 'string' ? res.label : name,
@@ -207,7 +212,9 @@ export async function pairPasskey(
  * Sign in: the passkey answers `prepared`, and the gateway's answer sets the
  * session cookie. The caller then reconnects the socket.
  */
-export async function signInWithPasskey(prepared: PasskeyChallenge): Promise<{ deviceId: string }> {
+export async function signInWithPasskey(
+  prepared: PasskeyChallenge,
+): Promise<{ deviceId: string; deviceToken?: string }> {
   if (!passkeysSupported()) throw new DeviceAuthError('unsupported')
   let credential: Credential | null
   try {
@@ -225,14 +232,20 @@ export async function signInWithPasskey(prepared: PasskeyChallenge): Promise<{ d
   const got = credential as PublicKeyCredential | null
   const response = got?.response as AuthenticatorAssertionResponse | undefined
   if (!got || !response?.signature) throw new DeviceAuthError('failed')
-  const res = await post<{ deviceId?: unknown }>('session/complete', {
+  const res = await post<{ deviceId?: unknown; device_token?: unknown }>('session/complete', {
     credentialId: b64url(got.rawId),
     challenge: prepared.challenge,
     authenticatorData: b64url(response.authenticatorData),
     clientDataJSON: b64url(response.clientDataJSON),
     signature: b64url(response.signature),
   })
-  return { deviceId: typeof res.deviceId === 'string' ? res.deviceId : '' }
+  const deviceId = typeof res.deviceId === 'string' ? res.deviceId : ''
+  const deviceToken = storePasskeyToken(
+    res.device_token,
+    apiUrl('/api/v1/devices/session/complete'),
+  )
+  if (deviceToken) return { deviceId, deviceToken }
+  return { deviceId }
 }
 
 /** End this browser's device session. Never throws: there is nothing to do about a failure. */

@@ -216,6 +216,7 @@ def test_the_tool_is_hidden_external_and_denied_to_every_derived_surface() -> No
     assert resolve_budget_class(NODE_TOOL, spec.result_budget_class) is (
         ToolResultBudgetClass.EXTERNAL
     )
+    assert resolve_budget_class(NODE_TOOL) is ToolResultBudgetClass.EXTERNAL
     assert set(spec.parameters) == {"action", "node", "command", "params", "timeout_ms"}
     assert spec.required == ["action"]
 
@@ -328,7 +329,7 @@ async def test_no_other_turn_sees_or_runs_it(gw: _Invoking, who: str) -> None:
 # ── list ─────────────────────────────────────────────────────────────────────
 
 
-async def test_list_shows_each_command_and_why_it_cannot_run(gw: _Invoking) -> None:
+async def test_list_shows_supported_commands_and_counts_the_rest(gw: _Invoking) -> None:
     await _approved(
         gw,
         ["notify", "clipboard.read", "clipboard.write", "screen.capture", "open"],
@@ -342,7 +343,7 @@ async def test_list_shows_each_command_and_why_it_cannot_run(gw: _Invoking) -> N
     by_id = {entry["id"]: entry for entry in listed["nodes"]}
     assert set(by_id) == {"n", "fresh", "nameless"}
     # Nothing of the device, the approval record or what the peer wrote about itself.
-    assert all(set(entry) == {"id", "commands"} for entry in listed["nodes"])
+    assert all(set(entry) == {"id", "commands", "other_commands"} for entry in listed["nodes"])
     assert "dev-1" not in json.dumps(listed) and "dev-2" not in json.dumps(listed)
     # The gateway hands the tool no more than that either.
     assert all(set(entry) == {"id", "commands"} for entry in AgentNodes().nodes())
@@ -351,25 +352,18 @@ async def test_list_shows_each_command_and_why_it_cannot_run(gw: _Invoking) -> N
     commands = {c["name"]: c for c in by_id["n"]["commands"]}
     assert commands["notify"] == {"name": "notify", "runnable": True}
     assert commands["clipboard.write"] == {"name": "clipboard.write", "runnable": True}
-    assert commands["clipboard.read"]["runnable"] is False
-    assert "approval" in commands["clipboard.read"]["why"]
-    assert commands["screen.capture"]["runnable"] is False
-    assert "dangerous" in commands["screen.capture"]["why"]
-    assert commands["open"]["runnable"] is False
+    assert set(commands) == {"notify", "clipboard.write"}
+    assert by_id["n"]["other_commands"] == 3
     (fresh,) = by_id["fresh"]["commands"]
     assert fresh["runnable"] is False and "agentos nodes approve" in fresh["why"]
     (nameless,) = by_id["nameless"]["commands"]
     assert nameless["runnable"] is False and "paired device" in nameless["why"]
 
-    # Under Bypass the clipboard may be read; a dangerous command still may not be run.
-    commands = {
-        c["name"]: c for c in (await _call(_console(BYPASS), action="list"))["nodes"][0]["commands"]
-    }
-    assert commands["clipboard.read"] == {"name": "clipboard.read", "runnable": True}
-    assert commands["screen.capture"]["runnable"] is False
+    # Bypass cannot expand the set of commands.
+    assert (await _call(_console(BYPASS), action="list"))["nodes"][0] == by_id["n"]
     # Under Ask every command would ask first, and the tool cannot ask.
     asked = (await _call(_console(ASK), action="list"))["nodes"][0]["commands"]
-    assert [c["runnable"] for c in asked] == [False] * 5
+    assert [c["runnable"] for c in asked] == [False] * 2
 
     gw.key = None
     gw.restart()
@@ -466,15 +460,13 @@ async def test_a_large_answer_is_bounded(gw: _Invoking) -> None:
         ("notify", AUTO, True),
         ("notify", BYPASS, True),
         ("clipboard.write", AUTO, True),
-        ("clipboard.read", BYPASS, True),
+        ("clipboard.write", BYPASS, True),
         # What would ask first is refused: the tool has no way to ask.
         ("notify", ASK, False),
         ("clipboard.write", ASK, False),
-        ("clipboard.read", ASK, False),
-        ("clipboard.read", AUTO, False),
         # No mode at all is a sandboxed turn, and a node is outside the sandbox.
         ("notify", None, False),
-        ("clipboard.read", None, False),
+        ("clipboard.write", None, False),
     ],
 )
 async def test_your_permission_mode_decides_what_runs_unasked(
@@ -491,10 +483,12 @@ async def test_your_permission_mode_decides_what_runs_unasked(
     assert gw.requests(conn) == [] and len(gw.invokes) == 0
 
 
-@pytest.mark.parametrize("command", ["screen.capture", "system.run", "camera.snap", "camera"])
-@pytest.mark.parametrize("elevated", [ASK, AUTO, BYPASS])
+@pytest.mark.parametrize(
+    "command", ["clipboard.read", "screen.capture", "system.run", "camera.snap", "camera"]
+)
+@pytest.mark.parametrize("elevated", [ASK, AUTO, BYPASS, None])
 async def test_a_dangerous_command_is_never_run_for_the_agent(
-    gw: _Invoking, command: str, elevated: str
+    gw: _Invoking, command: str, elevated: str | None
 ) -> None:
     conn = await _approved(gw, [command])
     with capture_logs() as logs:
@@ -508,7 +502,9 @@ async def test_a_dangerous_command_is_never_run_for_the_agent(
     assert "argv" not in repr(logs)
 
 
-@pytest.mark.parametrize("command", ["screen.capture", "system.run", "camera.snap"])
+@pytest.mark.parametrize(
+    "command", ["clipboard.read", "screen.capture", "system.run", "camera.snap"]
+)
 async def test_the_gateway_refuses_a_dangerous_command_whatever_the_tool_lets_through(
     gw: _Invoking, command: str
 ) -> None:
@@ -554,8 +550,8 @@ async def test_each_refusal_of_the_gateway_reaches_the_model(gw: _Invoking) -> N
     assert "agentos nodes approve" in await refused()
 
     gw.registry.unregister("n")
-    await _approved(gw, ["notify", "clipboard.read"], permissions={"clipboard": False})
-    assert "permission" in await refused("clipboard.read")
+    await _approved(gw, ["notify", "clipboard.write"], permissions={"clipboard": False})
+    assert "permission" in await refused("clipboard.write")
 
     gw.key = None
     gw.restart()
@@ -666,3 +662,26 @@ async def test_a_name_the_tool_cannot_classify_is_not_passed_on() -> None:
     finally:
         set_node_service(None)
     assert Spy.asked == []
+
+
+async def test_list_never_repeats_node_supplied_names_or_overflows(gw: _Invoking):
+    unknown = [f"untrusted.{i}" for i in range(62)]
+    for i in range(nodes.MAX_LISTED_NODES):
+        gw.node(f"n{i}", ["notify", "clipboard.write", *unknown])
+    listed = await _call(_console(ASK), action="list")
+    assert listed["count"] == nodes.MAX_LISTED_NODES
+    assert listed["nodes"] and "untrusted." not in json.dumps(listed)
+    assert all(entry["other_commands"] == 62 for entry in listed["nodes"])
+    assert len(json.dumps(listed)) <= MAX_RESULT_CHARS
+
+
+async def test_list_truncates_at_a_complete_node(gw: _Invoking, monkeypatch):
+    for i in range(8):
+        gw.node(f"n{i}", ["notify", "clipboard.write"])
+    full = await _call(_console(ASK), action="list")
+    expected = {**full, "nodes": full["nodes"][:1], "truncated": True}
+    limit = len(json.dumps(expected))
+    monkeypatch.setattr(nodes, "MAX_RESULT_CHARS", limit)
+    assert await _call(_console(ASK), action="list") == expected
+    monkeypatch.setattr(nodes, "MAX_RESULT_CHARS", limit - 1)
+    assert await _call(_console(ASK), action="list") == {**expected, "nodes": []}

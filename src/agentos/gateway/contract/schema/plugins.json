@@ -91,6 +91,30 @@
                 "title": "Methods",
                 "type": "array"
               },
+              "routes": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "title": "Routes",
+                "type": "array"
+              },
+              "channels": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "title": "Channels",
+                "type": "array"
+              },
+              "hooks": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "title": "Hooks",
+                "type": "array"
+              },
               "error": {
                 "anyOf": [
                   {

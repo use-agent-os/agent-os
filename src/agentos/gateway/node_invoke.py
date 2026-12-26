@@ -63,6 +63,8 @@ MAX_RESULT_BYTES = 4 * 1024 * 1024
 #: Invokes waiting for an answer: on the whole gateway, and on one node.
 MAX_PENDING = 32
 MAX_PENDING_PER_NODE = 4
+# Leave a request slot free on the caller's socket for health, abort, etc.
+MAX_PENDING_PER_CALLER = 3
 _MAX_ERROR_CODE_CHARS = 64
 _MAX_ERROR_MESSAGE_CHARS = 2000
 
@@ -143,6 +145,12 @@ class _Pending:
     device_id: str
     command: str
     future: asyncio.Future[_Outcome]
+    caller_id: str | None
+
+
+def _error_text(value: Any, limit: int) -> str:
+    # JSON can carry escaped lone surrogates. Keep the response UTF-8 encodable.
+    return str(value)[:limit].encode("utf-8", errors="replace").decode("utf-8")
 
 
 def _size(value: Any) -> int | None:
@@ -247,9 +255,20 @@ class NodeInvokes:
     def __len__(self) -> int:
         return len(self._pending)
 
-    def open(self, conn: Any, device_id: str, command: str) -> _Pending:
+    def open(
+        self, conn: Any, device_id: str, command: str, *, caller_id: str | None = None
+    ) -> _Pending:
         on_node = sum(1 for pending in self._pending.values() if pending.conn is conn)
-        if len(self._pending) >= MAX_PENDING or on_node >= MAX_PENDING_PER_NODE:
+        on_caller = (
+            sum(p.caller_id == caller_id for p in self._pending.values())
+            if caller_id is not None
+            else 0
+        )
+        if (
+            len(self._pending) >= MAX_PENDING
+            or on_node >= MAX_PENDING_PER_NODE
+            or on_caller >= MAX_PENDING_PER_CALLER
+        ):
             raise RpcHandlerError(
                 "node.invoke.capacity",
                 "Too many node commands are waiting for an answer. Try again when one ends.",
@@ -261,6 +280,7 @@ class NodeInvokes:
             device_id=device_id,
             command=command,
             future=asyncio.get_running_loop().create_future(),
+            caller_id=caller_id,
         )
         self._pending[pending.invoke_id] = pending
         return pending
@@ -354,8 +374,12 @@ class NodeInvokes:
                 if ok
                 else _Outcome(
                     error={
-                        "code": str(failed.get("code") or "node.error")[:_MAX_ERROR_CODE_CHARS],
-                        "message": str(failed.get("message") or "")[:_MAX_ERROR_MESSAGE_CHARS],
+                        "code": _error_text(
+                            failed.get("code") or "node.error", _MAX_ERROR_CODE_CHARS
+                        ),
+                        "message": _error_text(
+                            failed.get("message") or "", _MAX_ERROR_MESSAGE_CHARS
+                        ),
                     }
                 ),
             )
@@ -390,6 +414,7 @@ async def invoke_node(
     *,
     timeout_ms: Any = None,
     local_operator: bool,
+    caller_id: str | None = None,
 ) -> dict[str, Any]:
     """Run *command* on the connected node *node_id* and return what it answered.
 
@@ -437,7 +462,7 @@ async def invoke_node(
         raise RpcHandlerError(*refused)
     invokes = get_node_invokes()
     try:
-        pending = invokes.open(conn, device_id, command)
+        pending = invokes.open(conn, device_id, command, caller_id=caller_id)
     except RpcHandlerError as exc:
         done(exc.code)
         raise
@@ -470,7 +495,7 @@ async def invoke_node(
         invokes.discard(pending.invoke_id)
     if outcome.refusal is not None:
         done(outcome.refusal[0])
-        raise RpcHandlerError(*outcome.refusal, retryable=outcome.refusal[0].endswith("timeout"))
+        raise RpcHandlerError(*outcome.refusal)
     done("ok" if outcome.ok else "node_error")
     answer: dict[str, Any] = {
         "id": conn.conn_id,

@@ -183,7 +183,7 @@ async def _node_pair_approve(params: dict | None, ctx: RpcContext) -> dict[str, 
     The record is what ``node.invoke`` requires, beside the node's own
     declaration and the gateway's policy; approving runs nothing. Every
     declared command that is not dangerous is approved. A dangerous one
-    (``screen.capture``, ``camera.*``, ``system.run``) is approved only when
+    (``clipboard.read``, ``screen.capture``, ``camera.*``, ``system.run``) is approved only when
     ``dangerous`` names it as the node declared it. The call replaces the
     device's earlier decision whole.
     """
@@ -243,7 +243,7 @@ async def _node_invoke(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Run one command on a connected node and return what the node answered.
 
     For the operator on the Control surface, never an agent's connection. A
-    dangerous command (``screen.capture``, ``camera.*``, ``system.run``) takes
+    dangerous command (``clipboard.read``, ``screen.capture``, ``camera.*``, ``system.run``) takes
     the operator on the gateway's own machine, as approving does. The rest of
     the check, and what ends a command that is waiting, is
     ``gateway.node_invoke``.
@@ -256,6 +256,7 @@ async def _node_invoke(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
         body.get("params"),
         timeout_ms=body.get("timeoutMs"),
         local_operator=_on_gateway_machine(ctx.access),
+        caller_id=ctx.conn_id,
     )
 
 

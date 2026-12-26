@@ -53,6 +53,16 @@ def _ctx(config: GatewayConfig) -> SimpleNamespace:
 
 
 class TestReloadFromDisk:
+    def test_operator_reload_toggles_node_tool_without_restart(self, tmp_path: Path) -> None:
+        path, running = _running(tmp_path)
+        for enabled in (True, False):
+            _edit(path, tools={"node": {"enabled": enabled}})
+            result = reload_config_from_disk(_ctx(running), include_operator_only=True)
+            assert running.tools.node.enabled is enabled
+            assert result.hot_paths == ("tools.node.enabled",)
+            assert result.restart_paths == ()
+            assert pending_restart_metadata(running) == (False, [])
+
     def test_hot_and_restart_paths_are_classified(self, tmp_path: Path) -> None:
         path, running = _running(tmp_path)
         _edit(

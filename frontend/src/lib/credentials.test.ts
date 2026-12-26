@@ -5,6 +5,8 @@ import {
   consumeUrlCredentials,
   pendingGatewayUrlRequest,
   readStoredToken,
+  restorePasskeyToken,
+  storePasskeyToken,
   storeToken,
 } from './credentials'
 import { sessionAuthToken } from './http-auth'
@@ -13,6 +15,27 @@ beforeEach(() => {
   sessionStorage.clear()
   localStorage.clear()
   clearPendingGatewayUrl()
+})
+
+it('restores only the issued passkey credential in a new same-origin tab', () => {
+  vi.stubGlobal('location', new URL('https://box.example/control/'))
+  try {
+    const url = 'wss://box.example/ws'
+    const token = 'pk1_' + 'a'.repeat(16) + '_' + 'b'.repeat(64)
+    storeToken('master')
+    sessionStorage.clear()
+    expect(restorePasskeyToken(url)).toBe('')
+    storePasskeyToken(token, '/api/v1/devices/session/complete')
+    sessionStorage.clear()
+    expect(restorePasskeyToken('wss://elsewhere.example/ws')).toBe('')
+    expect(restorePasskeyToken('ws://box.example/ws')).toBe('')
+    expect(restorePasskeyToken(url)).toBe(token)
+    expect(readStoredToken()).toBe(token)
+    storeToken('replacement')
+    expect(restorePasskeyToken(url)).toBe('replacement')
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
 
 function fakeHistory() {

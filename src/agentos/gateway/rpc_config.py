@@ -448,6 +448,7 @@ def _has_unproven_live_change(changed_paths: set[str]) -> bool:
         "audio",
         "trading",
         "tools.invoke",
+        "tools.node",
         "hooks",
         "push",
         "artifacts",

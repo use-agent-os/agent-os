@@ -437,7 +437,7 @@ async def test_an_agents_swap_whose_initiator_was_rewritten_is_not_signed(
 
 
 async def test_an_operators_send_whose_initiator_was_rewritten_is_not_signed(
-    funded_service: TradingService, monkeypatch: pytest.MonkeyPatch
+    funded_service: TradingService, base_chain: FakeChain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``_decide_batch`` -> ``_run_legs`` -> ``_execute``: the operator's own send."""
     _unseal_initiator(monkeypatch)
@@ -460,10 +460,8 @@ async def test_an_operators_send_whose_initiator_was_rewritten_is_not_signed(
         note=None,
     )
 
-    assert orders[0]["status"] == "failed", orders[0]
-    assert "trading.no_signing_authority" in str(
-        orders[0].get("reason") or orders[0].get("error") or ""
-    )
+    assert base_chain.sent == []
+    _not_signed_by_the_engine(service, orders[0])
 
 
 async def test_an_approved_parked_order_whose_initiator_was_rewritten_is_not_signed(

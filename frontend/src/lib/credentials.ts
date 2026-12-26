@@ -40,6 +40,49 @@ export function storeToken(token: string | null | undefined): void {
   }
 }
 
+// Only a passkey credential issued by this origin can cross tabs. The session
+// cookie or a fresh WebAuthn assertion is still required for Control access.
+const PASSKEY_KEY = 'agentos.passkeyToken'
+const PASSKEY_TOKEN = /^pk1_[0-9a-f]{16}_[0-9a-f]{64}$/
+
+export function storePasskeyToken(value: unknown, endpoint: string): string | undefined {
+  if (typeof value !== 'string' || !PASSKEY_TOKEN.test(value)) return
+  storeToken(value)
+  try {
+    if (
+      new URL(endpoint, location.href).origin === location.origin &&
+      location.protocol === 'https:'
+    ) {
+      localStorage.setItem(PASSKEY_KEY, value)
+    }
+  } catch {
+    // Storage may be blocked. The current tab still has the credential.
+  }
+  return value
+}
+
+export function restorePasskeyToken(wsUrl: string): string {
+  const supplied = readStoredToken()
+  if (supplied) return supplied
+  try {
+    const endpoint = new URL(wsUrl)
+    if (
+      endpoint.protocol !== 'wss:' ||
+      location.protocol !== 'https:' ||
+      endpoint.host !== location.host
+    )
+      return ''
+    const token = localStorage.getItem(PASSKEY_KEY)
+    if (token && PASSKEY_TOKEN.test(token)) {
+      storeToken(token)
+      return token
+    }
+  } catch {
+    // A bad URL or unavailable storage sends the user to the connect screen.
+  }
+  return ''
+}
+
 /** The header a paired device's session travels in (gateway/devices.py). */
 export const DEVICE_SESSION_HEADER = 'x-agentos-device-session'
 

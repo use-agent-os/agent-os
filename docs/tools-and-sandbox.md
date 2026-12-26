@@ -26,7 +26,7 @@ For a focused permissions guide, see
 | Media | image generation, PDF, TTS, and media helpers. |
 | Skills | `skill_list`, `skill_view`, `skill_create`, `skill_edit`, `install_skill_deps`. |
 | Control | cron scheduling and gateway control operations. |
-| Nodes | `node` — list your connected nodes and run `notify`, `clipboard.write` or `clipboard.read` on one. Off until `[tools.node] enabled = true`, offered only to a turn you typed yourself, and never runs a dangerous command. The answer is untrusted external content. See [remote-access.md](remote-access.md#the-agents-node-tool). |
+| Nodes | `node` — list your connected nodes and run `notify` or `clipboard.write` on one. Off until `[tools.node] enabled = true`, offered only to a turn you typed yourself, and never runs a dangerous command. The answer is untrusted external content. See [remote-access.md](remote-access.md#the-agents-node-tool). |
 | Channels/platforms | messaging, chat, and media helpers across supported channel adapters. |
 | User interaction | `ask_user` — structured questions with 2-4 options each. Presenting the question ends the turn; the answer arrives as the next user message. The Web UI renders a clickable card; the CLI and channels render a numbered list you answer by typing. Hidden on surfaces with nobody to reply (cron, subagents, heartbeats); channel DMs count as having a responder. |
 

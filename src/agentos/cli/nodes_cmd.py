@@ -121,8 +121,11 @@ def invoke(
             raise typer.Exit(2)
         body["timeoutMs"] = max(1, round(timeout * 1000))
     if is_dangerous(command):
+        details = ""
+        if command.lower() == "system.run":
+            details = f" with params {json.dumps(body.get('params', {}))}"
         confirm_or_exit(
-            f"Run the dangerous command {command} on node {node_id}?",
+            f"Run the dangerous command {command} on node {node_id}{details}?",
             yes=yes,
             json_output=json_output,
         )

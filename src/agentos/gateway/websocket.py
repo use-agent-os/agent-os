@@ -245,6 +245,8 @@ class WsConnection:
     #: The nonce sent in this connection's ``connect.challenge``, kept for a
     #: signed-connect flow and echoed in ``hello-ok.auth``.
     challenge_nonce: str | None = None
+    # Snapshot before hello-ok yields. A rotation may race registration.
+    device_generation: str | None = field(default=None, init=False, repr=False)
     #: The ``client`` block the peer sent in ``connect`` (informational).
     client_info: ClientInfo | None = None
     node_declaration: dict[str, Any] | None = None
@@ -1448,7 +1450,8 @@ async def _handshake(
     # Step 4: Resolve binary admission and the fixed protocol surface. A
     # presented gateway token counts against the failed-auth budget; a
     # missing one never does.
-    from agentos.gateway.auth import resolve_auth
+    from agentos.gateway.auth import resolve_auth, token_matches
+    from agentos.gateway.devices import get_pairing_codes
 
     auth_params = params.auth or {}
     limiter = auth_guard.limiter if auth_guard is not None else None
@@ -1479,12 +1482,50 @@ async def _handshake(
             await conn.close(code=WS_CLOSE_POLICY_VIOLATION)
             return None
 
-    access = resolve_auth(
-        config,
-        auth_params=auth_params,
-        client_kind=params.client_kind,
-        peer_ip=peer_ip,
-        transport=(transport_peer, server_addr[0] if server_addr is not None else None),
+    bearer = auth_params.get("token") or ""
+    scoped = None
+    passkey = None
+    pairing = False
+    if (
+        need_device
+        and presented
+        and config.auth.token
+        and params.client_kind == "control"
+        and not token_matches(bearer, config.auth.token)
+    ):
+        if bearer.startswith("dt1_"):
+            proof = auth_params.get("device")
+            candidate = devices.get(proof.get("deviceId")) if isinstance(proof, dict) else None
+            if candidate is not None and token_matches(
+                bearer, candidate.token(config.auth.token, devices.gateway_id())
+            ):
+                scoped = devices.verify_connect(
+                    proof,
+                    nonce,
+                    token=bearer,
+                    client_id=(params.client.id or "") if params.client else "",
+                    platform=(params.client.platform or "") if params.client else "",
+                )
+        elif bearer.startswith("pk1_"):
+            passkey = devices.passkey_token(bearer, config.auth.token)
+            if passkey:
+                cookie_device = devices.resolve_session(presented_device_cookie(ws.headers, config))
+                pairing = not cookie_device or cookie_device[0] is not passkey
+        elif bearer.startswith("pair:") and not is_local_request(transport_peer, ws.headers):
+            pairing = get_pairing_codes().admits_enrollment(bearer[5:])
+    access = (
+        AccessContext(
+            surface=ConnectionSurface.ENROLL, admitted=True, credential_verified=False, local=False
+        )
+        if pairing
+        else resolve_auth(
+            config,
+            auth_params=auth_params,
+            signed_device_token=bearer if scoped or passkey else None,
+            client_kind=params.client_kind,
+            peer_ip=peer_ip,
+            transport=(transport_peer, server_addr[0] if server_addr is not None else None),
+        )
     )
     if access is None:
         if limiter is not None and presented:
@@ -1518,9 +1559,20 @@ async def _handshake(
     device = None
     device_signed = False
     device_session = None
-    enrolling = False
-    if need_device:
-        device = devices.verify_connect(auth_params.get("device"), nonce)
+    enrolling = pairing
+    if pairing:
+        access = replace(access, agent=AgentBinding(via="unbound"))
+    if need_device and not pairing:
+        if scoped:
+            # An owner may have rotated the device while peer lookup yielded.
+            if devices.standing(scoped[0].device_id) is None or not token_matches(
+                bearer, scoped[0].token(config.auth.token, devices.gateway_id())
+            ):
+                await conn.close(code=WS_CLOSE_POLICY_VIOLATION)
+                return None
+            device = scoped
+        elif not passkey:
+            device = devices.verify_connect(auth_params.get("device"), nonce)
         device_signed = device is not None
         if device is None:
             # A browser's passkey cannot answer this challenge: it signed in
@@ -1530,13 +1582,25 @@ async def _handshake(
             # one session a socket takes, and only for a passkey device.
             cookie = presented_device_cookie(ws.headers, config)
             by_cookie = devices.resolve_session(cookie)
-            if by_cookie is not None and by_cookie[0].key_format == "webauthn" and cookie:
+            if passkey and (
+                not by_cookie
+                or by_cookie[0] is not passkey
+                or devices.passkey_token(bearer, config.auth.token) is not passkey
+            ):
+                await conn.close(code=WS_CLOSE_POLICY_VIOLATION)
+                return None
+            if (
+                by_cookie is not None
+                and by_cookie[0].key_format == "webauthn"
+                and cookie
+                and (passkey or not by_cookie[0].token_generation)
+            ):
                 device = by_cookie
                 device_session = session_digest(cookie)
         remote = not is_local_request(transport_peer, ws.headers)
         # The gateway token from another machine, and no device: enough to
-        # redeem a pairing code and nothing else. The agent surface is not
-        # asked: nothing on this surface depends on who is asking.
+        # request pairing or redeem a code. Neither operation requires an
+        # operator binding. The owner decides on a separate Control connection.
         if (
             device is None
             and remote
@@ -1599,7 +1663,18 @@ async def _handshake(
             return None
     conn.access = access
 
+    if device is not None:
+        conn.device_generation = device[0].token_generation
+
     # Step 6: Send HelloOk
+    issued = (
+        device[0].token(config.auth.token, devices.gateway_id())
+        if device
+        and access.operator_via in DEVICE_VIAS
+        and access.surface == ConnectionSurface.CONTROL
+        and config.auth.mode == "token"
+        else None
+    )
     hello = HelloOk(
         protocol=negotiated,
         server=ServerInfo(version=__version__, conn_id=conn.conn_id),
@@ -1632,6 +1707,7 @@ async def _handshake(
         auth={
             "nonce": nonce,
             "operator": operator_standing(access, auth_params),
+            **({"device_token": issued} if issued else {}),
             **(
                 {
                     "devices": {
@@ -1680,6 +1756,18 @@ async def revoke_device(device_id: str) -> str | None:
     get_chat_unlocks().end_device(device_id)
     settle_devices()
     return outcome
+
+
+def disconnect_device_credentials(device_id: str) -> None:
+    """Invalidate pending proofs, browser/HTTP sessions and signed sockets on rotation."""
+    from agentos.gateway.signed_requests import get_challenge_store
+
+    get_challenge_store().forget_device(device_id)
+    end_device_sessions(device_id)
+    for conn in _registry.all():
+        if not conn._cut_off and conn.access.device_id == device_id and conn.access.device_signed:
+            conn.cut_off(None)
+            _in_background(_end_device_connection(conn, "device credential changed", None))
 
 
 def end_device_sessions(device_id: str) -> int | None:
@@ -1820,6 +1908,15 @@ def settle_devices() -> None:
         if conn._cut_off or (access.device_id is None and access.operator_via not in DEVICE_VIAS):
             continue
         if devices.standing(access.device_id) is not None:
+            if conn.device_generation is None:
+                continue
+            current = devices.get(access.device_id)
+            if current is not None and current.token_generation == conn.device_generation:
+                continue
+            # This socket was not registered when the old generation was cut off.
+            # Leave challenges and sessions of the new generation alone.
+            conn.cut_off(None)
+            _in_background(_end_device_connection(conn, "device credential changed", None))
             continue
         if access.device_id:
             get_challenge_store().forget_device(access.device_id)

@@ -12,6 +12,9 @@ class Plugin(WireModel):
     loaded: bool = False
     tools: list[str] = []
     methods: list[str] = []
+    routes: list[str] = []
+    channels: list[str] = []
+    hooks: list[str] = []
     error: str | None = None
 
 

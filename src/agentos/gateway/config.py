@@ -311,8 +311,7 @@ class ToolsNodeConfig(BaseModel):
 
     ``enabled`` offers the tool to a turn the owner typed at a console that
     proved the operator, and to no other turn. With it the agent runs the
-    commands that are not dangerous (``notify``, ``clipboard.write``,
-    ``clipboard.read``) on a connected node the owner approved them for
+    commands ``notify`` and ``clipboard.write`` on a connected node the owner approved them for
     (``agentos nodes approve``), under the owner's permission mode. Off by
     default.
     """

@@ -938,7 +938,6 @@ def test_a_browser_session_reads_and_stops_and_signs_for_the_rest() -> None:
         "chat.send",
         "config.get",
         "config.patch.safe",
-        "devices.revoke",
         "trading.portfolio",
         "trading.orders.reject",
         "trading.dca.pause",
@@ -977,6 +976,13 @@ def test_a_browser_session_reads_and_stops_and_signs_for_the_rest() -> None:
             assert leaf in safe or leaf in _READ_LEAVES, method
     assert {m for m, c in table.items() if c == "refused"} == {
         "devices.enroll.complete",
+        "devices.pair.approve",
+        "devices.pair.list",
+        "devices.revoke",
+        "devices.pair.reject",
+        "devices.pair.request",
+        "devices.token.revoke",
+        "devices.token.rotate",
         # A node answers on a connection its device's key signed, never a session.
         "node.invoke.result",
         "node.pair.approve",
@@ -1012,3 +1018,35 @@ _READ_LEAVES = frozenset(
         "wait",
     }
 )
+
+
+async def test_phone_uses_only_a_pairing_code_then_its_own_credential(registry, monkeypatch):
+    phone = Passkey()
+    async with _gateway(_config()) as host, httpx.AsyncClient(base_url=f"http://{host}") as client:
+        code, _ = get_pairing_codes().mint("phone")
+        monkeypatch.setitem(_PAGE, "Authorization", "Bearer pair:" + code)
+        paired = await _pair(client, phone, code)
+        assert paired.status_code == 200, paired.text
+        token = paired.json()["device_token"]
+        assert token.startswith("pk1_")
+        monkeypatch.setitem(_PAGE, "Authorization", "Bearer " + token)
+        assert (await client.get("/api/config", headers=_PAGE)).status_code == 401
+        signed = await _sign_in(client, phone)
+        assert signed.status_code == 200, signed.text
+        assert signed.json()["device_token"] == token
+        cookie = _cookie(signed)
+        assert (
+            await client.get("/api/config", headers={**_PAGE, "Cookie": cookie})
+        ).status_code == 200
+        headers = {**_REMOTE, "Origin": ORIGIN, "Host": RP_ID}
+        for has_cookie in (True, False):
+            async with websockets.connect(
+                f"ws://{host}/ws",
+                additional_headers={**headers, "Cookie": cookie if has_cookie else ""},
+            ) as ws:
+                _, hello = await _connect(ws, {"token": token})
+                assert hello["auth"]["devices"]["enroll"] is not has_cookie
+                if has_cookie:
+                    assert hello["auth"]["devices"]["via"] == "device_session"
+        registry.change_token(paired.json()["deviceId"], revoke=True)
+        assert (await _post(client, "session/begin", {})).status_code == 401

@@ -74,6 +74,61 @@ describe('DeviceKeyStore', () => {
     expect(new DeviceKeyStore(file, storage).info()).not.toBeNull()
   })
 
+  it('can retry the original proof only for the same normalized endpoint', () => {
+    const store = new DeviceKeyStore(tmpFile(), fakeStorage())
+    const info = store.info()!
+    const token = 'dt1_' + 'a'.repeat(64)
+    const url = 'wss://box.example:443/ws'
+    expect(store.remember('gw', 1, 'wss://box.example/ws', info.publicKey, token)).toBe(true)
+    expect(store.signConnect('gw', 'n', url)?.token).toBe(token)
+    const retry = store.signConnect('gw', 'n2', url, undefined, true)!
+    expect(retry.token).toBeUndefined()
+    const key = publicKeyOf(Buffer.from(info.publicKey, 'base64url'))
+    expect(
+      verify(
+        'sha256',
+        Buffer.from('agentos/device-connect/v1\0gw\0n2'),
+        { key, dsaEncoding: 'ieee-p1363' },
+        Buffer.from(retry.signature, 'base64url'),
+      ),
+    ).toBe(true)
+    expect(store.signConnect('gw', 'n', 'wss://box.example:444/ws', undefined, true)).toBeNull()
+    expect(store.signConnect('gw', 'n', url)?.token).toBe(token)
+  })
+
+  it('binds the device token to the challenge, client and exact paired endpoint after restart', () => {
+    const file = tmpFile()
+    const store = new DeviceKeyStore(file, fakeStorage())
+    const info = store.info()!
+    const token = 'dt1_' + 'a'.repeat(64)
+    expect(store.remember('gw-1', 2, PAIRED_AT, info.publicKey, token)).toBe(true)
+    const loaded = new DeviceKeyStore(file, fakeStorage())
+    expect(loaded.signConnect('gw-1', 'n', PAIRED_AT + '/other')).toBeNull()
+    const proof = loaded.signConnect('gw-1', 'n', PAIRED_AT)!
+    expect(proof.token).toBe(token)
+    const message = Buffer.from(
+      'agentos/device-connect/v2\0' +
+        JSON.stringify([
+          'gw-1',
+          'n',
+          info.deviceId,
+          'agentos-desktop',
+          'operator',
+          token,
+          'darwin',
+        ]),
+    )
+    const key = publicKeyOf(Buffer.from(info.publicKey, 'base64url'))
+    expect(
+      verify(
+        'sha256',
+        message,
+        { key, dsaEncoding: 'ieee-p1363' },
+        Buffer.from(proof.signature, 'base64url'),
+      ),
+    ).toBe(true)
+  })
+
   it('signs the connect challenge of a paired gateway, r||s over the fixed message', () => {
     const store = new DeviceKeyStore(tmpFile(), fakeStorage())
     const info = store.info()!

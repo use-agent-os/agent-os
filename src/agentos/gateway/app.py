@@ -240,6 +240,46 @@ def create_gateway_app(
             }
         )
 
+    async def api_plugin(request: Request) -> JSONResponse:
+        from agentos.gateway.access import ConnectionSurface
+        from agentos.gateway.agent_surface import agent_binding
+        from agentos.gateway.plugin_runtime import http_route
+        from agentos.gateway.uploads import RequestBodyTooLargeError, bounded_request
+
+        ctx = _make_ctx(request)
+        access = ctx.access
+        if (
+            not access.admitted
+            or access.surface is not ConnectionSurface.CONTROL
+            or access.local is not True
+            or access.operator_via != "desktop"
+            or agent_binding(ctx) is not None
+        ):
+            return JSONResponse({"code": "plugins.operator_required"}, status_code=403)
+        params = request.path_params
+        path = f"/api/v1/plugins/{params['plugin']}/{params['path']}"
+        handler = http_route(ctx.tool_registry, path)
+        if handler is None:
+            return JSONResponse({"code": "plugins.unknown_route"}, status_code=404)
+        try:
+            async with asyncio.timeout(30):
+                body = await bounded_request(request, 1024 * 1024).json()
+            if not isinstance(body, dict):
+                raise ValueError
+        except RequestBodyTooLargeError:
+            return JSONResponse({"code": "plugins.body_too_large"}, status_code=413)
+        except TimeoutError:
+            return JSONResponse({"code": "plugins.read_timeout"}, status_code=408)
+        except (ValueError, RecursionError):
+            return JSONResponse({"code": "plugins.invalid_body"}, status_code=400)
+        try:
+            result = await handler(body)
+            if not isinstance(result, dict):
+                raise TypeError
+            return JSONResponse(result)
+        except (Exception, SystemExit):
+            return JSONResponse({"code": "plugins.call_failed"}, status_code=500)
+
     async def api_usage(request: Request) -> JSONResponse:
         ctx = _make_ctx(request)
         result = await dispatcher.dispatch("_http", "usage.status", None, ctx)
@@ -693,6 +733,7 @@ def create_gateway_app(
         Route("/api/approvals/settings", api_approvals_settings, methods=["POST"]),
         Route("/api/approvals/resolve", api_approvals_resolve, methods=["POST"]),
         Route("/api/elevated-mode", api_elevated_mode, methods=["POST"]),
+        Route("/api/v1/plugins/{plugin}/{path:path}", api_plugin, methods=["POST"]),
         Route("/api/v1/rpc", api_rpc, methods=["POST"]),
         *device_pairing_routes(
             config,

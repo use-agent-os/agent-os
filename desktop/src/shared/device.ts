@@ -21,6 +21,7 @@ export type DeviceConnectResult =
 
 /** `auth.device` in the gateway handshake: one signed connect challenge. */
 export interface DeviceConnectProof {
+  token?: string
   deviceId: string
   /** ECDSA P-256 / SHA-256, `r || s`, base64url. */
   signature: string

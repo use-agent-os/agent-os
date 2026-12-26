@@ -71,11 +71,13 @@ class NodeApprovalsFullError(RuntimeError):
 def is_dangerous(command: str) -> bool:
     """Whether *command* is approved only when the operator names it.
 
-    ``screen.capture``, ``system.run`` and ``camera`` with everything under
+    ``clipboard.read``, ``screen.capture``, ``system.run`` and ``camera`` with everything under
     it. Compared without case, so a node cannot spell its way past the rule.
     """
     name = command.lower()
-    return name in {"screen.capture", "system.run", "camera"} or name.startswith("camera.")
+    return name in {"clipboard.read", "screen.capture", "system.run", "camera"} or name.startswith(
+        "camera."
+    )
 
 
 def scope_tier(commands: Iterable[str]) -> ScopeTier:

@@ -348,6 +348,14 @@ async def test_the_client_signs_the_challenge_and_takes_a_session(
             assert await client.device_session_headers() == headers  # kept, not minted again
         finally:
             await client.close()
+        token = device_key.paired_gateways()[registry.gateway_id()]["device_token"]
+        assert token.startswith("dt1_") and token != _TOKEN
+        client = GatewayClient(auto_reconnect=False)
+        await client.connect(url, token=None)
+        try:
+            assert client.operator_proved and await client.device_session_headers()
+        finally:
+            await client.close()
 
 
 async def test_the_client_signs_a_request_the_gateway_asks_a_signature_for(
@@ -461,6 +469,11 @@ async def test_an_unpaired_machine_is_told_how_to_pair(
         await client.connect(url, token=_TOKEN)
         try:
             assert client.devices.get("enroll") is True
+            pending = await client.call(
+                "devices.pair.request", {"pubkey": device_key.public_key_b64(key)}
+            )
+            assert pending["deviceId"] == device_key.device_id(key)
+            assert pending["requestId"]
             with pytest.raises(GatewayRPCError) as refused:
                 await client._call("sessions.list")
             assert refused.value.code == "DEVICE_NOT_PAIRED"
@@ -520,3 +533,78 @@ def test_reset_needs_the_gateway_stopped_and_the_vault_password(
     assert done.exit_code == 0, done.output
     assert not path.exists()
     assert "No paired devices" in runner.invoke(app, local).output
+
+
+def test_cli_requests_and_decides_on_the_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def call(method: str, params: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        calls.append((method, params))
+        entry = {
+            "deviceId": device_key.device_id(device_key.ensure_key()),
+            "requestId": "req",
+            "label": "phone",
+        }
+        return {
+            "devices.pair.request": entry,
+            "devices.pair.list": {"requests": [entry]},
+            "devices.pair.approve": {"code": "ABCDEFGH", "expiresInMs": 120000},
+            "devices.pair.reject": {"rejected": "req"},
+        }[method]
+
+    monkeypatch.setattr("agentos.cli.devices_cmd._call", call)
+    monkeypatch.setattr("agentos.cli.wallet_cmd.read_password", lambda *a, **kw: "password")
+    remote = ["--gateway-url", "wss://box.example/ws"]
+    here = ["--gateway-url", "ws://127.0.0.1:18791/ws"]
+    assert runner.invoke(app, ["request", *here]).exit_code == 1
+    assert runner.invoke(app, ["approve", "req", *remote]).exit_code == 1
+    assert not calls
+    result = runner.invoke(app, ["request", "--label", "phone", *remote, "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["requestId"] == "req"
+    assert calls[-1] == (
+        "devices.pair.request",
+        {"pubkey": device_key.public_key_b64(device_key.ensure_key()), "label": "phone"},
+    )
+    assert not device_key.paired_gateways()
+    assert "phone" in runner.invoke(app, ["pending", *here]).output
+    assert "ABCD-EFGH" in runner.invoke(app, ["approve", "req", *here]).output
+    assert calls[-1] == ("devices.pair.approve", {"requestId": "req", "password": "password"})
+    assert "Rejected req" in runner.invoke(app, ["reject", "req", *here]).output
+
+
+async def test_gateway_rotation_recovers_stored_token_once(registry, monkeypatch):
+    monkeypatch.setattr("agentos.cli.gateway_client.read_operator_secret", lambda: None)
+    key = device_key.ensure_key()
+    device = registry.add(label="laptop", pubkey=base64.b64decode(device_key.public_key_b64(key)))
+    gateway = registry.gateway_id()
+    old = device.token("previous-gateway-secret", gateway)
+    async with _gateway() as url:
+        device_key.remember_gateway(gateway, url=url, epoch=0, token=old)
+        client = GatewayClient(auto_reconnect=False)
+        try:
+            await client.connect(url, token=_TOKEN)
+            assert client.operator_proved
+            assert device_key.paired_gateways()[gateway]["device_token"] == device.token(
+                _TOKEN, gateway
+            )
+        finally:
+            await client.close()
+        registry.change_token(device.device_id, revoke=True)
+        client = GatewayClient(auto_reconnect=False)
+        try:
+            await client.connect(url, token=_TOKEN)
+            assert not client.operator_proved
+        finally:
+            await client.close()
+
+
+def test_device_token_pins_the_normalized_endpoint():
+    device_key.ensure_key()
+    token = "dt1_" + "a" * 64
+    device_key.remember_gateway("gateway", url="wss://box.example/ws", epoch=0, token=token)
+    proof = device_key.connect_proof("gateway", "n", url="wss://BOX.example:443/ws")
+    assert proof and proof["device_token"] == token
+    for url in ("ws://box.example/ws", "wss://box.example:444/ws", "wss://box.example/other"):
+        assert device_key.connect_proof("gateway", "n", url=url) is None
+        assert device_key.connect_proof("gateway", "n", url=url, gateway_retry=True) is None

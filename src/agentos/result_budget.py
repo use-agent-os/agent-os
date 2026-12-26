@@ -59,10 +59,21 @@ CONTROL_TOOL_NAMES: frozenset[str] = frozenset(
 )
 
 
+# The single-result ceiling a policy has unless its caller sets one. It is a
+# safety bound for dispatch callers the engine does not sit behind and for a
+# hook's replacement result, not a context budget: it matches the most the
+# tool-result store keeps of one result (8 MiB; a character is at least one
+# byte), which is far above what the engine sends (160k chars at most on a
+# derived budget) and above every built-in tool's own output limit. A result
+# the engine could keep whole therefore passes dispatch unchanged. Pass
+# ``None`` for no limit.
+DEFAULT_MAX_SINGLE_TOOL_RESULT_CHARS = 8 * 1024 * 1024
+
+
 @dataclass(frozen=True)
 class ToolResultBudgetPolicy:
-    max_single_tool_result_chars: int | None = None
-    max_single_external_result_chars: int | None = None
+    max_single_tool_result_chars: int | None = DEFAULT_MAX_SINGLE_TOOL_RESULT_CHARS
+    max_single_external_result_chars: int | None = DEFAULT_MAX_SINGLE_TOOL_RESULT_CHARS
     max_tool_result_chars_per_turn: int | None = None
     max_external_tool_result_chars_per_turn: int | None = None
     min_error_result_chars: int = 512
@@ -471,7 +482,12 @@ def resolve_budget_class(tool_name: str, explicit: Any = None) -> ToolResultBudg
             pass
     if tool_name in CONTROL_TOOL_NAMES:
         return ToolResultBudgetClass.CONTROL
-    if tool_name in EXTERNAL_TOOL_NAMES or tool_name.startswith(MCP_TOOL_PREFIX):
+    # Node responses are external data, but node calls do not spend web fetches.
+    if (
+        tool_name == "node"
+        or tool_name in EXTERNAL_TOOL_NAMES
+        or tool_name.startswith(MCP_TOOL_PREFIX)
+    ):
         return ToolResultBudgetClass.EXTERNAL
     return ToolResultBudgetClass.UNKNOWN
 

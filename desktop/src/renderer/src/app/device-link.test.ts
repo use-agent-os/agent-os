@@ -89,6 +89,20 @@ describe('helloDevices', () => {
 })
 
 describe('bindDeviceLink', () => {
+  it('puts a stored device credential alongside the signed proof', async () => {
+    const token = 'dt1_' + 'a'.repeat(64)
+    installBridge({
+      signConnect: vi.fn(async () => ({ proof: { ...signed.proof, token }, reason: null })),
+    })
+    const rpc = new FakeRpc()
+    const undo = bindDeviceLink(asClient(rpc))
+    expect(await rpc.provider!({ nonce: 'n', gatewayId: 'gw-1', url: URL_1 })).toEqual({
+      device: signed.proof,
+      token,
+    })
+    undo()
+  })
+
   it('signs the challenge of a gateway that names itself, then takes a session', async () => {
     const bridge = installBridge({ signConnect: vi.fn(async () => signed) })
     const rpc = new FakeRpc()
