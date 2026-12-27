@@ -762,6 +762,7 @@ async def _settle_orphaned_holds(
             await settle_wakes_held_for_recovery(
                 session_key,
                 resumed=False,
+                held_since_ms=held_since_ms,
                 session_manager=session_manager,
                 task_runtime=task_runtime,
             )
@@ -893,6 +894,7 @@ async def settle_wakes_held_for_recovery(
     parent_session_key: str,
     *,
     resumed: bool,
+    held_since_ms: int,
     session_manager: Any,
     task_runtime: Any,
 ) -> int:
@@ -913,6 +915,14 @@ async def settle_wakes_held_for_recovery(
     subagent's own turns are never resumed, so the turn that was is somebody
     else's (a message typed into its session), and its answer for its parent
     still is the wake turn.
+
+    A hold from before *held_since_ms* is not sent when the recovery ended
+    without a resumed turn -- expired at boot included: as in
+    :func:`_settle_orphaned_holds`, its wake would answer something long
+    gone, so the row takes the final reason
+    :data:`PARENT_RECOVERY_EXPIRED_REASON`. A hold whose final reason cannot
+    be written stays held for a later boot; it is still not sent now, and a
+    newer hold of the same parent is settled as usual.
 
     The outbox rows make this work across restarts: a wake held on one boot
     is sent when a later boot settles the recovery. Returns how many wakes
@@ -939,11 +949,35 @@ async def settle_wakes_held_for_recovery(
         rows = await outbox.dropped(
             parent_session_key=parent_session_key, reason=PARENT_RECOVERING_REASON
         )
-        held += [
-            str(row["parent_task_id"])
-            for row in rows
-            if row.get("parent_task_id") and str(row["parent_task_id"]) not in held
-        ]
+        expired = 0
+        for row in rows:
+            held_at = _int_value(row.get("updated_at")) or _int_value(row.get("created_at"))
+            if held_at >= held_since_ms:
+                if row.get("parent_task_id") and str(row["parent_task_id"]) not in held:
+                    held.append(str(row["parent_task_id"]))
+                continue
+            # Too old to send, also when this process still holds it in
+            # memory: only its final reason is written, never a wake.
+            if row.get("parent_task_id"):
+                held = [task_id for task_id in held if task_id != str(row["parent_task_id"])]
+            try:
+                await outbox.redrop(
+                    parent_session_key=parent_session_key,
+                    parent_task_id=row.get("parent_task_id"),
+                    reason=PARENT_RECOVERING_REASON,
+                    new_reason=PARENT_RECOVERY_EXPIRED_REASON,
+                )
+            except Exception:  # noqa: BLE001 - a later boot looks again
+                log.warning(
+                    "subagent_announce.expired_hold_failed",
+                    parent_session_key=parent_session_key,
+                    parent_task_id=row.get("parent_task_id"),
+                    exc_info=True,
+                )
+                continue
+            expired += 1
+        if expired:
+            log.info("subagent_announce.expired_holds_dropped", count=expired)
     woken = 0
     for parent_task_id in held:
         try:

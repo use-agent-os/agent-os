@@ -26,13 +26,19 @@ from agentos.gateway import subagent_announce
 from agentos.gateway.routing import RouteEnvelope, SourceKind
 from agentos.gateway.subagent_announce import (
     PARENT_RECOVERING_REASON,
+    PARENT_RECOVERY_EXPIRED_REASON,
     _settle_orphaned_holds,
     _tracker,
     announce_restart_abandoned_children,
     announce_subagent_completion,
     reconcile_awaiting_wakes,
 )
-from agentos.gateway.subagent_wakes import SubagentWakeOutbox, group_key, set_wake_outbox
+from agentos.gateway.subagent_wakes import (
+    SubagentWakeOutbox,
+    group_key,
+    set_wake_outbox,
+    subagent_wake_delivery_id,
+)
 from agentos.gateway.turn_recovery import RECOVERY_KEY, TurnRecovery
 from agentos.session.models import AgentTaskRecord, AgentTaskStatus
 from tests.test_gateway.test_turn_recovery import KEY, _Env, _interrupted_session
@@ -316,6 +322,88 @@ async def test_a_wake_held_by_one_boot_is_sent_when_a_later_boot_settles_it(
     # run rather than retry it: the child's completion row the first boot
     # wrote now ends the transcript, so the scan reads the turn as finished.)
     assert await _recovery_state(env, parent.task_id) in {"closed", "tombstoned"}
+    wakes = [
+        turn
+        for turn in env.runner.turns
+        if turn["session_key"] == KEY
+        and turn["provenance"].get("source_tool") == "subagent_completion"
+    ]
+    assert len(wakes) == 1
+    assert CHILD in wakes[0]["message"]
+    row = await wake_row(env.storage, group_key(KEY, parent.task_id))
+    assert row is not None and row["state"] == "delivered"
+
+
+async def _expired_recovery_settles_a_held_wake(env: _Env, *, hold_age_ms: int) -> AgentTaskRecord:
+    """Hold a wake on one boot; on the next, the parent's recovery expires.
+
+    The interrupted turn is aged past the recovery age limit (but stays
+    inside the scan window, which looks back twice as far), and the held
+    row is aged by *hold_age_ms*.
+    """
+    assert env.storage is not None and env.runner is not None
+    parent = await _interrupted_session(env, tail="round_complete")
+    await _abandoned_child(env, parent.task_id)
+    first = env.recovery(backoff_s=(3600.0,))
+    await first.scan()
+    assert await _boot_announce(env, first) == 1
+    await first.stop()  # still in its backoff: nothing ran
+    assert env.runner.turns == []
+    row = await wake_row(env.storage, group_key(KEY, parent.task_id))
+    assert row is not None and (row["state"], row["reason"]) == (
+        "dropped",
+        PARENT_RECOVERING_REASON,
+    )
+
+    now = int(time.time() * 1000)
+    turn_started = now - 36 * 60 * 60 * 1000
+    await env.storage.conn.execute(
+        "UPDATE agent_tasks SET created_at = ?, started_at = ? WHERE task_id = ?",
+        (turn_started, turn_started, parent.task_id),
+    )
+    held_at = now - hold_age_ms
+    await env.storage.conn.execute(
+        "UPDATE turn_deliveries SET created_at = ?, updated_at = ? WHERE delivery_id = ?",
+        (held_at, held_at, subagent_wake_delivery_id(group_key(KEY, parent.task_id))),
+    )
+    await env.storage.conn.commit()
+
+    _tracker.evict(KEY)  # a new process
+    second = env.recovery()
+    await second.scan()
+    await second.wait_idle(timeout=10)
+    await _drain(env)
+    assert await _recovery_state(env, parent.task_id) == "expired"
+    return parent
+
+
+async def test_an_expired_recovery_does_not_send_a_held_wake_older_than_the_age_limit(
+    failing_env: _Env,
+) -> None:
+    # The orphaned-hold sweep already drops a hold older than the recovery
+    # age limit instead of sending it; a recovery that itself expires at
+    # boot must do the same, not send a wake held days ago (#4162 item 7).
+    env = failing_env
+    assert env.storage is not None and env.runner is not None
+    parent = await _expired_recovery_settles_a_held_wake(env, hold_age_ms=2 * 24 * 60 * 60 * 1000)
+
+    assert env.runner.turns == []
+    row = await wake_row(env.storage, group_key(KEY, parent.task_id))
+    assert row is not None and (row["state"], row["reason"]) == (
+        "dropped",
+        PARENT_RECOVERY_EXPIRED_REASON,
+    )
+
+
+async def test_an_expired_recovery_still_sends_a_held_wake_inside_the_age_limit(
+    failing_env: _Env,
+) -> None:
+    # The filter is the hold's age, not the expiry itself: a wake held an
+    # hour ago is still sent when the recovery it waited for expires.
+    env = failing_env
+    assert env.storage is not None and env.runner is not None
+    parent = await _expired_recovery_settles_a_held_wake(env, hold_age_ms=60 * 60 * 1000)
+
     wakes = [
         turn
         for turn in env.runner.turns

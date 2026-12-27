@@ -1985,6 +1985,7 @@ async def test_a_coordinator_whose_wake_is_held_for_restart_recovery_is_left_to_
     sent = await settle_wakes_held_for_recovery(
         coordinator,
         resumed=resumed,
+        held_since_ms=0,
         session_manager=rebooted.manager,
         task_runtime=rebooted.runtime,
     )
