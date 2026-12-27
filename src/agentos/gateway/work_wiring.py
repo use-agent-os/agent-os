@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import os
 import shutil
 import time
@@ -107,6 +108,16 @@ def blocked_reason(config: Any, *, which: Callable[[str], str | None] = shutil.w
     if which("gh") is None:
         return "gh_not_found"
     return None
+
+
+def kept_until_restart(config: Any) -> tuple[Any, ...]:
+    """The settings a running gateway goes on using after the live config changed.
+
+    ``[work]`` is read when the service is made. The others are loaded into the
+    process, so what :func:`blocked_reason` finds in the live config is not
+    what a turn would run with.
+    """
+    return (config.work, config.memory.provider, config.auxiliary, config.cli_providers)
 
 
 def _normalized(agent_id: str) -> str:
@@ -351,8 +362,9 @@ class _Changes:
 class WorkService:
     """What the gateway holds: started at boot, asked by ``work.*``, closed at shutdown.
 
-    ``[work]`` is used as it was when the gateway started. Once the live config
-    differs, nothing is read, run or posted until the restart that applies it.
+    ``[work]`` is used as it was when the gateway started. Once it differs in
+    the live config, or another of :func:`kept_until_restart` does, nothing is
+    read, run or posted until the restart that applies the change.
     """
 
     def __init__(
@@ -387,7 +399,8 @@ class WorkService:
             max_pending_age_s=REPLY_MAX_AGE_S,
             ordered_attempts=0,
         )
-        self._in_use = work = config.work.model_copy(deep=True)
+        self._in_use = copy.deepcopy(kept_until_restart(config))
+        work = self._in_use[0]
         self.poll_seconds = float(work.github.poll_seconds)
         self.settings = Settings(
             repo=work.github.repo or "",
@@ -432,8 +445,9 @@ class WorkService:
         try:
             if self._start_failed:
                 return "start_failed"
-            if self._config.work != self._in_use:
-                return "restart_needed"
+            if kept_until_restart(self._config) != self._in_use:
+                if self._config.work.enabled or self._in_use[0].enabled:
+                    return "restart_needed"
             reason = blocked_reason(self._config, which=self._which)
         except Exception:  # noqa: BLE001 - a check that cannot be made does not pass
             log.warning("work.check_failed", exc_info=True)
@@ -443,7 +457,7 @@ class WorkService:
     # ── loops ────────────────────────────────────────────────────────────────
 
     async def start(self) -> None:
-        if not self._in_use.enabled or self._tasks:
+        if not self._in_use[0].enabled or self._tasks:
             return
         try:
             row = await self.store.source(SOURCE) or {}

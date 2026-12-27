@@ -58,6 +58,14 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return folder
 
 
+@pytest.fixture(autouse=True)
+async def nothing_left_open() -> AsyncIterator[None]:
+    """A gateway a failed test did not close would keep the process from ending."""
+    yield
+    for left in list(OPEN):
+        await left.close()
+
+
 def _config(tmp_path: Path, **changes: Any) -> GatewayConfig:
     """A complete, allowed setup; *changes* replace single settings."""
     workspace = tmp_path / "helper"
@@ -238,7 +246,11 @@ def test_only_the_owner_changes_the_setup() -> None:
 # ── the gateway ──────────────────────────────────────────────────────────────
 
 
-@dataclass
+#: Every :class:`Gateway` that was opened and not closed yet.
+OPEN: list[Gateway] = []
+
+
+@dataclass(eq=False)
 class Gateway:
     """One gateway process: a runtime whose turns stream ``say``, and the work service."""
 
@@ -257,6 +269,7 @@ class Gateway:
     starts: bool = True
 
     async def open(self) -> Gateway:
+        OPEN.append(self)
         self.storage = SessionStorage(str(self.path))
         await self.storage.connect()
         self.sessions = SessionManager(self.storage, inject_time_prefix=False)
@@ -281,6 +294,9 @@ class Gateway:
         return self
 
     async def close(self) -> None:
+        if self not in OPEN:
+            return
+        OPEN.remove(self)
         work_wiring.set_work_service(None)
         await self.service.close()
         await self.runtime.shutdown(cancel=True, timeout=5)
@@ -365,6 +381,18 @@ async def test_a_mention_runs_one_unelevated_turn_and_gets_one_reply(gateway: Ga
     (ticket,) = await gateway.tickets()
     session = await gateway.sessions.get_session(ticket["session_key"])
     assert (session.agent_id, session.display_name) == ("helper", "GitHub: acme/site#7 (run 1)")
+
+
+async def test_a_reply_is_redacted_whatever_the_owner_set_for_their_own_screen(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("agentos.redact._REDACT_ENABLED", False)
+    token = "ghp_" + "a1B2" * 9
+    gateway.say = [f"The deploy script uses {token} for this repository."]
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    await gateway.settle()
+    (reply,) = gateway.replies()
+    assert token not in reply and "The deploy script uses" in reply
 
 
 @pytest.mark.parametrize("typed", ["before the model answers", "after"])
@@ -524,8 +552,7 @@ async def test_a_restart_during_a_run_answers_once(tmp_path: Path) -> None:
     await asyncio.wait_for(started.wait(), 10)
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await first.runtime.shutdown(cancel=True, timeout=5)
-    await first.storage.close()
+    await first.close()
 
     second = await Gateway(config, hub, path).open()
     try:
@@ -789,6 +816,40 @@ async def test_a_change_that_was_only_reloaded_needs_a_restart(tmp_path: Path) -
         await gateway.close()
 
 
+async def test_a_check_that_cannot_be_made_does_not_pass(gateway: Gateway) -> None:
+    def _broken(_name: str) -> str:
+        raise OSError("PATH cannot be read")
+
+    gateway.service._which = _broken
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    calls = len(gateway.hub.calls)
+    await gateway.settle()
+    assert len(gateway.hub.calls) == calls and gateway.messages == []
+    status = await gateway.service.status()
+    assert (status["state"], status["reason"]) == ("blocked", "check_failed")
+
+
+@pytest.mark.parametrize("section", ["memory", "auxiliary", "cli_providers"])
+async def test_what_the_process_has_loaded_counts_until_the_restart(
+    tmp_path: Path, section: str
+) -> None:
+    """Switched off in the live config, the gateway still runs with it."""
+    unsafe = {
+        "memory": {"provider": {"name": "mem0"}},
+        "auxiliary": {"provider": "codex_cli"},
+        "cli_providers": CLAUDE_ARGS,
+    }
+    config = _config(tmp_path, agent=CLAUDE, **{section: unsafe[section]})
+    gateway = await Gateway(config, FakeGitHub(), tmp_path / "s.db").open()
+    try:
+        assert gateway.service.hold_reason() in ("external_memory", "provider_has_own_tools")
+        setattr(config, section, getattr(_config(tmp_path), section))
+        assert blocked_reason(config, which=_which) is None
+        assert gateway.service.hold_reason() == "restart_needed"
+    finally:
+        await gateway.close()
+
+
 async def test_a_start_that_failed_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gateway = await Gateway(_config(tmp_path), FakeGitHub(), tmp_path / "s.db", starts=False).open()
 
@@ -877,6 +938,23 @@ async def test_a_limit_holds_both_loops_and_outlives_a_restart(tmp_path: Path, m
         assert [len(gateway.replies(n)) for n in (7, 8)] == [1, 1]
     finally:
         await gateway.close()
+
+
+async def test_waiting_for_a_limit_uses_up_no_tries(gateway: Gateway) -> None:
+    """The pause between two tries grows; one GitHub asked for must not make it grow."""
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    await gateway.service.poll_once()
+    await gateway.service.run_waiting()
+    gateway.hub.before = lambda _args: LIMITED
+    await gateway.service.post_waiting()
+    gateway.hub.before = lambda _args: None
+    for _ in range(9):
+        gateway.hub.tick(60)
+        await gateway.service.post_waiting()
+    assert gateway.replies() == []
+    gateway.hub.tick(61)
+    await gateway.service.post_waiting()
+    assert len(gateway.replies()) == 1
 
 
 async def _nothing() -> None:

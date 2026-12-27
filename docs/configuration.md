@@ -2224,18 +2224,18 @@ allowed_users = [{ id = 7654321, login = "alice" }]
 | --- | --- | --- |
 | `work.enabled` | `false` | Read the repository's comments and answer mentions. |
 | `work.accept_mode` | `observe` | A comment by an allowed person that does not mention the agent: `observe` records "would accept", `off` records nothing. Neither starts a run. |
-| `work.agent_id` | none | The agent that answers. `main` is refused. |
+| `work.agent_id` | none | The agent that answers. `main` is refused, and so is an agent with skills: it needs `skills = []`. |
 | `work.max_runs_per_day` | `20` | Mentions accepted in any 24 hours, 1 to 500. More are refused with `daily_limit`. |
 | `work.github.repo` | none | The repository, as `owner/name`. |
-| `work.github.gh_config_dir` | none | `GH_CONFIG_DIR` for the agent account's own `gh` login. |
+| `work.github.gh_config_dir` | none | `GH_CONFIG_DIR` for the agent account's own `gh` login. A folder under `~/.config/gh/`. |
 | `work.github.account_id` | none | That account's numeric id. Nothing is read or posted while `gh` is signed in as another account. |
 | `work.github.poll_seconds` | `60` | Seconds between reads. Failures back off up to 30 minutes. |
 | `work.github.allowed_users` | `[]` | Who may ask. Only `id` counts; `login` is a note for you. |
 
 `[work]` is an owner-only setting: an agent's connection and a connection that
 does not prove it is you cannot change it, and a file edit is held until
-`agentos config reload`. It is read at startup: restart the gateway to apply a
-change. Setup steps, the reasons it may refuse to start, and what a reply can
+`agentos config reload`. It is read at startup. Once a change is approved,
+nothing is read, run or posted until you restart the gateway. Setup steps, the reasons it may refuse to start, and what a reply can
 contain: [GitHub work](github-work.md).
 
 ## Raw Config Editing

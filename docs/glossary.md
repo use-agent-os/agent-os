@@ -122,7 +122,8 @@ Read: [`features/agentos-router.md`](features/agentos-router.md#the-pilot-strate
 ## Ticket
 
 One request made to an agent on GitHub, and every follow-up in the same
-thread. It has a session of its own and stays open until you stop it.
+thread. Each of its runs has a session of its own. It stays open until you stop
+it or give the work to another agent.
 
 Read: [`github-work.md`](github-work.md)
 

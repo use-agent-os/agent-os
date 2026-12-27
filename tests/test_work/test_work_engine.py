@@ -794,6 +794,12 @@ async def test_long_mentions_are_verified_in_smaller_parts(rig: Rig, hub: FakeGi
         await rig.engine.poll()
     assert [t["number"] for t in await rig.tickets()] == [7]
 
+    # The second answer can be too large although the list was not.
+    client = rig.engine._github
+    listed = await client.comments("2026-01-01T00:00:00Z", 1, 5)
+    hub.max_output = 25_000
+    assert len(await client.verify(item.node_id for item in listed)) == 5
+
 
 # ── posting ──────────────────────────────────────────────────────────────────
 

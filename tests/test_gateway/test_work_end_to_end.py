@@ -45,6 +45,14 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return folder
 
 
+@pytest.fixture(autouse=True)
+async def nothing_left_open() -> AsyncIterator[None]:
+    """A gateway a failed test did not close would keep the process from ending."""
+    yield
+    for left in list(OPEN):
+        await left.close()
+
+
 class Model:
     """Answers from ``script``: a text, a ``(tool, arguments)`` call or a hook to await first."""
 
@@ -98,6 +106,10 @@ class _Selector:
         return self._model
 
 
+#: Every :class:`Gateway` that was opened and not closed yet.
+OPEN: list[Gateway] = []
+
+
 class Gateway:
     """One gateway process on *tmp_path*; open another one on it for a restart."""
 
@@ -130,6 +142,7 @@ class Gateway:
         )
 
     async def open(self) -> Gateway:
+        OPEN.append(self)
         self.services = await boot.build_services(
             config=self.config,
             session_db_path=str(self.path / "state" / "sessions.db"),
@@ -157,6 +170,9 @@ class Gateway:
         return self
 
     async def close(self) -> None:
+        if self not in OPEN:
+            return
+        OPEN.remove(self)
         await self.service.close()
         await self.runtime.shutdown(cancel=True, timeout=5)
         await self.services.close()

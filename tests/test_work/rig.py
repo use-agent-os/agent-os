@@ -24,6 +24,11 @@ from tests.fakes.fake_github import FakeGitHub
 ALICE, MALLORY, BOT, AGENT = 1, 2, 3, 900
 
 
+#: Every :class:`Rig` that was opened and not closed yet. One that a failed test
+#: did not close would keep the process from ending.
+OPEN: list[Rig] = []
+
+
 class Crash(BaseException):
     """The process went away here."""
 
@@ -62,6 +67,7 @@ class Rig:
         self.during_run: Callable[[Row], Awaitable[None]] | None = None
 
     async def open(self) -> Rig:
+        OPEN.append(self)
         self.storage = SessionStorage(str(self.path))
         await self.storage.connect()
         self.store = WorkStore(self.storage)
@@ -110,7 +116,9 @@ class Rig:
         self.cancelled.append(ticket_id)
 
     async def close(self) -> None:
-        await self.storage.close()
+        if self in OPEN:
+            OPEN.remove(self)
+            await self.storage.close()
 
     async def settle(self) -> None:
         """Read, run and post until nothing is left to do."""

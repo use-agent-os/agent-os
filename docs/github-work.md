@@ -20,8 +20,8 @@ You need the [GitHub CLI](https://cli.github.com/) (`gh`) on the gateway's
 machine and a **GitHub account for the agent**. Not your own: the agent never
 reads its own account's comments, so it could not hear you.
 
-1. **Sign the account in, in a folder of its own.** Under `~/.config/gh/` the
-   folder is already protected from agents' tools:
+1. **Sign the account in, in a folder of its own** under `~/.config/gh/`.
+   Agents' tools are kept out of that place, so another one is refused:
 
    ```sh
    export GH_CONFIG_DIR=~/.config/gh/agentos-helper
@@ -31,12 +31,12 @@ reads its own account's comments, so it could not hear you.
    unset GH_CONFIG_DIR
    ```
 
-2. **Give it an agent of its own**, then put a clone of the repository inside
-   that agent's workspace folder, not in place of it. Clone with a plain
-   address that holds no token:
+2. **Give it an agent of its own, without skills**, then put a clone of the
+   repository inside that agent's workspace folder, not in place of it. Clone
+   with a plain address that holds no token:
 
    ```sh
-   agentos agents add helper
+   agentos agents add helper --skills ""
    agentos agents list                   # shows the workspace folder
    git clone https://github.com/acme/site.git <workspace folder>/site
    ```
@@ -44,7 +44,9 @@ reads its own account's comments, so it could not hear you.
    The agent does not update the clone. Pull it yourself, for example from a
    scheduled job.
 
-3. **Add `[work]` to the config file** and restart the gateway:
+3. **Fill in `[work]` and `[work.github]` in the config file.** Step 2 has
+   written both tables with their defaults: change them, a second `[work]` is
+   an error. They then hold at least:
 
    ```toml
    [work]
@@ -58,15 +60,25 @@ reads its own account's comments, so it could not hear you.
    allowed_users = [{ id = 7654321, login = "alice" }]
    ```
 
-   Every key is in [Configuration](configuration.md#github-work). `[work]` is
-   an owner-only setting, so approve the edit with `agentos config reload`
-   before you restart.
+   Every key is in [Configuration](configuration.md#github-work).
 
-Comments written before the first start are not answered.
+4. **Approve and restart.** `[work]` is an owner-only setting, so run
+   `agentos config reload` first, then restart the gateway. The same goes for
+   every later change: from the moment you approve it until the restart,
+   nothing is read, run or posted. So taking a person off the list, or turning
+   the whole thing off, counts at once.
+
+Comments written before the gateway first tried to read the repository are not
+answered. If you name another repository and later come back to the first one,
+reading goes on where it stopped, and what was asked meanwhile is answered
+however old it is.
 
 > **What the agent can read can end up in public.** A ticket turn can read
-> every file in that agent's workspace, its `USER.md` and notes included. Use an
-> agent only for this, and keep nothing private in its workspace.
+> every file in that agent's workspace: its `USER.md` and notes, and the
+> clone's `.git` folder with the names, e-mail addresses and paths in it. Its
+> prompt also names the operating system, the shell, the time zone, the
+> workspace's path and some of the programs that are installed. Use an agent
+> only for this, and keep nothing private in its workspace.
 
 ## What happens with a comment
 
@@ -78,11 +90,12 @@ with its author and its last editor, and decides on that text.
 | --- | --- |
 | An allowed person mentions the agent | One ticket for the thread and one run |
 | An allowed person mentions it again in that thread | The same ticket, another run |
-| An allowed person writes there without a mention | Context for the next run |
+| An allowed person writes in a thread with an open ticket, without a mention | Context for the next run |
 | An allowed person, no mention, no open ticket | `observe`: recorded as "would accept". `off`: nothing |
 | Anybody else mentions the agent | Recorded as refused |
 | A bot or an app mentions it, even with an allowed account | Recorded as refused |
 | Somebody else edited the comment | Refused |
+| A mention that was deleted before it could be read | Recorded as refused |
 
 - People are matched by their numeric account id. A name can be given up and
   taken by somebody else.
@@ -90,6 +103,8 @@ with its author and its last editor, and decides on that text.
   comment does not count.
 - A comment is decided once. If you forgot the mention, write a new comment.
 - Mentions that arrive while a run is going are answered together in the next.
+- Who may ask is looked at again when a run starts. What a person asked who is
+  not on the list any more is refused then.
 
 ## What a ticket turn can do
 
@@ -99,12 +114,27 @@ your tool policy would allow. Search, history and diffs are not covered yet.
 Your own policy still wins the other way: if it takes one of the two tools
 away, tickets do not start.
 
-The turn sees the thread's title and the comments of allowed people. It does
-not see the issue's description or anybody else's comments. All of it is marked
-as untrusted text. Nothing written on GitHub can change a setting, answer an
+The turn sees:
+
+- the thread's title,
+- the new comments of allowed people, at most 20, mentions before the others,
+- what came before in the thread, at most 20 entries: earlier comments of
+  people who are allowed now, and the agent's own replies.
+
+An earlier comment is there only if the gateway stored it: with
+`accept_mode = "observe"` that includes comments from before the first mention,
+with `off` only those written since a ticket is open. The turn does not see the
+issue's description or anybody else's comments. All of it is marked as
+untrusted text. Nothing written on GitHub can change a setting, answer an
 approval or raise a permission.
 
-One run may take 10 minutes. Runs go one at a time.
+Every run has a new session of its own. Nothing said in an earlier one, by you
+or by another agent, reaches the next. If somebody writes into the session early
+enough for the run to read it, or steers the run, its answer is thrown away and
+the ticket runs again.
+
+Runs go one at a time. One may take 10 minutes, and waiting for a free turn
+slot counts.
 
 ## What a reply looks like
 
@@ -112,8 +142,11 @@ One comment per run, at most 8,000 characters. Before it is posted:
 
 - credentials the redactor recognises are masked,
 - the agent's workspace folder and your home folder are replaced,
-- `@names` and lines that start with a `/command` are broken with an invisible
-  character, so a reply notifies nobody and starts no other bot.
+- `@names`, `/commands`, and references to threads and commits in other
+  repositories are broken with an invisible character, so GitHub does not act
+  on them. A bot that reads other words can still react to a reply,
+- images become plain links, so nothing is loaded when somebody opens the
+  thread.
 
 The reply carries a hidden marker. After a restart or a lost connection the
 gateway looks for it first, so an answer is not posted twice.
@@ -123,11 +156,15 @@ gateway looks for it first, so an answer is not posted twice.
 There is no console page yet. Read it over the gateway's WebSocket with
 `work.status`, `work.tickets` and `work.events`, and end a ticket with
 `work.stop` ([HTTP and WebSocket API](http-api.md#github-work-work-workchanged)).
-Each ticket is also an ordinary session named `GitHub: owner/name#number`.
+Each run is also an ordinary session named `GitHub: owner/name#number (run 1)`.
 
 A stopped ticket posts nothing more. A reply that is already on its way to
 GitHub at that moment can still appear. Only a new mention by an allowed person
 opens a new ticket.
+
+An answer that is saved but could not be posted yet, for example because you
+turned GitHub work off, is posted once the setup holds again. Stop its ticket
+if you do not want that.
 
 | Stage | Meaning |
 | --- | --- |
@@ -136,49 +173,71 @@ opens a new ticket.
 | `replying` | The answer is saved and being posted. A failed attempt is repeated for up to 7 days |
 | `answered` | Replied. Stays open for follow-ups |
 | `needs_you` | No reply was posted, see the reason below |
-| `stopped` | You ended it |
+| `stopped` | You ended it. With the reason `agent_changed`: the config names another agent now. A new mention opens a new ticket for that agent |
+
+While a ticket is `replying`, its reason is the error of the last attempt.
 
 | Reason on `needs_you` | Meaning |
 | --- | --- |
-| `timed_out` | The run took more than 10 minutes and was cancelled |
+| `timed_out` | The run was not done after 10 minutes and was cancelled |
 | `run_failed`, `no_answer` | The turn failed, or ended without text |
-| `interrupted` | The gateway went away during this run three times |
-| `reply_not_sent` | GitHub did not take the reply for 7 days |
-| `reply_thread_locked`, `reply_not_found`, `reply_rejected` | GitHub refused the reply for good |
+| `interrupted` | Three runs were lost: the gateway crashed, the setup changed, or a message got into the run's session |
+| `sender_not_allowed` | Whoever asked is not on the list any more |
+| `reply_not_sent` | The reply could not be posted for 7 days |
+| `reply_thread_locked`, `reply_thread_moved`, `reply_not_found`, `reply_rejected` | GitHub refused the reply for good |
+| `posted_as_other_account` | `gh` was signed in as somebody else at the moment of posting. The reply is at `replyUrl`: look at it |
 | `repository_changed` | The config names another repository now |
 
-A new mention in the thread starts another run in each of these cases.
+A new mention in the thread starts another run, except after
+`repository_changed`: that repository is not read any more. An ordinary restart
+cancels a run at once and starts it again; that does not count as a lost run.
 
 ## When it does not start
 
 `work.status` names one reason, and the gateway log has the same word
-(`work.held`). The check runs again before every read and every run.
+(`work.held`). The same check is made before every read, every run and every
+reply, so a setup that stops being safe holds all three.
 
 | Reason | Fix |
 | --- | --- |
 | `disabled` | Set `work.enabled = true` and restart |
+| `restart_needed` | `[work]`, `[memory.provider]`, `[auxiliary]` or `[cli_providers]` was changed since the gateway started. Restart it |
+| `start_failed`, `check_failed` | The gateway log says what went wrong. Restart after `start_failed` |
 | `agent_missing`, `agent_unknown` | Name an existing, enabled agent |
 | `agent_is_main` | Use an agent of its own |
 | `workspace_not_strict` | Remove `workspace_strict = false` |
 | `workspace_not_dedicated` | The agent's workspace is or contains another agent's workspace, the gateway's state, the `gh` login or your home folder |
 | `tools_reduced` | Your tool policy takes `list_dir` or `read_file` from the agent. The `minimal`, `messaging` and `memory_only` profiles do |
-| `provider_has_own_tools` | The agent's model runs in the Codex CLI, which keeps tools of its own |
+| `provider_has_own_tools` | A model that sees the ticket runs in a CLI with tools of its own: the Codex CLI, or Claude Code with `cli_providers.claude_cli.extra_args`. This looks at the agent, a router tier and the models for side tasks (`[auxiliary]`) |
+| `agent_has_skills` | The list of skills is part of the prompt. Set `skills = []` on the agent |
+| `external_memory` | `[memory.provider]` is set. What it recalls would be part of the prompt |
 | `repo_missing`, `account_id_missing`, `nobody_allowed` | Fill in the setting |
-| `gh_config_dir_missing`, `gh_config_dir_not_found` | Point it at the folder from step 1 |
+| `gh_config_dir_missing`, `gh_config_dir_not_found`, `gh_config_dir_not_protected` | Point it at the folder from step 1, under `~/.config/gh/` |
 | `own_account_allowed` | Take the agent's own account out of `allowed_users` |
 | `gh_not_found` | Install `gh` where the gateway finds it |
 | `safe_mode` | The gateway is [holding automatic work](gateway.md) after repeated crashes |
 
-When GitHub cannot be read, `lastError` says why in a word, for example
-`account_mismatch` (`gh` is signed in as somebody else), `not_signed_in`,
-`rate_limited` or `unreachable`. The gateway keeps its place and tries again
-after a pause that grows up to 30 minutes.
+When GitHub cannot be read, `lastError` says why in a word. The gateway keeps
+its place and tries again after a pause that grows up to 30 minutes.
+
+| `lastError` | Meaning |
+| --- | --- |
+| `account_mismatch` | `gh` is signed in as somebody else |
+| `not_signed_in` | The login is missing or no longer valid |
+| `repository_moved` | The repository has a new name. Put it in `repo` |
+| `rate_limited` | GitHub asked for a pause. Reads and replies both wait for as long as it said, at least a minute, also after a restart |
+| `answer_too_large` | One comment alone is larger than a call may return (16 MiB) |
+| `forbidden`, `not_found` | The account may not read the repository, or it does not exist |
+| `unreachable`, `timed_out` | No answer, or none in time |
 
 ## Limits
 
 - One repository, and only comments: not the text of a new issue, and not
   inline review comments.
 - `max_runs_per_day` mentions are accepted in any 24 hours.
+- A reply is not posted in a thread with 2,000 or more comments since the
+  question (`thread_too_long`): the gateway cannot tell there whether it was
+  posted before.
 - Events and tickets are kept in the session database and not deleted.
 
 ---
