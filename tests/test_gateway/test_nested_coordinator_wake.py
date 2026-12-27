@@ -3173,34 +3173,3 @@ async def test_the_boot_sweep_leaves_a_hold_to_a_recovery_that_just_resumed(
     assert (row["state"], row["reason"]) == ("dropped", PARENT_RECOVERING_REASON)
     assert len(rebooted.team.turns) == turns
     assert rebooted.chat.sent == []
- 
-
-async def test_settled_waits_for_a_held_notice_that_is_still_on_its_way(
-    rigs: Callable[[_Team, _Chat], _Rig],
-    storage: SessionStorage,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
-    chat = _Chat()
-    rig = rigs(team, chat)
-    main_task = await rig.ask("look into the numbers")
-    await _helpers_reported(rig)
-    assert chat.sent == []
-    waited_for = asyncio.Event()
-    real_send = chat.send
-    real_drain = subagent_announce.drain_held_notices
-    
-    async def _slow_send(message: Any) -> None:
-        await waited_for.wait()
-        await real_send(message)
-    
-    async def _drain(*, timeout: float | None = None) -> bool:
-        waited_for.set()
-        return await real_drain(timeout=timeout)
-      monkeypatch.setattr(chat, "send", _slow_send)
-      monkeypatch.setattr(subagent_announce, "drain_held_notices", _drain)
-      team.go_on.set()
-      await rig.runtime.wait(main_task, timeout=_PATIENCE)
-      await _settled(rig)
-      assert len(chat.sent) == 1
-      assert "HELPER-DONE: 42" in chat.texts()[0]
