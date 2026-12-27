@@ -61,12 +61,38 @@ function listenedNames(source: string): string[] {
   return names
 }
 
+const files = ['frontend/src', 'desktop/src/renderer/src'].flatMap((root) =>
+  sourceFiles(join(repoRoot, root)),
+)
+const sources = new Map(files.map((file) => [file, readFileSync(file, 'utf8')]))
+
+// `export const CHAT_UNLOCK_CHANGED = 'chat.unlock.changed'` style constants,
+// so rpc.on(SOME_CONST, ...) resolves to the name it listens for.
+const constants = new Map<string, string>()
+for (const source of sources.values()) {
+  for (const match of source.matchAll(/(?:export )?const ([A-Z][A-Z0-9_]*) = '([^']+)'/g)) {
+    constants.set(match[1]!, match[2]!)
+  }
+}
+
 const listened = new Map<string, string[]>()
-for (const root of ['frontend/src', 'desktop/src/renderer/src']) {
-  for (const file of sourceFiles(join(repoRoot, root))) {
-    for (const name of listenedNames(readFileSync(file, 'utf8'))) {
-      const where = file.slice(repoRoot.length + 1)
-      listened.set(name, [...(listened.get(name) ?? []), where])
+const unresolvable: string[] = []
+for (const [file, source] of sources) {
+  const where = file.slice(repoRoot.length + 1)
+  for (const name of listenedNames(source)) {
+    listened.set(name, [...(listened.get(name) ?? []), where])
+  }
+  // An rpc.on first argument the scan cannot resolve (not a literal, not a
+  // known constant, not an `event`/`name` loop variable over an EVENTS array
+  // or literal list scanned above) would slip a bad listener past this test.
+  for (const match of source.matchAll(/rpc\.on\(\s*([A-Za-z_$][\w$]*)/g)) {
+    const arg = match[1]!
+    if (arg === 'event' || arg === 'name') continue
+    const resolved = constants.get(arg)
+    if (resolved === undefined) {
+      unresolvable.push(`${arg} (${where})`)
+    } else {
+      listened.set(resolved, [...(listened.get(resolved) ?? []), where])
     }
   }
 }
@@ -84,6 +110,11 @@ describe('client event listeners vs the gateway event registry', () => {
       .filter(([name]) => !sent.has(name) && !local.has(name) && !(name in KNOWN_UNSENT))
       .map(([name, files]) => `${name} (${[...new Set(files)].join(', ')})`)
     expect(unsent).toEqual([])
+  })
+
+  it('resolves every rpc.on first argument it scans', () => {
+    expect(unresolvable).toEqual([])
+    expect(listened.get('chat.unlock.changed')).toBeDefined()
   })
 
   it('keeps the known-unsent list honest', () => {
