@@ -483,6 +483,7 @@ async def rigs(
     finally:
         for rig in made:
             await rig.close()
+        await _forget_held_notices()
         set_wake_outbox(None)
         subagent_announce.set_background_completion_manager(None)
         _forget_spawn_groups()
@@ -494,8 +495,27 @@ def _forget_spawn_groups() -> None:
         _tracker.evict(parent)
 
 
+async def _forget_held_notices() -> None:
+    """What a process restart does to held notices: they live in memory only.
+
+    The watchers are cancelled and awaited, so no line held by a dead rig
+    can fire into the next rig (or the next test) sharing this process.
+    """
+    watchers = list(subagent_announce._notice_watchers)
+    for watcher in watchers:
+        watcher.cancel()
+    if watchers:
+        await asyncio.gather(*watchers, return_exceptions=True)
+    subagent_announce._notice_watchers.difference_update(watchers)
+    subagent_announce._held_notices.clear()
+
+
 async def _settled(rig: _Rig) -> None:
-    """Every turn has ended and been reported, and every wake hand-off is done."""
+    """Every turn has ended and been reported, and every wake hand-off is done.
+
+    The held-notice watchers too (#4162 item 9): a watcher still owing the
+    chat its line is not settled, however quiet the turns look.
+    """
     for _ in range(3):
         await rig.completion.drain(timeout=_PATIENCE)
         for task in await rig.runtime.list():
@@ -503,6 +523,11 @@ async def _settled(rig: _Rig) -> None:
                 await rig.runtime.wait(task.task_id, timeout=_PATIENCE)
         await asyncio.sleep(0.05)
         await _until(lambda: rig.announcing == 0, "the announces")
+        watchers = list(subagent_announce._notice_watchers)
+        if watchers:
+            await asyncio.wait_for(
+                asyncio.gather(*watchers, return_exceptions=True), timeout=_PATIENCE
+            )
 
 
 async def _yielded(rig: _Rig, role: str) -> str:
@@ -905,6 +930,7 @@ async def _reboot(
     await rig.crash()
     await storage.mark_abandoned_agent_tasks()
     _forget_spawn_groups()
+    await _forget_held_notices()
     team = rig.team
     team.manager = SessionManager(storage, inject_time_prefix=False)
     rebooted = rigs(team, rig.chat)
@@ -2563,6 +2589,62 @@ async def test_a_notice_held_for_a_turn_that_does_not_yield_goes_when_it_ends(
     assert all(message.reply_to == CHAT for message in chat.sent)
     assert team.turns.count(MAIN) == 1
     assert await rig.wake_rows() == {}
+
+
+async def test_settled_waits_for_the_held_notice_watcher(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """#4162 item 9: settled means the watcher sent its line, not just the turns ended."""
+    send_started = asyncio.Event()
+    release_send = asyncio.Event()
+
+    class _SlowChat(_Chat):
+        async def send(self, message: Any) -> None:
+            send_started.set()
+            await release_send.wait()
+            await super().send(message)
+
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
+    chat = _SlowChat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    await _helpers_reported(rig)
+    assert chat.sent == []
+
+    team.go_on.set()
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
+    await _until(send_started.is_set, "the held notice to reach the chat")
+    settling = asyncio.create_task(_settled(rig))
+    done, _pending = await asyncio.wait({settling}, timeout=1.0)
+    assert not done, "_settled returned while the held-notice watcher was still sending"
+
+    release_send.set()
+    await settling
+    assert len(chat.sent) == 1
+    assert "HELPER-DONE: 42" in chat.texts()[0]
+    assert subagent_announce._held_notices == {}
+    assert not subagent_announce._notice_watchers
+
+
+async def test_a_held_notice_does_not_survive_the_process_that_held_it(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """#4162 item 9: forgetting held notices (a restart) leaves nothing to fire later."""
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    await rig.ask("look into the numbers")
+    await _helpers_reported(rig)
+    assert subagent_announce._held_notices
+    assert subagent_announce._notice_watchers
+
+    await _forget_held_notices()
+    assert subagent_announce._held_notices == {}
+    assert not subagent_announce._notice_watchers
+
+    team.go_on.set()
+    await _settled(rig)
+    assert chat.sent == []
 
 
 async def test_aborting_a_turn_that_did_not_yield_sends_no_notice_for_its_helper(
