@@ -726,7 +726,7 @@ def _build_openai_tool(tool: ToolDefinition) -> dict[str, Any]:
     function: dict[str, Any] = {
         "name": tool.name,
         "description": tool.description,
-        "parameters": tool.input_schema.model_dump(exclude_none=True),
+        "parameters": tool.input_schema.to_wire(),
     }
     if tool.strict:
         function["strict"] = True

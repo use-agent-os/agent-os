@@ -95,7 +95,7 @@ from agentos.session_messaging.queue_modes import (
     steer_fallback_reason as _steer_fallback_reason,
 )
 from agentos.tools.authority import BROWSER_SESSION_REQUESTER, narrow_authority
-from agentos.tools.types import OperatorOrigin, ToolAuthority, UnlockRef
+from agentos.tools.types import ClientTools, OperatorOrigin, ToolAuthority, UnlockRef
 
 if TYPE_CHECKING:
     pass
@@ -1394,6 +1394,7 @@ async def _sessions_send_impl(
     authority: ToolAuthority | None = None,
     api_turn: bool = False,
     model_override: str | None = None,
+    client_tools: ClientTools | None = None,
 ) -> dict:
     """Persist the user message and start its turn.
 
@@ -1767,6 +1768,7 @@ async def _sessions_send_impl(
                 deferred_input=_deferred_user_message if steer_running_turn else None,
                 stream_event_sink=stream_event_sink,
                 model_override=model_override,
+                client_tools=client_tools,
             )
         except Exception as exc:
             # Ensure the uuid eviction does NOT fire on this

@@ -960,6 +960,7 @@ async def dispatch_task_runtime_turn(
     ):
         raise PermissionError("channel pairing was revoked before the turn started")
     tool_context.task_id = run.task_id
+    tool_context.client_tools = getattr(run, "client_tools", None)
     from agentos.tools.builtin.team_approvals import surface_for_coordinator
 
     # A team coordinator may deny its specialists' permission prompts.

@@ -172,7 +172,9 @@ class CliProvider:
                 # The engine is back with the results of a parked run.
                 run.set_tools(tools)
                 run.deliver(results, note)
-                async with aclosing(run.stream()) as events:
+                async with aclosing(
+                    run.stream(client_managed_tools=cfg.client_managed_tools)
+                ) as events:
                     async for event in events:
                         yield event
                 self._remember(run, messages)
@@ -238,7 +240,9 @@ class CliProvider:
                 )
                 return
             try:
-                async with aclosing(run.stream()) as events:
+                async with aclosing(
+                    run.stream(client_managed_tools=cfg.client_managed_tools)
+                ) as events:
                     async for event in events:
                         yield event
             except ResumeUnavailableError:

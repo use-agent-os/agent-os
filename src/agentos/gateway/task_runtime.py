@@ -81,6 +81,7 @@ from agentos.tools.authority import (
     stored_metadata,
 )
 from agentos.tools.types import (
+    ClientTools,
     InteractionMode,
     ToolAuthority,
     TurnInputWatch,
@@ -354,6 +355,7 @@ class TaskRun:
     # off RouteEnvelope.metadata so a cached envelope cannot carry it into a
     # later runtime send, and never stored: it ends with the turn.
     model_override: str | None = None
+    client_tools: ClientTools | None = None
     # Optional in-process sink for the structured events produced by this
     # specific task's turn stream. Used by channel delivery to mirror the
     # same live text stream that WebUI already receives without changing
@@ -476,6 +478,7 @@ class _RuntimeTask:
     persisted_user_message_id: str | None = None
     fresh_user_session: bool = False
     model_override: str | None = None
+    client_tools: ClientTools | None = None
     stream_event_sink: TaskStreamEventSink | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
     #: Set once the run's end has been through the terminal listener (a child
@@ -1058,6 +1061,7 @@ class TaskRuntime:
         expected_running_task_id: str | None = None,
         preempt_by: str | None = None,
         model_override: str | None = None,
+        client_tools: ClientTools | None = None,
     ) -> TaskHandle:
         """Queue a turn for ``envelope.session_key``.
 
@@ -1176,6 +1180,7 @@ class TaskRuntime:
             persisted_user_message_id=persisted_user_message_id,
             fresh_user_session=fresh_user_session,
             model_override=model_override or None,
+            client_tools=client_tools,
             stream_event_sink=stream_event_sink,
             deferred_input=deferred_input,
             idempotency_key=idempotency_key or None,
@@ -3314,6 +3319,7 @@ class TaskRuntime:
                         persisted_user_message_id=task.persisted_user_message_id,
                         fresh_user_session=task.fresh_user_session,
                         model_override=task.model_override,
+                        client_tools=task.client_tools,
                         stream_event_sink=task.stream_event_sink,
                         stream_observer=functools.partial(self._observe_stream, task),
                         terminal_publications=self._terminal_publications,
