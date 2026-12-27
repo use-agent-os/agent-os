@@ -621,10 +621,14 @@ class TradingService:
         self._settling: set[str] = set()
         # Order id -> what its operator approval released. Only an approval
         # puts one here, and only for the legs it claimed; the signer refuses
-        # an approved order that has none (``_check_approval_binding``).
+        # an approved order that has none (``_check_approval_binding``). The
+        # approval drops it when it returns, and ``_forget_order_authority``
+        # drops it when the order turns final, whichever comes first.
         self._approval_bindings: dict[str, _ApprovalBinding] = {}
         # Order id -> whose authority the engine placed it under. Memory only:
-        # the row's ``initiator`` decides nothing at the signature.
+        # the row's ``initiator`` decides nothing at the signature. Dropped
+        # once the order is final (``_forget_order_authority``, #4275), so
+        # this holds live orders only, not every order ever placed.
         self._placement_authorities: dict[str, _PlacementAuthority] = {}
         self._sync_lock = asyncio.Lock()
         # One DCA pass (or buy-now) at a time: a slow run must not overlap the
@@ -2006,6 +2010,12 @@ class TradingService:
             log.warning("trading.wallet_automation_stop_failed", error=str(exc))
         # Also the floor under the above: anything still live is stopped here.
         self.ledger.remove_wallet(record.key, now=self._now())
+        # Its orders went with it; their in-memory authority records must not
+        # outlive the rows they name (#4275). A record whose row is gone can
+        # never reach the signer again, whichever wallet it was for.
+        for order_id in list(self._placement_authorities) + list(self._approval_bindings):
+            if self.ledger.get_order(order_id) is None:
+                self._forget_order_authority(order_id)
 
     async def _end_wallet_automation(self, record: WalletRecord) -> None:
         now = self._now()
@@ -3567,6 +3577,9 @@ class TradingService:
             return
         status = str(row["status"])
         if status in ORDER_FINAL_STATUSES:
+            # Already final by another path: its authority record goes now
+            # if that path left it behind (#4275).
+            self._forget_order_authority(order_id)
             return
         if row.get("tx_hash") or status == "submitted":
             # A refused broadcast keeps its reason: it decides how long the
@@ -5335,7 +5348,26 @@ class TradingService:
             initiator=str(row.get("initiator") or ""),
             session_key=row.get("session_key"),
         )
-        self.ledger.insert_order(row)
+        try:
+            self.ledger.insert_order(row)
+        except Exception:
+            # No row, no order: the record must not outlive a placement that
+            # never landed (a client-order-id race raises here).
+            self._placement_authorities.pop(str(row["order_id"]), None)
+            raise
+
+    def _forget_order_authority(self, order_id: str) -> None:
+        """Drop the in-memory authority of an order that can no longer sign (#4275).
+
+        Called once an order is final (or its row is gone): nothing may
+        execute it again -- :meth:`_signing_authority` refuses a final row --
+        so neither its placement record nor an approval binding for it has a
+        signer left to answer to. Without this, the placement record of every
+        order ever placed stayed for the life of the gateway, DCA legs and
+        trigger fires included.
+        """
+        self._placement_authorities.pop(order_id, None)
+        self._approval_bindings.pop(order_id, None)
 
     def _placed_verdict(self, order_id: str, verdict: guardrails.GuardVerdict) -> None:
         """Note the guardrails' verdict an order this engine placed was judged by."""
@@ -5528,9 +5560,20 @@ class TradingService:
         (``awaiting_approval``) nobody approved, a leg naming a mandate or
         trigger that was never approved or whose seal no longer holds, and a
         row whose initiator is neither the agent nor the operator have no
-        authority and are not signed.
+        authority and are not signed. Neither is a final row
+        (``ORDER_FINAL_STATUSES``): a finished order is never signed again,
+        whatever authority was once held for it (#4275).
         """
         order_id = str(row.get("order_id") or "")
+        if str(row.get("status")) in ORDER_FINAL_STATUSES:
+            # Final is final, and its records go with it: a placement record
+            # or approval binding left behind by some path must not be able
+            # to sign this order a second time.
+            self._forget_order_authority(order_id)
+            raise TradingError(
+                "trading.no_signing_authority",
+                f"order {order_id} is {row.get('status')}; a finished order is not signed again",
+            )
         # Whose order this is comes from the engine's memory, not the row: the
         # seal over ``initiator`` is one record of it, and this is the second.
         placed = self._placement_authorities.get(order_id)
@@ -7447,9 +7490,18 @@ class TradingService:
         row, members = self._pending_group(order_id)
         if row.get("expires_at") and float(row["expires_at"]) <= self._now():
             for member in members:
-                self.ledger.update_order(
-                    member, expect_status="awaiting_approval", status="expired", reason="expired"
-                )
+                if (
+                    self.ledger.update_order(
+                        member,
+                        expect_status="awaiting_approval",
+                        status="expired",
+                        reason="expired",
+                    )
+                    is not None
+                ):
+                    # Expired here, not through ``_order_finished``: the
+                    # placement record still goes (#4275).
+                    self._forget_order_authority(member)
                 if row.get("mandate_id"):
                     await self._dca_on_order(member)
                 if row.get("trigger_id"):
@@ -7597,7 +7649,16 @@ class TradingService:
     # ── DCA mandates (docs/dca.md) ─────────────────────────────────────
 
     async def _order_finished(self, order: dict[str, Any]) -> None:
-        """Announce a finished order; a DCA buy or a trigger's order also settles its run/fire."""
+        """Announce a finished order; a DCA buy or a trigger's order also settles its run/fire.
+
+        A final order's in-memory authority is dropped first (#4275): it can
+        no longer reach the signer, so its placement record (and any approval
+        binding still held for it) has nothing left to answer to. An order
+        that is not final -- parked again for re-approval, say -- keeps its
+        record: it may still be signed.
+        """
+        if order.get("status") in ORDER_FINAL_STATUSES:
+            self._forget_order_authority(str(order["orderId"]))
         await self._emit("trading.order.finished", {"order": order})
         if order.get("mandateId"):
             try:

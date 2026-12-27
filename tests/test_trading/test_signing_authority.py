@@ -10,7 +10,10 @@ operator's own session. A row with none of them is not signed.
 from __future__ import annotations
 
 import ast
+import sqlite3
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,7 +28,9 @@ from agentos.trading.service import (
     _PlacementAuthority,
 )
 from tests.test_trading import test_dca as dca_suite
+from tests.test_trading.fakes import FakeChain
 from tests.test_trading.test_dca import World
+from tests.test_trading.test_send_tools import _wire_send_effects
 
 # The DCA suite's world (a funded wallet on a pinned clock) and its stable ids.
 world = dca_suite.world
@@ -377,3 +382,199 @@ async def test_an_untouched_mandates_leg_signs(world: World) -> None:
     (order,) = await _leg(world, created["id"])
     assert order["status"] == "confirmed", order
     assert world.chain.sent != []
+
+
+# ── pruning a finished order's authority (#4275) ────────────────────────────
+
+
+@pytest.mark.parametrize("status", ["confirmed", "failed", "rejected", "expired"])
+def test_a_finished_order_is_not_signed_again(status: str) -> None:
+    """Whatever authority was once held for it: approval, mandate or placement.
+
+    The records are dropped on the way out too, so a placement record or an
+    approval binding some path left behind cannot sign the order a second
+    time.
+    """
+    bound = _ApprovalBinding(digest="d", tx=None, verified=True)
+    service = _service(
+        bindings={"ord_1": bound},
+        mandates={"dca_1": STANDING},
+        placements={"ord_1": _placed("manual", session_key="sess_1")},
+    )
+    for fields in ({}, {"mandate_id": "dca_1"}):
+        with pytest.raises(TradingError) as err:
+            service._signing_authority(_row(status=status, **fields))
+        assert err.value.code == "trading.no_signing_authority"
+        assert "not signed again" in str(err.value)
+    assert service._placement_authorities == {}
+    assert service._approval_bindings == {}
+
+
+def test_a_placement_that_never_lands_leaves_no_record() -> None:
+    """The insert raising (a client-order-id race) must not leak the record."""
+    service = _service()
+
+    def refuse(row: dict[str, Any]) -> None:
+        raise sqlite3.IntegrityError("UNIQUE constraint failed")
+
+    service.ledger = SimpleNamespace(insert_order=refuse)  # type: ignore[assignment]
+    with pytest.raises(sqlite3.IntegrityError):
+        service._insert_order({"order_id": "ord_1", "initiator": "agent", "session_key": None})
+    assert service._placement_authorities == {}
+
+
+async def test_forgetting_a_wallet_drops_records_whose_rows_are_gone() -> None:
+    """Wallet removal deletes its orders; their records go, a live order's stays."""
+    bound = _ApprovalBinding(digest="d", tx=None, verified=True)
+    service = _service(
+        bindings={"ord_gone": bound, "ord_live": bound},
+        placements={"ord_gone": _placed("agent"), "ord_live": _placed("agent")},
+    )
+
+    async def end_automation(record: Any) -> None:
+        return None
+
+    service._end_wallet_automation = end_automation  # type: ignore[method-assign,assignment]
+    service._now = lambda: 0.0  # type: ignore[method-assign,assignment]
+    service.ledger = SimpleNamespace(  # type: ignore[assignment]
+        remove_wallet=lambda key, now: None,
+        get_order=lambda order_id: {"order_id": order_id} if order_id == "ord_live" else None,
+    )
+
+    await service._forget_wallet(SimpleNamespace(key=WALLET))  # type: ignore[arg-type]
+
+    assert set(service._placement_authorities) == {"ord_live"}
+    assert set(service._approval_bindings) == {"ord_live"}
+
+
+RECIPIENT = "0x" + "11" * 20
+
+
+async def _send(service: TradingService, initiator: str, *, wait: bool = False) -> dict[str, Any]:
+    orders = await service.send(
+        chain=BASE,
+        wallet=service.test_wallet,  # type: ignore[attr-defined]
+        token="ETH",
+        recipients=[{"to": RECIPIENT, "amount": "0.001"}],
+        initiator=initiator,  # type: ignore[arg-type]
+        session_key="sess_1" if initiator == "manual" else None,
+        note=None,
+        wait=wait,
+    )
+    return orders[0]
+
+
+async def test_a_parked_order_keeps_its_record_until_it_is_rejected(
+    funded_service: TradingService, base_chain: FakeChain
+) -> None:
+    """Parked is not final: the record stays while approval could still sign it."""
+    service = funded_service
+    order = await _send(service, "agent")
+    assert order["status"] == "awaiting_approval", order
+    assert order["orderId"] in service._placement_authorities
+
+    rejected = await service.reject(str(order["orderId"]), "not now")
+
+    assert rejected["status"] == "rejected"
+    assert base_chain.sent == []
+    assert order["orderId"] not in service._placement_authorities
+    assert order["orderId"] not in service._approval_bindings
+
+
+async def test_an_approved_order_signs_then_its_records_are_dropped(
+    funded_service: TradingService, base_chain: FakeChain
+) -> None:
+    """The live order signs on its approval; once confirmed, nothing is held for it.
+
+    And pruning opens no second signature: even with the row's status
+    rewritten to look live again, executing it reaches the signer with no
+    placement record and no approval binding, and is refused unsent.
+    """
+    service = funded_service
+    _wire_send_effects(base_chain, service.test_wallet)  # type: ignore[attr-defined]
+    order = await _send(service, "agent")
+    order_id = str(order["orderId"])
+
+    result = await service.approve(order_id, wait=True)
+
+    assert result["status"] == "confirmed", result
+    assert len(base_chain.sent) == 1
+    assert order_id not in service._placement_authorities
+    assert order_id not in service._approval_bindings
+
+    service.ledger.update_order(order_id, status="quoted")
+    with pytest.raises(TradingError) as err:
+        await service._execute(order_id, None, wait=True)
+    assert err.value.code == "trading.no_signing_authority"
+    assert len(base_chain.sent) == 1
+
+
+async def test_the_operators_own_send_signs_and_is_then_forgotten(
+    funded_service: TradingService, base_chain: FakeChain
+) -> None:
+    service = funded_service
+    _wire_send_effects(base_chain, service.test_wallet)  # type: ignore[attr-defined]
+    order = await _send(service, "manual", wait=True)
+
+    assert order["status"] == "confirmed", order
+    assert len(base_chain.sent) == 1
+    assert order["orderId"] not in service._placement_authorities
+
+
+async def test_a_submitted_order_keeps_its_record_until_it_settles(
+    funded_service: TradingService, base_chain: FakeChain
+) -> None:
+    """Submitted is not final: the record is dropped at settlement, not at broadcast."""
+    service = funded_service
+    _wire_send_effects(base_chain, service.test_wallet)  # type: ignore[attr-defined]
+    order = await _send(service, "manual")
+    assert order["status"] == "submitted", order
+    assert order["orderId"] in service._placement_authorities
+
+    await dca_suite._settle(service)
+
+    assert service.get_order(str(order["orderId"]))["status"] == "confirmed"
+    assert order["orderId"] not in service._placement_authorities
+
+
+async def test_an_expired_parked_order_is_forgotten(
+    funded_service: TradingService, base_chain: FakeChain
+) -> None:
+    service = funded_service
+    order = await _send(service, "agent")
+    assert order["orderId"] in service._placement_authorities
+
+    service._now = lambda: time.time() + 1000  # type: ignore[method-assign,assignment]
+    expired = await service.expire_orders()
+
+    assert [o["orderId"] for o in expired] == [order["orderId"]]
+    assert base_chain.sent == []
+    assert order["orderId"] not in service._placement_authorities
+
+
+async def test_approving_an_expired_order_forgets_it_too(
+    funded_service: TradingService, base_chain: FakeChain
+) -> None:
+    """The expiry inside ``approve`` does not pass through ``_order_finished``."""
+    service = funded_service
+    order = await _send(service, "agent")
+
+    service._now = lambda: time.time() + 1000  # type: ignore[method-assign,assignment]
+    with pytest.raises(TradingError) as err:
+        await service.approve(str(order["orderId"]))
+
+    assert err.value.code == "trading.quote_expired"
+    assert service.get_order(str(order["orderId"]))["status"] == "expired"
+    assert base_chain.sent == []
+    assert order["orderId"] not in service._placement_authorities
+
+
+async def test_a_mandate_legs_record_is_dropped_when_it_confirms(world: World) -> None:
+    """The DCA growth in #4275: a confirmed leg leaves no placement record behind."""
+    created = (await world.create())["mandate"]
+    (order,) = await _leg(world, created["id"])
+
+    assert order["status"] == "confirmed", order
+    assert world.chain.sent != []
+    assert world.service._placement_authorities == {}
+    assert world.service._approval_bindings == {}
