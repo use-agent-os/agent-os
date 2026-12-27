@@ -594,7 +594,7 @@ def test_recorded_since_is_the_first_row_and_raises_on_an_unreadable_file(
     conn.close()
     with pytest.raises(sqlite3.DatabaseError):
         tracker.recorded_since()
-      assert sorted(p.name for p in tmp_path.iterdir()) == ["usage.db"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["usage.db"]
 
 
 def test_a_corrupt_usage_db_is_quarantined_at_init_and_replaced(
@@ -602,8 +602,9 @@ def test_a_corrupt_usage_db_is_quarantined_at_init_and_replaced(
 ) -> None:
     """Item 5 of #4163: detect it, move it aside, start fresh, say so once.
 
-    The corrupt bytes (and the WAL sidecars) are preserved under the
-    quarantine name -- moved, never deleted -- and the fresh file answers
+    The probe catches the bad header before SQLite can discard the WAL
+    sidecars; the shared recovery (#4597) then moves all three files
+    aside untouched -- never deleted -- and the fresh file answers
     writes and reads instead of erroring on every batch.
     """
     import structlog.testing
@@ -625,10 +626,10 @@ def test_a_corrupt_usage_db_is_quarantined_at_init_and_replaced(
     assert Path(f"{main[0]}-wal").read_bytes() == b"wal-bytes"
     assert Path(f"{main[0]}-shm").read_bytes() == b"shm-bytes"
 
-    said = [entry for entry in logs if entry["event"] == "usage_tracker.db_corrupt_quarantined"]
+    said = [entry for entry in logs if entry["event"] == "usage_tracker.corrupt_db_moved_aside"]
     assert len(said) == 1
     assert said[0]["log_level"] == "warning"
-    assert said[0]["quarantine_path"] == str(main[0])
+    assert said[0]["moved_to"] == str(main[0])
 
     # The fresh file takes rows and answers the reads that used to fail.
     _add(tracker)
@@ -706,17 +707,14 @@ def test_only_corruption_class_errors_quarantine() -> None:
     assert not _is_corrupt_db_error(sqlite3.OperationalError("no such column: created_at"))
 
 
-def test_the_quarantine_name_keeps_windows_separators() -> None:
-    """Path simulation: the quarantine name is built with ``with_name``.
+def test_the_probe_error_classifies_as_corruption() -> None:
+    """The init probe hands its finding to the shared recovery (#4597).
 
-    CI also runs Windows, where a name assembled with a hard-coded ``/``
-    would land in the wrong directory; ``PureWindowsPath`` proves the
-    separator handling locally, though only a real Windows run proves the
-    rename itself.
+    ``_CorruptDbRecovery.recover`` only moves a file for corruption-class
+    errors, so the probe's own error must classify like SQLite's report;
+    that is also what keeps init moves under the same per-process cap.
     """
-    from pathlib import PureWindowsPath
+    from agentos.engine.usage import _CorruptUsageDbError, _is_corrupt_db_error
 
-    from agentos.engine.usage import _corrupt_quarantine_path
-
-    target = _corrupt_quarantine_path(PureWindowsPath("state", "usage.db"), "20261227T000000Z")
-    assert str(target) == "state\\usage.db.corrupt-20261227T000000Z"
+    assert _is_corrupt_db_error(_CorruptUsageDbError("file is not a database (bad header)"))
+    assert _is_corrupt_db_error(_CorruptUsageDbError("*** in database main ***"))

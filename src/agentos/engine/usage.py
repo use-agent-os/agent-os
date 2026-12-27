@@ -13,7 +13,6 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
-from pathlib import Path
 from typing import Any
 
 import structlog
@@ -794,68 +793,18 @@ _AGENT_KEY_SQL = f"COALESCE(NULLIF(TRIM(agent_id), ''), '{UNATTRIBUTED_AGENT_ID}
 """One group key for a missing, empty or blank ``agent_id``."""
 
 
-_SQLITE_CORRUPT_CODES = frozenset({11, 26})
-"""``SQLITE_CORRUPT`` and ``SQLITE_NOTADB``: the file itself is damaged.
+class _CorruptUsageDbError(sqlite3.DatabaseError):
+    """Damage the init probe found without SQLite raising it itself.
 
-Extended result codes keep the primary code in the low byte, so callers mask
-before comparing. Locked/busy (5/6) and unopenable files are deliberately
-absent: those are transient or setup errors, and moving the file aside for
-them would strand a healthy history.
-"""
-
-_CORRUPT_DB_MESSAGES = (
-    "file is not a database",
-    "database disk image is malformed",
-    "database file is corrupt",
-)
-
-
-def _is_corrupt_db_error(error: BaseException) -> bool:
-    """True when ``error`` says the database file itself is damaged."""
-    code = getattr(error, "sqlite_errorcode", None)
-    if isinstance(code, int) and (code & 0xFF) in _SQLITE_CORRUPT_CODES:
-        return True
-    message = str(error).lower()
-    return any(fragment in message for fragment in _CORRUPT_DB_MESSAGES)
-
-
-class _CorruptUsageDbError(Exception):
-    """The init probe found damage SQLite reported without raising."""
-
-
-def _corrupt_quarantine_path(path: Path, stamp: str) -> Path:
-    """Where a corrupt ``path`` is moved aside to, beside the original.
-
-    Built with ``with_name`` so the separator is the host's own; the
-    timestamp keeps repeat incidents from overwriting an earlier quarantine.
+    Carries ``SQLITE_CORRUPT`` so :py:func:`_is_corrupt_db_error` classifies
+    it like SQLite's own report and :py:class:`_CorruptDbRecovery` moves
+    the file aside through the same capped, logged path as a write/read
+    that meets the corruption first.
     """
-    return path.with_name(f"{path.name}.corrupt-{stamp}")
 
-
-def _quarantine_corrupt_db(path: Path) -> Path:
-    """Move a corrupt database and its WAL sidecars aside; return the new path.
-
-    Nothing is deleted: the bytes stay recoverable under the quarantine
-    name (``<name>.corrupt-<stamp>``, sidecars as ``<that>-wal``/``-shm``).
-    Sidecars move first, so a failure there leaves the original file exactly
-    as it was; a failure moving the main file after them still preserves
-    every byte, just split across the two names. The caller must have closed
-    every connection first -- Windows refuses to rename an open file.
-    """
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    target = _corrupt_quarantine_path(path, stamp)
-    attempt = 1
-    while any(
-        candidate.exists() for candidate in (target, Path(f"{target}-wal"), Path(f"{target}-shm"))
-    ):
-        attempt += 1
-        target = _corrupt_quarantine_path(path, f"{stamp}-{attempt}")
-    for suffix in ("-wal", "-shm"):
-        sidecar = Path(f"{path}{suffix}")
-        if sidecar.exists():
-            sidecar.rename(Path(f"{target}{suffix}"))
-    path.rename(target)
-    return target
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
 
 
 _global_usage_tracker: UsageTracker | None = None
@@ -993,48 +942,29 @@ class UsageTracker:
             conn.close()
 
     def _init_db(self) -> None:
-        """Probe the history file, quarantine it if corrupt, ensure the schema.
+        """Probe the history file at init; move it aside if it is corrupt.
 
-        A corrupt ``usage.db`` used to degrade forever: daily reports errored
-        and every write batch logged a warning until a human deleted the
-        file. Now init detects the damage, moves the file (and its WAL
-        sidecars) aside untouched, starts a fresh one, and says so once.
-        Only corruption-class damage is quarantined -- a locked or
-        unopenable file is logged and left exactly where it is. Detection
-        is init-time only; a file damaged mid-run keeps today's degraded
-        behaviour until the next start.
+        #4597 made the writer and readers recover when they meet a corrupt
+        file, but init only ensured the schema: opening a non-database
+        makes SQLite discard its ``-wal``/``-shm`` sidecars before any
+        move, and interior damage (a truncated file, a damaged page) that
+        ``CREATE TABLE IF NOT EXISTS`` never touches went unnoticed until
+        a later read or write. The probe checks the header before SQLite
+        opens the file and ``quick_check``s the interior, then hands any
+        corruption to the shared :py:class:`_CorruptDbRecovery` -- same
+        capped moves, same ``corrupt_db_moved_aside`` warning, sidecars
+        preserved. Anything else (locked, unopenable) is reported as
+        before and the file left exactly where it is.
         """
         if not self._db_path:
             return
+        recovery = self._records_recovery
+        generation = recovery.generation if recovery is not None else 0
         try:
             self._probe_and_create_db()
         except Exception as e:
-            if not isinstance(e, _CorruptUsageDbError) and not _is_corrupt_db_error(e):
+            if recovery is None or not recovery.recover(e, generation):
                 log.warning("usage_tracker.db_init_failed", error=str(e))
-                return
-            try:
-                quarantined = _quarantine_corrupt_db(Path(self._db_path))
-            except OSError as move_error:
-                # Still corrupt and now also unmovable (permissions, another
-                # process holding it on Windows): degrade as before rather
-                # than delete anything.
-                log.warning(
-                    "usage_tracker.db_quarantine_failed",
-                    path=self._db_path,
-                    error=str(e),
-                    quarantine_error=str(move_error),
-                )
-                return
-            log.warning(
-                "usage_tracker.db_corrupt_quarantined",
-                path=self._db_path,
-                quarantine_path=str(quarantined),
-                error=str(e),
-            )
-            try:
-                self._probe_and_create_db()
-            except Exception as retry_error:
-                log.warning("usage_tracker.db_init_failed", error=str(retry_error))
 
     def _probe_and_create_db(self) -> None:
         """``quick_check`` the history file, then ensure its schema exists.
@@ -1064,6 +994,31 @@ class UsageTracker:
                 detail = str(rows[0][0]) if rows else "quick_check returned no result"
                 raise _CorruptUsageDbError(detail)
             _ensure_usage_records(conn)
+        finally:
+            conn.close()
+
+    def _read_records[T](self, read: Callable[[sqlite3.Connection], T]) -> T:
+        """Run ``read`` on a connection to the history file, then close it.
+
+        When SQLite reports the file corrupt it is moved aside and ``read``
+        runs once more on the new, empty file, so the caller answers as it
+        would for a history that has just begun. Any other error, and a
+        corrupt file that could not be moved, is raised.
+        """
+        recovery = self._records_recovery
+        generation = recovery.generation if recovery is not None else 0
+        try:
+            return self._read_once(read)
+        except sqlite3.DatabaseError as e:
+            if recovery is None or not recovery.recover(e, generation):
+                raise
+        return self._read_once(read)
+
+    def _read_once[T](self, read: Callable[[sqlite3.Connection], T]) -> T:
+        assert self._db_path is not None
+        conn = sqlite3.connect(self._db_path)
+        try:
+            return read(conn)
         finally:
             conn.close()
 
