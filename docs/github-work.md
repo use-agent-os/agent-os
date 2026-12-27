@@ -157,6 +157,8 @@ There is no console page yet. Read it over the gateway's WebSocket with
 `work.status`, `work.tickets` and `work.events`, and end a ticket with
 `work.stop` ([HTTP and WebSocket API](http-api.md#github-work-work-workchanged)).
 Each run is also an ordinary session named `GitHub: owner/name#number (run 1)`.
+Read it there, but do not go on working in it: what people wrote on GitHub is
+in its history, and your own turn may use every tool you have.
 
 A stopped ticket posts nothing more. A reply that is already on its way to
 GitHub at that moment can still appear. Only a new mention by an allowed person
