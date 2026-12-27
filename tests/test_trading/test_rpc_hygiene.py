@@ -27,7 +27,7 @@ from agentos.trading.evm import EvmClient, EvmTransportError
 from agentos.trading.ledger import Ledger
 from agentos.trading.prices import PriceService, TokenMeta, native_token
 from agentos.trading.service import SYNC_REQUESTED, TradingService
-from agentos.trading.sync import WalletSyncer
+from agentos.trading.sync import SYNC_OVERLAP_BLOCKS, WalletSyncer
 from agentos.trading.vault import Vault, WalletRecord
 from tests.test_trading.fakes import (
     OTHER,
@@ -174,7 +174,7 @@ class TestUnanswerableToken:
         await syncer.sync(_wallet(), BASE)
         node.add_transfer(token=JUNK, sender=OTHER, recipient=WALLET, amount=10**18, block=10_001)
         # The head is past the sweep's overlap, so only this pass sees the transfer.
-        node.block = 10_100
+        node.block = 10_001 + SYNC_OVERLAP_BLOCKS + 100
         node.calls.clear()
         await syncer.sync(_wallet(), BASE)
         assert _reads(node, JUNK) == 2

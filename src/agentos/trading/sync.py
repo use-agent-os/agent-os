@@ -78,8 +78,14 @@ NATIVE_DUST_WEI = 10**13
 # ``latest`` comes from a load-balanced endpoint whose nodes disagree by a
 # block or two; a log served by a lagging node would otherwise be skipped
 # for good. Entries dedupe on (wallet, kind, tx_hash, log_index), so the
-# overlap costs a little bandwidth and never a double booking.
-SYNC_OVERLAP_BLOCKS = 10
+# overlap costs a little bandwidth and never a double booking. Sized in
+# seconds of lag, not blocks: 10 blocks covered about 20 s when blocks took
+# 2 s, but only 1-2 s at Base's ~0.2 s and Robinhood Chain's ~0.12 s
+# (measured 2026-11-22). 200 blocks restores at least that 20 s on the
+# fastest chain (~24 s there, ~40 s on Base) and stays far below every
+# chain's log span, so the steady pass still sends the same two
+# ``eth_getLogs`` calls, just over a slightly wider window.
+SYNC_OVERLAP_BLOCKS = 200
 
 Priced = tuple[float | None, str]
 
