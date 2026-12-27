@@ -14,13 +14,16 @@ export const webGithub = defineNamespace('webGithub', {
   sourceLabel: 'GitHub source',
   reading: 'Reading',
   readingFirst: 'Starting to read',
+  readingWaits: 'Waiting to read',
+  readingLast: 'Last seen reading',
   asAccount: 'as @{login}',
   byAgent: 'agent {agent}',
   modeObserve: 'mode observe',
   modeObserveHint:
     'A comment by an allowed person that does not mention the agent is listed as “would accept”. Nothing runs for it.',
   modeOff: 'mode off',
-  modeOffHint: 'Comments that do not mention the agent are not listed.',
+  modeOffHint:
+    'A comment that does not mention the agent is listed only in a thread with an open ticket.',
   lastRead: 'read {when}',
   neverRead: 'not read yet',
   nextRead: 'next {when}',
@@ -47,21 +50,26 @@ export const webGithub = defineNamespace('webGithub', {
   failures_other: '{count} failed reads in a row',
   settingLabel: 'Setting',
   commandLabel: 'Command',
+  applyRestart: 'After changing this setting, approve the edit and restart the gateway:',
+  applyOnly: 'After changing this setting, approve the edit:',
   detailLabel: 'Detail',
   unknownWord: 'The gateway gave a reason this console does not know',
   unknownFix: 'Update the console, or look the word up in the gateway log.',
   sourceError: 'Could not read the state of GitHub work',
 
   holdDisabled: 'GitHub work is turned off',
-  holdDisabledFix: 'Set it to true, then restart the gateway.',
+  holdDisabledFix: 'Set it to true.',
   holdAgentMissing: 'No agent is named to answer',
-  holdAgentMissingFix: 'Name an agent of its own, then restart the gateway.',
+  holdAgentMissingFix: 'Name an agent of its own.',
   holdAgentIsMain: 'The main agent cannot answer on GitHub',
   holdAgentIsMainFix:
-    'What the agent can read can end up in a public reply. Name an agent used only for this, then restart the gateway.',
+    'What the agent can read can end up in a public reply. Name an agent used only for this.',
+  holdAgentIsTrading: 'The trading agent cannot answer on GitHub',
+  holdAgentIsTradingFix:
+    'Its prompt names your wallets and limits. Name an agent used only for this.',
   holdAgentUnknown: 'The named agent does not exist or is turned off',
   holdAgentUnknownFix:
-    'Add it with agentos agents add, or turn it on. To name another agent, change the setting and restart the gateway.',
+    'Add it with agentos agents add, turn it on, or name another agent in the setting.',
   holdWorkspaceNotStrict: 'Agents may leave their workspace folder',
   holdWorkspaceNotStrictFix:
     'A ticket turn must stay inside its own folder. Remove workspace_strict = false.',
@@ -82,22 +90,20 @@ export const webGithub = defineNamespace('webGithub', {
   holdExternalMemoryFix:
     'What it recalls would be part of the agent’s prompt. Remove [memory.provider], then restart the gateway.',
   holdRepoMissing: 'No repository is named',
-  holdRepoMissingFix: 'Set it to owner/name, then restart the gateway.',
+  holdRepoMissingFix: 'Set it to owner/name.',
   holdGhConfigDirMissing: 'The folder with the agent’s GitHub login is not named',
-  holdGhConfigDirMissingFix:
-    'Point it at the folder gh was signed in to, then restart the gateway.',
+  holdGhConfigDirMissingFix: 'Point it at the folder gh was signed in to.',
   holdGhConfigDirNotFound: 'The folder with the agent’s GitHub login does not exist',
-  holdGhConfigDirNotFoundFix:
-    'Sign gh in to that folder. To use another folder, change the setting and restart the gateway.',
+  holdGhConfigDirNotFoundFix: 'Sign gh in to that folder, or name another folder in the setting.',
   holdGhConfigDirNotProtected: 'Agents’ tools could read the GitHub login where it is',
   holdGhConfigDirNotProtectedFix:
-    'Sign gh in to a folder under ~/.config/gh/, which agents’ tools are kept out of. Then name that folder and restart the gateway.',
+    'Sign gh in to a folder under ~/.config/gh/, which agents’ tools are kept out of, and name that folder.',
   holdAccountIdMissing: 'The agent’s GitHub account is not named',
-  holdAccountIdMissingFix: 'Set it to the account’s numeric id, then restart the gateway.',
+  holdAccountIdMissingFix: 'Set it to the account’s numeric id.',
   holdNobodyAllowed: 'Nobody is allowed to ask',
-  holdNobodyAllowedFix: 'List the people who may ask, then restart the gateway.',
+  holdNobodyAllowedFix: 'List the people who may ask.',
   holdOwnAccountAllowed: 'The agent’s own account is on the list of people who may ask',
-  holdOwnAccountAllowedFix: 'Take it off the list, then restart the gateway.',
+  holdOwnAccountAllowedFix: 'Take it off the list.',
   holdGhNotFound: 'The GitHub CLI is not installed where the gateway looks',
   holdGhNotFoundFix: 'Install gh on the gateway’s machine, on the PATH the gateway runs with.',
   holdCheckFailed: 'The setup could not be checked',
@@ -115,21 +121,19 @@ export const webGithub = defineNamespace('webGithub', {
 
   errAccountMismatch: 'gh is signed in as a different account than the config names',
   errAccountMismatchFix:
-    'Sign the agent’s account in to the folder work.github.gh_config_dir names. If the id is wrong, correct it and restart the gateway.',
+    'Sign the agent’s account in to the folder work.github.gh_config_dir names, or correct the id if it is wrong.',
   errNotSignedIn: 'gh is not signed in',
   errNotSignedInFix: 'Run gh auth login with GH_CONFIG_DIR set to the folder this setting names.',
   errRateLimited: 'GitHub asked for a pause',
-  errRateLimitedFix:
-    'It passes by itself. If it keeps coming back, read less often and restart the gateway.',
+  errRateLimitedFix: 'It passes by itself. If it keeps coming back, read less often.',
   errForbidden: 'GitHub refused access',
   errForbiddenFix: 'Check that the agent’s account may read this repository.',
   errNotFound: 'GitHub shows the agent’s account no such repository',
-  errNotFoundFix:
-    'Check the name, and that the account can see it if it is private. After changing the name, restart the gateway.',
+  errNotFoundFix: 'Check the name, and that the account can see it if it is private.',
   errRejected: 'GitHub rejected the request',
   errRejectedFix: 'Check the repository name and the account’s access.',
   errRepositoryMoved: 'The repository has a new name',
-  errRepositoryMovedFix: 'Put the new name in the setting, then restart the gateway.',
+  errRepositoryMovedFix: 'Put the new name in the setting.',
   errUnreachable: 'GitHub cannot be reached',
   errUnreachableFix: 'Check the network of the gateway’s machine.',
   errTimedOut: 'GitHub took too long to answer',
@@ -159,12 +163,13 @@ export const webGithub = defineNamespace('webGithub', {
     'What the agent can read can end up in a public reply, the clone’s .git folder included. Use an agent only for this, and keep nothing private in its workspace.',
   offStep1: 'Sign in a GitHub account for the agent',
   offStep1Body:
-    'Not your own. Install the GitHub CLI and give the login a folder of its own under ~/.config/gh/.',
+    'Not your own. Install the GitHub CLI and give the login a folder of its own under ~/.config/gh/. The last two lines print the ids for step 3.',
   offStep2: 'Give it an agent of its own, without skills',
-  offStep2Body: 'Then clone the repository inside that agent’s workspace folder.',
+  offStep2Body:
+    'Then clone the repository inside that agent’s workspace folder, not in place of it.',
   offStep3: 'Fill in the gateway’s config file',
   offStep3Body:
-    'It is ~/.agentos/config.toml unless you moved it. If [work] is in it already, change that one. Use your own names and ids.',
+    'It is ~/.agentos/config.toml unless you moved it. Step 2 has written both tables with their defaults: put this in their place, as a second [work] is an error. Use your own names and ids.',
   offStep4: 'Approve the edit and restart',
   offStep4Body: '[work] is an owner-only setting, so the gateway waits for your approval.',
   offGuide: 'Read the full guide',
@@ -191,8 +196,11 @@ export const webGithub = defineNamespace('webGithub', {
   ticketsEmpty: 'No tickets yet',
   ticketsEmptyBody: 'When an allowed person mentions the agent, the thread shows up here.',
   ticketsEmptyMention: 'When an allowed person mentions @{login}, the thread shows up here.',
+  ticketsNoOthers: 'No other tickets.',
+  ticketNotShown:
+    'The ticket this link opens is not in the lists shown. It may be under another filter, or among older ones.',
   showLabel: 'Show tickets',
-  showAll: 'All',
+  showAll: 'All others',
   groupWorking: 'Working',
   groupAnswered: 'Answered',
   groupStopped: 'Stopped',
@@ -208,6 +216,7 @@ export const webGithub = defineNamespace('webGithub', {
   stageQueued: 'Waiting for a run',
   stageRunning: 'The agent is working',
   stageReplying: 'Posting the reply',
+  stageReplyWaits: 'The reply is saved and waits',
   stageAnswered: 'Answered',
   stageNeedsYou: 'Needs you',
   stageStopped: 'Stopped',
@@ -230,19 +239,25 @@ export const webGithub = defineNamespace('webGithub', {
   whyTimedOut: 'The run was not done after 10 minutes and was cancelled',
   whyRunFailed: 'The run failed',
   whyNoAnswer: 'The run ended without an answer',
-  whyInterrupted: 'Three runs were lost',
-  whyReplyNotSent: 'GitHub did not take the reply for 7 days',
+  whyInterrupted: 'Its run was cut off three times, so it was not started again',
+  whyReplyNotSent: 'The reply could not be posted for 7 days',
   whyReplyThreadLocked: 'GitHub refused the reply: the thread is locked',
   whyReplyNotFound: 'GitHub refused the reply: the thread is gone or out of the account’s reach',
   whyReplyRejected: 'GitHub refused the reply',
-  whyRepositoryChanged: 'The config names another repository now, so the reply was not posted',
+  whyRepositoryChanged: 'The config names another repository now',
   whyAskerNotAllowed: 'Whoever asked is not on the list of people who may ask any more',
   whyReplyThreadMoved: 'GitHub refused the reply: the thread is in another repository now',
   whyPostedAsOther: 'The reply was posted by another GitHub account',
   whyAgentChanged: 'The config names another agent now, so the gateway ended the ticket',
-  lastTry: 'The last try failed: {why}',
+  lastTry: 'The last try failed: {why}. It is tried again',
   whyUnknown: 'It stopped for a reason this console does not know: {word}',
   whyNone: 'The gateway gave no reason',
+  doAsk: 'Ask again in the thread to start another run.',
+  doAskAllowed: 'Somebody on the list has to ask again.',
+  doUnlockThread: 'Unlock the thread on GitHub, then ask again.',
+  doStopGone: 'If the thread is gone, stop the ticket.',
+  doStopMoved: 'Stop the ticket: the other repository is not read.',
+  doLookReply: 'Look at the reply, and delete it if it should not stand.',
   nextAsk:
     'No reply was posted for this run. A new mention by an allowed person in the thread starts another one.',
   nextSession:
@@ -250,7 +265,9 @@ export const webGithub = defineNamespace('webGithub', {
   nextLocked:
     'No reply was posted for this run. Unlock the thread on GitHub first. A new mention there by an allowed person then starts another one.',
   nextRepository:
-    'This thread is not read any more. Stop the ticket, or name its repository in work.github.repo again and restart the gateway.',
+    'It goes on by itself once this setting names its repository again. Stop the ticket if it should not.',
+  nextRepositoryReply:
+    'The saved answer is posted once this setting names its repository again, within 7 days. Stop the ticket if it should not be.',
   nextInterrupted:
     'The gateway crashed, the setup changed, or a message got into the run’s session. No reply was posted. A new mention by an allowed person in the thread starts another run.',
   nextAskerNotAllowed:
@@ -261,7 +278,7 @@ export const webGithub = defineNamespace('webGithub', {
     'gh was signed in as somebody else at that moment. Look at the reply and delete it if it should not stand, then check the login in work.github.gh_config_dir.',
   nextAgentChanged:
     'A new mention by an allowed person in the thread opens a new ticket for that agent.',
-  nextReplying: 'The answer is saved. Posting it is tried again for up to 7 days.',
+  nextReplying: 'The answer is saved. Posting it is tried for up to 7 days.',
 
   // One ticket
   detailLabelFor: 'Details of {thread}',
@@ -277,6 +294,8 @@ export const webGithub = defineNamespace('webGithub', {
   // Decisions
   decisionsTitle: 'Decisions',
   decisionsHint: 'Every comment that was decided, the latest first.',
+  decisionsHintOff:
+    'Comments that mention the agent or belong to an open ticket, the latest first.',
   decisionsLoading: 'Loading the decisions…',
   decisionsError: 'Could not load the decisions',
   decisionsEmpty: 'No comment has been decided yet.',
@@ -311,6 +330,8 @@ export const webGithub = defineNamespace('webGithub', {
   stopNeedsYou: 'No run is going. The ticket leaves this list.',
   stopFinal:
     'The ticket ends and posts nothing more. You cannot undo it: only a new mention by an allowed person in the thread opens a new ticket.',
+  stopForget:
+    'Later tickets in this thread start without its earlier comments and replies. Deleting those on GitHub alone does not do that.',
   stopConfirm: 'Stop ticket',
   stopWorking: 'Stopping…',
   stopCancel: 'Keep it',

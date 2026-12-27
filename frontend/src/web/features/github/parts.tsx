@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/web/components/ui/button'
 import { ErrorState } from '@/web/components/ui/states'
 import { ago, githubUrl, readErrorText } from './logic'
+import { approvalFor } from './words'
 
 // Small pieces the page's sections share.
 
@@ -75,6 +76,34 @@ export function Older({
     >
       {loading ? t('webGithub.loadingOlder') : t('webGithub.older')}
     </Button>
+  )
+}
+
+const APPROVE = 'agentos config reload'
+const RESTART = 'agentos gateway restart'
+export const APPLY_COMMANDS = [APPROVE, RESTART] as const
+
+/** The setting that decides something, and what makes the gateway use an edit of it. */
+export function Setting({ name }: { name: string }) {
+  const approval = approvalFor(name)
+  return (
+    <div className="gh-setting">
+      <p>
+        <span className="gh-setting-label">{t('webGithub.settingLabel')}</span> <code>{name}</code>
+      </p>
+      {approval ? (
+        <>
+          <p>{approval === 'restart' ? t('webGithub.applyRestart') : t('webGithub.applyOnly')}</p>
+          <ol role="list">
+            {(approval === 'restart' ? APPLY_COMMANDS : [APPROVE]).map((command) => (
+              <li key={command}>
+                <code>{command}</code>
+              </li>
+            ))}
+          </ol>
+        </>
+      ) : null}
+    </div>
   )
 }
 

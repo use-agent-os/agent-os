@@ -184,6 +184,24 @@
     line-height: 1.5rem;
     letter-spacing: -0.02em;
   }
+  .gh-setting {
+    margin-top: 0.375rem;
+  }
+  .gh-setting-label {
+    margin-right: 0.25rem;
+    font-size: var(--text-small);
+    color: var(--text-muted);
+  }
+  .gh-setting ol {
+    margin-top: 0.25rem;
+    padding-left: 0.75rem;
+    border-left: 2px solid var(--border-strong);
+  }
+  .gh-setting code {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
   .gh-notice-facts {
     display: flex;
     flex-wrap: wrap;
@@ -440,6 +458,13 @@
     flex: 1;
     min-width: 0;
   }
+  /* A ticket that waits: a ring that stands still. */
+  .gh-queued {
+    width: 0.5rem;
+    height: 0.5rem;
+    border: 1.5px solid var(--text-muted);
+    border-radius: 9999px;
+  }
   .gh-ticket-title {
     font-weight: 500;
     line-height: 1.25rem;
@@ -479,6 +504,9 @@
     margin-top: 0.125rem;
     line-height: 1.25rem;
     text-wrap: pretty;
+  }
+  .gh-why > strong {
+    font-weight: 500;
   }
   .gh-meta {
     display: flex;
@@ -521,6 +549,47 @@
   }
   .gh-ticket[data-open] .gh-chevron {
     transform: rotate(180deg);
+  }
+
+  /* An opened ticket shows its whole title. */
+  .gh-ticket[data-open] .gh-ticket-title > button {
+    display: block;
+    -webkit-line-clamp: none;
+    line-clamp: none;
+  }
+  /* With room, the age stands beside the title; without, in the line below, and
+     the title is as long as it is. In rem, so large text counts as little room. */
+  @container gh-page (min-width: 24rem) {
+    .gh-ticket-text {
+      padding-right: 4.5rem;
+    }
+    .gh-ticket-age {
+      position: absolute;
+      top: 0.6875rem;
+      right: 1.625rem;
+    }
+  }
+  @container gh-page (max-width: 23.99rem) {
+    .gh-ticket-title > button {
+      display: block;
+      -webkit-line-clamp: none;
+      line-clamp: none;
+    }
+    .gh-ticket-row {
+      gap: 0.5rem;
+    }
+    .gh-needs {
+      padding-inline: 0.75rem;
+    }
+  }
+  @container gh-page (max-width: 13rem) {
+    .gh-glyph {
+      display: none;
+    }
+    .gh-detail {
+      margin-left: 0;
+      padding-left: 0.5rem;
+    }
   }
 
   /* An open ticket: under its title, held together by a rule. */

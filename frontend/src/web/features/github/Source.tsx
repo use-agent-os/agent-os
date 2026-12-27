@@ -5,8 +5,8 @@ import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
 import type { WorkStatusResult } from '@/lib/protocol/work.generated'
 import { StatusDot } from '@/web/components/ui/badge'
-import { ago, plain, until } from './logic'
-import { GitHubLink } from './parts'
+import { ago, plain, until, type Pace } from './logic'
+import { GitHubLink, Setting } from './parts'
 import { errorText, holdText } from './words'
 
 // Whether GitHub is being read. One quiet line while it is; when it is not, the
@@ -46,20 +46,42 @@ function Repo({ repo }: { repo: string | null | undefined }) {
   )
 }
 
-export function Source({ status, now }: { status: WorkStatusResult; now: number }) {
+/** What the line leads with: "Reading" only when that is known to go on. */
+function lead(pace: Pace): string {
+  switch (pace) {
+    case 'reading':
+      return t('webGithub.reading')
+    case 'waiting':
+      return t('webGithub.readingWaits')
+    case 'starting':
+      return t('webGithub.readingFirst')
+    default:
+      return t('webGithub.readingLast')
+  }
+}
+
+export function Source({
+  status,
+  pace,
+  now,
+}: {
+  status: WorkStatusResult
+  pace: Pace
+  now: number
+}) {
   if (status.state === 'off') return null
   const read =
     status.lastOkAt != null
       ? t('webGithub.lastRead', { when: ago(status.lastOkAt, now) })
       : t('webGithub.neverRead')
   if (status.state === 'ready') {
-    const started = status.lastOkAt != null || status.nextPollAt != null
     return (
-      <section aria-label={t('webGithub.sourceLabel')} data-source="ready">
-        <Facts lead={<StatusDot tone="ok" className="gh-facts-dot" />}>
+      <section aria-label={t('webGithub.sourceLabel')} data-source="ready" data-pace={pace}>
+        <Facts
+          lead={<StatusDot tone={pace === 'reading' ? 'ok' : 'neutral'} className="gh-facts-dot" />}
+        >
           <span className="gh-facts-lead">
-            {started ? t('webGithub.reading') : t('webGithub.readingFirst')}{' '}
-            <Repo repo={status.repo} />
+            {lead(pace)} <Repo repo={status.repo} />
           </span>
           <Identity status={status} />
           <span>{read}</span>
@@ -67,7 +89,7 @@ export function Source({ status, now }: { status: WorkStatusResult; now: number 
             <span>{t('webGithub.nextRead', { when: until(status.nextPollAt, now) })}</span>
           ) : null}
         </Facts>
-        {started ? null : <p className="gh-note">{t('webGithub.firstReadHint')}</p>}
+        {pace === 'starting' ? <p className="gh-note">{t('webGithub.firstReadHint')}</p> : null}
       </section>
     )
   }
@@ -98,16 +120,9 @@ export function Source({ status, now }: { status: WorkStatusResult; now: number 
           )}
           {why.fix}
         </p>
-        {why.setting || why.command || why.detail ? (
+        {why.setting ? <Setting name={why.setting} /> : null}
+        {why.command || why.detail ? (
           <dl className="gh-notice-facts">
-            {why.setting ? (
-              <div>
-                <dt>{t('webGithub.settingLabel')}</dt>
-                <dd>
-                  <code>{why.setting}</code>
-                </dd>
-              </div>
-            ) : null}
             {why.command ? (
               <div>
                 <dt>{t('webGithub.commandLabel')}</dt>

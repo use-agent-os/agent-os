@@ -18,7 +18,8 @@ import { readAgain, readOlder, type Page, type Reading } from './window'
 // Live: `work.changed` names the parts that changed, and only those are read
 // again, one read per part at a time. A new connection reads everything again
 // (the shell's `useGatewayCacheSync`). While the tab is hidden the page listens
-// to nothing and asks nothing; shown again, it reads every part once.
+// to no change and asks nothing of its own accord (a new connection still reads
+// once); shown again, it reads every part once.
 
 export const WORK_KEYS: Record<Part, readonly string[]> = {
   source: ['github-work', 'status'],

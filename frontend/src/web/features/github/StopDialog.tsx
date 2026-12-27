@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
+import '@/i18n/en/webSetup'
 import { unlockState, useOperatorStanding } from '@/lib/operator-standing'
 import type { WorkStopResult, WorkTicket } from '@/lib/protocol/work.generated'
 import {
@@ -95,12 +96,18 @@ export function StopDialog({
   if (ended) {
     title = t('webGithub.stopEndedTitle')
     body = [t('webGithub.stopEndedBody')]
+  } else if (unproved && standing === 'busy') {
+    // Unlocked or not, the gateway trusts no browser until the command ends.
+    title = t('webSetup.unlockBusyTitle')
+    body = [t('webSetup.unlockBusyBody')]
   } else if (unproved) {
     title = t('webGithub.stopRefusedTitle')
     body = [t('webGithub.stopRefusedBody'), t('webGithub.stopRefusedHow')]
   } else {
     title = t('webGithub.stopTitle', { thread })
-    body = [effect(ticket.stage), t('webGithub.stopFinal')].filter((line) => line !== null)
+    body = [effect(ticket.stage), t('webGithub.stopFinal'), t('webGithub.stopForget')].filter(
+      (line) => line !== null,
+    )
   }
 
   return (
@@ -113,7 +120,9 @@ export function StopDialog({
               {body.map((line) => (
                 <p key={line}>{line}</p>
               ))}
-              {unproved && !ended ? <code className="gh-command">{UNLOCK_COMMAND}</code> : null}
+              {unproved && standing !== 'busy' && !ended ? (
+                <code className="gh-command">{UNLOCK_COMMAND}</code>
+              ) : null}
             </div>
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -126,7 +135,7 @@ export function StopDialog({
           <AlertDialogCancel disabled={busy}>
             {ended || unproved ? t('webGithub.stopClose') : t('webGithub.stopCancel')}
           </AlertDialogCancel>
-          {ended ? null : unproved ? (
+          {ended || (unproved && standing === 'busy') ? null : unproved ? (
             <Button variant="primary" onClick={onUnlock}>
               {t('webGithub.stopUnlock')}
             </Button>

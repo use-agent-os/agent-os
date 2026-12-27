@@ -25,6 +25,10 @@ function Decided({ event }: { event: WorkEvent }) {
   )
 }
 
+/** An allowed person mentioned the agent: most comments, so the page's list says no more. */
+const ordinary = (event: WorkEvent) =>
+  event.decision === 'accepted' && event.reason === 'direct_mention'
+
 export function DecisionList({
   events,
   now,
@@ -64,7 +68,8 @@ export function DecisionList({
               <When at={event.createdAt} now={now} className="gh-age" />
             </div>
             <p className="gh-reason">
-              <Decided event={event} /> {reasonText(event.reason)}
+              <Decided event={event} />{' '}
+              {inThread || !ordinary(event) ? reasonText(event.reason) : null}
             </p>
             <p className="gh-excerpt">
               <bdi>{text || t('webGithub.noText')}</bdi>
@@ -80,8 +85,11 @@ export function Decisions({
   query,
   now,
   repo,
+  observe,
 }: {
   query: ReturnType<typeof useEvents>
+  /** Comments without a mention are listed too. */
+  observe: boolean
   now: number
   repo: string | null
 }) {
@@ -92,7 +100,9 @@ export function Decisions({
       <h2 id={id} className="gh-heading">
         {t('webGithub.decisionsTitle')}
       </h2>
-      <p className="gh-note">{t('webGithub.decisionsHint')}</p>
+      <p className="gh-note">
+        {observe ? t('webGithub.decisionsHint') : t('webGithub.decisionsHintOff')}
+      </p>
       {query.isError ? <ReadError title={t('webGithub.decisionsError')} query={query} /> : null}
       {rows ? (
         rows.length ? (

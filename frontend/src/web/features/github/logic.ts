@@ -7,7 +7,8 @@ import type { WorkStatusResult, WorkTicket } from '@/lib/protocol/work.generated
 const CONTROLS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g
 // Marks that hide in the text or turn its direction around. The joiners
 // (U+200C, U+200D) stay: scripts and emoji need them.
-const HIDDEN = /[\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g
+const HIDDEN =
+  /[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]/gu
 
 /** Text from GitHub as one plain line: no line breaks, no direction overrides. */
 export function plain(text: string | null | undefined): string {
@@ -85,6 +86,28 @@ export function statusDelay(status: WorkStatusResult | undefined, readAt: number
   return Math.min(LATEST_MS, Math.max(SOONEST_MS, due))
 }
 
+/** A last read older than this, or a next one further off, is not "being read" now. */
+export const FRESH_MS = 10 * 60_000
+
+/**
+ * What is known about reading while the gateway names nothing that holds it:
+ *
+ * - `reading`: it read lately and the next read is near. Only then does an empty
+ *   list mean that nothing needs the owner.
+ * - `waiting`: the last read is long ago or the next one far off. GitHub asked
+ *   for a pause, or the owner reads seldom.
+ * - `starting`: nothing was read yet, or no next read is planned yet.
+ * - `unknown`: what is shown is an old answer; the gateway did not give a new one.
+ */
+export type Pace = 'reading' | 'waiting' | 'starting' | 'unknown'
+
+export function paceOf(status: WorkStatusResult, answered: boolean, now: number): Pace {
+  if (!answered) return 'unknown'
+  if (status.lastOkAt == null || status.nextPollAt == null) return 'starting'
+  const near = now - status.lastOkAt <= FRESH_MS && status.nextPollAt - now <= FRESH_MS
+  return near ? 'reading' : 'waiting'
+}
+
 /** The parts `work.changed` names; every part when it has no list. */
 export type Part = 'source' | 'events' | 'tickets'
 export const PARTS: readonly Part[] = ['source', 'events', 'tickets']
@@ -98,6 +121,19 @@ export function changedParts(payload: unknown): readonly Part[] {
 // ── tickets ─────────────────────────────────────────────────────────────────
 
 export type Stage = WorkTicket['stage']
+
+/**
+ * Each ticket once, as it was last changed: lists are read one after another,
+ * so a ticket that moves can be in two of them for a moment.
+ */
+export function freshest(rows: readonly WorkTicket[]): Map<string, WorkTicket> {
+  const found = new Map<string, WorkTicket>()
+  for (const row of rows) {
+    const known = found.get(row.ticketId)
+    if (!known || row.updatedAt > known.updatedAt) found.set(row.ticketId, row)
+  }
+  return found
+}
 
 /** The groups in reading order; what needs you is always read and always first. */
 export const GROUPS = {

@@ -10,9 +10,9 @@ import { LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { DecisionList } from './Decisions'
 import { plain, threadName } from './logic'
-import { GitHubLink, Older, ReadError, When } from './parts'
+import { GitHubLink, Older, ReadError, Setting, When } from './parts'
 import { useEvents } from './use-work'
-import { replyTrouble, stageGlyph, stageText, ticketWhy } from './words'
+import { replyTrouble, stageGlyph, stageText, ticketWhy, type TicketNote } from './words'
 
 // Tickets as rows that open in place: the row's title is the button, the links
 // beside it stay links. An open row shows what was decided on each comment.
@@ -33,15 +33,37 @@ export function threadOf(ticket: WorkTicket, repo: string | null): string {
   return threadName(plain(ticket.repo), ticket.number, repo)
 }
 
+interface RowNote extends Partial<TicketNote> {
+  why: string
+  /** What the ticket does now, said before what went wrong. */
+  stage: string | null
+}
+
 /** Why the ticket is where it is, when there is more to say than its stage. */
-function note(ticket: WorkTicket): { why: string; next: string } | null {
-  if (ticket.stage === 'needs_you') return ticketWhy(ticket.stageReason)
-  if (ticket.stage === 'replying') {
-    const why = replyTrouble(ticket.stageReason)
-    return why ? { why: t('webGithub.lastTry', { why }), next: t('webGithub.nextReplying') } : null
+function note(ticket: WorkTicket, repo: string | null): RowNote | null {
+  const { stage, stageReason } = ticket
+  if (stage === 'needs_you') return { stage: null, ...ticketWhy(stageReason) }
+  if (!stageReason) return null // The owner's own stop gives no reason either.
+  if (stageReason === 'repository_changed') {
+    // Its repository may be read again already, before the ticket had its turn.
+    if (!repo || ticket.repo.toLowerCase() === repo.toLowerCase()) return null
+    const saved = stage === 'replying'
+    return {
+      ...ticketWhy(stageReason),
+      stage: saved ? t('webGithub.stageReplyWaits') : stageText(stage),
+      ...(saved ? { next: t('webGithub.nextRepositoryReply') } : {}),
+      setting: 'work.github.repo',
+    }
   }
-  // The owner's own stop gives no reason.
-  return ticket.stageReason ? ticketWhy(ticket.stageReason) : null
+  if (stage === 'replying') {
+    const why = replyTrouble(stageReason) ?? ''
+    return {
+      stage: stageText(stage),
+      why: t('webGithub.lastTry', { why }),
+      next: t('webGithub.nextReplying'),
+    }
+  }
+  return { stage: stageText(stage), ...ticketWhy(stageReason) }
 }
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
@@ -58,7 +80,7 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
   const comments = useEvents(ticket.ticketId, COMMENTS)
   const thread = threadOf(ticket, repo)
   const rows = comments.data?.rows
-  const next = note(ticket)?.next
+  const said = note(ticket, repo)
   return (
     <div
       id={id}
@@ -66,7 +88,8 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
       aria-label={t('webGithub.detailLabelFor', { thread })}
       className="gh-detail"
     >
-      {next ? <p className="gh-next">{next}</p> : null}
+      {said?.next ? <p className="gh-next">{said.next}</p> : null}
+      {said?.setting ? <Setting name={said.setting} /> : null}
       <h4 className="gh-label">{t('webGithub.commentsTitle')}</h4>
       {comments.isError ? (
         <ReadError title={t('webGithub.commentsError')} query={comments} />
@@ -115,14 +138,19 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
   const open = context.open === ticket.ticketId
   const thread = threadOf(ticket, repo)
   const needsYou = ticket.stage === 'needs_you'
-  const why = note(ticket)?.why
+  const said = note(ticket, repo)
   const login = plain(ticket.openedBy)
   const asked = login ? t('webGithub.askedBy', { login }) : t('webGithub.askedBySomeone')
   return (
     <li className="gh-ticket" data-stage={ticket.stage} data-open={open || undefined}>
       <div className="gh-ticket-row">
         <span aria-hidden className="gh-glyph">
-          <StatusGlyph state={stageGlyph(ticket.stage)} size={needsYou ? 18 : 14} />
+          {/* The shared glyph has no "waiting": a still ring, so only work under way moves. */}
+          {ticket.stage === 'queued' ? (
+            <span className="gh-queued" />
+          ) : (
+            <StatusGlyph state={stageGlyph(ticket.stage)} size={needsYou ? 18 : 14} />
+          )}
         </span>
         <div className="gh-ticket-text">
           <h3 className="gh-ticket-title">
@@ -137,9 +165,17 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
               <bdi>{plain(ticket.title) || t('webGithub.untitled')}</bdi>
             </button>
           </h3>
-          {why ? <p className="gh-why">{why}</p> : null}
+          {said ? (
+            <p className="gh-why">
+              {said.stage ? `${said.stage}. ` : null}
+              {said.why}.{/* An open row says the next step in full. */}
+              {said.todo && !open ? <strong> {said.todo}</strong> : null}
+            </p>
+          ) : null}
           <div className="gh-meta">
-            {needsYou ? null : <span className="gh-stage">{stageText(ticket.stage)}</span>}
+            {needsYou || said?.stage ? null : (
+              <span className="gh-stage">{stageText(ticket.stage)}</span>
+            )}
             <span>
               <bdi>{asked}</bdi>
             </span>
@@ -161,9 +197,14 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
                 </Link>
               ) : null}
             </span>
+            {/* Beside the title where there is room (page-github.css). */}
+            <When
+              at={ticket.endedAt ?? ticket.updatedAt}
+              now={now}
+              className="gh-age gh-ticket-age"
+            />
           </div>
         </div>
-        <When at={ticket.endedAt ?? ticket.updatedAt} now={now} className="gh-age" />
         <ChevronDown aria-hidden className="gh-chevron" />
       </div>
       {open ? <Detail ticket={ticket} id={id} context={context} /> : null}

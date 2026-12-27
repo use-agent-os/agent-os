@@ -24,7 +24,16 @@ import { useDocumentVisible } from '@/web/shell/session-data'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import '@/web/styles/page-github.css'
 import { Decisions, RECENT } from './Decisions'
-import { errorCode, plain, readErrorText, showFrom, type Group, type Show } from './logic'
+import {
+  errorCode,
+  freshest,
+  paceOf,
+  plain,
+  readErrorText,
+  showFrom,
+  type Group,
+  type Show,
+} from './logic'
 import { Older, ReadError } from './parts'
 import { Setup } from './Setup'
 import { Source } from './Source'
@@ -54,8 +63,9 @@ const rowsOf = (queries: readonly TicketQuery[]) =>
   queries.flatMap((query) => query.data?.rows ?? [])
 const olderOf = (queries: readonly TicketQuery[]) => queries.filter((query) => query.data?.next)
 
-function useAllTickets(show: Show) {
-  const shown = (group: Group) => show === 'all' || show === group
+/** *all*: read every list, also those the filter leaves out. */
+function useAllTickets(show: Show, all: boolean) {
+  const shown = (group: Group) => all || show === 'all' || show === group
   return {
     needs: useTickets('needs_you', NEEDS_SIZE),
     running: useTickets('running', WORKING_SIZE, shown('working')),
@@ -69,17 +79,19 @@ function useAllTickets(show: Show) {
 /** What needs you: the page's one raised surface, or one line saying nothing does. */
 function NeedsYou({
   query,
+  rows,
   connected,
   reading,
   context,
 }: {
   query: TicketQuery
+  /** Its tickets; none before the first answer. */
+  rows: readonly WorkTicket[] | undefined
   connected: boolean
   /** GitHub is being read: what was asked by now is on the page. */
   reading: boolean
   context: RowContext
 }) {
-  const rows = query.data?.rows
   const title = (
     <h2 id="gh-needs" className={rows?.length ? 'gh-needs-title' : 'sr-only'}>
       {t('webGithub.needsTitle')}
@@ -162,19 +174,21 @@ function NeedsYou({
 
 /**
  * Keeps the keyboard's place while rows move: a ticket that changes its stage
- * leaves one list and enters another, and the focused element goes with it.
+ * leaves one list and enters another, and the focused element goes with it. One
+ * that left every list shown leaves the keyboard at the heading of the lists.
  */
-function useKeepFocus() {
+function useKeepFocus(settled: boolean) {
   const root = useRef<HTMLDivElement>(null)
   const last = useRef<string | null>(null)
-  const focusTicket = useCallback((ticketId: string): boolean => {
+  /** To the ticket's row; when it is in no list shown, *orLists*, to their heading. */
+  const focusTicket = useCallback((ticketId: string, orLists: boolean) => {
     const buttons = root.current?.querySelectorAll<HTMLElement>('button[data-ticket]') ?? []
-    const button = [...buttons].find((el) => el.dataset.ticket === ticketId)
-    button?.focus({ preventScroll: true })
-    return !!button
+    const row = [...buttons].find((el) => el.dataset.ticket === ticketId)
+    const target = row ?? (orLists ? root.current?.querySelector<HTMLElement>('#gh-tickets') : null)
+    target?.focus({ preventScroll: true })
   }, [])
   useLayoutEffect(() => {
-    if (last.current && document.activeElement === document.body) focusTicket(last.current)
+    if (last.current && document.activeElement === document.body) focusTicket(last.current, settled)
   })
   const onFocus = useCallback((event: React.FocusEvent) => {
     const row = event.target.closest('.gh-ticket')
@@ -224,14 +238,17 @@ export function GitHubPage() {
 
   useWorkLive(visible)
   const status = useWorkStatus()
-  const tickets = useAllTickets(show)
+  const [stopping, setStopping] = useState<WorkTicket | null>(null)
+  // The dialog says what a stop does to the ticket as it is now, so it needs the
+  // list the ticket is in, whatever the filter shows.
+  const tickets = useAllTickets(show, stopping !== null)
   const events = useEvents(null, RECENT)
   const now = useNow(TICK_MS, visible)
   const filterId = useId()
 
-  const { root, onFocus, onBlur, focusTicket } = useKeepFocus()
+  const settled = !Object.values(tickets).some((query) => query.isFetching)
+  const { root, onFocus, onBlur, focusTicket } = useKeepFocus(settled)
   const askUnlock = useUnlockBar()
-  const [stopping, setStopping] = useState<WorkTicket | null>(null)
   const unlocking = useRef(false)
 
   const setParam = (name: string, value: string | null) =>
@@ -271,12 +288,19 @@ export function GitHubPage() {
     answered: { title: t('webGithub.groupAnswered'), none: t('webGithub.noneAnswered') },
     stopped: { title: t('webGithub.groupStopped'), none: t('webGithub.noneStopped') },
   }
-  const needs = tickets.needs.data?.rows ?? []
-  const everything = [tickets.needs, ...shown.flatMap((group) => groups[group])]
+  const latest = freshest(rowsOf(Object.values(tickets)))
+  const shownRows = (queries: readonly TicketQuery[]) =>
+    rowsOf(queries).filter((row) => latest.get(row.ticketId) === row)
+  const needs = shownRows([tickets.needs])
   const listed = shown.flatMap((group) => groups[group])
   const loading = listed.some((query) => !query.data && !query.isError)
   const failed = listed.find((query) => query.isError)
-  const nothing = everything.every((query) => query.data && !query.data.rows.length)
+  const noOthers = listed.every((query) => query.data && !query.data.rows.length)
+  // The link of another tab, or a ticket the filter leaves out.
+  const missing =
+    !!open &&
+    !loading &&
+    ![...needs, ...shownRows(listed)].some((ticket) => ticket.ticketId === open)
 
   const code = errorCode(status.error)
   const header = (
@@ -327,10 +351,9 @@ export function GitHubPage() {
 
   const off = status.data?.state === 'off'
   // Turned off again after it was in use: what happened stays readable.
-  const history = !off || !nothing || (events.data?.rows.length ?? 0) > 0
-  const current = stopping
-    ? (rowsOf(Object.values(tickets)).find((row) => row.ticketId === stopping.ticketId) ?? stopping)
-    : null
+  const history = !off || latest.size > 0 || (events.data?.rows.length ?? 0) > 0
+  const pace = status.data ? paceOf(status.data, connected && !status.isError, now) : 'unknown'
+  const current = stopping ? freshest([...latest.values(), stopping]).get(stopping.ticketId)! : null
   const login = status.data?.accountLogin
 
   let list
@@ -342,7 +365,9 @@ export function GitHubPage() {
         ))}
       </LoadingRegion>
     )
-  } else if (nothing && show === 'all') {
+  } else if (noOthers && show === 'all' && needs.length) {
+    list = <p className="gh-empty">{t('webGithub.ticketsNoOthers')}</p>
+  } else if (noOthers && show === 'all') {
     list = (
       <div className="gh-empty">
         <p className="font-medium text-text">{t('webGithub.ticketsEmpty')}</p>
@@ -358,7 +383,7 @@ export function GitHubPage() {
       <TicketGroup
         key={group}
         title={names[group].title}
-        tickets={rowsOf(groups[group])}
+        tickets={shownRows(groups[group])}
         older={olderOf(groups[group])}
         empty={show === 'all' ? undefined : names[group].none}
         context={context}
@@ -370,12 +395,15 @@ export function GitHubPage() {
     <div ref={root} onFocus={onFocus} onBlur={onBlur} className={PAGE_CLASS}>
       {header}
       {status.data ? (
-        <Source status={status.data} now={now} />
+        <Source status={status.data} pace={pace} now={now} />
       ) : status.isError ? (
         <ReadError title={t('webGithub.sourceError')} query={status} />
       ) : (
         <Skeleton className="h-5 max-w-md" />
       )}
+      {status.isError && status.data ? (
+        <ReadError title={t('webGithub.sourceError')} query={status} />
+      ) : null}
       {off ? <Setup /> : null}
       {history && (status.data || status.isError) ? (
         <div className="gh-page">
@@ -384,17 +412,18 @@ export function GitHubPage() {
               {off && !needs.length ? null : (
                 <NeedsYou
                   query={tickets.needs}
+                  rows={tickets.needs.data && needs}
                   connected={connected}
-                  reading={status.data?.state === 'ready'}
+                  reading={status.data?.state === 'ready' && pace === 'reading'}
                   context={context}
                 />
               )}
               <section aria-labelledby="gh-tickets" data-area="tickets" className="gh-tickets">
                 <header className="gh-tickets-head">
-                  <h2 id="gh-tickets" className="gh-heading">
+                  <h2 id="gh-tickets" tabIndex={-1} className="gh-heading">
                     {t('webGithub.ticketsTitle')}
                   </h2>
-                  {nothing && show === 'all' ? null : (
+                  {noOthers && show === 'all' ? null : (
                     <>
                       <span id={filterId} className="sr-only">
                         {t('webGithub.showLabel')}
@@ -415,10 +444,16 @@ export function GitHubPage() {
                   )}
                 </header>
                 {failed ? <ReadError title={t('webGithub.ticketsError')} query={failed} /> : null}
+                {missing ? <p className="gh-note">{t('webGithub.ticketNotShown')}</p> : null}
                 {list}
               </section>
             </div>
-            <Decisions query={events} now={now} repo={repo} />
+            <Decisions
+              query={events}
+              now={now}
+              repo={repo}
+              observe={status.data?.acceptMode !== 'off'}
+            />
           </div>
         </div>
       ) : null}
@@ -434,7 +469,8 @@ export function GitHubPage() {
           }}
           onCloseAutoFocus={(event) => {
             // The Stop button is gone with the ticket's stage: back to its row.
-            if (unlocking.current || focusTicket(current.ticketId)) event.preventDefault()
+            event.preventDefault()
+            if (!unlocking.current) focusTicket(current.ticketId, true)
           }}
         />
       ) : null}

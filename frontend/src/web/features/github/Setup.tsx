@@ -4,8 +4,8 @@ import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { copyWithFallback } from '@/lib/clipboard'
 import { Button } from '@/web/components/ui/button'
-import { GitHubLink } from './parts'
-import { CONFIG_EXAMPLE, GUIDE_URL } from './setup-example'
+import { APPLY_COMMANDS, GitHubLink } from './parts'
+import { ADD_AGENT, CONFIG_EXAMPLE, GUIDE_URL, SIGN_IN } from './setup-example'
 
 // GitHub work is off: what it does, and how it is set up. The page has no way
 // to save the setup, and says where that is done.
@@ -64,10 +64,10 @@ export function Setup() {
       <p className="gh-setup-note">{t('webGithub.offSaveNote')}</p>
       <ol className="gh-steps">
         <Step title={t('webGithub.offStep1')} body={t('webGithub.offStep1Body')}>
-          <Commands lines={['GH_CONFIG_DIR=~/.config/gh/agentos-helper gh auth login']} />
+          <Commands lines={SIGN_IN} />
         </Step>
         <Step title={t('webGithub.offStep2')} body={t('webGithub.offStep2Body')}>
-          <Commands lines={['agentos agents add helper --skills ""']} />
+          <Commands lines={ADD_AGENT} />
         </Step>
         <Step title={t('webGithub.offStep3')} body={t('webGithub.offStep3Body')}>
           <div className="gh-config">
@@ -82,7 +82,7 @@ export function Setup() {
           </div>
         </Step>
         <Step title={t('webGithub.offStep4')} body={t('webGithub.offStep4Body')}>
-          <Commands lines={['agentos config reload', 'agentos gateway restart']} />
+          <Commands lines={APPLY_COMMANDS} />
         </Step>
       </ol>
       <p className="gh-setup-warning">{t('webGithub.offPublic')}</p>

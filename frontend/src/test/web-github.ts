@@ -65,6 +65,11 @@ export function status(extra: Partial<WorkStatusResult> = {}): WorkStatusResult 
   }
 }
 
+/** The ticket enters *stage*, at a later time than it had, as every write does. */
+export function move(row: WorkTicket, stage: WorkTicket['stage'], extra: Partial<WorkTicket> = {}) {
+  Object.assign(row, { stage, stageReason: null, updatedAt: row.updatedAt + 1000, ...extra })
+}
+
 export class FakeWork {
   status = status()
   tickets: WorkTicket[] = []
@@ -90,8 +95,7 @@ export class FakeWork {
         const row = this.tickets.find((one) => one.ticketId === params.ticketId)
         if (!row) throw coded('work.not_found', 'No ticket has this id')
         const stopped = row.endedAt == null
-        if (stopped)
-          Object.assign(row, { stage: 'stopped', stageReason: null, endedAt: Date.now() })
+        if (stopped) move(row, 'stopped', { endedAt: Date.now() })
         return { ticket: structuredClone(row), stopped }
       })
   }

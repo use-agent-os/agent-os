@@ -5,10 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import { useSetupProposals } from '@/lib/setup-proposals-store'
 import type { WorkEvent, WorkTicket } from '@/lib/protocol/work.generated'
-import { coded, event, FakeWork, status, T0, ticket } from '@/test/web-github'
+import { coded, event, FakeWork, move, status, T0, ticket } from '@/test/web-github'
 import { renderShell, resetShellState } from '@/test/web-shell'
 import { useConnection } from '@/stores/connection'
 import {
+  approvalFor,
   DECISION_WORDS,
   decisionText,
   ERROR_WORDS,
@@ -96,6 +97,15 @@ describe('the source', () => {
       expect(within(source()).getByText(said.fix)).toBeVisible()
       if (setting) expect(within(source()).getByText(setting).tagName).toBe('CODE')
       if (command) expect(within(source()).getByText(command).tagName).toBe('CODE')
+      const approval = approvalFor(setting)
+      const shown = [...source().querySelectorAll('.gh-setting li')].map((li) => li.textContent)
+      expect(shown).toEqual(
+        approval === 'restart'
+          ? ['agentos config reload', 'agentos gateway restart']
+          : approval === 'reload'
+            ? ['agentos config reload']
+            : [],
+      )
       expect(source()).toHaveTextContent(
         restart
           ? 'Nothing is read, run or posted until it restarts.'
@@ -121,6 +131,25 @@ describe('the source', () => {
     expect(within(source()).getByText(lastError).tagName).toBe('CODE')
     expect(source()).toHaveTextContent('3 failed reads in a row')
     expect(source()).toHaveTextContent('next try in 8m')
+  })
+
+  it('says how an edit takes effect once, for every setting of the owner', () => {
+    const fixes = [...Object.values(HOLD_WORDS), ...Object.values(ERROR_WORDS)]
+    const work = fixes.filter((one) => one.setting?.startsWith('work.'))
+    expect(work.length).toBeGreaterThan(12)
+    for (const { setting } of work) expect(approvalFor(setting)).toBe('restart')
+    expect(approvalFor('tools')).toBe('reload')
+    expect(approvalFor('workspace_strict')).toBe('reload')
+    // The agent's own settings apply at once.
+    expect(approvalFor('agents.skills')).toBeNull()
+    // The step stands beside the setting, not in each text again.
+    for (const word of Object.keys(HOLD_WORDS)) {
+      if (!approvalFor(HOLD_WORDS[word]!.setting)) continue
+      expect(holdText(word).fix, word).not.toMatch(/restart|reload/)
+    }
+    for (const word of Object.keys(ERROR_WORDS)) {
+      expect(errorText(word).fix, word).not.toMatch(/restart|reload/)
+    }
   })
 
   it('shows a word it does not know instead of hiding it', async () => {
@@ -150,6 +179,7 @@ describe('the source', () => {
     expect(setup).toHaveTextContent('This page cannot save it.')
     expect(setup).toHaveTextContent('agent_id = "helper"')
     expect(setup).toHaveTextContent('agentos config reload')
+    expect(setup).toHaveTextContent('put this in their place, as a second [work] is an error')
     expect(within(setup).getByRole('link', { name: /full guide/ })).toHaveAttribute(
       'href',
       'https://github.com/use-agent-os/agent-os/blob/main/docs/github-work.md',
@@ -160,6 +190,7 @@ describe('the source', () => {
     vi.unstubAllGlobals()
     expect(copied).toHaveBeenCalledWith(expect.stringContaining('repo = "acme/site"'))
     // Nothing happened yet, so nothing else is listed and nothing is claimed.
+    expect(document.querySelector('main [role="status"][aria-busy]')).toBeNull()
     expect(area('tickets')).toBeNull()
     expect(screen.queryByText('Nothing needs you')).toBeNull()
   })
@@ -243,6 +274,77 @@ describe('what needs you', () => {
     await act(async () => answer({ tickets: [], nextCursor: null }))
     expect(await screen.findByText('Nothing needs you')).toBeVisible()
     expect(work.rpc.callsTo('work.tickets')).toContainEqual({ stage: 'needs_you', limit: 100 })
+  })
+
+  it.each([
+    [
+      'GitHub asked for an hour of pause',
+      status({ lastOkAt: Date.now() - 4 * 60_000, nextPollAt: Date.now() + 56 * 60_000 }),
+      'Waiting to read',
+    ],
+    ['nothing was read yet', status({ lastOkAt: null, nextPollAt: null }), 'Starting to read'],
+    [
+      'the gateway started again two days later',
+      status({ lastOkAt: Date.now() - 48 * 3_600_000, nextPollAt: null }),
+      'Starting to read',
+    ],
+  ])('is not said while reading does not go on: %s', async (_name, value, line) => {
+    const work = new FakeWork()
+    work.status = value
+    await open(work)
+    expect(await screen.findByText('No ticket needs you')).toBeVisible()
+    expect(screen.queryByText('Nothing needs you')).toBeNull()
+    expect(source()).toHaveTextContent(line)
+    expect(source().querySelector('.text-ok')).toBeNull()
+  })
+
+  it('is taken back when the gateway stops answering about its state', async () => {
+    const work = new FakeWork()
+    await open(work)
+    expect(await screen.findByText('Nothing needs you')).toBeVisible()
+    expect(source().querySelector('.text-ok')).toBeTruthy()
+    work.rpc.handle('work.status', () => {
+      throw coded('INTERNAL', 'the database is locked')
+    })
+    act(() => work.change('source'))
+    expect(await screen.findByText('No ticket needs you')).toBeVisible()
+    expect(source()).toHaveTextContent('Last seen reading')
+    expect(source().querySelector('.text-ok')).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent('the database is locked')
+  })
+
+  it('says the next step on a closed row, and in full on an opened one', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'reply_thread_locked' })]
+    await open(work)
+    const item = (await waitFor(() => row(7))).closest('li')!
+    expect(item).toHaveTextContent('the thread is locked. Unlock the thread on GitHub, then ask')
+    await userEvent.click(row(7))
+    expect(item).not.toHaveTextContent('then ask again')
+    expect(item).toHaveTextContent('A new mention there by an allowed person then starts')
+  })
+
+  it('says when there are more than one page of them', async () => {
+    const work = new FakeWork()
+    work.tickets = Array.from({ length: 101 }, (_, i) =>
+      ticket(i + 1, { stage: 'needs_you', stageReason: 'run_failed' }),
+    )
+    await open(work)
+    expect(await screen.findByText('More than 100 need you')).toBeVisible()
+  })
+
+  it('says when they could not be read again, above the ones that were', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })]
+    await open(work)
+    await waitFor(() => expect(row(7)).toBeTruthy())
+    work.rpc.handle('work.tickets', () => {
+      throw coded('INTERNAL', 'the database is locked')
+    })
+    act(() => work.change('tickets'))
+    const alert = await within(area('needs')).findByRole('alert')
+    expect(alert).toHaveTextContent('Could not check what needs you')
+    expect(area('needs')).toContainElement(row(7))
   })
 
   it.each(['blocked', 'held', 'failing'] as const)(
@@ -339,7 +441,9 @@ describe('a ticket', () => {
 })
 
 describe('a reason on a ticket that does not need you', () => {
-  it('says why the last try to post failed, and that it is tried again', async () => {
+  const line = (number: number) => row(number).closest('li')!.querySelector('.gh-why')?.textContent
+
+  it('says what the ticket does now, then why the last try to post failed', async () => {
     const work = new FakeWork()
     work.tickets = [
       ticket(7, { stage: 'replying', stageReason: 'not_signed_in (HTTP 401)' }),
@@ -347,13 +451,47 @@ describe('a reason on a ticket that does not need you', () => {
       ticket(9, { stage: 'replying' }),
     ]
     await open(work, '/github?ticket=t7')
-    const item = (number: number) => row(number).closest('li')!
     await waitFor(() => expect(row(7)).toBeTruthy())
-    expect(item(7)).toHaveTextContent('The last try failed: gh is not signed in')
-    expect(item(7)).toHaveTextContent('tried again for up to 7 days')
-    expect(item(8)).toHaveTextContent('The last try failed: The gateway has to be restarted')
-    expect(item(9)).not.toHaveTextContent('The last try failed')
+    expect(line(7)).toBe(
+      'Posting the reply. The last try failed: gh is not signed in. It is tried again.',
+    )
+    expect(row(7).closest('li')).toHaveTextContent('tried for up to 7 days')
+    expect(line(8)).toContain('The last try failed: The gateway has to be restarted.')
+    expect(line(9)).toBeUndefined()
+    expect(row(9).closest('li')).toHaveTextContent('Posting the reply')
     expect(area('needs')).toHaveAttribute('data-state', 'clear')
+  })
+
+  it('says that a ticket waits for its repository, only while another one is named', async () => {
+    const work = new FakeWork()
+    const other = { repo: 'acme/old', stageReason: 'repository_changed' }
+    work.tickets = [
+      ticket(7, { ...other, stage: 'queued' }),
+      ticket(8, { ...other, stage: 'replying' }),
+      ticket(9, { stage: 'queued', stageReason: 'repository_changed' }),
+    ]
+    await open(work, '/github?ticket=t8')
+    await waitFor(() => expect(row(8)).toBeTruthy())
+    expect(line(7)).toBe('Waiting for a run. The config names another repository now.')
+    expect(line(8)).toBe('The reply is saved and waits. The config names another repository now.')
+    const detail = await screen.findByRole('region', { name: 'Details of acme/old#8' })
+    expect(detail).toHaveTextContent('posted once this setting names its repository again')
+    expect(within(detail).getByText('work.github.repo')).toBeVisible()
+    expect(within(detail).getByText('agentos config reload')).toBeVisible()
+    // Its repository is read again, and the ticket had no turn yet.
+    expect(line(9)).toBeUndefined()
+    expect(area('needs')).toHaveAttribute('data-state', 'clear')
+  })
+
+  it('moves only the mark of a ticket that is worked on', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'queued' }), ticket(8, { stage: 'running' })]
+    await open(work)
+    await waitFor(() => expect(row(8)).toBeTruthy())
+    const mark = (number: number) => row(number).closest('li')!.querySelector('.gh-glyph')!
+    expect(mark(7).querySelector('.status-glyph')).toBeNull()
+    expect(mark(7).querySelector('.gh-queued')).toBeTruthy()
+    expect(mark(8).querySelector('.status-glyph[data-state="working"]')).toBeTruthy()
   })
 
   it('tells a ticket the gateway ended from one the owner stopped', async () => {
@@ -405,9 +543,17 @@ describe('decisions', () => {
     expect(list[1]).toHaveTextContent('mallory #7')
     expect(list[1]).toHaveTextContent('Refused')
     expect(list[1]).toHaveTextContent('not on the list of people who may ask')
-    expect(list[2]).toHaveTextContent('Accepted')
+    // Nothing more to say about an ordinary mention; an opened ticket still says it.
+    expect(list[2]!.querySelector('.gh-reason')!.textContent!.trim()).toBe('Accepted')
     for (const item of [list[1], list[2]]) expect(item).not.toHaveTextContent('not run')
   })
+})
+
+it('says which comments are listed while the mode is off', async () => {
+  const work = new FakeWork()
+  work.status = status({ acceptMode: 'off' })
+  await open(work)
+  expect(area('decisions')).toHaveTextContent('mention the agent or belong to an open ticket')
 })
 
 describe('stopping a ticket', () => {
@@ -430,6 +576,7 @@ describe('stopping a ticket', () => {
     expect(dialog).toHaveTextContent(words)
     expect(dialog).toHaveTextContent('posts nothing more')
     expect(dialog).toHaveTextContent('only a new mention by an allowed person')
+    expect(dialog).toHaveTextContent('start without its earlier comments and replies')
     expect(work.rpc.callsTo('work.stop')).toEqual([])
     await userEvent.click(within(dialog).getByRole('button', { name: 'Stop ticket' }))
     expect(await screen.findByText('The ticket for #7 is stopped.')).toBeVisible()
@@ -493,10 +640,84 @@ describe('stopping a ticket', () => {
     const work = new FakeWork()
     work.tickets = [ticket(7, { stage: 'running' })]
     const { dialog } = await ask(work)
-    Object.assign(work.tickets[0]!, { stage: 'stopped', endedAt: Date.now() })
+    move(work.tickets[0]!, 'stopped', { endedAt: Date.now() })
     act(() => work.change('tickets'))
     await waitFor(() => expect(dialog).toHaveTextContent('This ticket has ended'))
     expect(within(dialog).queryByRole('button', { name: 'Stop ticket' })).toBeNull()
+  })
+
+  it('says what it does to the ticket as it is, not as a hidden list last had it', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'running' })]
+    await open(work)
+    await waitFor(() => expect(row(7)).toBeTruthy())
+    await userEvent.click(screen.getByRole('radio', { name: 'Answered' }))
+    await waitFor(() => expect(row(7)).toBeNull())
+    move(work.tickets[0]!, 'answered')
+    act(() => work.change('tickets'))
+    await waitFor(() => expect(row(7)).toBeTruthy())
+    await userEvent.click(row(7))
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop ticket #7' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('What was posted stays on GitHub.')
+    expect(dialog).not.toHaveTextContent('run in progress')
+    // It goes on into a list the filter leaves out, and ends there.
+    move(work.tickets[0]!, 'running')
+    act(() => work.change('tickets'))
+    await waitFor(() => expect(dialog).toHaveTextContent('The run in progress is cancelled'))
+    move(work.tickets[0]!, 'stopped', { endedAt: Date.now() })
+    act(() => work.change('tickets'))
+    await waitFor(() => expect(dialog).toHaveTextContent('This ticket has ended'))
+  })
+
+  it('sends one stop for two presses, and stays open until it is answered', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'running' })]
+    let answer: () => void = () => {}
+    const stop = work.rpc.handlers.get('work.stop')!
+    work.rpc.handle('work.stop', async (params: Record<string, unknown>) => {
+      await new Promise<void>((done) => (answer = done))
+      return stop(params)
+    })
+    const { dialog } = await ask(work)
+    const button = within(dialog).getByRole('button', { name: 'Stop ticket' })
+    await userEvent.click(button)
+    await userEvent.click(button)
+    expect(button).toHaveTextContent('Stopping…')
+    await userEvent.keyboard('{Escape}')
+    expect(screen.getByRole('alertdialog')).toBeVisible()
+    await act(async () => answer())
+    expect(await screen.findByText('The ticket for #7 is stopped.')).toBeVisible()
+    expect(work.rpc.callsTo('work.stop')).toHaveLength(1)
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  })
+
+  it('says to wait while an agent command runs, not to unlock', async () => {
+    standing(false, 'window')
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'running' })]
+    const { dialog } = await ask(work)
+    expect(dialog).toHaveTextContent('An agent command is running')
+    expect(dialog).toHaveTextContent('Try again when it finishes')
+    expect(dialog).not.toHaveTextContent('agentos console --unlock')
+    expect(
+      within(dialog)
+        .getAllByRole('button')
+        .map((one) => one.textContent),
+    ).toEqual(['Close'])
+  })
+
+  it('leaves the keyboard at the lists when the ticket leaves the one shown', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'running' })]
+    await open(work, '/github?show=working&ticket=t7')
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop ticket #7' }))
+    await userEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Stop ticket' }),
+    )
+    await waitFor(() => expect(row(7)).toBeNull())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Tickets' })).toHaveFocus())
+    expect(screen.getByText(/The ticket this link opens is not in the lists shown/)).toBeVisible()
   })
 
   it('does not say it worked when the gateway did not answer', async () => {
@@ -648,6 +869,27 @@ describe('live', () => {
     expect(counts(work)).toEqual(before)
   })
 
+  it('lists a ticket once while it moves between two lists', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'running' })]
+    await open(work)
+    const real = work.rpc.handlers.get('work.tickets')!
+    // The list it enters answers, the one it leaves does not yet.
+    let answer: () => void = () => {}
+    work.rpc.handle('work.tickets', async (params: Record<string, unknown>) => {
+      if (params.stage === 'running') await new Promise<void>((done) => (answer = done))
+      return real(params)
+    })
+    move(work.tickets[0]!, 'replying')
+    act(() => work.change('tickets'))
+    await settle()
+    expect(listed()).toEqual(['t7'])
+    expect(row(7).closest('li')).toHaveAttribute('data-stage', 'replying')
+    answer()
+    await settle()
+    expect(listed()).toEqual(['t7'])
+  })
+
   it('keeps the keyboard on a ticket that moves to another list', async () => {
     const work = new FakeWork()
     work.tickets = [ticket(7, { stage: 'running' }), ticket(8)]
@@ -749,6 +991,14 @@ describe('text and links nobody here wrote', () => {
 })
 
 describe('the page as a whole', () => {
+  it('says there are no others when every ticket needs you', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })]
+    await open(work)
+    expect(await within(area('tickets')).findByText('No other tickets.')).toBeVisible()
+    expect(screen.queryByRole('radio')).toBeNull()
+  })
+
   it('says what will show up here while there is nothing', async () => {
     await open(new FakeWork())
     expect(screen.getByText('No tickets yet')).toBeVisible()

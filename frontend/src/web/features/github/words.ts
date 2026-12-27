@@ -10,6 +10,17 @@ import type { WorkEvent, WorkTicket } from '@/lib/protocol/work.generated'
 // there without a text here fails. Keep the tables literal: `word: {…}` or
 // `word: '…'`, one entry per word.
 
+/**
+ * What an edit of *setting* needs before the gateway uses it. These are the
+ * owner's settings: an edit of the config file is held until `config reload`,
+ * also across a restart, and `[work]` is read at the start alone.
+ */
+export function approvalFor(setting: string | null | undefined): 'restart' | 'reload' | null {
+  if (!setting) return null
+  if (setting.startsWith('work.')) return 'restart'
+  return setting === 'tools' || setting === 'workspace_strict' ? 'reload' : null
+}
+
 /** Why something is held back, what to do, and the setting that decides it. */
 export interface Fix {
   title: MessageKey
@@ -36,6 +47,11 @@ export const HOLD_WORDS: Record<string, Fix> = {
   agent_is_main: {
     title: 'webGithub.holdAgentIsMain',
     fix: 'webGithub.holdAgentIsMainFix',
+    setting: 'work.agent_id',
+  },
+  agent_is_trading: {
+    title: 'webGithub.holdAgentIsTrading',
+    fix: 'webGithub.holdAgentIsTradingFix',
     setting: 'work.agent_id',
   },
   agent_unknown: {
@@ -185,31 +201,73 @@ export const STAGE_WORDS: Record<WorkTicket['stage'], MessageKey> = {
   stopped: 'webGithub.stageStopped',
 }
 
+/** Why a ticket is where it is, the next step in a few words, and in full. */
+interface TicketWord {
+  why: MessageKey
+  do?: MessageKey
+  next: MessageKey
+}
+
 /**
  * A ticket's `stageReason` where it waits for the owner or the gateway ended it:
  * why, and what the owner can do. While a ticket is `replying` the reason is an
  * error or a hold word instead: `replyTrouble`.
  */
-export const TICKET_WORDS: Record<string, { why: MessageKey; next: MessageKey }> = {
-  timed_out: { why: 'webGithub.whyTimedOut', next: 'webGithub.nextSession' },
-  run_failed: { why: 'webGithub.whyRunFailed', next: 'webGithub.nextSession' },
-  no_answer: { why: 'webGithub.whyNoAnswer', next: 'webGithub.nextSession' },
-  interrupted: { why: 'webGithub.whyInterrupted', next: 'webGithub.nextInterrupted' },
+export const TICKET_WORDS: Record<string, TicketWord> = {
+  timed_out: { why: 'webGithub.whyTimedOut', do: 'webGithub.doAsk', next: 'webGithub.nextSession' },
+  run_failed: {
+    why: 'webGithub.whyRunFailed',
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextSession',
+  },
+  no_answer: { why: 'webGithub.whyNoAnswer', do: 'webGithub.doAsk', next: 'webGithub.nextSession' },
+  interrupted: {
+    why: 'webGithub.whyInterrupted',
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextInterrupted',
+  },
   sender_not_allowed: {
     why: 'webGithub.whyAskerNotAllowed',
+    do: 'webGithub.doAskAllowed',
     next: 'webGithub.nextAskerNotAllowed',
   },
-  reply_not_sent: { why: 'webGithub.whyReplyNotSent', next: 'webGithub.nextSession' },
+  reply_not_sent: {
+    why: 'webGithub.whyReplyNotSent',
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextSession',
+  },
   // The same end, when the gateway stopped before it could note it.
-  delivery_timeout: { why: 'webGithub.whyReplyNotSent', next: 'webGithub.nextSession' },
-  reply_thread_locked: { why: 'webGithub.whyReplyThreadLocked', next: 'webGithub.nextLocked' },
-  reply_not_found: { why: 'webGithub.whyReplyNotFound', next: 'webGithub.nextAsk' },
-  reply_rejected: { why: 'webGithub.whyReplyRejected', next: 'webGithub.nextSession' },
-  reply_thread_moved: { why: 'webGithub.whyReplyThreadMoved', next: 'webGithub.nextMoved' },
+  delivery_timeout: {
+    why: 'webGithub.whyReplyNotSent',
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextSession',
+  },
+  reply_thread_locked: {
+    why: 'webGithub.whyReplyThreadLocked',
+    do: 'webGithub.doUnlockThread',
+    next: 'webGithub.nextLocked',
+  },
+  reply_not_found: {
+    why: 'webGithub.whyReplyNotFound',
+    do: 'webGithub.doStopGone',
+    next: 'webGithub.nextAsk',
+  },
+  reply_rejected: {
+    why: 'webGithub.whyReplyRejected',
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextSession',
+  },
+  reply_thread_moved: {
+    why: 'webGithub.whyReplyThreadMoved',
+    do: 'webGithub.doStopMoved',
+    next: 'webGithub.nextMoved',
+  },
   posted_as_other_account: {
     why: 'webGithub.whyPostedAsOther',
+    do: 'webGithub.doLookReply',
     next: 'webGithub.nextPostedAsOther',
   },
+  // These two never wait for the owner: the first ended, the second goes on by itself.
   agent_changed: { why: 'webGithub.whyAgentChanged', next: 'webGithub.nextAgentChanged' },
   repository_changed: { why: 'webGithub.whyRepositoryChanged', next: 'webGithub.nextRepository' },
 }
@@ -297,11 +355,21 @@ export function stageText(stage: string): string {
   return key ? t(key) : t('webGithub.stageUnknown', { word: stage })
 }
 
-export function ticketWhy(reason: string | null | undefined): { why: string; next: string } {
+export interface TicketNote {
+  why: string
+  /** The next step in a few words, where there is one for the owner. */
+  todo: string | null
+  next: string
+  /** The setting that lets the ticket go on. */
+  setting?: string
+}
+
+export function ticketWhy(reason: string | null | undefined): TicketNote {
   const found = entry(TICKET_WORDS, reason)
-  if (found) return { why: t(found.why), next: t(found.next) }
+  if (found) return { why: t(found.why), todo: found.do ? t(found.do) : null, next: t(found.next) }
   return {
     why: reason ? t('webGithub.whyUnknown', { word: reason }) : t('webGithub.whyNone'),
+    todo: null,
     next: t('webGithub.nextSession'),
   }
 }
@@ -319,7 +387,6 @@ export function reasonText(reason: string): string {
 /** A ticket's stage as one of the shared state glyphs. */
 export function stageGlyph(stage: string): ActivityState {
   switch (stage) {
-    case 'queued':
     case 'running':
     case 'replying':
       return 'working'
