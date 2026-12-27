@@ -510,6 +510,29 @@ def _enforce_size_limits(memory_dir: Path, memory_config: Any) -> None:
             pass
 
 
+async def _readable_session_hits(results: list[Any]) -> list[Any]:
+    """Drop the ``sessions`` source hits of sessions this caller may not read.
+
+    A ``sessions`` source document is one session's transcript, so a hit is a
+    read of it and falls under ``[session_access]`` like ``session_search``
+    hits do: an OpenAI-compatible API turn keeps its own session's and those
+    of the sessions it spawned, any other caller what the section leaves
+    visible. Unchanged under the default section and for the operator.
+    """
+    from agentos.memory.types import MemorySource
+
+    session_paths = [str(r.path) for r in results if r.source == MemorySource.sessions]
+    if not session_paths:
+        return results
+    # Imported here: the session tools are not needed to search curated memory.
+    from agentos.tools.builtin.sessions import readable_session_source_paths
+
+    readable = await readable_session_source_paths(session_paths)
+    if readable is None:
+        return results
+    return [r for r in results if r.source != MemorySource.sessions or str(r.path) in readable]
+
+
 def create_memory_tools(
     stores: dict[str, LongTermMemoryStore] | LongTermMemoryStore,
     retrievers: dict[str, MemoryRetriever] | MemoryRetriever,
@@ -1037,6 +1060,7 @@ def create_memory_tools(
             and is_searchable_source_path(result.source, str(result.path))
             and not _is_checkpoint_sidecar_path(str(result.path))
         ]
+        results = await _readable_session_hits(results)
         if not results:
             return "No results found."
 

@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Hashable, Mapping
+from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import replace
+from pathlib import PurePosixPath
 from typing import Any
 
 import structlog
@@ -350,6 +351,45 @@ async def session_access_denial(
         access=access,
         legacy_parent=legacy_parent,
     )
+
+
+async def readable_session_source_paths(
+    paths: Iterable[str], *, ctx: ToolContext | None = None
+) -> set[str] | None:
+    """The session transcript documents among *paths* that *ctx* may read.
+
+    A ``sessions`` memory-source document is one session's transcript
+    (``agentos.memory.session_source``), so a search hit from it is a read of
+    that session. ``None`` when ``[session_access]`` does not narrow this
+    caller (nothing is looked up); otherwise the paths whose session passes
+    :func:`session_access_denial`, the check ``session_search`` filters its
+    hits with. A path no current session answers for is left out, and so is
+    every path when there is no session manager to ask.
+    """
+    from agentos.memory.session_source import session_source_path
+
+    if ctx is None:
+        ctx = current_tool_context.get()
+    if not _session_access_applies(ctx):
+        return None
+    mgr = _session_manager
+    by_id = getattr(mgr, "get_session_by_id", None)
+    if not callable(by_id):
+        by_id = getattr(getattr(mgr, "storage", None), "get_session_by_id", None)
+    readable: set[str] = set()
+    if not callable(by_id):
+        return readable
+    for path in dict.fromkeys(paths):
+        # ``sessions/<agent>/<session id>.md``: the id is the file's stem.
+        node = await by_id(PurePosixPath(path).stem)
+        # The document is the one this session's transcript is filed as, not
+        # another agent's or a look-alike of a sanitized id.
+        if node is None or session_source_path(node) != path:
+            continue
+        key = str(getattr(node, "session_key", "") or "")
+        if key and await session_access_denial(key, ctx=ctx, mgr=mgr) is None:
+            readable.add(path)
+    return readable
 
 
 async def _subagent_policy_resolver(mgr: Any, agent_id: str) -> dict[str, Any]:

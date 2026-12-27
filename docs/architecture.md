@@ -275,8 +275,8 @@ flowchart TB
 ```
 
 One check covers `sessions_send`, `sessions_list`, `sessions_history`,
-`sessions_yield`, `session_pin`, `session_search`, the `acp` tool and
-session-bound `cron` jobs. In order:
+`sessions_yield`, `session_pin`, `session_search`, the transcript hits of
+`memory_search`, the `acp` tool and session-bound `cron` jobs. In order:
 
 1. **Your own caller.** A turn from your CLI or web console is not
    limited by `[session_access]`. The caller is judged by the original
