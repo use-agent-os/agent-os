@@ -33,8 +33,10 @@ class WorkStatusResult(WireModel):
 
 class WorkTicketsParams(WireModel):
     limit: int | None = Field(default=None, ge=1, le=100)
-    #: ``nextCursor`` of the page before.
+    #: ``nextCursor`` of the page before, read with the same ``stage``.
     cursor: str | None = None
+    #: Only tickets in this stage.
+    stage: WorkStage | None = None
 
 
 class WorkTicket(WireModel):
@@ -67,7 +69,10 @@ class WorkTicketsResult(WireModel):
     nextCursor: str | None = None  # noqa: N815 - wire name
 
 
-class WorkEventsParams(WorkTicketsParams):
+class WorkEventsParams(WireModel):
+    limit: int | None = Field(default=None, ge=1, le=100)
+    #: ``nextCursor`` of the page before.
+    cursor: str | None = None
     #: Only this ticket's comments.
     ticketId: str | None = None  # noqa: N815 - wire name
 

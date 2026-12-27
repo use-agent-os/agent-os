@@ -1283,7 +1283,7 @@ passkey session. Times are epoch milliseconds.
 | Method | Params | Answer |
 | --- | --- | --- |
 | `work.status` | none | `{state, reason, repo, agentId, acceptMode, accountLogin, lastOkAt, lastError, failures, nextPollAt}`. `state` is `off`, `blocked` (see `reason`), `held` (safe mode), `failing` or `ready`. |
-| `work.tickets` | `limit` (1 to 100, default 50), `cursor` | `{tickets, nextCursor}`, newest first. A ticket is `{ticketId, repo, number, isPull, title, url, stage, stageReason, openedBy, agentId, sessionKey, attempt, replyUrl, createdAt, updatedAt, endedAt}`. |
+| `work.tickets` | `limit` (1 to 100, default 50), `cursor`, `stage` | `{tickets, nextCursor}`, newest first. `stage` keeps one stage (`queued`, `running`, `replying`, `answered`, `needs_you`, `stopped`; anything else is `INVALID_PARAMS`), and a cursor belongs to the `stage` it was read with. A ticket is `{ticketId, repo, number, isPull, title, url, stage, stageReason, openedBy, agentId, sessionKey, attempt, replyUrl, createdAt, updatedAt, endedAt}`. |
 | `work.events` | `limit`, `cursor`, `ticketId` | `{events, nextCursor}`: comments that were decided, newest first, each with its `decision` and `reason`. |
 | `work.stop` | `ticketId` | `{ticket, stopped}`. `stopped` is `false` when the ticket had ended before. |
 

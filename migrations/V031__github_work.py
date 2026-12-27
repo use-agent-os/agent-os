@@ -111,6 +111,11 @@ CREATE INDEX IF NOT EXISTS idx_work_tickets_created
 ON work_tickets(created_at_ms)
 """
 
+CREATE_IDX_WORK_TICKETS_STAGE_CREATED = """
+CREATE INDEX IF NOT EXISTS idx_work_tickets_stage_created
+ON work_tickets(stage, created_at_ms)
+"""
+
 STATEMENTS = (
     CREATE_WORK_SOURCES,
     CREATE_WORK_EVENTS,
@@ -121,6 +126,7 @@ STATEMENTS = (
     CREATE_IDX_WORK_TICKETS_OPEN,
     CREATE_IDX_WORK_TICKETS_STAGE,
     CREATE_IDX_WORK_TICKETS_CREATED,
+    CREATE_IDX_WORK_TICKETS_STAGE_CREATED,
 )
 
 

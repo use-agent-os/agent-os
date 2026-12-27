@@ -111,9 +111,18 @@ class WorkStore:
             found.update(str(row["thread_key"]) for row in rows)
         return found
 
-    async def tickets(self, *, limit: int, before: tuple[int, int] | None = None) -> list[Row]:
-        """Tickets, newest first, each with its ``row_id`` for the next page."""
+    async def tickets(
+        self,
+        *,
+        limit: int,
+        before: tuple[int, int] | None = None,
+        stage: str | None = None,
+    ) -> list[Row]:
+        """Tickets, newest first, each with its ``row_id`` for the next page; of one *stage*."""
         where, params = _page("created_at_ms", before)
+        if stage is not None:
+            where = f"{where} AND stage = ?" if where else " WHERE stage = ?"
+            params = (*params, stage)
         return await self._rows(
             f"SELECT {_TICKET_COLUMNS}, rowid AS row_id FROM work_tickets{where} "
             "ORDER BY created_at_ms DESC, rowid DESC LIMIT ?",

@@ -479,6 +479,26 @@
             ],
             "default": null,
             "title": "Cursor"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "queued",
+                  "running",
+                  "replying",
+                  "answered",
+                  "needs_you",
+                  "stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stage"
           }
         },
         "title": "WorkTicketsParams",
