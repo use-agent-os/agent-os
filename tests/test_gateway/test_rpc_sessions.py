@@ -2005,6 +2005,66 @@ class TestSessionsAbort:
         ]
 
     @pytest.mark.asyncio
+    async def test_abort_from_channel_records_channel_source(self, dispatcher, session):
+        """``/abort`` typed in the chat records ``channel_abort``.
+
+        ``channel_dispatch`` reads that source to skip the cancelled turn's
+        own line, since "Turn aborted." already answered the chat. A stop
+        from another surface keeps its own source (see
+        ``test_abort_passes_cancel_source_to_runtime``), and cannot claim
+        ``channel_abort`` through the ``source`` param.
+        """
+
+        class Runtime:
+            def __init__(self) -> None:
+                self.calls: list[dict[str, Any]] = []
+
+            async def cancel(
+                self,
+                session_key: str | None = None,
+                source: str | None = None,
+                reason: str | None = None,
+            ) -> int:
+                self.calls.append({"session_key": session_key, "source": source, "reason": reason})
+                return 1
+
+        runtime = Runtime()
+        ctx = make_ctx(
+            access=AccessContext(
+                surface=ConnectionSurface.CHANNEL,
+                admitted=True,
+                credential_verified=True,
+            ),
+            session_manager=FakeSessionManager([session]),
+            task_runtime=runtime,
+        )
+        res = await dispatcher.dispatch("r1", "sessions.abort", {"key": session.session_key}, ctx)
+        assert res.ok is True
+        assert runtime.calls[0]["source"] == "channel_abort"
+
+        runtime.calls.clear()
+        ctx = make_ctx(session_manager=FakeSessionManager([session]), task_runtime=runtime)
+        res = await dispatcher.dispatch(
+            "r1",
+            "sessions.abort",
+            {"key": session.session_key, "source": "channel_abort"},
+            ctx,
+        )
+        assert res.ok is True
+        assert runtime.calls[0]["source"] == "sessions_abort"
+
+    def test_reset_cancel_source_follows_surface(self):
+        channel_ctx = make_ctx(
+            access=AccessContext(
+                surface=ConnectionSurface.CHANNEL,
+                admitted=True,
+                credential_verified=True,
+            )
+        )
+        assert rpc_sessions._reset_cancel_source(channel_ctx) == "channel_reset"
+        assert rpc_sessions._reset_cancel_source(make_ctx()) == "sessions_reset"
+
+    @pytest.mark.asyncio
     async def test_abort_no_manager(self, dispatcher, ctx_no_manager):
         res = await dispatcher.dispatch("r1", "sessions.abort", {"key": "any"}, ctx_no_manager)
         assert res.ok is True  # no-op

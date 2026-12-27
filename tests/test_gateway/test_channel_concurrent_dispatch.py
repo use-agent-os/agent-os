@@ -212,25 +212,32 @@ async def test_relay_close_on_success() -> None:
 
 
 @pytest.mark.parametrize(
-    "cancel_reason,expected",
+    "cancel_source,cancel_reason,expected",
     [
-        # /abort and /reset already answered the chat ("Turn aborted." /
-        # "Conversation context reset."): no extra cancellation line.
-        ("user_abort", []),
-        ("session_reset", []),
+        # /abort and /reset typed in the chat already answered it
+        # ("Turn aborted." / "Conversation context reset."): no extra line.
+        ("channel_abort", "user_abort", []),
+        ("channel_reset", "session_reset", []),
+        # The same stop from another surface (Web UI Stop, Tasks page, CLI)
+        # never answered the chat, so the cancelled line is its only news.
+        ("sessions_abort", "user_abort", ["The task was cancelled before it finished."]),
+        ("webui_abort", "user_abort", ["The task was cancelled before it finished."]),
+        ("sessions_reset", "session_reset", ["The task was cancelled before it finished."]),
         # Any other cancel keeps its notice: nothing else told the chat.
-        ("session_deleted", ["The task was cancelled before it finished."]),
+        ("test", "session_deleted", ["The task was cancelled before it finished."]),
     ],
 )
 @pytest.mark.asyncio
-async def test_cancelled_turn_terminal_line(cancel_reason: str, expected: list[str]) -> None:
+async def test_cancelled_turn_terminal_line(
+    cancel_source: str, cancel_reason: str, expected: list[str]
+) -> None:
     channel = _make_channel()
     record = SimpleNamespace(
         status="cancelled",
         terminal_reason="cancelled",
         error_class=None,
         error_message=None,
-        details={"cancellation": {"source": "test", "reason": cancel_reason}},
+        details={"cancellation": {"source": cancel_source, "reason": cancel_reason}},
     )
     rt = MagicMock()
     rt.wait = AsyncMock(return_value=record)

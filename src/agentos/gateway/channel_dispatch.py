@@ -111,9 +111,13 @@ def _terminal_reply_suffix(message: str) -> str:
     return f"\n\n({message})"
 
 
-#: ``details.cancellation.reason`` of a turn ``/abort`` or ``/reset`` stopped
-#: (``sessions.abort`` / ``sessions.reset`` in ``rpc_sessions``).
-_ANSWERED_CANCEL_REASONS = frozenset({"user_abort", "session_reset"})
+#: ``details.cancellation`` (reason, source) of a turn ``/abort`` or
+#: ``/reset`` typed in the chat stopped. ``rpc_sessions`` records the
+#: ``channel_*`` sources only when the stop came over the channel surface,
+#: so a stop from the Web UI, CLI, or another surface (``sessions_abort``,
+#: ``webui_abort``, ``sessions_reset``, ...) is not in here: its
+#: "Turn aborted." / "Conversation context reset." never reached the chat.
+_ANSWERED_CANCELS = frozenset({("user_abort", "channel_abort"), ("session_reset", "channel_reset")})
 
 
 def _stop_already_answered(record: Any) -> bool:
@@ -121,14 +125,16 @@ def _stop_already_answered(record: Any) -> bool:
 
     ``/abort`` answers "Turn aborted." and ``/reset`` "Conversation context
     reset.", so the cancelled turn's own terminal line ("The task was
-    cancelled before it finished.") is the same news a second time. A turn
-    cancelled any other way (preempted, deleted, dropped, ...) keeps its
-    line: nothing else tells the chat it ended.
+    cancelled before it finished.") is the same news a second time -- but
+    only when the command was typed in the chat. Stopped from another
+    surface, or cancelled any other way (preempted, deleted, dropped, ...),
+    the turn keeps its line: nothing else tells the chat it ended.
     """
     details = getattr(record, "details", None)
     cancellation = details.get("cancellation") if isinstance(details, dict) else None
-    reason = cancellation.get("reason") if isinstance(cancellation, dict) else None
-    return reason in _ANSWERED_CANCEL_REASONS
+    if not isinstance(cancellation, dict):
+        return False
+    return (cancellation.get("reason"), cancellation.get("source")) in _ANSWERED_CANCELS
 
 
 def _emit_metric(name: str, value: int = 1, **labels: Any) -> None:
