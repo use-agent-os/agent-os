@@ -158,6 +158,8 @@ _ENVELOPE_KEYS = frozenset(
     }
 )
 _ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
+#: A Uniswap V4 pool id: the 32-byte hash of the pool's key.
+_POOL_ID = re.compile(r"^0x[0-9a-fA-F]{64}$")
 
 
 class SignedRequestError(Exception):
@@ -595,12 +597,15 @@ class _Spelled:
     only the first one present, so at most one may be sent (for a chain, a
     key counts as sent when it is there at all). ``unread``:
     params the handler ignores that a person would read as a term.
+    ``pool``: the param that pins a pool by its id (32 bytes, never an
+    address or a symbol), and what it must stand beside (``_check_pool``).
     """
 
     names: tuple[str, ...]
     wallet: str = "wallet"
     one_of: tuple[tuple[str, ...], ...] = ()
     unread: tuple[str, ...] = ()
+    pool: str | None = None
 
 
 #: Every handler reads ``chainId`` before ``chain``.
@@ -628,9 +633,10 @@ _ADDRESS_PARAMS: dict[str, _Spelled] = {
     "trading.dca.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
     "trading.trigger.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
     "trading.bracket.create": _Spelled(("token", "quote"), one_of=(_CHAIN,)),
-    # ``target`` and ``poolId`` are other names for ``token``.
+    # ``target`` is another name for ``token``. ``poolId`` pins the pool the
+    # deposit goes into, beside the token it is laid out around.
     "trading.lp.add": _Spelled(
-        ("token", "target", "poolId", "quote"), one_of=(_CHAIN, ("token", "target", "poolId"))
+        ("token", "target", "quote"), one_of=(_CHAIN, ("token", "target")), pool="poolId"
     ),
     "trading.allowances.revoke": _Spelled(("token", "spender"), one_of=(_CHAIN,)),
     "trading.unwrap": _Spelled((), one_of=(_CHAIN,)),
@@ -643,6 +649,32 @@ def _ambiguous(message: str) -> SignedRequestError:
 
 def _is_address(value: Any) -> bool:
     return isinstance(value, str) and _ADDRESS.fullmatch(value) is not None
+
+
+def _check_pool(method: str, name: str, params: dict[str, Any]) -> None:
+    """Hold a pool id a signed deposit pins to its shape and to the token beside it.
+
+    The handler deposits into that pool or refuses. Alone it would be read as
+    the token's own name, and the engine would then pick which of the pool's
+    two tokens the amounts and the range are of: so a new position names its
+    token too. A deposit into ``toPosition`` has its pool already; an id
+    named there only has to be that pool's.
+    """
+    value = params.get(name)
+    if value is None:
+        return
+    if not isinstance(value, str) or _POOL_ID.fullmatch(value) is None:
+        raise _ambiguous(
+            f"params.{name} must be a pool id (0x and 64 hex digits) in a signed request,"
+            " not an address or a symbol."
+        )
+    if params.get("toPosition") not in (None, ""):
+        return
+    if all(params.get(key) in (None, "") for key in ("token", "target")):
+        raise _ambiguous(
+            f"Name the token's address in params.token beside params.{name} in a signed"
+            f" request: {method} lays the position out around that token."
+        )
 
 
 def check_unambiguous(method: str, params: dict[str, Any]) -> None:
@@ -677,6 +709,8 @@ def check_unambiguous(method: str, params: dict[str, Any]) -> None:
             raise _ambiguous(
                 f"params.{name} must be a contract address in a signed request, not a symbol."
             )
+    if rule.pool is not None:
+        _check_pool(method, rule.pool, params)
     wallet = params.get("wallet")
     wallets = params.get("wallets")
     if rule.wallet == "wallets" and "wallets" in params:

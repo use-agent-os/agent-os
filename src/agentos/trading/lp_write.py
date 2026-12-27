@@ -920,26 +920,92 @@ def _to_raw(text: str | None, decimals: int, name: str) -> int | None:
     return raw
 
 
+def _check_pool_quote(state: dict[str, Any], quote: str | None, token: str | None = None) -> None:
+    """A named pool must pair what the request says it pairs, if it says so."""
+    if quote is None:
+        return
+    same = token is not None and _currency(quote) == _currency(token)
+    if same or not _names_pool(quote, state):
+        pair = f"{token} with {quote}" if token else f"anything with {quote}"
+        raise TradingError(
+            "trading.invalid",
+            f"pool {state['poolId']} does not pair {pair}",
+            details={"poolId": str(state["poolId"]).lower(), "quote": quote},
+        )
+
+
+def _pinned_pool(
+    env: lp.ChainEnv, pool_id: str, token: str, quote: str | None, fee: int | None
+) -> tuple[dict[str, Any], lp.Side]:
+    """The pool ``pool_id`` names, laid out around ``token`` -- that one or a refusal.
+
+    Never another pool: an id that is not a live pool of ``token``, or that
+    contradicts a ``quote`` or ``fee`` named beside it, is refused. The token's
+    own pools are looked through first (the cheap routes, the ones a pool list
+    was drawn from), then the id is recovered on its own (``pool_key_for_id``).
+    """
+    lib = env.lib
+    live, _ = lp.discover_pools(env, token, quote, fee)
+    state = next((p for p in live if str(p["poolId"]).lower() == pool_id), None)
+    if state is None:
+        # Not among them: unknown, or at odds with the quote named. Recovered
+        # by id, so the refusal below can say which.
+        state = _pool_state(env, pool_id, lp.pool_key_for_id(env, pool_id))
+    # The id is the hash of the key the position is minted with: checked here,
+    # whichever route found it, so the pool shown is the pool deposited into.
+    if str(lib.v4_pool.compute_pool_id(state["poolKey"])).lower() != pool_id:
+        raise TradingError("trading.lp.not_found", f"PoolKey does not hash to {pool_id}")
+    if not _names_pool(token, state):
+        raise TradingError(
+            "trading.invalid",
+            f"pool {pool_id} does not hold {token}",
+            details={"poolId": pool_id, "token": token, "chainId": env.spec.chain_id},
+        )
+    _check_pool_quote(state, quote, token)
+    lp.check_pool_fee(state, fee)
+    return state, lp.with_implied_base_price(lp.make_side(env, state["poolKey"], token), state)
+
+
 def _pick_pool(
-    env: lp.ChainEnv, target: str, quote: str | None = None, fee: int | None = None
+    env: lp.ChainEnv,
+    target: str,
+    quote: str | None = None,
+    fee: int | None = None,
+    pool_id: str | None = None,
 ) -> tuple[dict[str, Any], lp.Side]:
     """The pool an ``add`` goes into: a poolId, or the best-ranked live pool of a token.
 
     ``quote`` keeps the pools pairing the token with it; ``fee`` those on that
     fee tier (the deepest wins when several share it, e.g. other hooks).
+    ``pool_id`` beside a token pins the pool: nothing is ranked, and the
+    deposit goes into that pool or is refused (``_pinned_pool``).
     """
     lib = env.lib
+    pinned: str | None = None
+    if pool_id is not None:
+        if not lp._is_pool_id(pool_id):
+            raise TradingError(
+                "trading.invalid", f"poolId must be 0x and 64 hex digits, got {pool_id!r}"
+            )
+        pinned = pool_id.strip().lower()
+    if quote is not None:
+        quote = NATIVE_ADDRESS if is_native(quote) else lib.hexutil.checksum_address(quote)
     if lp._is_pool_id(target):
-        pool_id = target.strip().lower()
-        key = lp.pool_key_for_id(env, pool_id)
-        if lib.v4_pool.compute_pool_id(key).lower() != pool_id:
-            raise TradingError("trading.lp.not_found", f"PoolKey does not hash to {pool_id}")
-        state = _pool_state(env, pool_id, key)
+        own = target.strip().lower()
+        if pinned is not None and pinned != own:
+            raise TradingError(
+                "trading.invalid", f"the request names two pools: {own} and {pinned}"
+            )
+        key = lp.pool_key_for_id(env, own)
+        if lib.v4_pool.compute_pool_id(key).lower() != own:
+            raise TradingError("trading.lp.not_found", f"PoolKey does not hash to {own}")
+        state = _pool_state(env, own, key)
+        _check_pool_quote(state, quote)
         lp.check_pool_fee(state, fee)
         return state, lp.with_implied_base_price(lp.make_side(env, state["poolKey"]), state)
     token = NATIVE_ADDRESS if is_native(target) else lib.hexutil.checksum_address(target)
-    if quote is not None:
-        quote = NATIVE_ADDRESS if is_native(quote) else lib.hexutil.checksum_address(quote)
+    if pinned is not None:
+        return _pinned_pool(env, pinned, token, quote, fee)
     live, _ = lp.discover_pools(env, token, quote, fee)
     if live:
         live = lp.select_fee(env, live, fee, token=token, quote=quote)
@@ -994,14 +1060,16 @@ def plan_add(
     wallet: str | None = None,
     slippage_pct: float | None = None,
     check_balances: bool = True,
+    pool_id: str | None = None,
 ) -> dict[str, Any]:
     """Mint a position (or add to one with ``to_position``) from a deposit.
 
     Sized in USD (split between the two sides as the range needs at today's
     price) or in token units (``amount_base`` and/or ``amount_quote``; the
     binding side wins, the other is computed). ``quote`` / ``fee`` pick the pool
-    among those holding ``target`` (``_pick_pool``); with ``to_position`` they
-    must describe that position's pool. Required amounts round up and
+    among those holding ``target`` (``_pick_pool``), and ``pool_id`` pins it;
+    with ``to_position`` they must describe that position's pool. Required
+    amounts round up and
     the maxima add the slippage; a wallet short of a side is refused with
     ``trading.insufficient_balance`` -- nothing is swapped to make up for it.
     """
@@ -1027,7 +1095,11 @@ def plan_add(
         pos, state, side, fees = _position(env, int(to_position))
         owner = _check_owner(env, pos, wallet, check_owner=True)
         wallet = owner
-        for named in (target, quote):
+        if pool_id is not None and not lp._is_pool_id(pool_id):
+            raise TradingError(
+                "trading.invalid", f"poolId must be 0x and 64 hex digits, got {pool_id!r}"
+            )
+        for named in (target, quote, pool_id):
             if named and not _names_pool(named, state):
                 raise TradingError(
                     "trading.invalid",
@@ -1041,7 +1113,7 @@ def plan_add(
             raise TradingError("trading.invalid", "a token or poolId is required")
         if not wallet:
             raise TradingError("trading.invalid", "a wallet is required")
-        state, side = _pick_pool(env, target, quote, fee)
+        state, side = _pick_pool(env, target, quote, fee, pool_id)
         parsed = parse_range(range_spec)
         range_text = str(parsed["text"])
         tl, tu = resolve_ticks(side, state, parsed)
@@ -1153,14 +1225,18 @@ def plan_add(
     )
 
 
+def _currency(value: str) -> str:
+    """A token as a PoolKey spells it, lower-cased; the chain's own coin is the zero address."""
+    text = value.strip().lower()
+    return NATIVE_ADDRESS if is_native(text) or text == "eth" else text
+
+
 def _names_pool(target: str, state: dict[str, Any]) -> bool:
     text = target.strip().lower()
     if lp._is_pool_id(text):
         return text == str(state["poolId"]).lower()
     key = state["poolKey"]
-    if is_native(text) or text == "eth":
-        text = NATIVE_ADDRESS
-    return text in (str(key["currency0"]).lower(), str(key["currency1"]).lower())
+    return _currency(text) in (str(key["currency0"]).lower(), str(key["currency1"]).lower())
 
 
 def _fit_balances(

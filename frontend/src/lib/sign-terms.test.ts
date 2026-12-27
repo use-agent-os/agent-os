@@ -1046,6 +1046,54 @@ describe('sign-terms', () => {
       )
     })
 
+    it('a deposit that pins its pool says so instead of leaving the pool to the gateway', () => {
+      const P = `0x${'5E'.repeat(32)}`
+      const id = P.toLowerCase()
+      const add = { chainId: 8453, token: T, usd: 100, range: 'pct:15', wallet: A }
+      expect(lines('trading.lp.add', { ...add, poolId: P })).toEqual([
+        'Open a liquidity position on chain 8453',
+        `Token: ${T}`,
+        `Pool: ${id} (pinned: the deposit goes into this pool, or the gateway refuses it)`,
+        "Paired with: the pinned pool's other token (the order names it by address before anything moves)",
+        "Fee tier: the pinned pool's own",
+        'Deposit: about $100 in total, across both tokens',
+        'Range: 15% either side of the price when it is sent',
+        `From wallet: ${A}`,
+        'This creates an order. Nothing moves until that order is approved.',
+      ])
+      expect(lines('trading.lp.add', { ...add, poolId: P })?.join('\n')).not.toContain('NOT NAMED')
+      // A quote and a fee tier named beside it are still shown as written.
+      const both = lines('trading.lp.add', { ...add, poolId: P, quote: A, feePct: 500 })
+      expect(both).toContain(`Paired with: ${A}`)
+      expect(both).toContain('Fee tier: 0.05% (500 in the pool\'s units; written as "500")')
+      expect(both?.join('\n')).not.toContain('NOT NAMED')
+      // Not a whole pool id, or an id with no token beside it: shown value by value.
+      for (const poolId of [
+        P.slice(0, -2),
+        `${P}ab`,
+        `0x${'zz'.repeat(32)}`,
+        P.slice(2),
+        `${P}\n`,
+        T,
+        'WETH/USDC',
+        7,
+      ])
+        expect(lines('trading.lp.add', { ...add, poolId }), String(poolId)).toBeNull()
+      expect(lines('trading.lp.add', { ...add, token: undefined, poolId: P })).toBeNull()
+      // Into a position that exists, the id is one more thing the gateway holds it to.
+      const top = { chainId: 8453, toPosition: '77', usd: 250, wallet: A, poolId: P }
+      expect(lines('trading.lp.add', top)).toEqual([
+        'Add to the liquidity position #77 on chain 8453',
+        `Pool id: ${id} (the gateway refuses this if the position is not in that pool)`,
+        'Deposit: about $250 in total, across both tokens',
+        `From wallet: ${A}`,
+        'This creates an order. Nothing moves until that order is approved.',
+      ])
+      expect(lines('trading.lp.add', { ...top, token: T })).toContain(
+        `Pool id: ${id} (the gateway refuses this if the position is not in that pool)`,
+      )
+    })
+
     it('adding to a position names it, and says whose wallet pays when none is named', () => {
       const waits = 'This creates an order. Nothing moves until that order is approved.'
       const top = { chainId: 8453, toPosition: '77', usd: 250 }

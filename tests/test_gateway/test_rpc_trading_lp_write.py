@@ -234,6 +234,57 @@ async def test_add_takes_a_pair_and_a_fee_tier(
     assert res.ok is False and res.error.code == "trading.invalid"
 
 
+async def test_add_pins_the_pool_it_names_or_refuses(
+    ctx: RpcContext,  # noqa: F811
+    stack: dict[str, Any],  # noqa: F811
+) -> None:
+    """``poolId`` beside a token is that pool, never the one ranking would pick (#4254)."""
+    ready = await _lp_ready(ctx, stack)
+    world = ready["world"]
+    v4 = lp.unilp().v4_pool
+    plain = str(v4.compute_pool_id(weth_usdc_key())).lower()
+    # The same token, quote and fee tier behind a hook, and deeper.
+    twin_key = dict(v4.normalize_pool_key({**weth_usdc_key(), "hooks": "0x" + "b4" * 20}))
+    twin = world.add_pool(twin_key, tick=world.pools[plain].tick)
+    world.add_position(twin, 7_100, twin.tick - 1_000, twin.tick + 1_000, 10**18, "0x" + "0d" * 20)
+    world.logs_refused = False
+    base = {"chainId": 8453, "token": WETH, "quote": USDC, "feePct": "0.05", "usd": 20}
+
+    res = await call("trading.lp.add", base, ctx)
+    assert res.ok, res.error
+    assert res.payload["order"]["plan"]["pool"]["poolId"] == twin.pool_id
+    for name in ("token", "target"):
+        params = {k: v for k, v in base.items() if k != "token"}
+        res = await call("trading.lp.add", {**params, name: WETH, "poolId": plain}, ctx)
+        assert res.ok, res.error
+        order = res.payload["order"]
+        assert order["plan"]["pool"]["poolId"] == plain and order["plan"]["pool"]["hook"] is None
+        assert order["status"] == "awaiting_approval"
+        # What the approval is bound to names that pool.
+        assert f'"poolId":"{plain}"' in order["approval"]["canonical"]
+    # Alone it is still another name for the target, as before.
+    res = await call("trading.lp.add", {"chainId": 8453, "poolId": plain, "usd": 20}, ctx)
+    assert res.ok, res.error
+    assert res.payload["order"]["plan"]["pool"]["poolId"] == plain
+
+    before = len(stack["service"].list_orders()["orders"])
+    eth_pool = next(p for p in world.pools if p not in (plain, twin.pool_id))
+    for params, code in [
+        ({"poolId": "0x" + "ab" * 32}, "trading.lp.pool_key_unknown"),  # no such pool
+        ({"poolId": eth_pool}, "trading.invalid"),  # does not hold the token
+        ({"poolId": plain, "feePct": "0.3"}, "trading.invalid"),  # another fee tier
+        ({"poolId": plain, "quote": "0x" + "00" * 20}, "trading.invalid"),  # another quote
+        ({"poolId": plain[:-2]}, "INVALID_REQUEST"),  # not a pool id
+        ({"poolId": WETH}, "INVALID_REQUEST"),
+        ({"poolId": "WETH/USDC"}, "INVALID_REQUEST"),
+        ({"poolId": 7}, "INVALID_REQUEST"),
+    ]:
+        res = await call("trading.lp.add", {**base, **params}, ctx)
+        assert res.ok is False, params
+        assert res.error.code == code, (params, res.error)
+    assert len(stack["service"].list_orders()["orders"]) == before
+
+
 async def test_collecting_nothing_needs_allow_empty(
     ctx: RpcContext,  # noqa: F811
     stack: dict[str, Any],  # noqa: F811

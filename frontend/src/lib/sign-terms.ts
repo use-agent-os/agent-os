@@ -1496,11 +1496,24 @@ function lpFee(value: unknown): string | null {
   return `${exactNumber(fee / 10_000)}% (${fee} in the pool's units; written as ${JSON.stringify(text(String(value), 20))})`
 }
 
+/** A Uniswap V4 pool id, whole: the 32-byte hash of the pool's key. */
+const LP_POOL_ID = /^0x[0-9a-fA-F]{64}$/
+
 /** A deposit into a liquidity position: a new one, or one that exists. */
 function lpAddLines(params: Row, used: Set<string>): string[] | null {
   if (chain(params.chainId) === '?') return null
   used.add('chainId')
   const lines: string[] = []
+  // A pool id beside the token pins the pool (`lp_write._pick_pool`): the
+  // gateway deposits into that pool or refuses. Alone it would be another
+  // name for the token, which the gateway does not take in a signed request.
+  let pinned: string | null = null
+  if (given(params.poolId)) {
+    if (typeof params.poolId !== 'string' || !LP_POOL_ID.test(params.poolId)) return null
+    if (!given(params.token) && !given(params.toPosition)) return null
+    used.add('poolId')
+    pinned = params.poolId.toLowerCase()
+  }
   if (given(params.toPosition)) {
     const position = positionId(params.toPosition)
     if (!position) return null
@@ -1513,12 +1526,20 @@ function lpAddLines(params: Row, used: Set<string>): string[] | null {
     const own = (value: string): string =>
       value.toLowerCase() === NATIVE ? token(value) : addr(value)
     lines.push(`Token: ${own(params.token)}`)
+    if (pinned && !given(params.toPosition))
+      lines.push(
+        `Pool: ${pinned} (pinned: the deposit goes into this pool, or the gateway refuses it)`,
+      )
     if (given(params.quote)) {
       if (typeof params.quote !== 'string' || !ADDRESS.test(params.quote)) return null
       used.add('quote')
       lines.push(`Paired with: ${own(params.quote)}`)
     } else if (!given(params.toPosition))
-      lines.push('Paired with: NOT NAMED (the gateway picks the pool, and with it the other token)')
+      lines.push(
+        pinned
+          ? "Paired with: the pinned pool's other token (the order names it by address before anything moves)"
+          : 'Paired with: NOT NAMED (the gateway picks the pool, and with it the other token)',
+      )
     // A position has its pool already (`lp_write.plan_add`): nothing is
     // picked, and a token named here only has to be one of that pool's two.
     if (given(params.toPosition))
@@ -1526,13 +1547,19 @@ function lpAddLines(params: Row, used: Set<string>): string[] | null {
         "Pool: the position's own (the gateway refuses this if a token named here is not one of its two)",
       )
   } else if (!given(params.toPosition)) return null
+  if (pinned && given(params.toPosition))
+    lines.push(`Pool id: ${pinned} (the gateway refuses this if the position is not in that pool)`)
   if (given(params.feePct)) {
     const fee = lpFee(params.feePct)
     if (!fee) return null
     used.add('feePct')
     lines.push(`Fee tier: ${fee}`)
   } else if (!given(params.toPosition))
-    lines.push('Fee tier: NOT NAMED (the gateway picks the pool)')
+    lines.push(
+      pinned
+        ? "Fee tier: the pinned pool's own"
+        : 'Fee tier: NOT NAMED (the gateway picks the pool)',
+    )
   let sized = false
   if (given(params.usd)) {
     const total = usd(params.usd)
