@@ -531,6 +531,9 @@ the API's route too, unattended, and also records `api` as who asked.
   and the other session tools reach only the turn's own session and the
   sessions it spawned, whatever `[session_access]` says — never the
   operator's chats, an owner DM, a channel or another agent's sessions.
+  `session_search` and the transcript hits of
+  `memory_search(source="sessions")` (or `"all"`) are held to the same
+  sessions.
 - **Subagents** of another agent only where the agent's own
   `subagents.allow_agents` names it; every subagent keeps the same ceiling.
 - **No cron jobs, ACP harnesses, gateway control or node commands.** The

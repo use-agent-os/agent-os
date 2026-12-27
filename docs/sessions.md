@@ -915,7 +915,8 @@ run in place of the turn it interrupted.
 `[session_access]` decides which sessions an agent's session tools reach, and
 which agents may spawn or message each other. One check covers
 `sessions_send`, `sessions_cancel`, `sessions_list`, `sessions_history`, `sessions_yield` (with a
-`session_key`), `session_pin`, `session_search`, the `acp` tool's per-session
+`session_key`), `session_pin`, `session_search`, the transcript hits of
+`memory_search` (`source="sessions"` or `"all"`), the `acp` tool's per-session
 actions and its `sessions` listing, and `cron` jobs bound to a named session
 (`session_target = "session"`), and the `checkpoints.summary` / `checkpoints.diff`
 reads an agent's own connection makes of the sessions it spawned
@@ -958,7 +959,9 @@ allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
   from `sessions_history`, `sessions_yield` and `acp`; `sessions_send` gives
   the same refusal for a missing key as for a hidden one; `sessions_list`,
   `session_search` and `session_pin` leave hidden sessions out (a pin target
-  or prefix only matches visible sessions).
+  or prefix only matches visible sessions), and `memory_search` leaves out
+  the transcript snippets of hidden sessions (curated memory and knowledge
+  base hits are not a session's and stay).
 - Your own CLI and web console are not limited by this section.
   Channel, cron, subagent and other agent callers are, and so is a turn one
   of them queued on a console session with `sessions_send`: the queued turn
@@ -984,13 +987,10 @@ allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
 - The `subagents` tool reaches the caller's direct children in every mode. A
   turn you started yourself, and a subagent in a chain you started, also reach
   the sessions those children started, except under `self`.
-- Not covered: `memory_search(source="sessions")` searches snippets of the
-  calling agent's own sessions (indexed only with
-  `memory.session_source_enabled`), so under `tree` and `self` it can still
-  return text from the agent's other sessions; `cron list/get/runs` show the
+- Not covered: `cron list/get/runs` show the
   agent's jobs, which belong to the agent rather than a session (a job
   already bound to a session the caller cannot reach can still not be
-  updated, toggled, run or removed). Neither reaches another agent. A cron job
+  updated, toggled, run or removed). They do not reach another agent. A cron job
   stored before a policy was set keeps its binding and runs as scheduled;
   the policy gates changing it. `cron` script and elevation grants still go by
   the envelope's caller kind, as before this section existed.

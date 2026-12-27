@@ -325,7 +325,8 @@ class AccessRules:
 
         The one check every session tool shares (``sessions_send``,
         ``sessions_list``, ``sessions_history``, ``sessions_yield``,
-        ``session_pin``; ``session_search``, ``acp`` and ``cron`` through
+        ``session_pin``; ``session_search``, the transcript hits of
+        ``memory_search``, ``acp`` and ``cron`` through
         ``session_access_denial``). The operator's own CLI and web console
         are exempt (not a turn someone else queued on a console session), and
         so is any call under the default settings, which reproduce the behavior
