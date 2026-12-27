@@ -190,9 +190,19 @@ describe('the source', () => {
     vi.unstubAllGlobals()
     expect(copied).toHaveBeenCalledWith(expect.stringContaining('repo = "acme/site"'))
     // Nothing happened yet, so nothing else is listed and nothing is claimed.
-    expect(document.querySelector('main [role="status"][aria-busy]')).toBeNull()
     expect(area('tickets')).toBeNull()
     expect(screen.queryByText('Nothing needs you')).toBeNull()
+  })
+
+  it('does not show lists loading under the setup steps', async () => {
+    const work = new FakeWork()
+    work.status = status({ state: 'off', reason: 'disabled', nextPollAt: null })
+    for (const method of ['work.tickets', 'work.events']) {
+      work.rpc.handle(method, () => new Promise(() => {}))
+    }
+    renderShell('/github', work.rpc)
+    await screen.findByRole('heading', { name: /Let people ask/ })
+    expect(document.querySelector('main [data-slot="skeleton"]')).toBeNull()
   })
 
   it('keeps what happened readable after it was turned off again', async () => {
@@ -245,6 +255,16 @@ describe('what needs you', () => {
     ).toBeTruthy()
   })
 
+  it('says whose loss it was and what came of it', () => {
+    expect(ticketWhy('interrupted').why).toBe(
+      'Its run was cut off three times, so it was not started again',
+    )
+    // The setup may have held it back for the 7 days: not GitHub's doing then.
+    for (const word of ['reply_not_sent', 'delivery_timeout']) {
+      expect(ticketWhy(word).why).toBe('The reply could not be posted for 7 days')
+    }
+  })
+
   it('stays on screen whatever the filter shows', async () => {
     const work = new FakeWork()
     work.tickets = [
@@ -254,6 +274,8 @@ describe('what needs you', () => {
     ]
     await open(work)
     await waitFor(() => expect(listed()).toEqual(['t1', 't2', 't3']))
+    // They are listed above, so the filter does not claim to show all.
+    expect(screen.getByRole('radio', { name: 'All others' })).toBeChecked()
     await userEvent.click(screen.getByRole('radio', { name: 'Stopped' }))
     await waitFor(() => expect(listed()).toEqual(['t1', 't3']))
     await userEvent.click(screen.getByRole('radio', { name: 'Working' }))
