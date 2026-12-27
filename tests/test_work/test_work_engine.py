@@ -343,6 +343,36 @@ async def test_a_reply_whose_answer_was_lost_is_found_again(rig: Rig, hub: FakeG
     assert len(rig.replies()) == 1
 
 
+async def test_a_row_left_from_an_earlier_run_does_not_touch_the_later_one(
+    tmp_path: Path, hub: FakeGitHub
+) -> None:
+    """Posted and recorded, then a crash before the outbox knew; meanwhile the ticket goes on."""
+    path = tmp_path / "sessions.db"
+    first = await Rig(path, hub).open()
+    await first.engine.poll()
+    hub.say(7, ALICE, "@helper-bot one")
+    first.crash_after(first.store, "record_reply")
+    with pytest.raises(Crash):
+        await first.settle()
+    await first.close()
+
+    second = await Rig(path, hub).open()
+    try:
+        hub.say(7, ALICE, "@helper-bot two")
+        await second.engine.poll()
+        await second.engine.run_next()  # the second answer is saved, the first row still pending
+        (ticket,) = await second.tickets()
+        assert (ticket["stage"], ticket["attempt"]) == ("replying", 2)
+        await second.engine.stop(ticket["ticket_id"], by="operator")
+        hub.tick(3600)
+        await second.worker.run_once()
+        hub.tick(3600)
+        assert await second.outbox.due() == []
+        assert len(second.replies()) == 1
+    finally:
+        await second.close()
+
+
 async def test_somebody_else_pasting_the_marker_does_not_suppress_the_reply(
     rig: Rig, hub: FakeGitHub
 ) -> None:

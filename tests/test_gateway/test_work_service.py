@@ -234,7 +234,8 @@ class Gateway:
                 await self.during()
             for part in self.say:
                 yield part if not isinstance(part, str) else TextDeltaEvent(text=part)
-            yield DoneEvent(text="".join(p for p in self.say if isinstance(p, str)))
+            if not isinstance(self.say[-1], DoneEvent):
+                yield DoneEvent(text="".join(p for p in self.say if isinstance(p, str)))
 
         async def _emit(*_args: Any) -> None:
             return None
@@ -410,6 +411,44 @@ async def test_a_restart_during_a_run_answers_once(tmp_path: Path) -> None:
         assert len(second.replies()) == 1
     finally:
         await second.close()
+
+
+async def test_a_runtime_that_takes_no_turns_is_asked_again_after_a_pause(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No busy loop, no try counted, and no copy of the message left in the session."""
+    from agentos.gateway.task_runtime import TaskRuntimeNotAdmittingError
+
+    real, asked = gateway.runtime.enqueue, 0
+
+    async def _refuse(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal asked
+        asked += 1
+        raise TaskRuntimeNotAdmittingError
+
+    monkeypatch.setattr(gateway.runtime, "enqueue", _refuse)
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    await gateway.service.poll_once()
+    loop = asyncio.create_task(gateway.service._run_loop())
+    for _ in range(200):
+        await asyncio.sleep(0.001)
+    loop.cancel()
+    await asyncio.gather(loop, return_exceptions=True)
+    assert asked == 1
+    (ticket,) = await gateway.tickets()
+    assert (ticket["stage"], ticket["tries"]) == ("queued", 0)
+    assert await gateway.sessions.read_recent_transcript(ticket["session_key"], 10) == []
+
+    monkeypatch.setattr(gateway.runtime, "enqueue", real)
+    await gateway.settle()
+    assert len(gateway.replies()) == 1
+
+
+async def test_an_answer_that_was_not_streamed_is_posted_too(gateway: Gateway) -> None:
+    gateway.say = [DoneEvent(text="All of it at once, at the end of the turn.")]
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    await gateway.settle()
+    assert gateway.replies() == ["All of it at once, at the end of the turn."]
 
 
 def test_turn_recovery_leaves_ticket_runs_to_the_ticket() -> None:

@@ -347,6 +347,9 @@ class Engine:
         ticket = await self._store.ticket(ticket_id)
         if ticket is None:
             return await report(None)
+        # What is dropped below is this row's reply. After a crash the ticket may
+        # already be at a later run, whose own reply must not go with it.
+        ticket = {**ticket, "attempt": attempt}
         if ticket["ended_at_ms"] is not None:
             return await self._outbox.drop(ticket, reason=STOPPED_REASON)
         if ticket["repo"].lower() != self.settings.repo.lower():

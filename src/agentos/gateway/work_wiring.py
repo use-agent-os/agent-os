@@ -176,6 +176,8 @@ class _TurnText:
 
     def __init__(self) -> None:
         self.parts: list[str] = [""]
+        #: The whole text as the turn's end reports it, for a provider that streams none.
+        self.whole = ""
 
     async def __call__(self, event: Any) -> None:
         kind = getattr(event, "kind", None)
@@ -183,11 +185,13 @@ class _TurnText:
             self.parts[-1] += str(event.text)
         elif kind == "tool_use_start" and self.parts[-1]:
             self.parts.append("")
+        elif kind == "done":
+            self.whole = str(event.text or "")
 
     def answer(self) -> str:
         from agentos.chat.display_text import strip_assistant_text
 
-        return strip_assistant_text(final_answer(self.parts))
+        return strip_assistant_text(final_answer(self.parts) or self.whole)
 
 
 def _printable(name: str) -> str:
@@ -455,10 +459,15 @@ class WorkService:
                 if not await self.engine.run_next():
                     break
         except NotStartedError:
-            return NOT_STARTED_RETRY_S
+            pause = NOT_STARTED_RETRY_S
         except Exception:  # noqa: BLE001 - the ticket keeps its state; look again later
             log.warning("work.run_failed", exc_info=True)
-        return IDLE_CHECK_S
+            pause = IDLE_CHECK_S
+        else:
+            return IDLE_CHECK_S
+        # The attempt itself reported changes; they must not cut the pause short.
+        self._wake.clear()
+        return pause
 
     def _on_change(self, reason: str) -> None:
         self._changes(reason)
@@ -482,6 +491,7 @@ class WorkService:
 
         agent_id, session_key = ticket["agent_id"], ticket["session_key"]
         text = _TurnText()
+        entry: Any = None
         try:
             listing = await asyncio.to_thread(clone_listing, self._workspace(agent_id))
             message = ticket_message(ticket, events, fence=wrap_untrusted_boundary, listing=listing)
@@ -507,6 +517,8 @@ class WorkService:
                 idempotency_key=f"{ticket['ticket_id']}:{ticket['attempt']}",
             )
         except (TaskRuntimeNotAdmittingError, TaskQueueFullError) as exc:
+            if entry is not None:
+                await self._sessions.remove_message(session_key, entry.message_id)
             raise NotStartedError(type(exc).__name__) from exc
         except Exception:  # noqa: BLE001 - recorded on the ticket
             log.warning("work.turn_not_started", ticket_id=ticket["ticket_id"], exc_info=True)
