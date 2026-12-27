@@ -217,6 +217,17 @@ async def test_both_tools_dispatch(tmp_path: Path, sandbox_off: None) -> None:
         assert not result.is_error and want in result.content, (name, result.content)
 
 
+async def test_the_agents_own_notes_are_readable_as_the_guide_warns(
+    tmp_path: Path, sandbox_off: None
+) -> None:
+    """docs/github-work.md: everything in the agent's workspace can end up in public."""
+    (tmp_path / "ws" / "USER.md").write_text("a private note\n", encoding="utf-8")
+    config = _config(tmp_path, {})
+    _offered, handler = _tools(config, await _ticket_context(config))
+    call = ToolCall(tool_use_id="c1", tool_name="read_file", arguments={"path": "USER.md"})
+    assert "a private note" in (await handler(call)).content
+
+
 async def test_neither_tool_reads_outside_the_agents_workspace(
     tmp_path: Path, sandbox_off: None
 ) -> None:

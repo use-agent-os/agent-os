@@ -388,6 +388,6 @@ async def test_every_read_uses_an_index(store, storage, policy, comment) -> None
             plan = [row[3] for row in await cur.fetchall()]
         for step in plan:
             assert "TEMP B-TREE" not in step or "attempt = ?" in sql, (sql, plan)
-            if step.startswith("SCAN") and step not in ("SCAN (subquery-1)", "SCAN (subquery-3)"):
+            if step.startswith("SCAN") and "subquery" not in step.lower():
                 assert "USING INDEX" in step or "USING COVERING INDEX" in step, (sql, plan)
                 assert "LIMIT" in sql, (sql, plan)

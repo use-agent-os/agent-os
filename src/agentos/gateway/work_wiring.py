@@ -369,6 +369,7 @@ class WorkService:
         self._tasks: list[asyncio.Task[None]] = []
         self._next_poll_ms: int | None = None
         self._last_hold: str | None = None
+        self._failing = False
 
     # ── loops ────────────────────────────────────────────────────────────────
 
@@ -422,12 +423,15 @@ class WorkService:
         except Exception as exc:  # noqa: BLE001 - the source must never take the gateway down
             log.warning("work.poll_failed", exc_info=True)
             return await self._failed(f"internal: {type(exc).__name__}")
-        self._changes("source")
+        if self._failing:
+            self._failing = False
+            self._changes("source")
         self._wake.set()
         return self.poll_seconds
 
     async def _failed(self, error: str) -> float:
         failures = 1
+        self._failing = True
         try:
             failures = await self.store.note_failure(SOURCE, now_ms=self._clock(), error=error)
         except Exception:  # noqa: BLE001 - the database may be what failed

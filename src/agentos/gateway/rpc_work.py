@@ -62,7 +62,7 @@ def _limit(params: dict[str, Any]) -> int:
         return DEFAULT_LIMIT
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_LIMIT:
         raise ValueError(f"params.limit is between 1 and {MAX_LIMIT}")
-    return value
+    return int(value)
 
 
 def _cursor(params: dict[str, Any]) -> tuple[int, int] | None:

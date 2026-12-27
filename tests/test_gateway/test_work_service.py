@@ -682,14 +682,41 @@ async def test_a_stop_cancels_the_running_turn(gateway: Gateway) -> None:
     assert (await gateway.tickets())[0]["stage"] == "stopped" and gateway.replies() == []
 
 
-async def test_the_event_carries_reason_words_only(gateway: Gateway) -> None:
-    await asyncio.sleep(0.3)
+@pytest.fixture
+def sent(gateway: Gateway, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Any]:
+    """``await sent()``: let a burst of changes go out, without waiting for the clock."""
+    monkeypatch.setattr(work_wiring, "DEBOUNCE_S", 0.0)
+    gateway.service._changes.close()
+
+    async def _sent() -> None:
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    return _sent
+
+
+async def test_the_event_carries_reason_words_only(gateway: Gateway, sent: Any) -> None:
     gateway.frames.clear()
     gateway.hub.say(7, ALICE, "@helper-bot secret words")
     await gateway.settle()
-    await asyncio.sleep(0.3)
+    await sent()
     assert gateway.frames
     for name, payload in gateway.frames:
         assert name == "work.changed" and set(payload) == {"reasons"}
         assert set(payload["reasons"]) <= {"source", "events", "tickets"}
     assert "tickets" in json.dumps(gateway.frames)
+
+
+async def test_a_quiet_read_sends_no_event_and_a_change_of_state_does(
+    gateway: Gateway, sent: Any
+) -> None:
+    await sent()
+    gateway.frames.clear()
+    await gateway.service.poll_once()
+    await sent()
+    assert gateway.frames == []
+    for answer in ((1, b"", b"gh: Bad Gateway (HTTP 502)"), None):
+        gateway.hub.before = lambda _args, answer=answer: answer
+        await gateway.service.poll_once()
+        await sent()
+        assert gateway.frames.pop() == ("work.changed", {"reasons": ["source"]})
