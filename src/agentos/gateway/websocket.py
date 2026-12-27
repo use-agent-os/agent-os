@@ -1140,11 +1140,13 @@ async def handle_ws_connection(
     # Acted on here, with this connection registered and nothing awaited since:
     # a device that stopped standing while hello-ok was on its way does not
     # keep the connection it proved, and an integrity alert raised now
-    # reaches this connection too.
+    # reaches this connection too. So does one raised before it connected,
+    # while the registry is still tampered: the first notice may have had no
+    # console to go to.
     from agentos.gateway.devices import devices_required
 
     if devices_required(config):
-        settle_devices()
+        settle_devices(conn)
     client = conn.client_info
     log.info(
         "ws.authenticated",
@@ -1869,7 +1871,7 @@ async def _end_device_connection(
             await conn.close(code=WS_CLOSE_POLICY_VIOLATION, reason=reason)
 
 
-def settle_devices() -> None:
+def settle_devices(newcomer: WsConnection | None = None) -> None:
     """Act on what the paired-devices registry knows now. Never waits on a peer.
 
     Asks the registry (a provisional one checks its seal when the vault is
@@ -1881,6 +1883,12 @@ def settle_devices() -> None:
     alert, the one time there is one, as its last frame; the other Control
     connections get it as a broadcast. The sockets are closed afterwards in
     background tasks no caller awaits.
+
+    The alert is taken once, and with no console connected it reaches nobody.
+    So *newcomer*, a connection whose handshake just completed, is sent it
+    again while the registry is tampered: only if that broadcast would reach
+    it, only when this call raised no alert of its own, and never when it is
+    one of the connections ended here. No other connection hears it twice.
 
     A connection that only *also* named a device keeps what its own proof
     gives it: the desktop app's spawn secret, or an agent binding (which
@@ -1933,6 +1941,12 @@ def settle_devices() -> None:
         for conn in _registry.control_audience():
             if not conn.post_event("trading.integrity.alert", alert):
                 _in_background(conn.send_event("trading.integrity.alert", alert))
+    elif newcomer is not None and not newcomer._cut_off:
+        standing_alert = devices.standing_alert()
+        audience = _registry.control_audience()
+        if standing_alert is not None and any(conn is newcomer for conn in audience):
+            if not newcomer.post_event("trading.integrity.alert", standing_alert):
+                _in_background(newcomer.send_event("trading.integrity.alert", standing_alert))
     reason = "paired devices failed their integrity check" if tampered else "device revoked"
     for conn, last in ending:
         _in_background(_end_device_connection(conn, reason, last))

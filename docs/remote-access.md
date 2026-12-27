@@ -357,6 +357,10 @@ reaches the gateway only from a paired device still learns why, and the
 socket then closes with code 1008 and the reason "paired devices failed their
 integrity check". A connection on the gateway's machine whose own proof is not
 the device (the desktop app) stays open and gets the alert like any console.
+The alert is broadcast once, when the gateway sees the mismatch. A console
+that connects later, while the file still fails the check, is sent the same
+alert once when it connects, so an owner who had no console open at that
+moment is still told. Consoles already connected do not hear it again.
 Settings › Paired devices, `devices.list` and `agentos devices list` keep
 showing the failed check after the alert. No unlock, handshake or call waits
 for a device's socket to finish closing. The file holds public keys and a MAC,
