@@ -36,7 +36,8 @@ of the first recorded call, or that the figures are lifetime session totals
 (the `usage.cost` answer carries the same as `source`, `records` or
 `session_totals`, and `recordedSince`, epoch milliseconds or `null`). A read
 of `usage.db` that fails is an error (`usage.history_unavailable`), never the
-lifetime totals.
+lifetime totals, unless the file is corrupt: that file is
+[moved aside](#usage-per-day) and the report starts over.
 
 An agent's shell presents its agent token, so `agentos cost` there reports
 that agent's own usage only; asking for another agent, or for a session key
@@ -77,6 +78,14 @@ that the oldest is dropped, with a warning. A graceful stop writes what is
 waiting, for up to 5 seconds, and logs any rows it could not write. The
 history is kept indefinitely and is not removed when a session is deleted;
 a day with no records, including one where writes failed, shows as zero.
+
+If SQLite reports `usage.db` as corrupt ("file is not a database" or
+"database disk image is malformed"), the gateway renames it to
+`usage.db.corrupt-<UTC time>` in the same directory, starts an empty
+`usage.db` and logs one warning, `usage_tracker.corrupt_db_moved_aside`, with
+the new name. Nothing is deleted. Reports then start over from the next
+recorded call, as on a new install. A locked, missing or unreadable file is
+never renamed, and a rename that fails leaves the file in place.
 
 The web console's Home ("today") and Usage pages (the 7, 14 and 30 day ranges)
 read these records through the `usage.daily` RPC:
