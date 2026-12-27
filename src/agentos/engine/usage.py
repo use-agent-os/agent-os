@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -611,6 +612,70 @@ _AGENT_KEY_SQL = f"COALESCE(NULLIF(TRIM(agent_id), ''), '{UNATTRIBUTED_AGENT_ID}
 """One group key for a missing, empty or blank ``agent_id``."""
 
 
+_SQLITE_CORRUPT_CODES = frozenset({11, 26})
+"""``SQLITE_CORRUPT`` and ``SQLITE_NOTADB``: the file itself is damaged.
+
+Extended result codes keep the primary code in the low byte, so callers mask
+before comparing. Locked/busy (5/6) and unopenable files are deliberately
+absent: those are transient or setup errors, and moving the file aside for
+them would strand a healthy history.
+"""
+
+_CORRUPT_DB_MESSAGES = (
+    "file is not a database",
+    "database disk image is malformed",
+    "database file is corrupt",
+)
+
+
+def _is_corrupt_db_error(error: BaseException) -> bool:
+    """True when ``error`` says the database file itself is damaged."""
+    code = getattr(error, "sqlite_errorcode", None)
+    if isinstance(code, int) and (code & 0xFF) in _SQLITE_CORRUPT_CODES:
+        return True
+    message = str(error).lower()
+    return any(fragment in message for fragment in _CORRUPT_DB_MESSAGES)
+
+
+class _CorruptUsageDbError(Exception):
+    """The init probe found damage SQLite reported without raising."""
+
+
+def _corrupt_quarantine_path(path: Path, stamp: str) -> Path:
+    """Where a corrupt ``path`` is moved aside to, beside the original.
+
+    Built with ``with_name`` so the separator is the host's own; the
+    timestamp keeps repeat incidents from overwriting an earlier quarantine.
+    """
+    return path.with_name(f"{path.name}.corrupt-{stamp}")
+
+
+def _quarantine_corrupt_db(path: Path) -> Path:
+    """Move a corrupt database and its WAL sidecars aside; return the new path.
+
+    Nothing is deleted: the bytes stay recoverable under the quarantine
+    name (``<name>.corrupt-<stamp>``, sidecars as ``<that>-wal``/``-shm``).
+    Sidecars move first, so a failure there leaves the original file exactly
+    as it was; a failure moving the main file after them still preserves
+    every byte, just split across the two names. The caller must have closed
+    every connection first -- Windows refuses to rename an open file.
+    """
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    target = _corrupt_quarantine_path(path, stamp)
+    attempt = 1
+    while any(
+        candidate.exists() for candidate in (target, Path(f"{target}-wal"), Path(f"{target}-shm"))
+    ):
+        attempt += 1
+        target = _corrupt_quarantine_path(path, f"{stamp}-{attempt}")
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{path}{suffix}")
+        if sidecar.exists():
+            sidecar.rename(Path(f"{target}{suffix}"))
+    path.rename(target)
+    return target
+
+
 _global_usage_tracker: UsageTracker | None = None
 
 
@@ -744,10 +809,76 @@ class UsageTracker:
             conn.close()
 
     def _init_db(self) -> None:
+        """Probe the history file, quarantine it if corrupt, ensure the schema.
+
+        A corrupt ``usage.db`` used to degrade forever: daily reports errored
+        and every write batch logged a warning until a human deleted the
+        file. Now init detects the damage, moves the file (and its WAL
+        sidecars) aside untouched, starts a fresh one, and says so once.
+        Only corruption-class damage is quarantined -- a locked or
+        unopenable file is logged and left exactly where it is. Detection
+        is init-time only; a file damaged mid-run keeps today's degraded
+        behaviour until the next start.
+        """
         if not self._db_path:
             return
+        try:
+            self._probe_and_create_db()
+        except Exception as e:
+            if not isinstance(e, _CorruptUsageDbError) and not _is_corrupt_db_error(e):
+                log.warning("usage_tracker.db_init_failed", error=str(e))
+                return
+            try:
+                quarantined = _quarantine_corrupt_db(Path(self._db_path))
+            except OSError as move_error:
+                # Still corrupt and now also unmovable (permissions, another
+                # process holding it on Windows): degrade as before rather
+                # than delete anything.
+                log.warning(
+                    "usage_tracker.db_quarantine_failed",
+                    path=self._db_path,
+                    error=str(e),
+                    quarantine_error=str(move_error),
+                )
+                return
+            log.warning(
+                "usage_tracker.db_corrupt_quarantined",
+                path=self._db_path,
+                quarantine_path=str(quarantined),
+                error=str(e),
+            )
+            try:
+                self._probe_and_create_db()
+            except Exception as retry_error:
+                log.warning("usage_tracker.db_init_failed", error=str(retry_error))
+
+    def _probe_and_create_db(self) -> None:
+        """``quick_check`` the history file, then ensure its schema exists.
+
+        ``quick_check(1)`` stops at the first sign of damage; a garbage or
+        truncated file raises a corruption-class ``DatabaseError`` instead.
+        The connection is closed on every path so the caller can rename the
+        file (Windows will not rename an open one).
+
+        The header is checked before SQLite opens the file at all: opening
+        a non-database makes SQLite discard its ``-wal``/``-shm`` sidecars,
+        and quarantining is supposed to preserve every byte.
+        """
+        if not self._db_path:
+            return
+        try:
+            with open(self._db_path, "rb") as handle:
+                header = handle.read(16)
+        except FileNotFoundError:
+            header = b""
+        if header and header != b"SQLite format 3\x00":
+            raise _CorruptUsageDbError("file is not a database (bad header)")
         conn = sqlite3.connect(self._db_path)
         try:
+            rows = conn.execute("PRAGMA quick_check(1)").fetchall()
+            if rows != [("ok",)]:
+                detail = str(rows[0][0]) if rows else "quick_check returned no result"
+                raise _CorruptUsageDbError(detail)
             with conn:
                 conn.execute(
                     """
@@ -774,8 +905,6 @@ class UsageTracker:
                     "CREATE INDEX IF NOT EXISTS idx_usage_records_created_at "
                     "ON usage_records (created_at)"
                 )
-        except Exception as e:
-            log.warning("usage_tracker.db_init_failed", error=str(e))
         finally:
             conn.close()
 

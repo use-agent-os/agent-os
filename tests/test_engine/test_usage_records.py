@@ -589,3 +589,128 @@ def test_recorded_since_is_the_first_row_and_raises_on_an_unreadable_file(
     db.write_bytes(b"not a database" * 100)
     with pytest.raises(sqlite3.DatabaseError):
         tracker.recorded_since()
+
+
+def test_a_corrupt_usage_db_is_quarantined_at_init_and_replaced(
+    tmp_path: Path,
+) -> None:
+    """Item 5 of #4163: detect it, move it aside, start fresh, say so once.
+
+    The corrupt bytes (and the WAL sidecars) are preserved under the
+    quarantine name -- moved, never deleted -- and the fresh file answers
+    writes and reads instead of erroring on every batch.
+    """
+    import structlog.testing
+
+    db = tmp_path / "usage.db"
+    garbage = b"not a database" * 100
+    db.write_bytes(garbage)
+    Path(f"{db}-wal").write_bytes(b"wal-bytes")
+    Path(f"{db}-shm").write_bytes(b"shm-bytes")
+
+    with structlog.testing.capture_logs() as logs:
+        tracker = UsageTracker(db_path=str(db))
+
+    quarantined = sorted(tmp_path.glob("usage.db.corrupt-*"))
+    assert len(quarantined) == 3  # the db plus its -wal and -shm sidecars
+    main = [p for p in quarantined if not p.name.endswith(("-wal", "-shm"))]
+    assert len(main) == 1
+    assert main[0].read_bytes() == garbage
+    assert Path(f"{main[0]}-wal").read_bytes() == b"wal-bytes"
+    assert Path(f"{main[0]}-shm").read_bytes() == b"shm-bytes"
+
+    said = [entry for entry in logs if entry["event"] == "usage_tracker.db_corrupt_quarantined"]
+    assert len(said) == 1
+    assert said[0]["log_level"] == "warning"
+    assert said[0]["quarantine_path"] == str(main[0])
+
+    # The fresh file takes rows and answers the reads that used to fail.
+    _add(tracker)
+    assert tracker.flush_records()
+    assert _count(db) == 1
+    assert tracker.recorded_since() is not None
+    assert [row["sessionKey"] for row in tracker.query_usage()] == [SESSION]
+    today = datetime.now(UTC).date()
+    daily = tracker.daily_usage(start=today, end=today, tz=UTC)
+    assert daily is not None and daily["totals"]["modelCalls"] == 1
+
+    # A second init over the healthy fresh file quarantines nothing more.
+    UsageTracker(db_path=str(db))
+    assert sorted(tmp_path.glob("usage.db.corrupt-*")) == quarantined
+
+
+def test_a_truncated_usage_db_is_quarantined_at_init(tmp_path: Path) -> None:
+    """Valid header, damaged interior: the probe, not the header, catches it."""
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    for _ in range(50):
+        _add(tracker)
+    assert tracker.flush_records()
+    assert tracker.close()
+    truncated = db.read_bytes()[: db.stat().st_size // 2]
+    db.write_bytes(truncated)
+
+    tracker = UsageTracker(db_path=str(db))
+
+    quarantined = list(tmp_path.glob("usage.db.corrupt-*"))
+    assert len(quarantined) == 1
+    assert quarantined[0].read_bytes() == truncated
+    assert tracker.recorded_since() is None  # fresh file, empty history
+    _add(tracker)
+    assert tracker.flush_records()
+    assert _count(db) == 1
+
+
+def test_a_healthy_usage_db_is_left_alone_at_init(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    _add(tracker)
+    assert tracker.flush_records()
+
+    UsageTracker(db_path=str(db))
+
+    assert _count(db) == 1
+    assert list(tmp_path.glob("usage.db.corrupt-*")) == []
+
+
+def test_an_unopenable_usage_db_path_is_not_moved_aside(tmp_path: Path) -> None:
+    """A directory at the db path is a setup error, not corruption."""
+    db = tmp_path / "usage.db"
+    db.mkdir()
+
+    UsageTracker(db_path=str(db))  # logged and carried on, never raised
+
+    assert db.is_dir()
+    assert list(tmp_path.glob("usage.db.corrupt-*")) == []
+
+
+def test_only_corruption_class_errors_quarantine() -> None:
+    """Locked/busy and unopenable files must never be moved aside."""
+    from agentos.engine.usage import _is_corrupt_db_error
+
+    assert _is_corrupt_db_error(sqlite3.DatabaseError("file is not a database"))
+    assert _is_corrupt_db_error(sqlite3.DatabaseError("database disk image is malformed"))
+    coded = sqlite3.DatabaseError("anything")
+    coded.sqlite_errorcode = 11  # SQLITE_CORRUPT
+    assert _is_corrupt_db_error(coded)
+
+    assert not _is_corrupt_db_error(sqlite3.OperationalError("database is locked"))
+    assert not _is_corrupt_db_error(sqlite3.OperationalError("database table is locked"))
+    assert not _is_corrupt_db_error(sqlite3.OperationalError("unable to open database file"))
+    assert not _is_corrupt_db_error(sqlite3.OperationalError("no such column: created_at"))
+
+
+def test_the_quarantine_name_keeps_windows_separators() -> None:
+    """Path simulation: the quarantine name is built with ``with_name``.
+
+    CI also runs Windows, where a name assembled with a hard-coded ``/``
+    would land in the wrong directory; ``PureWindowsPath`` proves the
+    separator handling locally, though only a real Windows run proves the
+    rename itself.
+    """
+    from pathlib import PureWindowsPath
+
+    from agentos.engine.usage import _corrupt_quarantine_path
+
+    target = _corrupt_quarantine_path(PureWindowsPath("state", "usage.db"), "20261227T000000Z")
+    assert str(target) == "state\\usage.db.corrupt-20261227T000000Z"
