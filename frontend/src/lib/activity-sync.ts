@@ -10,6 +10,7 @@ import {
   type ActivityItemState,
   type ActivityKind,
 } from '@/lib/activity-inbox'
+import { noteRead, noteReadError, onAttentionRefresh } from '@/lib/attention-reads'
 
 const KINDS: readonly ActivityKind[] = ['approval', 'question', 'child', 'cron']
 const STATES: readonly ActivityItemState[] = ['needs_you', 'done', 'failed', 'idle']
@@ -75,6 +76,7 @@ export function loadActivityInbox(rpc: CallRpc): Promise<void> {
   loading = (async () => {
     do {
       again = false
+      const at = Date.now()
       try {
         const answer = await rpc.call<{ items?: unknown; now?: unknown } | null>(
           'activity.inbox',
@@ -85,9 +87,11 @@ export function loadActivityInbox(rpc: CallRpc): Promise<void> {
           .filter((item): item is ActivityItem => item !== null)
         const asOf = Number.isSafeInteger(answer?.now) ? (answer!.now as number) : null
         useActivityInbox.getState().set(items, asOf)
-      } catch {
+        noteRead('activity', at)
+      } catch (error) {
         // An older gateway, or a refusal: nothing to list from here.
         if (!useActivityInbox.getState().loaded) useActivityInbox.getState().set([])
+        noteReadError('activity', at, error)
       }
     } while (again)
   })().finally(() => {
@@ -101,6 +105,7 @@ export function bindActivityInbox(rpc: EventRpc): () => void {
   const offs = [
     rpc.on('_hello', () => void loadActivityInbox(rpc)),
     rpc.on('activity.changed', () => void loadActivityInbox(rpc)),
+    onAttentionRefresh('activity', () => loadActivityInbox(rpc)),
   ]
   return () => {
     for (const off of offs) off()

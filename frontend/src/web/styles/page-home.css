@@ -102,6 +102,7 @@
   .hm-needs-head,
   .hm-needs-label,
   .hm-need,
+  .hm-needs-gap,
   .hm-needs-foot {
     padding-inline: 1rem;
   }
@@ -194,6 +195,7 @@
     .hm-needs-head,
     .hm-needs-label,
     .hm-need,
+    .hm-needs-gap,
     .hm-needs-foot {
       padding-inline: 1.5rem;
     }
@@ -207,6 +209,23 @@
       flex-shrink: 0;
       max-width: 60%;
     }
+  }
+
+  /* What the list above may lack. */
+  .hm-needs-gap {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-top: 0.375rem;
+    padding-block: 0.625rem;
+    border-top: 1px solid var(--border);
+    font-size: var(--text-small);
+  }
+  .hm-needs-gap > svg {
+    flex-shrink: 0;
+    width: 1.125rem;
+    height: 0.875rem;
+    color: var(--warn);
   }
 
   .hm-needs-foot {
@@ -272,16 +291,18 @@
   .hm-health > [data-area='ready'] {
     grid-column: 1 / -1;
   }
+  .hm-health > [data-area='ready'] {
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--border);
+  }
   @container hm-bento (min-width: 38rem) and (max-width: 51.99rem) {
     .hm-health {
       grid-template-columns: 2fr 1fr 1fr;
     }
     .hm-health > [data-area='ready'] {
       grid-column: auto;
-    }
-    .hm-health > .hm-cell {
-      padding-top: 0;
-      border-top: 0;
+      padding-bottom: 0;
+      border-bottom: 0;
     }
   }
   @container hm-bento (min-width: 52rem) {
@@ -297,8 +318,6 @@
   }
   .hm-cell {
     position: relative;
-    padding-top: 0.875rem;
-    border-top: 1px solid var(--border);
   }
   .hm-cell-value,
   .hm-second-figure {
@@ -502,9 +521,10 @@
     display: grid;
     gap: 1rem 2rem;
   }
-  @container hm-bento (min-width: 52rem) {
+  @container hm-bento (min-width: 62rem) {
+    /* The columns of the row below, so both rows share one edge. */
     .hm-pulse {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: 18rem minmax(0, 1fr);
     }
     .hm-pulse > :first-child {
       grid-column: 1 / -1;

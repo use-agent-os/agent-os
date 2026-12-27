@@ -22,8 +22,10 @@ import { formatNumber, t, tPlural } from '@/i18n'
 import '@/i18n/en/webPagesOverview'
 import { useActivityInbox } from '@/lib/activity-inbox'
 import { attentionCount } from '@/lib/attention-inbox'
+import { refreshAttention, useAttentionReads } from '@/lib/attention-reads'
 import { gate, requireConnection } from '@/lib/disabled-reason'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
+import { pendingProposals, useSetupProposals } from '@/lib/setup-proposals-store'
 import { useAttentionInbox } from '@/lib/useAttentionInbox'
 import { cn } from '@/lib/utils'
 import { useConnection } from '@/stores/connection'
@@ -74,10 +76,11 @@ import { Countdown, Ring, UsageBars, usageColumns } from './home-widgets'
 import {
   NEEDS_ROWS,
   NEEDS_ROWS_PHONE,
+  inboxRead,
   needsList,
   needsState,
   openFindings,
-  type NeedsList,
+  unloadedCount,
   type NeedsState,
 } from './needs-you'
 import { NeedsYou } from './NeedsYou'
@@ -197,12 +200,14 @@ function readinessTone(status?: string): OverviewTone {
 /** The header's one pill: what needs the operator first, else the runtime's state. */
 function StatusPill({
   state,
-  list,
+  waiting,
+  review,
   status,
   stale,
 }: {
   state: NeedsState
-  list: NeedsList
+  waiting: number
+  review: number
   status: string | undefined
   /** Offline with figures from before it. */
   stale: boolean
@@ -213,11 +218,11 @@ function StatusPill({
       {label}
     </Badge>
   )
-  if (list.waitingCount > 0) {
-    return pill('warn', tPlural('webPagesOverview.inboxWaiting', list.waitingCount))
+  if (waiting > 0) {
+    return pill('warn', tPlural('webPagesOverview.inboxWaiting', waiting))
   }
-  if (list.reviewCount > 0) {
-    return pill('neutral', tPlural('webPagesOverview.homeNeedsReviewCount', list.reviewCount))
+  if (review > 0) {
+    return pill('neutral', tPlural('webPagesOverview.homeNeedsReviewCount', review))
   }
   switch (state) {
     case 'clear':
@@ -226,6 +231,7 @@ function StatusPill({
       return pill('neutral', t('webPagesOverview.homeStatusChecking'))
     case 'offline':
       return pill('neutral', t('webPagesOverview.homeStatusOffline'))
+    case 'unread':
     case 'failed':
       return pill('neutral', t('webPagesOverview.homeStatusUnknown'))
     default:
@@ -326,7 +332,7 @@ function Tile({
         viewTransition
         aria-label={linkLabel}
         title={linkLabel}
-        className="target -mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full text-text-muted transition-colors duration-[var(--duration-fast)] group-hover:text-accent after:absolute after:inset-0 after:rounded-[inherit] after:content-[''] hover:bg-accent-tint"
+        className="target -mr-1 touch:-mr-3.5 inline-flex size-6 shrink-0 items-center justify-center rounded-full text-text-muted transition-colors duration-[var(--duration-fast)] group-hover:text-accent after:absolute after:inset-0 after:rounded-[inherit] after:content-[''] hover:bg-accent-tint"
       >
         <ArrowUpRight
           aria-hidden
@@ -441,7 +447,7 @@ const FINDINGS_SHOWN = 3
  * a row that leads to the fix. A lone finding also shows its detail, which
  * usually names the fix.
  */
-function FindingList({ findings }: { findings: Finding[] }) {
+function FindingList({ findings, offline }: { findings: Finding[]; offline: boolean }) {
   const shown = findings.slice(0, FINDINGS_SHOWN)
   const more = findings.length - shown.length
   const single = findings.length === 1
@@ -459,7 +465,9 @@ function FindingList({ findings }: { findings: Finding[] }) {
             className="hm-finding group/finding flex min-w-0 items-start gap-2.5 px-3 py-2.5"
           >
             <StatusDot
-              tone={findingGroupKind(finding) === 'action' ? 'danger' : 'warn'}
+              tone={
+                offline ? 'neutral' : findingGroupKind(finding) === 'action' ? 'danger' : 'warn'
+              }
               className="mt-1.5 size-2 shrink-0"
             />
             <span className="min-w-0 flex-1">
@@ -589,7 +597,7 @@ function Readiness({
               </Hint>
             </div>
           </div>
-          {attention.length > 0 ? <FindingList findings={attention} /> : null}
+          {attention.length > 0 ? <FindingList findings={attention} offline={offline} /> : null}
           {needsFix ? (
             <Button asChild size="sm" variant="outline" className="group/fix self-start">
               <Link to="/settings/health" viewTransition>
@@ -850,12 +858,17 @@ export function HomePage() {
   const rpcState = useConnection((s) => s.state)
   const everConnected = useRuntimeSignals((s) => s.everConnected)
   const connectedAt = useRuntimeSignals((s) => s.connectedAt)
-  // The gateway's own list names every waiting approval and question, so it
-  // also catches one the stores behind `items` lack (a failed approvals read
-  // is silent there): that must not read as "all clear".
-  const inboxLoaded = useActivityInbox((s) => s.loaded)
-  const inboxHasMore = useActivityInbox((s) => s.items.some((item) => item.needsInput))
-  const { items } = useAttentionInbox()
+  const versionMismatch = useRuntimeSignals((s) => s.handshake?.kind === 'protocol_mismatch')
+  const reads = useAttentionReads()
+  const activity = useActivityInbox((s) => s.items)
+  const setupWaiting = useSetupProposals((s) => pendingProposals(s.items).length)
+  const { items: current } = useAttentionInbox()
+  // The inbox follows the socket at once, the page after its two-second grace:
+  // through that grace the list stays as it was, so a blip moves nothing.
+  const blip = connection === 'connected' && rpcState !== 'connected'
+  const [held, setHeld] = useState(current)
+  if (!blip && held !== current) setHeld(current)
+  const items = blip ? held : current
   const phone = usePhone()
   const visible = useDocumentVisible()
   const poll = visible ? POLL_MS : false
@@ -934,6 +947,9 @@ export function HomePage() {
   const refreshAll = () => {
     void queryClient.invalidateQueries({ queryKey: ['home'] })
     void sessions.refetch()
+    // What "Needs you" is made of: the runtime's issues and every inbox source.
+    useRuntimeSignals.getState().refresh()
+    refreshAttention()
   }
   const offline = connection !== 'connected'
   const anyData = Boolean(doctor.data || status.data || usage.data || cron.data || sessions.data)
@@ -954,16 +970,21 @@ export function HomePage() {
       : route.data.llm?.model || t('webPagesOverview.homeRouteUnset')
     : null
   const needs = needsList(items, phone ? NEEDS_ROWS_PHONE : NEEDS_ROWS)
+  const inbox = inboxRead(reads, connectedAt)
+  const unloaded = unloadedCount(activity, items, reads, connectedAt)
   const needsNow = needsState({
     rpcState,
     displayed: connection,
     everConnected,
-    settling:
-      (everConnected && !inboxLoaded) || inboxHasMore || doctor.dataUpdatedAt < (connectedAt ?? 0),
+    // The setup list reaches the inbox a render later than its store.
+    inbox: setupWaiting > items.filter((item) => item.kind === 'setup').length ? 'pending' : inbox,
+    doctorCurrent: doctor.dataUpdatedAt >= (connectedAt ?? 0),
     doctor,
     total: needs.waitingCount + needs.reviewCount,
   })
-  const listed = new Set(items.map((item) => item.issue?.findingId ?? '').filter(Boolean))
+  const listed = new Set(
+    [...needs.waiting, ...needs.review].map((item) => item.issue?.findingId ?? '').filter(Boolean),
+  )
   const columns = usageColumns(usageRows)
   const tokensShown = (n: number) => formatNumber(n)
 
@@ -988,7 +1009,8 @@ export function HomePage() {
         badge={
           <StatusPill
             state={needsNow}
-            list={needs}
+            waiting={needs.waitingCount + unloaded}
+            review={needs.reviewCount}
             status={doctor.data?.status}
             stale={offline && anyData}
           />
@@ -1012,6 +1034,9 @@ export function HomePage() {
             total={attentionCount(items)}
             findings={openFindings(doctor.data?.findings).length}
             offline={offline}
+            versionMismatch={versionMismatch}
+            partial={inbox === 'failed'}
+            unloaded={unloaded}
           />
 
           <section aria-labelledby="home-health" data-area="health" className="hm-health">
@@ -1024,7 +1049,7 @@ export function HomePage() {
                 title={refresh.reason ?? t('webPagesOverview.refresh')}
                 disabled={refresh.disabled || refreshing}
                 onClick={refreshAll}
-                className="text-text-muted hover:text-text"
+                className="-mr-1.5 text-text-muted hover:text-text touch:-mr-3.5"
               >
                 <RefreshCw className={refreshing ? 'animate-spin' : undefined} aria-hidden />
               </Button>
@@ -1164,7 +1189,7 @@ export function HomePage() {
               query={usageQuery}
               bodyClassName="gap-4"
             >
-              <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
+              <div className="flex flex-wrap items-baseline gap-x-8 gap-y-2">
                 <div className="min-w-0">
                   <p className="text-stat tabular-nums">
                     <Counted value={shownTokens} render={tokensShown} />{' '}

@@ -40,6 +40,27 @@ describe('loadOnHello', () => {
     expect(load).toHaveBeenCalledTimes(2)
   })
 
+  it('hands a failed load a way to try before the next hello', async () => {
+    const rpc = helloSource()
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new Error('chunk gone'))
+      .mockResolvedValue('module')
+    const ready = vi.fn()
+    const failed = vi.fn<(retry: () => void) => void>()
+    loadOnHello(rpc, load, ready, failed)
+
+    rpc.hello({ n: 1 })
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1))
+    const [retry] = failed.mock.calls[0]!
+    retry()
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledWith('module', { n: 1 }))
+    // Done: neither a late retry nor a later hello loads it again.
+    retry()
+    rpc.hello({ n: 2 })
+    expect(load).toHaveBeenCalledTimes(2)
+  })
+
   it('loads once while a load is in flight', async () => {
     const rpc = helloSource()
     let finish: (value: string) => void = () => {}

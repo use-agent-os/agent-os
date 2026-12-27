@@ -6,6 +6,7 @@
  * connection it refuses, lists nothing. Loaded on the first hello, so none of
  * it sits in the initial bundle.
  */
+import { noteRead, noteReadError, onAttentionRefresh } from '@/lib/attention-reads'
 import { pairingRequestId, usePairingRequests, type PairingRequest } from '@/lib/pairing-requests'
 
 function text(value: unknown): string {
@@ -71,12 +72,15 @@ export function loadPairingRequests(rpc: CallRpc): Promise<void> {
   loading = (async () => {
     do {
       again = false
+      const at = Date.now()
       try {
         const answer = await rpc.call('channels.pairing.list', {})
         usePairingRequests.getState().set(parsePairingList(answer))
-      } catch {
+        noteRead('pairing', at)
+      } catch (error) {
         // An older gateway, or a refusal: nothing to list from here.
         if (!usePairingRequests.getState().loaded) usePairingRequests.getState().set([])
+        noteReadError('pairing', at, error)
       }
     } while (again)
   })().finally(() => {
@@ -98,6 +102,7 @@ export function bindPairingRequests(rpc: EventRpc): () => void {
     rpc.on('activity.changed', (payload) => {
       if (mentionsPairing(payload)) void loadPairingRequests(rpc)
     }),
+    onAttentionRefresh('pairing', () => loadPairingRequests(rpc)),
   ]
   return () => {
     for (const off of offs) off()

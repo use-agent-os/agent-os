@@ -78,17 +78,13 @@ function Group({
 
 function InboxLink({ total }: { total: number }) {
   return (
-    <Link
-      to="/inbox"
-      viewTransition
-      aria-label={
-        total > 0 ? tPlural('webPagesOverview.homeNeedsOpenInboxCount', total) : undefined
-      }
-      className="hm-more target group/more"
-    >
-      {t('webPagesOverview.homeNeedsOpenInbox')}
+    <Link to="/inbox" viewTransition className="hm-more target group/more">
+      {t('webPagesOverview.homeNeedsOpenInbox')}{' '}
       {total > 0 ? (
-        <span className="text-text-muted tabular-nums">{formatNumber(total)}</span>
+        <span className="text-text-muted tabular-nums">
+          <span aria-hidden>{formatNumber(total)}</span>
+          <span className="sr-only">{tPlural('webPagesOverview.homeNeedsItems', total)}</span>
+        </span>
       ) : null}
       <ArrowRight aria-hidden />
     </Link>
@@ -132,7 +128,15 @@ function StateLink({ to, children }: { to: string; children: ReactNode }) {
   )
 }
 
-function lineFor(state: Exclude<NeedsState, 'items'>, findings: number, total: number) {
+function lineFor(
+  state: Exclude<NeedsState, 'items'>,
+  {
+    findings,
+    total,
+    unloaded,
+    versionMismatch,
+  }: { findings: number; total: number; unloaded: number; versionMismatch: boolean },
+) {
   const health = (
     <StateLink to="/settings/health">{t('webPagesOverview.homeNeedsHealthLink')}</StateLink>
   )
@@ -162,11 +166,28 @@ function lineFor(state: Exclude<NeedsState, 'items'>, findings: number, total: n
           icon={<CloudOff />}
           title={t('webPagesOverview.homeNeedsOffline')}
           hint={t('webPagesOverview.homeNeedsOfflineHint')}
+          // Between two versions the fix is the Reload in the shell's own notice.
           link={
-            <StateLink to="/settings/gateway">
-              {t('webPagesOverview.homeNeedsOfflineLink')}
-            </StateLink>
+            versionMismatch ? null : (
+              <StateLink to="/settings/gateway">
+                {t('webPagesOverview.homeNeedsOfflineLink')}
+              </StateLink>
+            )
           }
+        />
+      )
+    case 'unread':
+      return (
+        <Line
+          tone="warn"
+          icon={<TriangleAlert />}
+          title={
+            unloaded > 0
+              ? tPlural('webPagesOverview.homeNeedsUnloaded', unloaded)
+              : t('webPagesOverview.homeNeedsFailed')
+          }
+          hint={unloaded > 0 ? undefined : t('webPagesOverview.homeNeedsUnreadHint')}
+          link={<InboxLink total={total} />}
         />
       )
     case 'failed':
@@ -211,6 +232,9 @@ export function NeedsYou({
   total,
   findings,
   offline,
+  versionMismatch,
+  partial,
+  unloaded,
 }: {
   state: NeedsState
   list: NeedsList
@@ -219,6 +243,12 @@ export function NeedsYou({
   /** Doctor findings to fix, for the state that has nothing else to list. */
   findings: number
   offline: boolean
+  /** The gateway refused this console's version. */
+  versionMismatch: boolean
+  /** Part of the inbox could not be read. */
+  partial: boolean
+  /** Requests known to wait that no row shows, because their read failed. */
+  unloaded: number
 }) {
   const title = (
     <h2 id="home-needs" className={state === 'items' ? 'hm-needs-title' : 'sr-only'}>
@@ -235,7 +265,7 @@ export function NeedsYou({
         style={staggerStyle(0)}
       >
         {title}
-        {lineFor(state, findings, total)}
+        {lineFor(state, { findings, total, unloaded, versionMismatch })}
       </section>
     )
   }
@@ -268,6 +298,14 @@ export function NeedsYou({
           items={list.review}
           quiet
         />
+        {partial && !offline ? (
+          <p className="hm-needs-gap">
+            <TriangleAlert aria-hidden />
+            {unloaded > 0
+              ? tPlural('webPagesOverview.homeNeedsUnloaded', unloaded)
+              : t('webPagesOverview.homeNeedsPartial')}
+          </p>
+        ) : null}
         <footer className="hm-needs-foot">
           <p className="min-w-0 flex-1 text-text-muted">{notShown(list)}</p>
           <InboxLink total={total} />

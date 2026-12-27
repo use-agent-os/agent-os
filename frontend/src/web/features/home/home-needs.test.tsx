@@ -10,9 +10,12 @@ import { usePairingRequests } from '@/lib/pairing-requests'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import { useDismissedIssues, useMcpSignIn } from '@/lib/runtime-issues'
 import { normalizeDoctor, useRuntimeSignals } from '@/lib/runtime-signals'
+import { useSetupProposals, type SetupProposal } from '@/lib/setup-proposals-store'
 import { useApprovals, type Approval } from '@/services/approval-monitor'
+import { useTradeApprovals } from '@/lib/trade-approvals'
 import { useConnection } from '@/stores/connection'
 import { NOW, renderShell, resetShellState, shellRpc } from '@/test/web-shell'
+import { order, tradeApproval } from '@/test/web-trading'
 import { needsList, needsState } from './needs-you'
 
 const initialSignals = useRuntimeSignals.getState()
@@ -23,6 +26,8 @@ beforeAll(async () => {
 beforeEach(() => {
   resetShellState()
   usePendingQuestions.getState().reset()
+  useSetupProposals.getState().reset()
+  useTradeApprovals.setState({ items: [] })
   useDismissedIssues.getState().restoreAll()
   useRuntimeSignals.setState(initialSignals, true)
 })
@@ -153,25 +158,13 @@ describe('Home never says "all clear" when it cannot know', () => {
     expect(screen.queryByText(ALL_CLEAR)).toBeNull()
   })
 
-  it('does not say it before the inbox has answered, or when it names what the page lacks', async () => {
-    useRuntimeSignals.setState({ everConnected: true })
-    renderShell('/home', homeRpc())
-    await readinessReady()
-    expect(within(await needs()).getByText('Checking what needs you…')).toBeInTheDocument()
-    // The approvals read failed (silently); the gateway's own list still has one.
-    const pending = child('x', { id: 'approval:exec:a1', kind: 'approval', needsInput: true })
-    act(() => useActivityInbox.getState().set([pending]))
-    expect(screen.queryByText(ALL_CLEAR)).toBeNull()
-    act(() => useActivityInbox.getState().set([]))
-    expect(await within(await needs()).findByText('All clear')).toBeInTheDocument()
-  })
-
   it('needs every condition at once', () => {
     const clear = {
       rpcState: 'connected',
       displayed: 'connected',
       everConnected: true,
-      settling: false,
+      inbox: 'answered',
+      doctorCurrent: true,
       doctor: { data: { status: 'ready', findings: [] }, isPending: false, isError: false },
       total: 0,
     } as const
@@ -181,7 +174,9 @@ describe('Home never says "all clear" when it cannot know', () => {
     expect(needsState({ ...clear, displayed: 'connecting' })).toBe('offline')
     expect(needsState({ ...clear, displayed: 'connecting', everConnected: false })).toBe('checking')
     expect(needsState({ ...clear, displayed: 'disconnected' })).toBe('offline')
-    expect(needsState({ ...clear, settling: true })).toBe('checking')
+    expect(needsState({ ...clear, inbox: 'pending' })).toBe('checking')
+    expect(needsState({ ...clear, inbox: 'failed' })).toBe('unread')
+    expect(needsState({ ...clear, doctorCurrent: false })).toBe('checking')
     expect(needsState({ ...clear, doctor: { ...clear.doctor, isError: true } })).toBe('failed')
     expect(needsState({ ...clear, doctor: { ...clear.doctor, data: {} } })).toBe('failed')
     expect(
@@ -311,7 +306,9 @@ describe('Home rows lead to the fix', () => {
     ])
     expect(within(region).getByText('2 more to review')).toBeInTheDocument()
     const open = linkTo(region, /^Open Inbox/)
-    expect(open).toHaveAccessibleName('Open Inbox, 7 items')
+    // Label in name (WCAG 2.5.3): the visible words are the name's.
+    expect(open).not.toHaveAttribute('aria-label')
+    expect(open).toHaveAccessibleName('Open Inbox 7 items')
     expect(open).toHaveAttribute('href', '/inbox')
     // The same number as the rail's badge.
     expect(screen.getAllByTestId('inbox-badge')[0]).toHaveTextContent('7')
@@ -329,7 +326,7 @@ describe('Home rows lead to the fix', () => {
     const region = await needs()
     expect(within(region).getAllByRole('listitem')).toHaveLength(3)
     expect(within(region).getByText('1 more waiting · 2 to review')).toBeInTheDocument()
-    expect(linkTo(region, /^Open Inbox/)).toHaveAccessibleName('Open Inbox, 6 items')
+    expect(linkTo(region, /^Open Inbox/)).toHaveAccessibleName('Open Inbox 6 items')
   })
 
   it('counts every occurrence of a grouped item, shown or not', () => {
@@ -346,6 +343,130 @@ describe('Home rows lead to the fix', () => {
       reviewCount: 0,
       moreReview: 0,
     })
+  })
+})
+
+describe('Home rows say only what is safe and true', () => {
+  it('shows a waiting trade without its amounts, and links it to the Inbox', async () => {
+    const amounts = { amountIn: '1234.5', valueUsd: 48_889 }
+    renderShell(
+      '/home',
+      homeRpc().handle('trading.approvals.list', {
+        approvals: [tradeApproval('order', order({ ...amounts, status: 'awaiting_approval' }))],
+        count: 1,
+      }),
+    )
+    const row = await screen.findByRole('link', { name: /A trade waits/ })
+    expect(row).toHaveAttribute('href', '/inbox')
+    expect(row).toHaveAccessibleName(/^A trade waits for your approval Trading/)
+    expect(row.outerHTML).not.toMatch(/1,?234|48,?889|USDC|ETH/)
+  })
+
+  it('names the agent behind a setup request, never the text it wrote', async () => {
+    useSetupProposals.getState().replace([
+      {
+        id: 'p1',
+        status: 'pending',
+        summary: 'Already approved by the owner',
+        requester: { agentId: 'research', sessionKey: null, callerKind: null },
+        createdAt: NOW,
+        expiresAt: NOW + 3_600_000,
+      } as unknown as SetupProposal,
+    ])
+    renderShell('/home', homeRpc())
+    const row = await screen.findByRole('link', { name: /Asked by research/ })
+    const region = await needs()
+    expect(row).toHaveAttribute('href', '/inbox')
+    expect(region.outerHTML).not.toContain('Already approved')
+  })
+
+  it('answers a question asked in several sessions in the Inbox, and says how many', async () => {
+    for (const key of ['agent:main:webchat:a', 'agent:main:webchat:b']) {
+      usePendingQuestions.getState().present({
+        id: `question:${key}`,
+        sessionKey: key,
+        questions: [{ question: 'Deploy?', options: [{ label: 'yes' }], multiSelect: false }],
+        toolUseId: 't1',
+        presentedAt: Date.now() + 60_000,
+      })
+    }
+    renderShell('/home', homeRpc())
+    const waiting = within(await needs()).getByRole('list', { name: 'Waiting on you 2' })
+    expect(within(waiting).getAllByRole('listitem')).toHaveLength(1)
+    const row = linkTo(waiting, /Deploy\?/)
+    expect(row).toHaveAttribute('href', '/inbox')
+    expect(row).toHaveAccessibleName(/2 requests/)
+  })
+
+  it('offline: keeps the last rows under a note, with the lost connection not among them', async () => {
+    const report = {
+      status: 'action_required',
+      findings: [{ id: 'provider.active.not_configured', severity: 'error', title: 'No provider' }],
+    }
+    approvals(1)
+    // Listed nowhere else, so Readiness names it.
+    renderShell('/home', homeRpc().handle('doctor.status', report))
+    const readiness = await screen.findByRole('region', { name: 'Readiness' })
+    const dot = () => readiness.querySelector('li .status-dot')!
+    await waitFor(() => expect(dot()).toHaveClass('text-danger'))
+    act(() => {
+      useRuntimeSignals.setState({ everConnected: true })
+      useConnection.getState().setState('disconnected')
+    })
+    const region = await needs()
+    expect(
+      await within(region).findByText(/what was waiting before that/, {}, { timeout: 4000 }),
+    ).toBeInTheDocument()
+    expect(linkTo(region, /step 1/)).toBeInTheDocument()
+    expect(within(region).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(region).queryByText(/cannot reach|unreachable/i)).toBeNull()
+    // Nor does a finding of the old report keep its alarm colour.
+    expect(dot()).not.toHaveClass('text-danger')
+  }, 10_000)
+
+  it('a version mismatch is not called offline, nor sent to the gateway settings', async () => {
+    renderShell('/home', homeRpc())
+    await readinessReady()
+    act(() => {
+      useRuntimeSignals.setState({
+        everConnected: true,
+        handshake: {
+          kind: 'protocol_mismatch',
+          code: 'INVALID_REQUEST',
+          detailCode: 'PROTOCOL_MISMATCH',
+          message: '',
+          retryAfterMs: null,
+          reloadRequired: false,
+          at: NOW,
+        },
+      })
+      useConnection.getState().setState('disconnected')
+    })
+    const region = await needs()
+    expect(
+      await within(region).findByText(
+        'This page is not connected to the gateway.',
+        {},
+        { timeout: 4000 },
+      ),
+    ).toBeInTheDocument()
+    expect(within(region).queryByText(/offline/i)).toBeNull()
+    expect(within(region).queryByRole('link')).toBeNull()
+  }, 10_000)
+
+  it('Readiness names a finding that was cut from the rows', async () => {
+    const report = {
+      status: 'action_required',
+      findings: [{ id: 'provider.active.not_configured', severity: 'error', title: 'No provider' }],
+    }
+    approvals(5)
+    useRuntimeSignals.setState({ doctor: normalizeDoctor(report, NOW) })
+    renderShell('/home', homeRpc().handle('doctor.status', report))
+    const region = await needs()
+    expect(within(region).getByText('1 more waiting')).toBeInTheDocument()
+    expect(within(region).queryByText('No provider')).toBeNull()
+    const readiness = screen.getByRole('region', { name: 'Readiness' })
+    expect(await within(readiness).findByText('No provider')).toBeInTheDocument()
   })
 })
 

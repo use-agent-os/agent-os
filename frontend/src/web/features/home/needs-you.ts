@@ -1,8 +1,15 @@
-import { t } from '@/i18n'
+import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webActivity'
 import '@/i18n/en/webPagesOverview'
 import '@/i18n/en/webSetup'
+import type { ActivityItem } from '@/lib/activity-inbox'
 import type { AttentionItem } from '@/lib/attention-inbox'
+import {
+  ATTENTION_SOURCES,
+  readState,
+  type AttentionReads,
+  type ReadState,
+} from '@/lib/attention-reads'
 import type { IssueKind, RuntimeIssue } from '@/lib/runtime-issues'
 import type { RpcState } from '@/lib/ws-rpc'
 import type { ActivityState } from '@/views/activity/StatusGlyph'
@@ -69,6 +76,39 @@ export function needsList(items: readonly AttentionItem[], limit: number): Needs
   }
 }
 
+/** Every source together: one failed read is enough to be unsure, one missing to wait. */
+export function inboxRead(reads: AttentionReads, connectedAt: number | null): ReadState {
+  const states = ATTENTION_SOURCES.map((source) => readState(reads[source], connectedAt))
+  return states.find((s) => s === 'failed') ?? states.find((s) => s === 'pending') ?? 'answered'
+}
+
+/**
+ * Approvals and questions the gateway's own list (`activity.inbox`) names
+ * while their own read failed, less those that arrived as events since. Only
+ * then: with both lists read, the source's own is the current one (the
+ * gateway does not announce an answered question).
+ */
+export function unloadedCount(
+  activity: readonly ActivityItem[],
+  items: readonly AttentionItem[],
+  reads: AttentionReads,
+  connectedAt: number | null,
+): number {
+  const failed = {
+    approval: readState(reads.approvals, connectedAt) === 'failed',
+    question: readState(reads.questions, connectedAt) === 'failed',
+  }
+  const shown = new Set(items.flatMap((item) => item.members.map((member) => member.id)))
+  return activity.filter(
+    (item) =>
+      item.needsInput &&
+      ((item.kind === 'approval' && failed.approval && !shown.has(item.id)) ||
+        (item.kind === 'question' &&
+          failed.question &&
+          !shown.has(`question:${item.sessionKey ?? ''}`))),
+  ).length
+}
+
 export interface DoctorView {
   data?: { status?: string; ready?: boolean; findings?: readonly Finding[] }
   isPending: boolean
@@ -83,19 +123,29 @@ export function openFindings(findings: readonly Finding[] | undefined): Finding[
   })
 }
 
-export type NeedsState = 'items' | 'offline' | 'checking' | 'failed' | 'findings' | 'clear'
+export type NeedsState =
+  | 'items'
+  | 'offline'
+  | 'checking'
+  /** Part of the inbox could not be read. */
+  | 'unread'
+  /** The doctor report could not be read. */
+  | 'failed'
+  | 'findings'
+  | 'clear'
 
 /**
  * What the region may claim. "Clear" is the one claim that can be wrong in a
  * way that costs something, so it needs all of it: a live connection right
- * now, a doctor report whose last read worked and found nothing to fix, and
- * nothing in the inbox.
+ * now, every inbox source and the doctor report read on that connection, no
+ * finding to fix, and nothing in the inbox.
  */
 export function needsState({
   rpcState,
   displayed,
   everConnected,
-  settling,
+  inbox,
+  doctorCurrent,
   doctor,
   total,
 }: {
@@ -104,8 +154,9 @@ export function needsState({
   /** The state the console shows, which rides out a two-second blip. */
   displayed: RpcState
   everConnected: boolean
-  /** The inbox or the doctor has yet to answer on this connection. */
-  settling: boolean
+  inbox: ReadState
+  /** The doctor report was read on this connection. */
+  doctorCurrent: boolean
   doctor: DoctorView
   /** Rows to show, before any cut. */
   total: number
@@ -115,8 +166,9 @@ export function needsState({
     return 'offline'
   }
   if (rpcState !== 'connected' || displayed !== 'connected') return 'checking'
+  if (inbox === 'failed') return 'unread'
   if (doctor.isError) return 'failed'
-  if (settling || doctor.isPending || !doctor.data) return 'checking'
+  if (inbox === 'pending' || !doctorCurrent || doctor.isPending || !doctor.data) return 'checking'
   const status = String(doctor.data.status || '').toLowerCase()
   if (
     openFindings(doctor.data.findings).length > 0 ||
@@ -152,6 +204,10 @@ export interface NeedsRow {
   state: ActivityState
 }
 
+/** "3 requests" on a row that stands for more than one, so the counts add up. */
+const grouped = (item: AttentionItem) =>
+  item.members.length > 1 ? tPlural('webPagesOverview.homeNeedsGrouped', item.members.length) : null
+
 const line = (...parts: (string | null | undefined)[]) => parts.filter(Boolean).join(' · ')
 
 /** One item as a row: where it is dealt with, and how it reads. */
@@ -165,7 +221,11 @@ export function needsRow(item: AttentionItem): NeedsRow {
         to: item.approval ? `/inbox?approval=${encodeURIComponent(item.approval.id)}` : '/inbox',
         title: item.detail || item.title,
         mono: item.detail !== '',
-        meta: line(t('webPagesOverview.homeNeedsApproval'), item.detail ? item.title : null),
+        meta: line(
+          t('webPagesOverview.homeNeedsApproval'),
+          item.detail ? item.title : null,
+          grouped(item),
+        ),
       }
     case 'trade':
       // No amounts here: the Inbox shows them through the balance mask.
@@ -196,7 +256,7 @@ export function needsRow(item: AttentionItem): NeedsRow {
         // The same question from several sessions is answered once, in the Inbox.
         to: item.sessions.length === 1 && sessionKey ? sessionKeyToPath(sessionKey) : '/inbox',
         title: item.questions?.[0]?.question || item.title,
-        meta: t('webPagesOverview.inboxKindQuestion'),
+        meta: line(t('webPagesOverview.inboxKindQuestion'), grouped(item)),
       }
     case 'child':
     case 'cron': {
