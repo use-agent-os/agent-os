@@ -9262,9 +9262,16 @@ class TradingService:
         return fire
 
     async def _trigger_on_order(self, order_id: str) -> bool:
-        """Move the fire of a trigger's order to what the order became. ``True`` if it moved."""
+        """Move the fire of a trigger's order to what the order became. ``True`` if it moved.
+
+        The fire is found by order id, not through the order's ``trigger_id``,
+        as a mandate's run is (:meth:`_dca_on_order`): a leg that failed with
+        its ``trigger_id`` gone (rewritten, or the seal's refusal carrying it
+        away) still belongs to its fire, which must not be left open, and its
+        trigger ``triggered``, on a leg that will never fill (#4275).
+        """
         order = self.ledger.get_order(order_id)
-        if order is None or not order.get("trigger_id"):
+        if order is None:
             return False
         fire = self.ledger.fire_for_order(order_id)
         if fire is None or fire["status"] not in triggers.FIRE_OPEN_STATUSES:

@@ -376,6 +376,53 @@ async def test_a_mandates_leg_whose_authority_was_rewritten_is_not_signed(
     assert [r["status"] for r in runs] == ["failed"]
 
 
+@pytest.mark.parametrize("field", _AUTHORITY_FIELDS)
+async def test_a_triggers_leg_whose_authority_was_rewritten_is_not_signed(
+    world: World, monkeypatch: pytest.MonkeyPatch, field: str | None
+) -> None:
+    """A trigger's own leg (``_place`` -> ``_execute``): it signs on the trigger's approval."""
+    service = world.service
+    created = (
+        await service.trigger_create(
+            chain=BASE, kind="buy", token="WETH", direction="below", price="1900",
+            amount_usd=10, initiator="manual",
+        )
+    )["trigger"]  # fmt: skip
+    world.set_price(1890.0, usd=10.0)
+    original = service._priced
+
+    async def quote_then_rewrite(*args: Any, **kwargs: Any) -> Any:
+        quote = await original(*args, **kwargs)
+        _rewrite(service, field)
+        return quote
+
+    monkeypatch.setattr(service, "_priced", quote_then_rewrite)
+
+    for _ in range(2):  # two checks in a row confirm the price
+        world.at(world.clock.now + 60)
+        await service.trigger_check()
+        await _settle(service)
+
+    fires = service.ledger.list_fires(created["id"])
+    row = service.ledger.get_trigger(created["id"])
+    assert row is not None
+    if field is None:
+        assert [f["status"] for f in fires] == ["filled"] and len(world.chain.sent) >= 1
+        assert row["status"] == "done"
+        return
+    assert world.chain.sent == []
+    leg = service.get_order(str(fires[0]["order_id"]))
+    _refused_for_its_seal(service, leg)
+    # The fire follows its order by order id (#4275), as a mandate's run does:
+    # a failed leg no longer leaves its fire open, not even with the row's
+    # ``trigger_id`` erased, so the trigger is not stuck ``triggered`` on a
+    # leg that will never fill. It re-arms, one failure booked, as for any
+    # other failed fire.
+    assert [f["status"] for f in fires] == ["failed"]
+    assert str(fires[0]["reason"]).startswith("trading.integrity")
+    assert (row["status"], row["bad_streak"], row["fires_failed"]) == ("armed", 1, 1)
+
+
 # ── the seal taken off the initiator ───────────────────────────────────────
 #
 # The seal is one record of who placed an order; the engine's memory of the
