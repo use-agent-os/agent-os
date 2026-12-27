@@ -813,6 +813,42 @@ from their times (a turn queued behind another starts later); a live change
 can then leave out such a turn just below the fresh first page until the
 page is read again from the top.
 
+## GitHub
+
+**GitHub** (`/github`, in the Pages catalog's Work group) shows what an agent
+does with mentions in a repository's issues and pull requests. Setting it up and
+the rules are in [GitHub work](github-work.md); while it is off, the page shows
+the steps and an example. The page cannot save the setup.
+
+- **The source**: one line while GitHub is being read, with the repository, the
+  agent's account, the agent, the mode, the last read and the next one. When it
+  is held back or the last read failed, the page gives the reason in plain
+  words, what to do about it and the setting or the command.
+- **Needs you**: tickets that wait for you, with why. "Nothing needs you" is
+  said only while GitHub is being read and the gateway answered that no ticket
+  is in that stage.
+- **Tickets**: working, answered and stopped ones, newest first, with a filter
+  (`?show=`). Each has its thread, who asked, its stage and its age, with links
+  to the thread, the reply and the session of the latest run. Opening one
+  (`?ticket=<id>`) lists its comments with what was decided and why.
+- **Decisions**: every comment that was decided, the latest first. **Would
+  accept** is marked "not run": nothing happened for that comment.
+- **Stop ticket** says what it does to a ticket in its present stage and asks
+  first. A browser that has not proved it is yours cannot stop one: the page
+  then offers the [unlock bar](#attention-inbox).
+
+Text from GitHub is shown as plain text, and a link is made only when it leads
+to `https://github.com/`.
+
+Live: the page follows `work.changed` and reads again only the parts it names
+(the source, the tickets, the comments), one read of a list at a time; a new
+connection reads all of them. A read of GitHub that finds nothing sends no
+event, so the state is read once more shortly after each read is due. **Show
+older** joins the next rows on; new ones come in on top, and what is on screen
+stays. While the tab is hidden the page listens to nothing and reads nothing.
+The page is the operator's: a connection the gateway recognizes as an agent's is
+refused.
+
 ## Keyboard Shortcuts
 
 `Mod` is `⌘` on macOS and `Ctrl` elsewhere. Press `?` (or `Mod+/`) to open the

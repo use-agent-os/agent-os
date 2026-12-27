@@ -16,6 +16,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   files in the agent's workspace; search, history and diffs are not covered
   yet, and nothing on GitHub can change a setting or approve anything. See
   [`docs/github-work.md`](docs/github-work.md).
+- **A GitHub page in the web console.** It shows the tickets that need you
+  first, whether GitHub is being read and what to fix when it is not, every
+  ticket with its comments, and why each comment was accepted, refused or only
+  noted. Stop a ticket there once the browser is unlocked. See
+  [`docs/web-ui.md`](docs/web-ui.md#github).
 - **Browser tool: switch, close and open tabs.** A link that opens a new tab
   moves the agent into it, and until now there was no way back: `back` does
   nothing in a tab with no history, and the page the agent was on stayed open

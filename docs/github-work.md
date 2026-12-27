@@ -153,8 +153,16 @@ gateway looks for it first, so an answer is not posted twice.
 
 ## See it and stop it
 
-There is no console page yet. Read it over the gateway's WebSocket with
-`work.status`, `work.tickets` and `work.events`, and end a ticket with
+Open **GitHub** in the [web console](web-ui.md#github) (`/github`). It shows
+what needs you, whether GitHub is being read and what to fix when it is not,
+every ticket and what was decided on each comment.
+
+**Stop ticket** is in an opened ticket. Only you may stop one, and a browser on
+the gateway's own machine looks like any other local program until it proves
+that it is you. Unlock it once: run `agentos console --unlock` and open the link
+it prints.
+
+Your own program can use `work.status`, `work.tickets`, `work.events` and
 `work.stop` ([HTTP and WebSocket API](http-api.md#github-work-work-workchanged)).
 Each run is also an ordinary session named `GitHub: owner/name#number (run 1)`.
 
