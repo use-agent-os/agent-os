@@ -5,9 +5,7 @@ import {
   ArrowUpRight,
   CalendarClock,
   ChevronRight,
-  Clock,
   Coins,
-  Cpu,
   MessageSquare,
   Plus,
   RadioTower,
@@ -22,8 +20,13 @@ import { Link } from 'react-router'
 import { useRpc } from '@/app/providers'
 import { formatNumber, t, tPlural } from '@/i18n'
 import '@/i18n/en/webPagesOverview'
+import { useActivityInbox } from '@/lib/activity-inbox'
+import { attentionCount } from '@/lib/attention-inbox'
 import { gate, requireConnection } from '@/lib/disabled-reason'
+import { useRuntimeSignals } from '@/lib/runtime-signals'
+import { useAttentionInbox } from '@/lib/useAttentionInbox'
 import { cn } from '@/lib/utils'
+import { useConnection } from '@/stores/connection'
 import {
   isUpcomingRun,
   jobSchedule,
@@ -47,7 +50,6 @@ import {
 } from '@/views/usage/logic'
 import { Badge, StatusDot } from '@/web/components/ui/badge'
 import { Button } from '@/web/components/ui/button'
-import { Card } from '@/web/components/ui/card'
 import { PageHeader } from '@/web/components/ui/page-header'
 import { ErrorState, LoadingRegion, Skeleton, StaleBadge } from '@/web/components/ui/states'
 import { useCountUp } from '@/web/components/ui/use-count-up'
@@ -67,19 +69,31 @@ import {
   type SessionRow,
 } from '@/web/shell/session-list'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
+import { usePhone } from '@/web/shell/use-media-query'
 import { Countdown, Ring, UsageBars, usageColumns } from './home-widgets'
-import { DetailsLink, IconTile, PAGE_CLASS, staggerStyle, type OverviewTone } from './overview-ui'
+import {
+  NEEDS_ROWS,
+  NEEDS_ROWS_PHONE,
+  needsList,
+  needsState,
+  openFindings,
+  type NeedsList,
+  type NeedsState,
+} from './needs-you'
+import { NeedsYou } from './NeedsYou'
+import { DetailsLink, PAGE_CLASS, staggerStyle, type OverviewTone } from './overview-ui'
 
-// Home (shell spec "Home page"): a bento dashboard of the runtime. Every
-// figure is its own query, so one that fails shows its own error and Retry
-// while the others keep rendering, and each links to the page with the
-// detail.
+// Home (shell spec "Home page"): what needs the operator, then how the runtime
+// is doing, then what it is busy with. Every figure is its own query, so one
+// that fails shows its own error and Retry while the others keep rendering,
+// and each links to the page with the detail.
 //
-// Layout (page-home.css): a large readiness lead with provider and uptime as
-// compact cells beside it; usage (with a column chart) and the latest
-// sessions; the next automation as a countdown ring beside a tall console of
-// live gateway events. Things that tick (uptime, the countdown) are their own
-// components, so a tick never re-runs an entrance or a count-up.
+// Layout (page-home.css): "Needs you" is the page's one raised surface and
+// shrinks to a line when there is nothing in it. Health is a quiet rail beside
+// it (cells under it on a phone); Activity follows as ruled blocks, with the
+// live gateway events last. Source order is reading order at every width.
+// Things that tick (uptime, the countdown) are their own components, so a tick
+// never re-runs an entrance or a count-up.
 
 const POLL_MS = 30_000
 const EVENT_LOG_CAP = 30
@@ -92,6 +106,7 @@ interface StatusPayload {
 
 interface DoctorPayload {
   status?: string
+  ready?: boolean
   summary?: string
   findings?: Finding[]
 }
@@ -179,19 +194,53 @@ function readinessTone(status?: string): OverviewTone {
   }
 }
 
-function statusPillLabel(status: string | undefined, pending: boolean): string {
-  if (pending) return t('webPagesOverview.homeStatusChecking')
+/** The header's one pill: what needs the operator first, else the runtime's state. */
+function StatusPill({
+  state,
+  list,
+  status,
+  stale,
+}: {
+  state: NeedsState
+  list: NeedsList
+  status: string | undefined
+  /** Offline with figures from before it. */
+  stale: boolean
+}) {
+  if (stale) return <StaleBadge />
+  const pill = (tone: OverviewTone, label: string, live = false) => (
+    <Badge tone={tone} live={live} dot={!live} className="anim-fade-in">
+      {label}
+    </Badge>
+  )
+  if (list.waitingCount > 0) {
+    return pill('warn', tPlural('webPagesOverview.inboxWaiting', list.waitingCount))
+  }
+  if (list.reviewCount > 0) {
+    return pill('neutral', tPlural('webPagesOverview.homeNeedsReviewCount', list.reviewCount))
+  }
+  switch (state) {
+    case 'clear':
+      return pill('ok', t('webPagesOverview.homeStatusReady'), true)
+    case 'checking':
+      return pill('neutral', t('webPagesOverview.homeStatusChecking'))
+    case 'offline':
+      return pill('neutral', t('webPagesOverview.homeStatusOffline'))
+    case 'failed':
+      return pill('neutral', t('webPagesOverview.homeStatusUnknown'))
+    default:
+      return pill(readinessTone(status), statusPillLabel(status))
+  }
+}
+
+function statusPillLabel(status: string | undefined): string {
   switch (String(status || '').toLowerCase()) {
-    case 'ready':
-      return t('webPagesOverview.homeStatusReady')
     case 'degraded':
       return t('webPagesOverview.homeStatusDegraded')
-    case 'action_required':
-      return t('webPagesOverview.homeStatusAction')
     case 'unavailable':
       return t('webPagesOverview.homeStatusUnavailable')
     default:
-      return readinessStatusLabel(status)
+      return t('webPagesOverview.homeStatusAction')
   }
 }
 
@@ -220,41 +269,39 @@ type FigureQuery = Pick<
   refetch: () => unknown
 }
 
+/** A block's "Details" link: muted until pointed at, so the figures lead. */
+const QUIET_LINK = 'text-text-muted hover:text-accent group-hover/details:text-accent'
+
 /**
- * One block of the bento, named by its title, with a link to its page.
- * While its query is pending it holds a skeleton; a failure shows the error
- * and Retry inside the block and keeps a value it already had.
+ * One figure, named by its title, with a link to its page. While its query is
+ * pending it holds a skeleton; a failure shows the error and Retry in its
+ * place and keeps a value it already had.
  *
- * `card` is a raised card with a "Details" link; `cell` is a compact, quieter
- * cell the whole of which follows the link (an arrow marks it).
+ * `block` sits under a rule with a "Details" link; `cell` is compact and the
+ * whole of it follows the link (an arrow marks it).
  */
 function Tile({
   area,
   index,
   title,
   icon,
-  tone = 'neutral',
   to,
   linkLabel,
   query,
-  variant = 'card',
-  className,
+  variant = 'block',
   bodyClassName,
-  headerExtra,
   children,
 }: {
   area: string
   index: number
   title: string
-  icon: ReactNode
-  tone?: OverviewTone
+  /** A block's; cells do without. */
+  icon?: ReactNode
   to: string
   linkLabel: string
   query: FigureQuery
-  variant?: 'card' | 'cell'
-  className?: string
+  variant?: 'block' | 'cell'
   bodyClassName?: string
-  headerExtra?: ReactNode
   children: ReactNode
 }) {
   const cell = variant === 'cell'
@@ -273,10 +320,7 @@ function Tile({
   )
   const header = cell ? (
     <header className="flex min-w-0 items-center gap-2 text-text-muted">
-      <span aria-hidden className="flex shrink-0 [&_svg]:size-3.5">
-        {icon}
-      </span>
-      <h2 className="line-clamp-2 min-w-0 flex-1 text-label">{title}</h2>
+      <h3 className="line-clamp-2 min-w-0 flex-1 text-label">{title}</h3>
       <Link
         to={to}
         viewTransition
@@ -291,12 +335,12 @@ function Tile({
       </Link>
     </header>
   ) : (
-    <header className="flex min-w-0 items-center gap-2.5">
-      <IconTile tone={tone}>{icon}</IconTile>
-      <h2 className="min-w-0 truncate text-label text-text-muted">{title}</h2>
-      {headerExtra}
-      <span className="flex-1" />
-      <DetailsLink to={to} label={linkLabel}>
+    <header className="flex min-w-0 items-center gap-2 text-text-muted">
+      <span aria-hidden className="flex shrink-0 [&_svg]:size-3.5">
+        {icon}
+      </span>
+      <h3 className="min-w-0 flex-1 truncate text-label">{title}</h3>
+      <DetailsLink to={to} label={linkLabel} className={QUIET_LINK}>
         {t('webPagesOverview.homeDetails')}
       </DetailsLink>
     </header>
@@ -320,30 +364,19 @@ function Tile({
       )}
     </>
   )
-  const style = staggerStyle(index)
-  if (cell) {
-    return (
-      <section
-        aria-label={title}
-        data-area={area}
-        className={cn('hm-cell hm-rise group flex flex-col gap-3 px-4 py-3.5', className)}
-        style={style}
-      >
-        {content}
-      </section>
-    )
-  }
   return (
-    <Card asChild padding="none">
-      <section
-        aria-label={title}
-        data-area={area}
-        className={cn('hm-rise flex flex-col gap-4 p-4 sm:p-5', className)}
-        style={style}
-      >
-        {content}
-      </section>
-    </Card>
+    <section
+      aria-label={title}
+      data-area={area}
+      className={
+        cell
+          ? 'hm-cell hm-rise group flex flex-col gap-2'
+          : 'hm-block hm-rise flex min-w-0 flex-col gap-4'
+      }
+      style={staggerStyle(index)}
+    >
+      {content}
+    </section>
   )
 }
 
@@ -463,37 +496,17 @@ function FindingList({ findings }: { findings: Finding[] }) {
   )
 }
 
-/** The surfaces the doctor checked and found fine: a calm row of chips. */
-function PassingSurfaces({ findings }: { findings: Finding[] }) {
-  const surfaces = [
-    ...new Set(
-      findings
-        .filter((f) => findingGroupKind(f) === 'ready')
-        .map((f) => f.surface)
-        .filter((s): s is string => !!s),
-    ),
-  ].slice(0, 8)
-  if (surfaces.length === 0) return null
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {surfaces.map((surface) => (
-        <span
-          key={surface}
-          className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-2/60 px-2 py-0.5 text-small text-text-muted"
-        >
-          <StatusDot tone="ok" className="size-1.5" />
-          {surface}
-        </span>
-      ))}
-    </div>
-  )
-}
-
-function ReadinessLead({
+function Readiness({
   doctor,
+  listed,
+  offline,
   index,
 }: {
   doctor: FigureQuery & { data?: DoctorPayload }
+  /** Findings "Needs you" already has, by id: not listed a second time. */
+  listed: ReadonlySet<string>
+  /** The report is from before the connection dropped: shown without its colours. */
+  offline: boolean
   index: number
 }) {
   const data = doctor.data
@@ -501,13 +514,8 @@ function ReadinessLead({
   const needsFix = tone === 'warn' || tone === 'danger'
   const findings = data?.findings ?? []
   // What makes the runtime not ready, straight from the same report: listed
-  // so the lead says what to fix, not only that something is wrong.
-  const attention = needsFix
-    ? findings.filter((f) => {
-        const kind = findingGroupKind(f)
-        return kind === 'action' || kind === 'degraded'
-      })
-    : []
+  // so this says what to fix, not only that something is wrong.
+  const attention = needsFix ? openFindings(findings).filter((f) => !listed.has(f.id ?? '')) : []
   const total = findings.length
   const passed = findings.filter((f) => {
     const kind = findingGroupKind(f)
@@ -516,107 +524,86 @@ function ReadinessLead({
   const fraction = total > 0 ? passed / total : tone === 'ok' ? 1 : 0
 
   return (
-    <Card asChild padding="none">
-      <section
-        aria-label={t('webPagesOverview.homeReadiness')}
-        data-area="lead"
-        data-ov-tone={tone}
-        className={cn(
-          'hm-lead hm-rise flex flex-col gap-5 p-5 sm:p-6',
-          tone === 'danger' && 'border-danger/30',
-          tone === 'warn' && 'border-warn/30',
-        )}
-        style={staggerStyle(index)}
-      >
-        <header className="flex min-w-0 items-center gap-2.5">
-          <h2 className="min-w-0 flex-1 truncate text-label text-text-muted">
-            {t('webPagesOverview.homeReadiness')}
-          </h2>
-          <DetailsLink to="/settings/health" label={t('webPagesOverview.homeReadinessLink')}>
-            {t('webPagesOverview.homeDetails')}
-          </DetailsLink>
-        </header>
-        {doctor.isPending ? (
-          <LoadingRegion
-            label={t('webPagesOverview.homeFigureLoading', {
-              figure: t('webPagesOverview.homeReadiness'),
-            })}
-            className="flex items-center gap-5"
-          >
-            <Skeleton className="size-[5.5rem] rounded-full" />
-            <div className="flex flex-col gap-2">
-              <Skeleton className="h-9 w-48" />
-              <Skeleton className="h-4 w-40" />
-            </div>
-          </LoadingRegion>
-        ) : doctor.isError && data === undefined ? (
-          <ErrorState
-            title={t('webPagesOverview.homeFigureFailed')}
-            message={errorText(doctor.error)}
-            onRetry={() => void doctor.refetch()}
-            retrying={doctor.isFetching}
-          />
-        ) : (
-          <div className="anim-fade-in flex min-w-0 flex-1 flex-col gap-5">
-            {doctor.isError ? (
-              <ErrorState
-                title={t('webPagesOverview.homeFigureFailed')}
-                message={errorText(doctor.error)}
-                onRetry={() => void doctor.refetch()}
-                retrying={doctor.isFetching}
-              />
-            ) : null}
-            <div className="flex min-w-0 items-center gap-5">
-              {/* Passing checks in green; the rest of the ring in the state's tone. */}
-              <Ring
-                value={fraction}
-                tone={total > 0 || tone === 'ok' ? 'ok' : tone}
-                restTone={needsFix ? tone : undefined}
-              >
-                <span className={`flex ${TONE_TEXT[tone]}`}>{READINESS_ICON[tone]}</span>
-              </Ring>
-              <div className="flex min-w-0 flex-col gap-1">
-                <p
-                  // Not cn(): tailwind-merge reads text-stat as a colour.
-                  className={`text-[2rem] leading-[1.1] font-semibold tracking-[-0.03em] text-balance ${TONE_TEXT[tone]}`}
-                >
-                  {readinessStatusLabel(data?.status)}
-                </p>
-                <Hint>{data?.summary || t('webPagesOverview.homeReadinessHint')}</Hint>
-                {total > 0 ? (
-                  <p className="text-small text-text-muted tabular-nums">
-                    {t('webPagesOverview.homeChecks', {
+    <section
+      aria-label={t('webPagesOverview.homeReadiness')}
+      data-area="ready"
+      className="hm-rise flex min-w-0 flex-col gap-3"
+      style={staggerStyle(index)}
+    >
+      <header className="flex min-w-0 items-center gap-2 text-text-muted">
+        <h3 className="min-w-0 flex-1 truncate text-label">
+          {t('webPagesOverview.homeReadiness')}
+        </h3>
+        <DetailsLink
+          to="/settings/health"
+          label={t('webPagesOverview.homeReadinessLink')}
+          className={QUIET_LINK}
+        >
+          {t('webPagesOverview.homeDetails')}
+        </DetailsLink>
+      </header>
+      {doctor.isError ? (
+        <ErrorState
+          title={t('webPagesOverview.homeFigureFailed')}
+          message={errorText(doctor.error)}
+          onRetry={() => void doctor.refetch()}
+          retrying={doctor.isFetching}
+        />
+      ) : null}
+      {doctor.isPending ? (
+        <LoadingRegion
+          label={t('webPagesOverview.homeFigureLoading', {
+            figure: t('webPagesOverview.homeReadiness'),
+          })}
+          className="flex items-center gap-4"
+        >
+          <Skeleton className="size-14 rounded-full" />
+          <div className="flex flex-col gap-2">
+            <Skeleton className="h-7 w-32" />
+            <Skeleton className="h-4 w-40" />
+          </div>
+        </LoadingRegion>
+      ) : data === undefined ? null : (
+        <div className="anim-fade-in flex min-w-0 flex-col gap-3">
+          <div className="flex min-w-0 items-center gap-4">
+            {/* Passing checks in green; the rest of the ring in the state's tone. */}
+            <Ring
+              value={fraction}
+              tone={offline ? 'neutral' : total > 0 || tone === 'ok' ? 'ok' : tone}
+              restTone={needsFix && !offline ? tone : undefined}
+              size="sm"
+            >
+              <span className={`flex ${offline ? 'text-text-muted' : TONE_TEXT[tone]}`}>
+                {READINESS_ICON[tone]}
+              </span>
+            </Ring>
+            <div className="min-w-0">
+              <p className="hm-ready-value">{readinessStatusLabel(data?.status)}</p>
+              <Hint>
+                {total > 0
+                  ? t('webPagesOverview.homeChecks', {
                       passed: formatNumber(passed),
                       total: formatNumber(total),
-                    })}
-                  </p>
-                ) : null}
-              </div>
+                    })
+                  : data?.summary || t('webPagesOverview.homeReadinessHint')}
+              </Hint>
             </div>
-            {attention.length > 0 ? <FindingList findings={attention} /> : null}
-            {tone === 'ok' ? (
-              <div className="flex flex-col gap-3">
-                <p className="text-small text-text-muted">{t('webPagesOverview.homeAllClear')}</p>
-                <PassingSurfaces findings={findings} />
-              </div>
-            ) : null}
-            {needsFix ? (
-              <div className="mt-auto">
-                <Button asChild size="sm" variant="outline" className="group/fix">
-                  <Link to="/settings/health" viewTransition>
-                    {t('webPagesOverview.homeReadinessFix')}
-                    <ArrowRight
-                      aria-hidden
-                      className="transition-transform duration-[var(--duration-fast)] ease-[var(--ease-out)] group-hover/fix:translate-x-0.5"
-                    />
-                  </Link>
-                </Button>
-              </div>
-            ) : null}
           </div>
-        )}
-      </section>
-    </Card>
+          {attention.length > 0 ? <FindingList findings={attention} /> : null}
+          {needsFix ? (
+            <Button asChild size="sm" variant="outline" className="group/fix self-start">
+              <Link to="/settings/health" viewTransition>
+                {t('webPagesOverview.homeReadinessFix')}
+                <ArrowRight
+                  aria-hidden
+                  className="transition-transform duration-[var(--duration-fast)] ease-[var(--ease-out)] group-hover/fix:translate-x-0.5"
+                />
+              </Link>
+            </Button>
+          ) : null}
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -684,21 +671,24 @@ function SessionsPulse({ rows, figure }: { rows: SessionRow[]; figure: ReactNode
     )
   }
   return (
-    <div className="flex flex-1 flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <p className="text-stat tabular-nums">
+    <div className="hm-pulse">
+      <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
+        {pulse.running > 0 ? (
+          <p className="inline-flex items-center gap-2.5 text-stat tabular-nums">
+            <StatusDot tone="accent" live className="size-2.5" />
+            <span>{tPlural('webPagesOverview.homeSessionsRunning', pulse.running)}</span>
+          </p>
+        ) : null}
+        <p
+          className={pulse.running > 0 ? 'hm-second-figure tabular-nums' : 'text-stat tabular-nums'}
+        >
           {figure}{' '}
           <span className="text-ui font-normal tracking-normal text-text-muted">
             {t('webPagesOverview.homeSessionsUnit')}
           </span>
         </p>
-        {pulse.running > 0 ? (
-          <Badge tone="accent" live className="mb-1">
-            {tPlural('webPagesOverview.homeSessionsRunning', pulse.running)}
-          </Badge>
-        ) : null}
       </div>
-      <div className="flex flex-col gap-2">
+      <div className="flex min-w-0 flex-col justify-end gap-2">
         <span aria-hidden className="hm-split">
           {pulse.channels.map(([channel, count], i) => (
             <span key={channel} data-c={i} style={{ flexGrow: count, '--i': i } as CSSProperties} />
@@ -718,7 +708,7 @@ function SessionsPulse({ rows, figure }: { rows: SessionRow[]; figure: ReactNode
           ))}
         </ul>
       </div>
-      <div className="mt-auto flex flex-col gap-1.5">
+      <div className="hm-pulse-day flex min-w-0 flex-col gap-2">
         <span aria-hidden className="hm-day">
           {pulse.day.map((pct, i) => (
             <span key={i} style={{ '--x': pct, '--i': Math.min(i, 13) } as CSSProperties} />
@@ -774,83 +764,82 @@ function EventConsole({ live, index }: { live: boolean; index: number }) {
   )
 
   return (
-    <Card asChild padding="none">
-      <section
-        aria-label={t('webPagesOverview.homeEvents')}
-        data-area="events"
-        className="hm-rise flex min-h-[21rem] min-w-0 flex-col overflow-hidden"
-        style={staggerStyle(index)}
-      >
-        <header className="flex min-w-0 items-center gap-2.5 px-4 py-3.5 sm:px-5">
-          <IconTile tone="accent">
-            <Activity />
-          </IconTile>
-          <h2 className="min-w-0 truncate text-label text-text-muted">
-            {t('webPagesOverview.homeEvents')}
-          </h2>
-          <Badge tone={live ? 'accent' : 'neutral'} live={live} dot={!live}>
-            {live ? t('webPagesOverview.homeEventsLive') : t('webPagesOverview.homeEventsPaused')}
-          </Badge>
-          <span className="flex-1" />
-          {events.length > 0 ? (
-            <span className="hidden text-small text-text-muted tabular-nums sm:inline">
-              {tPlural('webPagesOverview.homeEventsCount', events.length)}
-            </span>
-          ) : null}
-          <DetailsLink to="/settings/debug" label={t('webPagesOverview.homeEventsLink')}>
-            {t('webPagesOverview.homeDetails')}
-          </DetailsLink>
-        </header>
-        <div
-          role="log"
-          aria-live="polite"
-          aria-label={t('webPagesOverview.homeEvents')}
-          tabIndex={0}
-          className={cn(
-            'scroll-contained relative min-h-0 flex-1 basis-64 overflow-y-auto border-t border-border bg-surface-inset font-mono text-small shadow-inset',
-            events.length > 0 && 'hm-console',
-          )}
+    <section
+      aria-label={t('webPagesOverview.homeEvents')}
+      data-area="events"
+      className="hm-block hm-rise flex min-w-0 flex-col gap-4"
+      style={staggerStyle(index)}
+    >
+      <header className="flex min-w-0 items-center gap-2 text-text-muted">
+        <Activity aria-hidden className="size-3.5 shrink-0" />
+        <h3 className="min-w-0 truncate text-label">{t('webPagesOverview.homeEvents')}</h3>
+        <span className="flex-1 text-small">
+          {live ? t('webPagesOverview.homeEventsLive') : t('webPagesOverview.homeEventsPaused')}
+        </span>
+        {events.length > 0 ? (
+          <span className="hidden text-small text-text-muted tabular-nums sm:inline">
+            {tPlural('webPagesOverview.homeEventsCount', events.length)}
+          </span>
+        ) : null}
+        <DetailsLink
+          to="/settings/debug"
+          label={t('webPagesOverview.homeEventsLink')}
+          className={QUIET_LINK}
         >
-          {events.length === 0 ? (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center font-sans">
-              <span className="hm-radar">
-                <RadioTower aria-hidden />
-                {live ? (
-                  <StatusDot tone="accent" live className="absolute top-2 right-2 size-2" />
-                ) : null}
-              </span>
-              <div>
-                <p className="font-medium">{t('webPagesOverview.homeEventsEmpty')}</p>
-                <p className="mt-0.5 max-w-xs text-small text-text-muted">
-                  {t('webPagesOverview.homeEventsEmptyHint')}
-                </p>
-              </div>
+          {t('webPagesOverview.homeDetails')}
+        </DetailsLink>
+      </header>
+      <div
+        role="log"
+        aria-live="polite"
+        aria-label={t('webPagesOverview.homeEvents')}
+        tabIndex={0}
+        className={cn(
+          'scroll-contained relative h-64 overflow-y-auto rounded-card border border-border bg-surface-inset font-mono text-small shadow-inset',
+          events.length > 0 && 'hm-console',
+        )}
+      >
+        {events.length === 0 ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center font-sans">
+            <span className="hm-radar">
+              <RadioTower aria-hidden />
+              {live ? (
+                <span className="absolute top-2 right-2 flex">
+                  <StatusDot tone="accent" live className="size-2" />
+                </span>
+              ) : null}
+            </span>
+            <div>
+              <p className="font-medium">{t('webPagesOverview.homeEventsEmpty')}</p>
+              <p className="mt-0.5 max-w-xs text-small text-text-muted">
+                {t('webPagesOverview.homeEventsEmptyHint')}
+              </p>
             </div>
-          ) : (
-            <ol role="list" className="py-2">
-              {events.map((event) => (
-                <li
-                  key={event.id}
-                  className="hm-log-row grid min-w-0 grid-cols-[4.75rem_7.5rem_minmax(0,1fr)] sm:grid-cols-[4.75rem_11rem_minmax(0,1fr)] items-baseline gap-x-5 px-4 py-[3px] leading-5 hover:bg-surface-2 sm:px-5"
+          </div>
+        ) : (
+          <ol role="list" className="py-2">
+            {events.map((event) => (
+              <li
+                key={event.id}
+                className="hm-log-row grid min-w-0 grid-cols-[4.75rem_7.5rem_minmax(0,1fr)] sm:grid-cols-[4.75rem_11rem_minmax(0,1fr)] items-baseline gap-x-5 px-4 py-[3px] leading-5 hover:bg-surface-2 sm:px-5"
+              >
+                <span className="text-text-muted tabular-nums">{event.ts}</span>
+                <span
+                  className={cn(
+                    'inline-flex min-w-0 items-center gap-1.5 font-medium',
+                    EVENT_TEXT[eventTone(event.name)],
+                  )}
                 >
-                  <span className="text-text-muted tabular-nums">{event.ts}</span>
-                  <span
-                    className={cn(
-                      'inline-flex min-w-0 items-center gap-1.5 font-medium',
-                      EVENT_TEXT[eventTone(event.name)],
-                    )}
-                  >
-                    <StatusDot className="size-1.5 shrink-0" />
-                    <span className="truncate">{event.name}</span>
-                  </span>
-                  <span className="min-w-0 truncate text-text-muted">{event.payload}</span>
-                </li>
-              ))}
-            </ol>
-          )}
-        </div>
-      </section>
-    </Card>
+                  <StatusDot className="size-1.5 shrink-0" />
+                  <span className="truncate">{event.name}</span>
+                </span>
+                <span className="min-w-0 truncate text-text-muted">{event.payload}</span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    </section>
   )
 }
 
@@ -858,6 +847,16 @@ export function HomePage() {
   const rpc = useRpc()
   const queryClient = useQueryClient()
   const connection = useDisplayedConnection()
+  const rpcState = useConnection((s) => s.state)
+  const everConnected = useRuntimeSignals((s) => s.everConnected)
+  const connectedAt = useRuntimeSignals((s) => s.connectedAt)
+  // The gateway's own list names every waiting approval and question, so it
+  // also catches one the stores behind `items` lack (a failed approvals read
+  // is silent there): that must not read as "all clear".
+  const inboxLoaded = useActivityInbox((s) => s.loaded)
+  const inboxHasMore = useActivityInbox((s) => s.items.some((item) => item.needsInput))
+  const { items } = useAttentionInbox()
+  const phone = usePhone()
   const visible = useDocumentVisible()
   const poll = visible ? POLL_MS : false
   // Read once: the greeting does not flip while the page is open.
@@ -954,7 +953,17 @@ export function HomePage() {
       ? t('webPagesOverview.homeRoutePilot')
       : route.data.llm?.model || t('webPagesOverview.homeRouteUnset')
     : null
-  const readiness = readinessTone(doctor.data?.status)
+  const needs = needsList(items, phone ? NEEDS_ROWS_PHONE : NEEDS_ROWS)
+  const needsNow = needsState({
+    rpcState,
+    displayed: connection,
+    everConnected,
+    settling:
+      (everConnected && !inboxLoaded) || inboxHasMore || doctor.dataUpdatedAt < (connectedAt ?? 0),
+    doctor,
+    total: needs.waitingCount + needs.reviewCount,
+  })
+  const listed = new Set(items.map((item) => item.issue?.findingId ?? '').filter(Boolean))
   const columns = usageColumns(usageRows)
   const tokensShown = (n: number) => formatNumber(n)
 
@@ -977,248 +986,257 @@ export function HomePage() {
       <PageHeader
         title={greeting}
         badge={
-          offline && anyData ? (
-            <StaleBadge />
-          ) : (
-            <Badge
-              tone={readiness === 'neutral' ? 'neutral' : readiness}
-              live={readiness === 'ok'}
-              dot={readiness !== 'ok'}
-              className="anim-fade-in"
-            >
-              {statusPillLabel(doctor.data?.status, doctor.isPending)}
-            </Badge>
-          )
+          <StatusPill
+            state={needsNow}
+            list={needs}
+            status={doctor.data?.status}
+            stale={offline && anyData}
+          />
         }
         description={summary.length > 0 ? summary.join(' · ') : t('webPagesOverview.homeSubtitle')}
         actions={
-          <>
-            <Button
-              variant="outline"
-              disabled={refresh.disabled || refreshing}
-              title={refresh.reason ?? undefined}
-              onClick={refreshAll}
-            >
-              <RefreshCw className={refreshing ? 'animate-spin' : undefined} aria-hidden />
-              {t('webPagesOverview.refresh')}
-            </Button>
-            <Button variant="primary" asChild>
-              <Link to="/new">
-                <Plus aria-hidden />
-                {t('webPagesOverview.homeNewSession')}
-              </Link>
-            </Button>
-          </>
-        }
-        footer={
-          refresh.reason ? <p className="text-small text-text-muted">{refresh.reason}</p> : null
+          <Button variant="primary" asChild>
+            <Link to="/new">
+              <Plus aria-hidden />
+              {t('webPagesOverview.homeNewSession')}
+            </Link>
+          </Button>
         }
       />
 
       <div className="hm-bento">
         <div className="hm-grid">
-          <ReadinessLead doctor={doctor} index={0} />
+          <NeedsYou
+            state={needsNow}
+            list={needs}
+            total={attentionCount(items)}
+            findings={openFindings(doctor.data?.findings).length}
+            offline={offline}
+          />
 
-          <Tile
-            area="prov"
-            index={1}
-            variant="cell"
-            title={t('webPagesOverview.homeProvider')}
-            icon={<Cpu />}
-            to="/settings/models"
-            linkLabel={t('webPagesOverview.homeProviderLink')}
-            query={status}
-          >
-            <CellValue>{status.data?.provider || t('webPagesOverview.homeProviderNone')}</CellValue>
-            <Hint className="line-clamp-1">
-              {routeLabel
-                ? t('webPagesOverview.homeRoute', { route: routeLabel })
-                : route.isError
-                  ? t('webPagesOverview.homeRouteFailed')
-                  : t('webPagesOverview.homeRouteLoading')}
-            </Hint>
-          </Tile>
+          <section aria-labelledby="home-health" data-area="health" className="hm-health">
+            <div className="hm-heading">
+              <h2 id="home-health">{t('webPagesOverview.homeHealth')}</h2>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t('webPagesOverview.refresh')}
+                title={refresh.reason ?? t('webPagesOverview.refresh')}
+                disabled={refresh.disabled || refreshing}
+                onClick={refreshAll}
+                className="text-text-muted hover:text-text"
+              >
+                <RefreshCw className={refreshing ? 'animate-spin' : undefined} aria-hidden />
+              </Button>
+            </div>
+            <Readiness doctor={doctor} listed={listed} offline={offline} index={1} />
+            <Tile
+              area="prov"
+              index={1}
+              variant="cell"
+              title={t('webPagesOverview.homeProvider')}
+              to="/settings/models"
+              linkLabel={t('webPagesOverview.homeProviderLink')}
+              query={status}
+            >
+              <CellValue>
+                {status.data?.provider || t('webPagesOverview.homeProviderNone')}
+              </CellValue>
+              <Hint className="line-clamp-1">
+                {routeLabel
+                  ? t('webPagesOverview.homeRoute', { route: routeLabel })
+                  : route.isError
+                    ? t('webPagesOverview.homeRouteFailed')
+                    : t('webPagesOverview.homeRouteLoading')}
+              </Hint>
+            </Tile>
 
-          <Tile
-            area="up"
-            index={2}
-            variant="cell"
-            title={t('webPagesOverview.homeUptime')}
-            icon={<Clock />}
-            to="/settings/gateway"
-            linkLabel={t('webPagesOverview.homeUptimeLink')}
-            query={status}
-          >
-            <UptimeValue
-              ms={status.data?.uptime_ms}
-              at={status.dataUpdatedAt}
-              live={!offline && !status.isError}
-            />
-            <Hint className="line-clamp-1">
-              {status.data?.version
-                ? t('webPagesOverview.homeVersion', { version: status.data.version })
-                : t('webPagesOverview.homeVersionUnknown')}
-            </Hint>
-          </Tile>
+            <Tile
+              area="up"
+              index={2}
+              variant="cell"
+              title={t('webPagesOverview.homeUptime')}
+              to="/settings/gateway"
+              linkLabel={t('webPagesOverview.homeUptimeLink')}
+              query={status}
+            >
+              <UptimeValue
+                ms={status.data?.uptime_ms}
+                at={status.dataUpdatedAt}
+                live={!offline && !status.isError}
+              />
+              <Hint className="line-clamp-1">
+                {status.data?.version
+                  ? t('webPagesOverview.homeVersion', { version: status.data.version })
+                  : t('webPagesOverview.homeVersionUnknown')}
+              </Hint>
+            </Tile>
+          </section>
 
-          <Tile
-            area="usage"
-            index={3}
-            title={t(today ? 'webPagesOverview.homeUsageToday' : 'webPagesOverview.homeUsage')}
-            icon={<Coins />}
-            tone="accent"
-            to="/usage"
-            linkLabel={t('webPagesOverview.homeUsageLink')}
-            query={usageQuery}
-            bodyClassName="gap-4"
-          >
-            <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
-              <div className="min-w-0">
-                <p className="text-stat tabular-nums">
-                  <Counted value={shownTokens} render={tokensShown} />{' '}
+          <section aria-labelledby="home-activity" className="hm-activity">
+            <h2 id="home-activity" data-area="activity" className="hm-heading">
+              {t('webPagesOverview.homeActivity')}
+            </h2>
+            <Tile
+              area="sess"
+              index={3}
+              title={t('webPagesOverview.homeSessions')}
+              icon={<MessageSquare />}
+              to="/sessions"
+              linkLabel={t('webPagesOverview.homeSessionsLink')}
+              query={sessions}
+              bodyClassName="flex-1 gap-3"
+            >
+              {totals.truncated && totals.total === null ? (
+                <Hint>
+                  {t('webPagesOverview.homeSessionsPartialHint', {
+                    count: formatNumber(totals.listed),
+                  })}
+                </Hint>
+              ) : null}
+              <SessionsPulse
+                rows={sessions.rows}
+                figure={
+                  totals.total !== null ? (
+                    <Counted value={totals.total} render={formatNumber} />
+                  ) : (
+                    t('webPagesOverview.homeSessionsAtLeast', {
+                      count: formatNumber(totals.listed),
+                    })
+                  )
+                }
+              />
+            </Tile>
+
+            <Tile
+              area="next"
+              index={4}
+              title={t('webPagesOverview.homeNextRun')}
+              icon={<CalendarClock />}
+              to="/automations"
+              linkLabel={t('webPagesOverview.homeNextRunLink')}
+              query={cron}
+              bodyClassName="flex-row items-center gap-5"
+            >
+              {nextJob ? (
+                <>
+                  <Countdown job={nextJob} awaiting={nextRunText(nextJob)} />
+                  <p className="sr-only">{nextRunText(nextJob)}</p>
+                  <div className="flex max-w-full min-w-0 flex-col items-start gap-1">
+                    <p
+                      title={nextJob.name || nextJob.id || ''}
+                      className="line-clamp-2 font-medium break-words"
+                    >
+                      {nextJob.name || nextJob.id || ''}
+                    </p>
+                    <p className="text-small text-text-muted">{nextRunAbs(nextJob)}</p>
+                    <code className="mt-1 rounded-sm bg-surface-2 px-1.5 py-px font-mono text-small text-text-muted">
+                      {jobSchedule(nextJob)}
+                    </code>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <Ring value={0} dashed>
+                    <CalendarClock className="text-text-muted" />
+                  </Ring>
+                  <div className="flex min-w-0 flex-col items-start gap-1">
+                    <p className="font-medium">{t('webPagesOverview.homeNextRunNone')}</p>
+                    <Hint>{t('webPagesOverview.homeNextRunNoneHint')}</Hint>
+                    <Button asChild size="sm" variant="outline" className="mt-1">
+                      <Link to="/automations" viewTransition>
+                        {t('webPagesOverview.homeNextRunCreate')}
+                        <ArrowRight aria-hidden />
+                      </Link>
+                    </Button>
+                  </div>
+                </>
+              )}
+            </Tile>
+
+            <Tile
+              area="usage"
+              index={5}
+              title={t(today ? 'webPagesOverview.homeUsageToday' : 'webPagesOverview.homeUsage')}
+              icon={<Coins />}
+              to="/usage"
+              linkLabel={t('webPagesOverview.homeUsageLink')}
+              query={usageQuery}
+              bodyClassName="gap-4"
+            >
+              <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
+                <div className="min-w-0">
+                  <p className="text-stat tabular-nums">
+                    <Counted value={shownTokens} render={tokensShown} />{' '}
+                    <span className="text-ui font-normal tracking-normal text-text-muted">
+                      {t('webPagesOverview.homeTokensUnit')}
+                    </span>
+                  </p>
+                </div>
+                <p className="text-[1.25rem] leading-8 font-semibold tracking-[-0.015em] tabular-nums">
+                  {formatCost(shownCost, { decimals: 2 })}{' '}
                   <span className="text-ui font-normal tracking-normal text-text-muted">
-                    {t('webPagesOverview.homeTokensUnit')}
+                    {t('webPagesOverview.homeSpentUnit')}
                   </span>
                 </p>
               </div>
-              <p className="text-[1.25rem] leading-8 font-semibold tracking-[-0.015em] tabular-nums">
-                {formatCost(shownCost, { decimals: 2 })}{' '}
-                <span className="text-ui font-normal tracking-normal text-text-muted">
-                  {t('webPagesOverview.homeSpentUnit')}
-                </span>
-              </p>
-            </div>
-            <div className="relative flex flex-col gap-2">
-              <UsageBars
-                columns={columns}
-                ghost={columns.length === 0}
-                label={(c) =>
-                  t('webPagesOverview.homeBarLabel', {
-                    session: c.key,
-                    input: formatNumber(c.input),
-                    output: formatNumber(c.output),
-                  })
-                }
-              />
-              {columns.length === 0 ? (
-                <div className="hm-chart-empty absolute inset-x-0 top-0 flex h-[5.5rem] flex-col items-center justify-center text-center">
-                  <p className="font-medium">{t('webPagesOverview.homeUsageEmpty')}</p>
-                  <p className="text-small text-text-muted">
-                    {t('webPagesOverview.homeUsageEmptyHint')}
-                  </p>
-                </div>
-              ) : null}
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-small text-text-muted">
-                {columns.length > 0 ? (
-                  <>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span aria-hidden className="ov-swatch" />
-                      {t('webPagesOverview.homeLegendInput')}
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span aria-hidden className="ov-swatch" data-series="output" />
-                      {t('webPagesOverview.homeLegendOutput')}
-                    </span>
-                    <span className="hidden sm:inline">
-                      {t('webPagesOverview.homeBarsCaption')}
-                    </span>
-                  </>
+              <div className="relative flex flex-col gap-2">
+                <UsageBars
+                  columns={columns}
+                  ghost={columns.length === 0}
+                  label={(c) =>
+                    t('webPagesOverview.homeBarLabel', {
+                      session: c.key,
+                      input: formatNumber(c.input),
+                      output: formatNumber(c.output),
+                    })
+                  }
+                />
+                {columns.length === 0 ? (
+                  <div className="hm-chart-empty absolute inset-x-0 top-0 flex h-[5.5rem] flex-col items-center justify-center text-center">
+                    <p className="font-medium">{t('webPagesOverview.homeUsageEmpty')}</p>
+                    <p className="text-small text-text-muted">
+                      {t('webPagesOverview.homeUsageEmptyHint')}
+                    </p>
+                  </div>
                 ) : null}
-                <span className="ml-auto">
-                  {tPlural('webPagesOverview.homeActiveToday', usageFigures?.activeToday ?? 0)}
-                </span>
-                {today?.since != null ? (
-                  <span className="basis-full">
-                    {t('webPagesOverview.homeUsageSince', {
-                      time: new Date(today.since).toLocaleTimeString(undefined, {
-                        hour: 'numeric',
-                        minute: '2-digit',
-                      }),
-                    })}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-small text-text-muted">
+                  {columns.length > 0 ? (
+                    <>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span aria-hidden className="ov-swatch" />
+                        {t('webPagesOverview.homeLegendInput')}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span aria-hidden className="ov-swatch" data-series="output" />
+                        {t('webPagesOverview.homeLegendOutput')}
+                      </span>
+                      <span className="hidden sm:inline">
+                        {t('webPagesOverview.homeBarsCaption')}
+                      </span>
+                    </>
+                  ) : null}
+                  <span className="ml-auto">
+                    {tPlural('webPagesOverview.homeActiveToday', usageFigures?.activeToday ?? 0)}
                   </span>
-                ) : daily.data?.recording && !today ? (
-                  <span className="basis-full">{t('webPagesOverview.homeUsageNoRecords')}</span>
-                ) : null}
+                  {today?.since != null ? (
+                    <span className="basis-full">
+                      {t('webPagesOverview.homeUsageSince', {
+                        time: new Date(today.since).toLocaleTimeString(undefined, {
+                          hour: 'numeric',
+                          minute: '2-digit',
+                        }),
+                      })}
+                    </span>
+                  ) : daily.data?.recording && !today ? (
+                    <span className="basis-full">{t('webPagesOverview.homeUsageNoRecords')}</span>
+                  ) : null}
+                </div>
               </div>
-            </div>
-          </Tile>
+            </Tile>
 
-          <Tile
-            area="sess"
-            index={4}
-            title={t('webPagesOverview.homeSessions')}
-            icon={<MessageSquare />}
-            to="/sessions"
-            linkLabel={t('webPagesOverview.homeSessionsLink')}
-            query={sessions}
-            bodyClassName="flex-1 gap-3"
-          >
-            {totals.truncated && totals.total === null ? (
-              <Hint>
-                {t('webPagesOverview.homeSessionsPartialHint', {
-                  count: formatNumber(totals.listed),
-                })}
-              </Hint>
-            ) : null}
-            <SessionsPulse
-              rows={sessions.rows}
-              figure={
-                totals.total !== null ? (
-                  <Counted value={totals.total} render={formatNumber} />
-                ) : (
-                  t('webPagesOverview.homeSessionsAtLeast', { count: formatNumber(totals.listed) })
-                )
-              }
-            />
-          </Tile>
-
-          <Tile
-            area="next"
-            index={5}
-            title={t('webPagesOverview.homeNextRun')}
-            icon={<CalendarClock />}
-            to="/automations"
-            linkLabel={t('webPagesOverview.homeNextRunLink')}
-            query={cron}
-            bodyClassName="flex-1 items-center justify-center gap-4 text-center"
-          >
-            {nextJob ? (
-              <>
-                <Countdown job={nextJob} awaiting={nextRunText(nextJob)} />
-                <p className="sr-only">{nextRunText(nextJob)}</p>
-                <div className="flex max-w-full min-w-0 flex-col items-center gap-1">
-                  <p
-                    title={nextJob.name || nextJob.id || ''}
-                    className="line-clamp-2 font-medium break-words"
-                  >
-                    {nextJob.name || nextJob.id || ''}
-                  </p>
-                  <p className="text-small text-text-muted">{nextRunAbs(nextJob)}</p>
-                  <code className="mt-1 rounded-sm bg-surface-2 px-1.5 py-px font-mono text-small text-text-muted">
-                    {jobSchedule(nextJob)}
-                  </code>
-                </div>
-              </>
-            ) : (
-              <>
-                <Ring value={0} dashed size="lg">
-                  <CalendarClock className="text-text-muted" />
-                </Ring>
-                <div className="flex flex-col items-center gap-1">
-                  <p className="font-medium">{t('webPagesOverview.homeNextRunNone')}</p>
-                  <Hint>{t('webPagesOverview.homeNextRunNoneHint')}</Hint>
-                  <Button asChild size="sm" variant="ghost" className="mt-1 text-accent">
-                    <Link to="/automations" viewTransition>
-                      {t('webPagesOverview.homeNextRunCreate')}
-                      <ArrowRight aria-hidden />
-                    </Link>
-                  </Button>
-                </div>
-              </>
-            )}
-          </Tile>
-
-          <EventConsole live={!offline} index={5} />
+            <EventConsole live={!offline} index={5} />
+          </section>
         </div>
       </div>
     </div>

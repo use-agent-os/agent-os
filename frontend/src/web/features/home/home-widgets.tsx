@@ -29,7 +29,7 @@ export function Ring({
   tone?: OverviewTone
   /** Colours the unfilled part of the ring (e.g. failing checks). */
   restTone?: OverviewTone
-  size?: 'sm' | 'md' | 'lg'
+  size?: 'sm' | 'md'
   dashed?: boolean
   className?: string
   children?: ReactNode
@@ -202,7 +202,7 @@ export function Countdown({ job, awaiting }: { job: RawJob; awaiting: string }) 
   const remaining = cycle ? cycle.end - now : 0
   const progress = cycle ? (now - cycle.start) / (cycle.end - cycle.start) : 0
   return (
-    <Ring value={remaining > 0 ? progress : 1} tone="accent" size="lg">
+    <Ring value={remaining > 0 ? progress : 1} tone="accent">
       <span className="hm-countdown tabular-nums">
         {remaining > 0 ? formatDuration(remaining) : awaiting}
       </span>
