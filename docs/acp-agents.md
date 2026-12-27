@@ -458,8 +458,12 @@ they know of: no hooks, no fsmonitor, every configured filter emptied, no extern
 diff or textconv, no submodule recursion, no fetch of a missing object from a
 promisor remote. Checkout, status and diff use a private Git directory with
 the worktree's index and object store. Repository config and local ignore
-files in `.git/info` do not apply to those commands. Removal uses the same
-private check for changed and untracked files and for a checked-out submodule,
+files in `.git/info` do not apply to those commands. Status and diff still
+read a tracked file that a sparse checkout left out, or that carries a
+skip-worktree bit, when it is on disk, so an edit to it counts as a change;
+they do not rewrite the worktree's index. Removal uses the same
+private check for changed and untracked files, for a gitlink staged in the
+index and for a checked-out submodule,
 then removes with `git worktree remove --force`, so Git's own status check
 never runs in the worktree. No other gateway call converts files, so a filter
 added while one runs is not used. Hooks named in the config
@@ -467,7 +471,8 @@ added while one runs is not used. Hooks named in the config
 and switched off by name; cutting a worktree and deleting its branch update
 refs in the shared git directory, so a hook added to the config in that
 moment can still run there. When the names cannot be read, or one cannot be
-switched off, the gateway runs
+switched off (it holds `=`, a line break or bytes that are not valid UTF-8),
+the gateway runs
 no git there: the spawn fails with `ACP_WORKTREE_GIT_CONFIG_REFUSED`, and the
 completion's worktree report says its changes were not read (`notice=`).
 Because every filter is switched off, Git LFS included, LFS files arrive in a
@@ -859,7 +864,8 @@ command, missing CLIs, and whether ACP `initialize` succeeds.
   [Preparing a worktree](#preparing-a-worktree).
 - **`ACP_WORKTREE_GIT_CONFIG_REFUSED`.** The repository's git config could not
   be read (a syntax error, an unreadable include), or it names a filter driver
-  or hook the gateway cannot switch off, so the gateway ran no git command there. Fix or
+  or hook the gateway cannot switch off (the name holds `=`, a line break or
+  bytes that are not valid UTF-8), so the gateway ran no git command there. Fix or
   remove the entry `git config --list --show-origin` points at; see
   [Permission modes](#permission-modes) for why the gateway's git runs no
   repository command.

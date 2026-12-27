@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -146,6 +147,73 @@ async def test_a_hook_name_that_cannot_be_switched_off_runs_no_git(
     assert list_worktrees(root) == []
 
 
+def _append_config(repo: Path, raw: bytes) -> None:
+    """Add *raw* to the repository's config as bytes: git config names are bytes."""
+    with (repo / ".git" / "config").open("ab") as handle:
+        handle.write(raw)
+
+
+async def test_a_hook_name_that_is_not_utf8_runs_no_git(repo: Path, tmp_path: Path) -> None:
+    """Security: a name the gateway cannot decode cannot be switched off by
+    name (the override would name another hook), so its command would run on
+    every ref update. The gateway refuses, when cutting and when removing."""
+    root = worktrees_root(tmp_path / "state")
+    info = await create_worktree(repo, name="acp-k", root=root)
+    mark = tmp_path / "HOOKED"
+    _append_config(
+        repo,
+        b'[hook "x\xff"]\n\tcommand = '
+        + _touch(mark).encode()
+        + b"\n\tevent = reference-transaction\n",
+    )
+
+    with pytest.raises(WorktreeGitConfigError, match="cannot be switched off"):
+        await create_worktree(repo, name="acp-k2", root=root)
+    assert not mark.exists()
+    assert [w.name for w in list_worktrees(root)] == ["acp-k"]
+    assert _git(repo, "branch", "--list", "acp-k2") == ""
+
+    with pytest.raises(WorktreeGitConfigError, match="cannot be switched off"):
+        await remove_worktree(info, delete_branch=True)
+    assert not mark.exists()
+    assert Path(info.path).exists()
+    assert _git(repo, "branch", "--list", "acp-k") != ""
+
+
+async def test_a_filter_name_that_is_not_utf8_runs_no_git(repo: Path, tmp_path: Path) -> None:
+    """The same refusal for a filter driver: its name is read the same way."""
+    root = worktrees_root(tmp_path / "state")
+    _append_config(repo, b'[filter "y\xff"]\n\tclean = cat\n\tsmudge = cat\n')
+    with pytest.raises(WorktreeGitConfigError, match="cannot be switched off"):
+        await create_worktree(repo, name="acp-y", root=root)
+    assert list_worktrees(root) == []
+
+
+async def test_hook_and_filter_names_in_valid_utf8_are_switched_off(
+    repo: Path, tmp_path: Path
+) -> None:
+    """A name outside ASCII that is valid UTF-8 is carried as it is: the hook
+    does not run, and the worktree is cut and removed."""
+    mark = tmp_path / "HOOKED"
+    _append_config(
+        repo,
+        '[hook "h\u00e9llo-\u65e5\u672c"]\n\tcommand = '.encode()
+        + _touch(mark).encode()
+        + b"\n\tevent = reference-transaction\n"
+        + '[filter "f\u00efltre-\u65e5\u672c"]\n\tclean = '.encode()
+        + _touch(mark).encode()
+        + b"; cat\n",
+    )
+    root = worktrees_root(tmp_path / "state")
+    info = await create_worktree(repo, name="acp-v", root=root)
+    assert (Path(info.path) / "a.txt").read_text() == "a\n"
+    assert not mark.exists()
+    await remove_worktree(info, delete_branch=True)
+    assert not mark.exists()
+    assert not Path(info.path).exists()
+    assert _git(repo, "branch", "--list", "acp-v") == ""
+
+
 async def test_a_planted_promisor_remote_is_never_fetched_from(repo: Path, tmp_path: Path) -> None:
     """Security: a ref naming an object the repository lacks makes git fetch it
     from a promisor remote, through the program ``remote.<name>.uploadpack``
@@ -219,6 +287,189 @@ async def test_removal_still_refuses_a_worktree_holding_a_submodule(
     path = Path(info.path)
     _git(path, *allow, "submodule", "update", "-q", "--init")
     assert (path / "sub" / "l.txt").exists()
+    with pytest.raises(WorktreeError, match="submodule") as caught:
+        await remove_worktree(info)
+    assert not isinstance(caught.value, WorktreeDirtyError)
+    assert path.exists()
+    await remove_worktree(info, force=True)
+    assert not path.exists()
+
+
+def _sparse_repo(repo: Path) -> None:
+    for name in ("in/a.txt", "out/b.txt"):
+        (repo / name).parent.mkdir()
+        (repo / name).write_text("committed\n")
+    _git(repo, "add", "in", "out")
+    _git(repo, "commit", "-q", "-m", "dirs")
+
+
+_SPARSE_MODES = {
+    "cone": ("--cone", "in"),
+    "no-cone": ("--no-cone", "/in/"),
+    "sparse-index": ("--cone", "--sparse-index", "in"),
+}
+
+
+@pytest.mark.parametrize("mode", sorted(_SPARSE_MODES))
+async def test_removal_refuses_an_edit_outside_the_sparse_patterns(
+    repo: Path, tmp_path: Path, mode: str
+) -> None:
+    """A tracked file outside a sparse checkout's patterns carries the
+    skip-worktree bit, and a status that trusts the bit does not see it
+    written back with new content. git's own removal check saw it."""
+    _sparse_repo(repo)
+    root = worktrees_root(tmp_path / "state")
+
+    clean = await create_worktree(repo, name="acp-sc", root=root)
+    _git(Path(clean.path), "sparse-checkout", "set", *_SPARSE_MODES[mode])
+    assert not (Path(clean.path) / "out").exists()
+    await remove_worktree(clean)  # sparse and clean: still removed
+    assert not Path(clean.path).exists()
+
+    info = await create_worktree(repo, name="acp-se", root=root)
+    path = Path(info.path)
+    _git(path, "sparse-checkout", "set", *_SPARSE_MODES[mode])
+    (path / "out").mkdir()
+    (path / "out" / "b.txt").write_text("the harness's edit\n")
+
+    with pytest.raises(WorktreeDirtyError):
+        await remove_worktree(info)
+    assert (path / "out" / "b.txt").read_text() == "the harness's edit\n"
+    assert info.name in [w.name for w in list_worktrees(root)]
+    report = await worktree_report(info.to_dict())
+    assert report is not None
+    assert report["uncommitted"] == 1
+    assert "1 file changed" in report["diff_stat"]
+
+    await remove_worktree(info, force=True)
+    assert not path.exists()
+
+
+async def test_eviction_keeps_an_edit_outside_the_sparse_patterns(
+    repo: Path, tmp_path: Path
+) -> None:
+    """At the cap the oldest clean worktree goes: one whose only change is
+    outside its sparse patterns is not clean, so the new one is refused."""
+    _sparse_repo(repo)
+    root = worktrees_root(tmp_path / "state")
+    info = await create_worktree(repo, name="acp-e1", root=root, cap=1)
+    path = Path(info.path)
+    _git(path, "sparse-checkout", "set", "in")
+    (path / "out").mkdir()
+    (path / "out" / "b.txt").write_text("the harness's edit\n")
+
+    with pytest.raises(WorktreeError, match="cap"):
+        await create_worktree(repo, name="acp-e2", root=root, cap=1)
+    assert (path / "out" / "b.txt").read_text() == "the harness's edit\n"
+    assert [w.name for w in list_worktrees(root)] == ["acp-e1"]
+
+    (path / "out" / "b.txt").write_text("committed\n")  # as committed: clean again
+    await create_worktree(repo, name="acp-e2", root=root, cap=1)
+    assert not path.exists()
+    assert [w.name for w in list_worktrees(root)] == ["acp-e2"]
+
+
+async def test_removal_refuses_an_edit_under_a_skip_worktree_bit_and_keeps_the_bit(
+    repo: Path, tmp_path: Path
+) -> None:
+    """The same bit set by hand, with no sparse checkout: the edit is seen,
+    and the gateway's check does not rewrite the worktree's index."""
+    root = worktrees_root(tmp_path / "state")
+    info = await create_worktree(repo, name="acp-sk", root=root)
+    path = Path(info.path)
+    _git(path, "update-index", "--skip-worktree", "a.txt")
+    (path / "a.txt").write_text("local only\n")
+
+    report = await worktree_report(info.to_dict())
+    assert report is not None and report["uncommitted"] == 1
+    with pytest.raises(WorktreeDirtyError):
+        await remove_worktree(info)
+    assert (path / "a.txt").read_text() == "local only\n"
+    assert _git(path, "ls-files", "-t") == "S a.txt"
+
+
+async def test_private_status_and_diff_run_no_filter_or_hook_in_a_sparse_worktree(
+    repo: Path, tmp_path: Path
+) -> None:
+    """Security: reading a sparse worktree's files back does not bring the
+    repository's filters or hooks into the gateway's status and diff."""
+    _sparse_repo(repo)
+    info = await create_worktree(repo, name="acp-sf", root=worktrees_root(tmp_path / "state"))
+    path = Path(info.path)
+    _git(path, "sparse-checkout", "set", "in")
+    mark = tmp_path / "RAN"
+    _plant_clean_filter(path, mark)
+    _git(path, "config", "hook.h.command", _touch(mark))
+    _git(path, "config", "hook.h.event", "reference-transaction")
+    os.utime(path / "in" / "a.txt", (900_000_000, 900_000_000))
+    _git(path, "status", "--porcelain")  # the filter does run for git
+    assert mark.exists()
+    mark.unlink()
+    (path / "out").mkdir()
+    (path / "out" / "b.txt").write_text("the harness's edit\n")
+
+    report = await worktree_report(info.to_dict())
+    assert report is not None and report["uncommitted"] == 1
+    with pytest.raises(WorktreeDirtyError):
+        await remove_worktree(info)
+    assert not mark.exists()
+
+
+def _lib_commit(tmp_path: Path) -> str:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    _git(lib, "init", "-q", "-b", "main")
+    (lib / "l.txt").write_text("l\n")
+    _git(lib, "add", "l.txt")
+    _git(lib, "commit", "-q", "-m", "lib")
+    return _git(lib, "rev-parse", "HEAD")
+
+
+async def test_removal_refuses_a_staged_gitlink_with_no_submodule_checked_out(
+    repo: Path, tmp_path: Path
+) -> None:
+    """A gitlink added, moved or dropped in the index is an uncommitted
+    change, with or without a submodule on disk. The gateway's status stays
+    out of submodules, so the index is compared with HEAD separately."""
+    commit = _lib_commit(tmp_path)
+    root = worktrees_root(tmp_path / "state")
+    info = await create_worktree(repo, name="acp-g", root=root, cap=1)
+    path = Path(info.path)
+    _git(path, "update-index", "--add", "--cacheinfo", f"160000,{commit},sub")
+
+    with pytest.raises(WorktreeDirtyError):
+        await remove_worktree(info)
+    assert path.exists()
+    with pytest.raises(WorktreeError, match="cap"):
+        await create_worktree(repo, name="acp-g2", root=root, cap=1)
+    assert path.exists()
+
+    _git(path, "commit", "-q", "-m", "gitlink")  # committed: nothing staged
+    _git(path, "rm", "-q", "--cached", "sub")  # and dropped again, in the index only
+    with pytest.raises(WorktreeDirtyError):
+        await remove_worktree(info)
+    assert path.exists()
+
+    _git(path, "reset", "-q")
+    await remove_worktree(info)
+    assert not path.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="git arguments are not bytes there")
+async def test_removal_refuses_a_gitlink_whose_path_is_not_utf8(repo: Path, tmp_path: Path) -> None:
+    """A committed gitlink at a path the gateway cannot decode: whether a
+    submodule is checked out there cannot be asked, so removal takes it for
+    one. ``force`` still removes."""
+    commit = _lib_commit(tmp_path)
+    info = await create_worktree(repo, name="acp-b", root=worktrees_root(tmp_path / "state"))
+    path = Path(info.path)
+    entry = f"160000,{commit},".encode() + b"s\xff"
+    env = {**os.environ, **_GIT_ENV}
+    subprocess.run(
+        [b"git", b"update-index", b"--add", b"--cacheinfo", entry], cwd=path, env=env, check=True
+    )
+    _git(path, "commit", "-q", "-m", "gitlink")
+
     with pytest.raises(WorktreeError, match="submodule") as caught:
         await remove_worktree(info)
     assert not isinstance(caught.value, WorktreeDirtyError)

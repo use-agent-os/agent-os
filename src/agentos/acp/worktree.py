@@ -139,7 +139,10 @@ _GIT_SAFE_CONFIG = (
     "submodule.recurse=false",
 )
 #: A filter or hook name the overrides can carry (``-c`` splits at the first ``=``).
-_FILTER_NAME_RE = re.compile(r"^[^=\n\x00]{1,200}$")
+#: U+FFFD is what :func:`_run_git` puts where the name's bytes are not UTF-8: an
+#: override built from it would name another filter or hook and leave the real
+#: one on. A name that really holds U+FFFD is refused with it.
+_FILTER_NAME_RE = re.compile(r"^[^=\n\x00\ufffd]{1,200}$")
 _MAX_FILTERS = 64
 #: What switches off one ``filter.<name>`` and one ``hook.<name>`` (git 2.54 runs
 #: ``hook.<name>.command`` on its events, wherever ``core.hooksPath`` points).
@@ -165,7 +168,8 @@ async def _filter_overrides(cwd: str | os.PathLike[str]) -> tuple[str, ...]:
     events (``reference-transaction`` on every ref update). The names are read
     from every scope git reads there (includes and ``includeIf`` too); each
     filter's commands are set empty and not required, each hook is disabled.
-    Raises :class:`WorktreeGitConfigError` when they cannot be read.
+    Raises :class:`WorktreeGitConfigError` when they cannot be read, or when a
+    name cannot be carried by an override (an ``=``, bytes that are not UTF-8).
 
     The names are read before the command that uses the overrides, so one added
     in between is missed. No gateway call that converts files depends on that
@@ -214,8 +218,9 @@ async def _git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, str, str]:
 
     What each call can still run when the shared config changes under it:
 
-    - ``reset``, ``status``, ``diff`` (and ``ls-files`` on a worktree's index,
-      :func:`_holds_submodules`) convert or compare files. They run in a
+    - ``reset``, ``status``, ``diff`` (and ``ls-files`` and ``diff-index
+      --cached`` on a worktree's index, :func:`_holds_submodules` and
+      :func:`_staged_gitlink`) convert or compare files. They run in a
       private git directory (:func:`_worktree_git`) and never open the
       repository's config: nothing.
     - ``rev-parse``, ``config``, ``merge-base``, ``rev-list``, ``branch
@@ -234,16 +239,37 @@ async def _git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, str, str]:
     """
     overrides = await _filter_overrides(cwd)
     if args[0] in {"reset", "diff", "status"}:
-        return await _worktree_git(*args, cwd=cwd)
+        return await _worktree_git(*args, cwd=cwd, read_skipped=args[0] != "reset")
     return await _run_git(*overrides, *args, cwd=cwd)
 
 
-async def _worktree_git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, str, str]:
+#: For the private ``status`` and ``diff``. The private git directory has no
+#: ``core.sparseCheckout``, so git would trust every skip-worktree bit in the
+#: worktree's index and not look at a file outside the sparse patterns that
+#: was written back with new content. With it on, git clears the bit of each
+#: such file that is on disk (as its own ``status`` in the worktree does) and
+#: compares it. ``GIT_OPTIONAL_LOCKS=0`` keeps that in memory: the worktree's
+#: index is not rewritten, so a bit set by hand (``update-index
+#: --skip-worktree``) is still there for the worktree's own git. Not for
+#: ``reset``: the private directory has no patterns, and a checkout there is
+#: the full one.
+_READ_SKIPPED_ENV = {
+    "GIT_OPTIONAL_LOCKS": "0",
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "core.sparseCheckout",
+    "GIT_CONFIG_VALUE_0": "true",
+}
+
+
+async def _worktree_git(
+    *args: str, cwd: str | os.PathLike[str], read_skipped: bool = False
+) -> tuple[int, str, str]:
     """Use the linked index and objects without reopening repository config.
 
     These calls need a checkout and its HEAD, never a writable branch. A
     detached HEAD in a private git directory also keeps config.worktree and
     conditional includes out of the command that actually converts files.
+    *read_skipped*: see :data:`_READ_SKIPPED_ENV`.
     """
     rc, out, _ = await _run_git(
         "rev-parse",
@@ -280,6 +306,8 @@ async def _worktree_git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, s
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_NOSYSTEM="1",
         )
+        if read_skipped:
+            env.update(_READ_SKIPPED_ENV)
         return await _run_git(*args, cwd=cwd, env=env)
 
 
@@ -546,7 +574,32 @@ async def is_dirty(path: str | os.PathLike[str]) -> bool:
     if rc != 0:
         # Unknown state: treat as dirty so nothing gets thrown away.
         return True
-    return bool(out.strip())
+    return bool(out.strip()) or await _staged_gitlink(path)
+
+
+async def _staged_gitlink(path: str | os.PathLike[str]) -> bool:
+    """Whether the index at *path* adds, moves or drops a gitlink against HEAD.
+
+    ``_STATUS`` hides every submodule change, this one too. It is read from
+    the index and HEAD's tree alone: no file in the worktree and no
+    submodule's repository is opened.
+    """
+    rc, out, _err = await _worktree_git(
+        "diff-index",
+        "--cached",
+        "--raw",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "-z",
+        "HEAD",
+        cwd=path,
+    )
+    if rc != 0:
+        return True
+    # ``:<old mode> <new mode> <old id> <new id> <status>`` NUL ``<path>`` NUL
+    return any(
+        "160000" in entry[1:].split(" ", 2)[:2] for entry in out.split("\x00") if entry[:1] == ":"
+    )
 
 
 #: The report's ``notice`` when the repository's git config was not safe to run git under.
@@ -648,7 +701,8 @@ async def _holds_submodules(path: Path) -> bool:
     """Whether the worktree at *path* has a submodule checked out, as git's own
     removal check reads it: a ``modules`` directory in the worktree's git
     directory (the submodules' repositories, deleted with it), or a gitlink in
-    its index with something at ``<path>/.git``."""
+    its index with something at ``<path>/.git`` (or at a path that cannot be
+    decoded, so cannot be checked)."""
     rc, modules, err = await _git(
         "rev-parse", "--path-format=absolute", "--git-path", "modules", cwd=path
     )
@@ -661,7 +715,11 @@ async def _holds_submodules(path: Path) -> bool:
         raise WorktreeError(f"cannot read the index of {path}: {err}")
     for entry in out.split("\x00"):
         meta, tab, name = entry.partition("\t")
-        if tab and meta.startswith("160000 ") and os.path.lexists(path / name / ".git"):
+        if not tab or not meta.startswith("160000 "):
+            continue
+        # U+FFFD: the path's bytes are not UTF-8 (see ``_FILTER_NAME_RE``), so
+        # the directory cannot be looked at. Taken for a checked-out submodule.
+        if "\ufffd" in name or os.path.lexists(path / name / ".git"):
             return True
     return False
 
@@ -689,10 +747,12 @@ async def remove_worktree(
             )
     # Always ``--force``: without it git runs its own ``status`` in the
     # worktree, under the repository's config as it is at that moment, and so
-    # any clean filter added since the gateway read the names. The two checks
-    # above are what that ``status`` refused (changed and untracked files, a
-    # checked-out submodule), made without the repository's config. One
-    # ``--force`` still refuses a locked worktree.
+    # any clean filter added since the gateway read the names. The checks
+    # above stand in for that ``status``, without the repository's config:
+    # changed and untracked files, a file outside the sparse patterns written
+    # back (``_READ_SKIPPED_ENV``), a gitlink staged in the index
+    # (:func:`_staged_gitlink`) and a checked-out submodule. One ``--force``
+    # still refuses a locked worktree.
     rc, _out, err = await _git("worktree", "remove", "--force", str(path), cwd=info.repo_root)
     if rc != 0:
         if not force and path.exists():
