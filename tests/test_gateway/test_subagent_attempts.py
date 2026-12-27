@@ -518,6 +518,93 @@ async def test_a_second_cancel_during_the_release_loses_nothing(
     assert (await rig.spawn(retry_of=first_key))["attempt"] == 2
 
 
+@pytest.mark.parametrize(
+    "point", ["drop_held", "write_previous", "stop_previous", "close_previous"]
+)
+async def test_a_cancel_while_a_started_retry_is_finished_loses_nothing(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, point: str
+) -> None:
+    """The parent's call is cancelled after the retry started, at each finish await."""
+    from agentos.tools.builtin import spawn_retry
+
+    first_key = (await rig.spawn(task="t"))["session_key"]
+    await _until(lambda: first_key in rig.workers.started, "A to start")
+    first_id = attempts.attempt_of((await rig.manager.get_session(first_key)).origin)["id"]
+    finishing, reached, proceed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def _pause(here: str) -> None:
+        if finishing.is_set() and here == point and not reached.is_set():
+            reached.set()
+            await proceed.wait()
+
+    write_attempt = spawn_retry.write_attempt
+    run_held, stop_attempt, close_attempt = (
+        spawn_retry._run_held,
+        spawn_retry._stop_attempt,
+        spawn_retry._close_attempt,
+    )
+
+    async def _write(mgr: Any, key: str, record: dict[str, Any]) -> None:
+        if key == first_key:
+            await _pause("write_previous")
+        await write_attempt(mgr, key, record)
+
+    async def _drop(step: Any, previous_key: str) -> None:
+        await _pause("drop_held")
+        await run_held(step, previous_key)
+
+    async def _stop(*args: Any, **kwargs: Any) -> None:
+        await _pause("stop_previous")
+        await stop_attempt(*args, **kwargs)
+
+    async def _close(*args: Any, **kwargs: Any) -> None:
+        await _pause("close_previous")
+        await close_attempt(*args, **kwargs)
+
+    monkeypatch.setattr(spawn_retry, "write_attempt", _write)
+    monkeypatch.setattr(spawn_retry, "_run_held", _drop)
+    monkeypatch.setattr(spawn_retry, "_stop_attempt", _stop)
+    monkeypatch.setattr(spawn_retry, "_close_attempt", _close)
+    enqueue = rig.runtime.enqueue
+
+    async def _started(*args: Any, **kwargs: Any) -> Any:
+        if point == "drop_held":
+            # A ends while its retry starts, so its end is held for the finish to drop.
+            rig.workers.gate(first_key).set()
+            await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A")
+            assert await rig.completions() == []  # held, not reported
+        result = await enqueue(*args, **kwargs)
+        finishing.set()
+        return result
+
+    monkeypatch.setattr(rig.runtime, "enqueue", _started)
+    spawning = asyncio.create_task(rig.spawn(retry_of=first_key))
+    await asyncio.wait_for(reached.wait(), 30)
+    spawning.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await spawning
+    proceed.set()
+    monkeypatch.setattr(rig.runtime, "enqueue", enqueue)
+    while getattr(spawn_retry, "_finishes", None):
+        await asyncio.gather(*spawn_retry._finishes)
+    await _settled()
+    await _until(lambda: len([k for k in rig.workers.started if k != first_key]) == 1, "B to start")
+    (second_key,) = [k for k in rig.workers.started if k != first_key]
+
+    # The replaced attempt was still named, stopped and closed; its end is not reported.
+    record = attempts.attempt_of((await rig.manager.get_session(first_key)).origin)
+    assert record is not None and record["superseded_by_session"] == second_key
+    assert first_id not in attempts._PENDING_RETRIES
+    assert not await rig.manager.is_open(first_key)
+    assert await rig.manager.is_open(second_key)
+    await _until(lambda: any(e.child_session_key == first_key for e in rig.reported), "A's end")
+    assert str((await rig.manager.get_session(first_key)).status) != "running"
+    assert await rig.completions() == []
+    rig.workers.gate(second_key).set()
+    await _until(lambda: any(e.child_session_key == second_key for e in rig.reported), "B's end")
+    assert [r["child_session_key"] for r in await rig.completions()] == [second_key]
+
+
 @pytest.mark.parametrize("starts", [True, False], ids=["retry-started", "retry-failed"])
 async def test_replaying_a_held_end_after_a_restart_neither_resurrects_nor_repeats_it(
     rig: _Rig, monkeypatch: pytest.MonkeyPatch, starts: bool
