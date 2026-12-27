@@ -2539,8 +2539,11 @@ cannot filter by date, tool or skill). A dim line under the table says which:
 totals"; `--json` carries the same as `source` (`records` or
 `session_totals`) and `recordedSince` (epoch ms or `null`). If `usage.db`
 cannot be read the command fails (`usage.history_unavailable`) rather than
-show lifetime totals. From an agent's shell (its agent token) it reports that
-agent's own usage only. While an agent's shell command is running, the
+show lifetime totals; a corrupt `usage.db` is instead renamed to
+`usage.db.corrupt-<UTC time>` and a new one started (see
+[Usage per Day](usage-and-cost.md#usage-per-day)). From an agent's shell
+(its agent token) it reports that agent's own usage only. While an agent's
+shell command is running, the
 gateway counts your own terminal's connection as that agent's and refuses the
 report (`usage.operator_required`): run it again once the command ends.
 

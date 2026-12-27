@@ -586,9 +586,15 @@ def test_recorded_since_is_the_first_row_and_raises_on_an_unreadable_file(
     _insert(db, (SESSION, "m", 1, 1, 0.0, 2_000), (SESSION, "m", 1, 1, 0.0, 1_000))
     assert tracker.recorded_since() == 1_000
 
-    db.write_bytes(b"not a database" * 100)
+    # Unreadable, but not corrupt (that case is moved aside, see
+    # test_usage_records_corrupt.py): the table is gone from a good file.
+    conn = sqlite3.connect(db)
+    with conn:
+        conn.execute("DROP TABLE usage_records")
+    conn.close()
     with pytest.raises(sqlite3.DatabaseError):
         tracker.recorded_since()
+      assert sorted(p.name for p in tmp_path.iterdir()) == ["usage.db"]
 
 
 def test_a_corrupt_usage_db_is_quarantined_at_init_and_replaced(

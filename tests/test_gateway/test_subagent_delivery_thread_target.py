@@ -25,8 +25,8 @@ from agentos.channels.types import IncomingMessage, OutgoingMessage
 from agentos.gateway.background_completion import _build_channel_message
 from agentos.gateway.subagent_announce import (
     _announce_to_parent_channel,
-    _notice_watchers,
     _notify_parent_chat,
+    drain_held_notices,
 )
 
 CHAT = "-1001234567890"
@@ -251,7 +251,7 @@ async def test_a_held_notice_keeps_the_route_from_when_it_was_held() -> None:
     # Another chat speaks last on the shared session before the turn ends.
     parent.last_channel, parent.last_to, parent.last_thread_id = "slack", "C999", "1700.9"
     turn_ended.set()
-    await asyncio.gather(*list(_notice_watchers))
+    assert await drain_held_notices()
 
     assert adapters["slack"].sent == []
     (message,) = adapters["telegram"].sent

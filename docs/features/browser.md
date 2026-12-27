@@ -100,7 +100,7 @@ confirmation.
 
 | action | args | what it does |
 | --- | --- | --- |
-| `navigate` | `url` | open a URL; returns final URL, title, and the page's interactive elements with refs |
+| `navigate` | `url` | open a URL in the current tab; returns final URL, title, and the page's interactive elements with refs |
 | `snapshot` | `full`, `selector`, `depth` (all optional) | read the page again: interactive elements by default, the whole tree with text when `full` is true, scoped to a CSS `selector` and/or limited to `depth` levels |
 | `click` | `ref` | click an element by ref |
 | `type` | `ref`, `text` | type into a field (secret-guarded) |
@@ -115,13 +115,16 @@ confirmation.
 | `url` | — | the page URL |
 | `batch` | `steps` | run up to 20 of the actions above in order, in one call |
 | `screenshot` | — | capture the page |
-| `tabs` | — | list tabs in this session |
+| `tabs` | — | list the open tabs: id (`t1`, `t2`, …), which one is active, title and URL |
+| `tab_new` | `url` (optional) | open a new tab and work in it; with a `url`, navigate it |
+| `tab_switch` | `tab` | work in tab `t<N>` |
+| `tab_close` | `tab` (optional) | close a tab (the current one by default) |
 | `eval` | `expression` | run JavaScript in the page |
 | `dialog` | `dialog_action` | accept/dismiss a native alert/confirm/prompt |
 | `close` | — | end this session's browser (managed) / disconnect (attach) |
 
-`navigate`, then actions on the refs it returned, is the everyday loop. `eval`
-and `dialog` are covered below.
+`navigate`, then actions on the refs it returned, is the everyday loop. Tabs,
+`eval` and `dialog` are covered below.
 
 ### What an action returns
 
@@ -157,6 +160,39 @@ A view over `snapshot_max_chars` is cut on a line break, and the answer's
 `selector` (such as `main` or `#content`) or a `depth`, or `get_text` with a
 selector for prose. On link-heavy pages (a long article, a repository page) the
 interactive view is still large; scoping it, or reading text, is the way in.
+
+### Tabs
+
+A session works in one tab at a time. A link that opens a new tab
+(`target="_blank"`, or a script's `window.open`) moves the session into that
+tab, and the page it was on stays open behind it. `back` does nothing there: a
+new tab has no history. So the action's answer says when that happened:
+
+```json
+{"action": "click", "page": "new", "tab": "t2",
+ "tab_note": "This is another tab; back does not leave it. The page you were on is still open in t1: tab_switch returns. tab_close closes this one."}
+```
+
+`tab_switch` with `tab: "t1"` goes back to the first page as it was left
+(form input, scroll position and all). `tab_close` closes the current tab, or
+the one named in `tab`, and the session carries on in the tab the browser falls
+back to. `tab_new` opens a tab of the agent's own: with a `url` it is a
+`navigate` in a new tab, without one the tab is blank. The browser's only tab
+cannot be closed (`navigate` reuses it; `close` ends the browser).
+
+`tab_new` with a URL, `tab_switch`, and a `tab_close` that leaves the current
+tab answer like `navigate`: the tab's id, URL and title, and its interactive
+elements with fresh refs. Refs belong to the tab they were read in.
+
+Only the ids `tabs` lists (`t1`, `t2`, …) are accepted. The engine's tab labels
+and CDP target ids are not.
+
+In attach mode `tabs` shows every tab of your Chrome and `tab_switch` can move
+to any of them, which the attach consent covers. `tab_close` is narrower: it
+closes only tabs the session opened with `tab_new`. A tab of yours is never
+closed, and neither is a tab that appeared after a click, because the tool
+cannot tell that one from a tab you opened at the same moment. Use `tab_new`
+when the agent should leave the page you are on alone.
 
 ### batch
 
@@ -227,6 +263,11 @@ bubblewrap/seatbelt — so these controls are enforced in AgentOS instead:
   is checked the same way, and so is the address each snapshot reports it read.
   Relaxed in attach mode (your Chrome legitimately sits on intranet pages, and
   the attach consent covers that).
+- **Tabs.** A tab the session switches to, or falls back to after a close, is
+  checked the same way before anything is read from it, and `tabs` withholds
+  the title of a tab that sits on a private address. `tab_new` with a URL
+  passes the allowlist and the SSRF check before the tab is opened. A `tab`
+  value is a `t<N>` id or it is refused.
 - **Untrusted envelope.** Everything the page influences — snapshots and
   deltas, `get_text`, titles and URLs, `eval` results, tab titles, dialog
   messages and console lines — is wrapped in the `<untrusted>` envelope, so page
