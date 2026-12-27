@@ -1,0 +1,261 @@
+import { t, type MessageKey } from '@/i18n'
+import '@/i18n/en/webGithub'
+import type { ActivityState } from '@/views/activity/StatusGlyph'
+import type { WorkEvent, WorkTicket } from '@/lib/protocol/work.generated'
+
+// Every fixed word the gateway answers `work.*` with, and its text.
+//
+// `tests/test_console_work_words.py` reads the words out of the gateway's
+// source and compares them with the keys of the tables here, so a word added
+// there without a text here fails. Keep the tables literal: `word: {…}` or
+// `word: '…'`, one entry per word.
+
+/** Why something is held back, what to do, and the setting that decides it. */
+export interface Fix {
+  title: MessageKey
+  fix: MessageKey
+  setting?: string
+}
+
+/** `work.status` `reason`: why nothing is read or run right now. */
+export const HOLD_WORDS: Record<string, Fix> = {
+  disabled: {
+    title: 'webGithub.holdDisabled',
+    fix: 'webGithub.holdDisabledFix',
+    setting: 'work.enabled',
+  },
+  agent_missing: {
+    title: 'webGithub.holdAgentMissing',
+    fix: 'webGithub.holdAgentMissingFix',
+    setting: 'work.agent_id',
+  },
+  agent_is_main: {
+    title: 'webGithub.holdAgentIsMain',
+    fix: 'webGithub.holdAgentIsMainFix',
+    setting: 'work.agent_id',
+  },
+  agent_unknown: {
+    title: 'webGithub.holdAgentUnknown',
+    fix: 'webGithub.holdAgentUnknownFix',
+    setting: 'work.agent_id',
+  },
+  workspace_not_strict: {
+    title: 'webGithub.holdWorkspaceNotStrict',
+    fix: 'webGithub.holdWorkspaceNotStrictFix',
+    setting: 'workspace_strict',
+  },
+  workspace_not_dedicated: {
+    title: 'webGithub.holdWorkspaceNotDedicated',
+    fix: 'webGithub.holdWorkspaceNotDedicatedFix',
+    setting: 'agents.workspace',
+  },
+  provider_has_own_tools: {
+    title: 'webGithub.holdProviderHasOwnTools',
+    fix: 'webGithub.holdProviderHasOwnToolsFix',
+    setting: 'agents.provider',
+  },
+  tools_reduced: {
+    title: 'webGithub.holdToolsReduced',
+    fix: 'webGithub.holdToolsReducedFix',
+    setting: 'tools',
+  },
+  repo_missing: {
+    title: 'webGithub.holdRepoMissing',
+    fix: 'webGithub.holdRepoMissingFix',
+    setting: 'work.github.repo',
+  },
+  gh_config_dir_missing: {
+    title: 'webGithub.holdGhConfigDirMissing',
+    fix: 'webGithub.holdGhConfigDirMissingFix',
+    setting: 'work.github.gh_config_dir',
+  },
+  gh_config_dir_not_found: {
+    title: 'webGithub.holdGhConfigDirNotFound',
+    fix: 'webGithub.holdGhConfigDirNotFoundFix',
+    setting: 'work.github.gh_config_dir',
+  },
+  account_id_missing: {
+    title: 'webGithub.holdAccountIdMissing',
+    fix: 'webGithub.holdAccountIdMissingFix',
+    setting: 'work.github.account_id',
+  },
+  nobody_allowed: {
+    title: 'webGithub.holdNobodyAllowed',
+    fix: 'webGithub.holdNobodyAllowedFix',
+    setting: 'work.github.allowed_users',
+  },
+  own_account_allowed: {
+    title: 'webGithub.holdOwnAccountAllowed',
+    fix: 'webGithub.holdOwnAccountAllowedFix',
+    setting: 'work.github.allowed_users',
+  },
+  gh_not_found: { title: 'webGithub.holdGhNotFound', fix: 'webGithub.holdGhNotFoundFix' },
+  check_failed: { title: 'webGithub.holdCheckFailed', fix: 'webGithub.holdCheckFailedFix' },
+  safe_mode: { title: 'webGithub.holdSafeMode', fix: 'webGithub.holdSafeModeFix' },
+}
+
+/** `work.status` `lastError`: why the last read failed. */
+export const ERROR_WORDS: Record<string, Fix> = {
+  account_mismatch: {
+    title: 'webGithub.errAccountMismatch',
+    fix: 'webGithub.errAccountMismatchFix',
+    setting: 'work.github.account_id',
+  },
+  not_signed_in: {
+    title: 'webGithub.errNotSignedIn',
+    fix: 'webGithub.errNotSignedInFix',
+    setting: 'work.github.gh_config_dir',
+  },
+  rate_limited: {
+    title: 'webGithub.errRateLimited',
+    fix: 'webGithub.errRateLimitedFix',
+    setting: 'work.github.poll_seconds',
+  },
+  forbidden: { title: 'webGithub.errForbidden', fix: 'webGithub.errForbiddenFix' },
+  not_found: {
+    title: 'webGithub.errNotFound',
+    fix: 'webGithub.errNotFoundFix',
+    setting: 'work.github.repo',
+  },
+  rejected: {
+    title: 'webGithub.errRejected',
+    fix: 'webGithub.errRejectedFix',
+    setting: 'work.github.repo',
+  },
+  unreachable: { title: 'webGithub.errUnreachable', fix: 'webGithub.errUnreachableFix' },
+  timed_out: { title: 'webGithub.errTimedOut', fix: 'webGithub.errTimedOutFix' },
+  gh_not_runnable: { title: 'webGithub.errGhNotRunnable', fix: 'webGithub.errGhNotRunnableFix' },
+  answer_too_large: {
+    title: 'webGithub.errAnswerTooLarge',
+    fix: 'webGithub.errAnswerTooLargeFix',
+  },
+  unexpected_answer: {
+    title: 'webGithub.errUnexpectedAnswer',
+    fix: 'webGithub.errUnexpectedAnswerFix',
+  },
+  thread_locked: { title: 'webGithub.errThreadLocked', fix: 'webGithub.errThreadLockedFix' },
+  thread_too_long: { title: 'webGithub.errThreadTooLong', fix: 'webGithub.errThreadTooLongFix' },
+  internal: { title: 'webGithub.errInternal', fix: 'webGithub.errInternalFix' },
+}
+
+/** A ticket's `stage`. */
+export const STAGE_WORDS: Record<WorkTicket['stage'], MessageKey> = {
+  queued: 'webGithub.stageQueued',
+  running: 'webGithub.stageRunning',
+  replying: 'webGithub.stageReplying',
+  answered: 'webGithub.stageAnswered',
+  needs_you: 'webGithub.stageNeedsYou',
+  stopped: 'webGithub.stageStopped',
+}
+
+/** A ticket's `stageReason`: why it needs you, and what the owner can do. */
+export const TICKET_WORDS: Record<string, { why: MessageKey; next: MessageKey }> = {
+  timed_out: { why: 'webGithub.whyTimedOut', next: 'webGithub.nextSession' },
+  run_failed: { why: 'webGithub.whyRunFailed', next: 'webGithub.nextSession' },
+  no_answer: { why: 'webGithub.whyNoAnswer', next: 'webGithub.nextSession' },
+  interrupted: { why: 'webGithub.whyInterrupted', next: 'webGithub.nextSession' },
+  reply_not_sent: { why: 'webGithub.whyReplyNotSent', next: 'webGithub.nextSession' },
+  // The same end, when the gateway stopped before it could note it.
+  delivery_timeout: { why: 'webGithub.whyReplyNotSent', next: 'webGithub.nextSession' },
+  reply_thread_locked: { why: 'webGithub.whyReplyThreadLocked', next: 'webGithub.nextLocked' },
+  reply_not_found: { why: 'webGithub.whyReplyNotFound', next: 'webGithub.nextAsk' },
+  reply_rejected: { why: 'webGithub.whyReplyRejected', next: 'webGithub.nextSession' },
+  repository_changed: { why: 'webGithub.whyRepositoryChanged', next: 'webGithub.nextRepository' },
+}
+
+/** An event's `decision`. */
+export const DECISION_WORDS: Record<WorkEvent['decision'], MessageKey> = {
+  accepted: 'webGithub.decidedAccepted',
+  joined: 'webGithub.decidedJoined',
+  would_accept: 'webGithub.decidedWouldAccept',
+  refused: 'webGithub.decidedRefused',
+}
+
+/** An event's `reason`: why it was decided so. */
+export const REASON_WORDS: Record<string, MessageKey> = {
+  direct_mention: 'webGithub.whyDirectMention',
+  follow_up: 'webGithub.whyFollowUp',
+  context: 'webGithub.whyContext',
+  allowed_person_without_mention: 'webGithub.whyWouldAccept',
+  not_a_person: 'webGithub.whyNotAPerson',
+  sender_not_allowed: 'webGithub.whySenderNotAllowed',
+  edited_by_other: 'webGithub.whyEditedByOther',
+  daily_limit: 'webGithub.whyDailyLimit',
+}
+
+/** *table*'s entry for *word*, never one inherited from `Object`. */
+function entry<T>(table: Record<string, T>, word: string | null | undefined): T | undefined {
+  return word != null && Object.hasOwn(table, word) ? table[word] : undefined
+}
+
+export interface FixText {
+  title: string
+  fix: string
+  setting: string | null
+  /** The gateway's own words, when they say more than the text does. */
+  detail: string | null
+}
+
+function fixText(found: Fix | undefined, word: string, detail: string | null): FixText {
+  if (!found) {
+    return {
+      title: t('webGithub.unknownWord'),
+      fix: t('webGithub.unknownFix'),
+      setting: null,
+      detail: word || null,
+    }
+  }
+  return { title: t(found.title), fix: t(found.fix), setting: found.setting ?? null, detail }
+}
+
+/** Why nothing is read, from `reason`. */
+export function holdText(reason: string | null | undefined): FixText {
+  return fixText(entry(HOLD_WORDS, reason), reason ?? '', null)
+}
+
+/** Why the last read failed, from `lastError`: `word`, `word (HTTP n)` or `internal: Name`. */
+export function errorText(lastError: string | null | undefined): FixText {
+  const said = (lastError ?? '').trim()
+  const word = /^[a-z_]+/.exec(said)?.[0] ?? ''
+  return fixText(entry(ERROR_WORDS, word), said, said === word ? null : said)
+}
+
+export function stageText(stage: string): string {
+  const key = entry(STAGE_WORDS, stage)
+  return key ? t(key) : t('webGithub.stageUnknown', { word: stage })
+}
+
+export function ticketWhy(reason: string | null | undefined): { why: string; next: string } {
+  const found = entry(TICKET_WORDS, reason)
+  if (found) return { why: t(found.why), next: t(found.next) }
+  return {
+    why: reason ? t('webGithub.whyUnknown', { word: reason }) : t('webGithub.whyNone'),
+    next: t('webGithub.nextSession'),
+  }
+}
+
+export function decisionText(decision: string): string {
+  const key = entry(DECISION_WORDS, decision)
+  return key ? t(key) : t('webGithub.decidedUnknown', { word: decision })
+}
+
+export function reasonText(reason: string): string {
+  const key = entry(REASON_WORDS, reason)
+  return key ? t(key) : t('webGithub.whyDecisionUnknown', { word: reason })
+}
+
+/** A ticket's stage as one of the shared state glyphs. */
+export function stageGlyph(stage: string): ActivityState {
+  switch (stage) {
+    case 'queued':
+    case 'running':
+    case 'replying':
+      return 'working'
+    case 'needs_you':
+      return 'needs_you'
+    case 'answered':
+      return 'done'
+    default:
+      return 'idle'
+  }
+}

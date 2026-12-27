@@ -1,0 +1,292 @@
+import { defineNamespace } from '../registry'
+
+// The GitHub page (web/features/github): `work.status`, `work.tickets`,
+// `work.events` and `work.stop`. Every word the gateway answers with has its
+// text here; `words.ts` maps one to the other.
+export const webGithub = defineNamespace('webGithub', {
+  title: 'GitHub',
+  subtitle: 'Mentions in issues and pull requests, answered in the thread.',
+  needCount_one: '{count} needs you',
+  needCount_other: '{count} need you',
+  needCountMore: 'More than {count} need you',
+
+  // The source line
+  sourceLabel: 'GitHub source',
+  reading: 'Reading',
+  readingFirst: 'Starting to read',
+  asAccount: 'as @{login}',
+  byAgent: 'agent {agent}',
+  modeObserve: 'mode observe',
+  modeObserveHint:
+    'A comment by an allowed person that does not mention the agent is listed as “would accept”. Nothing runs for it.',
+  modeOff: 'mode off',
+  modeOffHint: 'Comments that do not mention the agent are not listed.',
+  lastRead: 'read {when}',
+  neverRead: 'not read yet',
+  nextRead: 'next {when}',
+  nextTry: 'next try {when}',
+  firstReadHint:
+    'Nothing has been read since the gateway started. [work] is read once at start: if this stays, restart the gateway.',
+
+  agoNow: 'just now',
+  agoSeconds: '{count}s ago',
+  agoMinutes: '{count}m ago',
+  agoHours: '{count}h ago',
+  agoDays: '{count}d ago',
+  inNow: 'now',
+  inSeconds: 'in {count}s',
+  inMinutes: 'in {count}m',
+  inHours: 'in {count}h',
+
+  // The source, when it is held back or failing
+  blockedTitle: 'GitHub is not being read',
+  blockedEffect: 'No comment is read and no run starts until this is fixed.',
+  failingTitle: 'The last read of GitHub failed',
+  failingEffect: 'The gateway keeps its place and tries again by itself.',
+  failures_one: '{count} failed read',
+  failures_other: '{count} failed reads in a row',
+  settingLabel: 'Setting',
+  detailLabel: 'Detail',
+  unknownWord: 'The gateway gave a reason this console does not know',
+  unknownFix: 'Update the console, or look the word up in the gateway log.',
+  sourceError: 'Could not read the state of GitHub work',
+
+  holdDisabled: 'GitHub work is turned off',
+  holdDisabledFix: 'Set it to true, then restart the gateway.',
+  holdAgentMissing: 'No agent is named to answer',
+  holdAgentMissingFix: 'Name an agent of its own, then restart the gateway.',
+  holdAgentIsMain: 'The main agent cannot answer on GitHub',
+  holdAgentIsMainFix:
+    'What the agent can read can end up in a public reply. Name an agent used only for this, then restart the gateway.',
+  holdAgentUnknown: 'The named agent does not exist or is turned off',
+  holdAgentUnknownFix:
+    'Add it with agentos agents add, or turn it on. To name another agent, change the setting and restart the gateway.',
+  holdWorkspaceNotStrict: 'Agents may leave their workspace folder',
+  holdWorkspaceNotStrictFix:
+    'A ticket turn must stay inside its own folder. Remove workspace_strict = false.',
+  holdWorkspaceNotDedicated: 'The agent’s workspace holds something that is not its own',
+  holdWorkspaceNotDedicatedFix:
+    'It is or contains another agent’s workspace, the gateway’s state, the gh login or your home folder. Give the agent a folder of its own.',
+  holdToolsReduced: 'Your tool policy takes a tool away that the agent needs',
+  holdToolsReducedFix:
+    'A ticket turn uses list_dir and read_file. Allow both for this agent. The minimal, messaging and memory_only profiles do not.',
+  holdProviderHasOwnTools: 'The agent’s model runs in the Codex CLI, which keeps tools of its own',
+  holdProviderHasOwnToolsFix: 'Choose another provider for this agent and for every router tier.',
+  holdRepoMissing: 'No repository is named',
+  holdRepoMissingFix: 'Set it to owner/name, then restart the gateway.',
+  holdGhConfigDirMissing: 'The folder with the agent’s GitHub login is not named',
+  holdGhConfigDirMissingFix:
+    'Point it at the folder gh was signed in to, then restart the gateway.',
+  holdGhConfigDirNotFound: 'The folder with the agent’s GitHub login does not exist',
+  holdGhConfigDirNotFoundFix:
+    'Sign gh in to that folder. To use another folder, change the setting and restart the gateway.',
+  holdAccountIdMissing: 'The agent’s GitHub account is not named',
+  holdAccountIdMissingFix: 'Set it to the account’s numeric id, then restart the gateway.',
+  holdNobodyAllowed: 'Nobody is allowed to ask',
+  holdNobodyAllowedFix: 'List the people who may ask, then restart the gateway.',
+  holdOwnAccountAllowed: 'The agent’s own account is on the list of people who may ask',
+  holdOwnAccountAllowedFix: 'Take it off the list, then restart the gateway.',
+  holdGhNotFound: 'The GitHub CLI is not installed where the gateway looks',
+  holdGhNotFoundFix: 'Install gh on the gateway’s machine, on the PATH the gateway runs with.',
+  holdCheckFailed: 'The setup could not be checked',
+  holdCheckFailedFix: 'The gateway log has the error, under work.check_failed.',
+  holdSafeMode: 'The gateway is in safe mode',
+  holdSafeModeFix:
+    'It stopped uncleanly several times in a few minutes and holds automatic work back. Safe mode ends by itself once it stays up.',
+  openHealth: 'Open Health',
+
+  errAccountMismatch: 'gh is signed in as a different account than the config names',
+  errAccountMismatchFix:
+    'Sign the agent’s account in to that folder. If the id is wrong, correct it and restart the gateway.',
+  errNotSignedIn: 'gh is not signed in',
+  errNotSignedInFix: 'Run gh auth login with GH_CONFIG_DIR set to this folder.',
+  errRateLimited: 'GitHub is limiting how often the account may ask',
+  errRateLimitedFix:
+    'It passes by itself. If it keeps coming back, read less often and restart the gateway.',
+  errForbidden: 'GitHub refused access',
+  errForbiddenFix: 'Check that the agent’s account may read this repository.',
+  errNotFound: 'GitHub shows the agent’s account no such repository',
+  errNotFoundFix:
+    'Check the name, and that the account can see it if it is private. After changing the name, restart the gateway.',
+  errRejected: 'GitHub rejected the request',
+  errRejectedFix: 'Check the repository name and the account’s access.',
+  errUnreachable: 'GitHub cannot be reached',
+  errUnreachableFix: 'Check the network of the gateway’s machine.',
+  errTimedOut: 'GitHub took too long to answer',
+  errTimedOutFix: 'Check the network of the gateway’s machine if it keeps happening.',
+  errGhNotRunnable: 'The gh program could not be started',
+  errGhNotRunnableFix: 'Check that gh runs on the gateway’s machine, as the gateway’s user.',
+  errAnswerTooLarge: 'GitHub’s answer was too large to read',
+  errAnswerTooLargeFix: 'If it keeps happening, report it with the gateway log.',
+  errUnexpectedAnswer: 'GitHub’s answer could not be understood',
+  errUnexpectedAnswerFix: 'If it keeps happening, update gh, or report it with the gateway log.',
+  errThreadLocked: 'GitHub says the thread is locked',
+  errThreadLockedFix: 'Unlock the thread on GitHub.',
+  errThreadTooLong: 'The thread is too long to look for an earlier reply',
+  errThreadTooLongFix: 'Nothing is posted, so an answer is not posted twice.',
+  errInternal: 'Reading failed inside the gateway',
+  errInternalFix: 'The gateway log has the error, under work.poll_failed.',
+
+  // Off
+  offTitle: 'Let people ask an agent on GitHub',
+  offBody:
+    'Someone you allow mentions the agent’s account in an issue or pull request, and it answers there, once. It reads files and changes nothing. It is off until you set it up.',
+  offSaveNote:
+    'This page cannot save it. You edit the config file on the gateway’s machine, approve it and restart.',
+  offPublic:
+    'What the agent can read can end up in a public reply. Use an agent only for this, and keep nothing private in its workspace.',
+  offStep1: 'Sign in a GitHub account for the agent',
+  offStep1Body: 'Not your own. Install the GitHub CLI and give the login a folder of its own.',
+  offStep2: 'Give it an agent of its own',
+  offStep2Body: 'Then clone the repository inside that agent’s workspace folder.',
+  offStep3: 'Add this to the gateway’s config file',
+  offStep3Body: 'It is ~/.agentos/config.toml unless you moved it. Use your own names and ids.',
+  offStep4: 'Approve the edit and restart',
+  offStep4Body: '[work] is an owner-only setting, so the gateway waits for your approval.',
+  offGuide: 'Read the full guide',
+  offConfigLabel: 'Example config',
+  copy: 'Copy',
+  copied: 'Copied',
+  copyFailed: 'Could not copy. Select the text instead.',
+
+  // Needs you
+  needsTitle: 'Needs you',
+  needsClear: 'Nothing needs you',
+  needsClearHint: 'No ticket is waiting for you.',
+  needsStale: 'As of the last connection',
+  needsStaleClear: 'No ticket needed you when the connection was lost',
+  needsLoading: 'Checking what needs you…',
+  needsError: 'Could not check what needs you',
+
+  // Tickets
+  ticketsTitle: 'Tickets',
+  ticketsLoading: 'Loading tickets…',
+  ticketsError: 'Could not load the tickets',
+  ticketsEmpty: 'No tickets yet',
+  ticketsEmptyBody: 'When an allowed person mentions the agent, the thread shows up here.',
+  ticketsEmptyMention: 'When an allowed person mentions @{login}, the thread shows up here.',
+  showLabel: 'Show tickets',
+  showAll: 'All',
+  groupWorking: 'Working',
+  groupAnswered: 'Answered',
+  groupStopped: 'Stopped',
+  noneWorking: 'No run is waiting or going',
+  noneAnswered: 'No answered tickets',
+  noneStopped: 'No stopped tickets',
+  countMore: '{count}+',
+  countMoreLabel: 'more than {count}',
+  older: 'Show older',
+  olderIn: 'Show older: {group}',
+  loadingOlder: 'Loading…',
+
+  stageQueued: 'Waiting for a run',
+  stageRunning: 'The agent is working',
+  stageReplying: 'Posting the reply',
+  stageAnswered: 'Answered',
+  stageNeedsYou: 'Needs you',
+  stageStopped: 'Stopped',
+  stageUnknown: 'In a stage this console does not know: {word}',
+
+  askedBy: 'asked by {login}',
+  askedBySomeone: 'asked by an unnamed account',
+  untitled: '(no title)',
+  linkThread: 'Thread',
+  linkReply: 'Reply',
+  linkSession: 'Session',
+  linkThreadLabel: 'Thread {thread} on GitHub',
+  linkReplyLabel: 'Reply in {thread} on GitHub',
+  linkSessionLabel: 'Session of {thread}',
+  linkCommentLabel: '{who}: open the comment on GitHub',
+
+  // Why a ticket needs you
+  whyTimedOut: 'The run took more than 10 minutes and was cancelled',
+  whyRunFailed: 'The run failed',
+  whyNoAnswer: 'The run ended without an answer',
+  whyInterrupted: 'The gateway went away during this run three times',
+  whyReplyNotSent: 'GitHub did not take the reply for 7 days',
+  whyReplyThreadLocked: 'GitHub refused the reply: the thread is locked',
+  whyReplyNotFound: 'GitHub refused the reply: the thread is gone or out of the account’s reach',
+  whyReplyRejected: 'GitHub refused the reply',
+  whyRepositoryChanged: 'The config names another repository now, so the reply was not posted',
+  whyUnknown: 'It stopped for a reason this console does not know: {word}',
+  whyNone: 'The gateway gave no reason',
+  nextAsk:
+    'No reply was posted for this run. A new mention by an allowed person in the thread starts another one.',
+  nextSession:
+    'No reply was posted for this run. The session shows how far it got. A new mention by an allowed person in the thread starts another one.',
+  nextLocked:
+    'No reply was posted for this run. Unlock the thread on GitHub first. A new mention there by an allowed person then starts another one.',
+  nextRepository:
+    'This thread is not read any more. Stop the ticket, or name its repository in work.github.repo again and restart the gateway.',
+
+  // One ticket
+  detailLabelFor: 'Details of {thread}',
+  factOpened: 'Opened',
+  factRuns: 'Runs',
+  factAgent: 'Agent',
+  commentsTitle: 'What was decided',
+  commentsLoading: 'Loading the comments…',
+  commentsError: 'Could not load the comments',
+  commentsEmpty: 'No comment is on record for this ticket.',
+  noText: '(no text)',
+
+  // Decisions
+  decisionsTitle: 'Decisions',
+  decisionsHint: 'Every comment that was decided, the latest first.',
+  decisionsLoading: 'Loading the decisions…',
+  decisionsError: 'Could not load the decisions',
+  decisionsEmpty: 'No comment has been decided yet.',
+  decidedAccepted: 'Accepted',
+  decidedJoined: 'Joined',
+  decidedWouldAccept: 'Would accept',
+  decidedRefused: 'Refused',
+  decidedUnknown: 'Decided: {word}',
+  notRun: 'not run',
+  unnamedAccount: 'unnamed account',
+
+  whyDirectMention: 'An allowed person mentioned the agent.',
+  whyFollowUp: 'An allowed person mentioned the agent again in an open ticket’s thread.',
+  whyContext: 'No mention, in an open ticket’s thread. It is context for the next run.',
+  whyWouldAccept: 'An allowed person wrote it, without a mention. Nothing ran for it.',
+  whyNotAPerson: 'A bot or an app wrote it.',
+  whySenderNotAllowed: 'The author is not on the list of people who may ask.',
+  whyEditedByOther: 'Somebody else edited the comment.',
+  whyDailyLimit: 'The limit of accepted mentions in 24 hours was reached.',
+  whyDecisionUnknown: 'For a reason this console does not know: {word}',
+
+  // Stop
+  stop: 'Stop ticket',
+  stopLabel: 'Stop the ticket for {thread}',
+  stopTitle: 'Stop the ticket for {thread}?',
+  stopQueued: 'The waiting run does not start.',
+  stopRunning: 'The run in progress is cancelled and its answer is not posted.',
+  stopReplying:
+    'The saved answer is not posted. A reply that is already on its way to GitHub at that moment can still appear.',
+  stopAnswered: 'What was posted stays on GitHub.',
+  stopNeedsYou: 'No run is going. The ticket leaves this list.',
+  stopFinal:
+    'The ticket ends and posts nothing more. You cannot undo it: only a new mention by an allowed person in the thread opens a new ticket.',
+  stopConfirm: 'Stop ticket',
+  stopWorking: 'Stopping…',
+  stopCancel: 'Keep it',
+  stopClose: 'Close',
+  stopDone: 'The ticket for {thread} is stopped.',
+  stopAlready: 'The ticket for {thread} had already ended. Nothing was changed.',
+  stopEndedTitle: 'This ticket has ended',
+  stopEndedBody: 'It was stopped while this was open. There is nothing left to stop.',
+  stopGone: 'The gateway has no such ticket any more.',
+  stopFailed:
+    'The gateway did not confirm the stop: {message}. Check the ticket before you try again.',
+  stopRefusedTitle: 'Unlock this browser to stop a ticket',
+  stopRefusedBody:
+    'Only the gateway’s owner may stop a ticket, and until you unlock it the gateway cannot tell this browser from an agent’s connection. Nothing was stopped.',
+  stopRefusedHow:
+    'Run this in your terminal and open the link it prints, or paste the owner secret here. Then press Stop ticket again.',
+  stopUnlock: 'Unlock this browser',
+
+  // Whole-page states
+  unsupportedTitle: 'Not available on this gateway',
+  unsupportedBody: 'Update the gateway to answer mentions on GitHub.',
+  unavailable: 'GitHub work did not start in this gateway. The gateway log says why.',
+  refused: 'This connection is an agent’s, and GitHub work is the gateway owner’s.',
+} as const)

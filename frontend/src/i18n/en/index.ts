@@ -19,6 +19,7 @@ import { webActivity } from './webActivity'
 import { webChat } from './webChat'
 import { webCommon } from './webCommon'
 import { webConnection } from './webConnection'
+import { webGithub } from './webGithub'
 import { webPagesOverview } from './webPagesOverview'
 import { webPagesWork } from './webPagesWork'
 import { webPalette } from './webPalette'
@@ -74,6 +75,7 @@ export const en = {
   webChat,
   webCommon,
   webConnection,
+  webGithub,
   webPagesOverview,
   webPagesWork,
   webPalette,
