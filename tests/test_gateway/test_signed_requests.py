@@ -515,6 +515,7 @@ async def test_a_signed_send_names_the_wallet_it_reads(
 
 WALLET = "0x" + "ab" * 20
 OTHER = "0x" + "cd" * 20
+POOL_ID = "0x" + "5e" * 32
 
 #: What the web console signs for each trading write (features/trading).
 _WEB_SHAPES: tuple[tuple[str, dict[str, Any]], ...] = (
@@ -554,6 +555,20 @@ _WEB_SHAPES: tuple[tuple[str, dict[str, Any]], ...] = (
          "range": "pct:20", "wallet": WALLET, "initiator": "manual"},
     ),
     ("trading.lp.add", {"chainId": 8453, "toPosition": "7", "usd": 50, "wallet": WALLET}),
+    # A deposit that pins its pool: the token it is laid out around, and the pool's id.
+    (
+        "trading.lp.add",
+        {"chainId": 8453, "token": WETH, "poolId": POOL_ID, "usd": 50, "wallet": WALLET},
+    ),
+    (
+        "trading.lp.add",
+        {"chainId": 8453, "target": WETH, "quote": USDC, "feePct": "0.3", "poolId": POOL_ID,
+         "usd": 50, "range": "pct:20", "wallet": WALLET},
+    ),
+    (
+        "trading.lp.add",
+        {"chainId": 8453, "toPosition": "7", "poolId": POOL_ID, "usd": 50, "wallet": WALLET},
+    ),
     (
         "trading.allowances.revoke",
         {"chainId": 8453, "wallet": WALLET, "token": USDC, "spender": OTHER,
@@ -651,8 +666,9 @@ def test_a_signed_swap_sends_wallet_or_wallets_not_both() -> None:
         # A send reads recipients and ignores to.
         ("trading.send", {"chainId": 8453, "token": USDC, "to": OTHER,
                           "recipients": [{"to": WALLET, "amount": "1"}]}),
-        # A deposit reads token, then target, then poolId.
+        # A deposit reads token, then target.
         ("trading.lp.add", {"chainId": 8453, "token": WETH, "target": USDC}),
+        ("trading.lp.add", {"chainId": 8453, "token": WETH, "target": USDC, "poolId": POOL_ID}),
     ],
 )  # fmt: skip
 def test_two_spellings_of_one_term_are_refused(method: str, params: dict[str, Any]) -> None:
@@ -705,6 +721,80 @@ def test_a_signed_deposit_names_its_pool_by_address_under_any_spelling() -> None
                 "trading.lp.add", {"chainId": 8453, name: "WETH/USDC", "wallet": WALLET}
             )
         assert err.value.code == "trading.signed_params_ambiguous"
+
+
+@pytest.mark.parametrize(
+    "pool_id",
+    [
+        "0x" + "ab" * 31,  # short
+        "0x" + "ab" * 33,  # long
+        "0x" + "zz" * 32,  # not hex
+        "ab" * 32,  # no 0x
+        "0X" + "ab" * 32,
+        POOL_ID + "\n",
+        " " + POOL_ID,
+        WETH,  # an address is a token, not a pool
+        "WETH/USDC",
+        "",
+        7,
+        True,
+        [POOL_ID],
+        {"id": POOL_ID},
+    ],
+)
+def test_a_signed_deposit_pins_its_pool_by_a_whole_pool_id(pool_id: Any) -> None:
+    for beside in ({"token": WETH}, {"target": WETH}, {"toPosition": "7"}):
+        with pytest.raises(SignedRequestError) as err:
+            check_unambiguous(
+                "trading.lp.add",
+                {"chainId": 8453, "poolId": pool_id, "usd": 5, "wallet": WALLET, **beside},
+            )
+        assert err.value.code == "trading.signed_params_ambiguous"
+
+
+def test_a_signed_deposit_that_pins_a_pool_names_its_token_too() -> None:
+    # Alone, the id is read as the target and the engine picks which of the
+    # pool's two tokens the amounts and the range are of.
+    for token in ({}, {"token": None}, {"token": None, "target": None}):
+        with pytest.raises(SignedRequestError) as err:
+            check_unambiguous(
+                "trading.lp.add",
+                {"chainId": 8453, "poolId": POOL_ID, "usd": 5, "wallet": WALLET, **token},
+            )
+        assert err.value.code == "trading.signed_params_ambiguous"
+        assert "params.token" in str(err.value)
+    # A position has its pool already; a null id is no id.
+    check_unambiguous(
+        "trading.lp.add",
+        {"chainId": 8453, "toPosition": 7, "poolId": POOL_ID, "usd": 5, "wallet": WALLET},
+    )
+    check_unambiguous(
+        "trading.lp.add", {"chainId": 8453, "token": WETH, "poolId": None, "wallet": WALLET}
+    )
+
+
+def test_a_pool_id_names_nothing_but_a_deposits_pool() -> None:
+    # Where a token or a counterparty is read, 32 bytes are still not an address.
+    for name in ("token", "target", "quote"):
+        with pytest.raises(SignedRequestError) as err:
+            check_unambiguous(
+                "trading.lp.add", {"chainId": 8453, name: POOL_ID, "usd": 5, "wallet": WALLET}
+            )
+        assert err.value.code == "trading.signed_params_ambiguous"
+    for method, params in (
+        ("trading.send", {"token": POOL_ID, "to": OTHER}),
+        ("trading.send", {"token": USDC, "to": POOL_ID}),
+        ("trading.swap", {"tokenIn": POOL_ID, "tokenOut": WETH}),
+        ("trading.bridge.create", {"token": POOL_ID}),
+        ("trading.dca.create", {"token": WETH, "quote": POOL_ID}),
+        ("trading.trigger.create", {"token": POOL_ID}),
+        ("trading.bracket.create", {"token": POOL_ID}),
+        ("trading.allowances.revoke", {"token": USDC, "spender": POOL_ID}),
+    ):
+        signed = {"wallets": [WALLET]} if method == "trading.swap" else {"wallet": WALLET}
+        with pytest.raises(SignedRequestError) as err:
+            check_unambiguous(method, {"chainId": 8453, **params, **signed})
+        assert err.value.code == "trading.signed_params_ambiguous", method
 
 
 def test_a_signed_bridge_carries_no_recipient() -> None:

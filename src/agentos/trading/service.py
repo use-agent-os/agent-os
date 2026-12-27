@@ -4204,11 +4204,15 @@ class TradingService:
         session_key: str | None,
         note: str | None,
         client_order_id: str | None = None,
+        pool_id: str | None = None,
     ) -> dict[str, Any]:
         """Park an order that mints a position (or adds to ``to_position``) from a deposit.
 
         ``target`` may be a ``TOKEN/QUOTE`` pair; ``quote`` and ``fee`` (a V4 fee,
         ``lp.parse_fee``) narrow the pool among those holding the token.
+        ``pool_id`` (a V4 poolId) pins it: the deposit goes into that pool,
+        which must hold the token and agree with ``quote`` and ``fee``, or is
+        refused.
         """
         from agentos.trading import lp, lp_write
 
@@ -4238,6 +4242,7 @@ class TradingService:
                 to_position=to_position,
                 wallet=owner,
                 slippage_pct=slippage_pct,
+                pool_id=pool_id,
             ),
         )
         return await self._lp_order(

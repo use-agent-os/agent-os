@@ -702,7 +702,9 @@ term spelled two ways (`chainId` and `chain`, `to` and `recipients`) is
 refused, so the gateway never picks a wallet or reads a value the sheet did
 not show. A liquidity
 request names the position by its number (or, for a new one, the token's
-address, the fee tier, the deposit and the range as written, with what the
+address, the pool by its id when the request pins one (the deposit then
+goes into that pool or is refused; without it the sheet says the gateway
+picks the pool), the fee tier, the deposit and the range as written, with what the
 notation means; a fee tier is read as the gateway reads it, so `500` is
 shown as 0.05% and `100` as 0.01%, and a range left empty or a bare `above`
 or `below` is shown as the 20% it defaults to; a deposit into a position

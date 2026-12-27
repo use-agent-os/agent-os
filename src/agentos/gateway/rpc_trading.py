@@ -1416,7 +1416,9 @@ async def _trading_lp_add(params: dict | None, ctx: RpcContext) -> dict[str, Any
 
     ``token`` (or ``target``/``poolId``) names the pool -- a ``TOKEN/QUOTE``
     pair, or a token with ``quote``; ``feePct`` (``0.05``, ``0.3%``, ``500``)
-    picks the fee tier; sized by ``usd`` or by ``amountBase`` and/or
+    picks the fee tier; ``poolId`` beside ``token`` or ``target`` pins the pool
+    (that one or a refusal: it must hold the token and agree with ``quote``
+    and ``feePct``); sized by ``usd`` or by ``amountBase`` and/or
     ``amountQuote``; ``range`` is ``mcap:LO-HI``, ``pct:N``, ``above[:N]``
     (all base token, from just above the price up N %), ``below[:N]`` (all
     quote token, from just below it down N %; N defaults to 20), ``full`` or
@@ -1427,7 +1429,13 @@ async def _trading_lp_add(params: dict | None, ctx: RpcContext) -> dict[str, Any
     p = _params(params)
     chain = _chain(p)
     assert chain is not None
-    target = _str(p, "token") or _str(p, "target") or _str(p, "poolId")
+    target = _str(p, "token") or _str(p, "target")
+    pool_id = _str(p, "poolId")
+    if target is None:
+        # Alone, ``poolId`` is another name for the target.
+        target, pool_id = pool_id, None
+    elif pool_id is not None and not lp._is_pool_id(pool_id):
+        raise ValueError("params.poolId must be a pool id (0x and 64 hex digits)")
     to_position = _lp_token_id(p, "toPosition", required=False)
     if not target and to_position is None:
         raise ValueError("params.token (a token or poolId) or params.toPosition is required")
@@ -1449,6 +1457,9 @@ async def _trading_lp_add(params: dict | None, ctx: RpcContext) -> dict[str, Any
             initiator=initiator,  # type: ignore[arg-type]
             session_key=session_key,
             note=_note(p),
+            # Only when one is pinned: an engine that does not take it then
+            # refuses the call instead of depositing into a pool it picked.
+            **({} if pool_id is None else {"pool_id": pool_id}),
             **_client_order_id(service, "lp_add", p),
         )
     except Exception as exc:
