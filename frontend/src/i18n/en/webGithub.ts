@@ -163,7 +163,7 @@ export const webGithub = defineNamespace('webGithub', {
     'What the agent can read can end up in a public reply, the clone’s .git folder included. Use an agent only for this, and keep nothing private in its workspace.',
   offStep1: 'Sign in a GitHub account for the agent',
   offStep1Body:
-    'Not your own. Install the GitHub CLI and give the login a folder of its own under ~/.config/gh/. The last two lines print the ids for step 3.',
+    'Not your own. Install the GitHub CLI and give the login a folder of its own under ~/.config/gh/. The two gh api lines print the ids for step 3.',
   offStep2: 'Give it an agent of its own, without skills',
   offStep2Body:
     'Then clone the repository inside that agent’s workspace folder, not in place of it.',
@@ -257,6 +257,7 @@ export const webGithub = defineNamespace('webGithub', {
   doUnlockThread: 'Unlock the thread on GitHub, then ask again.',
   doStopGone: 'If the thread is gone, stop the ticket.',
   doStopMoved: 'Stop the ticket: the other repository is not read.',
+  doNotRead: 'Its repository is not read now.',
   doLookReply: 'Look at the reply, and delete it if it should not stand.',
   nextAsk:
     'No reply was posted for this run. A new mention by an allowed person in the thread starts another one.',
@@ -268,6 +269,8 @@ export const webGithub = defineNamespace('webGithub', {
     'It goes on by itself once this setting names its repository again. Stop the ticket if it should not.',
   nextRepositoryReply:
     'The saved answer is posted once this setting names its repository again, within 7 days. Stop the ticket if it should not be.',
+  nextNotRead:
+    'The config names another repository now. A new mention in the thread starts a run only once this setting names its repository again. Stop the ticket if nothing is left to do.',
   nextInterrupted:
     'The gateway crashed, the setup changed, or a message got into the run’s session. No reply was posted. A new mention by an allowed person in the thread starts another run.',
   nextAskerNotAllowed:

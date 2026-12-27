@@ -820,21 +820,27 @@ does with mentions in a repository's issues and pull requests. Setting it up and
 the rules are in [GitHub work](github-work.md); while it is off, the page shows
 the steps and an example. The page cannot save the setup.
 
-- **The source**: one line while GitHub is being read, with the repository, the
-  agent's account, the agent, the mode, the last read and the next one. When it
-  is held back or the last read failed, the page gives the reason in plain
-  words, what to do about it and the setting or the command.
-- **Needs you**: tickets that wait for you, with why. "Nothing needs you" is
-  said only while GitHub is being read and the gateway answered that no ticket
-  is in that stage.
-- **Tickets**: working, answered and stopped ones, newest first, with a filter
-  (`?show=`). Each has its thread, who asked, its stage and its age, with links
-  to the thread, the reply and the session of the latest run. Opening one
-  (`?ticket=<id>`) lists its comments with what was decided and why.
+- **The source**: one line with the repository, the agent's account, the agent,
+  the mode, the last read and the next one. It says "Reading" only when the
+  gateway answered, read GitHub within the last 10 minutes and reads it again
+  within 10; else "Waiting to read" (GitHub asked for a pause, or
+  `poll_seconds` is long), "Starting to read" or "Last seen reading". When it is
+  held back or the last read failed, the page gives the reason in plain words,
+  what to do about it and the setting, with the commands that approve and apply
+  an edit of it.
+- **Needs you**: tickets that wait for you, with why and the next step. "Nothing
+  needs you" is said only when the source line says "Reading" and the gateway
+  answered that no ticket is in that stage; else it is "No ticket needs you".
+- **Tickets**: all others: working, answered and stopped ones, newest first, with
+  a filter (`?show=`). Each has its thread, who asked, its stage and its age, with
+  links to the thread, the reply and the session of the latest run. Opening one
+  (`?ticket=<id>`) lists its comments with what was decided and why; the page
+  says so when the linked ticket is not in the lists shown.
 - **Decisions**: every comment that was decided, the latest first. **Would
   accept** is marked "not run": nothing happened for that comment.
 - **Stop ticket** says what it does to a ticket in its present stage and asks
-  first. A browser that has not proved it is yours cannot stop one: the page
+  first. Later tickets in the thread start without its earlier comments and
+  replies. A browser that has not proved it is yours cannot stop one: the page
   then offers the [unlock bar](#attention-inbox).
 
 Text from GitHub is shown as plain text, and a link is made only when it leads
@@ -845,7 +851,9 @@ Live: the page follows `work.changed` and reads again only the parts it names
 connection reads all of them. A read of GitHub that finds nothing sends no
 event, so the state is read once more shortly after each read is due. **Show
 older** joins the next rows on; new ones come in on top, and what is on screen
-stays. While the tab is hidden the page listens to nothing and reads nothing.
+stays. While the tab is hidden the page follows no change and reads nothing of
+its own accord; a new connection, or opening the page in a hidden tab, still
+reads once.
 The page is the operator's: a connection the gateway recognizes as an agent's is
 refused.
 

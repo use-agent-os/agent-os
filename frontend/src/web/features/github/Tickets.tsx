@@ -42,19 +42,32 @@ interface RowNote extends Partial<TicketNote> {
 /** Why the ticket is where it is, when there is more to say than its stage. */
 function note(ticket: WorkTicket, repo: string | null): RowNote | null {
   const { stage, stageReason } = ticket
-  if (stage === 'needs_you') return { stage: null, ...ticketWhy(stageReason) }
-  if (!stageReason) return null // The owner's own stop gives no reason either.
-  if (stageReason === 'repository_changed') {
-    // Its repository may be read again already, before the ticket had its turn.
-    if (!repo || ticket.repo.toLowerCase() === repo.toLowerCase()) return null
+  const elsewhere = !!repo && ticket.repo.toLowerCase() !== repo.toLowerCase()
+  if (stage === 'needs_you') {
+    const said = { stage: null, ...ticketWhy(stageReason) }
+    // Asking again does not help there; a reply that was posted can still be looked at.
+    if (!elsewhere || stageReason === 'posted_as_other_account') return said
+    return {
+      ...said,
+      todo: t('webGithub.doNotRead'),
+      next: t('webGithub.nextNotRead'),
+      setting: 'work.github.repo',
+    }
+  }
+  // Neither runs nor posts while another repository is read. The gateway writes
+  // that down only when the ticket would have had its turn, so go by the names.
+  const waits = stage === 'queued' || stage === 'replying'
+  if (waits && elsewhere) {
     const saved = stage === 'replying'
     return {
-      ...ticketWhy(stageReason),
+      ...ticketWhy('repository_changed'),
       stage: saved ? t('webGithub.stageReplyWaits') : stageText(stage),
       ...(saved ? { next: t('webGithub.nextRepositoryReply') } : {}),
       setting: 'work.github.repo',
     }
   }
+  // Its repository is read again, and the ticket had no turn since.
+  if (!stageReason || (waits && stageReason === 'repository_changed')) return null
   if (stage === 'replying') {
     const why = replyTrouble(stageReason) ?? ''
     return {

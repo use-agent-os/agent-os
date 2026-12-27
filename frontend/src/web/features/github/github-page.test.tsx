@@ -468,12 +468,15 @@ describe('a reason on a ticket that does not need you', () => {
     work.tickets = [
       ticket(7, { ...other, stage: 'queued' }),
       ticket(8, { ...other, stage: 'replying' }),
+      // Its last try was before the change, and the next one is not due yet.
+      ticket(10, { ...other, stage: 'replying', stageReason: 'unreachable' }),
       ticket(9, { stage: 'queued', stageReason: 'repository_changed' }),
     ]
     await open(work, '/github?ticket=t8')
     await waitFor(() => expect(row(8)).toBeTruthy())
     expect(line(7)).toBe('Waiting for a run. The config names another repository now.')
     expect(line(8)).toBe('The reply is saved and waits. The config names another repository now.')
+    expect(line(10)).toBe(line(8))
     const detail = await screen.findByRole('region', { name: 'Details of acme/old#8' })
     expect(detail).toHaveTextContent('posted once this setting names its repository again')
     expect(within(detail).getByText('work.github.repo')).toBeVisible()
@@ -481,6 +484,18 @@ describe('a reason on a ticket that does not need you', () => {
     // Its repository is read again, and the ticket had no turn yet.
     expect(line(9)).toBeUndefined()
     expect(area('needs')).toHaveAttribute('data-state', 'clear')
+  })
+
+  it('does not say to ask again in a thread whose repository is not read', async () => {
+    const work = new FakeWork()
+    const failed = { stage: 'needs_you', stageReason: 'run_failed' } as const
+    work.tickets = [ticket(7, { ...failed, repo: 'acme/old' }), ticket(8, failed)]
+    await open(work, '/github?ticket=t7')
+    await waitFor(() => expect(row(8)).toBeTruthy())
+    expect(row(7).closest('li')).toHaveTextContent('only once this setting names its repository')
+    await userEvent.click(row(7))
+    expect(line(7)).toBe('The run failed. Its repository is not read now.')
+    expect(line(8)).toBe('The run failed. Ask again in the thread to start another run.')
   })
 
   it('moves only the mark of a ticket that is worked on', async () => {
