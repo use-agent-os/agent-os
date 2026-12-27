@@ -67,6 +67,8 @@ class Comment:
     edited: bool = False
     editor_id: int | None = None
     is_pull: bool = False
+    #: It was deleted between the list and the second read; there is no text.
+    gone: bool = False
 
 
 @dataclass(frozen=True, slots=True)

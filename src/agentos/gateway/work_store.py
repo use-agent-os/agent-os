@@ -22,6 +22,7 @@ from agentos.work.model import (
     MAX_TRIES,
     NEEDS_YOU,
     QUEUED,
+    REFUSED,
     REPLYING,
     RUNNING,
     STOPPED,
@@ -35,6 +36,8 @@ from agentos.work.model import (
 from agentos.work.policy import decide
 
 DAY_MS = 24 * 60 * 60 * 1000
+#: ``attempt`` of a comment no run will take: its author may not ask any more.
+NEVER_RUN = 0
 
 _EVENT_COLUMNS = (
     "event_id, source, thread_key, kind, actor_id, actor_login, mentioned, text, url, "
@@ -42,19 +45,27 @@ _EVENT_COLUMNS = (
 )
 _TICKET_COLUMNS = (
     "ticket_id, source, thread_key, repo, number, is_pull, title, url, stage, stage_reason, "
-    "origin_event_id, grant_json, agent_id, session_key, attempt, tries, task_id, answer_text, "
+    "origin_event_id, grant_json, agent_id, session_key, attempt, tries, answer_text, "
     "reply_url, created_at_ms, updated_at_ms, ended_at_ms, ended_by"
 )
 #: A comment that asked for a run and has not been in one yet.
 _WAITING_REQUEST = (
     "SELECT 1 FROM work_events WHERE ticket_id = ? AND attempt IS NULL AND mentioned = 1 LIMIT 1"
 )
+_RUNNING = (
+    "SELECT ticket_id, attempt, tries FROM work_tickets "
+    "WHERE stage = 'running' AND ended_at_ms IS NULL"
+)
 
 
-def session_key_for(agent_id: str, repo: str, number: int, ticket_id: str) -> str:
-    """A ticket's own session. The ``channel`` token keeps private memory out of its prompt."""
+def session_key_for(agent_id: str, repo: str, number: int, ticket_id: str, attempt: int) -> str:
+    """The session of one run, used by no other.
+
+    The ``channel`` token keeps ``MEMORY.md``, ``USER.md`` and memory recall
+    out of its prompt.
+    """
     slug = "".join(ch if ch.isalnum() else "-" for ch in repo.lower())
-    return f"agent:{agent_id}:github:channel:{slug}-{number}:{ticket_id}"
+    return f"agent:{agent_id}:github:channel:{slug}-{number}:{ticket_id}-{attempt}"
 
 
 def _new_id() -> str:
@@ -85,31 +96,21 @@ class WorkStore:
         return rows[0] if rows else None
 
     async def known_events(self, event_ids: Iterable[str]) -> set[str]:
-        wanted = list(event_ids)
-        found: set[str] = set()
-        for at in range(0, len(wanted), 500):
-            chunk = wanted[at : at + 500]
-            marks = ", ".join("?" for _ in chunk)
-            rows = await self._rows(
-                f"SELECT event_id FROM work_events WHERE event_id IN ({marks})", chunk
-            )
-            found.update(str(row["event_id"]) for row in rows)
-        return found
+        wanted = json.dumps(list(event_ids))
+        rows = await self._rows(
+            "SELECT event_id FROM work_events WHERE event_id IN (SELECT value FROM json_each(?))",
+            (wanted,),
+        )
+        return {str(row["event_id"]) for row in rows}
 
     async def open_threads(self, source: str, thread_keys: Iterable[str]) -> set[str]:
         """Which of *thread_keys* have an open ticket."""
-        wanted = sorted(set(thread_keys))
-        found: set[str] = set()
-        for at in range(0, len(wanted), 500):
-            chunk = wanted[at : at + 500]
-            marks = ", ".join("?" for _ in chunk)
-            rows = await self._rows(
-                "SELECT thread_key FROM work_tickets WHERE source = ? "
-                f"AND thread_key IN ({marks}) AND ended_at_ms IS NULL",
-                (source, *chunk),
-            )
-            found.update(str(row["thread_key"]) for row in rows)
-        return found
+        rows = await self._rows(
+            "SELECT thread_key FROM work_tickets WHERE source = ? "
+            "AND thread_key IN (SELECT value FROM json_each(?)) AND ended_at_ms IS NULL",
+            (source, json.dumps(sorted(set(thread_keys)))),
+        )
+        return {str(row["thread_key"]) for row in rows}
 
     async def tickets(
         self,
@@ -155,6 +156,36 @@ class WorkStore:
             (ticket_id, attempt),
         )
 
+    async def earlier(self, ticket: Row, *, allowed_ids: Iterable[int], limit: int) -> list[Row]:
+        """What a run may know of its thread besides its own comments, oldest first.
+
+        Stored comments by people who may ask now, and the replies that were
+        really posted (``replied`` is true on those). Nothing else: no session
+        is read.
+        """
+        comments = await self._rows(
+            "SELECT actor_login, text, mentioned, created_at_ms, 0 AS replied FROM work_events "
+            "WHERE thread_key = ? AND decision != 'refused' "
+            "AND actor_id IN (SELECT value FROM json_each(?)) "
+            "AND (ticket_id IS NOT ? OR attempt IS NOT ?) "
+            "ORDER BY created_at_ms DESC LIMIT ?",
+            (
+                ticket["thread_key"],
+                json.dumps(sorted(allowed_ids)),
+                ticket["ticket_id"],
+                ticket["attempt"],
+                limit,
+            ),
+        )
+        replies = await self._rows(
+            "SELECT '' AS actor_login, body AS text, 0 AS mentioned, "
+            "posted_at_ms AS created_at_ms, 1 AS replied FROM work_replies "
+            "WHERE thread_key = ? ORDER BY posted_at_ms DESC LIMIT ?",
+            (ticket["thread_key"], limit),
+        )
+        merged = sorted(comments + replies, key=lambda row: row["created_at_ms"])
+        return merged[-limit:]
+
     async def next_queued(self) -> Row | None:
         """The ticket that has waited longest for a run."""
         rows = await self._rows(
@@ -173,11 +204,10 @@ class WorkStore:
 
     # ── the source ───────────────────────────────────────────────────────────
 
-    async def note_ok(self, source: str, *, now_ms: int, **fields: Any) -> None:
-        """The source was read: clear its error, and set *fields* (account, repo)."""
-        await self._put_source(
-            source, now_ms, {**fields, "last_ok_ms": now_ms, "last_error": None, "failures": 0}
-        )
+    async def set_source(self, source: str, *, now_ms: int, **fields: Any) -> None:
+        """Set *fields* of the source's row, which is made when there is none."""
+        async with self._storage.transaction() as conn:
+            await _upsert_source(conn, source, now_ms, fields)
 
     async def note_failure(self, source: str, *, now_ms: int, error: str) -> int:
         """Record a failed read; how many in a row that makes. The cursor stays."""
@@ -191,10 +221,6 @@ class WorkStore:
             )
         row = await self.source(source)
         return int(row["failures"]) if row else 1
-
-    async def _put_source(self, source: str, now_ms: int, fields: dict[str, Any]) -> None:
-        async with self._storage.transaction() as conn:
-            await _upsert_source(conn, source, now_ms, fields)
 
     # ── events and tickets ───────────────────────────────────────────────────
 
@@ -246,13 +272,17 @@ class WorkStore:
                     )
                 elif decision.outcome == JOINED and ticket is not None:
                     ticket_id = str(ticket["ticket_id"])
+                    await conn.execute(
+                        "UPDATE work_tickets SET title = ? WHERE ticket_id = ?",
+                        (cut(comment.title, 300), ticket_id),
+                    )
                     if decision.starts_run and ticket["stage"] in (ANSWERED, NEEDS_YOU):
                         await conn.execute(
                             "UPDATE work_tickets SET stage = ?, stage_reason = NULL, tries = 0, "
                             "updated_at_ms = ? WHERE ticket_id = ?",
                             (QUEUED, now_ms, ticket_id),
                         )
-                limit = MAX_EVENT_TEXT if ticket_id else MAX_REFUSED_TEXT
+                limit = MAX_REFUSED_TEXT if decision.outcome == REFUSED else MAX_EVENT_TEXT
                 await conn.execute(
                     f"INSERT INTO work_events ({_EVENT_COLUMNS}) "
                     "VALUES (?, ?, ?, 'comment', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
@@ -301,8 +331,8 @@ class WorkStore:
         }
         await conn.execute(
             "INSERT INTO work_tickets (ticket_id, source, thread_key, repo, number, is_pull, "
-            "title, url, stage, origin_event_id, grant_json, agent_id, session_key, "
-            "created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "title, url, stage, origin_event_id, grant_json, agent_id, "
+            "created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 ticket_id,
                 source,
@@ -316,7 +346,6 @@ class WorkStore:
                 comment.event_id,
                 json.dumps(grant, sort_keys=True),
                 agent_id,
-                session_key_for(agent_id, repo, comment.number, ticket_id),
                 now_ms,
                 now_ms,
             ),
@@ -324,40 +353,57 @@ class WorkStore:
 
     # ── one run ──────────────────────────────────────────────────────────────
 
-    async def claim_run(self, ticket_id: str, *, now_ms: int) -> tuple[Row, list[Row]] | None:
+    async def claim_run(
+        self, ticket_id: str, *, allowed_ids: Iterable[int], now_ms: int
+    ) -> tuple[Row | None, list[Row], int]:
         """Start the next attempt of a queued ticket, with every comment waiting for one.
 
-        The try is counted here, before anything runs. ``None`` when the
-        ticket is not queued any more.
+        Comments whose author is not in *allowed_ids* any more are refused
+        first; a ticket left without a request waits for the owner. The try is
+        counted here, before anything runs. ``(the ticket, its comments, how
+        many were refused)``; no ticket when nothing was claimed.
         """
         async with self._storage.transaction() as conn:
-            cur = await conn.execute(
-                "UPDATE work_tickets SET stage = ?, stage_reason = NULL, attempt = attempt + 1, "
-                "tries = tries + 1, task_id = NULL, answer_text = NULL, updated_at_ms = ? "
+            async with conn.execute(
+                "SELECT agent_id, repo, number, attempt FROM work_tickets "
                 "WHERE ticket_id = ? AND stage = ? AND ended_at_ms IS NULL",
-                (RUNNING, now_ms, ticket_id, QUEUED),
+                (ticket_id, QUEUED),
+            ) as cur:
+                row = await cur.fetchone()
+            if row is None:
+                return None, [], 0
+            cur = await conn.execute(
+                "UPDATE work_events SET decision = ?, reason = 'sender_not_allowed', attempt = ? "
+                "WHERE ticket_id = ? AND attempt IS NULL "
+                "AND actor_id NOT IN (SELECT value FROM json_each(?))",
+                (REFUSED, NEVER_RUN, ticket_id, json.dumps(sorted(allowed_ids))),
             )
-            if not cur.rowcount:
-                return None
+            refused = int(cur.rowcount)
+            if not await _exists(conn, _WAITING_REQUEST, ticket_id):
+                await conn.execute(
+                    "UPDATE work_tickets SET stage = ?, stage_reason = 'sender_not_allowed', "
+                    "updated_at_ms = ? WHERE ticket_id = ?",
+                    (NEEDS_YOU, now_ms, ticket_id),
+                )
+                return None, [], refused
+            attempt = int(row["attempt"]) + 1
+            session = session_key_for(
+                row["agent_id"], row["repo"], row["number"], ticket_id, attempt
+            )
             await conn.execute(
-                "UPDATE work_events SET attempt = "
-                "(SELECT attempt FROM work_tickets WHERE ticket_id = ?) "
-                "WHERE ticket_id = ? AND attempt IS NULL",
-                (ticket_id, ticket_id),
+                "UPDATE work_tickets SET stage = ?, stage_reason = NULL, attempt = ?, "
+                "tries = tries + 1, session_key = ?, answer_text = NULL, updated_at_ms = ? "
+                "WHERE ticket_id = ?",
+                (RUNNING, attempt, session, now_ms, ticket_id),
             )
-        ticket = await self.ticket(ticket_id)
-        assert ticket is not None
-        return ticket, await self.run_events(ticket_id, ticket["attempt"])
-
-    async def set_task(self, ticket_id: str, attempt: int, task_id: str) -> None:
-        async with self._storage.transaction() as conn:
             await conn.execute(
-                "UPDATE work_tickets SET task_id = ? WHERE ticket_id = ? AND attempt = ?",
-                (task_id, ticket_id, attempt),
+                "UPDATE work_events SET attempt = ? WHERE ticket_id = ? AND attempt IS NULL",
+                (attempt, ticket_id),
             )
+        return await self.ticket(ticket_id), await self.run_events(ticket_id, attempt), refused
 
     async def release_run(self, ticket_id: str, attempt: int, *, now_ms: int) -> bool:
-        """Put back a run that never started; it does not count as a try."""
+        """Put back a run the gateway itself cut short; it does not count as a try."""
         async with self._storage.transaction() as conn:
             cur = await conn.execute(
                 "UPDATE work_tickets SET stage = ?, tries = tries - 1, updated_at_ms = ? "
@@ -381,40 +427,50 @@ class WorkStore:
 
     async def fail_run(self, ticket_id: str, attempt: int, reason: str, *, now_ms: int) -> bool:
         """The run gave no answer: the ticket waits for the owner, or for a waiting request."""
-        return await self._settle(ticket_id, attempt, RUNNING, NEEDS_YOU, reason, now_ms)
-
-    async def reply_failed(self, ticket_id: str, attempt: int, reason: str, *, now_ms: int) -> bool:
-        """The reply will not be posted: the answer stays on the ticket for the owner."""
-        return await self._settle(ticket_id, attempt, REPLYING, NEEDS_YOU, reason, now_ms)
-
-    async def record_reply(self, ticket_id: str, attempt: int, url: str, *, now_ms: int) -> bool:
-        """The reply is on GitHub at *url*. Kept on a stopped ticket too."""
         async with self._storage.transaction() as conn:
+            return await _settle(conn, ticket_id, attempt, RUNNING, NEEDS_YOU, reason, now_ms)
+
+    async def reply_failed(
+        self, ticket_id: str, attempt: int, reason: str, *, now_ms: int, url: str | None = None
+    ) -> bool:
+        """The reply will not be posted: the answer stays on the ticket for the owner."""
+        async with self._storage.transaction() as conn:
+            if url:
+                await conn.execute(
+                    "UPDATE work_tickets SET reply_url = ? WHERE ticket_id = ? AND attempt = ?",
+                    (url, ticket_id, attempt),
+                )
+            return await _settle(conn, ticket_id, attempt, REPLYING, NEEDS_YOU, reason, now_ms)
+
+    async def note_reply_error(self, ticket_id: str, attempt: int, error: str) -> bool:
+        """Why the last try to post failed, while the ticket is still ``replying``.
+
+        ``False`` when that is what it says already.
+        """
+        async with self._storage.transaction() as conn:
+            cur = await conn.execute(
+                "UPDATE work_tickets SET stage_reason = ?1 WHERE ticket_id = ?2 AND attempt = ?3 "
+                "AND stage = ?4 AND ended_at_ms IS NULL AND stage_reason IS NOT ?1",
+                (error[:200], ticket_id, attempt, REPLYING),
+            )
+            return bool(cur.rowcount)
+
+    async def record_reply(
+        self, ticket_id: str, attempt: int, *, body: str, url: str, posted_at_ms: int, now_ms: int
+    ) -> bool:
+        """The reply is on GitHub at *url*. Kept when the ticket was stopped meanwhile."""
+        async with self._storage.transaction() as conn:
+            await conn.execute(
+                "INSERT OR IGNORE INTO work_replies "
+                "(ticket_id, attempt, thread_key, body, url, posted_at_ms) "
+                "SELECT ticket_id, ?, thread_key, ?, ?, ? FROM work_tickets WHERE ticket_id = ?",
+                (attempt, body, url, posted_at_ms, ticket_id),
+            )
             await conn.execute(
                 "UPDATE work_tickets SET reply_url = ? WHERE ticket_id = ? AND attempt = ?",
                 (url, ticket_id, attempt),
             )
-        return await self._settle(ticket_id, attempt, REPLYING, ANSWERED, None, now_ms)
-
-    async def _settle(
-        self,
-        ticket_id: str,
-        attempt: int,
-        leaves: str,
-        stage: str,
-        reason: str | None,
-        now_ms: int,
-    ) -> bool:
-        async with self._storage.transaction() as conn:
-            if await _exists(conn, _WAITING_REQUEST, ticket_id):
-                stage, reason = QUEUED, None
-            cur = await conn.execute(
-                "UPDATE work_tickets SET stage = ?, stage_reason = ?, "
-                "tries = CASE WHEN ? = 'queued' THEN 0 ELSE tries END, updated_at_ms = ? "
-                "WHERE ticket_id = ? AND attempt = ? AND stage = ? AND ended_at_ms IS NULL",
-                (stage, reason, stage, now_ms, ticket_id, attempt, leaves),
-            )
-            return bool(cur.rowcount)
+            return await _settle(conn, ticket_id, attempt, REPLYING, ANSWERED, None, now_ms)
 
     # ── stop and restart ─────────────────────────────────────────────────────
 
@@ -428,21 +484,39 @@ class WorkStore:
             )
             return bool(cur.rowcount)
 
+    async def retire(self, *, agent_id: str, repo: str, now_ms: int) -> int:
+        """At boot: set aside tickets that belong to an earlier configuration; how many.
+
+        A ticket of another agent ends: it must neither run as that agent nor
+        post what that agent wrote. Work of another repository waits for the
+        owner.
+        """
+        async with self._storage.transaction() as conn:
+            ended = await conn.execute(
+                "UPDATE work_tickets SET stage = ?, stage_reason = 'agent_changed', "
+                "ended_at_ms = ?, ended_by = 'gateway', updated_at_ms = ? "
+                "WHERE ended_at_ms IS NULL AND agent_id != ?",
+                (STOPPED, now_ms, now_ms, agent_id),
+            )
+            waiting = await conn.execute(
+                "UPDATE work_tickets SET stage = ?, stage_reason = 'repository_changed', "
+                "updated_at_ms = ? WHERE ended_at_ms IS NULL AND lower(repo) != ? "
+                "AND stage IN ('queued', 'running', 'replying')",
+                (NEEDS_YOU, now_ms, repo.lower()),
+            )
+            return int(ended.rowcount) + int(waiting.rowcount)
+
     async def recover_interrupted(self, *, now_ms: int) -> tuple[int, int]:
-        """At boot: runs the previous process did not finish. ``(run again, given up)``.
+        """Runs nobody is running any more. ``(run again, given up)``.
 
         A ticket whose comments were already tried :data:`MAX_TRIES` times waits
         for the owner instead: the run may be what takes the process down.
         """
         again = given_up = 0
-        running = (
-            "SELECT ticket_id, attempt, tries FROM work_tickets "
-            "WHERE stage = 'running' AND ended_at_ms IS NULL"
-        )
-        if not await self._rows(running):
+        if not await self._rows(_RUNNING):
             return again, given_up
         async with self._storage.transaction() as conn:
-            async with conn.execute(running) as cur:
+            async with conn.execute(_RUNNING) as cur:
                 rows = await cur.fetchall()
             for row in rows:
                 if int(row["tries"]) >= MAX_TRIES:
@@ -476,6 +550,27 @@ async def _unclaim(conn: Any, ticket_id: str, attempt: int) -> None:
         "UPDATE work_events SET attempt = NULL WHERE ticket_id = ? AND attempt = ?",
         (ticket_id, attempt),
     )
+
+
+async def _settle(
+    conn: Any,
+    ticket_id: str,
+    attempt: int,
+    leaves: str,
+    stage: str,
+    reason: str | None,
+    now_ms: int,
+) -> bool:
+    """Move a ticket out of *leaves*; back to the queue when a request came in meanwhile."""
+    if await _exists(conn, _WAITING_REQUEST, ticket_id):
+        stage, reason = QUEUED, None
+    cur = await conn.execute(
+        "UPDATE work_tickets SET stage = ?, stage_reason = ?, "
+        "tries = CASE WHEN ? = 'queued' THEN 0 ELSE tries END, updated_at_ms = ? "
+        "WHERE ticket_id = ? AND attempt = ? AND stage = ? AND ended_at_ms IS NULL",
+        (stage, reason, stage, now_ms, ticket_id, attempt, leaves),
+    )
+    return bool(cur.rowcount)
 
 
 async def _upsert_source(conn: Any, source: str, now_ms: int, fields: dict[str, Any]) -> None:

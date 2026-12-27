@@ -10,11 +10,19 @@ import pytest
 from agentos.gateway.work_store import WorkStore
 from agentos.session.storage import SessionStorage
 from agentos.work.model import Comment, Policy
+from tests.test_work import rig
 
 REPO = "acme/site"
 AGENT_ACCOUNT = 900
 ALICE = 1
 STRANGER = 2
+
+
+@pytest.fixture(autouse=True)
+async def nothing_left_open() -> AsyncIterator[None]:
+    yield
+    for left in list(rig.OPEN):
+        await left.close()
 
 
 @pytest.fixture

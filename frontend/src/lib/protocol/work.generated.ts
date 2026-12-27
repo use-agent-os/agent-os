@@ -63,7 +63,7 @@ export type WorkTicket = {
   stageReason?: string | null
   openedBy: string
   agentId: string
-  sessionKey: string
+  sessionKey?: string | null
   attempt: number
   replyUrl?: string | null
   createdAt: number

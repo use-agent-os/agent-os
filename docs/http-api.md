@@ -1283,15 +1283,19 @@ passkey session. Times are epoch milliseconds.
 | Method | Params | Answer |
 | --- | --- | --- |
 | `work.status` | none | `{state, reason, repo, agentId, acceptMode, accountLogin, lastOkAt, lastError, failures, nextPollAt}`. `state` is `off`, `blocked` (see `reason`), `held` (safe mode), `failing` or `ready`. |
-| `work.tickets` | `limit` (1 to 100, default 50), `cursor`, `stage` | `{tickets, nextCursor}`, newest first. `stage` keeps one stage (`queued`, `running`, `replying`, `answered`, `needs_you`, `stopped`; anything else is `INVALID_PARAMS`), and a cursor belongs to the `stage` it was read with. A ticket is `{ticketId, repo, number, isPull, title, url, stage, stageReason, openedBy, agentId, sessionKey, attempt, replyUrl, createdAt, updatedAt, endedAt}`. |
+| `work.tickets` | `limit` (1 to 100, default 50), `cursor`, `stage` | `{tickets, nextCursor}`, newest first. `stage` keeps one stage (`queued`, `running`, `replying`, `answered`, `needs_you`, `stopped`; anything else is `INVALID_PARAMS`), and a cursor belongs to the `stage` it was read with. A ticket is `{ticketId, repo, number, isPull, title, url, stage, stageReason, openedBy, agentId, sessionKey, attempt, replyUrl, createdAt, updatedAt, endedAt}`. `sessionKey` is the session of the latest run, `null` before the first. |
 | `work.events` | `limit`, `cursor`, `ticketId` | `{events, nextCursor}`: comments that were decided, newest first, each with its `decision` and `reason`. |
 | `work.stop` | `ticketId` | `{ticket, stopped}`. `stopped` is `false` when the ticket had ended before. |
 
 The three reads refuse a connection the gateway recognises as an agent's
 (`work.operator_required`). `work.stop` also refuses one that proves nothing
 (`unbound`): only the owner stops a ticket. When something changes, Control
-connections get one `work.changed {reasons}` per burst (250 ms): `reasons` is a
-sorted subset of `source`, `events` and `tickets`, and nothing else.
+connections get one `work.changed {reasons}` per burst (250 ms), except those
+opened with an agent's token: `reasons` is a sorted subset of `source`,
+`events` and `tickets`, and nothing else. `source` stands for `work.status`. A
+read that finds nothing sends none, so `lastOkAt` and `nextPollAt` move on
+without one; nor does a `[work]` that is switched on while it is off, because
+nothing of it runs before the restart.
 
 ### Environment variables (`env.*`)
 

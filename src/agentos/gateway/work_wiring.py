@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import os
 import shutil
 import time
@@ -22,7 +23,7 @@ from agentos import run_kinds
 from agentos.gateway.work_store import WorkStore
 from agentos.session_messaging.outbox import Delivery, DurableOutbox, OutboxWorker
 from agentos.work import github as gh
-from agentos.work.engine import AccountMismatchError, Engine, NotStartedError, RunResult, Settings
+from agentos.work.engine import AccountMismatchError, Engine, RunResult, Settings
 from agentos.work.model import SOURCE, TICKET_TOOLS, Row, delivery_id
 from agentos.work.prompt import ticket_message
 from agentos.work.reply import final_answer, public_reply
@@ -37,12 +38,16 @@ KIND = "work_reply"
 RUN_TIMEOUT_S = 10 * 60.0
 #: Longest pause between two polls after repeated failures.
 MAX_BACKOFF_S = 30 * 60.0
-#: Pause before a retry when the runtime takes no new turns.
-NOT_STARTED_RETRY_S = 5.0
 #: How often the run loop looks for a queued ticket without being told.
 IDLE_CHECK_S = 30.0
 REPLY_BACKOFF_S = (10.0, 30.0, 120.0, 600.0, 1800.0)
 REPLY_MAX_AGE_S = 7 * 24 * 60 * 60
+#: How often the post loop looks for a reply that is due, and after how many
+#: looks it clears finished deliveries away.
+POST_CHECK_S = 2.0
+PRUNE_EVERY = 1800
+#: Message id prefix of the row a running turn keeps of its own work.
+_PROGRESS_ROW = "turn-progress-"
 DEBOUNCE_S = 0.25
 
 MAX_CLONES = 3
@@ -57,19 +62,19 @@ def _now_ms() -> int:
 
 
 def blocked_reason(config: Any, *, which: Callable[[str], str | None] = shutil.which) -> str | None:
-    """Why GitHub work must not run as configured now, as one fixed word; ``None`` when it may.
+    """Why GitHub work must not run with *config*, as one fixed word; ``None`` when it may.
 
-    Read again before every poll and every run: the workspace rule, the tool
-    policy and the agent can change while the gateway runs.
+    Asked again before every read, run and post: the workspace rule, the tool
+    policy, the model and the agent can change while the gateway runs.
     """
     work = config.work
     if not work.enabled:
         return "disabled"
-    agent = _agent_entry(config, work.agent_id)
     if not work.agent_id:
         return "agent_missing"
     if _normalized(work.agent_id) == "main":
         return "agent_is_main"
+    agent = _agent_entry(config, work.agent_id)
     if agent is None or not agent.enabled:
         return "agent_unknown"
     if config.workspace_strict is False:
@@ -78,6 +83,10 @@ def blocked_reason(config: Any, *, which: Callable[[str], str | None] = shutil.w
         return "workspace_not_dedicated"
     if _keeps_own_tools(config, agent):
         return "provider_has_own_tools"
+    if config.memory.provider.name:
+        return "external_memory"
+    if agent.skills != []:
+        return "agent_has_skills"
     if ticket_tools_left(config, work.agent_id) != TICKET_TOOLS:
         return "tools_reduced"
     github = work.github
@@ -85,8 +94,11 @@ def blocked_reason(config: Any, *, which: Callable[[str], str | None] = shutil.w
         return "repo_missing"
     if not github.gh_config_dir:
         return "gh_config_dir_missing"
-    if not Path(github.gh_config_dir).expanduser().is_dir():
+    login = Path(github.gh_config_dir).expanduser()
+    if not login.is_dir():
         return "gh_config_dir_not_found"
+    if not _is_protected(login):
+        return "gh_config_dir_not_protected"
     if not github.account_id:
         return "account_id_missing"
     if not github.allowed_users:
@@ -98,17 +110,32 @@ def blocked_reason(config: Any, *, which: Callable[[str], str | None] = shutil.w
     return None
 
 
+def kept_until_restart(config: Any) -> tuple[Any, ...]:
+    """The settings a running gateway goes on using after the live config changed.
+
+    ``[work]`` is read when the service is made. The others are loaded into the
+    process, so what :func:`blocked_reason` finds in the live config is not
+    what a turn would run with.
+    """
+    return (config.work, config.memory.provider, config.auxiliary, config.cli_providers)
+
+
 def _normalized(agent_id: str) -> str:
     from agentos.session.keys import normalize_agent_id
 
     return normalize_agent_id(agent_id)
 
 
-def _agent_entry(config: Any, agent_id: str | None) -> Any | None:
-    if not agent_id:
-        return None
+def _agent_entry(config: Any, agent_id: str) -> Any | None:
     wanted = _normalized(agent_id)
     return next((entry for entry in config.agents if _normalized(entry.id) == wanted), None)
+
+
+def _is_protected(folder: Path) -> bool:
+    """Whether agents' tools are kept out of *folder*, as they are out of ``~/.config/gh``."""
+    from agentos.sandbox.sensitive_paths import sensitive_path_marker
+
+    return all(sensitive_path_marker(str(path)) for path in (folder, folder.resolve(strict=False)))
 
 
 def _workspace_is_shared(config: Any, agent_id: str) -> bool:
@@ -135,14 +162,23 @@ def _workspace_is_shared(config: Any, agent_id: str) -> bool:
 
 
 def _keeps_own_tools(config: Any, agent: Any) -> bool:
-    """Whether the agent's model runs in a CLI that keeps tools of its own (Codex)."""
-    providers = {agent.provider or config.llm.provider}
+    """Whether some model that sees a ticket runs in a CLI with tools of its own.
+
+    Codex always keeps some. Claude Code runs with none, unless extra arguments
+    are added to its command line: they could switch them on again. The models
+    for side tasks count too, as a long run is summarised by one of them.
+    """
     router = config.agentos_router
-    if getattr(router, "enabled", False):
-        for tier in (getattr(router, "tiers", None) or {}).values():
-            get = tier.get if isinstance(tier, dict) else lambda name, t=tier: getattr(t, name, "")
-            providers.add(get("provider"))
-    return "codex_cli" in {str(provider or "").strip().lower() for provider in providers}
+    tiers = (router.tiers or {}).values() if router.enabled else ()
+    providers = {
+        agent.provider or config.llm.provider,
+        config.auxiliary.provider,
+        *(task.provider for task in config.auxiliary.tasks.values()),
+        *(tier.get("provider") for tier in tiers if isinstance(tier, dict)),
+    }
+    names = {str(provider or "").strip().lower() for provider in providers}
+    extra = config.cli_providers.claude_cli.extra_args
+    return "codex_cli" in names or ("claude_cli" in names and bool(extra))
 
 
 def ticket_tools_left(config: Any, agent_id: str) -> frozenset[str]:
@@ -171,22 +207,41 @@ def ticket_tools_left(config: Any, agent_id: str) -> frozenset[str]:
 # ── the turn ─────────────────────────────────────────────────────────────────
 
 
-class _TurnText:
-    """The text one task streamed, split at its tool calls. Never another turn's."""
+class RunSpoiledError(Exception):
+    """The run saw something it must not, or ran on a setup that changed. Its answer is void."""
 
-    def __init__(self) -> None:
+
+class _TurnText:
+    """The text one task streamed, split at its tool calls. Never another turn's.
+
+    *check* runs once, when the model has answered for the first time: by then
+    the turn has read its session, so it is the moment to ask whether anything
+    but the ticket's own message was in it.
+    """
+
+    def __init__(self, check: Callable[[], Awaitable[str | None]]) -> None:
         self.parts: list[str] = [""]
         #: The whole text as the turn's end reports it, for a provider that streams none.
         self.whole = ""
+        #: Why the answer must not be used.
+        self.spoiled: str | None = None
+        self._check: Callable[[], Awaitable[str | None]] | None = check
 
     async def __call__(self, event: Any) -> None:
         kind = getattr(event, "kind", None)
+        if kind in ("text_delta", "tool_use_start", "done") and self._check is not None:
+            check, self._check = self._check, None
+            before, self.spoiled = self.spoiled, "not_checked"  # stays if the check fails
+            self.spoiled = before or await check()
         if kind == "text_delta":
             self.parts[-1] += str(event.text)
         elif kind == "tool_use_start" and self.parts[-1]:
             self.parts.append("")
         elif kind == "done":
             self.whole = str(event.text or "")
+        elif kind == "steering":
+            # Somebody's message was put into the running turn.
+            self.spoiled = self.spoiled or "written_into"
 
     def answer(self) -> str:
         from agentos.chat.display_text import strip_assistant_text
@@ -244,7 +299,6 @@ class _Replies:
         return Delivery(
             delivery_id=delivery_id(ticket["ticket_id"], ticket["attempt"]),
             source_session_key=ticket["session_key"],
-            source_task_id=ticket["task_id"],
             # Not a session: deleting one must not drop a reply still owed.
             dest_session_key=f"work:{ticket['ticket_id']}",
             payload=payload,
@@ -256,10 +310,8 @@ class _Replies:
             # Only the worker sends, so give it the row at once.
             await self.outbox.release(delivery.delivery_id)
 
-    async def drop(self, ticket: Row, *, reason: str) -> None:
-        if ticket["attempt"]:
-            payload = {"ticket_id": ticket["ticket_id"], "attempt": ticket["attempt"]}
-            await self.outbox.drop(self._delivery(ticket, payload), reason=reason)
+    async def drop(self, delivery: str, *, reason: str) -> None:
+        await self.outbox.drop(delivery, reason=reason)
 
     async def state(self, delivery: str) -> tuple[str, str | None] | None:
         row = await self.outbox.get(delivery)
@@ -308,7 +360,12 @@ class _Changes:
 
 
 class WorkService:
-    """What the gateway holds: started at boot, asked by ``work.*``, closed at shutdown."""
+    """What the gateway holds: started at boot, asked by ``work.*``, closed at shutdown.
+
+    ``[work]`` is used as it was when the gateway started. Once it differs in
+    the live config, or another of :func:`kept_until_restart` does, nothing is
+    read, run or posted until the restart that applies the change.
+    """
 
     def __init__(
         self,
@@ -333,18 +390,17 @@ class WorkService:
         self._run_timeout_s = run_timeout_s
         self.store = WorkStore(storage)
         self._changes = _Changes(broadcast)
-        self._replies = _Replies(
-            DurableOutbox(
-                storage,
-                KIND,
-                clock=clock,
-                on_dropped=self._reply_expired,
-                backoff_s=REPLY_BACKOFF_S,
-                max_pending_age_s=REPLY_MAX_AGE_S,
-                ordered_attempts=0,
-            )
+        outbox = DurableOutbox(
+            storage,
+            KIND,
+            clock=clock,
+            on_dropped=self._reply_expired,
+            backoff_s=REPLY_BACKOFF_S,
+            max_pending_age_s=REPLY_MAX_AGE_S,
+            ordered_attempts=0,
         )
-        work = config.work
+        self._in_use = copy.deepcopy(kept_until_restart(config))
+        work = self._in_use[0]
         self.poll_seconds = float(work.github.poll_seconds)
         self.settings = Settings(
             repo=work.github.repo or "",
@@ -361,48 +417,81 @@ class WorkService:
             settings=self.settings,
             store=self.store,
             github=gh.GitHub(runner, self.settings.repo),
-            outbox=self._replies,
+            outbox=_Replies(outbox),
             start_turn=self._start_turn,
             cancel_turn=self._cancel_turn,
             clean=self._clean,
+            hold=self.hold_reason,
             clock=clock,
             changed=self._on_change,
         )
-        self.worker = OutboxWorker(self._replies.outbox, self._deliver, interval_s=2.0)
+        self.outbox = outbox
+        self.worker = OutboxWorker(outbox, self._deliver)
         self._wake = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
+        self._start_failed = False
         self._next_poll_ms: int | None = None
         self._last_hold: str | None = None
-        self._failing = False
+        #: GitHub asked to be left alone until then. For reads and posts alike.
+        self._paused_until_ms = 0
+        #: The ticket that runs now, and its task.
+        self._running: tuple[str, str] | None = None
 
-    # ── loops ────────────────────────────────────────────────────────────────
+    # ── the one gate ─────────────────────────────────────────────────────────
 
     def hold_reason(self) -> str | None:
-        """Why nothing is read or run right now, or ``None``."""
+        """Why nothing is read, run or posted right now, or ``None``."""
         try:
+            if self._start_failed:
+                return "start_failed"
+            if kept_until_restart(self._config) != self._in_use:
+                if self._config.work.enabled or self._in_use[0].enabled:
+                    return "restart_needed"
             reason = blocked_reason(self._config, which=self._which)
         except Exception:  # noqa: BLE001 - a check that cannot be made does not pass
             log.warning("work.check_failed", exc_info=True)
             return "check_failed"
         return reason or ("safe_mode" if self._safe_mode_active() else None)
 
+    def _gate(self) -> str | None:
+        """:meth:`hold_reason`, telling clients when it is not what it was the last time."""
+        hold = self.hold_reason()
+        if hold != self._last_hold:
+            self._last_hold = hold
+            log.info("work.held" if hold else "work.reading", reason=hold)
+            self._changes("source")
+        return hold
+
+    # ── loops ────────────────────────────────────────────────────────────────
+
     async def start(self) -> None:
-        if not self._config.work.enabled or self._tasks:
+        if not self._in_use[0].enabled or self._tasks:
             return
-        await self.engine.recover()
+        try:
+            row = await self.store.source(SOURCE) or {}
+            self._paused_until_ms = int(row.get("paused_until_ms") or 0)
+            await self.engine.recover()
+            await self.outbox.recover()
+        except Exception:
+            self._start_failed = True
+            self._changes("source")
+            raise
         self._tasks = [
             asyncio.create_task(self._poll_loop(), name="work-poll"),
             asyncio.create_task(self._run_loop(), name="work-run"),
+            asyncio.create_task(self._post_loop(), name="work-post"),
         ]
-        self.worker.start()
 
     async def close(self) -> None:
-        """Stop reading, running and posting. What is unfinished continues at the next start."""
+        """Stop reading, running and posting. What is unfinished continues at the next start.
+
+        A run under way is cancelled at once: waiting for it would hold the
+        shutdown up for an answer that is worked out again anyway.
+        """
         tasks, self._tasks = self._tasks, []
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        await self.worker.stop()
         self._changes.close()
 
     async def _poll_loop(self) -> None:
@@ -413,36 +502,45 @@ class WorkService:
 
     async def poll_once(self) -> float:
         """One read of the source; the seconds to wait before the next one."""
-        hold = self.hold_reason()
-        if hold != self._last_hold:
-            self._last_hold = hold
-            log.info("work.held" if hold else "work.reading", reason=hold)
-            self._changes("source")
-        if hold is not None:
+        if self._gate() is not None:
             return self.poll_seconds
+        if (left := self._pause_left_s()) > 0:
+            return left
         try:
             await self.engine.poll()
         except (gh.GitHubError, AccountMismatchError) as exc:
+            await self._note_limit(exc)
             return await self._failed(str(exc))
         except Exception as exc:  # noqa: BLE001 - the source must never take the gateway down
             log.warning("work.poll_failed", exc_info=True)
             return await self._failed(f"internal: {type(exc).__name__}")
-        if self._failing:
-            self._failing = False
-            self._changes("source")
         self._wake.set()
         return self.poll_seconds
 
     async def _failed(self, error: str) -> float:
         failures = 1
-        self._failing = True
         try:
             failures = await self.store.note_failure(SOURCE, now_ms=self._clock(), error=error)
         except Exception:  # noqa: BLE001 - the database may be what failed
             log.warning("work.failure_not_recorded", exc_info=True)
         self._changes("source")
         longest = max(MAX_BACKOFF_S, self.poll_seconds)
-        return min(self.poll_seconds * float(2 ** min(failures, 10)), longest)
+        backoff = min(self.poll_seconds * float(2 ** min(failures, 10)), longest)
+        return max(backoff, self._pause_left_s())
+
+    def _pause_left_s(self) -> float:
+        return (self._paused_until_ms - self._clock()) / 1000
+
+    async def _note_limit(self, exc: Exception) -> None:
+        """Leave GitHub alone for as long as it asked, in both loops and after a restart."""
+        if not isinstance(exc, gh.GitHubError) or exc.code != gh.RATE_LIMITED:
+            return
+        pause_s = max(exc.pause_s or 0.0, gh.MIN_LIMIT_PAUSE_S)
+        until = self._clock() + int(pause_s * 1000)
+        self._paused_until_ms = max(self._paused_until_ms, until)
+        await self.store.set_source(
+            SOURCE, now_ms=self._clock(), paused_until_ms=self._paused_until_ms
+        )
 
     async def _run_loop(self) -> None:
         while True:
@@ -455,19 +553,31 @@ class WorkService:
     async def run_waiting(self) -> float:
         """Run every waiting ticket, one after another; the seconds to wait before looking again."""
         try:
-            while self.hold_reason() is None:
+            while self._runtime.admitting and self._gate() is None:
                 if not await self.engine.run_next():
                     break
-        except NotStartedError:
-            pause = NOT_STARTED_RETRY_S
         except Exception:  # noqa: BLE001 - the ticket keeps its state; look again later
             log.warning("work.run_failed", exc_info=True)
-            pause = IDLE_CHECK_S
-        else:
-            return IDLE_CHECK_S
-        # The attempt itself reported changes; they must not cut the pause short.
-        self._wake.clear()
-        return pause
+            # The attempt itself reported changes; they must not cut the pause short.
+            self._wake.clear()
+        return IDLE_CHECK_S
+
+    async def _post_loop(self) -> None:
+        while True:
+            for _ in range(PRUNE_EVERY):
+                await self.post_waiting()
+                await asyncio.sleep(POST_CHECK_S)
+            with contextlib.suppress(Exception):
+                await self.outbox.prune()
+
+    async def post_waiting(self) -> None:
+        """Post what is due, while the setup holds and GitHub does not ask for a pause."""
+        if self._gate() is not None or self._pause_left_s() > 0:
+            return
+        try:
+            await self.worker.run_once()
+        except Exception:  # noqa: BLE001 - the rows stay; look again later
+            log.warning("work.post_failed", exc_info=True)
 
     def _on_change(self, reason: str) -> None:
         self._changes(reason)
@@ -476,84 +586,105 @@ class WorkService:
 
     # ── one turn ─────────────────────────────────────────────────────────────
 
-    def _workspace(self, agent_id: str) -> Path:
+    def _workspace(self) -> Path:
         from agentos.agents.scope import resolve_agent_workspace_dir
 
-        return Path(resolve_agent_workspace_dir(agent_id, self._config)).expanduser()
+        return Path(resolve_agent_workspace_dir(self.settings.agent_id, self._config)).expanduser()
 
     async def _start_turn(
-        self, ticket: Row, events: Sequence[Row], on_task: Callable[[str], Awaitable[None]]
+        self, ticket: Row, events: Sequence[Row], earlier: Sequence[Row]
     ) -> RunResult:
+        """One turn in a session of its own, on a message built from the work tables alone."""
         from agentos.gateway.routing import build_work_route_envelope
-        from agentos.gateway.task_runtime import TaskQueueFullError, TaskRuntimeNotAdmittingError
         from agentos.safety.injection_guard import wrap_untrusted_boundary
         from agentos.session.models import AgentTaskStatus
 
-        agent_id, session_key = ticket["agent_id"], ticket["session_key"]
-        text = _TurnText()
-        entry: Any = None
+        ticket_id, session_key = ticket["ticket_id"], ticket["session_key"]
+        workspace = self._workspace()
+        listing = await asyncio.to_thread(clone_listing, workspace)
+        message = ticket_message(
+            ticket, events, earlier=earlier, fence=wrap_untrusted_boundary, listing=listing
+        )
+        envelope = build_work_route_envelope(
+            ticket_id=ticket_id, session_key=session_key, agent_id=self.settings.agent_id
+        )
+        await self._sessions.get_or_create(
+            session_key,
+            agent_id=self.settings.agent_id,
+            display_name=f"GitHub: {ticket['repo']}#{ticket['number']} (run {ticket['attempt']})",
+        )
+        entry = await self._sessions.append_message(
+            session_key, role="user", content=message, provenance=envelope.input_provenance
+        )
+
+        async def _check() -> str | None:
+            """What the turn has read by now that it must not have."""
+            if reason := self.hold_reason():
+                return reason
+            if self._workspace() != workspace:
+                return "workspace_changed"
+            rows = await self._sessions.read_recent_transcript(session_key, 50)
+            own = (entry.message_id, _PROGRESS_ROW)
+            if any(not str(row["message_id"]).startswith(own) for row in rows):
+                return "written_into"
+            return None
+
+        text = _TurnText(_check)
+        handle = await self._runtime.enqueue(
+            envelope,
+            entry.content,
+            mode="followup",
+            run_kind=run_kinds.WORK_TURN,
+            no_memory_capture=True,
+            persisted_user_message_id=entry.message_id,
+            stream_event_sink=text,
+            idempotency_key=f"{ticket_id}:{ticket['attempt']}",
+        )
+        self._running = (ticket_id, handle.task_id)
         try:
-            listing = await asyncio.to_thread(clone_listing, self._workspace(agent_id))
-            message = ticket_message(ticket, events, fence=wrap_untrusted_boundary, listing=listing)
-            envelope = build_work_route_envelope(
-                ticket_id=ticket["ticket_id"], session_key=session_key, agent_id=agent_id
-            )
-            await self._sessions.get_or_create(
-                session_key,
-                agent_id=agent_id,
-                display_name=f"GitHub: {ticket['repo']}#{ticket['number']}",
-            )
-            entry = await self._sessions.append_message(
-                session_key, role="user", content=message, provenance=envelope.input_provenance
-            )
-            handle = await self._runtime.enqueue(
-                envelope,
-                entry.content,
-                mode="followup",
-                run_kind=run_kinds.WORK_TURN,
-                no_memory_capture=True,
-                persisted_user_message_id=entry.message_id,
-                stream_event_sink=text,
-                idempotency_key=f"{ticket['ticket_id']}:{ticket['attempt']}",
-            )
-        except (TaskRuntimeNotAdmittingError, TaskQueueFullError) as exc:
-            if entry is not None:
-                await self._sessions.remove_message(session_key, entry.message_id)
-            raise NotStartedError(type(exc).__name__) from exc
-        except Exception:  # noqa: BLE001 - recorded on the ticket
-            log.warning("work.turn_not_started", ticket_id=ticket["ticket_id"], exc_info=True)
-            return RunResult(failed="run_failed")
-        await on_task(handle.task_id)
-        try:
+            current = await self.store.ticket(ticket_id)
+            if current is None or current["ended_at_ms"] is not None:
+                # Stopped before there was a task to cancel.
+                await self._cancel_turn(ticket_id)
             record = await self._runtime.wait(handle.task_id, timeout=self._run_timeout_s)
         except TimeoutError:
-            await self._cancel_turn({**ticket, "task_id": handle.task_id})
+            await self._cancel_turn(ticket_id)
             return RunResult(failed="timed_out")
+        except BaseException:
+            # Never leave the turn going on its own: the ticket will run again.
+            await self._cancel_turn(ticket_id)
+            raise
+        finally:
+            self._running = None
+        if spoiled := text.spoiled or self.hold_reason():
+            raise RunSpoiledError(spoiled)
         if record.status != AgentTaskStatus.SUCCEEDED:
             return RunResult(failed="run_failed")
         return RunResult(answer=text.answer())
 
-    async def _cancel_turn(self, ticket: Row) -> None:
-        if not ticket["task_id"]:
-            return
+    async def _cancel_turn(self, ticket_id: str) -> None:
+        """Cancel the run of *ticket_id*, if that is what runs now."""
         from agentos.gateway.run_abort import abort_session_runs
 
+        if self._running is None or self._running[0] != ticket_id:
+            return
+        ticket = await self.store.ticket(ticket_id)
         try:
             await abort_session_runs(
                 self._runtime,
-                ticket["session_key"],
+                ticket["session_key"] if ticket else "",
                 session_manager=self._sessions,
                 source="work",
                 reason="work_stopped",
-                runs=[ticket["task_id"]],
+                runs=[self._running[1]],
             )
         except Exception:  # noqa: BLE001 - its answer is not used either way
-            log.warning("work.cancel_failed", ticket_id=ticket["ticket_id"], exc_info=True)
+            log.warning("work.cancel_failed", ticket_id=ticket_id, exc_info=True)
 
-    def _clean(self, answer: str, ticket: Row) -> str:
+    def _clean(self, answer: str) -> str:
         from agentos.redact import redact_sensitive_text
 
-        folders = [(self._workspace(ticket["agent_id"]), "", "the workspace")]
+        folders = [(self._workspace(), "", "the workspace")]
         if len(Path.home().parts) > 1:
             folders.append((Path.home(), "~/", "~"))
         hidden = {
@@ -570,9 +701,13 @@ class WorkService:
     # ── one reply ────────────────────────────────────────────────────────────
 
     async def _deliver(self, row: Row, report: Callable[[BaseException | None], Any]) -> None:
-        if self._safe_mode_active():
-            raise RuntimeError("safe_mode")
-        await self.engine.deliver(row, report)
+        if self._pause_left_s() > 0:
+            raise gh.GitHubError(gh.RATE_LIMITED)  # an earlier one of this round was refused
+        try:
+            await self.engine.deliver(row, report)
+        except gh.GitHubError as exc:
+            await self._note_limit(exc)
+            raise
 
     async def _reply_expired(self, row: Row, _reason: str) -> None:
         payload = row["payload"]

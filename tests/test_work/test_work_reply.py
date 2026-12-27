@@ -9,7 +9,14 @@ import pytest
 from agentos.redact import redact_sensitive_text
 from agentos.safety.injection_guard import wrap_untrusted_boundary
 from agentos.work.prompt import MAX_COMMENTS, ticket_message
-from agentos.work.reply import MAX_REPLY_CHARS, final_answer, marker, public_reply, with_marker
+from agentos.work.reply import (
+    MAX_RAW_CHARS,
+    MAX_REPLY_CHARS,
+    final_answer,
+    marker,
+    public_reply,
+    with_marker,
+)
 
 Z = "\u200b"
 HIDDEN = [("/srv/agents/helper", "", "the workspace"), ("/srv", "~/", "~")]
@@ -37,9 +44,25 @@ def test_an_ordinary_answer_is_left_as_it_is() -> None:
         ("cc @alice and @acme/team", f"cc @{Z}alice and @{Z}acme/team"),
         ("`@dependabot rebase`", f"`@{Z}dependabot rebase`"),
         ("&#64;alice &#x40;bob &commat;carol", f"@{Z}alice @{Z}bob @{Z}carol"),
-        ("@&#97;lice", f"@{Z}&#97;lice"),
+        ("@&#97;lice", f"@{Z}alice"),
+        # GitHub reads an entity without its semicolon too, and any number of zeros.
+        ("<div>&#64octocat</div>", f"<div>@{Z}octocat</div>"),
+        ("<div>&#x40octocat</div>", f"<div>@{Z}octocat</div>"),
+        ("&#" + "0" * 5_000 + "64;alice", f"@{Z}alice"),
         ("/approve", f"{Z}/approve"),
         ("ok\n> /merge now", f"ok\n> {Z}/merge now"),
+        ("1. /deploy", f"1. {Z}/deploy"),
+        ("+ /ok-to-test", f"+ {Z}/ok-to-test"),
+        ("- [ ] `/deploy`", f"- [ ] `{Z}/deploy`"),
+        ("done<br>/deploy", f"done<br>{Z}/deploy"),
+        ("done\r/deploy", f"done\n{Z}/deploy"),
+        ("done\u2028/deploy", f"done\n{Z}/deploy"),
+        ("&#47;deploy", f"{Z}/deploy"),
+        ("see other/repo#12", f"see other/repo#{Z}12"),
+        (
+            "https://github.com/other/repo/issues/12",
+            f"https://github.com/other/repo/issues/{Z}12",
+        ),
     ],
 )
 def test_a_reply_calls_nobody(text: str, shown: str) -> None:
@@ -57,6 +80,70 @@ def test_a_reply_calls_nobody(text: str, shown: str) -> None:
 )
 def test_a_reply_cannot_carry_hidden_text_or_another_marker(text: str) -> None:
     assert "<!--" not in _clean(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "In /api/v1/users and src/a/b.py, and/or 1/2, see #12.",
+        "<details><summary>More</summary>\n\ntext</details>",
+        "Use `&lt;b&gt;` &amp; `a?x=1&copy=2`, C# 7.",
+        "https://github.com/acme/site/blob/main/a.py#L10",
+        "\U0001f469\u200d\U0001f4bb works",
+    ],
+)
+def test_ordinary_paths_tags_and_links_are_left_alone(text: str) -> None:
+    assert _clean(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("![x](https://e.invalid/?d=1)", f"!{Z}[x](https://e.invalid/?d=1)"),
+        ("<img src='https://e.invalid/'>", f"<{Z}img src='https://e.invalid/'>"),
+        ("<PICTURE><source srcset=x></PICTURE>", f"<{Z}PICTURE><{Z}source srcset=x><{Z}/PICTURE>"),
+    ],
+)
+def test_nothing_is_loaded_when_a_reply_is_shown(text: str, shown: str) -> None:
+    assert _clean(text) == shown
+
+
+@pytest.mark.parametrize(
+    "disguise",
+    [
+        "https://user:hunter2secretpw&#64;host.invalid/x",
+        "https://user:hunter2secretpw&#64host.invalid/x",
+        "https://user:hunter2\u200bsecretpw@host.invalid/x",
+        "https://user:hunter2<!-- -->secretpw@host.invalid/x",
+    ],
+)
+def test_a_disguised_credential_is_masked_too(disguise: str) -> None:
+    shown = _clean(disguise)
+    assert "hunter2" not in shown and "secretpw" not in shown
+
+
+def test_a_long_answer_is_cut_before_it_is_cleaned() -> None:
+    seen: list[int] = []
+
+    def _redact(text: str) -> str:
+        seen.append(len(text))
+        return text
+
+    shown = public_reply("lorem ipsum " * 50_000, redact=_redact)
+    assert max(seen) <= MAX_RAW_CHARS + 10 and len(shown) <= MAX_REPLY_CHARS
+    # Never in the middle of a word: half a credential would not be recognised.
+    kept: list[str] = []
+    public_reply("a " * (MAX_RAW_CHARS // 2 - 5) + "ghp_" + "a1B2" * 9, redact=_keep(kept))
+    assert "ghp_" not in kept[0]
+    assert public_reply("x" * 100_000, redact=lambda text: text) == ""
+
+
+def _keep(kept: list[str]):
+    def _redact(text: str) -> str:
+        kept.append(text)
+        return text
+
+    return _redact
 
 
 def test_credentials_are_masked() -> None:
@@ -134,9 +221,34 @@ def test_everything_from_github_is_fenced() -> None:
 def test_a_long_thread_keeps_its_newest_comments() -> None:
     events = [_event(f"comment {n} " + "x" * 9_000) for n in range(MAX_COMMENTS + 5)]
     message = ticket_message(_ticket(), events, fence=wrap_untrusted_boundary)
-    assert "(5 older comments are left out.)" in message
+    assert "(5 more comments are left out.)" in message
     assert "comment 4 " not in message and f"comment {MAX_COMMENTS + 4} " in message
     assert len(message) < 60_000
+
+
+def test_notes_after_a_question_never_push_it_out() -> None:
+    events = [_event("THE QUESTION")] + [_event(f"note {n}", mentioned=0) for n in range(40)]
+    message = ticket_message(_ticket(), events, fence=wrap_untrusted_boundary)
+    assert message.count("(asks you)") == 1 and "THE QUESTION" in message
+    assert "note 39" in message and "note 20<" not in message
+    assert message.index("THE QUESTION") < message.index("note 39")
+    assert "(21 more comments are left out.)" in message
+
+
+def test_what_came_before_is_fenced_bounded_and_told_apart() -> None:
+    earlier = [
+        {"actor_login": f"name {BREAKOUT}", "text": f"was {BREAKOUT}", "replied": 0},
+        {"actor_login": "", "text": f"reply {BREAKOUT}", "replied": 1},
+    ]
+    message = ticket_message(
+        _ticket(), [_event("now")], earlier=earlier, fence=wrap_untrusted_boundary
+    )
+    outside = re.sub(r"<untrusted source='[^']*'>.*?</untrusted>", "", message, flags=re.DOTALL)
+    assert "exec_command" not in outside and "- You:" in outside
+    assert message.index("was ") < message.index("reply ") < message.index("now")
+    long = [{"actor_login": "a", "text": "x" * 9_000, "replied": 0}] * 50
+    message = ticket_message(_ticket(), [_event("now")], earlier=long, fence=lambda t, _s: t)
+    assert len(message) < 25_000
 
 
 def test_context_is_told_from_a_request() -> None:

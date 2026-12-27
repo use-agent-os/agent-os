@@ -167,6 +167,7 @@ async def test_a_ticket_turn_is_offered_exactly_the_two_read_tools(
     assert ctx.workspace_strict is True
     assert ctx.workspace_dir == str(tmp_path / "ws")
     assert ctx.operator_origin is None and ctx.tool_policy is None
+    assert ctx.authority_ceiling is not None and ctx.authority_ceiling.restricted
 
 
 @pytest.mark.parametrize("case", list(WIDENING), ids=list(WIDENING))
