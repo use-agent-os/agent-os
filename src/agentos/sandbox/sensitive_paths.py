@@ -44,6 +44,13 @@ _DISABLED = os.environ.get("AGENTOS_SENSITIVE_PATHS_DISABLED", "").lower() in (
 #: tests on every platform expect), then once more with case folded.
 _CASE_INSENSITIVE_HOST = sys.platform == "darwin"
 
+#: Whether path text gets Windows semantics: a drive prefix or a UNC
+#: spelling is rooted, and ``\`` is a separator. On POSIX neither holds
+#: -- ``x:`` and ``a\b`` are ordinary directory names -- so treating
+#: them as Windows spellings there changes verdicts. A module flag so
+#: the simulated-Windows test can patch it on any host.
+_WINDOWS_HOST = os.name == "nt"
+
 
 # Host credential FILES, taken from the redaction layer's list so the two
 # cannot drift: a name worth scrubbing from output is a name worth blocking at
@@ -680,17 +687,21 @@ def _expand_env_vars(text: str) -> str:
 
 
 def _is_rooted_path_text(normalized: str) -> bool:
-    """Whether a ``/``-separated path text is rooted, on either platform.
+    """Whether a ``/``-separated path text is rooted on this host.
 
-    ``/etc`` and a UNC ``//server/share`` are, and so is a Windows drive
-    path (``C:/Users/...``): home expansion on Windows produces the last
-    of these, so a check that only knew ``/`` read the expanded vault as
-    a relative word and prepended the working directory to it. A
-    drive-relative ``C:notes`` is not rooted -- it hangs off that
-    drive's own working directory.
+    ``/etc`` and a UNC ``//server/share`` are. A Windows drive path
+    (``C:/Users/...``) is rooted only under Windows semantics: home
+    expansion there produces it, so a check that only knew ``/`` read
+    the expanded vault as a relative word and prepended the working
+    directory to it. On POSIX ``x:/../../F`` is a relative word whose
+    first segment is a directory named ``x:``, and it must resolve
+    against the command's base like any other relative word. A
+    drive-relative ``C:notes`` is not rooted either way -- it hangs
+    off that drive's own working directory.
     """
     return normalized.startswith("/") or (
-        len(normalized) > 2
+        _WINDOWS_HOST
+        and len(normalized) > 2
         and normalized[1] == ":"
         and normalized[2] == "/"
         and normalized[0].isascii()
@@ -698,8 +709,23 @@ def _is_rooted_path_text(normalized: str) -> bool:
     )
 
 
+def _is_rooted_word(word: str) -> bool:
+    """Whether a raw shell word is rooted, before separator rewriting.
+
+    On POSIX a backslash is an ordinary filename character, so only a
+    leading ``/`` roots the word; rewriting ``\\`` to ``/`` first
+    would invent a UNC root out of a relative name. Under Windows
+    semantics both separators count.
+    """
+    if _WINDOWS_HOST:
+        return _is_rooted_path_text(word.replace("\\", "/"))
+    return word.startswith("/")
+
+
 def _looks_like_rooted_path_text(path: str) -> bool:
-    normalized = str(path).strip().replace("\\", "/")
+    normalized = str(path).strip()
+    if _WINDOWS_HOST:
+        normalized = normalized.replace("\\", "/")
     return _is_rooted_path_text(normalized) or normalized.startswith("~/")
 
 
@@ -1430,11 +1456,26 @@ def _pattern_reaches(pattern: list[str], target: list[str]) -> bool:
 
 def _absolute_text(word: str, base: Path | None) -> str | None:
     expanded = _expand_env_vars(word)
-    if expanded == "~" or expanded.startswith(("~/", "~\\")):
+    if (
+        expanded == "~"
+        or expanded.startswith("~/")
+        or (_WINDOWS_HOST and expanded.startswith("~\\"))
+    ):
         home = _home()
         if home is None:
             return None
         expanded = str(home) + expanded[1:]
+    if not _WINDOWS_HOST:
+        # POSIX: a backslash is an ordinary filename character, so
+        # ``a\\b/../../F`` climbs out of the single directory ``a\\b``.
+        # Collapse ``..`` against the text as written first (main's
+        # order); rewriting separators first would read ``a/b`` as two
+        # segments and land one level shallower.
+        if not expanded.startswith("/"):
+            if base is None:
+                return None
+            expanded = f"{base}/{expanded}"
+        return os.path.normpath(expanded).replace("\\", "/")
     # ``/``-separated from here: on Windows the home expansion above is
     # ``C:\\Users\\...``, which is rooted even though it does not start
     # with ``/`` -- prepending *base* to it (or answering ``None`` with
@@ -1497,7 +1538,7 @@ def _glob_marker_uncached(word: str, bases: list[Path]) -> str | None:
     pattern_text = _UNEVALUATED_RE.sub("*", _expand_env_vars(word))
     anchors: list[Path | None] = (
         [None]
-        if pattern_text.startswith("~") or _is_rooted_path_text(pattern_text.replace("\\", "/"))
+        if pattern_text.startswith("~") or _is_rooted_word(pattern_text)
         else list(bases) or [None]
     )
     targets = _glob_targets()
@@ -1571,6 +1612,15 @@ def _base_reach(base: Path) -> tuple[bool, frozenset[str]]:
                     children.add(form[len(root) + 1 :].split("/")[0].casefold())
         if any(form.rstrip("/").casefold().endswith("/root") for form in base_forms):
             children.add(".ssh")
+        # The prefix scan matches the root-home ``.ssh`` spelling
+        # wherever it appears in a path, so a base inside it (macOS
+        # root's home is under ``/var``) is inside a protected root
+        # even though no listed prefix is an ancestor of it.
+        if any(
+            "/root/.ssh/" in form.casefold() or form.rstrip("/").casefold().endswith("/root/.ssh")
+            for form in base_forms
+        ):
+            inside = True
         return inside, frozenset(children)
 
     return _memo(("base_reach", str(base), _floor_only.get()), compute)
@@ -1636,7 +1686,7 @@ def _shell_marker(
             if marker is not None:
                 return marker
             continue
-        if word.startswith("~") or _is_rooted_path_text(word.replace("\\", "/")):
+        if word.startswith("~") or _is_rooted_word(word):
             if word == literal:
                 continue  # absolute: the literal scan already saw it
             # An assignment spelled it (``A=~/.agentos; cp x $A/config.toml``);
@@ -2031,9 +2081,7 @@ def _recursive_marker_for_command(
             bases.append(Path(option_dir))
     for operand in operands:
         anchors: list[Path | None] = (
-            [None]
-            if operand.startswith("~") or _is_rooted_path_text(operand.replace("\\", "/"))
-            else list(bases)
+            [None] if operand.startswith("~") or _is_rooted_word(operand) else list(bases)
         )
         for anchor in anchors:
             marker = _ancestor_marker(_absolute_text(operand, anchor), targets)

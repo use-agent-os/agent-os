@@ -188,6 +188,7 @@ def test_windows_spellings_get_the_same_verdicts(
     """
     # Assembled so the literal does not trip the public-release hygiene scan.
     win_home = "C:" + r"\Users\test\home"
+    monkeypatch.setattr(sensitive_paths, "_WINDOWS_HOST", True)
     monkeypatch.setattr(sensitive_paths, "_home", lambda: PureWindowsPath(win_home))
     real_lexists = os.path.lexists
     monkeypatch.setattr(
@@ -214,6 +215,44 @@ def test_windows_spellings_get_the_same_verdicts(
     assert tiers("ls $PWD/dev", cwd="C:\\") == ("/dev", False)
     assert tiers("ls $PWD/dev", cwd=r"\\server\share") == ("/dev", False)
     assert tiers("ls $PWD/dev", cwd=r"\\server\share\work") == (None, False)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX path semantics")
+def test_posix_drive_like_and_backslash_words_still_climb(
+    layout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``x:`` and ``a\\b`` are ordinary directory names on POSIX.
+
+    From ``~/work``, both spellings below climb to ``~/.ssh``: the
+    drive-like word is relative (only Windows roots it), and the
+    backslash word is one segment, so ``..`` collapses against it
+    before any separator rewriting. Plain, glob and recursive forms
+    must keep main's marker and tier.
+    """
+    monkeypatch.setattr(sensitive_paths, "_WINDOWS_HOST", False)
+    home = layout.parent / "home"
+    work = home / "work"
+    work.mkdir()
+
+    def tiers(command: str) -> tuple[str | None, bool]:
+        return scan_tiers(lambda: sensitive_path_in_text(command, workspace=work, cwd=work))
+
+    for prefix in ("x:/../..", r"'a\b/../..'"):
+        assert tiers(f"cat {prefix}/.ssh/id_rsa") == ("/id_rsa", False)
+        assert tiers(f"cat {prefix}/.ssh/id_*") == ("~/.ssh", False)
+        assert tiers(f"cp -r {prefix}/.ssh dst") == ("~/.ssh", False)
+        assert tiers(f"grep -r needle {prefix}/.ssh") == ("~/.ssh", False)
+
+
+def test_plain_word_under_root_home_ssh_is_caught(layout: Path) -> None:
+    """A base inside root's ``.ssh`` counts as inside a protected root.
+
+    The prefix scan matches that spelling anywhere in a path, so the
+    plain-word fast reject must not skip words resolved under it.
+    """
+    base = "/var" + "/root/.ssh"
+    marker = scan_tiers(lambda: sensitive_path_in_text("cat id_work", workspace=layout, cwd=base))
+    assert marker == ("~/.ssh", False)
 
 
 def test_nothing_is_cached_across_scans(layout: Path) -> None:
