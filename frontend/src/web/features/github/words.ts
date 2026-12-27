@@ -15,6 +15,10 @@ export interface Fix {
   title: MessageKey
   fix: MessageKey
   setting?: string
+  /** What to run on the gateway's machine. */
+  command?: string
+  /** The gateway takes no notice of a fix before it restarts. */
+  restart?: true
 }
 
 /** `work.status` `reason`: why nothing is read or run right now. */
@@ -54,6 +58,16 @@ export const HOLD_WORDS: Record<string, Fix> = {
     fix: 'webGithub.holdProviderHasOwnToolsFix',
     setting: 'agents.provider',
   },
+  external_memory: {
+    title: 'webGithub.holdExternalMemory',
+    fix: 'webGithub.holdExternalMemoryFix',
+    setting: 'memory.provider.name',
+  },
+  agent_has_skills: {
+    title: 'webGithub.holdAgentHasSkills',
+    fix: 'webGithub.holdAgentHasSkillsFix',
+    setting: 'agents.skills',
+  },
   tools_reduced: {
     title: 'webGithub.holdToolsReduced',
     fix: 'webGithub.holdToolsReducedFix',
@@ -74,6 +88,11 @@ export const HOLD_WORDS: Record<string, Fix> = {
     fix: 'webGithub.holdGhConfigDirNotFoundFix',
     setting: 'work.github.gh_config_dir',
   },
+  gh_config_dir_not_protected: {
+    title: 'webGithub.holdGhConfigDirNotProtected',
+    fix: 'webGithub.holdGhConfigDirNotProtectedFix',
+    setting: 'work.github.gh_config_dir',
+  },
   account_id_missing: {
     title: 'webGithub.holdAccountIdMissing',
     fix: 'webGithub.holdAccountIdMissingFix',
@@ -90,6 +109,18 @@ export const HOLD_WORDS: Record<string, Fix> = {
     setting: 'work.github.allowed_users',
   },
   gh_not_found: { title: 'webGithub.holdGhNotFound', fix: 'webGithub.holdGhNotFoundFix' },
+  restart_needed: {
+    title: 'webGithub.holdRestartNeeded',
+    fix: 'webGithub.holdRestartNeededFix',
+    command: 'agentos gateway restart',
+    restart: true,
+  },
+  start_failed: {
+    title: 'webGithub.holdStartFailed',
+    fix: 'webGithub.holdStartFailedFix',
+    command: 'agentos gateway restart',
+    restart: true,
+  },
   check_failed: { title: 'webGithub.holdCheckFailed', fix: 'webGithub.holdCheckFailedFix' },
   safe_mode: { title: 'webGithub.holdSafeMode', fix: 'webGithub.holdSafeModeFix' },
 }
@@ -122,6 +153,11 @@ export const ERROR_WORDS: Record<string, Fix> = {
     fix: 'webGithub.errRejectedFix',
     setting: 'work.github.repo',
   },
+  repository_moved: {
+    title: 'webGithub.errRepositoryMoved',
+    fix: 'webGithub.errRepositoryMovedFix',
+    setting: 'work.github.repo',
+  },
   unreachable: { title: 'webGithub.errUnreachable', fix: 'webGithub.errUnreachableFix' },
   timed_out: { title: 'webGithub.errTimedOut', fix: 'webGithub.errTimedOutFix' },
   gh_not_runnable: { title: 'webGithub.errGhNotRunnable', fix: 'webGithub.errGhNotRunnableFix' },
@@ -134,6 +170,7 @@ export const ERROR_WORDS: Record<string, Fix> = {
     fix: 'webGithub.errUnexpectedAnswerFix',
   },
   thread_locked: { title: 'webGithub.errThreadLocked', fix: 'webGithub.errThreadLockedFix' },
+  thread_moved: { title: 'webGithub.errThreadMoved', fix: 'webGithub.errThreadMovedFix' },
   thread_too_long: { title: 'webGithub.errThreadTooLong', fix: 'webGithub.errThreadTooLongFix' },
   internal: { title: 'webGithub.errInternal', fix: 'webGithub.errInternalFix' },
 }
@@ -148,18 +185,32 @@ export const STAGE_WORDS: Record<WorkTicket['stage'], MessageKey> = {
   stopped: 'webGithub.stageStopped',
 }
 
-/** A ticket's `stageReason`: why it needs you, and what the owner can do. */
+/**
+ * A ticket's `stageReason` where it waits for the owner or the gateway ended it:
+ * why, and what the owner can do. While a ticket is `replying` the reason is an
+ * error or a hold word instead: `replyTrouble`.
+ */
 export const TICKET_WORDS: Record<string, { why: MessageKey; next: MessageKey }> = {
   timed_out: { why: 'webGithub.whyTimedOut', next: 'webGithub.nextSession' },
   run_failed: { why: 'webGithub.whyRunFailed', next: 'webGithub.nextSession' },
   no_answer: { why: 'webGithub.whyNoAnswer', next: 'webGithub.nextSession' },
-  interrupted: { why: 'webGithub.whyInterrupted', next: 'webGithub.nextSession' },
+  interrupted: { why: 'webGithub.whyInterrupted', next: 'webGithub.nextInterrupted' },
+  sender_not_allowed: {
+    why: 'webGithub.whyAskerNotAllowed',
+    next: 'webGithub.nextAskerNotAllowed',
+  },
   reply_not_sent: { why: 'webGithub.whyReplyNotSent', next: 'webGithub.nextSession' },
   // The same end, when the gateway stopped before it could note it.
   delivery_timeout: { why: 'webGithub.whyReplyNotSent', next: 'webGithub.nextSession' },
   reply_thread_locked: { why: 'webGithub.whyReplyThreadLocked', next: 'webGithub.nextLocked' },
   reply_not_found: { why: 'webGithub.whyReplyNotFound', next: 'webGithub.nextAsk' },
   reply_rejected: { why: 'webGithub.whyReplyRejected', next: 'webGithub.nextSession' },
+  reply_thread_moved: { why: 'webGithub.whyReplyThreadMoved', next: 'webGithub.nextMoved' },
+  posted_as_other_account: {
+    why: 'webGithub.whyPostedAsOther',
+    next: 'webGithub.nextPostedAsOther',
+  },
+  agent_changed: { why: 'webGithub.whyAgentChanged', next: 'webGithub.nextAgentChanged' },
   repository_changed: { why: 'webGithub.whyRepositoryChanged', next: 'webGithub.nextRepository' },
 }
 
@@ -181,6 +232,7 @@ export const REASON_WORDS: Record<string, MessageKey> = {
   sender_not_allowed: 'webGithub.whySenderNotAllowed',
   edited_by_other: 'webGithub.whyEditedByOther',
   daily_limit: 'webGithub.whyDailyLimit',
+  comment_gone: 'webGithub.whyCommentGone',
 }
 
 /** *table*'s entry for *word*, never one inherited from `Object`. */
@@ -192,6 +244,8 @@ export interface FixText {
   title: string
   fix: string
   setting: string | null
+  command: string | null
+  restart: boolean
   /** The gateway's own words, when they say more than the text does. */
   detail: string | null
 }
@@ -202,10 +256,19 @@ function fixText(found: Fix | undefined, word: string, detail: string | null): F
       title: t('webGithub.unknownWord'),
       fix: t('webGithub.unknownFix'),
       setting: null,
+      command: null,
+      restart: false,
       detail: word || null,
     }
   }
-  return { title: t(found.title), fix: t(found.fix), setting: found.setting ?? null, detail }
+  return {
+    title: t(found.title),
+    fix: t(found.fix),
+    setting: found.setting ?? null,
+    command: found.command ?? null,
+    restart: found.restart === true,
+    detail,
+  }
 }
 
 /** Why nothing is read, from `reason`. */
@@ -218,6 +281,15 @@ export function errorText(lastError: string | null | undefined): FixText {
   const said = (lastError ?? '').trim()
   const word = /^[a-z_]+/.exec(said)?.[0] ?? ''
   return fixText(entry(ERROR_WORDS, word), said, said === word ? null : said)
+}
+
+/** Why the last try to post a reply failed, while it is still tried; null before one did. */
+export function replyTrouble(reason: string | null | undefined): string | null {
+  if (!reason) return null
+  const said = entry(HOLD_WORDS, reason) ? holdText(reason) : errorText(reason)
+  return said.detail && !entry(ERROR_WORDS, /^[a-z_]+/.exec(reason)?.[0])
+    ? `${said.title}: ${reason}`
+    : said.title
 }
 
 export function stageText(stage: string): string {

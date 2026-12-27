@@ -70,10 +70,13 @@ function useAllTickets(show: Show) {
 function NeedsYou({
   query,
   connected,
+  reading,
   context,
 }: {
   query: TicketQuery
   connected: boolean
+  /** GitHub is being read: what was asked by now is on the page. */
+  reading: boolean
   context: RowContext
 }) {
   const rows = query.data?.rows
@@ -102,7 +105,7 @@ function NeedsYou({
         aria-labelledby="gh-needs"
         data-area="needs"
         data-state={connected ? 'clear' : 'stale'}
-        data-ov-tone={connected ? 'ok' : 'warn'}
+        data-ov-tone={!connected ? 'warn' : reading ? 'ok' : 'neutral'}
         className="gh-line"
       >
         {title}
@@ -110,13 +113,17 @@ function NeedsYou({
           {connected ? <Check /> : <CloudOff />}
         </span>
         <p>
-          {connected ? (
-            <>
-              <span className="font-semibold">{t('webGithub.needsClear')}</span>{' '}
-              <span className="gh-line-hint">{t('webGithub.needsClearHint')}</span>
-            </>
-          ) : (
+          {!connected ? (
             t('webGithub.needsStaleClear')
+          ) : (
+            <>
+              <span className="font-semibold">
+                {reading ? t('webGithub.needsClear') : t('webGithub.needsNoTicket')}
+              </span>{' '}
+              <span className="gh-line-hint">
+                {reading ? t('webGithub.needsClearHint') : t('webGithub.needsNotReadHint')}
+              </span>
+            </>
           )}
         </p>
       </section>
@@ -375,7 +382,12 @@ export function GitHubPage() {
           <div className="gh-grid">
             <div className="gh-main">
               {off && !needs.length ? null : (
-                <NeedsYou query={tickets.needs} connected={connected} context={context} />
+                <NeedsYou
+                  query={tickets.needs}
+                  connected={connected}
+                  reading={status.data?.state === 'ready'}
+                  context={context}
+                />
               )}
               <section aria-labelledby="gh-tickets" data-area="tickets" className="gh-tickets">
                 <header className="gh-tickets-head">

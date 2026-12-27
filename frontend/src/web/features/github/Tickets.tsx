@@ -12,7 +12,7 @@ import { DecisionList } from './Decisions'
 import { plain, threadName } from './logic'
 import { GitHubLink, Older, ReadError, When } from './parts'
 import { useEvents } from './use-work'
-import { stageGlyph, stageText, ticketWhy } from './words'
+import { replyTrouble, stageGlyph, stageText, ticketWhy } from './words'
 
 // Tickets as rows that open in place: the row's title is the button, the links
 // beside it stay links. An open row shows what was decided on each comment.
@@ -33,6 +33,17 @@ export function threadOf(ticket: WorkTicket, repo: string | null): string {
   return threadName(plain(ticket.repo), ticket.number, repo)
 }
 
+/** Why the ticket is where it is, when there is more to say than its stage. */
+function note(ticket: WorkTicket): { why: string; next: string } | null {
+  if (ticket.stage === 'needs_you') return ticketWhy(ticket.stageReason)
+  if (ticket.stage === 'replying') {
+    const why = replyTrouble(ticket.stageReason)
+    return why ? { why: t('webGithub.lastTry', { why }), next: t('webGithub.nextReplying') } : null
+  }
+  // The owner's own stop gives no reason.
+  return ticket.stageReason ? ticketWhy(ticket.stageReason) : null
+}
+
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
@@ -47,6 +58,7 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
   const comments = useEvents(ticket.ticketId, COMMENTS)
   const thread = threadOf(ticket, repo)
   const rows = comments.data?.rows
+  const next = note(ticket)?.next
   return (
     <div
       id={id}
@@ -54,9 +66,7 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
       aria-label={t('webGithub.detailLabelFor', { thread })}
       className="gh-detail"
     >
-      {ticket.stage === 'needs_you' ? (
-        <p className="gh-next">{ticketWhy(ticket.stageReason).next}</p>
-      ) : null}
+      {next ? <p className="gh-next">{next}</p> : null}
       <h4 className="gh-label">{t('webGithub.commentsTitle')}</h4>
       {comments.isError ? (
         <ReadError title={t('webGithub.commentsError')} query={comments} />
@@ -104,6 +114,7 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
   const open = context.open === ticket.ticketId
   const thread = threadOf(ticket, repo)
   const needsYou = ticket.stage === 'needs_you'
+  const why = note(ticket)?.why
   const login = plain(ticket.openedBy)
   const asked = login ? t('webGithub.askedBy', { login }) : t('webGithub.askedBySomeone')
   return (
@@ -125,7 +136,7 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
               <bdi>{plain(ticket.title) || t('webGithub.untitled')}</bdi>
             </button>
           </h3>
-          {needsYou ? <p className="gh-why">{ticketWhy(ticket.stageReason).why}</p> : null}
+          {why ? <p className="gh-why">{why}</p> : null}
           <div className="gh-meta">
             {needsYou ? null : <span className="gh-stage">{stageText(ticket.stage)}</span>}
             <span>
@@ -138,11 +149,12 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
               <GitHubLink url={ticket.replyUrl} label={t('webGithub.linkReplyLabel', { thread })}>
                 {t('webGithub.linkReply')}
               </GitHubLink>
-              {/* The session is made when the first run starts. */}
-              {ticket.attempt > 0 ? (
+              {/* Every run has a session of its own; before the first there is none. */}
+              {ticket.sessionKey ? (
                 <Link
                   to={sessionKeyToPath(ticket.sessionKey)}
                   aria-label={t('webGithub.linkSessionLabel', { thread })}
+                  title={t('webGithub.linkSessionHint')}
                   className="gh-link target"
                 >
                   {t('webGithub.linkSession')}

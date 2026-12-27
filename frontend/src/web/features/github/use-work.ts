@@ -109,7 +109,6 @@ export function useTickets(stage: Stage, size: number, enabled = true) {
       idOf: (ticket) => ticket.ticketId,
       timeOf: (ticket) => ticket.createdAt,
       size,
-      settled: false,
     }),
     enabled,
   )
@@ -129,7 +128,6 @@ export function useEvents(ticketId: string | null, size: number) {
     idOf: (event) => event.eventId,
     timeOf: (event) => event.receivedAt,
     size,
-    settled: true,
   }))
 }
 

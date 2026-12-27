@@ -67,7 +67,7 @@ export function Setup() {
           <Commands lines={['GH_CONFIG_DIR=~/.config/gh/agentos-helper gh auth login']} />
         </Step>
         <Step title={t('webGithub.offStep2')} body={t('webGithub.offStep2Body')}>
-          <Commands lines={['agentos agents add helper']} />
+          <Commands lines={['agentos agents add helper --skills ""']} />
         </Step>
         <Step title={t('webGithub.offStep3')} body={t('webGithub.offStep3Body')}>
           <div className="gh-config">

@@ -90,14 +90,29 @@ export function Source({ status, now }: { status: WorkStatusResult; now: number 
           {failing ? t('webGithub.failingTitle') : t('webGithub.blockedTitle')}
         </p>
         <h2 className="gh-notice-title">{why.title}</h2>
-        <p>{why.fix}</p>
-        {why.setting || why.detail ? (
+        <p>
+          {failing ? null : (
+            <span className="font-medium">
+              {why.restart ? t('webGithub.restartEffect') : t('webGithub.blockedEffect')}{' '}
+            </span>
+          )}
+          {why.fix}
+        </p>
+        {why.setting || why.command || why.detail ? (
           <dl className="gh-notice-facts">
             {why.setting ? (
               <div>
                 <dt>{t('webGithub.settingLabel')}</dt>
                 <dd>
                   <code>{why.setting}</code>
+                </dd>
+              </div>
+            ) : null}
+            {why.command ? (
+              <div>
+                <dt>{t('webGithub.commandLabel')}</dt>
+                <dd>
+                  <code>{why.command}</code>
                 </dd>
               </div>
             ) : null}
@@ -111,21 +126,19 @@ export function Source({ status, now }: { status: WorkStatusResult; now: number 
             ) : null}
           </dl>
         ) : null}
-        <p className="gh-notice-effect">
-          {failing ? t('webGithub.failingEffect') : t('webGithub.blockedEffect')}{' '}
-          {status.state === 'held' ? (
-            <Link to="/settings/health" className="gh-link target">
-              {t('webGithub.openHealth')}
-            </Link>
-          ) : null}
-        </p>
         <Facts>
           {status.repo ? <Repo repo={status.repo} /> : null}
-          <Identity status={status} />
           {failing ? <span>{tPlural('webGithub.failures', status.failures)}</span> : null}
           <span>{read}</span>
           {failing && status.nextPollAt != null ? (
             <span>{t('webGithub.nextTry', { when: until(status.nextPollAt, now) })}</span>
+          ) : null}
+          {status.state === 'held' ? (
+            <span>
+              <Link to="/settings/health" className="gh-link target">
+                {t('webGithub.openHealth')}
+              </Link>
+            </span>
           ) : null}
         </Facts>
       </div>

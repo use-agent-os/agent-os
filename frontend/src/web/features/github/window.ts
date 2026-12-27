@@ -20,11 +20,6 @@ export interface Reading<T> {
   timeOf: (row: T) => number
   /** Rows of the first page and of each "Show older". */
   size: number
-  /**
-   * Rows never change once written (events): reading again then stops at the
-   * newest row loaded. Tickets change in place, so all that is loaded is read.
-   */
-  settled: boolean
 }
 
 /** The gateway's own limit for one page. */
@@ -43,31 +38,9 @@ export async function readOlder<T>(page: Page<T>, reading: Reading<T>): Promise<
   }
 }
 
-/** *loaded* read again, with whatever came since on top. */
+/** *loaded* read again, with what changed in it and whatever came since on top. */
 export async function readAgain<T>(loaded: Page<T>, reading: Reading<T>): Promise<Page<T>> {
   if (!loaded.rows.length) return reading.read(null, reading.size)
-  return reading.settled ? readNews(loaded, reading) : readAll(loaded, reading)
-}
-
-async function readNews<T>(loaded: Page<T>, reading: Reading<T>): Promise<Page<T>> {
-  const known = reading.idOf(loaded.rows[0]!)
-  const news: T[] = []
-  let next: string | null = null
-  for (let reads = 0; reads <= SPARE_PAGES; reads++) {
-    const page = await reading.read(next, reading.size)
-    const at = page.rows.findIndex((row) => reading.idOf(row) === known)
-    if (at >= 0) {
-      if (!news.length && at === 0) return loaded
-      return { rows: [...news, ...page.rows.slice(0, at), ...loaded.rows], next: loaded.next }
-    }
-    news.push(...page.rows)
-    next = page.next
-    if (!next) break
-  }
-  return { rows: news, next }
-}
-
-async function readAll<T>(loaded: Page<T>, reading: Reading<T>): Promise<Page<T>> {
   const oldest = loaded.rows.at(-1)!
   const edge = reading.timeOf(oldest)
   const rows: T[] = []

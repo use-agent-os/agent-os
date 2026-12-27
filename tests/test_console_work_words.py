@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import inspect
 import re
+import types
 import typing
 from collections.abc import Iterator
 from pathlib import Path
@@ -74,12 +75,54 @@ def _returned(function: typing.Any) -> set[str]:
     }
 
 
+def _said(module: types.ModuleType, node: ast.AST) -> set[str]:
+    """The words an argument can be: written out, a constant, or a name set just before.
+
+    Anything else fails: a word this cannot read is a word nobody checks.
+    """
+    match node:
+        case ast.Constant(value=str(word)):
+            return {word}
+        case ast.IfExp():
+            return _said(module, node.body) | _said(module, node.orelse)
+        case ast.BoolOp():
+            return set().union(*(_said(module, value) for value in node.values))
+        case ast.Attribute(value=ast.Name(id=owner)) if isinstance(
+            getattr(module, owner, None), types.ModuleType
+        ):
+            return {getattr(getattr(module, owner), node.attr)}
+        case ast.Name(id=name) if isinstance(getattr(module, name, None), str):
+            return {getattr(module, name)}
+        case ast.Name(id=name):
+            found = [
+                _said(module, assigned.value)
+                for assigned in _nodes(module)
+                if isinstance(assigned, ast.Assign)
+                and any(isinstance(to, ast.Name) and to.id == name for to in assigned.targets)
+                and _is_word(module, assigned.value)
+            ]
+            assert found, f"{module.__name__}: cannot tell what {name} is"
+            return set().union(*found)
+    raise AssertionError(f"{module.__name__}: cannot read {ast.unparse(node)}")
+
+
+def _is_word(module: types.ModuleType, node: ast.AST) -> bool:
+    match node:
+        case ast.Constant(value=str()):
+            return True
+        case ast.IfExp():
+            return _is_word(module, node.body) and _is_word(module, node.orelse)
+        case ast.Name(id=name):
+            return isinstance(getattr(module, name, None), str)
+    return False
+
+
 def _github_errors() -> set[str]:
     return {
         word
-        for call in _calls(github, "GitHubError")
-        for word in _strings(call.args[0])
-        if re.fullmatch(r"[a-z_]+", word)
+        for module in (github, engine, work_wiring)
+        for call in _calls(module, "GitHubError")
+        for word in _said(module, call.args[0])
     }
 
 
@@ -131,9 +174,11 @@ def ticket_reasons() -> set[str]:
         and isinstance(node.value.elts[1], ast.Constant)
         and node.value.elts[1].value
     }
+    # Written by the statement itself.
+    in_sql = set(re.findall(r"stage_reason = '([a-z_]+)'", inspect.getsource(work_store)))
     # ``recover`` passes on the reason the outbox gave up for.
     expired = {DELIVERY_TIMEOUT_REASON}
-    return failed_runs | no_text | refused | given_up | dropped | interrupted | expired
+    return failed_runs | no_text | refused | given_up | dropped | interrupted | in_sql | expired
 
 
 def decision_reasons() -> set[str]:

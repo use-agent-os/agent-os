@@ -79,7 +79,7 @@ describe('the source', () => {
 
   it.each(Object.entries(HOLD_WORDS))(
     'names %s in plain words with what to do about it',
-    async (word, { setting }) => {
+    async (word, { setting, command, restart }) => {
       const work = new FakeWork()
       const state = word === 'disabled' ? 'off' : word === 'safe_mode' ? 'held' : 'blocked'
       work.status = status({ state, reason: word, nextPollAt: null })
@@ -92,7 +92,12 @@ describe('the source', () => {
       expect(within(source()).getByRole('heading', { name: said.title })).toBeVisible()
       expect(within(source()).getByText(said.fix)).toBeVisible()
       if (setting) expect(within(source()).getByText(setting).tagName).toBe('CODE')
-      expect(source()).toHaveTextContent('No comment is read and no run starts')
+      if (command) expect(within(source()).getByText(command).tagName).toBe('CODE')
+      expect(source()).toHaveTextContent(
+        restart
+          ? 'Nothing is read, run or posted until it restarts.'
+          : 'Nothing is read, run or posted until this is fixed.',
+      )
     },
   )
 
@@ -193,7 +198,7 @@ describe('what needs you', () => {
     await waitFor(() => expect(listed()).toEqual(['t7', 't2', 't5', 't6', 't4', 't3', 't1']))
     const needs = area('needs')
     expect(within(needs).getByRole('heading', { name: 'Needs you' })).toBeVisible()
-    expect(needs).toHaveTextContent('The run took more than 10 minutes and was cancelled')
+    expect(needs).toHaveTextContent('The run was not done after 10 minutes and was cancelled')
     expect(screen.getByText('2 need you')).toBeVisible()
     // It comes before every other list, and reads before the decisions.
     expect(
@@ -232,6 +237,17 @@ describe('what needs you', () => {
     expect(work.rpc.callsTo('work.tickets')).toContainEqual({ stage: 'needs_you', limit: 100 })
   })
 
+  it.each(['blocked', 'held', 'failing'] as const)(
+    'claims it for the tickets alone while the source is %s',
+    async (state) => {
+      const work = new FakeWork()
+      work.status = status({ state, reason: 'nobody_allowed', lastError: 'unreachable' })
+      await open(work)
+      expect(await screen.findByText('No ticket needs you')).toBeVisible()
+      expect(screen.queryByText('Nothing needs you')).toBeNull()
+    },
+  )
+
   it('does not claim it while the read failed or the gateway is away', async () => {
     const work = new FakeWork()
     work.rpc.handle('work.tickets', () => {
@@ -268,15 +284,14 @@ describe('a ticket', () => {
     const reply = within(item).getByRole('link', { name: 'Reply in #7 on GitHub' })
     expect(reply).toHaveAttribute('href', 'https://github.com/acme/site/issues/7#issuecomment-1')
     expect(reply).toHaveAttribute('rel', 'noopener noreferrer')
-    expect(within(item).getByRole('link', { name: 'Session of #7' })).toHaveAttribute(
-      'href',
-      '/chat/helper/github/channel/acme-site-7',
-    )
+    expect(
+      within(item).getByRole('link', { name: 'Latest run for #7, its session' }),
+    ).toHaveAttribute('href', '/chat/helper/github/channel/acme-site-7')
   })
 
   it('has no session link before its first run, and no reply link before a reply', async () => {
     const work = new FakeWork()
-    work.tickets = [ticket(7, { stage: 'queued', attempt: 0, replyUrl: null })]
+    work.tickets = [ticket(7, { stage: 'queued', attempt: 0, sessionKey: null, replyUrl: null })]
     await open(work)
     await waitFor(() => expect(row(7)).toBeTruthy())
     expect(within(area('tickets')).getAllByRole('link')).toHaveLength(1)
@@ -309,6 +324,47 @@ describe('a ticket', () => {
     await user.keyboard('{Enter}')
     expect(screen.queryByRole('region', { name: 'Details of #7' })).toBeNull()
     expect(row(7)).toHaveFocus()
+  })
+})
+
+describe('a reason on a ticket that does not need you', () => {
+  it('says why the last try to post failed, and that it is tried again', async () => {
+    const work = new FakeWork()
+    work.tickets = [
+      ticket(7, { stage: 'replying', stageReason: 'not_signed_in (HTTP 401)' }),
+      ticket(8, { stage: 'replying', stageReason: 'restart_needed' }),
+      ticket(9, { stage: 'replying' }),
+    ]
+    await open(work, '/github?ticket=t7')
+    const item = (number: number) => row(number).closest('li')!
+    await waitFor(() => expect(row(7)).toBeTruthy())
+    expect(item(7)).toHaveTextContent('The last try failed: gh is not signed in')
+    expect(item(7)).toHaveTextContent('tried again for up to 7 days')
+    expect(item(8)).toHaveTextContent('The last try failed: The gateway has to be restarted')
+    expect(item(9)).not.toHaveTextContent('The last try failed')
+    expect(area('needs')).toHaveAttribute('data-state', 'clear')
+  })
+
+  it('tells a ticket the gateway ended from one the owner stopped', async () => {
+    const work = new FakeWork()
+    work.tickets = [
+      ticket(7, { stage: 'stopped', stageReason: 'agent_changed', endedAt: T0 }),
+      ticket(8, { stage: 'stopped', endedAt: T0 }),
+    ]
+    await open(work)
+    await waitFor(() => expect(listed()).toEqual(['t8', 't7']))
+    expect(row(7).closest('li')).toHaveTextContent('so the gateway ended the ticket')
+    expect(row(8).closest('li')!.querySelector('.gh-why')).toBeNull()
+  })
+
+  it('does not say nothing was posted when another account posted it', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'posted_as_other_account' })]
+    await open(work, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    expect(detail).toHaveTextContent('Look at the reply and delete it')
+    expect(detail).not.toHaveTextContent('No reply was posted')
+    expect(screen.getByRole('link', { name: 'Reply in #7 on GitHub' })).toBeVisible()
   })
 })
 
@@ -346,7 +402,7 @@ describe('decisions', () => {
 describe('stopping a ticket', () => {
   async function ask(work: FakeWork) {
     const view = await open(work, '/github?ticket=t7')
-    await userEvent.click(await screen.findByRole('button', { name: 'Stop the ticket for #7' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop ticket #7' }))
     return { view, dialog: await screen.findByRole('alertdialog') }
   }
 
@@ -369,7 +425,7 @@ describe('stopping a ticket', () => {
     expect(work.rpc.callsTo('work.stop')).toEqual([{ ticketId: 't7' }])
     await waitFor(() => expect(row(7).closest('li')).toHaveAttribute('data-stage', 'stopped'))
     // The button it was asked from is gone; the keyboard is back on the ticket.
-    expect(screen.queryByRole('button', { name: 'Stop the ticket for #7' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Stop ticket #7' })).toBeNull()
     await waitFor(() => expect(row(7)).toHaveFocus())
   })
 
@@ -617,8 +673,11 @@ describe('older rows', () => {
       Array.from({ length: from - to + 1 }, (_, i) => `Comment ${from - i}`)
     await waitFor(() => expect(shown()).toEqual(range(30, 19)))
     work.events.push(event(31))
+    // A comment that waited can be refused later: a row on screen changes too.
+    Object.assign(work.events[29]!, { decision: 'refused', reason: 'sender_not_allowed' })
     act(() => work.change('events'))
     await waitFor(() => expect(shown()).toEqual(range(31, 19)))
+    expect(area('decisions').querySelectorAll('[data-decision="refused"]')).toHaveLength(1)
     await userEvent.click(screen.getByRole('button', { name: 'Show older: Decisions' }))
     await waitFor(() => expect(shown()).toEqual(range(31, 7)))
   })
