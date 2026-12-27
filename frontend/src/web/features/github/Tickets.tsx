@@ -85,6 +85,7 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
       {comments.data?.next ? (
         <Older loading={comments.loadingOlder} onClick={() => void comments.showOlder()} />
       ) : null}
+      {ticket.sessionKey ? <p className="gh-note">{t('webGithub.sessionNote')}</p> : null}
       <div className="gh-detail-foot">
         <dl className="gh-detail-facts">
           <Fact label={t('webGithub.factAgent')}>{ticket.agentId}</Fact>
@@ -154,7 +155,6 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
                 <Link
                   to={sessionKeyToPath(ticket.sessionKey)}
                   aria-label={t('webGithub.linkSessionLabel', { thread })}
-                  title={t('webGithub.linkSessionHint')}
                   className="gh-link target"
                 >
                   {t('webGithub.linkSession')}

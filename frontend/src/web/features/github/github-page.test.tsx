@@ -320,6 +320,7 @@ describe('a ticket', () => {
     expect(newest).toHaveTextContent('And also')
     expect(oldest).toHaveTextContent('An allowed person mentioned the agent.')
     expect(detail).toHaveTextContent('Unlock the thread on GitHub first')
+    expect(detail).toHaveTextContent('do not go on working in it')
     expect(detail).not.toHaveTextContent('Another thread')
     await user.keyboard('{Enter}')
     expect(screen.queryByRole('region', { name: 'Details of #7' })).toBeNull()

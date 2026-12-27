@@ -115,9 +115,9 @@ export const webGithub = defineNamespace('webGithub', {
 
   errAccountMismatch: 'gh is signed in as a different account than the config names',
   errAccountMismatchFix:
-    'Sign the agent’s account in to that folder. If the id is wrong, correct it and restart the gateway.',
+    'Sign the agent’s account in to the folder work.github.gh_config_dir names. If the id is wrong, correct it and restart the gateway.',
   errNotSignedIn: 'gh is not signed in',
-  errNotSignedInFix: 'Run gh auth login with GH_CONFIG_DIR set to this folder.',
+  errNotSignedInFix: 'Run gh auth login with GH_CONFIG_DIR set to the folder this setting names.',
   errRateLimited: 'GitHub asked for a pause',
   errRateLimitedFix:
     'It passes by itself. If it keeps coming back, read less often and restart the gateway.',
@@ -222,7 +222,8 @@ export const webGithub = defineNamespace('webGithub', {
   linkThreadLabel: 'Thread {thread} on GitHub',
   linkReplyLabel: 'Reply in {thread} on GitHub',
   linkSessionLabel: 'Latest run for {thread}, its session',
-  linkSessionHint: 'What the agent did in its latest run, to read.',
+  sessionNote:
+    'Open the latest run to read it, but do not go on working in it: what people wrote on GitHub is in its history, and your own turn may use every tool you have.',
   linkCommentLabel: '{who}: open the comment on GitHub',
 
   // Why a ticket needs you

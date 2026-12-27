@@ -533,7 +533,8 @@
     border-left: 1px solid var(--border-strong);
     animation: anim-gh-open var(--duration-base) var(--ease-out);
   }
-  .gh-next {
+  .gh-next,
+  .gh-detail > .gh-note {
     max-width: 38rem;
     text-wrap: pretty;
   }
