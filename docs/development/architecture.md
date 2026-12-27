@@ -24,6 +24,7 @@ shared **engine** loop, which calls the **router** to pick a model and executes
 | `search/` | Built-in web search + content extraction. |
 | `session/`, `persistence/` | Session state and SQLite/SQLModel storage (migrations under top-level `migrations/`). |
 | `session_messaging/` | One session reaching another: who may (`policy`), how a message joins a busy session (`queue_modes`), sending (`service`), the record a message travels with (`envelope`), the answer a request owes its sender (`replies`), and the durable outbox of results owed to another session (`outbox`). A leaf: imports nothing else from `agentos` (the tools' adapter is `tools/session_access.py`). |
+| `work/` | GitHub mentions answered as tickets: which comments ask for work (`policy`) and the records they become (`model`). A leaf: imports nothing else from `agentos`; the gateway wires it to storage and turns. |
 | `safety/`, `identity/`, `health/`, `observability/` | Guardrails, identity, health checks, structured logging/metrics. |
 
 Docs live in `docs/` (`docs/README.md` is the index); helper scripts in `scripts/`.

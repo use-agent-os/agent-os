@@ -28,6 +28,10 @@ APPROVED_PACKAGE_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     ("gateway", "session_messaging"),
     ("session", "session_messaging"),
     ("tools", "session_messaging"),
+    # agentos.work (GitHub mentions answered as tickets) imports nothing else
+    # from agentos: the gateway passes in the clock, the store, the GitHub
+    # client's process runner and the turn starter. A leaf, so no cycle.
+    ("gateway", "work"),
     # agentos.util holds dependency-free shared primitives (BoundedRegistry).
     # It imports nothing from agentos, so these edges are leaves and cannot
     # participate in a cycle.
