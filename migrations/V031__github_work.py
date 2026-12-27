@@ -122,6 +122,11 @@ CREATE INDEX IF NOT EXISTS idx_work_tickets_stage_created
 ON work_tickets(stage, created_at_ms)
 """
 
+CREATE_IDX_WORK_TICKETS_THREAD = """
+CREATE INDEX IF NOT EXISTS idx_work_tickets_thread
+ON work_tickets(thread_key, ended_at_ms)
+"""
+
 CREATE_WORK_REPLIES = """
 CREATE TABLE IF NOT EXISTS work_replies (
     ticket_id TEXT NOT NULL,
@@ -151,6 +156,7 @@ STATEMENTS = (
     CREATE_IDX_WORK_TICKETS_STAGE,
     CREATE_IDX_WORK_TICKETS_CREATED,
     CREATE_IDX_WORK_TICKETS_STAGE_CREATED,
+    CREATE_IDX_WORK_TICKETS_THREAD,
     CREATE_WORK_REPLIES,
     CREATE_IDX_WORK_REPLIES_THREAD,
 )

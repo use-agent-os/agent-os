@@ -139,10 +139,11 @@ class FakeGitHub:
         base = f"repos/{self.state['repo']}/issues"
         if path == f"{base}/comments":
             return self._listing(self.state["comments"], query, by="updated_at")
-        number = int(path.removeprefix(f"{base}/").removesuffix("/comments"))
-        thread = self.state["threads"].get(str(number))
+        name = path.removeprefix(f"{base}/").removesuffix("/comments")  # or another repository
+        thread = self.state["threads"].get(name)
         if thread is None:
             return 1, b'{"message":"Not Found"}', b"gh: Not Found (HTTP 404)"
+        number = int(name)
         if method == "POST":
             if thread["locked"]:
                 return 1, b'{"message":"locked"}', b"gh: Unable to comment, locked (HTTP 403)"

@@ -12,6 +12,7 @@ from agentos.work.prompt import MAX_COMMENTS, ticket_message
 from agentos.work.reply import (
     MAX_RAW_CHARS,
     MAX_REPLY_CHARS,
+    MAX_ROUNDS,
     final_answer,
     marker,
     public_reply,
@@ -63,6 +64,16 @@ def test_an_ordinary_answer_is_left_as_it_is() -> None:
             "https://github.com/other/repo/issues/12",
             f"https://github.com/other/repo/issues/{Z}12",
         ),
+        (
+            "HTTPS://GitHub.com/Other/Repo/Pull/12",
+            f"HTTPS://GitHub.com/Other/Repo/Pull/{Z}12",
+        ),
+        ("octocat/Spoon-Knife\\#1", f"octocat/Spoon-Knife\\#{Z}1"),
+        # Put together only once something else in it is undone.
+        ("&&#35;64;octocat", f"@{Z}octocat"),
+        ("&#6&#52;;octocat", "4;octocat"),  # the first of the two shows nothing
+        ("&#<!-- x -->64;octocat", f"@{Z}octocat"),
+        ("@\u200d&zwj;octocat", f"@{Z}octocat"),
     ],
 )
 def test_a_reply_calls_nobody(text: str, shown: str) -> None:
@@ -76,10 +87,27 @@ def test_a_reply_calls_nobody(text: str, shown: str) -> None:
         "a <!-- agentos-work:t1:1 --> b",
         "a <!-<!-- x -->- agentos-work:t1:1 --> b",
         "a <!-- never closed agentos-work:t1:1",
+        "a <&#33;-- agentos-work:t1:3 --> b",
+        "a <&#<!-- x -->33;-- agentos-work:t1:3 --> b",
+        "a <!&#45;- agentos-work:t1:3 --> b",
     ],
 )
 def test_a_reply_cannot_carry_hidden_text_or_another_marker(text: str) -> None:
     assert "<!--" not in _clean(text)
+
+
+def _nested(code: int, depth: int) -> str:
+    """The entity of a character, with its ``#`` written as an entity, *depth* times over."""
+    return "&" * (depth + 1) + "#" + "35;" * depth + f"{code};"
+
+
+@pytest.mark.parametrize("depth", [1, 5, MAX_ROUNDS - 1, MAX_ROUNDS, 30])
+def test_no_depth_of_disguise_gets_through(depth: int) -> None:
+    """Undone while it is a few layers; beyond that it is shown as it was written."""
+    for text in (f"{_nested(64, depth)}octocat", f"<{_nested(33, depth)}-- agentos-work:t1:3 -->"):
+        shown = _clean(text)
+        assert "<!--" not in shown and not re.search(r"@\w", shown)
+        assert not re.search(r"&(?!amp;|lt;)", shown)
 
 
 @pytest.mark.parametrize(
@@ -115,11 +143,37 @@ def test_nothing_is_loaded_when_a_reply_is_shown(text: str, shown: str) -> None:
         "https://user:hunter2secretpw&#64host.invalid/x",
         "https://user:hunter2\u200bsecretpw@host.invalid/x",
         "https://user:hunter2<!-- -->secretpw@host.invalid/x",
+        "https://user:hunter2secretpw&&#35;64;host.invalid/x",
     ],
 )
 def test_a_disguised_credential_is_masked_too(disguise: str) -> None:
     shown = _clean(disguise)
     assert "hunter2" not in shown and "secretpw" not in shown
+
+
+@pytest.mark.parametrize(
+    "unseen",
+    [
+        *"\u00ad\u200b\u202e\u2066\u200c\u200d\u200e\u200f\u061c\ufe0f\U000e0041\U000e0100",
+        "\u200d\u00ad\u200e",
+        "&shy;",
+        "&#8203;",
+        "&#x200D;",
+        "&zwnj;",
+        "&#917569;",
+    ],
+    ids=ascii,
+)
+def test_what_shows_nothing_cannot_split_a_credential(unseen: str) -> None:
+    token = "ghp_" + "a1B2" * 9
+    shown = _clean(f"the token {token[:12]}{unseen}{token[12:]} is used")
+    assert token[12:-4] not in shown and "is used" in shown
+
+
+def test_characters_a_language_or_an_emoji_needs_are_kept() -> None:
+    persian = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"
+    for text in (persian, "\u2764\ufe0f 1\ufe0f\u20e3", "\U0001f469\u200d\U0001f4bb"):
+        assert _clean(text) == text
 
 
 def test_a_long_answer_is_cut_before_it_is_cleaned() -> None:

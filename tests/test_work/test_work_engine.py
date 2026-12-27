@@ -375,6 +375,18 @@ async def test_somebody_else_pasting_the_marker_does_not_suppress_the_reply(
     assert len(rig.replies()) == 1
 
 
+async def test_a_marker_quoted_by_the_account_itself_is_not_the_reply(
+    rig: Rig, hub: FakeGitHub
+) -> None:
+    """The ticket's id can be read in every reply, so any text can hold the next marker."""
+    hub.say(7, ALICE, "@helper-bot hi")
+    await rig.engine.poll()
+    (ticket,) = await rig.tickets()
+    hub.say(7, AGENT, f"the line you asked for: <!-- agentos-work:{ticket['ticket_id']}:1 -->")
+    await rig.settle()
+    assert len(rig.replies()) == 2 and rig.replies()[1].startswith("<!-- agentos-work:")
+
+
 async def test_a_run_that_takes_the_process_down_is_not_repeated_for_ever(
     tmp_path: Path, hub: FakeGitHub
 ) -> None:
@@ -560,9 +572,11 @@ async def test_work_of_another_repository_waits_and_each_has_its_own_cursor(
     other.state["next_id"] = 5_000  # comment ids are one series for all of GitHub
     other.tick(10_000)
     second = await Rig(path, other, repo="acme/other").open()
-    await second.settle()
+    for _ in range(3):
+        await second.settle()
     assert {(t["stage"], t["stage_reason"]) for t in await second.tickets()} == {
-        ("needs_you", "repository_changed")
+        ("queued", "repository_changed"),
+        ("replying", "repository_changed"),
     }
     assert second.runs == [] and other.in_thread(7) == []
     other.say(7, ALICE, "@helper-bot the other seven")
@@ -570,14 +584,32 @@ async def test_work_of_another_repository_waits_and_each_has_its_own_cursor(
     assert len(second.replies()) == 1
     await second.close()
 
-    # Back again: reading goes on from where it stood, not from the other one's time.
+    # Back again: reading goes on from where it stood, not from the other one's
+    # time, and what waited goes on.
     hub.say(9, ALICE, "@helper-bot asked meanwhile")
+    hub.tick(60_000)
     third = await Rig(path, hub).open()
     try:
         await third.settle()
-        assert len(third.replies(9)) == 1 and third.replies(7) == [] and third.replies(8) == []
+        assert [len(third.replies(n)) for n in (7, 8, 9)] == [1, 1, 1]
+        assert len(third.runs) == 2  # the saved answer is not worked out again
     finally:
         await third.close()
+
+
+@pytest.mark.parametrize(("then", "now"), [("acme/site", "ACME/Site"), ("ACME/Site", "acme/site")])
+async def test_the_repository_is_the_same_in_any_letters(
+    rig: Rig, hub: FakeGitHub, then: str, now: str
+) -> None:
+    """A ticket keeps the name as it was configured when it was opened."""
+    rig.engine.settings = replace(rig.engine.settings, repo=then)
+    await _asked(rig, hub, ALICE)
+    assert (await rig.tickets())[0]["repo"] == then
+    rig.engine.settings = replace(rig.engine.settings, repo=now)
+    assert await rig.told(rig.engine.set_aside()) == (set(), set())
+    assert await rig.engine.run_next()
+    await rig.worker.run_once()
+    assert len(rig.replies()) == 1
 
 
 async def test_a_person_taken_off_the_list_gets_no_run_and_is_in_nobodys(
@@ -766,6 +798,23 @@ async def test_long_comments_do_not_keep_the_ones_behind_them_unread(
         "per_page=25",
         "per_page=5",
     }
+
+
+async def test_smaller_pages_start_at_the_first_one_again(rig: Rig, hub: FakeGitHub) -> None:
+    hub.tick = lambda _seconds=1: hub.state["now"]  # all in one second, so it takes a page 2
+    for n in range(100):
+        hub.say(9, MALLORY, f"short {n}")
+    hub.say(9, MALLORY, "x" * 100_000)
+    hub.say(7, ALICE, "@helper-bot a real request")
+    hub.max_output = 90_000
+    await rig.engine.poll()
+    asked = [
+        [a for a in args if a.startswith(("per_page", "page"))]
+        for args, _body in hub.calls
+        if "repos/acme/site/issues/comments" in args
+    ]
+    too_large = asked.index(["per_page=100", "page=2"])
+    assert asked[too_large + 1] == ["per_page=25", "page=1"]
 
 
 async def test_long_comments_do_not_keep_a_reply_from_being_posted(
@@ -1080,7 +1129,8 @@ async def test_what_a_start_sets_aside_is_reported(
     await _asked(rig, hub, ALICE)
     rig.engine.settings = replace(rig.engine.settings, **change)
     told = {"tickets"} if reason else set()
-    assert await rig.told(rig.engine.recover()) == (told, told)
+    assert await rig.told(rig.engine.set_aside()) == (told, told)
+    assert await rig.told(rig.engine.set_aside()) == (set(), set())
     assert (await rig.tickets())[0]["stage_reason"] == reason
 
 

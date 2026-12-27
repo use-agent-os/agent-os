@@ -47,9 +47,9 @@ class WorkTicket(WireModel):
     title: str
     url: str
     stage: WorkStage
-    #: One fixed word: why the ticket needs you, why the last try to post the
-    #: reply failed (``replying``), or why the gateway ended it (``stopped``;
-    #: null when you did).
+    #: One fixed word: why the ticket needs you, why it does not go on (``queued``),
+    #: why the last try to post the reply failed (``replying``), or why the
+    #: gateway ended it (``stopped``; null when you did).
     stageReason: str | None = None  # noqa: N815 - wire name
     #: Who opened it, by the name GitHub gave then.
     openedBy: str  # noqa: N815 - wire name
