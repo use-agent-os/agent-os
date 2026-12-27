@@ -1,10 +1,15 @@
 import '@/test/web'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
+import { RpcError } from '@/lib/ws-rpc'
+import { renderWeb } from '@/test/render-web'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
+import { SESSIONS_QUERY_KEY, type SessionsListData } from '@/web/shell/session-data'
 import { clearUnlocks } from './chat-unlock'
+import { NewSessionPage } from './NewSessionPage'
 
 beforeEach(resetShellState)
 
@@ -181,6 +186,235 @@ describe('New session page', () => {
   })
 })
 
+describe('New session page: the session a failed Start created', () => {
+  const N1 = 'agent:main:webchat:n1'
+  const N2 = 'agent:research:webchat:n2'
+
+  /** A gateway that lists what it created, and refuses the first `refused` sends. */
+  function leavingRpc(refused = 1, refusal: () => Error = () => new RpcError('provider down')) {
+    const stored: { key: string }[] = []
+    const keys = [N1, N2]
+    let sends = 0
+    return shellRpc()
+      .handle('sessions.list', () => ({ sessions: structuredClone(stored), total: stored.length }))
+      .handle('sessions.create', () => {
+        const key = keys.shift()!
+        stored.push({ key })
+        return { key }
+      })
+      .handle('sessions.delete', (p: { key: string }) => {
+        stored.splice(
+          stored.findIndex((s) => s.key === p.key),
+          1,
+        )
+        return { deleted: [p.key], errors: [] }
+      })
+      .handle('chat.send', () => {
+        if (++sends <= refused) throw refusal()
+        return { ok: true }
+      })
+      .handle('chat.history', { messages: [] })
+      .handle('sessions.messages.subscribe', { subscribed: true })
+      .handle('sessions.messages.unsubscribe', null)
+  }
+
+  const agentChip = () => within(screen.getByRole('main')).getByRole('button', { name: /^Agent:/ })
+  const cached = (queryClient: { getQueryData(key: unknown): unknown }) =>
+    (queryClient.getQueryData(SESSIONS_QUERY_KEY) as SessionsListData).rows.map((r) => r.key)
+
+  /** Type a message and press Start; resolves once the first send was refused. */
+  async function failStart(user: ReturnType<typeof userEvent.setup>) {
+    const prompt = await screen.findByRole('textbox', { name: 'First message' })
+    await waitFor(() => expect(agentChip()).toBeEnabled())
+    await user.type(prompt, 'Hello')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider down')
+  }
+
+  it('deletes it when another agent is chosen', async () => {
+    const user = userEvent.setup()
+    const rpc = leavingRpc()
+    const { router, queryClient } = renderShell('/new?agent=main', rpc)
+    await failStart(user)
+    expect(cached(queryClient)).toEqual([N1])
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+
+    await user.click(agentChip())
+    await user.click(await screen.findByRole('option', { name: /^research/ }))
+    await waitFor(() => expect(rpc.callsTo('sessions.delete')).toEqual([{ key: N1 }]))
+    await waitFor(() => expect(cached(queryClient)).toEqual([]))
+
+    // The next Start makes the other agent's session, which is kept.
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/research/webchat/n2'))
+    expect(rpc.callsTo('sessions.create')).toEqual([{ agentId: 'main' }, { agentId: 'research' }])
+    expect(rpc.callsTo('sessions.delete')).toHaveLength(1)
+    expect(cached(queryClient)).toEqual([N2])
+  })
+
+  it('takes it out of the cached list without waiting for a refetch', async () => {
+    const user = userEvent.setup()
+    const rpc = leavingRpc()
+    const { router, queryClient } = renderShell('/new', rpc)
+    await failStart(user)
+    // The list a refetch would bring is one that never answers.
+    rpc.handle('sessions.list', () => new Promise(() => {}))
+    await router.navigate('/home')
+    await waitFor(() => expect(rpc.callsTo('sessions.delete')).toEqual([{ key: N1 }]))
+    await waitFor(() =>
+      expect(queryClient.getQueryData(SESSIONS_QUERY_KEY)).toEqual({ rows: [], total: 0 }),
+    )
+  })
+
+  it('deletes it when the user leaves the page', async () => {
+    const user = userEvent.setup()
+    const rpc = leavingRpc()
+    const { router, queryClient } = renderShell('/new', rpc)
+    await failStart(user)
+    await router.navigate('/home')
+    await waitFor(() => expect(rpc.callsTo('sessions.delete')).toEqual([{ key: N1 }]))
+    await waitFor(() => expect(cached(queryClient)).toEqual([]))
+  })
+
+  it('keeps it when the retry goes through', async () => {
+    const user = userEvent.setup()
+    const rpc = leavingRpc()
+    const { router, queryClient } = renderShell('/new', rpc)
+    await failStart(user)
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
+    await router.navigate('/home')
+    await screen.findByRole('heading', { level: 1 })
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+    expect(cached(queryClient)).toEqual([N1])
+  })
+
+  it('deletes nothing after a Start that worked', async () => {
+    const user = userEvent.setup()
+    const rpc = leavingRpc(0)
+    const { router, queryClient } = renderShell('/new', rpc)
+    const prompt = await screen.findByRole('textbox', { name: 'First message' })
+    await waitFor(() => expect(agentChip()).toBeEnabled())
+    await user.type(prompt, 'Hello')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
+    await router.navigate('/new')
+    await screen.findByRole('textbox', { name: 'First message' })
+    await router.navigate('/home')
+    await screen.findByRole('heading', { level: 1 })
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+    expect(cached(queryClient)).toEqual([N1])
+  })
+
+  it('keeps it when the send was lost with the connection, not refused', async () => {
+    const user = userEvent.setup()
+    // No answer from the gateway: the message may have arrived.
+    const rpc = leavingRpc(1, () => new Error('Connection closed: provider down'))
+    const { router, queryClient } = renderShell('/new', rpc)
+    await failStart(user)
+    await router.navigate('/home')
+    await screen.findByRole('heading', { level: 1 })
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+    expect(cached(queryClient)).toEqual([N1])
+  })
+
+  it('deletes it once a Start that was still sending when the user left is refused', async () => {
+    const user = userEvent.setup()
+    let refuse!: (e: Error) => void
+    const rpc = leavingRpc().handle(
+      'chat.send',
+      () => new Promise((_, reject) => (refuse = reject)),
+    )
+    const { router } = renderShell('/new', rpc)
+    const prompt = await screen.findByRole('textbox', { name: 'First message' })
+    await waitFor(() => expect(agentChip()).toBeEnabled())
+    await user.type(prompt, 'Hello')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(1))
+    await router.navigate('/home')
+    await screen.findByRole('heading', { level: 1 })
+    // Still sending: the message may yet be accepted.
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+    refuse(new RpcError('provider down'))
+    await waitFor(() => expect(rpc.callsTo('sessions.delete')).toEqual([{ key: N1 }]))
+  })
+
+  it('keeps the session of a Start that was accepted after the user left', async () => {
+    const user = userEvent.setup()
+    let accept!: (v: unknown) => void
+    const rpc = leavingRpc().handle('chat.send', () => new Promise((resolve) => (accept = resolve)))
+    const { router } = renderShell('/new', rpc)
+    const prompt = await screen.findByRole('textbox', { name: 'First message' })
+    await waitFor(() => expect(agentChip()).toBeEnabled())
+    await user.type(prompt, 'Hello')
+    await user.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(1))
+    await router.navigate('/home')
+    accept({ ok: true })
+    await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+  })
+
+  it('deletes it once, and only on a real leave, under StrictMode', async () => {
+    const user = userEvent.setup()
+    const rpc = leavingRpc()
+    const { unmount } = renderWeb(
+      <StrictMode>
+        <main>
+          <NewSessionPage />
+        </main>
+      </StrictMode>,
+      { rpc },
+    )
+    await failStart(user)
+    expect(rpc.callsTo('sessions.create')).toHaveLength(1)
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+    unmount()
+    await waitFor(() => expect(rpc.callsTo('sessions.delete')).toEqual([{ key: N1 }]))
+  })
+
+  it('keeps a session whose history holds a message after all', async () => {
+    const user = userEvent.setup()
+    const rpc = leavingRpc().handle('chat.history', { messages: [{ role: 'user', text: 'Hello' }] })
+    const { router, queryClient } = renderShell('/new', rpc)
+    await failStart(user)
+    await router.navigate('/home')
+    await waitFor(() =>
+      expect(rpc.callsTo('chat.history')).toContainEqual(
+        expect.objectContaining({ sessionKey: N1, limit: 1 }),
+      ),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+    expect(cached(queryClient)).toEqual([N1])
+  })
+
+  it.each([
+    ['fails', () => Promise.reject(new Error('gateway busy'))],
+    ['is refused', () => ({ deleted: [], errors: [`${N1}: locked`] })],
+  ])('says nothing and keeps the row when the delete %s', async (_, answer) => {
+    const user = userEvent.setup()
+    const rejections: unknown[] = []
+    const onRejection = (reason: unknown) => rejections.push(reason)
+    process.on('unhandledRejection', onRejection)
+    try {
+      const rpc = leavingRpc().handle('sessions.delete', answer)
+      const { router, queryClient } = renderShell('/new', rpc)
+      await failStart(user)
+      await router.navigate('/home')
+      await waitFor(() => expect(rpc.callsTo('sessions.delete')).toEqual([{ key: N1 }]))
+      await screen.findByRole('heading', { level: 1 })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(rejections).toEqual([])
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.queryByText(/gateway busy|locked/)).toBeNull()
+      expect(cached(queryClient)).toEqual([N1])
+    } finally {
+      process.off('unhandledRejection', onRejection)
+    }
+  })
+})
+
 describe('New session page model route', () => {
   const N1 = 'agent:main:webchat:n1'
 
@@ -331,6 +565,20 @@ describe('New session page on a paired browser', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/chat/main/webchat/n1'))
     expect(rpc.callsTo('sessions.create')).toHaveLength(1)
     expect(rpc.callsTo('chat.send')[0]).toMatchObject({ sessionKey: N1 })
+  })
+
+  it('deletes the chat unlocked ahead when the user leaves without a message', async () => {
+    const user = userEvent.setup()
+    const rpc = lockingRpc().handle('sessions.delete', (p: { key: string }) => ({
+      deleted: [p.key],
+      errors: [],
+    }))
+    const { router } = renderShell('/new', rpc)
+    await user.click(await chip())
+    await waitFor(async () => expect(await chip()).toHaveTextContent(/Unlocked/))
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+    await router.navigate('/home')
+    await waitFor(() => expect(rpc.callsTo('sessions.delete')).toEqual([{ key: N1 }]))
   })
 
   it('offers no unlock off a browser passkey session', async () => {

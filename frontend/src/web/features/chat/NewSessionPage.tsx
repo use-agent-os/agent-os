@@ -24,12 +24,12 @@ import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webChat'
 import { blockedBecause, gate, requireConnection } from '@/lib/disabled-reason'
-import { newIdempotencyKey } from '@/lib/ws-rpc'
+import { newIdempotencyKey, RpcError } from '@/lib/ws-rpc'
 import { usePreferences } from '@/stores/preferences'
 import { useAttachments } from '@/views/chat/Attachments'
 import { outgoingAttachment, readPromptFromUrl } from '@/views/chat/logic'
 import { ErrorState } from '@/web/components/ui/states'
-import { createSessionOptimistic, useAgents } from '@/web/shell/session-data'
+import { createSessionOptimistic, discardEmptySession, useAgents } from '@/web/shell/session-data'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { useShell } from '@/web/shell/shell-store'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
@@ -110,6 +110,33 @@ export function NewSessionPage() {
     route: RouteChoice
   } | null>(null)
   const [route, setRoute] = useState<RouteChoice>(AUTO_ROUTE)
+  // The session this page created that is known to hold no message. Given up
+  // on (other choices, or leaving the page), it is deleted, not left in the
+  // list; a Start or Unlock still running on it settles first.
+  const emptyKey = useRef<string | null>(null)
+  const working = useRef(false)
+  const abandoned = useRef(false)
+  const discardEmpty = () => {
+    const key = emptyKey.current
+    emptyKey.current = null
+    if (!key) return
+    setCreated((made) => (made?.key === key ? null : made))
+    void discardEmptySession(rpc, queryClient, key)
+  }
+  const abandonEmpty = () => {
+    if (working.current) abandoned.current = true
+    else discardEmpty()
+  }
+  const settle = () => {
+    working.current = false
+    if (abandoned.current) discardEmpty()
+    abandoned.current = false
+  }
+  const onLeave = useRef(abandonEmpty)
+  useEffect(() => {
+    onLeave.current = abandonEmpty
+  })
+  useEffect(() => () => onLeave.current(), [])
   const [unlocking, setUnlocking] = useState(false)
   const browser = useBrowserSession()
   const attachments = useAttachments()
@@ -160,6 +187,7 @@ export function NewSessionPage() {
     if (!created) return
     if (browser) void lockChat(rpc, created.key).catch(() => {})
     setCreated(null)
+    abandonEmpty()
   }
   const chooseAgent = (value: string) => {
     if (value !== chosenAgent) leaveCreated()
@@ -167,11 +195,14 @@ export function NewSessionPage() {
   }
 
   const sessionFor = async (agentId: string): Promise<string> => {
+    // Not sending into the one made before: it is left behind.
+    if (!createdKey) discardEmpty()
     const key =
       createdKey ??
       (await createSessionOptimistic(rpc, queryClient, {
         agentId,
       }))
+    if (!createdKey) emptyKey.current = key
     setCreated({
       key,
       agent: agentId,
@@ -186,12 +217,14 @@ export function NewSessionPage() {
     if (!chosenAgent || busy || unlocking) return
     setUnlocking(true)
     setError(null)
+    working.current = true
     let key: string
     try {
       key = await sessionFor(chosenAgent)
     } catch (e) {
       setError(t('webChat.newFailed', { message: errorMessage(e) }))
       setUnlocking(false)
+      settle()
       return
     }
     try {
@@ -202,6 +235,7 @@ export function NewSessionPage() {
       void refreshUnlock(rpc, key)
     } finally {
       setUnlocking(false)
+      settle()
     }
   }
 
@@ -209,6 +243,8 @@ export function NewSessionPage() {
     if (startGate.disabled || !chosenAgent || busy || unlocking) return
     setBusy(true)
     setError(null)
+    working.current = true
+    let sending = false
     try {
       const key = await sessionFor(chosenAgent)
       // Before the message, or its turn would run on another model; a route
@@ -219,6 +255,7 @@ export function NewSessionPage() {
       }
       const payload = await attachments.normalizeForSend(text, false)
       const message = payload?.text.trim() || t('webChat.attachmentsPrompt')
+      sending = true
       await rpc.call('chat.send', {
         sessionKey: key,
         message,
@@ -227,13 +264,18 @@ export function NewSessionPage() {
           ? { attachments: payload.attachments.map(outgoingAttachment), displayText: text.trim() }
           : {}),
       })
+      emptyKey.current = null
       setCreated(null)
       navigate(sessionKeyToPath(key))
     } catch (e) {
+      // Only an answer from the gateway says the message was refused: a send
+      // lost with the connection may have arrived, so its session is kept.
+      if (sending && !(e instanceof RpcError)) emptyKey.current = null
       // The draft and attachments are still in place: nothing was cleared.
       setError(t('webChat.newFailed', { message: errorMessage(e) }))
     } finally {
       setBusy(false)
+      settle()
     }
   }
 

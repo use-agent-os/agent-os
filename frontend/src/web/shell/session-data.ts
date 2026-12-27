@@ -4,7 +4,11 @@ import { create } from 'zustand'
 import { useRpc } from '@/app/providers'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import type { WsRpcClient } from '@/lib/ws-rpc'
-import { SESSIONS_LIST_LIMIT } from '@/views/sessions/logic'
+import {
+  parseSingleDeleteResult,
+  SESSIONS_LIST_LIMIT,
+  type DeleteResult,
+} from '@/views/sessions/logic'
 import type { SessionRow } from './session-list'
 
 // The live Sessions list (D6, shell spec "Live session list"): one React Query
@@ -177,6 +181,43 @@ export async function createSessionOptimistic(
     return result.key
   } finally {
     useProvisionalSessions.getState().remove(provisionalKey)
+  }
+}
+
+/**
+ * Delete a session nothing was ever sent to (one a page created ahead of its
+ * first message, then gave up on) and take its row out of the cache. Its
+ * history is read first and must be empty. Best effort and silent: a delete
+ * that fails or is refused leaves the row listed.
+ */
+export async function discardEmptySession(
+  rpc: WsRpcClient,
+  queryClient: QueryClient,
+  key: string,
+): Promise<void> {
+  try {
+    // The page's own bookkeeping says it is empty; the gateway has the last
+    // word. A session that holds a message after all is never deleted.
+    const history = await rpc.call<{ messages?: unknown[] }>('chat.history', {
+      sessionKey: key,
+      limit: 1,
+      includeCanonical: false,
+      includeSummaries: false,
+    })
+    if (!Array.isArray(history?.messages) || history.messages.length > 0) return
+    const res = await rpc.call<DeleteResult>('sessions.delete', { key })
+    if (!parseSingleDeleteResult(res, key).ok) return
+    queryClient.setQueryData<SessionsListData>(SESSIONS_QUERY_KEY, (prev) =>
+      prev?.rows.some((r) => r.key === key)
+        ? {
+            rows: prev.rows.filter((r) => r.key !== key),
+            total: prev.total === null ? null : Math.max(0, prev.total - 1),
+          }
+        : prev,
+    )
+    void queryClient.invalidateQueries({ queryKey: SESSIONS_QUERY_KEY })
+  } catch {
+    // Still listed: the user can delete it from the list.
   }
 }
 
