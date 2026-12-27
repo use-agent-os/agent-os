@@ -85,3 +85,38 @@ async def test_engine_executes_the_cli_tool_call_and_keeps_a_normal_transcript(
     # (The engine appends its per-turn runtime context to the user message.)
     assert second["prompt"].startswith("and a follow-up")
     assert "<conversation_history>" not in second["prompt"]
+
+
+@pytest.mark.parametrize("provider_id", DIALECTS)
+@pytest.mark.parametrize("invalid", [False, True])
+async def test_client_tool_call_releases_cli_before_the_turn_ends(
+    provider_id: str, invalid: bool, make_provider: Callable[..., CliProvider], fake_home: FakeHome
+) -> None:
+    from agentos.tools.types import ClientTools, ToolContext
+
+    client = ClientTools(ECHO_TOOLS, "required")
+    agent = Agent(
+        provider=make_provider(provider_id),
+        config=AgentConfig(retry_base_backoff_ms=0, retry_max_backoff_ms=0),
+        tool_definitions=client.definitions,
+        tool_context=ToolContext(client_tools=client),
+        session_key="agent:main:client-cli",
+    )
+    args = {"_raw": "broken"} if invalid else {"text": "hi"}
+    events = [
+        event
+        async for event in agent.run_turn(
+            plan({"call": [{"name": "echo", "args": args}]}, {"say_results": True})
+        )
+    ]
+    assert len(fake_home.invocations()) == 1
+    assert live_run_count() == 0
+    assert not any(event.kind == "tool_result" for event in events)
+    if invalid:
+        assert [event.code for event in events if event.kind == "error"] == [
+            "invalid_client_tool_call"
+        ]
+        assert client.calls == []
+    else:
+        assert not any(event.kind == "error" for event in events)
+        assert [(call.tool_name, call.arguments) for call in client.calls] == [("echo", args)]

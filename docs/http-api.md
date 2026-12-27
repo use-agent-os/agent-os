@@ -567,7 +567,8 @@ name and arguments first, even for a function with the same name as a local tool
 }
 ```
 
-Up to 128 unique functions are accepted. The object schema supports
+Up to 128 unique functions are accepted. A function's `description`,
+`parameters` and `strict` may be omitted or set to `null`. The object schema supports
 `properties`, `required`, `additionalProperties`, `title`, `description`, `$schema`,
 `$defs` and `$ref`. An empty list with no choice or `auto` keeps the agent's
 own tools. Set `parallel_tool_calls` to `false` to allow at most one call.
@@ -577,7 +578,8 @@ Choose `auto` (default),
 with `{"type":"function","function":{"name":"lookup_order"}}`. A provider
 that ignores a required choice fails the turn.
 
-A call ends the reply with `finish_reason` set to `tool_calls`. Append the
+A call ends the reply with `finish_reason` set to `tool_calls`. CLI providers
+close the process for that turn without waiting for a result. Append the
 returned assistant message and one `{"role":"tool","tool_call_id":"<id>","content":"..."}`
 per call to the next request. Results enter the user message as caller-supplied
 text. Resend `tools` to allow more calls. Legacy `functions` and `function_call`

@@ -86,7 +86,7 @@ def _build_tool_payload(tool: ToolDefinition) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "name": tool.name,
         "description": tool.description,
-        "input_schema": tool.input_schema.model_dump(exclude_none=True),
+        "input_schema": tool.input_schema.to_wire(),
     }
     if tool.strict:
         # Strict tool use is GA (no beta header); the schema must set

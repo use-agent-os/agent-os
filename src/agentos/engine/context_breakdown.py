@@ -108,7 +108,7 @@ def tool_payload_chars(tool: ToolDefinition) -> int:
         payload = {
             "name": tool.name,
             "description": tool.description,
-            "parameters": tool.input_schema.model_dump(exclude_none=True),
+            "parameters": tool.input_schema.to_wire(),
         }
         return len(json.dumps(payload, ensure_ascii=False))
     except (TypeError, ValueError):

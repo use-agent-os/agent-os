@@ -483,14 +483,17 @@ def _client_tools(body: dict[str, Any]) -> ClientTools | None:
         ):
             raise _unsupported(param, "Each function needs a valid, unique name")
         try:
-            schema = fn.get("parameters", {})
+            description = fn.get("description")
+            schema = fn.get("parameters")
+            if schema is None:
+                schema = {}
             if "strict" in fn and not isinstance(fn["strict"], bool | None):
                 raise ValueError
             if not isinstance(schema, dict):
                 raise ValueError
             definitions[name] = ToolDefinition(
                 name=name,
-                description=fn.get("description", ""),
+                description="" if description is None else description,
                 input_schema=ClientToolInputSchema.model_validate(schema, strict=True),
                 strict=fn.get("strict"),
             )

@@ -1388,6 +1388,7 @@ class Agent:
             ),
             provider_request_max_chars=self._provider_request_proof_max_chars(),
             tool_choice=self._client_tools.choice if self._client_tools else None,
+            client_managed_tools=self._client_tools is not None,
             parallel_tool_calls=(
                 False
                 if self._client_tools and self._client_tools.single_call

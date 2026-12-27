@@ -274,8 +274,12 @@ class ToolInputSchema(BaseModel):
     # schema (unchanged payloads); strict tools must set it to ``False``.
     additionalProperties: bool | dict[str, Any] | None = None  # noqa: N815
 
+    def to_wire(self) -> dict[str, Any]:
+        """Keep JSON Schema keys such as $defs and $ref across Pydantic versions."""
+        return self.model_dump(exclude_none=True, by_alias=True)
 
-class ClientToolInputSchema(ToolInputSchema, extra="forbid", serialize_by_alias=True):
+
+class ClientToolInputSchema(ToolInputSchema, extra="forbid"):
     """Preserve JSON Schema annotations and local references on client functions."""
 
     title: str | None = None
@@ -357,6 +361,8 @@ class ChatConfig(BaseModel):
     # A :class:`ToolChoice`, an Anthropic-native dict, an OpenAI-style dict or a
     # bare string (``"auto"`` / ``"any"`` / ``"required"`` / ``"none"``).
     tool_choice: Any | None = None
+    # Client calls end the turn. No tool result will follow on this stream.
+    client_managed_tools: bool = False
     # Prompt-cache TTL for the stable prefix (system prompt and tools).
     # ``None`` / ``"5m"`` is the provider default; ``"1h"`` asks Anthropic for
     # the one-hour cache. The rolling conversation breakpoint stays at 5 min.

@@ -1718,6 +1718,8 @@ def test_a_user_key_readable_by_others_is_logged(tmp_path: Path) -> None:
         ("response_format", {"type": "json_object"}),
         ("tools", [{"type": "function", "function": {"name": "bad name"}}]),
         ("functions", [{"name": "f", "parameters": {"type": "string"}}]),
+        ("functions", [{"name": "f", "parameters": []}]),
+        ("functions", [{"name": "f", "description": False}]),
         ("tool_choice", "required"),
         ("parallel_tool_calls", "false"),
         ("logprobs", True),
@@ -1951,7 +1953,10 @@ async def test_client_functions_are_request_scoped(gw: SimpleNamespace) -> None:
 async def test_nested_client_schema_and_single_call_reach_provider(gw: SimpleNamespace) -> None:
     from pydantic import BaseModel
 
+    from agentos.provider.anthropic import _build_tool_payload
+    from agentos.provider.ollama import _build_ollama_tool
     from agentos.provider.openai import _build_openai_tool
+    from agentos.provider.openai_responses import _responses_tool
     from tests.fakes import done, tool_call
 
     class Address(BaseModel):
@@ -1974,7 +1979,11 @@ async def test_nested_client_schema_and_single_call_reach_provider(gw: SimpleNam
     assert response.status_code == 200, response.text
     request = provider.calls[0]
     assert request.config.parallel_tool_calls is False
-    assert _build_openai_tool(request.tools[0])["function"]["parameters"] == schema
+    (tool,) = request.tools
+    assert _build_openai_tool(tool)["function"]["parameters"] == schema
+    assert _responses_tool(tool)["parameters"] == schema
+    assert _build_tool_payload(tool)["input_schema"] == schema
+    assert _build_ollama_tool(tool)["function"]["parameters"] == schema
 
 
 @pytest.mark.parametrize("choice", [None, "auto", "none"])
@@ -2012,3 +2021,16 @@ async def test_invalid_provider_calls_never_reach_the_client(gw: SimpleNamespace
     assert response.status_code >= 500, response.text
     assert "_raw" not in response.text
     assert provider.calls[0].config.parallel_tool_calls is False
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_null_function_options_are_treated_as_omitted(gw: SimpleNamespace, legacy: bool):
+    fn = {"name": "lookup", "description": None, "parameters": None, "strict": None}
+    params = {"functions": [fn]} if legacy else {"tools": [{"type": "function", "function": fn}]}
+    response = await gw.client.post("/v1/chat/completions", json=_body(**params))
+    assert response.status_code == 200, response.text
+    (definition,) = gw.model.calls[0]["tool_context"].client_tools.definitions
+    assert definition.description == ""
+    assert definition.input_schema.type == "object"
+    assert definition.input_schema.properties == {}
+    assert definition.strict is None

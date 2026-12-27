@@ -358,7 +358,7 @@ class ToolBridge:
         listing = []
         for wire, name in self._wire_to_name.items():
             tool = self._tools[name]
-            schema = tool.input_schema.model_dump(exclude_none=True)
+            schema = tool.input_schema.to_wire()
             listing.append({"name": wire, "description": tool.description, "inputSchema": schema})
         return listing
 

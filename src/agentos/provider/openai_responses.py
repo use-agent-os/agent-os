@@ -109,7 +109,7 @@ def _responses_tool(tool: ToolDefinition) -> dict[str, Any]:
         "type": "function",
         "name": tool.name,
         "description": tool.description,
-        "parameters": tool.input_schema.model_dump(exclude_none=True),
+        "parameters": tool.input_schema.to_wire(),
         "strict": bool(tool.strict),
     }
 
