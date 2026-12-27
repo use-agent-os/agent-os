@@ -1046,6 +1046,11 @@ class TurnHarness:
         ``session_id``) while the store was stalled, the reply belongs to
         the session that was reset away, so its tokens are not counted
         into the new session's totals.
+        The totals are those of the session the turn was stopped in. A
+        rollup that outlasted the stop can run after the conversation was
+        started over under the same key (``sessions.reset``): the new
+        session then counts from zero, and the old turn's tokens stay out
+        of it.
         """
         persistence, state, build_input = (
             run.reply_persistence,
@@ -1064,7 +1069,15 @@ class TurnHarness:
         session_key = run.request.session_key
         session_id = run.session_id
 
+        runner = self._runner
+        # The session the turn ran in, resolved when its prompt was built: a
+        # session id changes only on a reset, never during a turn.
+        ran_in = run.trace_context.session_id
+
         async def roll_up() -> None:
+            # Without one, read it here and not on the stop's own path: a
+            # stalled store must not hold the stop.
+            stopped_in = ran_in or await runner._resolve_session_id_for_log(session_key)
             if not await persistence.confirmed():
                 # The commit the store had begun when the stop gave up on
                 # waiting failed after all: the row is not there to count.
@@ -1081,7 +1094,7 @@ class TurnHarness:
                     message_id=persistence.message_id,
                 )
                 return
-            await self.stages.turn_finalizer.rollup_totals(inp)
+            await self.stages.turn_finalizer.rollup_totals(inp, expected_session_id=stopped_in)
 
         await persistence.settle(roll_up, what="totals_rollup")
 

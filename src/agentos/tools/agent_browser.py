@@ -560,10 +560,18 @@ def _backend_args(session: BrowserSession) -> list[str]:
     return args
 
 
+#: Commands that load a page, and those that can be a session's first: any
+#: engine command starts the daemon and the browser when neither is running,
+#: and a session can begin with a tab command (``tab new`` in the user's own
+#: browser, so the page they are on is left alone) as well as with ``open``.
+_NAVIGATION_COMMANDS = frozenset({"open", "goto", "navigate"})
+_LAUNCH_COMMANDS = _NAVIGATION_COMMANDS | {"tab"}
+
+
 def _command_timeout(command: str, session: BrowserSession) -> float:
-    if command in {"open", "goto", "navigate"}:
-        if not session.first_open_done:
-            return FIRST_OPEN_TIMEOUT
+    if command in _LAUNCH_COMMANDS and not session.first_open_done:
+        return FIRST_OPEN_TIMEOUT
+    if command in _NAVIGATION_COMMANDS:
         return DEFAULT_NAVIGATE_TIMEOUT
     return DEFAULT_COMMAND_TIMEOUT
 
@@ -630,7 +638,7 @@ async def run_command(
 
     if touch:
         session.last_used_at = time.time()
-    if command in {"open", "goto", "navigate"}:
+    if command in _LAUNCH_COMMANDS:
         session.first_open_done = True
     # A marked tab's title carries our prefix. It is there for the person
     # looking at the tab strip, not for the model or the operator's view. Always

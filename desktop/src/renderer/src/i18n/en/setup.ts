@@ -60,6 +60,7 @@ export const setup = {
   'setup.ready.blurb.none':
     'No provider yet. Pick one in Settings › Providers before your first message.',
   'setup.ready.open': 'Start chatting',
+  'setup.ready.schedule': 'Schedule a daily job',
   'setup.ready.checking': 'Checking the key with the provider…',
   'setup.ready.keyOk': 'Key verified.',
   'setup.ready.models': 'models available',

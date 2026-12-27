@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
@@ -448,6 +449,172 @@ MAX_DAILY_RANGE_DAYS = 400
 _EFFECTIVE_COST_SQL = "CASE WHEN billed_cost_usd > 0 THEN billed_cost_usd ELSE cost_usd END"
 
 
+_CREATE_USAGE_RECORDS = """
+    CREATE TABLE IF NOT EXISTS usage_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_key TEXT NOT NULL,
+        agent_id TEXT,
+        channel_type TEXT,
+        tool_name TEXT,
+        skill TEXT,
+        model TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0.0,
+        billed_cost_usd REAL NOT NULL DEFAULT 0.0,
+        created_at INTEGER NOT NULL
+    )
+"""
+
+
+def _ensure_usage_records(conn: sqlite3.Connection) -> None:
+    """Create the ``usage_records`` table and its index if missing."""
+    with conn:
+        conn.execute(_CREATE_USAGE_RECORDS)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_usage_records_created_at ON usage_records (created_at)"
+        )
+
+
+def _create_usage_records(path: str) -> None:
+    """Open ``path`` (creating the file) and give it the ``usage_records`` schema."""
+    conn = sqlite3.connect(path)
+    try:
+        _ensure_usage_records(conn)
+    finally:
+        conn.close()
+
+
+_CORRUPT_SQLITE_CODES = frozenset({sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB})
+_CORRUPT_SQLITE_MESSAGES = ("file is not a database", "database disk image is malformed")
+_DB_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+
+
+def _is_corrupt_db_error(exc: BaseException) -> bool:
+    """True when SQLite itself says the file's content is not a usable database.
+
+    That is ``SQLITE_NOTADB`` ("file is not a database") and ``SQLITE_CORRUPT``
+    ("database disk image is malformed"). A locked or busy file, a missing
+    table, a read-only or unopenable file, a full disk and an I/O error are
+    all something else: the file may be perfectly good, so it is never moved.
+    """
+    if not isinstance(exc, sqlite3.DatabaseError):
+        return False
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int):
+        # The low byte is the primary code of an extended one (CORRUPT_INDEX...).
+        return (code & 0xFF) in _CORRUPT_SQLITE_CODES
+    text = str(exc).lower()
+    return any(message in text for message in _CORRUPT_SQLITE_MESSAGES)
+
+
+def _move_db_aside(path: str) -> str:
+    """Rename ``path`` and its ``-wal``/``-shm``/``-journal`` files; return the new name.
+
+    The name is ``<path>.corrupt-<UTC time>``: it sits beside the original,
+    does not end in ``.db`` (the upgrade check reads every ``*.db`` under the
+    state directory as a live database) and has no ``:`` in it. Nothing is
+    deleted or overwritten. Either everything moves or, when one rename
+    fails, what already moved is put back and the error raised: a new
+    database started beside the old one's journal could replay it.
+    """
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    target = f"{path}.corrupt-{stamp}"
+    serial = 1
+    while any(os.path.lexists(target + suffix) for suffix in ("", *_DB_SIDECAR_SUFFIXES)):
+        serial += 1
+        target = f"{path}.corrupt-{stamp}-{serial}"
+    moved: list[tuple[str, str]] = []
+    try:
+        for suffix in ("", *_DB_SIDECAR_SUFFIXES):
+            source = path + suffix
+            if suffix and not os.path.lexists(source):
+                continue
+            os.rename(source, target + suffix)
+            moved.append((source, target + suffix))
+    except OSError:
+        for source, dest in reversed(moved):
+            with suppress(OSError):
+                os.rename(dest, source)
+        raise
+    return target
+
+
+class _CorruptDbRecovery:
+    """Moves a corrupt ``usage_records`` file aside and starts a new one.
+
+    Shared by the writer thread and the readers of one file. A caller notes
+    ``generation`` before it opens its connection, closes that connection
+    when a statement fails (an open handle blocks the rename on Windows) and
+    then calls :py:meth:`recover`. True means a new file is in place and the
+    statement is worth one more try.
+
+    Two callers that meet the same corruption move the file once: the second
+    finds ``generation`` changed and only retries. A rename that fails leaves
+    the file where it is and is reported once. Moves, failed or not, are
+    capped per process, so a disk that corrupts every new file, or a file
+    that cannot be renamed, ends in the plain per-call error instead of a
+    move on every batch.
+    """
+
+    _MAX_MOVES = 3
+
+    def __init__(self, path: str, create: Callable[[str], None] = _create_usage_records) -> None:
+        self._path = path
+        self._create = create
+        self._lock = threading.Lock()
+        self._moves = 0
+        self._move_failure_logged = False
+        self.generation = 0
+
+    def recover(self, exc: BaseException, generation: int) -> bool:
+        if not _is_corrupt_db_error(exc):
+            return False
+        moved_to: str | None = None
+        move_error: OSError | None = None
+        create_error: Exception | None = None
+        with self._lock:
+            if self.generation != generation:
+                return True  # moved by another caller since this one opened the file
+            if self._moves >= self._MAX_MOVES:
+                return False
+            self._moves += 1
+            try:
+                moved_to = _move_db_aside(self._path)
+            except OSError as e:
+                if not self._move_failure_logged:
+                    self._move_failure_logged = True
+                    move_error = e
+            else:
+                self.generation += 1
+                try:
+                    self._create(self._path)
+                except Exception as e:  # noqa: BLE001 - the retry reports it
+                    create_error = e
+        # Logged outside the lock, like the writer's own warnings.
+        if moved_to is None:
+            if move_error is not None:
+                log.warning(
+                    "usage_tracker.corrupt_db_move_failed",
+                    path=self._path,
+                    error=str(exc),
+                    move_error=str(move_error),
+                )
+            return False
+        log.warning(
+            "usage_tracker.corrupt_db_moved_aside",
+            path=self._path,
+            moved_to=moved_to,
+            error=str(exc),
+        )
+        if create_error is not None:
+            log.warning("usage_tracker.db_init_failed", error=str(create_error))
+        return True
+
+
 class _UsageRecordWriter:
     """Appends ``usage_records`` rows on one background thread.
 
@@ -456,7 +623,9 @@ class _UsageRecordWriter:
     history a row (logged), never the turn its time. Rows queued close
     together are written in one transaction. The queue holds at most
     ``_MAX_QUEUED`` rows; past that the oldest is dropped (logged at most once
-    a minute) so a stuck disk cannot grow memory without limit.
+    a minute) so a stuck disk cannot grow memory without limit. A batch that
+    finds the file corrupt has it moved aside (:py:class:`_CorruptDbRecovery`)
+    and is then written to the new file.
     """
 
     _BATCH = 500
@@ -464,8 +633,9 @@ class _UsageRecordWriter:
     _MAX_QUEUED = 10_000
     _DROP_LOG_INTERVAL_S = 60.0
 
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, recovery: _CorruptDbRecovery | None = None) -> None:
         self._path = path
+        self._recovery = recovery if recovery is not None else _CorruptDbRecovery(path)
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
         self._rows: deque[tuple[Any, ...]] = deque()
@@ -561,20 +731,32 @@ class _UsageRecordWriter:
                     self._changed.notify_all()
 
     def _write(self, batch: list[tuple[Any, ...]]) -> None:
+        generation = self._recovery.generation
+        error = self._insert(batch)
+        if error is not None and self._recovery.recover(error, generation):
+            # The corrupt file was moved aside: this batch goes to the new one.
+            error = self._insert(batch)
+        if error is not None:
+            log.warning(
+                "usage_tracker.insert_usage_record_failed", error=str(error), rows=len(batch)
+            )
+
+    def _insert(self, batch: list[tuple[Any, ...]]) -> Exception | None:
+        """Write ``batch`` in one transaction; the error, with the file closed, if not."""
         try:
             conn = sqlite3.connect(self._path, timeout=5.0)
         except Exception as e:
-            log.warning("usage_tracker.insert_usage_record_failed", error=str(e), rows=len(batch))
-            return
+            return e
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             with conn:
                 conn.executemany(_INSERT_USAGE_RECORD, batch)
         except Exception as e:
-            log.warning("usage_tracker.insert_usage_record_failed", error=str(e), rows=len(batch))
+            return e
         finally:
             conn.close()
+        return None
 
 
 def _local_day_bounds_ms(start: date, end: date, tz: tzinfo) -> tuple[int, int]:
@@ -687,11 +869,13 @@ class UsageTracker:
         self._pending_spend: dict[tuple[str, str], float] = {}
         self._reservations: dict[str, tuple[float, tuple[tuple[str, str], ...]]] = {}
         self._records: _UsageRecordWriter | None = None
+        self._records_recovery: _CorruptDbRecovery | None = None
         _global_usage_tracker = self
 
         if self._db_path:
+            self._records_recovery = _CorruptDbRecovery(self._db_path)
             self._init_db()
-            self._records = _UsageRecordWriter(self._db_path)
+            self._records = _UsageRecordWriter(self._db_path, self._records_recovery)
         if self._ledger_db_path:
             self._init_ledger_db()
 
@@ -746,36 +930,43 @@ class UsageTracker:
     def _init_db(self) -> None:
         if not self._db_path:
             return
+        recovery = self._records_recovery
+        generation = recovery.generation if recovery is not None else 0
+        error: Exception | None = None
         conn = sqlite3.connect(self._db_path)
         try:
-            with conn:
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS usage_records (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        session_key TEXT NOT NULL,
-                        agent_id TEXT,
-                        channel_type TEXT,
-                        tool_name TEXT,
-                        skill TEXT,
-                        model TEXT NOT NULL,
-                        provider TEXT NOT NULL,
-                        input_tokens INTEGER NOT NULL DEFAULT 0,
-                        output_tokens INTEGER NOT NULL DEFAULT 0,
-                        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-                        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-                        cost_usd REAL NOT NULL DEFAULT 0.0,
-                        billed_cost_usd REAL NOT NULL DEFAULT 0.0,
-                        created_at INTEGER NOT NULL
-                    )
-                    """
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_usage_records_created_at "
-                    "ON usage_records (created_at)"
-                )
+            _ensure_usage_records(conn)
         except Exception as e:
-            log.warning("usage_tracker.db_init_failed", error=str(e))
+            error = e
+        finally:
+            conn.close()
+        # A corrupt file is moved aside (the handle is closed first) and the
+        # new one given its schema; anything else is reported as before.
+        if error is not None and (recovery is None or not recovery.recover(error, generation)):
+            log.warning("usage_tracker.db_init_failed", error=str(error))
+
+    def _read_records[T](self, read: Callable[[sqlite3.Connection], T]) -> T:
+        """Run ``read`` on a connection to the history file, then close it.
+
+        When SQLite reports the file corrupt it is moved aside and ``read``
+        runs once more on the new, empty file, so the caller answers as it
+        would for a history that has just begun. Any other error, and a
+        corrupt file that could not be moved, is raised.
+        """
+        recovery = self._records_recovery
+        generation = recovery.generation if recovery is not None else 0
+        try:
+            return self._read_once(read)
+        except sqlite3.DatabaseError as e:
+            if recovery is None or not recovery.recover(e, generation):
+                raise
+        return self._read_once(read)
+
+    def _read_once[T](self, read: Callable[[sqlite3.Connection], T]) -> T:
+        assert self._db_path is not None
+        conn = sqlite3.connect(self._db_path)
+        try:
+            return read(conn)
         finally:
             conn.close()
 
@@ -1484,11 +1675,8 @@ class UsageTracker:
         """
 
         self.flush_records(timeout=1.0)
-        conn = sqlite3.connect(self._db_path)
         try:
-            cursor = conn.cursor()
-            cursor.execute(sql, params)
-            rows = cursor.fetchall()
+            rows = self._read_records(lambda conn: conn.execute(sql, params).fetchall())
             return [
                 {
                     "sessionKey": r[0],
@@ -1512,23 +1700,21 @@ class UsageTracker:
         except Exception as e:
             log.warning("usage_tracker.query_failed", error=str(e))
             return []
-        finally:
-            conn.close()
 
     def recorded_since(self) -> int | None:
         """When the first ``usage_records`` row was written (epoch ms); None while empty.
 
         None without a ``db_path`` too. A database error is raised, not read
         as an empty history: callers fall back to lifetime totals on None.
+        The one exception is a corrupt file, which is moved aside: the new
+        file it is replaced with is an empty history.
         """
         if not self._db_path:
             return None
         self.flush_records(timeout=1.0)
-        conn = sqlite3.connect(self._db_path)
-        try:
-            (first,) = conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
-        finally:
-            conn.close()
+        (first,) = self._read_records(
+            lambda conn: conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
+        )
         return int(first) if first is not None else None
 
     def daily_usage(self, *, start: date, end: date, tz: tzinfo) -> dict[str, Any] | None:
@@ -1552,16 +1738,15 @@ class UsageTracker:
         if not self._db_path:
             return None
         low_ms, high_ms = _local_day_bounds_ms(start, end, tz)
-        per_day: dict[str, list[float]] = {}
-        day = start
-        while day <= end:
-            per_day[day.isoformat()] = [0, 0, 0, 0, 0.0, 0]
-            day += timedelta(days=1)
         window = "WHERE created_at >= ? AND created_at < ?"
 
-        self.flush_records(timeout=1.0)
-        conn = sqlite3.connect(self._db_path)
-        try:
+        def read(conn: sqlite3.Connection) -> dict[str, Any]:
+            # Built per attempt: a read that meets a corrupt file runs again.
+            per_day: dict[str, list[float]] = {}
+            day = start
+            while day <= end:
+                per_day[day.isoformat()] = [0, 0, 0, 0, 0.0, 0]
+                day += timedelta(days=1)
             for slot, *sums in conn.execute(
                 f"SELECT created_at / ? AS slot, {_SUM_COLUMNS} FROM usage_records "
                 f"{window} GROUP BY slot",
@@ -1597,18 +1782,20 @@ class UsageTracker:
                 (low_ms, high_ms),
             ).fetchone()
             (recorded_since,) = conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
-        finally:
-            conn.close()
+            return {
+                "days": [
+                    {"date": key, **_usage_sums(tuple(sums))} for key, sums in per_day.items()
+                ],
+                "models": models,
+                "agents": agents,
+                "totals": {**_usage_sums(tuple(total_sums)), "sessions": int(sessions or 0)},
+                "recordedSince": int(recorded_since) if recorded_since is not None else None,
+                "rangeStartMs": low_ms,
+                "rangeEndMs": high_ms,
+            }
 
-        return {
-            "days": [{"date": key, **_usage_sums(tuple(sums))} for key, sums in per_day.items()],
-            "models": models,
-            "agents": agents,
-            "totals": {**_usage_sums(tuple(total_sums)), "sessions": int(sessions or 0)},
-            "recordedSince": int(recorded_since) if recorded_since is not None else None,
-            "rangeStartMs": low_ms,
-            "rangeEndMs": high_ms,
-        }
+        self.flush_records(timeout=1.0)
+        return self._read_records(read)
 
     @staticmethod
     def _date_bounds_ms(start_date: str | None, end_date: str | None) -> tuple[int, int]:

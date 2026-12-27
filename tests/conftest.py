@@ -117,6 +117,24 @@ def _reset_redaction_secret_registry():
 
 
 @pytest.fixture(autouse=True)
+def _reset_held_completion_notices():
+    """Keep completion notices held for a running turn from outliving their test.
+
+    ``gateway.subagent_announce`` keeps them, and the tasks that send them, in
+    module globals. A test that ends with its event loop closed under such a
+    task would leave both behind for every later test in the process. Only a
+    module some test already imported can hold any.
+    """
+    announce = sys.modules.get("agentos.gateway.subagent_announce")
+    if announce is not None:
+        announce.reset_held_notices()
+    yield
+    announce = sys.modules.get("agentos.gateway.subagent_announce")
+    if announce is not None:
+        announce.reset_held_notices()
+
+
+@pytest.fixture(autouse=True)
 def _restore_process_globals(monkeypatch: pytest.MonkeyPatch):
     """Undo process-wide state that production entry points set and never reset.
 

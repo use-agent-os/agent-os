@@ -283,6 +283,22 @@ MULTICALL_CHUNK = 100
 # wallet/chain, and an outage must not cost each of them a timeout and a retry.
 READ_LANE_TIMEOUT_S = 5.0
 READ_LANE_COOLDOWN_S = 60.0
+# An ``eth_getLogs`` over more blocks than this waits ``WIDE_LOG_TIMEOUT_S``
+# for its answer instead of the client's ordinary timeout. Measured on dRPC
+# against real Base history: a 100k-block Transfer window answers in ~1 s and
+# an Approval one in ~7 s (2026-09-20), yet a few ran past the ordinary 10 s
+# (2026-11-22: 2 of 13 in a rebuild, 1 of 86 in an allowance scan, 0 of 288
+# in a catch-up), and each of those cost the 10 s plus a halving that doubles
+# the calls for the rest of its window. Three times the ordinary timeout is
+# headroom over the ~7 s typical answer, not a measured tail: how long the
+# slow windows would have taken was not recorded. The threshold is half the
+# widest span in use, so only the first try of a 100k window waits longer:
+# its halved retry, the 30k/40k spans that never timed out, the node-span
+# steady pass and every call that is not ``eth_getLogs`` keep the ordinary
+# timeout. An outage therefore costs one longer wait per sweep (30 s + 6 x
+# 10 s down to the node's span, where it was 7 x 10 s), not one per halving.
+WIDE_LOG_WINDOW_BLOCKS = 50_000
+WIDE_LOG_TIMEOUT_S = 30.0
 
 
 class RpcLaneUsage:
@@ -452,11 +468,13 @@ class EvmClient:
             raise EvmRpcError(str(error))
         return item.get("result")
 
-    async def call(self, method: str, params: Sequence[Any] | None = None) -> Any:
+    async def call(
+        self, method: str, params: Sequence[Any] | None = None, *, timeout: float | None = None
+    ) -> Any:
         req_id = self._next_id
         self._next_id += 1
         payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": list(params or [])}
-        return self._unwrap(await self._post(payload))
+        return self._unwrap(await self._post(payload, timeout=timeout))
 
     async def batch(self, calls: Sequence[tuple[str, Sequence[Any]]]) -> list[Any]:
         """Issue many calls in one round-trip; results keep the input order.
@@ -719,7 +737,11 @@ class EvmClient:
         }
         if address:
             params["address"] = address
-        result = await self.call("eth_getLogs", [params])
+        # Only a wide window waits longer (see ``WIDE_LOG_WINDOW_BLOCKS``). A
+        # timeout is still a transport error, so the callers halve as before.
+        wide = to_block - from_block + 1 > WIDE_LOG_WINDOW_BLOCKS
+        timeout = max(self._timeout, WIDE_LOG_TIMEOUT_S) if wide else None
+        result = await self.call("eth_getLogs", [params], timeout=timeout)
         return [item for item in (result or []) if isinstance(item, dict)]
 
     async def transfer_logs(

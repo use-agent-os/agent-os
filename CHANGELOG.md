@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Browser tool: switch, close and open tabs.** A link that opens a new tab
+  moves the agent into it, and until now there was no way back: `back` does
+  nothing in a tab with no history, and the page the agent was on stayed open
+  and out of reach. `tab_switch` returns to a tab, `tab_close` closes one, and
+  `tab_new` opens a tab of the agent's own (with a `url` it is a `navigate` in
+  a new tab, so in attach mode the page you are looking at is left alone). An
+  action that lands in another tab now says so and names both tabs. `tabs`
+  lists id, active tab, title and URL, without the engine's CDP target ids. In
+  attach mode `tab_close` only closes tabs the session opened with `tab_new`.
+  See [`docs/features/browser.md`](docs/features/browser.md#tabs).
+- **Schedule a daily job straight from the desktop first run.** The
+  "You're all set" screen has a second button, "Schedule a daily job", next
+  to "Start chatting". It closes setup and opens Scheduled jobs, where the
+  "Morning briefing" template is one click away; nothing is created until
+  you save a job there.
+
 ## [2026.12.27] - 2026-12-27
 
 ### Changed
