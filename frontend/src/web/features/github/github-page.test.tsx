@@ -330,7 +330,7 @@ describe('what needs you', () => {
     })
     act(() => work.change('source'))
     expect(await screen.findByText('No ticket needs you')).toBeVisible()
-    expect(source()).toHaveTextContent('Last seen reading')
+    expect(source()).toHaveTextContent('Last known: acme/site')
     expect(source().querySelector('.text-ok')).toBeNull()
     expect(screen.getByRole('alert')).toHaveTextContent('the database is locked')
   })
@@ -395,6 +395,9 @@ describe('what needs you', () => {
     await open(new FakeWork())
     expect(screen.queryByText('Nothing needs you')).toBeNull()
     expect(screen.getByText(/when the connection was lost/)).toBeVisible()
+    // The last answer said "ready", which holds no longer.
+    expect(source()).toHaveTextContent('Last known: acme/site')
+    expect(source().querySelector('.text-ok')).toBeNull()
   })
 })
 
@@ -520,6 +523,25 @@ describe('a reason on a ticket that does not need you', () => {
     expect(line(8)).toBe('The run failed. Ask again in the thread to start another run.')
   })
 
+  it('takes a repository for the same one in capitals', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { repo: 'Acme/Site', stage: 'queued' })]
+    await open(work)
+    await waitFor(() => expect(row(7)).toBeTruthy())
+    expect(row(7)).toHaveTextContent(/^#7/)
+    expect(line(7)).toBeUndefined()
+  })
+
+  it('keeps the advice about a reply that is out, wherever it was posted', async () => {
+    const work = new FakeWork()
+    work.tickets = [
+      ticket(7, { repo: 'acme/old', stage: 'needs_you', stageReason: 'posted_as_other_account' }),
+    ]
+    await open(work)
+    await waitFor(() => expect(row(7)).toBeTruthy())
+    expect(line(7)).toContain('Look at the reply, and delete it if it should not stand.')
+  })
+
   it('moves only the mark of a ticket that is worked on', async () => {
     const work = new FakeWork()
     work.tickets = [ticket(7, { stage: 'queued' }), ticket(8, { stage: 'running' })]
@@ -599,6 +621,13 @@ describe('stopping a ticket', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Stop ticket #7' }))
     return { view, dialog: await screen.findByRole('alertdialog') }
   }
+
+  it('can be scrolled where the window is too low for it', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'running' })]
+    const { dialog } = await ask(work)
+    expect(dialog).toHaveClass('max-h-[calc(100dvh-2rem)]', 'overflow-y-auto')
+  })
 
   it.each([
     ['queued', /waiting run does not start/],
@@ -754,7 +783,7 @@ describe('stopping a ticket', () => {
     )
     await waitFor(() => expect(row(7)).toBeNull())
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Tickets' })).toHaveFocus())
-    expect(screen.getByText(/The ticket this link opens is not in the lists shown/)).toBeVisible()
+    expect(screen.getByText(/The opened ticket is not in the lists shown/)).toBeVisible()
   })
 
   it('does not say it worked when the gateway did not answer', async () => {
@@ -925,6 +954,76 @@ describe('live', () => {
     answer()
     await settle()
     expect(listed()).toEqual(['t7'])
+  })
+
+  /** Hold back the answers for *stage* until the returned function is called. */
+  function holdBack(work: FakeWork, stage: string): () => void {
+    const real = work.rpc.handlers.get('work.tickets')!
+    let release = () => {}
+    const gate = new Promise<void>((done) => (release = done))
+    work.rpc.handle('work.tickets', async (params: Record<string, unknown>) => {
+      if (params.stage === stage) await gate
+      return real(params)
+    })
+    return release
+  }
+
+  it('waits for the list a ticket enters before it gives its place up', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'running' }), ticket(8)]
+    await open(work)
+    act(() => row(7).focus())
+    const release = holdBack(work, 'needs_you')
+    move(work.tickets[0]!, 'needs_you', { stageReason: 'run_failed' })
+    act(() => work.change('tickets'))
+    await settle()
+    // Gone from one list, not yet in the other.
+    expect(row(7)).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Tickets' })).not.toHaveFocus()
+    release()
+    await settle()
+    expect(row(7)).toHaveFocus()
+  })
+
+  it('leaves the keyboard at the lists when news take its ticket out of them', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'running' })]
+    await open(work, '/github?show=working')
+    act(() => row(7).focus())
+    move(work.tickets[0]!, 'answered')
+    act(() => work.change('tickets'))
+    await settle()
+    expect(row(7)).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Tickets' })).toHaveFocus()
+  })
+
+  it('does not take the keyboard back from outside the page', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7)]
+    await open(work)
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    act(() => row(7).focus())
+    act(() => outside.focus())
+    await settle(10)
+    act(() => outside.blur())
+    act(() => work.change('tickets'))
+    await settle(6_000)
+    expect(document.body).toHaveFocus()
+    outside.remove()
+  })
+
+  it('does not call the opened ticket missing before every list answered', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })]
+    const release = holdBack(work, 'needs_you')
+    renderShell('/github?ticket=t7', work.rpc)
+    expect(await screen.findByText('No tickets yet')).toBeVisible()
+    expect(screen.queryByText(/is not in the lists shown/)).toBeNull()
+    release()
+    await settle()
+    expect(area('needs')).toContainElement(row(7))
+    expect(screen.queryByText(/is not in the lists shown/)).toBeNull()
   })
 
   it('keeps the keyboard on a ticket that moves to another list', async () => {

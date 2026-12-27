@@ -824,7 +824,7 @@ the steps and an example. The page cannot save the setup.
   the mode, the last read and the next one. It says "Reading" only when the
   gateway answered, read GitHub within the last 10 minutes and reads it again
   within 10; else "Waiting to read" (GitHub asked for a pause, or
-  `poll_seconds` is long), "Starting to read" or "Last seen reading". When it is
+  `poll_seconds` is long), "Starting to read" or "Last known:". When it is
   held back or the last read failed, the page gives the reason in plain words,
   what to do about it and the setting, with the commands that approve and apply
   an edit of it.

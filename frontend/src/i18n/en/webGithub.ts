@@ -15,7 +15,7 @@ export const webGithub = defineNamespace('webGithub', {
   reading: 'Reading',
   readingFirst: 'Starting to read',
   readingWaits: 'Waiting to read',
-  readingLast: 'Last seen reading',
+  readingLast: 'Last known:',
   asAccount: 'as @{login}',
   byAgent: 'agent {agent}',
   modeObserve: 'mode observe',
@@ -198,7 +198,7 @@ export const webGithub = defineNamespace('webGithub', {
   ticketsEmptyMention: 'When an allowed person mentions @{login}, the thread shows up here.',
   ticketsNoOthers: 'No other tickets.',
   ticketNotShown:
-    'The ticket this link opens is not in the lists shown. It may be under another filter, or among older ones.',
+    'The opened ticket is not in the lists shown. It may be under another filter, or among older ones.',
   showLabel: 'Show tickets',
   showAll: 'All others',
   groupWorking: 'Working',

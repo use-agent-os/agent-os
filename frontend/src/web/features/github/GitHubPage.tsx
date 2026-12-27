@@ -196,9 +196,12 @@ function useKeepFocus(settled: boolean) {
   }, [])
   const onBlur = useCallback((event: React.FocusEvent) => {
     const left = event.target
-    // Still in the page a moment later: the user moved away, the row did not.
     window.setTimeout(() => {
-      if (left.isConnected && document.activeElement === document.body) last.current = null
+      const now = document.activeElement
+      // On nothing, with what was left still there: the user moved away, the row
+      // did not. On something outside the page: it is not ours to take back.
+      const away = now === document.body ? left.isConnected : !root.current?.contains(now)
+      if (away) last.current = null
     }, 0)
   }, [])
   return { root, onFocus, onBlur, focusTicket }
@@ -296,10 +299,10 @@ export function GitHubPage() {
   const loading = listed.some((query) => !query.data && !query.isError)
   const failed = listed.find((query) => query.isError)
   const noOthers = listed.every((query) => query.data && !query.data.rows.length)
-  // The link of another tab, or a ticket the filter leaves out.
+  // Opened by a link, or left out by the filter since. Said once every list answered.
   const missing =
     !!open &&
-    !loading &&
+    ![tickets.needs, ...listed].some((query) => !query.data && !query.isError) &&
     ![...needs, ...shownRows(listed)].some((ticket) => ticket.ticketId === open)
 
   const code = errorCode(status.error)
