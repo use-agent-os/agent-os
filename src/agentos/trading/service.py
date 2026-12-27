@@ -1166,6 +1166,7 @@ class TradingService:
             row["rpcSource"] = source
             row["healthy"] = healthy
             row["rpcUsage"] = self._rpc_usage(chain)
+            row["authPausedUntil"], row["authPauseReason"] = self._auth_pause_status(chain)
             chains.append(row)
         vault = self.vault.status()
         providers = []
@@ -1221,6 +1222,21 @@ class TradingService:
             return None
         usage = client.usage()
         return {"since": int(usage["since"] * 1000), "rpc": usage["rpc"], "read": usage["read"]}
+
+    def _auth_pause_status(self, chain: ChainSpec) -> tuple[int | None, str | None]:
+        """The refused-key pause ``trading.status`` shows for a chain, if one is running.
+
+        ``(until, reason)``: when the background sync asks again (ms) and the
+        refusal that paused it, as the chain read already says it (the
+        endpoint redacted, never the key). ``(None, None)`` when no pause is
+        running: none counted, one refusal not yet a pause, the pause over,
+        or the configured URL no longer the refused one. Reading the status
+        ends nothing; the next pass still drops a stale record and says so.
+        """
+        pause = self._auth_pauses.get(chain.chain_id)
+        if pause is None or pause.url != self._rpc_url(chain) or self._now() >= pause.until:
+            return None, None
+        return int(pause.until * 1000), pause.reason
 
     def _log_rpc_usage(self) -> None:
         """About once an hour, one line per chain: what it was sent since the last line."""

@@ -616,6 +616,39 @@ class TestRefusedKey:
         assert "key refused" in refused["reason"] and "HTTP 403" in refused["reason"]
         assert _read(service, 4663)["status"] == "ok"
 
+    async def test_status_shows_the_pause_only_while_it_runs(
+        self, funded_service: TradingService, gate: Gate, clock: list[float]
+    ) -> None:
+        service = funded_service
+        service.config.rpc_urls = {"8453": CUSTOM_BASE}
+        await service.sync_all()
+        row = _chain_row(await service.status(), 8453)
+        assert (row["authPausedUntil"], row["authPauseReason"]) == (None, None)
+        gate.refuse[CUSTOM_HOST] = 403
+        await service.sync_all()  # one refusal: counted, not paused yet
+        row = _chain_row(await service.status(), 8453)
+        assert (row["authPausedUntil"], row["authPauseReason"]) == (None, None)
+        await service.sync_all()  # the second refusal pauses for a minute
+        status = await service.status()
+        row = _chain_row(status, 8453)
+        assert row["authPausedUntil"] == int((clock[0] + 60) * 1000)
+        assert "HTTP 403" in row["authPauseReason"]
+        # The reason names the endpoint the way the chain read does: no key.
+        assert "dummy-key" not in json.dumps(row)
+        robinhood = _chain_row(status, 4663)
+        assert (robinhood["authPausedUntil"], robinhood["authPauseReason"]) == (None, None)
+        # A new URL is not the refused one, so no pause is reported for it;
+        # switching back to the refused URL reports the pause still running.
+        service.config.rpc_urls = {"8453": PUBLIC}
+        row = _chain_row(await service.status(), 8453)
+        assert (row["authPausedUntil"], row["authPauseReason"]) == (None, None)
+        service.config.rpc_urls = {"8453": CUSTOM_BASE}
+        row = _chain_row(await service.status(), 8453)
+        assert row["authPausedUntil"] == int((clock[0] + 60) * 1000)
+        clock[0] += 61  # the pause has run out; the next pass asks again
+        row = _chain_row(await service.status(), 8453)
+        assert (row["authPausedUntil"], row["authPauseReason"]) == (None, None)
+
     async def test_a_requested_sync_still_tries_and_a_success_ends_the_pause(
         self, funded_service: TradingService, gate: Gate
     ) -> None:
