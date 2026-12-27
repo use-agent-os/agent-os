@@ -376,6 +376,46 @@ async def test_a_mandates_leg_whose_authority_was_rewritten_is_not_signed(
     assert [r["status"] for r in runs] == ["failed"]
 
 
+@pytest.mark.parametrize("field", _AUTHORITY_FIELDS)
+async def test_a_triggers_leg_whose_authority_was_rewritten_is_not_signed(
+    world: World, monkeypatch: pytest.MonkeyPatch, field: str | None
+) -> None:
+    """The trigger loop's own leg (``_place`` -> ``_execute``), on the trigger's approval."""
+    service = world.service
+    world.set_price(2000.0, usd=10.0)
+    created = (
+        await service.trigger_create(
+            chain=BASE, kind="buy", token="WETH", direction="below", price="1900",
+            amount_usd=10, initiator="manual",
+        )
+    )["trigger"]  # fmt: skip
+    original = service._priced
+
+    async def quote_then_rewrite(*args: Any, **kwargs: Any) -> Any:
+        quote = await original(*args, **kwargs)
+        _rewrite(service, field)
+        return quote
+
+    monkeypatch.setattr(service, "_priced", quote_then_rewrite)
+
+    await service.trigger_fire_now(created["id"], wait=True)
+    await _settle(service)
+
+    fires = service.ledger.list_fires(created["id"])
+    if field is None:
+        assert [f["status"] for f in fires] == ["filled"] and len(world.chain.sent) >= 1
+        return
+    assert world.chain.sent == []
+    leg = service.get_order(str(fires[0]["order_id"]))
+    _refused_for_its_seal(service, leg)
+    # The fire follows its order by order id (#4275): a failed leg no longer
+    # leaves its fire open, not even with the row's ``trigger_id`` erased, so
+    # the failure is booked on the trigger instead of pending forever.
+    assert [f["status"] for f in fires] == ["failed"]
+    row = service.ledger.get_trigger(created["id"])
+    assert row is not None and row["status"] == "armed"
+
+
 # ── the seal taken off the initiator ───────────────────────────────────────
 #
 # The seal is one record of who placed an order; the engine's memory of the
