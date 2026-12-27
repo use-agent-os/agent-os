@@ -1156,6 +1156,7 @@ class TurnRecovery:
             await settle_wakes_held_for_recovery(
                 recovery.session_key,
                 resumed=recovery.state == "resumed",
+                held_since_ms=self._clock_ms() - self._max_age_ms,
                 session_manager=self._session_manager,
                 task_runtime=self._task_runtime,
             )
