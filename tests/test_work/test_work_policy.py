@@ -193,6 +193,22 @@ def test_the_longest_comment_is_read_quickly(unit: str) -> None:
     assert time.process_time() - start < 1.0
 
 
+def test_a_comment_without_the_name_is_not_taken_apart(monkeypatch) -> None:
+    """Most comments are like that, and taking one apart costs up to 10 ms."""
+    monkeypatch.setattr("agentos.work.policy.own_text", lambda _text: pytest.fail("parsed"))
+    assert not mentions("@somebody else, ` `` <pre> " * 100, "helper-bot")
+
+
+def test_a_deleted_comment_is_refused_without_its_text() -> None:
+    gone = replace(ASK, text="", gone=True)
+    decision = decide(gone, POLICY, ticket_open=True)
+    assert (decision.outcome, decision.reason, decision.starts_run) == (
+        REFUSED,
+        "comment_gone",
+        False,
+    )
+
+
 def test_the_policy_version_names_one_policy() -> None:
     same = Policy(account_id=AGENT_ID, account_login="renamed", allowed_ids=frozenset({ALICE}))
     assert same.version == POLICY.version

@@ -125,7 +125,8 @@ def _mention(login: str) -> re.Pattern[str]:
 
 def mentions(text: str, login: str) -> bool:
     """Whether *text* addresses ``@login``. Code, quotes and hidden text do not count."""
-    if not login or "@" not in text:
+    # Most comments do not have the name at all: only then is the text taken apart.
+    if not login or f"@{login}".lower() not in text.lower():
         return False
     return bool(_mention(login).search(own_text(text)))
 
@@ -136,6 +137,8 @@ def decide(
     """The one decision on *comment*: by account id, never by a name in the text."""
     if comment.actor_id is not None and comment.actor_id == policy.account_id:
         return Decision(IGNORED, "own_comment")
+    if comment.gone:
+        return Decision(REFUSED, "comment_gone")
     mentioned = mentions(comment.text, policy.account_login)
     if not comment.person or comment.via_app or comment.actor_id is None:
         if mentioned:

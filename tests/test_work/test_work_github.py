@@ -31,12 +31,12 @@ async def test_no_text_from_github_is_ever_an_argument() -> None:
     hub.thread(7, HOSTILE)
     cid = hub.say(7, 1, HOSTILE)
     await client.account()
-    await client.comments("2026-01-01T00:00:00Z", 1)
+    await client.comments("2026-01-01T00:00:00Z", 1, 100)
     await client.verify([f"IC_{cid}"])
     await client.find_reply(7, "marker", since="2026-01-01T00:00:00Z", account_id=900)
-    url = await client.post_reply(7, HOSTILE)
+    posted = await client.post_reply(7, HOSTILE)
 
-    assert url.endswith("#issuecomment-101")
+    assert posted.url.endswith("#issuecomment-101") and posted.author_id == 900
     for args, stdin in hub.calls:
         assert args[0] == "api"
         assert args[args.index("--hostname") + 1] == "github.com"
@@ -58,7 +58,7 @@ async def test_a_reply_is_found_only_among_the_accounts_own_comments() -> None:
 
 
 async def test_a_thread_too_long_to_search_is_not_posted_to(monkeypatch) -> None:
-    monkeypatch.setattr("agentos.work.github.MAX_LOOKUP_PAGES", 1)
+    monkeypatch.setattr("agentos.work.github.MAX_LOOKUP", 100)
     hub = FakeGitHub()
     for n in range(100):
         hub.say(7, 1, f"chatter {n}")
@@ -79,6 +79,7 @@ async def test_a_thread_too_long_to_search_is_not_posted_to(monkeypatch) -> None
         (1, b"gh: API rate limit exceeded (HTTP 403)", b"", "rate_limited", False),
         (1, b"gh: Too Many Requests (HTTP 429)", b"", "rate_limited", False),
         (1, b"gh: Bad credentials (HTTP 401)", b"", "not_signed_in", False),
+        (1, b"gh: HTTP 307", b"", "thread_moved", True),
         (4, b"To get started with GitHub CLI, please run: gh auth login", b"", "not_signed_in", 0),
         (1, b"gh: Bad Gateway (HTTP 502)", b"<html>", "unreachable", False),
         (1, b"error connecting to api.github.com", b"", "unreachable", False),
@@ -95,6 +96,53 @@ async def test_a_failure_is_a_fixed_word(code, stderr, stdout, name, permanent) 
     assert caught.value.code == name
     assert caught.value.permanent is bool(permanent)
     assert "gh:" not in str(caught.value) and "github.com" not in str(caught.value)
+
+
+def _with_headers(status: int, body: object, **headers: str) -> bytes:
+    """What ``gh api --include`` prints: the status line ends in ``\\n``, headers in ``\\r\\n``."""
+    lines = "".join(f"{name.replace('_', '-')}: {value}\r\n" for name, value in headers.items())
+    return f"HTTP/2.0 {status} X\n{lines}\r\n{json.dumps(body)}".encode()
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "least", "most"),
+    [
+        (429, {"Retry_After": "300"}, 300, 300),
+        (403, {"Retry_After": "5"}, 60, 60),  # never sooner than a minute
+        (429, {}, 60, 60),
+        (403, {"X_Ratelimit_Remaining": "0", "X_Ratelimit_Reset": "NOW+900"}, 880, 901),
+        (403, {"X_Ratelimit_Remaining": "0", "X_Ratelimit_Reset": "NOW-50"}, 60, 60),
+        (403, {"X_Ratelimit_Remaining": "7", "X_Ratelimit_Reset": "NOW+900"}, 60, 60),
+        (429, {"Retry_After": "soon"}, 60, 60),
+    ],
+)
+async def test_a_limit_is_waited_out_as_github_asks(status, headers, least, most) -> None:
+    now = int(time.time())
+    headers = {k: str(now + int(v[3:])) if v[:3] == "NOW" else v for k, v in headers.items()}
+
+    async def _run(_args, _stdin):
+        out = _with_headers(status, {"message": "You have exceeded a rate limit"}, **headers)
+        return GhResult(1, out, f"gh: rate limit (HTTP {status})".encode())
+
+    with pytest.raises(GitHubError) as caught:
+        await GitHub(_run, "acme/site").account()
+    assert caught.value.code == "rate_limited"
+    assert least <= caught.value.pause_s <= most
+
+
+async def test_a_limit_on_verifying_is_known_although_the_call_succeeds() -> None:
+    async def _run(_args, _stdin):
+        return GhResult(0, _with_headers(200, {"errors": [{"type": "RATE_LIMITED"}]}))
+
+    with pytest.raises(GitHubError, match="rate_limited"):
+        await GitHub(_run, "acme/site").verify(["IC_1"])
+
+
+async def test_the_headers_are_not_taken_for_the_answer() -> None:
+    async def _run(_args, _stdin):
+        return GhResult(0, _with_headers(200, {"id": 5, "login": "a\r\n\r\nb"}, Date="x"))
+
+    assert (await GitHub(_run, "acme/site").account()).login == "a\r\n\r\nb"
 
 
 @pytest.mark.parametrize(

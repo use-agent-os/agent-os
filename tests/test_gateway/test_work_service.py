@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,12 +48,22 @@ def _which(_name: str) -> str:
     return "/usr/bin/gh"
 
 
+@pytest.fixture(autouse=True)
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home folder of the test's own: the ``gh`` login has to be in its protected place."""
+    folder = tmp_path / "home"
+    folder.mkdir()
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(folder))
+    return folder
+
+
 def _config(tmp_path: Path, **changes: Any) -> GatewayConfig:
     """A complete, allowed setup; *changes* replace single settings."""
     workspace = tmp_path / "helper"
     workspace.mkdir(exist_ok=True)
-    login = tmp_path / "gh-agent"
-    login.mkdir(exist_ok=True)
+    login = Path.home() / ".config" / "gh" / "agentos-helper"
+    login.mkdir(parents=True, exist_ok=True)
     github = {
         "repo": "acme/site",
         "gh_config_dir": str(login),
@@ -61,7 +72,8 @@ def _config(tmp_path: Path, **changes: Any) -> GatewayConfig:
         **changes.pop("github", {}),
     }
     work = {"enabled": True, "agent_id": "helper", **changes.pop("work", {}), "github": github}
-    agent = {"id": "helper", "workspace": str(workspace), **changes.pop("agent", {})}
+    agent = {"id": "helper", "workspace": str(workspace), "skills": []}
+    agent.update(changes.pop("agent", {}))
     return GatewayConfig(
         **{
             "workspace_dir": str(tmp_path / "main"),
@@ -82,6 +94,10 @@ def test_it_is_off_by_default(tmp_path: Path) -> None:
     assert blocked_reason(config) == "disabled"
 
 
+CLAUDE = {"provider": "claude_cli", "model": "sonnet"}
+CLAUDE_ARGS = {"claude_cli": {"extra_args": ["--tools", "default"]}}
+
+
 @pytest.mark.parametrize(
     ("changes", "reason"),
     [
@@ -97,6 +113,7 @@ def test_it_is_off_by_default(tmp_path: Path) -> None:
         ({"github": {"repo": None}}, "repo_missing"),
         ({"github": {"gh_config_dir": None}}, "gh_config_dir_missing"),
         ({"github": {"gh_config_dir": "/no/such/folder"}}, "gh_config_dir_not_found"),
+        ({"github": {"gh_config_dir": str(Path(__file__).parent)}}, "gh_config_dir_not_protected"),
         ({"github": {"account_id": None}}, "account_id_missing"),
         ({"github": {"allowed_users": []}}, "nobody_allowed"),
         ({"github": {"allowed_users": [{"id": ALICE}, {"id": AGENT}]}}, "own_account_allowed"),
@@ -108,14 +125,60 @@ def test_it_is_off_by_default(tmp_path: Path) -> None:
         ({"agent": {"tools": {"deny": ["list_dir"]}}}, "tools_reduced"),
         ({"tools": {"profile": "coding"}}, None),
         ({"agent": {"tools": {"profile": "full", "also_allow": ["*"]}}}, None),
-        # Codex keeps tools of its own beside the ones it is given.
+        # The list of skills is in the prompt, and what is in the prompt can become public.
+        ({"agent": {"skills": None}}, "agent_has_skills"),
+        ({"agent": {"skills": ["agentos"]}}, "agent_has_skills"),
+        ({"memory": {"provider": {"name": "mem0"}}}, "external_memory"),
+        # Codex keeps tools of its own beside the ones it is given, wherever it is used.
         ({"agent": {"provider": "codex_cli", "model": "gpt-5.5"}}, "provider_has_own_tools"),
+        ({"llm": {"provider": "codex_cli", "model": "gpt-5.5"}}, "provider_has_own_tools"),
+        ({"auxiliary": {"provider": "codex_cli"}}, "provider_has_own_tools"),
+        (
+            {"auxiliary": {"tasks": {"compaction": {"provider": "codex_cli"}}}},
+            "provider_has_own_tools",
+        ),
+        # Claude Code has none, unless its command line is changed.
+        ({"agent": CLAUDE}, None),
+        ({"agent": CLAUDE, "cli_providers": CLAUDE_ARGS}, "provider_has_own_tools"),
+        (
+            {"auxiliary": {"provider": "claude_cli"}, "cli_providers": CLAUDE_ARGS},
+            "provider_has_own_tools",
+        ),
+        ({"cli_providers": CLAUDE_ARGS}, None),
     ],
 )
 def test_an_unsafe_or_incomplete_setup_does_not_start(
     tmp_path: Path, changes: dict[str, Any], reason: str | None
 ) -> None:
     assert blocked_reason(_config(tmp_path, **changes), which=_which) == reason
+
+
+def test_codex_in_a_router_tier_counts(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    config.agentos_router.enabled = True
+    assert blocked_reason(config, which=_which) is None
+    config.agentos_router.tiers["c1"]["provider"] = "codex_cli"
+    assert blocked_reason(config, which=_which) == "provider_has_own_tools"
+    config.agentos_router.enabled = False
+    assert blocked_reason(config, which=_which) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege on Windows")
+def test_links_are_followed_when_folders_are_compared(tmp_path: Path, home: Path) -> None:
+    (tmp_path / "all").mkdir()
+    link = tmp_path / "looks-like-its-own"
+    link.symlink_to(tmp_path / "all", target_is_directory=True)
+    config = _config(
+        tmp_path, agent={"workspace": str(link)}, state_dir=str(tmp_path / "all" / "s")
+    )
+    assert blocked_reason(config, which=_which) == "workspace_not_dedicated"
+
+    elsewhere = tmp_path / "login"
+    elsewhere.mkdir()
+    linked = home / ".config" / "gh" / "linked"
+    linked.symlink_to(elsewhere, target_is_directory=True)
+    config = _config(tmp_path, github={"gh_config_dir": str(linked)})
+    assert blocked_reason(config, which=_which) == "gh_config_dir_not_protected"
 
 
 def test_a_missing_gh_is_named(tmp_path: Path) -> None:
@@ -133,14 +196,15 @@ def test_a_workspace_that_holds_anything_else_is_refused(
     if holds == "main":
         changes["workspace_dir"] = str(inside)
     if holds == "another agent":
-        own = {"id": "helper", "workspace": str(tmp_path / "helper")}
+        own = {"id": "helper", "workspace": str(tmp_path / "helper"), "skills": []}
         changes["agents"] = [own, {"id": "other", "workspace": str(inside)}]
     if holds == "state":
         changes["state_dir"] = str(inside)
     if holds == "login":
         changes["github"] = {"gh_config_dir": str(inside)}
     if holds == "home":
-        monkeypatch.setattr(work_wiring.Path, "home", classmethod(lambda cls: inside))
+        for name in ("HOME", "USERPROFILE"):
+            monkeypatch.setenv(name, str(inside))
     assert blocked_reason(_config(tmp_path, **changes), which=_which) == "workspace_not_dedicated"
 
 
@@ -189,6 +253,8 @@ class Gateway:
     during: Callable[[], Any] | None = None
     safe_mode: bool = False
     run_timeout_s: float = 20.0
+    #: False: the test calls ``service.start()`` itself.
+    starts: bool = True
 
     async def open(self) -> Gateway:
         self.storage = SessionStorage(str(self.path))
@@ -210,7 +276,8 @@ class Gateway:
             run_timeout_s=self.run_timeout_s,
         )
         work_wiring.set_work_service(self.service)
-        await self.service.engine.recover()
+        if self.starts:
+            await self.service.engine.recover()
         return self
 
     async def close(self) -> None:
@@ -233,6 +300,9 @@ class Gateway:
             if self.during is not None and run.run_kind == run_kinds.WORK_TURN:
                 await self.during()
             for part in self.say:
+                if callable(part):
+                    await part()
+                    continue
                 yield part if not isinstance(part, str) else TextDeltaEvent(text=part)
             if not isinstance(self.say[-1], DoneEvent):
                 yield DoneEvent(text="".join(p for p in self.say if isinstance(p, str)))
@@ -252,7 +322,7 @@ class Gateway:
         await self.service.poll_once()
         await self.service.run_waiting()
         self.hub.tick(3600)
-        await self.service.worker.run_once()
+        await self.service.post_waiting()
 
     def replies(self, number: int = 7) -> list[str]:
         return [
@@ -294,15 +364,17 @@ async def test_a_mention_runs_one_unelevated_turn_and_gets_one_reply(gateway: Ga
     assert "site/ (a repository)\n  README.md" in gateway.messages[0]
     (ticket,) = await gateway.tickets()
     session = await gateway.sessions.get_session(ticket["session_key"])
-    assert (session.agent_id, session.display_name) == ("helper", "GitHub: acme/site#7")
+    assert (session.agent_id, session.display_name) == ("helper", "GitHub: acme/site#7 (run 1)")
 
 
-async def test_the_owners_words_in_the_ticket_session_are_never_posted(gateway: Gateway) -> None:
-    """The owner types in the session while the ticket's turn runs."""
+@pytest.mark.parametrize("typed", ["before the model answers", "after"])
+async def test_an_answer_to_the_owner_is_never_posted(gateway: Gateway, typed: str) -> None:
+    """The owner types into the ticket's session while its turn runs."""
     from agentos.gateway.routing import RouteEnvelope
 
     async def _owner_types() -> None:
         gateway.during = None
+        gateway.say = ["owner secret answer"]
         (ticket,) = await gateway.tickets()
         key = ticket["session_key"]
         await gateway.sessions.append_message(key, role="user", content="owner secret question")
@@ -311,14 +383,21 @@ async def test_the_owners_words_in_the_ticket_session_are_never_posted(gateway: 
             "owner secret question",
         )
 
-    gateway.during = _owner_types
+    if typed == "after":
+        gateway.say = ["It is in ", _owner_types, "src/config.py."]
+    else:
+        gateway.during = _owner_types
     gateway.hub.say(7, ALICE, "@helper-bot hi")
     await gateway.service.poll_once()
     await gateway.service.run_waiting()
-    gateway.say = ["owner secret answer"]
     await gateway.runtime.wait(gateway.owner.task_id, timeout=10)
+    (ticket,) = await gateway.tickets()
+    # The turn may have read the owner's question in the first case, so its answer is void.
+    assert ticket["answer_text"] == (None if typed != "after" else "It is in src/config.py.")
+    gateway.say = ["It is in src/config.py."]
     await gateway.settle()
-    assert gateway.replies() == ["It is in src/config.py, on line 12."]
+    assert gateway.replies() == ["It is in src/config.py."]
+    assert len(gateway.messages) == (3 if typed != "after" else 2)
 
 
 async def test_what_github_says_changes_no_setting_and_no_permission(gateway: Gateway) -> None:
@@ -382,6 +461,47 @@ async def test_a_turn_that_fails_posts_nothing(gateway: Gateway) -> None:
     assert gateway.replies() == []
 
 
+async def test_a_shutdown_cancels_the_run_at_once_and_uses_up_no_try(tmp_path: Path) -> None:
+    """Through ``close()``, as the gateway does it before it waits for other turns."""
+    config, hub, path = _config(tmp_path), FakeGitHub(), tmp_path / "sessions.db"
+    for restart in range(5):
+        gateway = await Gateway(config, hub, path, starts=False).open()
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def _hang(started=started, cancelled=cancelled) -> None:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        gateway.during = _hang
+        await gateway.service.start()
+        if not restart:
+            hub.tick(5)
+            await asyncio.sleep(0)
+            await gateway.service.poll_once()
+            hub.say(7, ALICE, "@helper-bot hi")
+            await gateway.service.poll_once()
+        await asyncio.wait_for(started.wait(), 10)
+        async with asyncio.timeout(10):
+            await work_wiring.close_work_service(gateway.service)
+        assert cancelled.is_set() and work_wiring.get_work_service() is None
+        (ticket,) = await gateway.tickets()
+        assert (ticket["stage"], ticket["tries"]) == ("queued", 0)
+        calls = len(hub.calls)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert len(hub.calls) == calls
+        await gateway.close()
+    gateway = await Gateway(config, hub, path).open()
+    try:
+        await gateway.settle()
+        assert len(gateway.replies()) == 1
+    finally:
+        await gateway.close()
+
+
 async def test_a_restart_during_a_run_answers_once(tmp_path: Path) -> None:
     config, hub, path = _config(tmp_path), FakeGitHub(), tmp_path / "sessions.db"
     first = await Gateway(config, hub, path).open()
@@ -395,6 +515,11 @@ async def test_a_restart_during_a_run_answers_once(tmp_path: Path) -> None:
     first.during = _hang
     hub.say(7, ALICE, "@helper-bot hi")
     await first.service.poll_once()
+
+    async def _gone(*_args: Any, **_kwargs: Any) -> bool:
+        return False  # the process did not live to put the run back
+
+    first.service.store.release_run = _gone  # type: ignore[method-assign]
     running = asyncio.create_task(first.service.run_waiting())
     await asyncio.wait_for(started.wait(), 10)
     running.cancel()
@@ -413,35 +538,102 @@ async def test_a_restart_during_a_run_answers_once(tmp_path: Path) -> None:
         await second.close()
 
 
-async def test_a_runtime_that_takes_no_turns_is_asked_again_after_a_pause(
-    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """No busy loop, no try counted, and no copy of the message left in the session."""
-    from agentos.gateway.task_runtime import TaskRuntimeNotAdmittingError
-
-    real, asked = gateway.runtime.enqueue, 0
-
-    async def _refuse(*_args: Any, **_kwargs: Any) -> Any:
-        nonlocal asked
-        asked += 1
-        raise TaskRuntimeNotAdmittingError
-
-    monkeypatch.setattr(gateway.runtime, "enqueue", _refuse)
+async def test_a_runtime_that_takes_no_turns_leaves_tickets_alone(gateway: Gateway) -> None:
     gateway.hub.say(7, ALICE, "@helper-bot hi")
     await gateway.service.poll_once()
+    gateway.runtime._admitting = False
+    await gateway.service.run_waiting()
+    (ticket,) = await gateway.tickets()
+    assert (ticket["stage"], ticket["attempt"], ticket["tries"]) == ("queued", 0, 0)
+    gateway.runtime._admitting = True
+    await gateway.settle()
+    assert len(gateway.replies()) == 1
+
+
+async def test_a_failure_after_the_turn_was_queued_leaves_no_second_turn(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run is thrown away with its turn; the next one is alone. And no busy loop."""
+    real, asked, live, most = gateway.service.store.ticket, 0, 0, 0
+
+    async def _fails_once(ticket_id: str) -> Any:
+        nonlocal asked
+        asked += 1
+        if asked == 2:  # the look right after the turn was queued
+            raise RuntimeError("disk I/O error")
+        return await real(ticket_id)
+
+    async def _count() -> None:
+        nonlocal live, most
+        live += 1
+        most = max(most, live)
+        try:
+            await asyncio.sleep(0.01)
+        finally:
+            live -= 1
+
+    gateway.during = _count
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    await gateway.service.poll_once()
+    monkeypatch.setattr(gateway.service.store, "ticket", _fails_once)
     loop = asyncio.create_task(gateway.service._run_loop())
-    for _ in range(200):
+    for _ in range(100):
         await asyncio.sleep(0.001)
     loop.cancel()
     await asyncio.gather(loop, return_exceptions=True)
-    assert asked == 1
-    (ticket,) = await gateway.tickets()
-    assert (ticket["stage"], ticket["tries"]) == ("queued", 0)
-    assert await gateway.sessions.read_recent_transcript(ticket["session_key"], 10) == []
-
-    monkeypatch.setattr(gateway.runtime, "enqueue", real)
+    assert (await gateway.tickets())[0]["attempt"] == 1  # it waits before it tries again
     await gateway.settle()
-    assert len(gateway.replies()) == 1
+    assert most <= 1 and len(gateway.replies()) == 1
+
+
+async def test_a_stop_before_the_turn_has_a_task_still_cancels_it(gateway: Gateway) -> None:
+    real = gateway.runtime.enqueue
+
+    async def _stopped_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        (ticket,) = await gateway.tickets()
+        await gateway.service.stop_ticket(ticket["ticket_id"])
+        return await real(*args, **kwargs)
+
+    async def _forever() -> None:
+        await asyncio.Event().wait()
+
+    gateway.during = _forever
+    gateway.runtime.enqueue = _stopped_meanwhile  # type: ignore[method-assign]
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    async with asyncio.timeout(15):
+        await gateway.settle()
+    assert (await gateway.tickets())[0]["stage"] == "stopped" and gateway.replies() == []
+
+
+@pytest.mark.parametrize("change", ["workspace_strict", "workspace", "work"])
+async def test_a_setup_that_changes_under_a_run_voids_its_answer(
+    gateway: Gateway, tmp_path: Path, change: str
+) -> None:
+    """What the turn read, it may have read on the changed setup."""
+    entry = gateway.config.agents[0]
+    own = entry.workspace
+
+    async def _change() -> None:
+        gateway.during = None
+        if change == "workspace_strict":
+            gateway.config.workspace_strict = False
+        if change == "workspace":
+            entry.workspace = str(tmp_path / "another")
+        if change == "work":
+            gateway.config.work.max_runs_per_day = 3
+
+    gateway.during = _change
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    await gateway.service.poll_once()
+    await gateway.service.run_waiting()
+    (ticket,) = await gateway.tickets()
+    assert ticket["answer_text"] is None and len(gateway.messages) == 1
+
+    gateway.config.workspace_strict = None
+    entry.workspace = own
+    gateway.config.work.max_runs_per_day = 20
+    await gateway.settle()
+    assert len(gateway.messages) == 2 and len(gateway.replies()) == 1
 
 
 async def test_an_answer_that_was_not_streamed_is_posted_too(gateway: Gateway) -> None:
@@ -487,18 +679,208 @@ async def test_an_unexpected_error_does_not_leave_the_loop(
     assert await gateway.service.run_waiting() > 0
 
 
-async def test_a_setup_that_becomes_unsafe_holds_reading_and_running(gateway: Gateway) -> None:
-    """The check is made again before every read and every run, not only at start."""
-    gateway.hub.say(7, ALICE, "@helper-bot hi")
+def _unsafe(config: GatewayConfig, change: str) -> None:
+    if change == "workspace_not_strict":
+        config.workspace_strict = False
+    if change == "provider_has_own_tools":
+        config.llm.provider = "codex_cli"
+    if change == "disabled live":
+        config.work.enabled = False
+    if change == "person removed live":
+        config.work.github.allowed_users = []
+    if change == "agent changed live":
+        config.work.agent_id = "other"
+
+
+UNSAFE = {
+    "workspace_not_strict": "workspace_not_strict",
+    "provider_has_own_tools": "provider_has_own_tools",
+    "disabled live": "restart_needed",
+    "person removed live": "restart_needed",
+    "agent changed live": "restart_needed",
+}
+
+
+@pytest.mark.parametrize("change", list(UNSAFE), ids=list(UNSAFE))
+@pytest.mark.parametrize("moment", ["read", "run", "post", "right before the post"])
+async def test_one_gate_holds_reading_running_and_posting(
+    tmp_path: Path, moment: str, change: str
+) -> None:
+    config = _config(tmp_path)
+    gateway = await Gateway(config, FakeGitHub(), tmp_path / "sessions.db").open()
+    safe = config.model_copy(deep=True)
+    try:
+        await gateway.settle()
+        gateway.hub.say(7, ALICE, "@helper-bot hi")
+        if moment != "read":
+            await gateway.service.poll_once()
+        if moment in ("post", "right before the post"):
+            await gateway.service.run_waiting()
+        if moment == "right before the post":
+
+            def _while_it_looks(args: list[str]) -> None:
+                if any(arg.endswith("/issues/7/comments") for arg in args) and "GET" in args:
+                    _unsafe(config, change)
+
+            gateway.hub.before = _while_it_looks
+        else:
+            _unsafe(config, change)
+        runs, calls = len(gateway.messages), len(gateway.hub.calls)
+        await gateway.settle()
+        assert gateway.replies() == [] and len(gateway.messages) == runs
+        if moment != "right before the post":
+            assert len(gateway.hub.calls) == calls
+        status = await gateway.service.status()
+        assert (status["state"], status["reason"]) == ("blocked", UNSAFE[change])
+
+        gateway.hub.before = lambda _args: None
+        config.workspace_strict, config.llm.provider = safe.workspace_strict, safe.llm.provider
+        config.work = safe.work.model_copy(deep=True)
+        await gateway.settle()
+        await gateway.settle()
+        assert len(gateway.replies()) == 1
+    finally:
+        await gateway.close()
+
+
+async def test_a_start_into_a_blocked_setup_posts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(work_wiring, "POST_CHECK_S", 0.001)
+    hub, path = FakeGitHub(), tmp_path / "sessions.db"
+    first = await Gateway(_config(tmp_path), hub, path).open()
+    await first.settle()
+    hub.say(7, ALICE, "@helper-bot hi")
+    await first.service.poll_once()
+    await first.service.run_waiting()
+    await first.close()
+    hub.tick(3600)
+    second = await Gateway(
+        _config(tmp_path, workspace_strict=False), hub, path, starts=False
+    ).open()
+    try:
+        await second.service.start()
+        for _ in range(60):
+            await asyncio.sleep(0.001)
+        assert second.replies() == []
+        second.config.workspace_strict = None
+        async with asyncio.timeout(10):
+            while not second.replies():
+                await asyncio.sleep(0.001)
+    finally:
+        await second.close()
+
+
+# ── what status says about it ────────────────────────────────────────────────
+
+
+async def test_a_change_that_was_only_reloaded_needs_a_restart(tmp_path: Path) -> None:
+    config = _config(tmp_path, work={"enabled": False})
+    gateway = await Gateway(config, FakeGitHub(), tmp_path / "s.db").open()
+    try:
+        await gateway.service.start()
+        config.work = _config(tmp_path).work
+        status = await gateway.service.status()
+        assert (status["state"], status["reason"]) == ("blocked", "restart_needed")
+        assert status["nextPollAt"] is None
+        config.work = _config(tmp_path, work={"enabled": False}).work  # equal, not the same object
+        assert (await gateway.service.status())["state"] == "off"
+    finally:
+        await gateway.close()
+
+
+async def test_a_start_that_failed_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gateway = await Gateway(_config(tmp_path), FakeGitHub(), tmp_path / "s.db", starts=False).open()
+
+    async def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr("agentos.gateway.work_store.WorkStore.recover_interrupted", _boom)
+    monkeypatch.setattr(work_wiring.shutil, "which", _which)
+    try:
+        started = await work_wiring.start_work_service(
+            gateway.config,
+            services=SimpleNamespace(session_manager=gateway.sessions),
+            task_runtime=gateway.runtime,
+            safe_mode_active=lambda: False,
+        )
+        assert started is None
+        status = (await _call("work.status")).payload
+        assert (status["state"], status["reason"]) == ("blocked", "start_failed")
+    finally:
+        await gateway.close()
+
+
+async def test_a_failure_from_before_the_restart_is_cleared_with_an_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(work_wiring, "DEBOUNCE_S", 0.0)
+    hub, path = FakeGitHub(), tmp_path / "s.db"
+    first = await Gateway(_config(tmp_path), hub, path).open()
+    hub.before = lambda _args: (1, b"", b"gh: Bad Gateway (HTTP 502)")
+    await first.service.poll_once()
+    await first.close()
+    hub.before = lambda _args: None
+    second = await Gateway(_config(tmp_path), hub, path, starts=False).open()
+    try:
+        await second.service.start()
+        async with asyncio.timeout(10):
+            while ("work.changed", {"reasons": ["source"]}) not in second.frames:
+                await asyncio.sleep(0.001)
+        assert (await second.service.status())["state"] == "ready"
+    finally:
+        await second.close()
+
+
+# ── GitHub's limits ──────────────────────────────────────────────────────────
+
+LIMITED = (
+    1,
+    b'HTTP/2.0 403 Forbidden\nRetry-After: 600\r\n\r\n{"message":"secondary rate limit"}',
+    b"gh: You have exceeded a secondary rate limit (HTTP 403)",
+)
+
+
+@pytest.mark.parametrize("met_by", ["the read", "the post"])
+async def test_a_limit_holds_both_loops_and_outlives_a_restart(tmp_path: Path, met_by: str) -> None:
+    hub, path = FakeGitHub(), tmp_path / "s.db"
+    gateway = await Gateway(_config(tmp_path), hub, path).open()
+    await gateway.settle()
+    for number in (7, 8):
+        hub.say(number, ALICE, "@helper-bot hi")
     await gateway.service.poll_once()
-    gateway.config.workspace_strict = False
-    calls = len(gateway.hub.calls)
-    await gateway.settle()
-    assert gateway.messages == [] and len(gateway.hub.calls) == calls
-    assert (await gateway.service.status())["reason"] == "workspace_not_strict"
-    gateway.config.workspace_strict = None
-    await gateway.settle()
-    assert len(gateway.replies()) == 1
+    await gateway.service.run_waiting()
+    hub.before = lambda _args: LIMITED
+    if met_by == "the read":
+        assert await gateway.service.poll_once() == 600.0
+    else:
+        calls = len(hub.calls)
+        await gateway.service.post_waiting()
+        assert len(hub.calls) == calls + 1  # the second reply is not even tried
+    hub.before = lambda _args: None
+    calls = len(hub.calls)
+    hub.tick(590)
+    assert 0 < await gateway.service.poll_once() <= 10
+    await gateway.service.post_waiting()
+    assert len(hub.calls) == calls
+    await gateway.close()
+
+    gateway = await Gateway(_config(tmp_path), hub, path, starts=False).open()
+    try:
+        gateway.service._poll_loop = _nothing  # type: ignore[method-assign]
+        gateway.service._post_loop = _nothing  # type: ignore[method-assign]
+        await gateway.service.start()
+        assert 0 < await gateway.service.poll_once() <= 10
+        assert len(hub.calls) == calls
+        hub.tick(4_000)
+        await gateway.settle()
+        assert [len(gateway.replies(n)) for n in (7, 8)] == [1, 1]
+    finally:
+        await gateway.close()
+
+
+async def _nothing() -> None:
+    return None
 
 
 async def test_safe_mode_holds_everything_back(gateway: Gateway) -> None:
@@ -527,18 +909,51 @@ async def test_nothing_starts_while_it_is_off(tmp_path: Path) -> None:
         await gateway.close()
 
 
-async def test_the_loops_answer_a_mention_by_themselves(tmp_path: Path) -> None:
+@pytest.mark.parametrize("left", ["saved, not handed over", "running"])
+async def test_start_continues_what_the_last_process_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: str
+) -> None:
+    """Through ``start()`` itself, with nobody calling the engine."""
+    monkeypatch.setattr(work_wiring, "POST_CHECK_S", 0.001)
+    hub, path = FakeGitHub(), tmp_path / "s.db"
+    first = await Gateway(_config(tmp_path), hub, path).open()
+    await first.settle()
+    hub.say(7, ALICE, "@helper-bot hi")
+    await first.service.poll_once()
+
+    async def _gone(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("the process ended here")
+
+    broken = (first.service.engine, "_stage") if left != "running" else (first.runtime, "enqueue")
+    monkeypatch.setattr(*broken, _gone)
+    await first.service.run_waiting()
+    assert (await first.tickets())[0]["stage"] == ("replying" if left != "running" else "running")
+    await first.close()
+    second = await Gateway(_config(tmp_path), hub, path, starts=False).open()
+    try:
+        await second.service.start()
+        async with asyncio.timeout(10):
+            while not second.replies():
+                await asyncio.sleep(0.001)
+        assert len(second.messages) == (0 if left != "running" else 1)
+    finally:
+        await second.close()
+
+
+async def test_the_loops_answer_a_mention_by_themselves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(work_wiring, "POST_CHECK_S", 0.001)
     hub = FakeGitHub()
     gateway = await Gateway(_config(tmp_path), hub, tmp_path / "s.db").open()
     try:
         await gateway.service.poll_once()
         hub.say(7, ALICE, "@helper-bot hi")
-        gateway.service.worker._interval_s = 0.01
         await gateway.service.start()
         async with asyncio.timeout(10):
             while not gateway.replies():
-                await asyncio.sleep(0.01)
-        assert len(gateway.service._tasks) == 2
+                await asyncio.sleep(0.001)
+        assert len(gateway.service._tasks) == 3
     finally:
         await gateway.close()
     assert gateway.service._tasks == []

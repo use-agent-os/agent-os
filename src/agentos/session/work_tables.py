@@ -4,6 +4,7 @@
 decided once however often it is read. ``work_tickets`` holds one row per
 ticket; the partial unique index allows one open ticket per thread. Together
 they are what keeps a repeated or concurrent read from starting work twice.
+``work_replies`` holds what was really posted, for the next run in the thread.
 
 Same DDL as ``migrations/V031__github_work.py``. The statements that read and
 write these tables are in ``agentos.gateway.work_store``.
@@ -21,6 +22,7 @@ CREATE TABLE IF NOT EXISTS work_sources (
     last_ok_ms INTEGER,
     last_error TEXT,
     failures INTEGER NOT NULL DEFAULT 0,
+    paused_until_ms INTEGER,
     updated_at_ms INTEGER NOT NULL
 )
 """
@@ -62,6 +64,11 @@ ON work_events(source, received_at_ms)
 WHERE mentioned = 1 AND ticket_id IS NOT NULL
 """
 
+CREATE_IDX_WORK_EVENTS_THREAD = """
+CREATE INDEX IF NOT EXISTS idx_work_events_thread
+ON work_events(thread_key, created_at_ms)
+"""
+
 CREATE_WORK_TICKETS = """
 CREATE TABLE IF NOT EXISTS work_tickets (
     ticket_id TEXT PRIMARY KEY,
@@ -77,10 +84,9 @@ CREATE TABLE IF NOT EXISTS work_tickets (
     origin_event_id TEXT NOT NULL UNIQUE,
     grant_json TEXT NOT NULL DEFAULT '{}',
     agent_id TEXT NOT NULL,
-    session_key TEXT NOT NULL,
+    session_key TEXT,
     attempt INTEGER NOT NULL DEFAULT 0,
     tries INTEGER NOT NULL DEFAULT 0,
-    task_id TEXT,
     answer_text TEXT,
     reply_url TEXT,
     created_at_ms INTEGER NOT NULL,
@@ -112,15 +118,35 @@ CREATE INDEX IF NOT EXISTS idx_work_tickets_stage_created
 ON work_tickets(stage, created_at_ms)
 """
 
+CREATE_WORK_REPLIES = """
+CREATE TABLE IF NOT EXISTS work_replies (
+    ticket_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    thread_key TEXT NOT NULL,
+    body TEXT NOT NULL,
+    url TEXT NOT NULL,
+    posted_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (ticket_id, attempt)
+)
+"""
+
+CREATE_IDX_WORK_REPLIES_THREAD = """
+CREATE INDEX IF NOT EXISTS idx_work_replies_thread
+ON work_replies(thread_key, posted_at_ms)
+"""
+
 WORK_DDL: tuple[str, ...] = (
     CREATE_WORK_SOURCES,
     CREATE_WORK_EVENTS,
     CREATE_IDX_WORK_EVENTS_RECEIVED,
     CREATE_IDX_WORK_EVENTS_TICKET,
     CREATE_IDX_WORK_EVENTS_REQUESTS,
+    CREATE_IDX_WORK_EVENTS_THREAD,
     CREATE_WORK_TICKETS,
     CREATE_IDX_WORK_TICKETS_OPEN,
     CREATE_IDX_WORK_TICKETS_STAGE,
     CREATE_IDX_WORK_TICKETS_CREATED,
     CREATE_IDX_WORK_TICKETS_STAGE_CREATED,
+    CREATE_WORK_REPLIES,
+    CREATE_IDX_WORK_REPLIES_THREAD,
 )

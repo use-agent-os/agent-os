@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
@@ -42,6 +43,8 @@ class FakeGitHub:
         self.calls: list[tuple[list[str], bytes | None]] = []
         #: ``before(args)`` runs ahead of a call: raise, or return an answer to give instead.
         self.before: Callable[[list[str]], tuple[int, bytes, bytes] | None] = lambda _args: None
+        #: Bytes one answer may have, as for the real process; more is an error.
+        self.max_output: int | None = None
 
     # ── what people do ───────────────────────────────────────────────────────
 
@@ -93,20 +96,34 @@ class FakeGitHub:
     # ── what gh is asked ─────────────────────────────────────────────────────
 
     async def run(self, args: Sequence[str], stdin: bytes | None) -> Any:
-        from agentos.work.github import GhResult
+        from agentos.work.github import TOO_LARGE, GhResult, GitHubError
 
-        return GhResult(*self.answer(list(args), stdin))
+        code, out, err = self.answer(list(args), stdin)
+        if self.max_output is not None and len(out) > self.max_output:
+            raise GitHubError(TOO_LARGE)
+        return GhResult(code, out, err)
 
     def answer(self, args: list[str], stdin: bytes | None) -> tuple[int, bytes, bytes]:
         self.calls.append((args, stdin))
         instead = self.before(args)
         if instead is not None:
             return instead
+        code, out, err = self._handle(args, stdin)
+        if "--include" in args:
+            found = re.search(rb"HTTP (\d+)", err)
+            status = found[1].decode() if found else "200"
+            head = f"HTTP/2.0 {status} X\nContent-Type: application/json\r\n\r\n"
+            out = head.encode() + out
+        return code, out, err
+
+    def _handle(self, args: list[str], stdin: bytes | None) -> tuple[int, bytes, bytes]:
         method, path, query = "GET", "", {}
         rest = iter(args[1:])
         for arg in rest:
             if arg == "--method":
                 method = next(rest)
+            elif arg == "--include":
+                continue
             elif arg in ("--hostname", "--input"):
                 next(rest)
             elif arg == "-f":

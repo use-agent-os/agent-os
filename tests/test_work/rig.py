@@ -29,17 +29,37 @@ class Crash(BaseException):
 
 
 class Rig:
-    def __init__(self, path: Path, hub: FakeGitHub, *, accept_mode: str = "observe") -> None:
+    def __init__(
+        self,
+        path: Path,
+        hub: FakeGitHub,
+        *,
+        accept_mode: str = "observe",
+        agent_id: str = "helper",
+        repo: str = "acme/site",
+        allowed: tuple[int, ...] = (ALICE,),
+    ) -> None:
         self.path = path
         self.hub = hub
-        self.accept_mode = accept_mode
+        self.settings = Settings(
+            repo=repo,
+            account_id=AGENT,
+            agent_id=agent_id,
+            allowed_ids=frozenset(allowed),
+            accept_mode=accept_mode,
+            max_per_day=20,
+        )
+        #: ``(ticket, attempt, the comments the run answers)`` of every run.
         self.runs: list[tuple[str, int, list[str]]] = []
-        self.cancelled: list[str | None] = []
+        #: The rest of the thread each run was given: ``(replied, text)``.
+        self.earlier: list[list[tuple[bool, str]]] = []
+        self.sessions: list[str] = []
+        self.cancelled: list[str] = []
         self.changes: list[str] = []
+        self.held: str | None = None
         #: What the next turns answer; the last one repeats.
         self.answers: list[RunResult] = [RunResult(answer="It is in config.toml.")]
         self.during_run: Callable[[Row], Awaitable[None]] | None = None
-        self.max_per_day = 20
 
     async def open(self) -> Rig:
         self.storage = SessionStorage(str(self.path))
@@ -56,20 +76,14 @@ class Rig:
             owner=uuid.uuid4().hex,
         )
         self.engine = Engine(
-            settings=Settings(
-                repo="acme/site",
-                account_id=AGENT,
-                agent_id="helper",
-                allowed_ids=frozenset({ALICE}),
-                accept_mode=self.accept_mode,
-                max_per_day=self.max_per_day,
-            ),
+            settings=self.settings,
             store=self.store,
-            github=gh.GitHub(self.hub.run, "acme/site"),
+            github=gh.GitHub(self.hub.run, self.settings.repo),
             outbox=_Replies(self.outbox),
             start_turn=self._turn,
             cancel_turn=self._cancel,
-            clean=lambda answer, _ticket: public_reply(answer, redact=lambda text: text),
+            clean=lambda answer: public_reply(answer, redact=lambda text: text),
+            hold=lambda: self.held,
             clock=self.hub.now_ms,
             changed=self.changes.append,
         )
@@ -82,19 +96,18 @@ class Rig:
         payload = row["payload"]
         await self.engine.reply_dropped(payload["ticket_id"], payload["attempt"], "reply_not_sent")
 
-    async def _turn(
-        self, ticket: Row, events: Sequence[Row], on_task: Callable[[str], Awaitable[None]]
-    ) -> RunResult:
+    async def _turn(self, ticket: Row, events: Sequence[Row], earlier: Sequence[Row]) -> RunResult:
         self.runs.append(
             (ticket["ticket_id"], ticket["attempt"], [event["text"] for event in events])
         )
-        await on_task(f"task-{ticket['attempt']}")
+        self.earlier.append([(bool(row["replied"]), row["text"]) for row in earlier])
+        self.sessions.append(ticket["session_key"])
         if self.during_run is not None:
             await self.during_run(ticket)
         return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
 
-    async def _cancel(self, ticket: Row) -> None:
-        self.cancelled.append(ticket["task_id"])
+    async def _cancel(self, ticket_id: str) -> None:
+        self.cancelled.append(ticket_id)
 
     async def close(self) -> None:
         await self.storage.close()

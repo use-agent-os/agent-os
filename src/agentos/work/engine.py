@@ -8,12 +8,14 @@ clock), so the order of the steps is all this module holds:
 2. :meth:`Engine.run_next` claims the oldest waiting ticket, runs one turn and
    saves the cleaned answer, then hands it to the outbox.
 3. :meth:`Engine.deliver` posts the answer once: it looks for the reply's
-   marker first, and for a stop right before posting.
+   marker first, and right before posting whether the ticket is still open and
+   the setup still holds.
 4. :meth:`Engine.recover` continues what a previous process left behind.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -23,6 +25,7 @@ from agentos.work import github as gh
 from agentos.work import reply
 from agentos.work.model import (
     ACCEPT_OBSERVE,
+    REPLYING,
     SOURCE,
     Comment,
     Decision,
@@ -31,16 +34,17 @@ from agentos.work.model import (
     delivery_id,
 )
 from agentos.work.policy import mentions
+from agentos.work.prompt import MAX_EARLIER
 
-#: Pages of new comments read in one poll; the rest waits for the next one.
-MAX_POLL_PAGES = 10
-STOPPED_REASON = "stopped"
+#: Lists of new comments asked for in one poll; the rest waits for the next one.
+MAX_POLL_CALLS = 20
+#: A comment the list names and the second read does not know may only be too
+#: new for it. After this long it counts as deleted.
+GONE_AFTER_MS = 5 * 60 * 1000
+#: Why a delivery is dropped whose ticket does not wait for it (any more).
+NOT_OWED = "not_owed"
 
 Report = Callable[[BaseException | None], Awaitable[None]]
-
-
-class NotStartedError(Exception):
-    """The turn could not be queued; nothing ran."""
 
 
 class AccountMismatchError(Exception):
@@ -50,9 +54,13 @@ class AccountMismatchError(Exception):
         super().__init__("account_mismatch")
 
 
+class HeldError(Exception):
+    """The setup does not hold any more, seen right before posting."""
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
-    """What the owner configured, fixed while the source runs."""
+    """What the owner configured when the gateway started. Used until it restarts."""
 
     repo: str
     account_id: int
@@ -78,10 +86,10 @@ class Store(Protocol):
     async def known_events(self, event_ids: Any) -> set[str]: ...
     async def open_threads(self, source: str, thread_keys: Any) -> set[str]: ...
     async def run_events(self, ticket_id: str, attempt: int) -> list[Row]: ...
+    async def earlier(self, ticket: Row, *, allowed_ids: Any, limit: int) -> list[Row]: ...
     async def next_queued(self) -> Row | None: ...
     async def replying(self) -> list[Row]: ...
-    async def note_ok(self, source: str, *, now_ms: int, **fields: Any) -> None: ...
-    async def note_failure(self, source: str, *, now_ms: int, error: str) -> int: ...
+    async def set_source(self, source: str, *, now_ms: int, **fields: Any) -> None: ...
     async def record_page(
         self,
         source: str,
@@ -93,20 +101,23 @@ class Store(Protocol):
         cursors: dict[str, Any],
         now_ms: int,
     ) -> list[tuple[Comment, Decision]]: ...
-    async def claim_run(self, ticket_id: str, *, now_ms: int) -> tuple[Row, list[Row]] | None: ...
-    async def set_task(self, ticket_id: str, attempt: int, task_id: str) -> None: ...
+    async def claim_run(
+        self, ticket_id: str, *, allowed_ids: Any, now_ms: int
+    ) -> tuple[Row, list[Row]] | None: ...
     async def release_run(self, ticket_id: str, attempt: int, *, now_ms: int) -> bool: ...
     async def save_answer(
         self, ticket_id: str, attempt: int, text: str, *, now_ms: int
     ) -> bool: ...
     async def fail_run(self, ticket_id: str, attempt: int, reason: str, *, now_ms: int) -> bool: ...
     async def reply_failed(
-        self, ticket_id: str, attempt: int, reason: str, *, now_ms: int
+        self, ticket_id: str, attempt: int, reason: str, *, now_ms: int, url: str | None = None
     ) -> bool: ...
+    async def note_reply_error(self, ticket_id: str, attempt: int, error: str) -> None: ...
     async def record_reply(
-        self, ticket_id: str, attempt: int, url: str, *, now_ms: int
+        self, ticket_id: str, attempt: int, *, body: str, url: str, posted_at_ms: int, now_ms: int
     ) -> bool: ...
     async def stop(self, ticket_id: str, *, by: str, now_ms: int) -> bool: ...
+    async def retire(self, *, agent_id: str, repo: str, now_ms: int) -> int: ...
     async def recover_interrupted(self, *, now_ms: int) -> tuple[int, int]: ...
 
 
@@ -114,13 +125,12 @@ class Outbox(Protocol):
     """What the engine needs of the durable outbox, by delivery id."""
 
     async def stage(self, ticket: Row, payload: dict[str, Any]) -> None: ...
-    async def drop(self, ticket: Row, *, reason: str) -> None: ...
+    async def drop(self, delivery: str, *, reason: str) -> None: ...
     async def state(self, delivery: str) -> tuple[str, str | None] | None: ...
 
 
-#: Runs one turn for a claimed ticket. The callback is told the turn's task id
-#: as soon as there is one.
-StartTurn = Callable[[Row, Sequence[Row], Callable[[str], Awaitable[None]]], Awaitable[RunResult]]
+#: Runs one turn for a claimed ticket, on its comments and what came before them.
+StartTurn = Callable[[Row, Sequence[Row], Sequence[Row]], Awaitable[RunResult]]
 
 
 class Engine:
@@ -132,8 +142,9 @@ class Engine:
         github: gh.GitHub,
         outbox: Outbox,
         start_turn: StartTurn,
-        cancel_turn: Callable[[Row], Awaitable[None]],
-        clean: Callable[[str, Row], str],
+        cancel_turn: Callable[[str], Awaitable[None]],
+        clean: Callable[[str], str],
+        hold: Callable[[], str | None],
         clock: Callable[[], int],
         changed: Callable[[str], None] = lambda _reason: None,
     ) -> None:
@@ -144,6 +155,7 @@ class Engine:
         self._start_turn = start_turn
         self._cancel_turn = cancel_turn
         self._clean = clean
+        self._hold = hold
         self._clock = clock
         self._changed = changed
 
@@ -158,6 +170,7 @@ class Engine:
 
     async def poll(self) -> int:
         """Read what is new since the cursor; how many comments were recorded."""
+        cursors = await self._cursors()
         account = await self._account()
         policy = Policy(
             account_id=account.id,
@@ -166,19 +179,22 @@ class Engine:
             allowed_ids=self.settings.allowed_ids,
             max_per_day=self.settings.max_per_day,
         )
-        cursors = await self._cursors()
-        mine = cursors.setdefault(self.settings.repo.lower(), {})
-        # The first read of a repository starts now: older comments are not answered.
-        now = gh.to_stamp(self._clock())
-        started = str(mine.setdefault("started", now))
-        since = str(mine.setdefault("comments", now))
+        mine = cursors[self.settings.repo.lower()]
+        since = str(mine["comments"])
         recorded = 0
-        page = 1
-        for _ in range(MAX_POLL_PAGES):
-            listed = await self._github.comments(since, page)
-            comments = await self._verified(listed, policy, started)
+        sizes = iter(gh.PAGE_SIZES)
+        size, page = next(sizes), 1
+        for _ in range(MAX_POLL_CALLS):
+            try:
+                listed = await self._github.comments(since, page, size)
+            except gh.GitHubError as exc:
+                if exc.code != gh.TOO_LARGE or size == gh.PAGE_SIZES[-1]:
+                    raise
+                size, page = next(sizes), 1
+                continue
+            comments, resume_at = await self._verified(listed, policy, str(mine["started"]))
             newest = max([since, *(item.updated_at for item in listed)])
-            mine["comments"] = newest
+            mine["comments"] = resume_at or newest
             decided = await self._store.record_page(
                 SOURCE,
                 repo=self.settings.repo,
@@ -193,44 +209,68 @@ class Engine:
                 self._changed("events")
             if any(decision.starts_run for _comment, decision in decided):
                 self._changed("tickets")
-            if len(listed) < gh.PER_PAGE:
+            if resume_at is not None or len(listed) < size:
                 break
             # A full page of one second's updates has no newer time to go on from.
             since, page = (newest, 1) if newest > since else (since, page + 1)
-        await self._store.note_ok(
+        await self._store.set_source(
             SOURCE,
             now_ms=self._clock(),
             account_id=account.id,
             account_login=account.login,
             repo=self.settings.repo,
+            last_ok_ms=self._clock(),
+            last_error=None,
+            failures=0,
         )
         return recorded
 
     async def _cursors(self) -> dict[str, Any]:
+        """Where reading each repository stands.
+
+        A repository read for the first time starts now, and that is stored
+        before GitHub is asked anything: what people write while the first
+        reads fail is answered once one succeeds.
+        """
         row = await self._store.source(SOURCE)
         try:
             cursors = json.loads(row["cursors_json"]) if row else {}
         except ValueError:
             cursors = {}
-        return cursors if isinstance(cursors, dict) else {}
+        if not isinstance(cursors, dict):
+            cursors = {}
+        if self.settings.repo.lower() not in cursors:
+            now = gh.to_stamp(self._clock())
+            cursors[self.settings.repo.lower()] = {"started": now, "comments": now}
+            await self._store.set_source(
+                SOURCE, now_ms=self._clock(), cursors_json=json.dumps(cursors, sort_keys=True)
+            )
+        return cursors
 
     def _thread(self, number: int) -> str:
         return f"{self.settings.repo.lower()}#{number}"
 
     async def _verified(
         self, listed: Sequence[gh.Listed], policy: Policy, started: str
-    ) -> list[Comment]:
+    ) -> tuple[list[Comment], str | None]:
         """The comments of a page that may matter, read again with author and editor.
 
         The list only picks candidates. What is decided and stored comes from
         one second answer that names the text, its author and its editor
-        together.
+        together. A comment that answer does not know yet ends the page: the
+        second value is the time to read on from, so it is asked for again.
         """
         ids = {item.comment_id: f"{SOURCE}:comment:{item.comment_id}" for item in listed}
         known = await self._store.known_events(ids.values())
+        asking = {item.comment_id for item in listed if mentions(item.body, policy.account_login)}
+        # Threads with a ticket, or about to get one from this very page.
         open_threads = await self._store.open_threads(
             SOURCE, {self._thread(item.number) for item in listed}
-        )
+        ) | {
+            self._thread(item.number)
+            for item in listed
+            if item.comment_id in asking and item.actor_id in policy.allowed_ids
+        }
         inferred = policy.accept_mode == ACCEPT_OBSERVE
         candidates = [
             item
@@ -239,7 +279,7 @@ class Engine:
             and item.created_at >= started
             and item.actor_id != policy.account_id
             and (
-                mentions(item.body, policy.account_login)
+                item.comment_id in asking
                 or (
                     item.actor_id in policy.allowed_ids
                     and (inferred or self._thread(item.number) in open_threads)
@@ -250,12 +290,16 @@ class Engine:
         comments: list[Comment] = []
         for item in candidates:
             seen = found.get(item.node_id)
-            if (
-                seen is None
-                or seen.comment_id != item.comment_id
-                or seen.repo.lower() != self.settings.repo.lower()
-            ):
-                continue  # deleted, or moved to another repository
+            if seen is None:
+                if self._clock() - gh.to_ms(item.updated_at) < GONE_AFTER_MS:
+                    return comments, item.updated_at
+                if item.comment_id in asking:
+                    comments.append(self._gone(item, ids[item.comment_id]))
+                continue
+            if seen.repo.lower() != self.settings.repo.lower():
+                # The list follows a renamed repository, its comments name the
+                # new one. Going on would pass over every one of them unread.
+                raise gh.GitHubError("repository_moved")
             comments.append(
                 Comment(
                     event_id=ids[item.comment_id],
@@ -275,49 +319,58 @@ class Engine:
                     is_pull=seen.is_pull,
                 )
             )
-        return comments
+        return comments, None
+
+    def _gone(self, item: gh.Listed, event_id: str) -> Comment:
+        return Comment(
+            event_id=event_id,
+            thread_key=self._thread(item.number),
+            number=item.number,
+            title="",
+            thread_url="",
+            text="",
+            url=item.url,
+            created_at_ms=gh.to_ms(item.created_at),
+            actor_id=item.actor_id,
+            actor_login=item.actor_login,
+            gone=True,
+        )
 
     # ── 2. run ───────────────────────────────────────────────────────────────
 
     async def run_next(self) -> bool:
-        """Run the ticket that has waited longest; ``False`` when none waits.
-
-        :class:`NotStartedError` leaves the ticket queued, without counting a try.
-        """
+        """Run the ticket that has waited longest; ``False`` when none waits."""
         # Runs go one at a time, so a run still marked as running here has none:
-        # what followed it failed (a full disk, say). It counts as a try.
+        # it was thrown away, or what followed it failed. It counts as a try.
         await self._store.recover_interrupted(now_ms=self._clock())
         waiting = await self._store.next_queued()
         if waiting is None:
             return False
-        claimed = await self._store.claim_run(waiting["ticket_id"], now_ms=self._clock())
+        claimed = await self._store.claim_run(
+            waiting["ticket_id"], allowed_ids=self.settings.allowed_ids, now_ms=self._clock()
+        )
+        self._changed("tickets")
         if claimed is None:
             return True
         ticket, events = claimed
         ticket_id, attempt = ticket["ticket_id"], ticket["attempt"]
-        self._changed("tickets")
-
-        async def _on_task(task_id: str) -> None:
-            await self._store.set_task(ticket_id, attempt, task_id)
-            # Stopped between the claim and the turn being queued: a stop then
-            # had no task to cancel.
-            current = await self._store.ticket(ticket_id)
-            if current is not None and current["ended_at_ms"] is not None:
-                await self._cancel_turn(current)
-
         try:
-            result = await self._start_turn(ticket, events, _on_task)
-        except NotStartedError:
+            earlier = await self._store.earlier(
+                ticket, allowed_ids=self.settings.allowed_ids, limit=MAX_EARLIER
+            )
+            result = await self._start_turn(ticket, events, earlier)
+            body = "" if result.failed else self._clean(result.answer)
+            if body:
+                if await self._store.save_answer(ticket_id, attempt, body, now_ms=self._clock()):
+                    await self._stage(ticket_id)
+            else:
+                await self._store.fail_run(
+                    ticket_id, attempt, result.failed or "no_answer", now_ms=self._clock()
+                )
+        except asyncio.CancelledError:
+            # The gateway is stopping, which says nothing about this run.
             await self._store.release_run(ticket_id, attempt, now_ms=self._clock())
             raise
-        body = "" if result.failed else self._clean(result.answer, ticket)
-        if body:
-            if await self._store.save_answer(ticket_id, attempt, body, now_ms=self._clock()):
-                await self._stage(ticket_id)
-        else:
-            await self._store.fail_run(
-                ticket_id, attempt, result.failed or "no_answer", now_ms=self._clock()
-            )
         self._changed("tickets")
         return True
 
@@ -344,64 +397,98 @@ class Engine:
         """Post one saved answer. Raises when it should be tried again."""
         payload = row["payload"]
         ticket_id, attempt = str(payload["ticket_id"]), int(payload["attempt"])
-        ticket = await self._store.ticket(ticket_id)
-        if ticket is None:
-            return await report(None)
-        # What is dropped below is this row's reply. After a crash the ticket may
-        # already be at a later run, whose own reply must not go with it.
-        ticket = {**ticket, "attempt": attempt}
-        if ticket["ended_at_ms"] is not None:
-            return await self._outbox.drop(ticket, reason=STOPPED_REASON)
-        if ticket["repo"].lower() != self.settings.repo.lower():
-            return await self._give_up(ticket, "repository_changed")
-        account = await self._account()
         reply_id = delivery_id(ticket_id, attempt)
+        if not await self._owed(ticket_id, attempt):
+            await self._outbox.drop(reply_id, reason=NOT_OWED)
+            return
         try:
-            url = await self._github.find_reply(
-                ticket["number"],
-                reply.marker(reply_id),
-                since=str(payload["since"]),
-                account_id=account.id,
-            )
-            if url is None:
-                current = await self._store.ticket(ticket_id)
-                if current is None or current["ended_at_ms"] is not None:
-                    return await self._outbox.drop(ticket, reason=STOPPED_REASON)
-                url = await self._github.post_reply(
-                    ticket["number"], reply.with_marker(str(payload["body"]), reply_id)
-                )
-        except gh.GitHubError as exc:
-            if exc.permanent:
-                return await self._give_up(ticket, f"reply_{exc.code}")
+            posted = await self._post(ticket_id, attempt, payload, reply_id)
+        except (gh.GitHubError, AccountMismatchError, HeldError) as exc:
+            if isinstance(exc, gh.GitHubError) and exc.permanent:
+                await self._give_up(ticket_id, attempt, f"reply_{exc.code}")
+                return
+            await self._store.note_reply_error(ticket_id, attempt, str(exc))
             raise
-        await self._store.record_reply(ticket_id, attempt, url, now_ms=self._clock())
+        if posted is None:
+            await self._outbox.drop(reply_id, reason=NOT_OWED)
+            return
+        if posted.author_id != self.settings.account_id:
+            # The login in the folder changed between the check and the post.
+            await self._give_up(ticket_id, attempt, "posted_as_other_account", url=posted.url)
+            return
+        await self._store.record_reply(
+            ticket_id,
+            attempt,
+            body=str(payload["body"]),
+            url=posted.url,
+            posted_at_ms=posted.created_at_ms,
+            now_ms=self._clock(),
+        )
         await report(None)
         self._changed("tickets")
 
-    async def _give_up(self, ticket: Row, reason: str) -> None:
-        await self._outbox.drop(ticket, reason=reason)
-        await self.reply_dropped(ticket["ticket_id"], ticket["attempt"], reason)
+    async def _owed(self, ticket_id: str, attempt: int) -> Row | None:
+        """The ticket, while it still waits for the reply of run *attempt*."""
+        ticket = await self._store.ticket(ticket_id)
+        if ticket is None or ticket["stage"] != REPLYING or ticket["attempt"] != attempt:
+            return None
+        return ticket
 
-    async def reply_dropped(self, ticket_id: str, attempt: int, reason: str) -> None:
+    async def _post(
+        self, ticket_id: str, attempt: int, payload: Row, reply_id: str
+    ) -> gh.Posted | None:
+        account = await self._account()
+        ticket = await self._owed(ticket_id, attempt)
+        if ticket is None:
+            return None
+        posted = await self._github.find_reply(
+            ticket["number"],
+            reply.marker(reply_id),
+            since=str(payload["since"]),
+            account_id=account.id,
+        )
+        if posted is not None:
+            return posted
+        if await self._owed(ticket_id, attempt) is None:
+            return None
+        if (reason := self._hold()) is not None:
+            raise HeldError(reason)
+        return await self._github.post_reply(
+            ticket["number"], reply.with_marker(str(payload["body"]), reply_id)
+        )
+
+    async def _give_up(
+        self, ticket_id: str, attempt: int, reason: str, *, url: str | None = None
+    ) -> None:
+        await self._outbox.drop(delivery_id(ticket_id, attempt), reason=reason)
+        await self.reply_dropped(ticket_id, attempt, reason, url=url)
+
+    async def reply_dropped(
+        self, ticket_id: str, attempt: int, reason: str, *, url: str | None = None
+    ) -> None:
         """The outbox will not send this reply any more: the owner has to look."""
-        await self._store.reply_failed(ticket_id, attempt, reason, now_ms=self._clock())
+        await self._store.reply_failed(ticket_id, attempt, reason, now_ms=self._clock(), url=url)
         self._changed("tickets")
 
     # ── 4. stop and restart ──────────────────────────────────────────────────
 
     async def stop(self, ticket_id: str, *, by: str) -> tuple[Row | None, bool]:
-        """End a ticket: ``(the ticket, whether this call ended it)``."""
+        """End a ticket: ``(the ticket, whether this call ended it)``.
+
+        From then on nothing is saved or posted for it; a delivery that waits
+        is dropped when its turn comes.
+        """
         stopped = await self._store.stop(ticket_id, by=by, now_ms=self._clock())
-        ticket = await self._store.ticket(ticket_id)
-        if stopped and ticket is not None:
-            # In this order: nothing new is sent, then what runs is cancelled.
-            await self._outbox.drop(ticket, reason=STOPPED_REASON)
-            await self._cancel_turn(ticket)
+        if stopped:
+            await self._cancel_turn(ticket_id)
             self._changed("tickets")
-        return ticket, stopped
+        return await self._store.ticket(ticket_id), stopped
 
     async def recover(self) -> None:
         """At boot, before anything else runs."""
+        await self._store.retire(
+            agent_id=self.settings.agent_id, repo=self.settings.repo, now_ms=self._clock()
+        )
         await self._store.recover_interrupted(now_ms=self._clock())
         for ticket in await self._store.replying():
             state = await self._outbox.state(delivery_id(ticket["ticket_id"], ticket["attempt"]))

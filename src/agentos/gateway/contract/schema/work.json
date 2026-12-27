@@ -373,8 +373,16 @@
                 "type": "string"
               },
               "sessionKey": {
-                "title": "Sessionkey",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sessionkey"
               },
               "attempt": {
                 "title": "Attempt",
@@ -423,7 +431,6 @@
               "stage",
               "openedBy",
               "agentId",
-              "sessionKey",
               "attempt",
               "createdAt",
               "updatedAt"
@@ -566,8 +573,16 @@
                 "type": "string"
               },
               "sessionKey": {
-                "title": "Sessionkey",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sessionkey"
               },
               "attempt": {
                 "title": "Attempt",
@@ -616,7 +631,6 @@
               "stage",
               "openedBy",
               "agentId",
-              "sessionKey",
               "attempt",
               "createdAt",
               "updatedAt"

@@ -1,4 +1,4 @@
-"""V031 (``work_sources``, ``work_events``, ``work_tickets``): upgrade, rollback, same DDL."""
+"""V031, the GitHub work tables: upgrade, rollback, and the same DDL as the running code."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from agentos.session.storage import SessionStorage
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 V031 = "V031__github_work"
-TABLES = {"work_sources", "work_events", "work_tickets"}
+TABLES = {"work_sources", "work_events", "work_tickets", "work_replies"}
 
 
 def _load():
