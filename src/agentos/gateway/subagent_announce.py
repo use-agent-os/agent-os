@@ -1311,12 +1311,29 @@ async def _chat_hears_another_way(
     )
 
 
+#: A chat route: ``(channel, to, thread)``, the parent's ``last_*`` fields.
+_NoticeRoute = tuple[str | None, str | None, str | None]
+
+
+def _notice_route(parent: Any) -> _NoticeRoute:
+    return (
+        getattr(parent, "last_channel", None),
+        getattr(parent, "last_to", None),
+        getattr(parent, "last_thread_id", None),
+    )
+
+
 @dataclass(frozen=True)
 class _HeldNotice:
     payload: dict[str, Any]
     cancel_source: str | None
     #: The parent's conversation when the child ended: a reset meanwhile drops it.
     parent_session_id: str | None
+    #: The chat route when the notice was held: on a session shared across
+    #: channels, the chat that speaks last before the turn ends must not
+    #: steal the line, so the watcher sends to this, not the parent's
+    #: ``last_*`` fields as they stand then.
+    route: _NoticeRoute
 
 
 #: A spawning turn cancelled this way was replaced by your next message, not
@@ -1369,7 +1386,9 @@ async def _notify_parent_chat(
                 )
                 _notice_watchers.add(watcher)
                 watcher.add_done_callback(_notice_watchers.discard)
-            held.append(_HeldNotice(payload, cancel_source, parent_session_id))
+            held.append(
+                _HeldNotice(payload, cancel_source, parent_session_id, _notice_route(parent))
+            )
             log.info(
                 "subagent_announce.notice_held",
                 parent_session_key=group[0],
@@ -1437,6 +1456,7 @@ async def _send_held_notices(
                 parent=parent,
                 channel_manager=channel_manager,
                 session_manager=session_manager,
+                route=notice.route,
             )
     except Exception:  # noqa: BLE001 - a notice is never worth a crash
         log.warning(
@@ -1573,10 +1593,11 @@ async def _announce_to_parent_channel(
     parent: Any,
     channel_manager: Any,
     session_manager: Any | None = None,
+    route: _NoticeRoute | None = None,
 ) -> None:
-    channel_name = getattr(parent, "last_channel", None)
-    channel_id = getattr(parent, "last_to", None)
-    thread_id = getattr(parent, "last_thread_id", None)
+    # A held notice carries the route from when it was held; only a notice
+    # sent at once reads the parent's current one.
+    channel_name, channel_id, thread_id = route if route is not None else _notice_route(parent)
     if not channel_name:
         return
     get_channel = getattr(channel_manager, "get", None)

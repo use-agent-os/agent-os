@@ -14,6 +14,7 @@ the in-turn reply: when a reply targets a thread, the channel id rides in
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,7 +23,11 @@ import pytest
 from agentos.channels.telegram import TelegramChannel, TelegramChannelConfig
 from agentos.channels.types import IncomingMessage, OutgoingMessage
 from agentos.gateway.background_completion import _build_channel_message
-from agentos.gateway.subagent_announce import _announce_to_parent_channel
+from agentos.gateway.subagent_announce import (
+    _announce_to_parent_channel,
+    _notice_watchers,
+    _notify_parent_chat,
+)
 
 CHAT = "-1001234567890"
 TOPIC = "42"
@@ -201,3 +206,54 @@ async def test_announcement_with_no_channel_name_sends_nothing() -> None:
     adapter = await _announce("", CHAT, TOPIC)
 
     assert adapter.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_held_notice_keeps_the_route_from_when_it_was_held() -> None:
+    """#4162 item 4: on a session shared across channels, the chat that spoke
+    last while the spawning turn still ran must not steal the held line."""
+    adapters = {"telegram": _Adapter(), "slack": _Adapter()}
+    parent = SimpleNamespace(
+        session_id="s1", last_channel="telegram", last_to=CHAT, last_thread_id=TOPIC
+    )
+    turn_ended = asyncio.Event()
+
+    class _Runtime:
+        def is_task_active(self, task_id: str) -> bool:
+            return True
+
+        async def wait(self, task_id: str) -> Any:
+            await turn_ended.wait()
+            return SimpleNamespace(status="succeeded")
+
+    class _Sessions:
+        async def get_session(self, session_key: str) -> Any:
+            return parent
+
+    await _notify_parent_chat(
+        {
+            "parent_session_key": "agent:main:main",
+            "parent_task_id": "t-held-route",
+            "child_session_key": "agent:main:child",
+            "status": "succeeded",
+            "result": {"text": "ok"},
+        },
+        cancel_source=None,
+        parent_session_id="s1",
+        parent=parent,
+        channel_manager=SimpleNamespace(get=adapters.get),
+        session_manager=_Sessions(),
+        task_runtime=_Runtime(),
+    )
+    # Held while the spawning turn runs: nothing sent yet.
+    assert adapters["telegram"].sent == [] and adapters["slack"].sent == []
+
+    # Another chat speaks last on the shared session before the turn ends.
+    parent.last_channel, parent.last_to, parent.last_thread_id = "slack", "C999", "1700.9"
+    turn_ended.set()
+    await asyncio.gather(*list(_notice_watchers))
+
+    assert adapters["slack"].sent == []
+    (message,) = adapters["telegram"].sent
+    assert message.reply_to == TOPIC
+    assert message.metadata["channel"] == CHAT
