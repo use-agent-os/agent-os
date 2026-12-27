@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Schedule a daily job straight from the desktop first run.** The
+  "You're all set" screen has a second button, "Schedule a daily job", next
+  to "Start chatting". It closes setup and opens Scheduled jobs, where the
+  "Morning briefing" template is one click away; nothing is created until
+  you save a job there.
+
 ## [2026.12.27] - 2026-12-27
 
 ### Changed
