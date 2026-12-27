@@ -484,6 +484,9 @@ async def rigs(
         for rig in made:
             await rig.close()
         await _forget_held_notices()
+        # Every turn has ended: a notice still held goes now, while the store
+        # is open, not into the next test or a closed database.
+        await subagent_announce.drain_held_notices(timeout=5)
         set_wake_outbox(None)
         subagent_announce.set_background_completion_manager(None)
         _forget_spawn_groups()
@@ -515,12 +518,16 @@ async def _settled(rig: _Rig) -> None:
 
     The held-notice watchers too (#4162 item 9): a watcher still owing the
     chat its line is not settled, however quiet the turns look.
+    So is every completion notice held for a turn that was still running: it
+    goes (or is dropped) once that turn ended, in a task of its own.
     """
     for _ in range(3):
         await rig.completion.drain(timeout=_PATIENCE)
         for task in await rig.runtime.list():
             if task.status not in TERMINAL_STATUSES:
                 await rig.runtime.wait(task.task_id, timeout=_PATIENCE)
+        if not await subagent_announce.drain_held_notices(timeout=_PATIENCE):
+            raise AssertionError("timed out waiting for the held notices")
         await asyncio.sleep(0.05)
         await _until(lambda: rig.announcing == 0, "the announces")
         watchers = list(subagent_announce._notice_watchers)
@@ -3166,3 +3173,34 @@ async def test_the_boot_sweep_leaves_a_hold_to_a_recovery_that_just_resumed(
     assert (row["state"], row["reason"]) == ("dropped", PARENT_RECOVERING_REASON)
     assert len(rebooted.team.turns) == turns
     assert rebooted.chat.sent == []
+ 
+
+async def test_settled_waits_for_a_held_notice_that_is_still_on_its_way(
+    rigs: Callable[[_Team, _Chat], _Rig],
+    storage: SessionStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = _SlowParent(SessionManager(storage, inject_time_prefix=False), yields=False)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    await _helpers_reported(rig)
+    assert chat.sent == []
+    waited_for = asyncio.Event()
+    real_send = chat.send
+    real_drain = subagent_announce.drain_held_notices
+    
+    async def _slow_send(message: Any) -> None:
+        await waited_for.wait()
+        await real_send(message)
+    
+    async def _drain(*, timeout: float | None = None) -> bool:
+        waited_for.set()
+        return await real_drain(timeout=timeout)
+      monkeypatch.setattr(chat, "send", _slow_send)
+      monkeypatch.setattr(subagent_announce, "drain_held_notices", _drain)
+      team.go_on.set()
+      await rig.runtime.wait(main_task, timeout=_PATIENCE)
+      await _settled(rig)
+      assert len(chat.sent) == 1
+      assert "HELPER-DONE: 42" in chat.texts()[0]

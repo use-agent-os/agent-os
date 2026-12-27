@@ -7,6 +7,7 @@ import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { useBootstrap } from '~/stores/bootstrap'
 import { useGateway } from '~/stores/gateway'
+import { useUi } from '~/stores/ui'
 import {
   customEndpointPatch,
   customProviderSpec,
@@ -214,6 +215,7 @@ function Ready({
   onEditKey: () => void
 }) {
   const rpc = useRpc()
+  const openJobs = useUi((s) => s.openJobs)
   const probe = useQuery({
     queryKey: ['setup', 'provider-probe', providerId],
     retry: false,
@@ -279,14 +281,25 @@ function Ready({
             </Button>
           </>
         ) : (
-          <Button
-            variant="primary"
-            className="setup__primary"
-            disabled={verdict === 'checking'}
-            onClick={onDone}
-          >
-            {t('setup.ready.open')}
-          </Button>
+          <>
+            <Button
+              disabled={verdict === 'checking'}
+              onClick={() => {
+                onDone()
+                openJobs()
+              }}
+            >
+              {t('setup.ready.schedule')}
+            </Button>
+            <Button
+              variant="primary"
+              className="setup__primary"
+              disabled={verdict === 'checking'}
+              onClick={onDone}
+            >
+              {t('setup.ready.open')}
+            </Button>
+          </>
         )}
       </div>
     </div>

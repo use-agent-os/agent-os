@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useConnection } from '@/stores/connection'
 import { useBootstrap } from '~/stores/bootstrap'
 import { useGateway } from '~/stores/gateway'
+import { useUi } from '~/stores/ui'
 import { ProviderStep } from './ProviderStep'
 
 const rpcCall = vi.fn()
@@ -107,6 +108,7 @@ beforeEach(() => {
   })
   useConnection.getState().setState('connected')
   useBootstrap.setState({ provider: { selected: null, saved: null } })
+  useUi.setState({ jobsOpen: false })
   useGateway.setState({
     status: { state: 'running', pid: 42, url: 'http://127.0.0.1:18791', error: null },
     restart: vi.fn(async () => {}),
@@ -187,5 +189,54 @@ describe('ProviderStep key verification', () => {
     expect(screen.getByRole('button', { name: 'Continue anyway' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Edit key' }))
     expect(await screen.findByTestId('setup-provider-form')).toHaveTextContent('form for opencap')
+  })
+})
+
+describe('ProviderStep schedule a daily job', () => {
+  const accepted = { ok: true, models: [{ id: 'm0', name: 'm0' }], error: null }
+  const rejected = { ok: false, models: [], error: '401 Unauthorized' }
+
+  it('closes setup and opens Scheduled jobs without creating a job', async () => {
+    probeResult = accepted
+    useBootstrap.setState({ provider: { selected: null, saved: 'opencap' } })
+    const onDone = renderStep()
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Schedule a daily job' })).not.toBeDisabled(),
+    )
+    expect(useUi.getState().jobsOpen).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule a daily job' }))
+    expect(onDone).toHaveBeenCalledTimes(1)
+    expect(useUi.getState().jobsOpen).toBe(true)
+    const methods = rpcCall.mock.calls.map(([method]) => String(method))
+    expect(methods.filter((m) => m.startsWith('cron.'))).toEqual([])
+  })
+
+  it('is disabled while the key is still being checked', async () => {
+    rpcCall.mockImplementation((method: string) =>
+      method === 'providers.probe' ? new Promise(() => {}) : Promise.resolve(snapshot),
+    )
+    useBootstrap.setState({ provider: { selected: null, saved: 'opencap' } })
+    const onDone = renderStep()
+    expect(await screen.findByTestId('setup-key-verdict')).toHaveAttribute(
+      'data-verdict',
+      'checking',
+    )
+    const button = screen.getByRole('button', { name: 'Schedule a daily job' })
+    expect(button).toBeDisabled()
+    fireEvent.click(button)
+    expect(onDone).not.toHaveBeenCalled()
+    expect(useUi.getState().jobsOpen).toBe(false)
+  })
+
+  it('is not offered when the key was rejected', async () => {
+    probeResult = rejected
+    useBootstrap.setState({ provider: { selected: null, saved: 'opencap' } })
+    renderStep()
+    await waitFor(() =>
+      expect(screen.getByTestId('setup-key-verdict')).toHaveAttribute('data-verdict', 'bad'),
+    )
+    expect(screen.queryByRole('button', { name: 'Schedule a daily job' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Continue anyway' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Edit key' })).toBeInTheDocument()
   })
 })

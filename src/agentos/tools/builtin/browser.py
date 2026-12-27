@@ -57,15 +57,17 @@ log = structlog.get_logger(__name__)
 
 # Engine execution ceiling handed to the harness. It must exceed the worst
 # single call so the adapter, not the harness, is what times out. That call is a
-# first `navigate`, which is four legs, not two:
-#   open (cold daemon + Chromium spawn)      FIRST_OPEN_TIMEOUT      120s
+# first `tab_new` with a URL, which is five legs:
+#   tab new (cold daemon + Chromium spawn)   FIRST_OPEN_TIMEOUT      120s
+#   open (the browser is up by now)          DEFAULT_NAVIGATE_TIMEOUT 60s
 #   get cdp-url (supervisor endpoint)        DEFAULT_COMMAND_TIMEOUT  30s
 #   supervisor attach handshake              SUPERVISOR_START_TIMEOUT 15s
 #   snapshot                                 DEFAULT_COMMAND_TIMEOUT  30s
-# Two earlier values (150, then 180) counted only some of these and left the
-# race in place.
+# A first `navigate` is the same without the second leg. Two earlier values
+# (150, then 180) counted only some of these and left the race in place.
 _ENGINE_TIMEOUT_CEILING_SECONDS = (
     agent_browser.FIRST_OPEN_TIMEOUT
+    + agent_browser.DEFAULT_NAVIGATE_TIMEOUT
     + agent_browser.DEFAULT_COMMAND_TIMEOUT * 2
     + SUPERVISOR_START_TIMEOUT
     + 30.0
@@ -114,6 +116,9 @@ _ACTIONS = (
     "back",
     "screenshot",
     "tabs",
+    "tab_new",
+    "tab_switch",
+    "tab_close",
     "eval",
     "dialog",
     "close",
@@ -129,12 +134,18 @@ _PAGE_ACTIONS = frozenset({"click", "type", "fill", "select", "wait", "press", "
 #: Actions that check the page's address themselves before they read it (or,
 #: for navigate, leave it). eval is not one: it runs on the page first and
 #: checks after, so inside a batch it gets the guard before it too.
-_SELF_GUARDED = frozenset({"navigate", "snapshot", "get_text", "title", "url", "screenshot"})
+#: The tab actions are here too: each is the way off a page, and checks the one
+#: it lands on before reading it.
+_TAB_ACTIONS = frozenset({"tabs", "tab_new", "tab_switch", "tab_close"})
+_SELF_GUARDED = (
+    frozenset({"navigate", "snapshot", "get_text", "title", "url", "screenshot"}) | _TAB_ACTIONS
+)
 
 #: Actions the control sign is not drawn before: navigate leaves the page (the
 #: one it opens is marked after), a dialog blocks the page's scripts, the
-#: screenshot must not show the sign, and the rest do not touch the page.
-_UNMARKED_ACTIONS = frozenset({"navigate", "dialog", "screenshot", "tabs", "close"})
+#: screenshot must not show the sign, a tab action marks the tab it ends up in,
+#: and the rest do not touch the page.
+_UNMARKED_ACTIONS = frozenset({"navigate", "dialog", "screenshot", "close"}) | _TAB_ACTIONS
 
 #: What a batch step may do: the tool's own actions, minus nesting and teardown.
 _BATCH_ACTIONS = frozenset(_ACTIONS) - {"batch", "close"}
@@ -194,6 +205,15 @@ _console_reported: dict[str, list[tuple[str, str]]] = {}
 #: False once the engine refuses ``--delta`` (an engine older than the flag).
 _delta_supported: bool = True
 
+#: Per tool session: the CDP target (tab) it last worked in, to notice when an
+#: action, or the person at the browser, left it in another one. Kept with the
+#: engine session's creation time, like a view: a reaped and recreated browser
+#: has new tabs, and the old one's target says nothing about them.
+_active_targets: dict[str, tuple[float, str]] = {}
+#: Per tool session: the targets of the tabs it opened with ``tab_new``. In the
+#: user's own browser (attach mode) these are the only tabs ``tab_close`` closes.
+_opened_targets: dict[str, set[str]] = {}
+
 #: Set while a batch runs: the monotonic deadline every engine call is capped to.
 _batch_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "browser_batch_deadline", default=None
@@ -245,6 +265,8 @@ def configure_browser(config: Any | None = None) -> None:
     _attach_acked.clear()
     _views.clear()
     _console_reported.clear()
+    _active_targets.clear()
+    _opened_targets.clear()
     _delta_supported = True
 
     if unusable:
@@ -342,6 +364,12 @@ async def _run(
 # Arguments: every value that reaches the engine's argv is checked here
 # ---------------------------------------------------------------------------
 
+#: The engine's stable tab ids: ``t1``, ``t2``, … never reused in a session. The
+#: engine also takes labels and CDP target ids where it takes these; the tool
+#: does not, so the only thing a ``tab`` value can be on its command line is
+#: one of the ids it listed.
+_TAB_ID = re.compile(r"t[1-9][0-9]{0,8}")
+
 #: A value the engine would parse as an option rather than take as an operand:
 #: one token, a leading dash, not a number. The engine reads such a token as one
 #: of its own flags wherever it sits on the command line, so a field value is
@@ -361,6 +389,7 @@ _STR_FIELDS = (
     "expression",
     "dialog_action",
     "selector",
+    "tab",
 )
 _OPTIONAL_STR_FIELDS = ("prompt_text", "dialog_id")
 #: The fields whose value becomes an element of the engine's argv.
@@ -383,6 +412,7 @@ class _Step:
     expression: str = ""
     dialog_action: str = ""
     selector: str = ""
+    tab: str = ""
     prompt_text: str | None = None
     dialog_id: str | None = None
     full: bool = False
@@ -459,6 +489,8 @@ def _parse_step(raw: Mapping[str, Any], allowed: frozenset[str]) -> _Step:
         raise ToolError("direction must be up or down")
     if values["dialog_action"] not in ("", "accept", "dismiss"):
         raise ToolError("dialog_action must be accept or dismiss")
+    if values["tab"] and not _TAB_ID.fullmatch(values["tab"]):
+        raise ToolError("tab must be a tab id as tabs lists them (t1, t2, …)")
     return _Step(
         action=action,
         url=values["url"],
@@ -471,6 +503,7 @@ def _parse_step(raw: Mapping[str, Any], allowed: frozenset[str]) -> _Step:
         expression=values["expression"],
         dialog_action=values["dialog_action"],
         selector=values["selector"],
+        tab=values["tab"],
         prompt_text=optional["prompt_text"],
         dialog_id=optional["dialog_id"],
         full=_as_bool("full", raw.get("full")),
@@ -493,6 +526,8 @@ def _require_fields(step: _Step) -> None:
         raise ToolError("eval requires an expression")
     if action == "dialog" and not step.dialog_action:
         raise ToolError("dialog requires dialog_action (accept | dismiss)")
+    if action == "tab_switch" and not step.tab:
+        raise ToolError("tab_switch requires a tab (an id from tabs, e.g. t2)")
 
 
 #: A hostname label is alphanumerics and inner hyphens; labels join on dots.
@@ -1195,6 +1230,7 @@ async def _do_navigate(session_key: str, url: str) -> dict[str, Any]:
             "Page content withheld."
         )
 
+    _set_working_target(session_key, str(data.get("targetId") or ""))
     await _ensure_supervisor(session_key)
     await _mark_tab(session_key)
 
@@ -1255,6 +1291,8 @@ async def _do_page_action(
     payload: dict[str, Any] = {"success": True, "action": action}
     if view:
         payload.update(await _action_view(session_key, action))
+        if payload.get("page") in _TAB_CHECK_PAGES:
+            await _note_tab_change(session_key, payload)
         if payload.get("page") == "new":
             await _mark_tab(session_key)
         _merge_supervisor(session_key, payload)
@@ -1276,6 +1314,252 @@ async def _do_simple(
         # trusted text.
         "data": _wrap_json(_engine_data(result)),
     }
+
+
+# ---------------------------------------------------------------------------
+# Tabs
+# ---------------------------------------------------------------------------
+
+
+class _Tab(NamedTuple):
+    """One page tab as the engine lists it."""
+
+    id: str
+    target: str  # CDP target id: what stays the same tab across engine restarts
+    url: str
+    title: str
+    active: bool
+
+
+#: After these page states an action looks at which tab it is in: a link or a
+#: script that opens a new tab moves the session there, and that reads as an
+#: ordinary new page unless the answer says otherwise.
+_TAB_CHECK_PAGES = frozenset({"new", "withheld", "unknown"})
+_TAB_CHECK_TIMEOUT_S = 5.0
+
+
+async def _list_tabs(session_key: str, *, timeout: float | None = None) -> list[_Tab]:
+    """The session's page tabs, in the engine's order. Raises ToolError."""
+    result = await _run(session_key, "tab", ["list"], timeout=timeout)
+    if not result.get("success", False):
+        raise ToolError(str(result.get("error") or "could not list the tabs"))
+    data = result.get("data")
+    rows = data.get("tabs") if isinstance(data, Mapping) else None
+    tabs: list[_Tab] = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, Mapping) or row.get("type") not in (None, "page"):
+            continue
+        tab_id = row.get("tabId")
+        if not isinstance(tab_id, str) or not _TAB_ID.fullmatch(tab_id):
+            continue
+        tabs.append(
+            _Tab(
+                id=tab_id,
+                target=str(row.get("targetId") or ""),
+                url=str(row.get("url") or ""),
+                title=str(row.get("title") or ""),
+                active=row.get("active") is True,
+            )
+        )
+    return tabs
+
+
+def _active_tab(tabs: list[_Tab]) -> _Tab | None:
+    return next((tab for tab in tabs if tab.active), None)
+
+
+def _working_target(session_key: str) -> str:
+    """The tab (CDP target) this browser's session last worked in, if known."""
+    generation, target = _active_targets.get(session_key, (0.0, ""))
+    return target if generation == _session_generation(session_key) else ""
+
+
+def _set_working_target(session_key: str, target: str) -> None:
+    if target:
+        _active_targets[session_key] = (_session_generation(session_key), target)
+
+
+def _tab_error(result: Mapping[str, Any], tab_id: str, fallback: str) -> str:
+    """The engine's tab errors point at its own CLI; say what the tool offers."""
+    error = str(result.get("error") or fallback)
+    lowered = error.lower()
+    if "last tab" in lowered:
+        return "Cannot close the only tab. navigate reuses it; close ends the browser."
+    if tab_id and ("not found" in lowered or "no tab" in lowered):
+        return f"No tab {tab_id}. tabs lists the open ones."
+    return error
+
+
+async def _do_tabs(session_key: str) -> dict[str, Any]:
+    """The open tabs: id, which one is active, title and address.
+
+    The engine's CDP target ids are left out: the tool takes ``t<N>`` ids only,
+    and they are 32 characters a tab the model has no use for. A tab on a
+    private address keeps its title to itself (managed mode), like its page.
+    """
+    tabs = await _list_tabs(session_key)
+    active = _active_tab(tabs)
+    if active is not None:
+        _set_working_target(session_key, active.target)
+    rows = [
+        {
+            "tab": tab.id,
+            "active": tab.active,
+            "title": "(withheld: private address)" if _withheld_url(tab.url) else tab.title,
+            "url": tab.url,
+        }
+        for tab in tabs
+    ]
+    # Titles and addresses are text the pages chose.
+    return {"success": True, "action": "tabs", "data": _wrap_json({"tabs": rows})}
+
+
+async def _tab_view(session_key: str, action: str) -> dict[str, Any]:
+    """The page the session is on after it changed tabs, read as navigate reads one.
+
+    Another tab is another document: the view the model holds, its refs and the
+    engine's delta baseline all belong to the tab it left, so this is always
+    the whole interactive view. The address is checked before anything is read,
+    and again on the view itself, exactly as for a navigation.
+    """
+    _views.pop(session_key, None)
+    try:
+        tab = _active_tab(await _list_tabs(session_key))
+    except ToolError:
+        tab = None
+    if tab is not None:
+        _set_working_target(session_key, tab.target)
+    where = f"tab {tab.id}" if tab is not None else "that tab"
+    guard = await _private_page_guard(session_key)
+    if guard is not None:
+        return _failure(f"{guard} The session is in {where} now; tab_switch leaves it.")
+
+    await _ensure_supervisor(session_key)
+    await _mark_tab(session_key)
+    payload: dict[str, Any] = {"success": True, "action": action}
+    if tab is not None:
+        payload["tab"] = tab.id
+        payload["title"] = neutralize_untrusted_markers(tab.title)
+    try:
+        view = await _take_view(session_key, _DEFAULT_VIEW, delta=False)
+    except ToolError as exc:
+        payload["note"] = f"Could not read the page: {exc}"
+        return payload
+    if _withheld_url(view.url):
+        return _failure(f"{_withheld_message(view.url)} The session is in {where} now.")
+    url = view.url or (tab.url if tab is not None else "")
+    if url:
+        payload["url"] = neutralize_untrusted_markers(url)
+    _view_payload(view, url or "browser", payload)
+    _remember_view(session_key, _DEFAULT_VIEW, view, seen=True)
+    _merge_supervisor(session_key, payload)
+    return payload
+
+
+async def _do_tab_new(session_key: str, url: str) -> dict[str, Any]:
+    """Open a tab and work in it. With a URL, the navigation is ``navigate``'s."""
+    if url:
+        # Before the tab exists: a refused address must not leave one behind.
+        _check_navigable(url)
+    result = await _run(session_key, "tab", ["new"])
+    if not result.get("success", False):
+        return _failure(str(result.get("error") or "tab_new failed"))
+    data = result.get("data")
+    raw_id = data.get("tabId") if isinstance(data, Mapping) else None
+    tab_id = raw_id if isinstance(raw_id, str) and _TAB_ID.fullmatch(raw_id) else ""
+    target = str(data.get("targetId") or "") if isinstance(data, Mapping) else ""
+    if target:
+        _opened_targets.setdefault(session_key, set()).add(target)
+        _set_working_target(session_key, target)
+    _views.pop(session_key, None)
+    if not url:
+        await _mark_tab(session_key)
+        blank: dict[str, Any] = {"success": True, "action": "tab_new", "url": "about:blank"}
+        if tab_id:
+            blank["tab"] = tab_id
+        return blank
+    try:
+        payload = await _do_navigate(session_key, url)
+    except ToolError as exc:
+        # The address was fine a moment ago (DNS can change between the checks).
+        payload = _failure(str(exc))
+    if payload.get("success"):
+        payload["action"] = "tab_new"
+        if tab_id:
+            payload["tab"] = tab_id
+    else:
+        opened = f"The new tab ({tab_id})" if tab_id else "The new tab"
+        payload["note"] = f"{opened} was opened before this failed. tabs lists what is open."
+    return payload
+
+
+async def _do_tab_switch(session_key: str, tab_id: str) -> dict[str, Any]:
+    result = await _run(session_key, "tab", [tab_id])
+    if not result.get("success", False):
+        return _failure(_tab_error(result, tab_id, "tab_switch failed"))
+    return await _tab_view(session_key, "tab_switch")
+
+
+async def _do_tab_close(session_key: str, tab_id: str) -> dict[str, Any]:
+    """Close a tab: the one named, else the one the session is in."""
+    tabs = await _list_tabs(session_key)
+    current = _active_tab(tabs)
+    closing = next((tab for tab in tabs if tab.id == tab_id), None) if tab_id else current
+    if closing is None:
+        return _failure(f"No tab {tab_id}. tabs lists the open ones." if tab_id else "No open tab.")
+    if agent_browser.is_attach_mode() and closing.target not in _opened_targets.get(
+        session_key, ()
+    ):
+        # Attach consent is consent to drive the user's browser. Closing one of
+        # their tabs throws away whatever was in it, and cannot be undone.
+        return _failure(
+            f"Refused: {closing.id} was not opened by this session. In the user's own "
+            "browser tab_close only closes tabs opened with tab_new; tab_switch leaves "
+            "a tab open."
+        )
+    result = await _run(session_key, "tab", ["close", closing.id])
+    if not result.get("success", False):
+        return _failure(_tab_error(result, closing.id, "tab_close failed"))
+    _opened_targets.get(session_key, set()).discard(closing.target)
+    if not closing.active:
+        # The session stays where it was; the view the model holds still stands.
+        payload: dict[str, Any] = {"success": True, "action": "tab_close", "closed": closing.id}
+        if current is not None:
+            payload["tab"] = current.id
+        return payload
+    payload = await _tab_view(session_key, "tab_close")
+    payload["closed"] = closing.id
+    return payload
+
+
+async def _note_tab_change(session_key: str, payload: dict[str, Any]) -> None:
+    """Say so when the session is no longer in the tab it last worked in.
+
+    A link with ``target="_blank"`` (or a script's ``window.open``) moves the
+    engine to the new tab. Without this the answer reads as a navigation, and
+    ``back`` -- which does nothing in a tab with no history -- looks like the
+    way to return. Best effort: an engine that cannot list tabs, or does not
+    report CDP targets, changes nothing here.
+    """
+    try:
+        tabs = await _list_tabs(session_key, timeout=_TAB_CHECK_TIMEOUT_S)
+    except ToolError:
+        return
+    active = _active_tab(tabs)
+    if active is None or not active.target:
+        return
+    known = _working_target(session_key)
+    _set_working_target(session_key, active.target)
+    if not known or known == active.target:
+        return
+    payload["tab"] = active.id
+    previous = next((tab.id for tab in tabs if tab.target == known), "")
+    parts = ["This is another tab; back does not leave it."]
+    if previous:
+        parts.append(f"The page you were on is still open in {previous}: tab_switch returns.")
+    if not agent_browser.is_attach_mode():
+        parts.append("tab_close closes this one.")
+    payload["tab_note"] = " ".join(parts)
 
 
 def _secret_refusal(action: str) -> str:
@@ -1443,6 +1727,8 @@ async def _do_close(session_key: str) -> dict[str, Any]:
     _attach_acked.discard(session_key)
     _views.pop(session_key, None)
     _console_reported.pop(session_key, None)
+    _active_targets.pop(session_key, None)
+    _opened_targets.pop(session_key, None)
     return {"success": True, "action": "close", "closed": existed}
 
 
@@ -1490,7 +1776,13 @@ async def _run_step(session_key: str, step: _Step, *, view: bool = True) -> dict
             await _mark_tab(session_key)
             return shot
         if action == "tabs":
-            return await _do_simple(session_key, "tabs", "tab", ["list"])
+            return await _do_tabs(session_key)
+        if action == "tab_new":
+            return await _do_tab_new(session_key, step.url)
+        if action == "tab_switch":
+            return await _do_tab_switch(session_key, step.tab)
+        if action == "tab_close":
+            return await _do_tab_close(session_key, step.tab)
         if action == "eval":
             return await _do_eval(session_key, step.expression)
         if action == "dialog":
@@ -1523,7 +1815,7 @@ def _preflight(step: _Step) -> None:
     only saves a batch from stopping halfway on something knowable up front.
     """
     _require_fields(step)
-    if step.action == "navigate":
+    if step.action == "navigate" or (step.action == "tab_new" and step.url):
         _check_navigable(step.url)
     elif step.action in ("type", "fill") and _secret_in_text(step.text):
         raise ToolError(_secret_refusal(step.action))
@@ -1545,6 +1837,8 @@ _STEP_OUTPUT_KEYS = (
     "result",
     "data",
     "dialog",
+    "tab",
+    "closed",
 )
 
 
@@ -1582,6 +1876,7 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
     stopped: str | None = None
     completed = 0
     view_needed = False
+    acted = False
     last_action = ""
     try:
         for index, step in enumerate(steps, 1):
@@ -1612,7 +1907,12 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
                 outputs.append({"step": index, "action": step.action, **output})
             if step.action in _PAGE_ACTIONS:
                 view_needed = True
+                acted = True
                 last_action = step.action
+            elif step.action in _TAB_ACTIONS or step.action == "navigate":
+                # The step said which tab it is in, and read it.
+                view_needed = False
+                acted = False
             elif step.action != "dialog":
                 # A read after the last action is the look the model chose (a
                 # title check costs less than the page); do not add another.
@@ -1641,8 +1941,11 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
     if view_needed:
         # One look at the end, outside the step budget (its own legs are bounded).
         payload.update(await _action_view(session_key, last_action))
-        if payload.get("page") == "new":
-            await _mark_tab(session_key)
+    if acted:
+        # Once for the batch: any of its clicks may have opened a tab.
+        await _note_tab_change(session_key, payload)
+    if view_needed and payload.get("page") == "new":
+        await _mark_tab(session_key)
     _merge_supervisor(session_key, payload)
     return payload
 
@@ -1660,7 +1963,9 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
         "and return what changed (page: unchanged|changed|new, plus the delta or new "
         "elements when short). snapshot re-reads (full: with text; selector/depth: "
         "narrower); get_text reads text; title/url are cheap checks; batch runs steps in "
-        "one call. Use it whenever the user asks to open, browse, or look at a page; "
+        "one call. tabs lists the open tabs; tab_new/tab_switch/tab_close open, change and "
+        "close them (an action that lands in another tab says so). Use it whenever the "
+        "user asks to open, browse, or look at a page; "
         'names a site or a search engine ("search Google for…", "check it on x.com"); '
         "wants to watch the browser work; or the task needs clicks, forms, or a signed-in "
         "session. An explicit request for a browser or a named site always wins — do not "
@@ -1670,7 +1975,7 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
     ),
     params={
         "action": {"type": "string", "enum": list(_ACTIONS)},
-        "url": {"type": "string", "description": "navigate: URL."},
+        "url": {"type": "string", "description": "navigate/tab_new: URL."},
         "ref": {"type": "string", "description": "Element ref, e.g. e5."},
         "text": {"type": "string", "description": "type/fill: text."},
         "value": {"type": "string", "description": "select: option value."},
@@ -1692,6 +1997,7 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
         "dialog_action": {"type": "string", "enum": ["accept", "dismiss"]},
         "prompt_text": {"type": "string", "description": "dialog: prompt() reply."},
         "dialog_id": {"type": "string", "description": "dialog: which pending dialog."},
+        "tab": {"type": "string", "description": "tab_switch/tab_close: id from tabs, e.g. t2."},
     },
     required=["action"],
     execution_timeout_seconds=_ENGINE_TIMEOUT_CEILING_SECONDS,
@@ -1714,6 +2020,7 @@ async def browser(
     selector: str = "",
     depth: int = 0,
     steps: list[Any] | None = None,
+    tab: str = "",
 ) -> str:
     if action not in _ACTIONS:
         return _fail(f"unknown action {action!r}; valid: {', '.join(_ACTIONS)}")
@@ -1751,6 +2058,7 @@ async def browser(
                     "full": full,
                     "selector": selector,
                     "depth": depth,
+                    "tab": tab,
                 },
                 frozenset(_ACTIONS) - {"batch"},
             )
