@@ -432,7 +432,6 @@ class WorkService:
         self._start_failed = False
         self._next_poll_ms: int | None = None
         self._last_hold: str | None = None
-        self._failing = False
         #: GitHub asked to be left alone until then. For reads and posts alike.
         self._paused_until_ms = 0
         #: The ticket that runs now, and its task.
@@ -454,6 +453,15 @@ class WorkService:
             return "check_failed"
         return reason or ("safe_mode" if self._safe_mode_active() else None)
 
+    def _gate(self) -> str | None:
+        """:meth:`hold_reason`, telling clients when it is not what it was the last time."""
+        hold = self.hold_reason()
+        if hold != self._last_hold:
+            self._last_hold = hold
+            log.info("work.held" if hold else "work.reading", reason=hold)
+            self._changes("source")
+        return hold
+
     # ── loops ────────────────────────────────────────────────────────────────
 
     async def start(self) -> None:
@@ -461,12 +469,12 @@ class WorkService:
             return
         try:
             row = await self.store.source(SOURCE) or {}
-            self._failing = bool(row.get("failures"))
             self._paused_until_ms = int(row.get("paused_until_ms") or 0)
             await self.engine.recover()
             await self.outbox.recover()
         except Exception:
             self._start_failed = True
+            self._changes("source")
             raise
         self._tasks = [
             asyncio.create_task(self._poll_loop(), name="work-poll"),
@@ -494,12 +502,7 @@ class WorkService:
 
     async def poll_once(self) -> float:
         """One read of the source; the seconds to wait before the next one."""
-        hold = self.hold_reason()
-        if hold != self._last_hold:
-            self._last_hold = hold
-            log.info("work.held" if hold else "work.reading", reason=hold)
-            self._changes("source")
-        if hold is not None:
+        if self._gate() is not None:
             return self.poll_seconds
         if (left := self._pause_left_s()) > 0:
             return left
@@ -511,15 +514,11 @@ class WorkService:
         except Exception as exc:  # noqa: BLE001 - the source must never take the gateway down
             log.warning("work.poll_failed", exc_info=True)
             return await self._failed(f"internal: {type(exc).__name__}")
-        if self._failing:
-            self._failing = False
-            self._changes("source")
         self._wake.set()
         return self.poll_seconds
 
     async def _failed(self, error: str) -> float:
         failures = 1
-        self._failing = True
         try:
             failures = await self.store.note_failure(SOURCE, now_ms=self._clock(), error=error)
         except Exception:  # noqa: BLE001 - the database may be what failed
@@ -554,7 +553,7 @@ class WorkService:
     async def run_waiting(self) -> float:
         """Run every waiting ticket, one after another; the seconds to wait before looking again."""
         try:
-            while self._runtime.admitting and self.hold_reason() is None:
+            while self._runtime.admitting and self._gate() is None:
                 if not await self.engine.run_next():
                     break
         except Exception:  # noqa: BLE001 - the ticket keeps its state; look again later
@@ -573,7 +572,7 @@ class WorkService:
 
     async def post_waiting(self) -> None:
         """Post what is due, while the setup holds and GitHub does not ask for a pause."""
-        if self.hold_reason() is not None or self._pause_left_s() > 0:
+        if self._gate() is not None or self._pause_left_s() > 0:
             return
         try:
             await self.worker.run_once()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -926,3 +927,193 @@ async def test_a_shutdown_during_a_run_does_not_use_up_a_try(
         assert len(rig.replies()) == 1
     finally:
         await rig.close()
+
+
+# ── work.changed: every write that shows, right after it, and no other ───────
+
+
+async def _asked(rig: Rig, hub: FakeGitHub, *people: int, number: int = 7) -> None:
+    """Requests of *people*, read and waiting."""
+    rig.engine.settings = replace(rig.engine.settings, allowed_ids=frozenset({ALICE, MALLORY}))
+    for person in people:
+        hub.say(number, person, "@helper-bot hi")
+    await rig.engine.poll()
+
+
+async def _owed(rig: Rig, hub: FakeGitHub) -> None:
+    """An answer that is saved and not posted."""
+    await _asked(rig, hub, ALICE)
+    await rig.engine.run_next()
+
+
+def _only_alice(rig: Rig) -> None:
+    rig.engine.settings = replace(rig.engine.settings, allowed_ids=frozenset({ALICE}))
+
+
+@pytest.mark.parametrize("people", [(ALICE, MALLORY), (MALLORY,)], ids=["some", "all"])
+async def test_requests_refused_when_a_run_starts_are_reported(
+    rig: Rig, hub: FakeGitHub, people: tuple[int, ...]
+) -> None:
+    await _asked(rig, hub, *people)
+    _only_alice(rig)
+    assert await rig.told(rig.engine.run_next()) == ({"events", "tickets"}, {"events", "tickets"})
+    assert len(rig.runs) == (1 if ALICE in people else 0)
+
+
+async def test_a_run_that_refuses_nobody_reports_no_events(rig: Rig, hub: FakeGitHub) -> None:
+    await _asked(rig, hub, ALICE)
+    assert await rig.told(rig.engine.run_next()) == ({"tickets"}, {"tickets"})
+
+
+async def test_a_failed_post_is_reported_once_per_reason(rig: Rig, hub: FakeGitHub) -> None:
+    await _owed(rig, hub)
+    seen = []
+    for status in (502, 502, 502, 400, 502):
+        code = f"HTTP {status}" if status != 400 else "nothing"
+        hub.before = lambda args, code=code: (1, b"", f"gh: {code}".encode())
+        hub.tick(3600)
+        seen.append(await rig.told(rig.worker.run_once()))
+    quiet: tuple[set[str], set[str]] = (set(), set())
+    told = ({"tickets"}, {"tickets"})
+    assert seen == [told, quiet, quiet, told, told]
+
+
+async def test_a_comment_that_brings_a_new_title_is_reported(rig: Rig, hub: FakeGitHub) -> None:
+    await _asked(rig, hub, ALICE)
+    hub.state["threads"]["7"]["title"] = "Another title"
+    hub.say(7, ALICE, "one more thing")
+    assert await rig.told(rig.engine.poll()) == ({"events", "tickets"}, {"events", "tickets"})
+
+
+async def test_a_new_name_of_the_account_is_reported(tmp_path: Path, hub: FakeGitHub) -> None:
+    rig = await Rig(tmp_path / "sessions.db", hub).open()
+    assert await rig.told(rig.engine.poll()) == ({"source"}, {"source"})  # the first read
+    assert await rig.told(rig.engine.poll()) == (set(), set())
+    hub.state["users"]["900"]["login"] = "renamed-bot"
+    assert await rig.told(rig.engine.poll()) == ({"source"}, {"source"})
+
+
+async def test_an_answer_saved_but_not_handed_over_is_reported(
+    rig: Rig, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _asked(rig, hub, ALICE)
+
+    async def _full(*_args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rig.engine._outbox, "stage", _full)
+    stages: list[str] = []
+    rig.engine._changed = lambda reason: stages.append(reason)
+    with pytest.raises(OSError):
+        await rig.engine.run_next()
+    assert stages == ["tickets", "tickets"]  # claimed, saved
+    assert (await rig.tickets())[0]["stage"] == "replying"
+
+
+async def test_a_posted_reply_is_reported_whatever_the_outbox_does_next(
+    rig: Rig, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _owed(rig, hub)
+
+    async def _full(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    ((row,),) = [await rig.outbox.due()]
+    assert await rig.told(rig.engine.deliver(row, _full)) == ({"tickets"}, {"tickets"})
+    assert (await rig.tickets())[0]["stage"] == "answered"
+
+
+async def test_a_run_given_up_is_reported_when_nothing_else_waits(
+    rig: Rig, hub: FakeGitHub
+) -> None:
+    await _asked(rig, hub, ALICE)
+
+    async def _lost(_ticket: object) -> None:
+        raise RuntimeError("thrown away")
+
+    rig.during_run = _lost
+    for _ in range(3):
+        with pytest.raises(RuntimeError):
+            await rig.engine.run_next()
+    assert await rig.told(rig.engine.run_next()) == ({"tickets"}, {"tickets"})
+    assert (await rig.tickets())[0]["stage_reason"] == "interrupted"
+    assert await rig.told(rig.engine.run_next()) == (set(), set())
+
+
+async def test_a_run_without_an_answer_is_reported(rig: Rig, hub: FakeGitHub) -> None:
+    await _asked(rig, hub, ALICE)
+
+    async def _only_what_follows(_ticket: object) -> None:
+        rig.changes.clear()
+
+    rig.during_run = _only_what_follows
+    rig.answers = [RunResult(failed="timed_out")]
+    await rig.engine.run_next()
+    assert rig.changes == ["tickets"] and (await rig.tickets())[0]["stage"] == "needs_you"
+
+
+async def test_a_run_put_back_at_shutdown_is_reported(rig: Rig, hub: FakeGitHub) -> None:
+    await _asked(rig, hub, ALICE)
+
+    async def _stopping(_ticket: object) -> None:
+        rig.changes.clear()
+        raise asyncio.CancelledError
+
+    rig.during_run = _stopping
+    with pytest.raises(asyncio.CancelledError):
+        await rig.engine.run_next()
+    assert rig.changes == ["tickets"] and (await rig.tickets())[0]["stage"] == "queued"
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"agent_id": "other"}, "agent_changed"),
+        ({"repo": "acme/other"}, "repository_changed"),
+        ({}, None),
+    ],
+    ids=["agent", "repository", "neither"],
+)
+async def test_what_a_start_sets_aside_is_reported(
+    rig: Rig, hub: FakeGitHub, change: dict[str, str], reason: str | None
+) -> None:
+    await _asked(rig, hub, ALICE)
+    rig.engine.settings = replace(rig.engine.settings, **change)
+    told = {"tickets"} if reason else set()
+    assert await rig.told(rig.engine.recover()) == (told, told)
+    assert (await rig.tickets())[0]["stage_reason"] == reason
+
+
+async def test_a_run_lost_in_a_crash_is_reported_at_the_next_start(
+    rig: Rig, hub: FakeGitHub
+) -> None:
+    await _asked(rig, hub, ALICE)
+    rig.crash_after(rig.store, "claim_run")
+    with pytest.raises(Crash):
+        await rig.engine.run_next()
+    assert await rig.told(rig.engine.recover()) == ({"tickets"}, {"tickets"})
+
+
+async def test_a_reply_given_up_is_reported_and_only_then(rig: Rig, hub: FakeGitHub) -> None:
+    await _owed(rig, hub)
+    (ticket,) = await rig.tickets()
+    drop = rig.engine.reply_dropped
+    assert await rig.told(drop(ticket["ticket_id"], 1, "reply_not_sent")) == (
+        {"tickets"},
+        {"tickets"},
+    )
+    assert await rig.told(drop(ticket["ticket_id"], 1, "reply_not_sent")) == (set(), set())
+
+
+async def test_a_stop_is_reported_although_the_turn_cannot_be_cancelled(
+    rig: Rig, hub: FakeGitHub
+) -> None:
+    await _asked(rig, hub, ALICE)
+    (ticket,) = await rig.tickets()
+
+    async def _broken(_ticket_id: str) -> None:
+        raise RuntimeError("no such task")
+
+    rig.engine._cancel_turn = _broken
+    step = rig.engine.stop(ticket["ticket_id"], by="operator")
+    assert await rig.told(step) == ({"tickets"}, {"tickets"})

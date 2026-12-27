@@ -6,18 +6,21 @@ another :class:`Rig` on the same file is the restart.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentos.gateway import rpc_work
 from agentos.gateway.work_store import WorkStore
 from agentos.gateway.work_wiring import KIND, REPLY_BACKOFF_S, REPLY_MAX_AGE_S, _Replies
 from agentos.session.storage import SessionStorage
 from agentos.session_messaging.outbox import DurableOutbox, OutboxWorker
 from agentos.work import github as gh
 from agentos.work.engine import Engine, RunResult, Settings
-from agentos.work.model import Row
+from agentos.work.model import SOURCE, Row
 from agentos.work.reply import public_reply
 from tests.fakes.fake_github import FakeGitHub
 
@@ -133,6 +136,27 @@ class Rig:
 
     def replies(self, number: int = 7) -> list[str]:
         return [c["body"] for c in self.hub.in_thread(number, AGENT)]
+
+    async def shown(self) -> dict[str, Any]:
+        """What ``work.status``, ``work.tickets`` and ``work.events`` show, by reason word.
+
+        Without the time of the last read, which moves with every quiet read.
+        """
+        source = await self.store.source(SOURCE) or {}
+        return {
+            "source": [source.get(name) for name in ("account_login", "last_error", "failures")],
+            "events": [rpc_work._event(row) for row in await self.store.events(limit=100)],
+            "tickets": [rpc_work._ticket(row) for row in await self.tickets()],
+        }
+
+    async def told(self, step: Awaitable[Any]) -> tuple[set[str], set[str]]:
+        """Run *step*, also when it fails: ``(what shows a change, what was reported)``."""
+        before = await self.shown()
+        self.changes.clear()
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await step
+        after = await self.shown()
+        return {name for name in before if before[name] != after[name]}, set(self.changes)
 
     def crash_after(self, target: Any, name: str) -> None:
         real = getattr(target, name)

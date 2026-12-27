@@ -1273,3 +1273,34 @@ async def test_a_quiet_read_sends_no_event_and_a_change_of_state_does(
         await gateway.service.poll_once()
         await sent()
         assert gateway.frames.pop() == ("work.changed", {"reasons": ["source"]})
+
+
+@pytest.mark.parametrize("looks", ["run_waiting", "post_waiting"])
+async def test_a_live_change_is_reported_without_waiting_for_the_next_read(
+    gateway: Gateway, sent: Any, looks: str
+) -> None:
+    """A read may be an hour away; the other two loops look all the time."""
+    await sent()
+    gateway.frames.clear()
+    for repo in ("acme/other", "acme/site"):  # changed, and changed back
+        gateway.config.work.github.repo = repo
+        for _ in range(3):
+            await getattr(gateway.service, looks)()
+        await sent()
+        assert gateway.frames == [("work.changed", {"reasons": ["source"]})]
+        gateway.frames.clear()
+
+
+async def test_a_failed_start_is_reported(
+    gateway: Gateway, sent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _boom(**_kwargs: Any) -> Any:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(gateway.service.store, "retire", _boom)
+    await sent()
+    gateway.frames.clear()
+    with pytest.raises(RuntimeError):
+        await gateway.service.start()
+    await sent()
+    assert gateway.frames == [("work.changed", {"reasons": ["source"]})]

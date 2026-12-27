@@ -25,6 +25,8 @@ from agentos.work import github as gh
 from agentos.work import reply
 from agentos.work.model import (
     ACCEPT_OBSERVE,
+    ACCEPTED,
+    JOINED,
     REPLYING,
     SOURCE,
     Comment,
@@ -103,7 +105,7 @@ class Store(Protocol):
     ) -> list[tuple[Comment, Decision]]: ...
     async def claim_run(
         self, ticket_id: str, *, allowed_ids: Any, now_ms: int
-    ) -> tuple[Row, list[Row]] | None: ...
+    ) -> tuple[Row | None, list[Row], int]: ...
     async def release_run(self, ticket_id: str, attempt: int, *, now_ms: int) -> bool: ...
     async def save_answer(
         self, ticket_id: str, attempt: int, text: str, *, now_ms: int
@@ -112,7 +114,7 @@ class Store(Protocol):
     async def reply_failed(
         self, ticket_id: str, attempt: int, reason: str, *, now_ms: int, url: str | None = None
     ) -> bool: ...
-    async def note_reply_error(self, ticket_id: str, attempt: int, error: str) -> None: ...
+    async def note_reply_error(self, ticket_id: str, attempt: int, error: str) -> bool: ...
     async def record_reply(
         self, ticket_id: str, attempt: int, *, body: str, url: str, posted_at_ms: int, now_ms: int
     ) -> bool: ...
@@ -134,6 +136,10 @@ StartTurn = Callable[[Row, Sequence[Row], Sequence[Row]], Awaitable[RunResult]]
 
 
 class Engine:
+    """See the module's text. *changed* is told, right after a write that ``work.*``
+    shows, which of them to read again: ``source``, ``events`` or ``tickets``.
+    """
+
     def __init__(
         self,
         *,
@@ -207,12 +213,13 @@ class Engine:
             recorded += len(decided)
             if decided:
                 self._changed("events")
-            if any(decision.starts_run for _comment, decision in decided):
-                self._changed("tickets")
+            if any(decision.outcome in (ACCEPTED, JOINED) for _comment, decision in decided):
+                self._changed("tickets")  # a comment that joins may bring a new title
             if resume_at is not None or len(listed) < size:
                 break
             # A full page of one second's updates has no newer time to go on from.
             since, page = (newest, 1) if newest > since else (since, page + 1)
+        before = await self._store.source(SOURCE) or {}
         await self._store.set_source(
             SOURCE,
             now_ms=self._clock(),
@@ -223,6 +230,8 @@ class Engine:
             last_error=None,
             failures=0,
         )
+        if before.get("failures") or before.get("account_login") != account.login:
+            self._changed("source")
         return recorded
 
     async def _cursors(self) -> dict[str, Any]:
@@ -342,17 +351,18 @@ class Engine:
         """Run the ticket that has waited longest; ``False`` when none waits."""
         # Runs go one at a time, so a run still marked as running here has none:
         # it was thrown away, or what followed it failed. It counts as a try.
-        await self._store.recover_interrupted(now_ms=self._clock())
+        await self._recover_runs()
         waiting = await self._store.next_queued()
         if waiting is None:
             return False
-        claimed = await self._store.claim_run(
+        ticket, events, refused = await self._store.claim_run(
             waiting["ticket_id"], allowed_ids=self.settings.allowed_ids, now_ms=self._clock()
         )
+        if refused:
+            self._changed("events")
         self._changed("tickets")
-        if claimed is None:
+        if ticket is None:
             return True
-        ticket, events = claimed
         ticket_id, attempt = ticket["ticket_id"], ticket["attempt"]
         try:
             earlier = await self._store.earlier(
@@ -362,17 +372,22 @@ class Engine:
             body = "" if result.failed else self._clean(result.answer)
             if body:
                 if await self._store.save_answer(ticket_id, attempt, body, now_ms=self._clock()):
+                    self._changed("tickets")
                     await self._stage(ticket_id)
-            else:
-                await self._store.fail_run(
-                    ticket_id, attempt, result.failed or "no_answer", now_ms=self._clock()
-                )
+            elif await self._store.fail_run(
+                ticket_id, attempt, result.failed or "no_answer", now_ms=self._clock()
+            ):
+                self._changed("tickets")
         except asyncio.CancelledError:
             # The gateway is stopping, which says nothing about this run.
-            await self._store.release_run(ticket_id, attempt, now_ms=self._clock())
+            if await self._store.release_run(ticket_id, attempt, now_ms=self._clock()):
+                self._changed("tickets")
             raise
-        self._changed("tickets")
         return True
+
+    async def _recover_runs(self) -> None:
+        if any(await self._store.recover_interrupted(now_ms=self._clock())):
+            self._changed("tickets")
 
     async def _stage(self, ticket_id: str) -> None:
         ticket = await self._store.ticket(ticket_id)
@@ -407,7 +422,8 @@ class Engine:
             if isinstance(exc, gh.GitHubError) and exc.permanent:
                 await self._give_up(ticket_id, attempt, f"reply_{exc.code}")
                 return
-            await self._store.note_reply_error(ticket_id, attempt, str(exc))
+            if await self._store.note_reply_error(ticket_id, attempt, str(exc)):
+                self._changed("tickets")
             raise
         if posted is None:
             await self._outbox.drop(reply_id, reason=NOT_OWED)
@@ -424,8 +440,8 @@ class Engine:
             posted_at_ms=posted.created_at_ms,
             now_ms=self._clock(),
         )
-        await report(None)
         self._changed("tickets")
+        await report(None)
 
     async def _owed(self, ticket_id: str, attempt: int) -> Row | None:
         """The ticket, while it still waits for the reply of run *attempt*."""
@@ -467,8 +483,11 @@ class Engine:
         self, ticket_id: str, attempt: int, reason: str, *, url: str | None = None
     ) -> None:
         """The outbox will not send this reply any more: the owner has to look."""
-        await self._store.reply_failed(ticket_id, attempt, reason, now_ms=self._clock(), url=url)
-        self._changed("tickets")
+        given_up = await self._store.reply_failed(
+            ticket_id, attempt, reason, now_ms=self._clock(), url=url
+        )
+        if given_up or url:
+            self._changed("tickets")
 
     # ── 4. stop and restart ──────────────────────────────────────────────────
 
@@ -480,16 +499,17 @@ class Engine:
         """
         stopped = await self._store.stop(ticket_id, by=by, now_ms=self._clock())
         if stopped:
-            await self._cancel_turn(ticket_id)
             self._changed("tickets")
+            await self._cancel_turn(ticket_id)
         return await self._store.ticket(ticket_id), stopped
 
     async def recover(self) -> None:
         """At boot, before anything else runs."""
-        await self._store.retire(
+        if await self._store.retire(
             agent_id=self.settings.agent_id, repo=self.settings.repo, now_ms=self._clock()
-        )
-        await self._store.recover_interrupted(now_ms=self._clock())
+        ):
+            self._changed("tickets")
+        await self._recover_runs()
         for ticket in await self._store.replying():
             state = await self._outbox.state(delivery_id(ticket["ticket_id"], ticket["attempt"]))
             if state is None:

@@ -1292,7 +1292,10 @@ The three reads refuse a connection the gateway recognises as an agent's
 (`unbound`): only the owner stops a ticket. When something changes, Control
 connections get one `work.changed {reasons}` per burst (250 ms), except those
 opened with an agent's token: `reasons` is a sorted subset of `source`,
-`events` and `tickets`, and nothing else.
+`events` and `tickets`, and nothing else. `source` stands for `work.status`. A
+read that finds nothing sends none, so `lastOkAt` and `nextPollAt` move on
+without one; nor does a `[work]` that is switched on while it is off, because
+nothing of it runs before the restart.
 
 ### Environment variables (`env.*`)
 

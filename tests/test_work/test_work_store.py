@@ -143,7 +143,7 @@ async def test_a_ticket_records_who_asked_and_under_which_policy(store, policy, 
     ticket = await store.next_queued()
 
     assert ticket["session_key"] is None
-    ticket, _events = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=20)
+    ticket, _events, _ = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=20)
     assert ticket["session_key"] == "agent:helper:github:channel:acme-site-7:t1-1"
     assert not allows_private_memory_prompt_injection(ticket["session_key"])
     assert (ticket["repo"], ticket["number"], ticket["title"]) == (REPO, 7, "Thread 7")
@@ -183,9 +183,10 @@ async def test_the_daily_limit_counts_accepted_requests_of_the_last_day(
 
 async def test_follow_ups_during_a_run_are_one_next_run(store, policy, comment) -> None:
     await _page(store, policy, [comment(1)])
-    ticket, first = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=20)
+    ticket, first, _ = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=20)
     assert [e["event_id"] for e in first] == ["github:comment:1"]
-    assert await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=21) is None  # one run at a time
+    # One run at a time.
+    assert await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=21) == (None, [], 0)
 
     await _page(
         store, policy, [comment(2, "more context"), comment(3), comment(4, "@helper-bot and this")]
@@ -197,7 +198,7 @@ async def test_follow_ups_during_a_run_are_one_next_run(store, policy, comment) 
 
     queued = await store.next_queued()
     assert (queued["ticket_id"], queued["stage"]) == ("t1", "queued")
-    ticket, batch = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=50)
+    ticket, batch, _ = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=50)
     assert [e["event_id"] for e in batch] == [f"github:comment:{n}" for n in (2, 3, 4)]
     assert (ticket["attempt"], ticket["tries"], ticket["answer_text"]) == (2, 1, None)
 
@@ -215,7 +216,7 @@ async def test_context_alone_does_not_start_a_run_and_joins_the_next(
     assert await store.next_queued() is None
 
     await _page(store, policy, [comment(3)])
-    _ticket, batch = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=30)
+    _ticket, batch, _ = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=30)
     assert [e["event_id"] for e in batch] == ["github:comment:2", "github:comment:3"]
 
 
@@ -238,7 +239,7 @@ async def test_a_run_the_gateway_cut_short_is_not_a_try(store, policy, comment) 
     await _page(store, policy, [comment(1)])
     await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=20)
     assert await store.release_run("t1", 1, now_ms=21)
-    ticket, batch = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=22)
+    ticket, batch, _ = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=22)
     assert (ticket["attempt"], ticket["tries"]) == (2, 1)
     assert [e["event_id"] for e in batch] == ["github:comment:1"]
 
@@ -249,9 +250,9 @@ async def test_people_not_allowed_any_more_are_refused_when_a_run_is_claimed(
     both = replace(policy, allowed_ids=frozenset({1, 2}))
     page = [comment(1), comment(2, "a note", actor_id=2), comment(3, actor_id=2, number=8)]
     await _page(store, both, page)
-    _ticket, events = await store.claim_run("t1", allowed_ids={1}, now_ms=20)
+    _ticket, events, _ = await store.claim_run("t1", allowed_ids={1}, now_ms=20)
     assert [e["event_id"] for e in events] == ["github:comment:1"]
-    assert await store.claim_run("t2", allowed_ids={1}, now_ms=21) is None
+    assert (await store.claim_run("t2", allowed_ids={1}, now_ms=21))[0] is None
     ticket = await store.ticket("t2")
     assert (ticket["stage"], ticket["stage_reason"], ticket["attempt"]) == (
         "needs_you",
@@ -275,12 +276,12 @@ async def test_the_rest_of_the_thread_is_allowed_comments_and_posted_replies(
             comment(4, "elsewhere", number=8),
         ],
     )
-    first, _events = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=20)
+    first, _events, _ = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=20)
     await store.save_answer("t1", 1, "the reply", now_ms=21)
     await store.record_reply("t1", 1, **REPLY, now_ms=22)
     await store.record_reply("t1", 1, **REPLY, now_ms=23)  # found again after a crash
     await _page(store, policy, [comment(600), comment(700, "a note")])
-    second, _events = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=30)
+    second, _events, _ = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=30)
 
     async def _texts(ticket, allowed, limit=20) -> list[str]:
         rows = await store.earlier(ticket, allowed_ids=allowed, limit=limit)
@@ -318,7 +319,7 @@ async def test_a_stop_ends_the_ticket_at_every_stage(store, policy, comment, sta
     assert not await store.stop("t1", by="operator", now_ms=31)
 
     # Nothing that was under way changes it afterwards.
-    assert await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=32) is None
+    assert (await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=32))[0] is None
     assert not await store.save_answer("t1", 1, "late", now_ms=33)
     assert not await store.fail_run("t1", 1, "late", now_ms=33)
     assert not await store.record_reply("t1", 1, **REPLY, now_ms=34)
@@ -363,7 +364,7 @@ async def test_an_interrupted_run_is_repeated_twice_then_left_to_the_owner(
 ) -> None:
     await _page(store, policy, [comment(1)])
     for expected in range(1, MAX_TRIES + 1):
-        ticket, batch = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=expected)
+        ticket, batch, _ = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=expected)
         assert ticket["tries"] == expected
         assert [e["event_id"] for e in batch] == ["github:comment:1"]
         again, given_up = await store.recover_interrupted(now_ms=expected)
@@ -479,7 +480,7 @@ async def test_every_read_uses_an_index(store, storage, policy, comment) -> None
     await store.events(limit=2, ticket_id="t1", before=(5, 5))
     await store.next_queued()
     await store.replying()
-    ticket, _events = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=5)
+    ticket, _events, _ = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=5)
     await store.earlier(ticket, allowed_ids=ALLOWED, limit=5)
     assert len(ran) == 16
 

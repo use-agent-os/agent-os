@@ -355,12 +355,13 @@ class WorkStore:
 
     async def claim_run(
         self, ticket_id: str, *, allowed_ids: Iterable[int], now_ms: int
-    ) -> tuple[Row, list[Row]] | None:
+    ) -> tuple[Row | None, list[Row], int]:
         """Start the next attempt of a queued ticket, with every comment waiting for one.
 
         Comments whose author is not in *allowed_ids* any more are refused
         first; a ticket left without a request waits for the owner. The try is
-        counted here, before anything runs. ``None`` when nothing was claimed.
+        counted here, before anything runs. ``(the ticket, its comments, how
+        many were refused)``; no ticket when nothing was claimed.
         """
         async with self._storage.transaction() as conn:
             async with conn.execute(
@@ -370,20 +371,21 @@ class WorkStore:
             ) as cur:
                 row = await cur.fetchone()
             if row is None:
-                return None
-            await conn.execute(
+                return None, [], 0
+            cur = await conn.execute(
                 "UPDATE work_events SET decision = ?, reason = 'sender_not_allowed', attempt = ? "
                 "WHERE ticket_id = ? AND attempt IS NULL "
                 "AND actor_id NOT IN (SELECT value FROM json_each(?))",
                 (REFUSED, NEVER_RUN, ticket_id, json.dumps(sorted(allowed_ids))),
             )
+            refused = int(cur.rowcount)
             if not await _exists(conn, _WAITING_REQUEST, ticket_id):
                 await conn.execute(
                     "UPDATE work_tickets SET stage = ?, stage_reason = 'sender_not_allowed', "
                     "updated_at_ms = ? WHERE ticket_id = ?",
                     (NEEDS_YOU, now_ms, ticket_id),
                 )
-                return None
+                return None, [], refused
             attempt = int(row["attempt"]) + 1
             session = session_key_for(
                 row["agent_id"], row["repo"], row["number"], ticket_id, attempt
@@ -398,9 +400,7 @@ class WorkStore:
                 "UPDATE work_events SET attempt = ? WHERE ticket_id = ? AND attempt IS NULL",
                 (attempt, ticket_id),
             )
-        ticket = await self.ticket(ticket_id)
-        assert ticket is not None
-        return ticket, await self.run_events(ticket_id, attempt)
+        return await self.ticket(ticket_id), await self.run_events(ticket_id, attempt), refused
 
     async def release_run(self, ticket_id: str, attempt: int, *, now_ms: int) -> bool:
         """Put back a run the gateway itself cut short; it does not count as a try."""
@@ -442,14 +442,18 @@ class WorkStore:
                 )
             return await _settle(conn, ticket_id, attempt, REPLYING, NEEDS_YOU, reason, now_ms)
 
-    async def note_reply_error(self, ticket_id: str, attempt: int, error: str) -> None:
-        """Why the last try to post failed, while the ticket is still ``replying``."""
+    async def note_reply_error(self, ticket_id: str, attempt: int, error: str) -> bool:
+        """Why the last try to post failed, while the ticket is still ``replying``.
+
+        ``False`` when that is what it says already.
+        """
         async with self._storage.transaction() as conn:
-            await conn.execute(
-                "UPDATE work_tickets SET stage_reason = ? "
-                "WHERE ticket_id = ? AND attempt = ? AND stage = ? AND ended_at_ms IS NULL",
+            cur = await conn.execute(
+                "UPDATE work_tickets SET stage_reason = ?1 WHERE ticket_id = ?2 AND attempt = ?3 "
+                "AND stage = ?4 AND ended_at_ms IS NULL AND stage_reason IS NOT ?1",
                 (error[:200], ticket_id, attempt, REPLYING),
             )
+            return bool(cur.rowcount)
 
     async def record_reply(
         self, ticket_id: str, attempt: int, *, body: str, url: str, posted_at_ms: int, now_ms: int
