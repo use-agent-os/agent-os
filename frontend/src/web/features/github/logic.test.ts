@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { changedParts, eventThread, githubUrl, plain, statusDelay } from './logic'
+import { ago, changedParts, eventThread, githubUrl, plain, statusDelay, until } from './logic'
 import { status } from '@/test/web-github'
 import { CONFIG_EXAMPLE } from './setup-example'
 
@@ -41,6 +41,30 @@ describe('text and links from GitHub', () => {
     expect(eventThread('acme/old#7', 'acme/site')).toBe('acme/old#7')
     expect(eventThread('acme/old#7', null)).toBe('acme/old#7')
   })
+})
+
+it('says how long ago and how soon, in steps that do not flicker', () => {
+  const now = 1_000_000_000_000
+  const seconds = [0, 4, 21, 59, 90, 3599, 3600, 90_000]
+  expect(seconds.map((s) => ago(now - s * 1000, now))).toEqual([
+    'just now',
+    'just now',
+    '20s ago',
+    '55s ago',
+    '1m ago',
+    '59m ago',
+    '1h ago',
+    '1d ago',
+  ])
+  // Another machine's clock can be ahead.
+  expect(ago(now + 60_000, now)).toBe('just now')
+  expect([-5, 0, 38, 480, 7200].map((s) => until(now + s * 1000, now))).toEqual([
+    'now',
+    'now',
+    'in 40s',
+    'in 8m',
+    'in 2h',
+  ])
 })
 
 describe('reading the state again', () => {

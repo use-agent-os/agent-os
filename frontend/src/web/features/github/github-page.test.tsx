@@ -66,14 +66,17 @@ afterEach(() => setVisibility('visible'))
 describe('the source', () => {
   it('is one quiet line while GitHub is being read', async () => {
     const work = new FakeWork()
-    work.status = status({ lastOkAt: Date.now() - 21_000, nextPollAt: Date.now() + 38_000 })
+    work.status = status({
+      lastOkAt: Date.now() - 3.5 * 60_000,
+      nextPollAt: Date.now() + 8 * 60_000,
+    })
     await open(work)
     expect(source()).toHaveAttribute('data-source', 'ready')
     for (const text of ['acme/site', 'as @helper-bot', 'agent helper', 'mode observe']) {
       expect(source()).toHaveTextContent(text)
     }
-    expect(source()).toHaveTextContent('read 20s ago')
-    expect(source()).toHaveTextContent('next in 40s')
+    expect(source()).toHaveTextContent('read 3m ago')
+    expect(source()).toHaveTextContent('next in 8m')
     expect(within(source()).queryByRole('heading')).toBeNull()
   })
 
@@ -104,7 +107,12 @@ describe('the source', () => {
   it.each(Object.entries(ERROR_WORDS))('explains a failed read: %s', async (word, { setting }) => {
     const work = new FakeWork()
     const lastError = word === 'internal' ? 'internal: KeyError' : `${word} (HTTP 403)`
-    work.status = status({ state: 'failing', lastError, failures: 3 })
+    work.status = status({
+      state: 'failing',
+      lastError,
+      failures: 3,
+      nextPollAt: Date.now() + 8 * 60_000,
+    })
     await open(work)
     const said = errorText(word)
     expect(within(source()).getByRole('heading', { name: said.title })).toBeVisible()
@@ -112,7 +120,7 @@ describe('the source', () => {
     if (setting) expect(within(source()).getByText(setting)).toBeVisible()
     expect(within(source()).getByText(lastError).tagName).toBe('CODE')
     expect(source()).toHaveTextContent('3 failed reads in a row')
-    expect(source()).toHaveTextContent('next try in 40s')
+    expect(source()).toHaveTextContent('next try in 8m')
   })
 
   it('shows a word it does not know instead of hiding it', async () => {
@@ -269,14 +277,16 @@ describe('what needs you', () => {
 describe('a ticket', () => {
   it('names the thread, who asked and its stage, and links to all three places', async () => {
     const work = new FakeWork()
-    work.tickets = [ticket(7, { title: 'How do I change the port?' })]
+    work.tickets = [
+      ticket(7, { title: 'How do I change the port?', updatedAt: Date.now() - 5.5 * 60_000 }),
+    ]
     await open(work)
     const item = (
       await screen.findByRole('button', { name: '#7 How do I change the port?' })
     ).closest('li')!
     expect(item).toHaveTextContent('asked by alice')
     expect(item).toHaveTextContent('Answered')
-    expect(item).toHaveTextContent('59m ago')
+    expect(item).toHaveTextContent('5m ago')
     expect(within(item).getByRole('link', { name: 'Thread #7 on GitHub' })).toHaveAttribute(
       'href',
       'https://github.com/acme/site/issues/7',
