@@ -24,7 +24,7 @@ from agentos.engine.runtime import TurnRunner
 from agentos.gateway.routing import RouteEnvelope, SourceKind
 from agentos.gateway.task_runtime import TaskRuntime
 from agentos.session.manager import SessionManager
-from agentos.session.models import AgentTaskStatus
+from agentos.session.models import AgentTaskStatus, SessionIntent
 from agentos.session.storage import SessionStorage
 from agentos.tools.types import CallerKind, ToolContext
 from tests.fakes import ScriptedProvider, done, text
@@ -478,6 +478,49 @@ async def test_the_next_turn_waits_for_a_kept_reply_whose_append_is_unfinished(
         ("assistant", "Still here."),
     ]
     assert await _totals(storage) == (90, 13)
+
+
+@pytest.mark.parametrize("step", ["commit", "touch"])
+async def test_a_reset_before_the_store_resumes_keeps_the_old_turn_out_of_the_new_totals(
+    storage: SessionStorage,
+    manager: SessionManager,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+) -> None:
+    """The stop's wait ran out, the session was reset, then the store resumed.
+
+    The kept reply belongs to the session identity that was reset away, so
+    its usage must not land in the new session's totals.
+    """
+    _gateway, store, _provider, record = await _stopped_first_turn(
+        storage, manager, tmp_path, monkeypatch, step=step
+    )
+    assert record.status == AgentTaskStatus.SUCCEEDED
+
+    # Reset the same key while the commit (or the append after it) is still
+    # stalled: a new session identity with zeroed totals. A reset whose
+    # writes queue behind the stalled commit finishes once the store
+    # resumes, still ahead of the detached roll-up.
+    before = await storage.get_session(KEY)
+    assert before is not None
+    resetting = asyncio.ensure_future(manager.apply_intent(KEY, SessionIntent.RESET_SAME_KEY))
+    if step == "touch":
+        # The row is committed and only the append after it hangs, so the
+        # reset completes while the store is still stalled.
+        reset, rotated = await asyncio.wait_for(asyncio.shield(resetting), 5)
+        assert await _totals(storage) == (0, 0)
+    else:
+        for _ in range(50):
+            await asyncio.sleep(0)
+
+    # The store resumes and finishes the old turn's write and roll-up.
+    await store.let_go()
+    reset, rotated = await asyncio.wait_for(resetting, 5)
+    assert rotated and reset.session_id != before.session_id
+
+    assert store.error is None
+    assert await _totals(storage) == (0, 0)
 
 
 # ---------------------------------------------------------------------------

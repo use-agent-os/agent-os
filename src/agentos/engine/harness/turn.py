@@ -165,6 +165,11 @@ class _TurnRun:
     #: Set once the finalizer's transcript append succeeded: the turn's reply
     #: is durable, so a cancel landing after it must not write it again.
     reply_persisted: bool = False
+    #: The session identity this turn belongs to, remembered before any stop
+    #: can land: a same-key reset rotates it, and a stopped turn's detached
+    #: totals roll-up must not count into the new session (see
+    #: ``_roll_up_stopped_totals``). ``None`` when it could not be resolved.
+    session_id: str | None = None
     # Declared up-front so the cancellation path can read them even when it
     # fires before the stream loop.
     final_text_parts: list[str] = field(default_factory=list)
@@ -298,6 +303,7 @@ class TurnHarness:
             run.trace_context = replace(
                 run.trace_context, session_id=pa_out.trace_context_session_id
             )
+            run.session_id = pa_out.trace_context_session_id
             # Read by the test_prompt_assembler_stage_snapshot frame-walking
             # probe, with the locals above. Do not remove.
             selector_model = pa_out.selector_model
@@ -998,6 +1004,30 @@ class TurnHarness:
             appended=reply.transcript_appended,
         )
 
+    async def _session_id_changed(self, session_key: str, session_id: str) -> bool:
+        """Whether *session_key* now holds a different session identity.
+
+        A same-key reset rotates ``session_id`` and zeroes the totals, so a
+        changed identity means the turn's usage no longer belongs under the
+        key. Unknown (no manager, no row, a failed read) is not a change:
+        the roll-up then behaves as it did before this check.
+        """
+        manager = self._runner._session_manager
+        get_session = getattr(manager, "get_session", None)
+        if get_session is None:
+            return False
+        try:
+            node = await get_session(session_key)
+        except Exception:  # noqa: BLE001 - best-effort identity check
+            log.warning(
+                "turn_runner.session_id_check_failed",
+                session_key=session_key,
+                exc_info=True,
+            )
+            return False
+        current = getattr(node, "session_id", None)
+        return isinstance(current, str) and bool(current) and current != session_id
+
     async def _roll_up_stopped_totals(self, run: _TurnRun) -> None:
         """Roll up the usage of a stopped turn whose reply is stored.
 
@@ -1011,6 +1041,11 @@ class TurnHarness:
         rollup still running then (or a row whose commit is still under way)
         is left to finish on its own rather than dropped, so a reply that is
         in history is always in the totals too.
+
+        One exception: if the session was reset (same key, new
+        ``session_id``) while the store was stalled, the reply belongs to
+        the session that was reset away, so its tokens are not counted
+        into the new session's totals.
         """
         persistence, state, build_input = (
             run.reply_persistence,
@@ -1027,6 +1062,7 @@ class TurnHarness:
             return
         inp = build_input()
         session_key = run.request.session_key
+        session_id = run.session_id
 
         async def roll_up() -> None:
             if not await persistence.confirmed():
@@ -1034,6 +1070,13 @@ class TurnHarness:
                 # waiting failed after all: the row is not there to count.
                 log.error(
                     "turn_runner.kept_reply_not_stored",
+                    session_key=session_key,
+                    message_id=persistence.message_id,
+                )
+                return
+            if session_id is not None and await self._session_id_changed(session_key, session_id):
+                log.info(
+                    "turn_runner.stopped_totals_skipped_after_reset",
                     session_key=session_key,
                     message_id=persistence.message_id,
                 )
