@@ -176,7 +176,7 @@ from agentos.session.keys import (
     is_subagent_key,
     normalize_agent_id,
 )
-from agentos.session.manager import TranscriptSnapshot
+from agentos.session.manager import SessionChangedError, TranscriptSnapshot
 from agentos.session.terminal_reply import build_terminal_reply, sanitize_agent_error
 from agentos.tools import agent_browser
 from agentos.tools.types import CallerKind, InteractionMode, ToolContext
@@ -3126,22 +3126,43 @@ class TurnRunner:
             # Persist the last actual model into usage metadata only.
             # Writing it to session.model would pin future turns and
             # silently bypass agentos-router routing.
-            await session_manager.update(
-                session_key,
-                input_tokens=next_input_tokens,
-                output_tokens=next_output_tokens,
-                total_tokens=next_total_tokens,
-                total_tokens_fresh=True,
-                estimated_cost_usd=next_estimated_cost,
-                total_cost_usd=next_total_cost,
-                billed_cost_usd=next_billed_cost,
-                estimated_cost_component_usd=next_estimated_component,
-                cost_source=next_cost_source,
-                missing_cost_entries=next_missing_entries,
-                cache_read=next_cache_read,
-                cache_write=next_cache_write,
-                model_override=next_model_override,
+            # The identity check above is not enough on its own: a reset
+            # that does not take the session write lock can land between
+            # that read and this write, and the totals computed for the
+            # old session would be put into the new one. Naming the
+            # expected session makes the write itself decline then.
+            # Passed only when given, so a manager written before it keeps
+            # working.
+            expected: dict[str, Any] = (
+                {} if expected_session_id is None else {"expected_session_id": expected_session_id}
             )
+            try:
+                await session_manager.update(
+                    session_key,
+                    **expected,
+                    input_tokens=next_input_tokens,
+                    output_tokens=next_output_tokens,
+                    total_tokens=next_total_tokens,
+                    total_tokens_fresh=True,
+                    estimated_cost_usd=next_estimated_cost,
+                    total_cost_usd=next_total_cost,
+                    billed_cost_usd=next_billed_cost,
+                    estimated_cost_component_usd=next_estimated_component,
+                    cost_source=next_cost_source,
+                    missing_cost_entries=next_missing_entries,
+                    cache_read=next_cache_read,
+                    cache_write=next_cache_write,
+                    model_override=next_model_override,
+                )
+            except SessionChangedError:
+                # Reset between the read above and the write: the new
+                # session counts from zero (see the check above).
+                log.info(
+                    "turn_runner.session_usage_rollup_skipped",
+                    session_key=session_key,
+                    reason="session_changed",
+                )
+                return None
         return CostRollupResult(
             input_tokens=next_input_tokens,
             output_tokens=next_output_tokens,

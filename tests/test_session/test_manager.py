@@ -10,7 +10,7 @@ import pytest
 import pytest_asyncio
 
 from agentos.session.compaction import CompactionConfig
-from agentos.session.manager import SessionManager
+from agentos.session.manager import SessionChangedError, SessionManager
 from agentos.session.models import (
     SessionContextState,
     SessionIntent,
@@ -294,6 +294,34 @@ async def test_update_fields(manager):
     updated = await manager.update("agent:main:main", model="claude-opus-4-6", channel="telegram")
     assert updated.model == "claude-opus-4-6"
     assert updated.channel == "telegram"
+
+
+@pytest.mark.asyncio
+async def test_update_for_a_reset_away_session_writes_nothing(manager):
+    """Values computed for the session a reset replaced stay out of the new one.
+
+    A stopped turn's totals roll-up reads the session, the key is reset
+    (new ``session_id``, zeroed totals), and only then does the roll-up
+    write: naming the session it read makes the write itself decline.
+    """
+    key = "agent:main:main"
+    old = await manager.create(key)
+    reset, rotated = await manager.apply_intent(key, SessionIntent.RESET_SAME_KEY)
+    assert rotated and reset.session_id != old.session_id
+
+    with pytest.raises(SessionChangedError):
+        await manager.update(
+            key, expected_session_id=old.session_id, input_tokens=40, output_tokens=6
+        )
+    node = await manager.get_session(key)
+    assert node.session_id == reset.session_id
+    assert (node.input_tokens or 0, node.output_tokens or 0) == (0, 0)
+
+    # The session the caller actually read still takes the write.
+    updated = await manager.update(
+        key, expected_session_id=reset.session_id, input_tokens=40, output_tokens=6
+    )
+    assert (updated.input_tokens, updated.output_tokens) == (40, 6)
 
 
 @pytest.mark.asyncio
