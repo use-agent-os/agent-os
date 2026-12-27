@@ -223,7 +223,7 @@ export function GitHubPage() {
   const open = search.get('ticket')
 
   useWorkLive(visible)
-  const status = useWorkStatus(visible)
+  const status = useWorkStatus()
   const tickets = useAllTickets(show)
   const events = useEvents(null, RECENT)
   const now = useNow(TICK_MS, visible)

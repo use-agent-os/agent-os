@@ -29,7 +29,7 @@ export const WORK_KEYS: Record<Part, readonly string[]> = {
 /** A coded answer (refused, not available) does not change by asking again. */
 const retry = (count: number, error: unknown) => !errorCode(error) && count < 1
 
-export function useWorkStatus(visible: boolean) {
+export function useWorkStatus() {
   const rpc = useRpc()
   return useQuery({
     queryKey: WORK_KEYS.source,
@@ -37,8 +37,8 @@ export function useWorkStatus(visible: boolean) {
       await rpc.waitForConnection()
       return rpc.call<WorkStatusResult>('work.status')
     },
-    refetchInterval: (query) =>
-      visible ? statusDelay(query.state.data, query.state.dataUpdatedAt) : false,
+    refetchInterval: (query) => statusDelay(query.state.data, query.state.dataUpdatedAt),
+    refetchIntervalInBackground: false,
     staleTime: 0,
     refetchOnWindowFocus: false,
     retry,

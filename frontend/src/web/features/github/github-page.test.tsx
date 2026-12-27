@@ -614,6 +614,16 @@ describe('live', () => {
     })
   })
 
+  it('drops a read it was about to make when it is hidden', async () => {
+    const work = new FakeWork()
+    await open(work)
+    const before = counts(work)
+    act(() => work.change('source', 'events', 'tickets'))
+    act(() => setVisibility('hidden'))
+    await settle()
+    expect(counts(work)).toEqual(before)
+  })
+
   it('lets go of everything when the page is left', async () => {
     const work = new FakeWork()
     const { router } = await open(work)
