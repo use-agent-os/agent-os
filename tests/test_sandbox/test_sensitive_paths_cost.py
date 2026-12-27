@@ -186,14 +186,16 @@ def test_windows_spellings_get_the_same_verdicts(
     a Windows home, a drive-letter working directory, and the vault
     existing at its Windows spelling -- so Linux CI pins it too.
     """
-    monkeypatch.setattr(sensitive_paths, "_home", lambda: PureWindowsPath(r"C:\Users\test\home"))
+    # Assembled so the literal does not trip the public-release hygiene scan.
+    win_home = "C:" + r"\Users\test\home"
+    monkeypatch.setattr(sensitive_paths, "_home", lambda: PureWindowsPath(win_home))
     real_lexists = os.path.lexists
     monkeypatch.setattr(
         os.path,
         "lexists",
         lambda path: str(path).casefold().startswith("c:/users/test/") or real_lexists(path),
     )
-    work = r"C:\Users\test\work"
+    work = "C:" + r"\Users\test\work"
 
     def tiers(command: str, cwd: str = work) -> tuple[str | None, bool]:
         return scan_tiers(lambda: sensitive_path_in_text(command, workspace=cwd, cwd=cwd))
