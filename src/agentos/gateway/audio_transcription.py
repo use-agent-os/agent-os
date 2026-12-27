@@ -8,6 +8,7 @@ Two providers can serve it. The AgentOS speech service is used whenever
 from __future__ import annotations
 
 import secrets
+import time
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -137,6 +138,7 @@ def register_audio_transcription_routes(
         if resolve_http_auth(config, request) is None:
             return _unauthorized()
 
+        started = time.monotonic()
         # Read once: the key decides the provider for the whole request.
         agentos_key = agentos_api_key()
         if not agentos_key and not getattr(config.audio, "enabled", False):
@@ -201,6 +203,7 @@ def register_audio_transcription_routes(
             language_code_value = form.get("language_code")
             language_code = language_code_value if isinstance(language_code_value, str) else None
 
+            provider_started = time.monotonic()
             try:
                 if agentos_key:
                     result = await agentos_provider_factory(agentos_key).transcribe_audio(
@@ -258,6 +261,17 @@ def register_audio_transcription_routes(
                     status_code=502,
                 )
 
+            # Sizes and durations only: where a slow transcription spent its
+            # time, the upload to this gateway or the provider.
+            finished = time.monotonic()
+            log.info(
+                "audio.transcribed",
+                provider=result.provider,
+                bytes=len(payload),
+                upload_ms=round((provider_started - started) * 1000),
+                provider_ms=round((finished - provider_started) * 1000),
+                total_ms=round((finished - started) * 1000),
+            )
             response: dict[str, Any] = {
                 "text": result.text,
                 "provider": result.provider,
