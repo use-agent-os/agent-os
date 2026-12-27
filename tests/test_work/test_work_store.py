@@ -349,6 +349,53 @@ async def test_pages_walk_the_whole_list_once(store, policy, comment) -> None:
     assert [row["event_id"] for row in rows] == ["github:comment:3"]
 
 
+async def test_one_stage_is_paged_like_the_whole_list(store, policy, comment) -> None:
+    await _page(store, policy, [comment(n, number=n) for n in range(1, 10)])
+    for n in (2, 5, 6, 9):
+        await store.stop(f"t{n}", by="operator", now_ms=n)
+    seen: list[str] = []
+    before = None
+    while rows := await store.tickets(limit=3, before=before, stage="stopped"):
+        seen += [row["ticket_id"] for row in rows]
+        before = (rows[-1]["created_at_ms"], rows[-1]["row_id"])
+    assert seen == ["t9", "t6", "t5", "t2"]
+    assert [r["ticket_id"] for r in await store.tickets(limit=2, stage="queued")] == ["t8", "t7"]
+    assert await store.tickets(limit=5, stage="needs_you") == []
+
+
+async def test_one_stage_costs_its_page_among_many_other_tickets(store, storage) -> None:
+    """The statement that ran, on a table where the stage asked for is rare."""
+    async with storage.transaction() as conn:
+        await conn.executemany(
+            "INSERT INTO work_tickets (ticket_id, source, thread_key, repo, number, stage, "
+            "origin_event_id, agent_id, session_key, created_at_ms, updated_at_ms, ended_at_ms) "
+            "VALUES (?, 'github', ?, 'acme/site', ?, ?, ?, 'a', 's', ?, ?, ?)",
+            [
+                (f"m{n}", f"k{n}", n, "needs_you" if n % 1000 == 7 else "stopped", f"e{n}", n, n, n)
+                for n in range(5_000)
+            ],
+        )
+        await conn.execute("ANALYZE")
+    ran: list[tuple[str, tuple[Any, ...]]] = []
+    real = store._rows
+
+    async def _spy(sql: str, params: Any = ()) -> Any:
+        ran.append((sql, tuple(params)))
+        return await real(sql, params)
+
+    store._rows = _spy
+    first = await store.tickets(limit=2, stage="needs_you")
+    last = (first[-1]["created_at_ms"], first[-1]["row_id"])
+    second = await store.tickets(limit=2, before=last, stage="needs_you")
+    assert [r["number"] for r in first + second] == [4007, 3007, 2007, 1007]
+    for sql, params in ran:
+        async with storage.conn.execute(f"EXPLAIN QUERY PLAN {sql}", params) as cur:
+            (step,) = [row[3] for row in await cur.fetchall()]
+        assert step.startswith("SEARCH work_tickets USING INDEX idx_work_tickets_stage_created"), (
+            step
+        )
+
+
 async def test_every_read_uses_an_index(store, storage, policy, comment) -> None:
     """EXPLAIN of the statements the store really ran, not of copies of them."""
     await _page(store, policy, [comment(n, number=n) for n in range(1, 5)])

@@ -18,6 +18,7 @@ from agentos.gateway.rpc.registry import (
     RpcUnavailableError,
     get_dispatcher,
 )
+from agentos.work.model import STAGES
 
 _d = get_dispatcher()
 
@@ -84,6 +85,13 @@ def _ticket_id(params: dict[str, Any]) -> str | None:
     return value
 
 
+def _stage(params: dict[str, Any]) -> str | None:
+    value = params.get("stage")
+    if value is not None and (not isinstance(value, str) or value not in STAGES):
+        raise RpcHandlerError("INVALID_PARAMS", f"params.stage is one of: {', '.join(STAGES)}")
+    return value
+
+
 def _next(rows: list[dict[str, Any]], limit: int, column: str) -> str | None:
     """The cursor after a full page; ``None`` once there is nothing more."""
     if len(rows) <= limit:
@@ -144,11 +152,13 @@ async def _handle_work_status(params: dict | None, ctx: RpcContext) -> dict[str,
 
 @_d.method("work.tickets")
 async def _handle_work_tickets(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
-    """Tickets, newest first (``limit`` 1 to 100, default 50)."""
+    """Tickets, newest first (``limit`` 1 to 100, default 50); of one ``stage`` when given."""
     _refuse_agent(ctx)
     params = params if isinstance(params, dict) else {}
     limit = _limit(params)
-    rows = await _service().store.tickets(limit=limit + 1, before=_cursor(params))
+    rows = await _service().store.tickets(
+        limit=limit + 1, before=_cursor(params), stage=_stage(params)
+    )
     return {
         "tickets": [_ticket(row) for row in rows[:limit]],
         "nextCursor": _next(rows, limit, "created_at_ms"),

@@ -661,6 +661,27 @@ async def test_pages_follow_the_cursor(gateway: Gateway) -> None:
     assert seen == [5, 4, 3, 2, 1] and cursor is None
 
 
+async def test_one_stage_of_the_list(gateway: Gateway) -> None:
+    for number in (1, 2, 3):
+        gateway.hub.say(number, ALICE, "@helper-bot hi")
+    await gateway.service.poll_once()
+    third = (await _call("work.tickets", {"limit": 1})).payload["tickets"][0]
+    await _call("work.stop", {"ticketId": third["ticketId"]})
+
+    async def _numbers(**params: Any) -> list[int]:
+        return [t["number"] for t in (await _call("work.tickets", params)).payload["tickets"]]
+
+    assert await _numbers(stage="stopped") == [3]
+    assert await _numbers(stage="queued") == [2, 1]
+    assert await _numbers(stage="needs_you") == []
+    assert await _numbers(stage=None) == [3, 2, 1]
+    page = (await _call("work.tickets", {"stage": "queued", "limit": 1})).payload
+    assert await _numbers(stage="queued", limit=1, cursor=page["nextCursor"]) == [1]
+    for wrong in ("Queued", "open", "", 3, ["queued"]):
+        answer = await _call("work.tickets", {"stage": wrong})
+        assert answer.error is not None and answer.error.code == "INVALID_PARAMS", wrong
+
+
 @pytest.mark.parametrize(
     "params", [{"limit": 0}, {"limit": 101}, {"limit": True}, {"cursor": "x"}, {"cursor": "1:-2"}]
 )

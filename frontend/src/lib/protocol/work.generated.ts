@@ -74,6 +74,7 @@ export type WorkTicket = {
 export type WorkTicketsParams = {
   limit?: number | null
   cursor?: string | null
+  stage?: 'queued' | 'running' | 'replying' | 'answered' | 'needs_you' | 'stopped' | null
 }
 
 export type WorkTicketsResult = {
