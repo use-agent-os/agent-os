@@ -49,6 +49,9 @@ PRUNE_EVERY = 1800
 #: Message id prefix of the row a running turn keeps of its own work.
 _PROGRESS_ROW = "turn-progress-"
 DEBOUNCE_S = 0.25
+#: The shutdown asks the loops to end this often and waits this long each time.
+CLOSE_TRIES = 2
+CLOSE_WAIT_S = 5.0
 
 MAX_CLONES = 3
 MAX_LISTED = 200
@@ -74,6 +77,9 @@ def blocked_reason(config: Any, *, which: Callable[[str], str | None] = shutil.w
         return "agent_missing"
     if _normalized(work.agent_id) == "main":
         return "agent_is_main"
+    if _normalized(work.agent_id) == "trading":
+        # Its prompt names the wallets and the limits.
+        return "agent_is_trading"
     agent = _agent_entry(config, work.agent_id)
     if agent is None or not agent.enabled:
         return "agent_unknown"
@@ -207,6 +213,10 @@ def ticket_tools_left(config: Any, agent_id: str) -> frozenset[str]:
 # ── the turn ─────────────────────────────────────────────────────────────────
 
 
+#: Why an answer must not be used: somebody's words may be in what the turn read.
+WRITTEN_INTO = "written_into"
+
+
 class RunSpoiledError(Exception):
     """The run saw something it must not, or ran on a setup that changed. Its answer is void."""
 
@@ -241,7 +251,7 @@ class _TurnText:
             self.whole = str(event.text or "")
         elif kind == "steering":
             # Somebody's message was put into the running turn.
-            self.spoiled = self.spoiled or "written_into"
+            self.spoiled = self.spoiled or WRITTEN_INTO
 
     def answer(self) -> str:
         from agentos.chat.display_text import strip_assistant_text
@@ -432,6 +442,10 @@ class WorkService:
         self._start_failed = False
         self._next_poll_ms: int | None = None
         self._last_hold: str | None = None
+        #: Whether tickets of an earlier setup were set aside already.
+        self._set_aside = False
+        #: Failures logged and not over yet: the loops meet them every few seconds.
+        self._logged: set[str] = set()
         #: GitHub asked to be left alone until then. For reads and posts alike.
         self._paused_until_ms = 0
         #: The ticket that runs now, and its task.
@@ -449,8 +463,9 @@ class WorkService:
                     return "restart_needed"
             reason = blocked_reason(self._config, which=self._which)
         except Exception:  # noqa: BLE001 - a check that cannot be made does not pass
-            log.warning("work.check_failed", exc_info=True)
+            self._log_once("work.check_failed")
             return "check_failed"
+        self._logged.discard("work.check_failed")
         return reason or ("safe_mode" if self._safe_mode_active() else None)
 
     def _gate(self) -> str | None:
@@ -462,6 +477,23 @@ class WorkService:
             self._changes("source")
         return hold
 
+    async def _ready(self) -> bool:
+        """Whether the setup holds. Asked before every read, every run and every post.
+
+        The first time it does, what belongs to an earlier setup is set aside.
+        """
+        if self._gate() is not None:
+            return False
+        if not self._set_aside:
+            await self.engine.set_aside()
+            self._set_aside = True
+        return True
+
+    def _log_once(self, event: str) -> None:
+        if event not in self._logged:
+            self._logged.add(event)
+            log.warning(event, exc_info=True)
+
     # ── loops ────────────────────────────────────────────────────────────────
 
     async def start(self) -> None:
@@ -469,7 +501,9 @@ class WorkService:
             return
         try:
             row = await self.store.source(SOURCE) or {}
-            self._paused_until_ms = int(row.get("paused_until_ms") or 0)
+            # Not longer than any pause can be: the clock may have been wrong.
+            latest = self._clock() + int(gh.MAX_LIMIT_PAUSE_S * 1000)
+            self._paused_until_ms = min(int(row.get("paused_until_ms") or 0), latest)
             await self.engine.recover()
             await self.outbox.recover()
         except Exception:
@@ -486,27 +520,44 @@ class WorkService:
         """Stop reading, running and posting. What is unfinished continues at the next start.
 
         A run under way is cancelled at once: waiting for it would hold the
-        shutdown up for an answer that is worked out again anyway.
+        shutdown up for an answer that is worked out again anyway. Nor does a
+        loop that cannot end, for example because the database is locked.
         """
-        tasks, self._tasks = self._tasks, []
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        left, self._tasks = set(self._tasks), []
+        for _ in range(CLOSE_TRIES):
+            if left:
+                for task in left:
+                    task.cancel()
+                _ended, left = await asyncio.wait(left, timeout=CLOSE_WAIT_S)
+        if left:
+            log.warning("work.close_timed_out", tasks=sorted(task.get_name() for task in left))
         self._changes.close()
+
+    @staticmethod
+    def _end_if_cancelled() -> None:
+        """End the loop that calls this once it was cancelled.
+
+        An error met while a step is cancelled takes the place of the
+        cancellation, and what handles errors would let the loop go on.
+        """
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise asyncio.CancelledError
 
     async def _poll_loop(self) -> None:
         while True:
             pause = await self.poll_once()
+            self._end_if_cancelled()
             self._next_poll_ms = self._clock() + int(pause * 1000)
             await asyncio.sleep(pause)
 
     async def poll_once(self) -> float:
         """One read of the source; the seconds to wait before the next one."""
-        if self._gate() is not None:
-            return self.poll_seconds
-        if (left := self._pause_left_s()) > 0:
-            return left
         try:
+            if not await self._ready():
+                return self.poll_seconds
+            if (left := self._pause_left_s()) > 0:
+                return left
             await self.engine.poll()
         except (gh.GitHubError, AccountMismatchError) as exc:
             await self._note_limit(exc)
@@ -538,13 +589,17 @@ class WorkService:
         pause_s = max(exc.pause_s or 0.0, gh.MIN_LIMIT_PAUSE_S)
         until = self._clock() + int(pause_s * 1000)
         self._paused_until_ms = max(self._paused_until_ms, until)
-        await self.store.set_source(
-            SOURCE, now_ms=self._clock(), paused_until_ms=self._paused_until_ms
-        )
+        try:
+            await self.store.set_source(
+                SOURCE, now_ms=self._clock(), paused_until_ms=self._paused_until_ms
+            )
+        except Exception:  # noqa: BLE001 - the pause holds all the same, until a restart
+            log.warning("work.pause_not_recorded", exc_info=True)
 
     async def _run_loop(self) -> None:
         while True:
             pause = await self.run_waiting()
+            self._end_if_cancelled()
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(pause):
                     await self._wake.wait()
@@ -553,9 +608,12 @@ class WorkService:
     async def run_waiting(self) -> float:
         """Run every waiting ticket, one after another; the seconds to wait before looking again."""
         try:
-            while self._runtime.admitting and self._gate() is None:
+            while self._runtime.admitting and await self._ready():
                 if not await self.engine.run_next():
                     break
+        except RunSpoiledError as exc:
+            log.info("work.run_thrown_away", reason=str(exc))
+            self._wake.clear()
         except Exception:  # noqa: BLE001 - the ticket keeps its state; look again later
             log.warning("work.run_failed", exc_info=True)
             # The attempt itself reported changes; they must not cut the pause short.
@@ -564,20 +622,21 @@ class WorkService:
 
     async def _post_loop(self) -> None:
         while True:
-            for _ in range(PRUNE_EVERY):
-                await self.post_waiting()
-                await asyncio.sleep(POST_CHECK_S)
             with contextlib.suppress(Exception):
                 await self.outbox.prune()
+            for _ in range(PRUNE_EVERY):
+                await self.post_waiting()
+                self._end_if_cancelled()
+                await asyncio.sleep(POST_CHECK_S)
 
     async def post_waiting(self) -> None:
         """Post what is due, while the setup holds and GitHub does not ask for a pause."""
-        if self._gate() is not None or self._pause_left_s() > 0:
-            return
         try:
-            await self.worker.run_once()
+            if await self._ready() and self._pause_left_s() <= 0:
+                await self.worker.run_once()
+            self._logged.discard("work.post_failed")
         except Exception:  # noqa: BLE001 - the rows stay; look again later
-            log.warning("work.post_failed", exc_info=True)
+            self._log_once("work.post_failed")
 
     def _on_change(self, reason: str) -> None:
         self._changes(reason)
@@ -608,6 +667,8 @@ class WorkService:
         envelope = build_work_route_envelope(
             ticket_id=ticket_id, session_key=session_key, agent_id=self.settings.agent_id
         )
+        if await self._sessions.get_session(session_key) is not None:
+            raise RunSpoiledError("session_exists")  # somebody else made it
         await self._sessions.get_or_create(
             session_key,
             agent_id=self.settings.agent_id,
@@ -626,7 +687,7 @@ class WorkService:
             rows = await self._sessions.read_recent_transcript(session_key, 50)
             own = (entry.message_id, _PROGRESS_ROW)
             if any(not str(row["message_id"]).startswith(own) for row in rows):
-                return "written_into"
+                return WRITTEN_INTO
             return None
 
         text = _TurnText(_check)
@@ -656,7 +717,12 @@ class WorkService:
             raise
         finally:
             self._running = None
-        if spoiled := text.spoiled or self.hold_reason():
+        spoiled = text.spoiled
+        failed = (AgentTaskStatus.FAILED, AgentTaskStatus.TIMEOUT, AgentTaskStatus.BLOCKED)
+        if spoiled == WRITTEN_INTO and record.status in failed:
+            # There is no answer to protect, and a turn that fails writes a row about it.
+            spoiled = None
+        if spoiled := spoiled or self.hold_reason():
             raise RunSpoiledError(spoiled)
         if record.status != AgentTaskStatus.SUCCEEDED:
             return RunResult(failed="run_failed")
@@ -668,8 +734,8 @@ class WorkService:
 
         if self._running is None or self._running[0] != ticket_id:
             return
-        ticket = await self.store.ticket(ticket_id)
         try:
+            ticket = await self.store.ticket(ticket_id)
             await abort_session_runs(
                 self._runtime,
                 ticket["session_key"] if ticket else "",

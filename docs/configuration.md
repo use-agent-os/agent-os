@@ -2224,7 +2224,7 @@ allowed_users = [{ id = 7654321, login = "alice" }]
 | --- | --- | --- |
 | `work.enabled` | `false` | Read the repository's comments and answer mentions. |
 | `work.accept_mode` | `observe` | A comment by an allowed person that does not mention the agent: `observe` records "would accept", `off` records nothing. Neither starts a run. |
-| `work.agent_id` | none | The agent that answers. `main` is refused, and so is an agent with skills: it needs `skills = []`. |
+| `work.agent_id` | none | The agent that answers. `main` and `trading` are refused, and so is an agent with skills: it needs `skills = []`. |
 | `work.max_runs_per_day` | `20` | Mentions accepted in any 24 hours, 1 to 500. More are refused with `daily_limit`. |
 | `work.github.repo` | none | The repository, as `owner/name`. |
 | `work.github.gh_config_dir` | none | `GH_CONFIG_DIR` for the agent account's own `gh` login. A folder under `~/.config/gh/`. |

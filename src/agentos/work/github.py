@@ -29,7 +29,8 @@ PAGE_SIZES = (100, 25, 5, 1)
 MAX_LOOKUP = 2_000
 #: Shortest pause after GitHub said the account is over its limit.
 MIN_LIMIT_PAUSE_S = 60.0
-_MAX_LIMIT_PAUSE_S = 24 * 60 * 60.0
+#: Longest one that is believed.
+MAX_LIMIT_PAUSE_S = 24 * 60 * 60.0
 
 TOO_LARGE = "answer_too_large"
 RATE_LIMITED = "rate_limited"
@@ -183,32 +184,37 @@ class GhProcess:
             )
         except OSError as exc:
             raise GitHubError("gh_not_runnable") from exc
+        pipes = [
+            asyncio.ensure_future(self._send(proc, stdin)),
+            asyncio.ensure_future(self._read(proc.stdout, self._max_output, strict=True)),
+            asyncio.ensure_future(self._read(proc.stderr, 64 * 1024, strict=False)),
+        ]
         try:
             async with asyncio.timeout(self._timeout_s):
-                _sent, stdout, stderr = await asyncio.gather(
-                    self._send(proc, stdin),
-                    self._read(proc.stdout, self._max_output, strict=True),
-                    self._read(proc.stderr, 64 * 1024, strict=False),
-                )
+                _sent, stdout, stderr = await asyncio.gather(*pipes)
                 code = await proc.wait()
         except TimeoutError as exc:
             raise GitHubError("timed_out") from exc
         finally:
-            if proc.returncode is None:
-                await self._end(proc)
-        return GhResult(code, stdout, stderr)
+            if proc.returncode is None or not all(pipe.done() for pipe in pipes):
+                await self._end(proc, pipes)
+        return GhResult(code, stdout or b"", stderr or b"")
 
     @staticmethod
-    async def _end(proc: asyncio.subprocess.Process) -> None:
+    async def _end(proc: asyncio.subprocess.Process, pipes: Sequence[asyncio.Future[Any]]) -> None:
         """Kill *proc* and wait for it, but never for ever.
 
         Its pipes are read to the end first: while one still holds output that
-        nobody reads, ``wait()`` does not return.
+        nobody reads, ``wait()`` does not return. Whoever of *pipes* still
+        reads one is ended before that, as a stream has one reader at a time.
         """
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
+        for pipe in pipes:
+            pipe.cancel()
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(END_TIMEOUT_S):
+                await asyncio.gather(*pipes, return_exceptions=True)
                 for stream in (proc.stdout, proc.stderr):
                     while stream is not None and await stream.read(65_536):
                         pass
@@ -295,7 +301,11 @@ class GitHub:
     async def find_reply(
         self, number: int, marker: str, *, since: str, account_id: int
     ) -> Posted | None:
-        """The account's own comment that carries *marker*, if it was posted."""
+        """The account's own comment that starts with *marker*, if it was posted.
+
+        Only at its very start, where every reply has its own: an answer may
+        quote a marker further down.
+        """
         path = f"repos/{self.repo}/issues/{int(number)}/comments"
         sizes = iter(PAGE_SIZES)
         size, page = next(sizes), 1
@@ -311,7 +321,8 @@ class GitHub:
                 continue
             for item in data:
                 posted = _posted(item)
-                if posted.author_id == account_id and marker in str(item.get("body") or ""):
+                body = str(item.get("body") or "")
+                if posted.author_id == account_id and body.startswith(marker):
                     return posted
             if len(data) < size:
                 return None
@@ -366,7 +377,7 @@ class _Answer:
             with contextlib.suppress(KeyError, ValueError):
                 reset = float(self.headers["x-ratelimit-reset"])
                 wait = reset - datetime.now(UTC).timestamp()
-        return min(max(wait, MIN_LIMIT_PAUSE_S), _MAX_LIMIT_PAUSE_S)
+        return min(max(wait, MIN_LIMIT_PAUSE_S), MAX_LIMIT_PAUSE_S)
 
     def failure(self) -> GitHubError:
         status = self.status

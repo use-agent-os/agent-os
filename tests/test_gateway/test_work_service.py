@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import sys
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -34,9 +35,11 @@ from agentos.gateway.config import GatewayConfig
 from agentos.gateway.routing import SourceKind, tool_context_from_envelope
 from agentos.gateway.rpc import RpcContext, get_dispatcher
 from agentos.gateway.task_runtime import TaskRuntime
+from agentos.gateway.work_store import session_key_for
 from agentos.gateway.work_wiring import WorkService, blocked_reason, clone_listing
 from agentos.session.manager import SessionManager
 from agentos.session.storage import SessionStorage
+from agentos.work.github import RATE_LIMITED, GitHubError
 from agentos.work.model import TICKET_TOOLS
 from tests.fakes.fake_github import FakeGitHub
 
@@ -119,6 +122,7 @@ CLAUDE_ARGS = {"claude_cli": {"extra_args": ["--tools", "default"]}}
         ({"workspace_strict": False}, "workspace_not_strict"),
         ({"workspace_strict": True}, None),
         ({"github": {"repo": None}}, "repo_missing"),
+        ({"agent": {"id": "trading"}, "work": {"agent_id": "Trading"}}, "agent_is_trading"),
         ({"github": {"gh_config_dir": None}}, "gh_config_dir_missing"),
         ({"github": {"gh_config_dir": "/no/such/folder"}}, "gh_config_dir_not_found"),
         ({"github": {"gh_config_dir": str(Path(__file__).parent)}}, "gh_config_dir_not_protected"),
@@ -165,8 +169,10 @@ def test_codex_in_a_router_tier_counts(tmp_path: Path) -> None:
     config = _config(tmp_path)
     config.agentos_router.enabled = True
     assert blocked_reason(config, which=_which) is None
-    config.agentos_router.tiers["c1"]["provider"] = "codex_cli"
-    assert blocked_reason(config, which=_which) == "provider_has_own_tools"
+    # The runtime takes the name in any letters and with spaces around it.
+    for name in ("codex_cli", " Codex_CLI "):
+        config.agentos_router.tiers["c1"]["provider"] = name
+        assert blocked_reason(config, which=_which) == "provider_has_own_tools"
     config.agentos_router.enabled = False
     assert blocked_reason(config, which=_which) is None
 
@@ -1297,10 +1303,365 @@ async def test_a_failed_start_is_reported(
     async def _boom(**_kwargs: Any) -> Any:
         raise RuntimeError("database is locked")
 
-    monkeypatch.setattr(gateway.service.store, "retire", _boom)
+    monkeypatch.setattr(gateway.service.store, "recover_interrupted", _boom)
     await sent()
     gateway.frames.clear()
     with pytest.raises(RuntimeError):
         await gateway.service.start()
     await sent()
     assert gateway.frames == [("work.changed", {"reasons": ["source"]})]
+
+
+# ── the shutdown always ends ─────────────────────────────────────────────────
+
+
+class _Log:
+    """Stands in for the module's log: ``(event, whether with a traceback)``."""
+
+    def __init__(self) -> None:
+        self.lines: list[tuple[str, bool]] = []
+
+    def _line(self, event: str, *, exc_info: Any = False, **_fields: Any) -> None:
+        self.lines.append((event, bool(exc_info)))
+
+    debug = info = warning = _line
+
+
+@pytest.fixture
+def logged(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, bool]]:
+    log = _Log()
+    monkeypatch.setattr(work_wiring, "log", log)
+    return log.lines
+
+
+async def _locked(*_args: Any, **_kwargs: Any) -> Any:
+    raise sqlite3.OperationalError("database is locked")
+
+
+async def _with_a_run(gateway: Gateway) -> list[int]:
+    """The loops are going and a turn is under way; how many were started since."""
+    began: list[int] = []
+
+    async def _hang() -> None:
+        began.append(1)
+        await asyncio.Event().wait()
+
+    gateway.during = _hang
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    await gateway.service.start()
+    async with asyncio.timeout(10):
+        while not began:
+            await asyncio.sleep(0.001)
+    return began
+
+
+async def _closes(gateway: Gateway) -> bool:
+    """Whether ``close()`` returns and leaves no loop behind."""
+    loops = list(gateway.service._tasks)
+    assert len(loops) == 3
+    async with asyncio.timeout(10):
+        await gateway.service.close()
+    return all(task.done() for task in loops)
+
+
+@pytest.mark.parametrize("fails", ["putting the run back", "looking the ticket up"])
+async def test_an_error_while_a_run_is_put_back_does_not_hold_the_shutdown(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    began = await _with_a_run(gateway)
+    method = "release_run" if fails == "putting the run back" else "ticket"
+    with monkeypatch.context() as broken:
+        broken.setattr(gateway.service.store, method, _locked)
+        # The first cancellation has to do: a second one would hide the fault.
+        broken.setattr(work_wiring, "CLOSE_WAIT_S", 60.0)
+        assert await _closes(gateway)
+    assert began == [1]  # nor did it start the ticket again
+
+
+async def test_an_error_while_a_reply_is_put_back_does_not_hold_the_shutdown(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    await gateway.service.poll_once()
+    await gateway.service.run_waiting()
+    posting = asyncio.Event()
+
+    async def _hang() -> Any:
+        posting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(gateway.service.engine, "_account", _hang)
+    monkeypatch.setattr(gateway.service.engine, "poll", _nothing)
+    await gateway.service.start()
+    await asyncio.wait_for(posting.wait(), 10)
+    monkeypatch.setattr(gateway.service.outbox, "release", _locked)
+    monkeypatch.setattr(work_wiring, "CLOSE_WAIT_S", 60.0)
+    assert await _closes(gateway)
+
+
+async def test_a_locked_database_does_not_hold_the_shutdown(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another process holds the write lock for longer than the shutdown may take."""
+    monkeypatch.setattr(work_wiring, "CLOSE_WAIT_S", 0.2)
+    began = await _with_a_run(gateway)
+    loops = list(gateway.service._tasks)
+    other = sqlite3.connect(gateway.path, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    try:
+        started = asyncio.get_running_loop().time()
+        await gateway.service.close()
+        assert asyncio.get_running_loop().time() - started < 3
+    finally:
+        other.execute("ROLLBACK")
+        other.close()
+    # A loop that still waited for the lock ends as soon as it has an answer.
+    async with asyncio.timeout(10):
+        await asyncio.gather(*loops, return_exceptions=True)
+    assert began == [1]
+
+
+async def test_a_loop_that_does_not_end_is_left_behind(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch, logged: list[tuple[str, bool]]
+) -> None:
+    monkeypatch.setattr(work_wiring, "CLOSE_WAIT_S", 0.01)
+    asked = 0
+    free = asyncio.Event()
+
+    async def _stubborn() -> None:
+        nonlocal asked
+        while not free.is_set():
+            try:
+                await free.wait()
+            except asyncio.CancelledError:
+                asked += 1
+
+    task = asyncio.create_task(_stubborn(), name="work-run")
+    gateway.service._tasks = [task]
+    await asyncio.sleep(0)
+    try:
+        async with asyncio.timeout(5):
+            await gateway.service.close()
+        assert asked == work_wiring.CLOSE_TRIES and ("work.close_timed_out", False) in logged
+    finally:
+        free.set()
+        await task
+
+
+# ── a mistake in the config loses nothing ────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "mistake",
+    [
+        {"work": {"agent_id": "helpr"}},
+        {"work": {"agent_id": None}},
+        {"github": {"repo": "acme/sit"}},
+        {"github": {"repo": None}},
+    ],
+    ids=["wrong agent", "no agent", "wrong repository", "no repository"],
+)
+async def test_a_mistake_that_is_corrected_loses_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mistake: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(work_wiring, "POST_CHECK_S", 0.001)
+    hub, path = FakeGitHub(), tmp_path / "sessions.db"
+    first = await Gateway(_config(tmp_path), hub, path).open()
+    await first.settle()
+    hub.say(7, ALICE, "@helper-bot answered before")
+    await first.settle()
+    hub.say(8, ALICE, "@helper-bot saved, not posted")
+    await first.service.poll_once()
+    await first.service.run_waiting()
+    hub.say(9, ALICE, "@helper-bot still waiting")
+    await first.service.poll_once()
+    await first.close()
+
+    wrong = await Gateway(_config(tmp_path, **mistake), hub, path, starts=False).open()
+    calls = len(hub.calls)
+    await wrong.service.start()
+    for _ in range(100):
+        await asyncio.sleep(0.001)
+    assert wrong.messages == [] and wrong.replies(8) == wrong.replies(9) == []
+    assert not any("POST" in args for args, _body in hub.calls[calls:])
+    assert {t["ended_at_ms"] for t in await wrong.tickets()} == {None}
+    await wrong.close()
+
+    hub.tick(3600)
+    right = await Gateway(_config(tmp_path), hub, path, starts=False).open()
+    await right.service.start()
+    async with asyncio.timeout(10):
+        while not (right.replies(8) and right.replies(9)):
+            await asyncio.sleep(0.001)
+    assert [len(right.replies(n)) for n in (7, 8, 9)] == [1, 1, 1]
+    hub.say(7, ALICE, "@helper-bot and again")
+    await right.service.poll_once()
+    assert len(await right.tickets()) == 3  # the old thread still has its ticket
+
+
+# ── what the loops meet for hours ────────────────────────────────────────────
+
+
+async def test_a_limit_that_cannot_be_written_down_holds_all_the_same(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway.hub.before = lambda _args: LIMITED
+    monkeypatch.setattr(gateway.service.store, "set_source", _locked)
+    assert await gateway.service.poll_once() == 600.0
+    status = await gateway.service.status()
+    assert (status["state"], status["failures"]) == ("failing", 1)
+
+
+async def test_a_shorter_pause_does_not_replace_a_longer_one(gateway: Gateway) -> None:
+    for pause_s in (600.0, 60.0):
+        await gateway.service._note_limit(GitHubError(RATE_LIMITED, pause_s=pause_s))
+    assert gateway.service._pause_left_s() == 600.0
+
+
+async def test_a_pause_from_a_wrong_clock_is_not_believed(gateway: Gateway) -> None:
+    now = gateway.hub.now_ms()
+    await gateway.service.store.set_source("github", now_ms=now, paused_until_ms=now * 2)
+    gateway.service._poll_loop = _nothing  # type: ignore[method-assign]
+    await gateway.service.start()
+    assert await gateway.service.poll_once() == 24 * 3600.0
+
+
+async def test_a_check_or_a_post_that_keeps_failing_is_logged_once(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch, logged: list[tuple[str, bool]]
+) -> None:
+    def _broken(_name: str) -> str:
+        raise OSError("PATH cannot be read")
+
+    for _ in range(2):  # again, once it was over in between
+        gateway.service._which = _broken
+        for _ in range(5):
+            await gateway.service.post_waiting()
+        gateway.service._which = _which
+        await gateway.service.post_waiting()
+    assert logged.count(("work.check_failed", True)) == 2
+
+    logged.clear()
+    monkeypatch.setattr(gateway.service.worker, "run_once", _locked)
+    for _ in range(5):
+        await gateway.service.post_waiting()
+    assert logged == [("work.post_failed", True)]
+
+
+async def test_start_takes_back_a_reply_a_dead_process_was_posting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At once, not when that process's hold on it runs out."""
+    monkeypatch.setattr(work_wiring, "POST_CHECK_S", 0.001)
+    hub, path = FakeGitHub(), tmp_path / "s.db"
+    first = await Gateway(_config(tmp_path), hub, path).open()
+    await first.settle()
+    hub.say(7, ALICE, "@helper-bot hi")
+    await first.service.poll_once()
+    await first.service.run_waiting()
+    first.service.outbox._owner = "a process that died"
+    (row,) = await first.service.outbox.due()
+    assert await first.service.outbox.take(row)
+    await first.close()
+    second = await Gateway(_config(tmp_path), hub, path, starts=False).open()
+    await second.service.start()
+    async with asyncio.timeout(10):
+        while not second.replies():
+            await asyncio.sleep(0.001)
+
+
+async def test_finished_deliveries_are_cleared_at_the_start(tmp_path: Path) -> None:
+    hub, path = FakeGitHub(), tmp_path / "s.db"
+    first = await Gateway(_config(tmp_path), hub, path).open()
+    await first.settle()
+    hub.say(7, ALICE, "@helper-bot hi")
+    await first.settle()
+    (ticket,) = await first.tickets()
+    delivery = f"work:{ticket['ticket_id']}:1"
+    assert await first.service.outbox.get(delivery) is not None
+    await first.close()
+    hub.tick(8 * 24 * 3600)
+    second = await Gateway(_config(tmp_path), hub, path, starts=False).open()
+    await second.service.start()
+    async with asyncio.timeout(10):
+        while await second.service.outbox.get(delivery) is not None:
+            await asyncio.sleep(0.001)
+
+
+# ── when a run's answer is void ──────────────────────────────────────────────
+
+
+async def _void(gateway: Gateway) -> None:
+    """One request is run, and nothing of its answer is kept."""
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    await gateway.service.poll_once()
+    await gateway.service.run_waiting()
+    (ticket,) = await gateway.tickets()
+    assert ticket["answer_text"] is None and len(gateway.messages) == 1
+
+
+async def test_a_session_that_cannot_be_checked_voids_the_run(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch, logged: list[tuple[str, bool]]
+) -> None:
+    monkeypatch.setattr(gateway.sessions, "read_recent_transcript", _locked)
+    await _void(gateway)
+    # One line, no traceback: it was thrown away on purpose.
+    assert [line for line in logged if line[0].startswith("work.run")] == [
+        ("work.run_thrown_away", False)
+    ]
+
+
+async def _someone_writes(gateway: Gateway, **fields: Any) -> None:
+    (ticket,) = await gateway.tickets()
+    await gateway.sessions.append_message(
+        ticket["session_key"], role="user", content="somebody's words", **fields
+    )
+
+
+@pytest.mark.parametrize("ends_with", ["all at once", "a tool call, then all at once"])
+async def test_a_model_that_streams_no_text_is_checked_too(
+    gateway: Gateway, ends_with: str
+) -> None:
+    gateway.during = lambda: _someone_writes(gateway)
+    gateway.say = [DoneEvent(text="An answer that was not streamed in parts at all.")]
+    if ends_with != "all at once":
+        gateway.say.insert(0, ToolUseStartEvent(tool_name="list_dir"))
+    await _void(gateway)
+
+
+async def test_a_message_before_the_newest_row_is_seen_too(gateway: Gateway) -> None:
+    async def _then_the_turn_keeps_its_progress() -> None:
+        await _someone_writes(gateway)
+        await _someone_writes(gateway, message_id="turn-progress-1")
+
+    gateway.during = _then_the_turn_keeps_its_progress
+    await _void(gateway)
+
+
+async def test_a_change_after_the_first_words_voids_the_run_too(gateway: Gateway) -> None:
+    async def _change() -> None:
+        gateway.config.workspace_strict = False
+
+    gateway.say = ["It is in ", _change, "src/config.py."]
+    await _void(gateway)
+
+
+async def test_a_session_somebody_else_made_is_not_used(gateway: Gateway) -> None:
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    await gateway.service.poll_once()
+    (ticket,) = await gateway.tickets()
+    key = session_key_for("helper", "acme/site", 7, ticket["ticket_id"], 1)
+    await gateway.sessions.get_or_create(key, agent_id="helper")
+    await gateway.service.run_waiting()
+    assert gateway.messages == []
+    await gateway.settle()
+    assert len(gateway.messages) == 1 and len(gateway.replies()) == 1
+
+
+async def test_a_reply_is_still_owed_when_its_session_is_deleted(gateway: Gateway) -> None:
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    await gateway.service.poll_once()
+    await gateway.service.run_waiting()
+    (ticket,) = await gateway.tickets()
+    await gateway.sessions.delete(ticket["session_key"])
+    await gateway.settle()
+    assert len(gateway.replies()) == 1

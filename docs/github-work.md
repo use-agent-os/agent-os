@@ -18,7 +18,8 @@ For scheduled reports about a repository, see [Scheduling](scheduling.md).
 
 You need the [GitHub CLI](https://cli.github.com/) (`gh`) on the gateway's
 machine and a **GitHub account for the agent**. Not your own: the agent never
-reads its own account's comments, so it could not hear you.
+reads its own account's comments, so it could not hear you. It needs no write
+access to the repository, and is better without: reading is enough to comment.
 
 1. **Sign the account in, in a folder of its own** under `~/.config/gh/`.
    Agents' tools are kept out of that place, so another one is refused:
@@ -128,10 +129,16 @@ issue's description or anybody else's comments. All of it is marked as
 untrusted text. Nothing written on GitHub can change a setting, answer an
 approval or raise a permission.
 
+Comments and replies are shown as they were stored. **Deleting or editing one
+on GitHub changes nothing for later runs.** To make the agent forget, stop the
+ticket: the next one in that thread starts without anything from before. The
+text itself stays in the gateway's database.
+
 Every run has a new session of its own. Nothing said in an earlier one, by you
 or by another agent, reaches the next. If somebody writes into the session early
 enough for the run to read it, or steers the run, its answer is thrown away and
-the ticket runs again.
+the ticket runs again. A message that was taken back before the model answered
+is not noticed.
 
 Runs go one at a time. One may take 10 minutes, and waiting for a free turn
 slot counts.
@@ -140,6 +147,8 @@ slot counts.
 
 One comment per run, at most 8,000 characters. Before it is posted:
 
+- hidden text is taken out, and so are characters that show nothing and could
+  split a word,
 - credentials the redactor recognises are masked,
 - the agent's workspace folder and your home folder are replaced,
 - `@names`, `/commands`, and references to threads and commits in other
@@ -174,7 +183,7 @@ opens a new ticket.
 
 An answer that is saved but could not be posted yet, for example because you
 turned GitHub work off, is posted once the setup holds again. Stop its ticket
-if you do not want that.
+if you do not want that. After 7 days it is given up (`reply_not_sent`).
 
 | Stage | Meaning |
 | --- | --- |
@@ -185,7 +194,9 @@ if you do not want that.
 | `needs_you` | No reply was posted, see the reason below |
 | `stopped` | You ended it. With the reason `agent_changed`: the config names another agent now. A new mention opens a new ticket for that agent |
 
-While a ticket is `replying`, its reason is the error of the last attempt.
+While a ticket is `replying`, its reason is the error of the last attempt. A
+`queued` or `replying` ticket with the reason `repository_changed` waits: the
+config names another repository now. It goes on when its own is back.
 
 | Reason on `needs_you` | Meaning |
 | --- | --- |
@@ -196,17 +207,17 @@ While a ticket is `replying`, its reason is the error of the last attempt.
 | `reply_not_sent` | The reply could not be posted for 7 days |
 | `reply_thread_locked`, `reply_thread_moved`, `reply_not_found`, `reply_rejected` | GitHub refused the reply for good |
 | `posted_as_other_account` | `gh` was signed in as somebody else at the moment of posting. The reply is at `replyUrl`: look at it |
-| `repository_changed` | The config names another repository now |
 
-A new mention in the thread starts another run, except after
-`repository_changed`: that repository is not read any more. An ordinary restart
-cancels a run at once and starts it again; that does not count as a lost run.
+A new mention in the thread starts another run. An ordinary restart cancels a
+run at once and starts it again; that does not count as a lost run.
 
 ## When it does not start
 
 `work.status` names one reason, and the gateway log has the same word
 (`work.held`). The same check is made before every read, every run and every
-reply, so a setup that stops being safe holds all three.
+reply, so a setup that stops being safe holds all three. It is not made again
+when a turn that waited for a free slot begins: a change made in that time is
+noticed when the model first answers, and the answer is thrown away.
 
 | Reason | Fix |
 | --- | --- |
@@ -214,7 +225,7 @@ reply, so a setup that stops being safe holds all three.
 | `restart_needed` | `[work]`, `[memory.provider]`, `[auxiliary]` or `[cli_providers]` was changed since the gateway started. Restart it |
 | `start_failed`, `check_failed` | The gateway log says what went wrong. Restart after `start_failed` |
 | `agent_missing`, `agent_unknown` | Name an existing, enabled agent |
-| `agent_is_main` | Use an agent of its own |
+| `agent_is_main`, `agent_is_trading` | Use an agent of its own |
 | `workspace_not_strict` | Remove `workspace_strict = false` |
 | `workspace_not_dedicated` | The agent's workspace is or contains another agent's workspace, the gateway's state, the `gh` login or your home folder |
 | `tools_reduced` | Your tool policy takes `list_dir` or `read_file` from the agent. The `minimal`, `messaging` and `memory_only` profiles do |
@@ -234,7 +245,7 @@ its place and tries again after a pause that grows up to 30 minutes.
 | --- | --- |
 | `account_mismatch` | `gh` is signed in as somebody else |
 | `not_signed_in` | The login is missing or no longer valid |
-| `repository_moved` | The repository has a new name. Put it in `repo` |
+| `repository_moved` | The repository has a new name. Put it in `repo` and restart. Reading starts anew under that name: what was written between the rename and the restart is not answered, so ask again |
 | `rate_limited` | GitHub asked for a pause. Reads and replies both wait for as long as it said, at least a minute, also after a restart |
 | `answer_too_large` | One comment alone is larger than a call may return (16 MiB) |
 | `forbidden`, `not_found` | The account may not read the repository, or it does not exist |

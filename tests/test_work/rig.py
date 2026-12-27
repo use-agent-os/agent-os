@@ -99,6 +99,7 @@ class Rig:
         self.worker = OutboxWorker(self.outbox, self.engine.deliver)
         await self.outbox.recover()
         await self.engine.recover()
+        await self.engine.set_aside()
         return self
 
     async def _expired(self, row: Row, _reason: str) -> None:

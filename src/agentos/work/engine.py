@@ -10,7 +10,8 @@ clock), so the order of the steps is all this module holds:
 3. :meth:`Engine.deliver` posts the answer once: it looks for the reply's
    marker first, and right before posting whether the ticket is still open and
    the setup still holds.
-4. :meth:`Engine.recover` continues what a previous process left behind.
+4. :meth:`Engine.recover` continues what a previous process left behind, and
+   :meth:`Engine.set_aside` ends what belongs to an agent that was replaced.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
+
+import structlog
 
 from agentos.work import github as gh
 from agentos.work import reply
@@ -37,6 +40,8 @@ from agentos.work.model import (
 )
 from agentos.work.policy import mentions
 from agentos.work.prompt import MAX_EARLIER
+
+log = structlog.get_logger(__name__)
 
 #: Lists of new comments asked for in one poll; the rest waits for the next one.
 MAX_POLL_CALLS = 20
@@ -89,7 +94,7 @@ class Store(Protocol):
     async def open_threads(self, source: str, thread_keys: Any) -> set[str]: ...
     async def run_events(self, ticket_id: str, attempt: int) -> list[Row]: ...
     async def earlier(self, ticket: Row, *, allowed_ids: Any, limit: int) -> list[Row]: ...
-    async def next_queued(self) -> Row | None: ...
+    async def next_queued(self, repo: str) -> Row | None: ...
     async def replying(self) -> list[Row]: ...
     async def set_source(self, source: str, *, now_ms: int, **fields: Any) -> None: ...
     async def record_page(
@@ -352,7 +357,7 @@ class Engine:
         # Runs go one at a time, so a run still marked as running here has none:
         # it was thrown away, or what followed it failed. It counts as a try.
         await self._recover_runs()
-        waiting = await self._store.next_queued()
+        waiting = await self._store.next_queued(self.settings.repo)
         if waiting is None:
             return False
         ticket, events, refused = await self._store.claim_run(
@@ -380,8 +385,11 @@ class Engine:
                 self._changed("tickets")
         except asyncio.CancelledError:
             # The gateway is stopping, which says nothing about this run.
-            if await self._store.release_run(ticket_id, attempt, now_ms=self._clock()):
-                self._changed("tickets")
+            try:
+                if await self._store.release_run(ticket_id, attempt, now_ms=self._clock()):
+                    self._changed("tickets")
+            except Exception:  # noqa: BLE001 - the next start finds the run; stopping goes on
+                log.warning("work.release_failed", ticket_id=ticket_id, exc_info=True)
             raise
         return True
 
@@ -413,10 +421,13 @@ class Engine:
         payload = row["payload"]
         ticket_id, attempt = str(payload["ticket_id"]), int(payload["attempt"])
         reply_id = delivery_id(ticket_id, attempt)
-        if not await self._owed(ticket_id, attempt):
+        ticket = await self._owed(ticket_id, attempt)
+        if ticket is None:
             await self._outbox.drop(reply_id, reason=NOT_OWED)
             return
         try:
+            if ticket["repo"].lower() != self.settings.repo.lower():
+                raise HeldError("repository_changed")
             posted = await self._post(ticket_id, attempt, payload, reply_id)
         except (gh.GitHubError, AccountMismatchError, HeldError) as exc:
             if isinstance(exc, gh.GitHubError) and exc.permanent:
@@ -503,12 +514,18 @@ class Engine:
             await self._cancel_turn(ticket_id)
         return await self._store.ticket(ticket_id), stopped
 
-    async def recover(self) -> None:
-        """At boot, before anything else runs."""
+    async def set_aside(self) -> None:
+        """Before the first read, run or post of a setup that holds. See ``retire``.
+
+        Not at a start as such: a mistake in the config must not end a ticket.
+        """
         if await self._store.retire(
             agent_id=self.settings.agent_id, repo=self.settings.repo, now_ms=self._clock()
         ):
             self._changed("tickets")
+
+    async def recover(self) -> None:
+        """At boot, before anything else runs."""
         await self._recover_runs()
         for ticket in await self._store.replying():
             state = await self._outbox.state(delivery_id(ticket["ticket_id"], ticket["attempt"]))

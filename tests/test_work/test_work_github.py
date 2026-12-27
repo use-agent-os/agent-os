@@ -233,6 +233,39 @@ async def test_too_much_output_is_cut_off(tmp_path: Path) -> None:
                 await run(["api"], None)
 
 
+@pytest.mark.parametrize("ends", ["answer_too_large", "timed_out", "cancelled"])
+async def test_a_call_cut_short_says_why_while_an_output_is_still_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    """The errors of ``gh`` stay open, held by a process of its own, so their reader waits."""
+    monkeypatch.setattr("agentos.work.github.END_TIMEOUT_S", 0.2)
+    command = _program(
+        tmp_path,
+        "import subprocess\n"
+        "hold = [sys.executable, '-c', 'import time; time.sleep(4)']\n"
+        "subprocess.Popen(hold, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
+        f"for _ in range({400 if ends == 'answer_too_large' else 1}):\n"
+        "    sys.stdout.write('x' * 65536)\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(60)",
+    )
+    limit = 0.5 if ends == "timed_out" else 30
+    before = asyncio.all_tasks()
+    call = asyncio.create_task(
+        GhProcess("/x", command=command, max_output=200_000, timeout_s=limit)(["api"], None)
+    )
+    if ends == "cancelled":
+        await asyncio.sleep(0.5)
+        call.cancel()
+    async with asyncio.timeout(20):
+        (outcome,) = await asyncio.gather(call, return_exceptions=True)
+    if ends == "cancelled":
+        assert isinstance(outcome, asyncio.CancelledError)
+    else:
+        assert isinstance(outcome, GitHubError) and outcome.code == ends
+    assert asyncio.all_tasks() <= before | {call}  # nobody goes on reading
+
+
 async def test_a_missing_program_is_a_failure_not_a_crash() -> None:
     with pytest.raises(GitHubError, match="gh_not_runnable"):
         await GhProcess("/x", command=("/no/such/gh",))(["api"], None)

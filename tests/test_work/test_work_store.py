@@ -135,12 +135,12 @@ async def test_a_refusal_is_kept_with_its_reason_and_starts_nothing(store, polic
     )
     assert row["policy_version"] == policy.version
     assert len(row["text"]) <= MAX_REFUSED_TEXT
-    assert await store.next_queued() is None
+    assert await store.next_queued("acme/site") is None
 
 
 async def test_a_ticket_records_who_asked_and_under_which_policy(store, policy, comment) -> None:
     await _page(store, policy, [comment(1)])
-    ticket = await store.next_queued()
+    ticket = await store.next_queued("acme/site")
 
     assert ticket["session_key"] is None
     ticket, _events, _ = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=20)
@@ -196,7 +196,7 @@ async def test_follow_ups_during_a_run_are_one_next_run(store, policy, comment) 
     assert (await store.ticket("t1"))["stage"] == "replying"
     assert await store.record_reply("t1", 1, **REPLY, now_ms=40)
 
-    queued = await store.next_queued()
+    queued = await store.next_queued("acme/site")
     assert (queued["ticket_id"], queued["stage"]) == ("t1", "queued")
     ticket, batch, _ = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=50)
     assert [e["event_id"] for e in batch] == [f"github:comment:{n}" for n in (2, 3, 4)]
@@ -213,7 +213,7 @@ async def test_context_alone_does_not_start_a_run_and_joins_the_next(
 
     await _page(store, policy, [comment(2, "just saying")])
     assert (await store.ticket("t1"))["stage"] == "answered"
-    assert await store.next_queued() is None
+    assert await store.next_queued("acme/site") is None
 
     await _page(store, policy, [comment(3)])
     _ticket, batch, _ = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=30)
@@ -228,10 +228,10 @@ async def test_a_failed_run_waits_for_the_owner_until_somebody_asks_again(
     assert await store.fail_run("t1", 1, "timed_out", now_ms=21)
     ticket = await store.ticket("t1")
     assert (ticket["stage"], ticket["stage_reason"]) == ("needs_you", "timed_out")
-    assert await store.next_queued() is None
+    assert await store.next_queued("acme/site") is None
 
     await _page(store, policy, [comment(2)])
-    ticket = await store.next_queued()
+    ticket = await store.next_queued("acme/site")
     assert (ticket["ticket_id"], ticket["stage_reason"], ticket["tries"]) == ("t1", None, 0)
 
 
@@ -299,6 +299,21 @@ async def test_the_rest_of_the_thread_is_allowed_comments_and_posted_replies(
     assert await _texts(second, {2}) == ["YOU: the reply"]
 
 
+async def test_a_new_ticket_starts_without_what_was_before_the_last_one_ended(
+    store, policy, comment
+) -> None:
+    await _page(store, policy, [comment(1, "a key by mistake"), comment(2)], now=10)
+    await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=20)
+    await store.save_answer("t1", 1, "a private line", now_ms=21)
+    await store.stop("t1", by="operator", now_ms=22)
+    await store.record_reply("t1", 1, **REPLY, now_ms=23)  # it was on its way
+    await _page(store, policy, [comment(30, "written since")], now=30)
+    await _page(store, policy, [comment(31)], now=31)
+    ticket, _events, _ = await store.claim_run("t2", allowed_ids=ALLOWED, now_ms=40)
+    rows = await store.earlier(ticket, allowed_ids=ALLOWED, limit=20)
+    assert [row["text"] for row in rows] == ["written since"]
+
+
 # ── stop ─────────────────────────────────────────────────────────────────────
 
 
@@ -348,10 +363,10 @@ async def test_only_a_new_mention_by_an_allowed_person_opens_the_next_ticket(
         ],
     )
     assert (await _counts(storage))[1] == 1
-    assert await store.next_queued() is None
+    assert await store.next_queued("acme/site") is None
 
     await _page(store, policy, [comment(6)])
-    fresh = await store.next_queued()
+    fresh = await store.next_queued("acme/site")
     assert (fresh["ticket_id"], fresh["attempt"]) == ("t2", 0)
     assert (await store.ticket("t1"))["stage"] == "stopped"
 
@@ -478,7 +493,7 @@ async def test_every_read_uses_an_index(store, storage, policy, comment) -> None
     await store.events(limit=2, before=(5, 5))
     await store.events(limit=2, ticket_id="t1")
     await store.events(limit=2, ticket_id="t1", before=(5, 5))
-    await store.next_queued()
+    await store.next_queued("acme/site")
     await store.replying()
     ticket, _events, _ = await store.claim_run("t1", allowed_ids=ALLOWED, now_ms=5)
     await store.earlier(ticket, allowed_ids=ALLOWED, limit=5)

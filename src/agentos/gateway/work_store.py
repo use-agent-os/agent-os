@@ -161,14 +161,18 @@ class WorkStore:
 
         Stored comments by people who may ask now, and the replies that were
         really posted (``replied`` is true on those). Nothing else: no session
-        is read.
+        is read. Only what belongs to this ticket, or came in since the last
+        one of the thread ended: ending a ticket is how the owner makes the
+        agent forget.
         """
         comments = await self._rows(
             "SELECT actor_login, text, mentioned, created_at_ms, 0 AS replied FROM work_events "
-            "WHERE thread_key = ? AND decision != 'refused' "
-            "AND actor_id IN (SELECT value FROM json_each(?)) "
-            "AND (ticket_id IS NOT ? OR attempt IS NOT ?) "
-            "ORDER BY created_at_ms DESC LIMIT ?",
+            "WHERE thread_key = ?1 AND decision != 'refused' "
+            "AND actor_id IN (SELECT value FROM json_each(?2)) "
+            "AND ((ticket_id = ?3 AND attempt IS NOT ?4) OR (ticket_id IS NULL "
+            "AND received_at_ms > COALESCE((SELECT MAX(ended_at_ms) FROM work_tickets "
+            "WHERE thread_key = ?1), 0))) "
+            "ORDER BY created_at_ms DESC LIMIT ?5",
             (
                 ticket["thread_key"],
                 json.dumps(sorted(allowed_ids)),
@@ -180,17 +184,18 @@ class WorkStore:
         replies = await self._rows(
             "SELECT '' AS actor_login, body AS text, 0 AS mentioned, "
             "posted_at_ms AS created_at_ms, 1 AS replied FROM work_replies "
-            "WHERE thread_key = ? ORDER BY posted_at_ms DESC LIMIT ?",
-            (ticket["thread_key"], limit),
+            "WHERE thread_key = ? AND ticket_id = ? ORDER BY posted_at_ms DESC LIMIT ?",
+            (ticket["thread_key"], ticket["ticket_id"], limit),
         )
         merged = sorted(comments + replies, key=lambda row: row["created_at_ms"])
         return merged[-limit:]
 
-    async def next_queued(self) -> Row | None:
-        """The ticket that has waited longest for a run."""
+    async def next_queued(self, repo: str) -> Row | None:
+        """The ticket of *repo* that has waited longest for a run."""
         rows = await self._rows(
-            f"SELECT {_TICKET_COLUMNS} FROM work_tickets "
-            "WHERE stage = 'queued' AND ended_at_ms IS NULL ORDER BY updated_at_ms ASC LIMIT 1"
+            f"SELECT {_TICKET_COLUMNS} FROM work_tickets WHERE stage = 'queued' "
+            "AND ended_at_ms IS NULL AND lower(repo) = ? ORDER BY updated_at_ms ASC LIMIT 1",
+            (repo.lower(),),
         )
         return rows[0] if rows else None
 
@@ -485,11 +490,11 @@ class WorkStore:
             return bool(cur.rowcount)
 
     async def retire(self, *, agent_id: str, repo: str, now_ms: int) -> int:
-        """At boot: set aside tickets that belong to an earlier configuration; how many.
+        """Set aside tickets that belong to an earlier configuration; how many.
 
         A ticket of another agent ends: it must neither run as that agent nor
-        post what that agent wrote. Work of another repository waits for the
-        owner.
+        post what that agent wrote. A waiting one of another repository only
+        says so: it goes on when that repository is configured again.
         """
         async with self._storage.transaction() as conn:
             ended = await conn.execute(
@@ -499,10 +504,10 @@ class WorkStore:
                 (STOPPED, now_ms, now_ms, agent_id),
             )
             waiting = await conn.execute(
-                "UPDATE work_tickets SET stage = ?, stage_reason = 'repository_changed', "
-                "updated_at_ms = ? WHERE ended_at_ms IS NULL AND lower(repo) != ? "
-                "AND stage IN ('queued', 'running', 'replying')",
-                (NEEDS_YOU, now_ms, repo.lower()),
+                "UPDATE work_tickets SET stage_reason = 'repository_changed' "
+                "WHERE ended_at_ms IS NULL AND stage = 'queued' AND lower(repo) != ? "
+                "AND stage_reason IS NOT 'repository_changed'",
+                (repo.lower(),),
             )
             return int(ended.rowcount) + int(waiting.rowcount)
 
