@@ -1348,6 +1348,39 @@ _held_notices: dict[tuple[str, str], list[_HeldNotice]] = {}
 _notice_watchers: set[asyncio.Task[None]] = set()
 
 
+async def drain_held_notices(*, timeout: float | None = 30.0) -> bool:
+    """Wait until every held notice of the running loop was sent or dropped (tests).
+
+    A watcher only ends once the turn it waits for has ended, so call this
+    after that. ``False`` when *timeout* ran out first. A watcher another
+    event loop left behind is not waited for: it can no longer run.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = None if timeout is None else loop.time() + timeout
+    while True:
+        watchers = [w for w in _notice_watchers if not w.done() and w.get_loop() is loop]
+        if not watchers:
+            return True
+        remaining = None if deadline is None else max(0.0, deadline - loop.time())
+        _done, pending = await asyncio.wait(watchers, timeout=remaining)
+        if pending:
+            return False
+
+
+def reset_held_notices() -> None:
+    """Forget every held notice and stop its watcher (tests).
+
+    Safe from outside an event loop. A watcher whose loop is closed is only
+    forgotten: cancelling it would schedule on that loop and raise.
+    """
+    watchers = list(_notice_watchers)
+    _notice_watchers.clear()
+    _held_notices.clear()
+    for watcher in watchers:
+        if not watcher.done() and not watcher.get_loop().is_closed():
+            watcher.cancel()
+
+
 async def _notify_parent_chat(
     payload: dict[str, Any],
     *,
