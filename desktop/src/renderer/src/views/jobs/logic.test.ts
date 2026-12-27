@@ -141,13 +141,24 @@ describe('upcomingRuns', () => {
   it('walks a cron expression and returns the single date of a one-time job', () => {
     const daily = upcomingRuns(job({ expression: '0 9 * * *' }), 2, NOW)
     expect(daily).toHaveLength(2)
-    expect(daily[0]!.getHours()).toBe(9)
+    // No tz on the row means UTC (the gateway's rule), not local time.
+    expect(daily[0]!.getUTCHours()).toBe(9)
     expect(daily[1]!.getTime() - daily[0]!.getTime()).toBe(86_400_000)
     const once = new Date(NOW + 3_600_000).toISOString()
     expect(upcomingRuns(job({ scheduleKind: 'at', next_run: once }), 5, NOW)).toHaveLength(1)
     expect(
       upcomingRuns(job({ scheduleKind: 'at', next_run: new Date(NOW - 1).toISOString() }), 5, NOW),
     ).toEqual([])
+  })
+  it('evaluates a cron expression in the job timezone, not local time', () => {
+    const now = Date.parse('2026-09-10T12:00:00Z')
+    const ny = upcomingRuns(job({ expression: '0 9 * * *', tz: 'America/New_York' }), 2, now)
+    expect(ny.map((d) => d.toISOString())).toEqual([
+      '2026-09-10T13:00:00.000Z',
+      '2026-09-11T13:00:00.000Z',
+    ])
+    const utc = upcomingRuns(job({ expression: '0 9 * * *', tz: '' }), 1, now)
+    expect(utc.map((d) => d.toISOString())).toEqual(['2026-09-11T09:00:00.000Z'])
   })
 })
 
@@ -236,6 +247,11 @@ describe('timeZoneOptions', () => {
     expect(zones[1]).toBe('UTC')
     expect(zones.slice(2)).not.toContain('Asia/Tokyo')
     expect(zones.slice(2)).toEqual([...zones.slice(2)].sort())
+  })
+  it('does not duplicate UTC when the local zone is UTC', () => {
+    const zones = timeZoneOptions('UTC')
+    expect(zones[0]).toBe('UTC')
+    expect(new Set(zones).size).toBe(zones.length)
   })
 })
 

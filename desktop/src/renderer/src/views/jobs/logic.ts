@@ -219,7 +219,7 @@ export function upcomingRuns(job: RawJob, count: number, now: number = Date.now(
   }
   const parsed = parseCron(String(job.expression || ''))
   if (!parsed) return Number.isNaN(next) ? [] : [new Date(next)]
-  return nextRuns(parsed, count, now)
+  return nextRuns(parsed, count, now, job.tz ?? '')
 }
 
 // ── Natural schedule builder ────────────────────────────────────────────────
@@ -402,7 +402,7 @@ export function timeZoneOptions(local: string = localTimeZone()): string[] {
     zones = []
   }
   const rest = zones.filter((z) => z !== local && z !== 'UTC').sort()
-  return [...(local ? [local] : []), 'UTC', ...rest]
+  return [...new Set([...(local ? [local] : []), 'UTC', ...rest])]
 }
 
 // ── Form seeding for the desktop builder ────────────────────────────────────
