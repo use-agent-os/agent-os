@@ -1829,6 +1829,8 @@ class GatewayServer:
     _learning_curator: Any = field(default=None, repr=False)
     #: ``flows.FlowService``: Image Flows runs, stopped (interrupted) on close.
     _flows: Any = field(default=None, repr=False)
+    #: ``gateway.work_wiring.WorkService``: GitHub mentions answered as tickets.
+    _work: Any = field(default=None, repr=False)
 
     @property
     def shutdown_task(self) -> asyncio.Task | None:
@@ -2014,6 +2016,10 @@ class GatewayServer:
                 await recovery.stop()
             except Exception:  # noqa: BLE001 - shutdown must not raise
                 log.debug("gateway.turn_recovery_stop_failed", exc_info=True)
+        # GitHub work continues at the next start from its tables.
+        from agentos.gateway.work_wiring import close_work_service
+
+        await close_work_service(self._work)
         # The wake worker stops before the runtime drains: retried against a
         # runtime that admits nothing, every pass would only count failed
         # attempts. Its outbox stays installed until after the drain, so a
@@ -4550,6 +4556,16 @@ async def start_gateway_server(
             )
         except Exception as exc:  # noqa: BLE001 - flows must never block the gateway
             log.warning("gateway.flows_init_failed", error=str(exc))
+
+        # GitHub mentions answered as tickets (``[work]``, off by default).
+        from agentos.gateway.work_wiring import start_work_service
+
+        server_handle._work = await start_work_service(
+            config,
+            services=svc,
+            task_runtime=task_runtime,
+            safe_mode_active=lambda: boot_tracker.safe_mode_active,
+        )
 
     app.state.gateway_ready = True
     readiness.mark_serving()

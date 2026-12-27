@@ -46,6 +46,7 @@ import type { ToolsMethods } from './tools.generated'
 import type { TradingMethods } from './trading.generated'
 import type { UpdatesMethods } from './updates.generated'
 import type { UsageMethods } from './usage.generated'
+import type { WorkMethods } from './work.generated'
 import type { WorkspaceMethods } from './workspace.generated'
 
 /** Every method that has a spec → its `{ params; result }`. */
@@ -95,4 +96,5 @@ export type RpcMethods =
   & TradingMethods
   & UpdatesMethods
   & UsageMethods
+  & WorkMethods
   & WorkspaceMethods

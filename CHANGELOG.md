@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Ask an agent on GitHub.** Mention the agent's own GitHub account in an
+  issue or pull request comment and it answers there, once. You name the
+  repository, the agent and the people who may ask in the new `[work]` config
+  section; it is off until you do. Each request becomes a ticket with a session
+  of its own, a follow-up in the same thread reaches the same ticket, and a
+  restart neither loses nor repeats a reply. Ticket turns can browse and read
+  files in the agent's workspace; search, history and diffs are not covered
+  yet, and nothing on GitHub can change a setting or approve anything. See
+  [`docs/github-work.md`](docs/github-work.md).
 - **Browser tool: switch, close and open tabs.** A link that opens a new tab
   moves the agent into it, and until now there was no way back: `back` does
   nothing in a tab with no history, and the page the agent was on stayed open

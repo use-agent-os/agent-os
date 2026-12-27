@@ -2051,6 +2051,9 @@ CONCURRENT_READ_METHODS: frozenset[str] = frozenset(
         "usage.daily",
         "usage.quota",
         "usage.status",
+        "work.events",
+        "work.status",
+        "work.tickets",
     }
 )
 

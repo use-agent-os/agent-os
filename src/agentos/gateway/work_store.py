@@ -138,6 +138,14 @@ class WorkStore:
             (*params, limit),
         )
 
+    async def run_events(self, ticket_id: str, attempt: int) -> list[Row]:
+        """The comments one run answers, oldest first."""
+        return await self._rows(
+            f"SELECT {_EVENT_COLUMNS} FROM work_events WHERE ticket_id = ? AND attempt = ? "
+            "ORDER BY created_at_ms ASC, rowid ASC",
+            (ticket_id, attempt),
+        )
+
     async def next_queued(self) -> Row | None:
         """The ticket that has waited longest for a run."""
         rows = await self._rows(
@@ -330,12 +338,7 @@ class WorkStore:
             )
         ticket = await self.ticket(ticket_id)
         assert ticket is not None
-        rows = await self._rows(
-            f"SELECT {_EVENT_COLUMNS} FROM work_events WHERE ticket_id = ? AND attempt = ? "
-            "ORDER BY created_at_ms ASC, rowid ASC",
-            (ticket_id, ticket["attempt"]),
-        )
-        return ticket, rows
+        return ticket, await self.run_events(ticket_id, ticket["attempt"])
 
     async def set_task(self, ticket_id: str, attempt: int, task_id: str) -> None:
         async with self._storage.transaction() as conn:
@@ -423,11 +426,14 @@ class WorkStore:
         for the owner instead: the run may be what takes the process down.
         """
         again = given_up = 0
+        running = (
+            "SELECT ticket_id, attempt, tries FROM work_tickets "
+            "WHERE stage = 'running' AND ended_at_ms IS NULL"
+        )
+        if not await self._rows(running):
+            return again, given_up
         async with self._storage.transaction() as conn:
-            async with conn.execute(
-                "SELECT ticket_id, attempt, tries FROM work_tickets "
-                "WHERE stage = 'running' AND ended_at_ms IS NULL"
-            ) as cur:
+            async with conn.execute(running) as cur:
                 rows = await cur.fetchall()
             for row in rows:
                 if int(row["tries"]) >= MAX_TRIES:

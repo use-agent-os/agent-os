@@ -88,6 +88,9 @@ OPERATOR_ONLY_CONFIG_ROOTS: tuple[str, ...] = (
     "observability.otlp_headers",
     # Telemetry is the user's choice alone: an agent must not switch it on.
     "observability.activation_ping",
+    # Who on GitHub may start an agent's turn, which agent answers, and with
+    # which account it posts.
+    "work",
 )
 
 #: Roots refused to a connection the gateway recognizes as an agent's (token,
@@ -217,6 +220,8 @@ UNBOUND_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     "tools.node",
     # Whether scheduled runs wait for a subscription quota window to reset.
     "usage.quota_defer_pct",
+    # Who on GitHub may start an agent's turn (no console control writes it).
+    "work",
 )
 
 #: Roots an agent may only change through a setup proposal, refused to *every*

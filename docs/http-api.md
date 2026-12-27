@@ -1274,6 +1274,25 @@ nothing else (no session, task, agent or tool name). A connection that
 presented an agent token is not sent it. Clients read `tasks.active` again;
 `tool` alone changes only the live rows.
 
+### GitHub work (`work.*`, `work.changed`)
+
+What [GitHub work](github-work.md) read, decided and answered. Control
+connections only (not over HTTP), including a paired device and a browser's
+passkey session. Times are epoch milliseconds.
+
+| Method | Params | Answer |
+| --- | --- | --- |
+| `work.status` | none | `{state, reason, repo, agentId, acceptMode, accountLogin, lastOkAt, lastError, failures, nextPollAt}`. `state` is `off`, `blocked` (see `reason`), `held` (safe mode), `failing` or `ready`. |
+| `work.tickets` | `limit` (1 to 100, default 50), `cursor` | `{tickets, nextCursor}`, newest first. A ticket is `{ticketId, repo, number, isPull, title, url, stage, stageReason, openedBy, agentId, sessionKey, attempt, replyUrl, createdAt, updatedAt, endedAt}`. |
+| `work.events` | `limit`, `cursor`, `ticketId` | `{events, nextCursor}`: comments that were decided, newest first, each with its `decision` and `reason`. |
+| `work.stop` | `ticketId` | `{ticket, stopped}`. `stopped` is `false` when the ticket had ended before. |
+
+The three reads refuse a connection the gateway recognises as an agent's
+(`work.operator_required`). `work.stop` also refuses one that proves nothing
+(`unbound`): only the owner stops a ticket. When something changes, Control
+connections get one `work.changed {reasons}` per burst (250 ms): `reasons` is a
+sorted subset of `source`, `events` and `tickets`, and nothing else.
+
 ### Environment variables (`env.*`)
 
 Control-surface only. Values never appear in a listing.

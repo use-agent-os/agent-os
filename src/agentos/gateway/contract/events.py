@@ -63,6 +63,8 @@ FIXED_EVENTS: frozenset[str] = frozenset(
         "activity.changed",
         # Queued and running work (reason words only; read ``tasks.active``).
         "tasks.changed",
+        # GitHub work (reason words only; read ``work.status`` and ``work.tickets``).
+        "work.changed",
         # Operator queues and settings.
         "approval.requested",
         "approval.resolved",

@@ -93,6 +93,8 @@ For repository work, see the [contributor guide](../CONTRIBUTING.md) and
 - [`architecture.md`](architecture.md) - multi-agent architecture in four
   diagrams: routing, the agent team, subagent lifecycle and session access.
 - [`scheduling.md`](scheduling.md) - recurring and one-time scheduled work.
+- [`github-work.md`](github-work.md) - answer mentions in a repository's issues
+  and pull requests with an agent that can only read.
 - [`http-api.md`](http-api.md) - REST HTTP API and WebSocket surface for
   external apps and automation.
 - [`remote-access.md`](remote-access.md) - reach a gateway from another
