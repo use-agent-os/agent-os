@@ -562,7 +562,7 @@ async def test_a_device_socket_opened_while_provisional_ends_when_the_seal_fails
                 )
             assert (gone.status_code, gone.json()["code"]) == (401, "DEVICE_REQUIRED")
 
-            # A new handshake raises no second alert.
+            # A new handshake raises no second alert for a console already told.
             async with websockets.connect(f"ws://{host}/ws") as again:
                 await _connect(again)
             with pytest.raises(TimeoutError):

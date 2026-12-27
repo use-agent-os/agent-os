@@ -20,7 +20,8 @@ this registry holds.
     them) until the first check after an unlock verifies the MAC;
   - a MAC that does not verify makes the registry *tampered*: no device is
     admitted, the sessions devices hold end, and ``trading.integrity.alert``
-    is raised once. Connections a device opened while the registry was
+    is raised once (and sent again to each console that connects while the
+    registry stays tampered). Connections a device opened while the registry was
     provisional are not left open: the dispatcher asks whether a device
     connection's device still stands before every call, the gateway asks
     before every frame it sends one, and ``gateway.websocket.settle_devices``
@@ -631,17 +632,30 @@ class DeviceRegistry:
             if not self._alert_pending:
                 return None
             self._alert_pending = False
-            return {
-                "kind": "devices",
-                "id": DEVICES_FILENAME,
-                "verdict": "mismatch",
-                "wallet": None,
-                "message": (
-                    "The paired-devices file was changed outside the gateway; no device "
-                    "is accepted. Check what can write the wallets directory, then pair "
-                    "the devices again."
-                ),
-            }
+            return self._alert()
+
+    def standing_alert(self) -> dict[str, Any] | None:
+        """That alert again, for a console that connects once it has been taken.
+
+        ``None`` unless the registry is tampered; takes nothing, and asks the
+        registry nothing new (:meth:`state` is where the check is made).
+        """
+        with self._lock:
+            return self._alert() if self._state == "tampered" else None
+
+    @staticmethod
+    def _alert() -> dict[str, Any]:
+        return {
+            "kind": "devices",
+            "id": DEVICES_FILENAME,
+            "verdict": "mismatch",
+            "wallet": None,
+            "message": (
+                "The paired-devices file was changed outside the gateway; no device "
+                "is accepted. Check what can write the wallets directory, then pair "
+                "the devices again."
+            ),
+        }
 
     # ── Reading ──────────────────────────────────────────────────────────────
 
