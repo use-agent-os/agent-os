@@ -48,7 +48,7 @@ import structlog
 
 from agentos.trading.chains import CHAINS, NATIVE_ADDRESS, ChainSpec, checksum_address
 from agentos.trading.decode import spender_label
-from agentos.trading.evm import EvmClient, TransferLog
+from agentos.trading.evm import EvmClient, EvmRpcError, EvmTransportError, TransferLog
 from agentos.trading.ledger import OPENING_NOTE, Ledger
 from agentos.trading.pnl import per_raw, sell_fifo, to_human
 from agentos.trading.prices import PriceService, TokenMeta
@@ -98,6 +98,9 @@ class BalanceRead:
     # Tokens whose balance is unknown: the node did not answer for them, now or
     # on the last pass that asked. Their rows were left as they were.
     failed: list[str] = field(default_factory=list)
+    # The hidden-token read failed at the transport level and was skipped;
+    # the pass still finished on the live tokens alone.
+    hidden_failed: bool = False
 
 
 @dataclass
@@ -146,6 +149,9 @@ class WalletSyncer:
         self.rebuild_progress: dict[str, Any] | None = None
         # Whether the pass in flight reads hidden (junk) tokens too.
         self.include_hidden = False
+        # Whether the last pass's hidden read failed and was skipped, so the
+        # service leaves the pair's hourly stamp unset and retries next pass.
+        self.hidden_read_failed = False
         # (chain id, wallet key) -> tokens whose last balance read failed. One that
         # never answered is left out of ordinary passes (``_live_tokens``); memory
         # only, so a restart reads it once more.
@@ -184,6 +190,7 @@ class WalletSyncer:
         and the service reports it as a failed read.
         """
         self.include_hidden = include_hidden
+        self.hidden_read_failed = False
         address = wallet.key
         # A rebuild that was interrupted (gateway restart) finishes first: its
         # shadow sweep is already partly done, and the live ledger it will
@@ -216,6 +223,11 @@ class WalletSyncer:
             wallet, chain, evm, moved=None if read_every_token else moved
         )
         changed = read.changed or changed
+        if read.hidden_failed:
+            # Openings and snapshots reconcile against balances just read;
+            # hidden rows were not, so they sit this pass out entirely.
+            self.hidden_read_failed = True
+            self.include_hidden = False
         changed = await self._reconcile_openings(wallet, chain) or changed
         await self._snapshot_prices(wallet, chain)
         self.ledger.set_sync_state(chain.chain_id, address, last_block=latest, oldest_block=oldest)
@@ -1348,7 +1360,26 @@ class WalletSyncer:
         tokens = wanted if moved is None else self._live_tokens(wallet.key, chain, wanted, moved)
         unknown = self._unreadable.get((chain.chain_id, wallet.key), set()) & set(wanted)
         failed_now = 0
-        balances = await evm.erc20_balances(wallet.address, tokens) if tokens else {}
+        # Live and hidden tokens are read apart: a hidden read the node
+        # refuses wholesale (a 429 on the oversized batch) must not take the
+        # visible balances and the sync cursor down with it. The hidden
+        # tokens stay due and are retried on the next pass.
+        hidden = self.ledger.hidden_tokens(chain.chain_id) if self.include_hidden else set()
+        live = [t for t in tokens if t not in hidden]
+        balances = await evm.erc20_balances(wallet.address, live) if live else {}
+        hidden_tokens = [t for t in tokens if t in hidden]
+        if hidden_tokens:
+            try:
+                balances.update(await evm.erc20_balances(wallet.address, hidden_tokens))
+            except (EvmRpcError, EvmTransportError) as exc:
+                read.hidden_failed = True
+                log.warning(
+                    "trading.hidden_balance_read_failed",
+                    chain=chain.key,
+                    wallet=wallet.address,
+                    hidden=len(hidden_tokens),
+                    error=str(exc),
+                )
         for token, raw in balances.items():
             if raw is None:
                 unknown.add(token)

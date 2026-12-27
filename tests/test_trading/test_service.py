@@ -7,7 +7,7 @@ import pytest
 
 from agentos.trading import service as service_module
 from agentos.trading.chains import BASE, NATIVE_ADDRESS, ROBINHOOD
-from agentos.trading.evm import EvmRpcError
+from agentos.trading.evm import EvmClient, EvmRpcError, EvmTransportError
 from agentos.trading.service import DUST_USD, TradingError, TradingService
 from tests.test_trading.conftest import PASSWORD
 from tests.test_trading.fakes import (
@@ -267,6 +267,57 @@ class TestTokensAndBalances:
         seen.clear()
         await service.sync_all()
         assert seen == [(8453, True), (4663, True)]
+
+    async def test_a_refused_hidden_read_does_not_block_the_pair(
+        self,
+        funded_service: TradingService,
+        base_chain: FakeChain,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The hidden batch is refused wholesale; live sync carries on.
+
+        The pair stays due for its hidden read, so the next pass retries it
+        — and stamps it once it succeeds — instead of every pass failing on
+        the same oversized read while visible balances go stale.
+        """
+        service = funded_service
+        wallet = service.test_wallet  # type: ignore[attr-defined]
+        await service.sync_all()
+        junk = "0x9999000000000000000000000000000000000002"
+        service.ledger.upsert_token(8453, junk, symbol="J", name="Junk", decimals=18)
+        service.ledger.set_balance(8453, wallet.lower(), junk, 7)
+        service.ledger.set_token_hidden(8453, junk, True, by="user", classified_at=0.0)
+        base_chain.tokens[junk] = ("J", "Junk", 18)
+        base_chain.set_erc20(junk, wallet, 9)
+        # The hourly hidden read is due again.
+        service._hidden_sync_at = {}
+
+        real_balances = EvmClient.erc20_balances
+        refuse_hidden = [True]
+
+        async def balances(self: EvmClient, address: str, tokens: object) -> dict:
+            if refuse_hidden[0] and junk in list(tokens):  # type: ignore[arg-type]
+                raise EvmTransportError("HTTP 429", status=429)
+            return await real_balances(self, address, tokens)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(EvmClient, "erc20_balances", balances)
+
+        for amount in (1_100, 1_200):
+            base_chain.block += 5
+            base_chain.set_erc20(USDC, wallet, amount * 10**6)
+            await service.sync_all()
+            # Visible balance and cursor advance; the hidden row is untouched
+            # and the pair is still due, so the next pass retries the read.
+            assert service.ledger.get_balance(8453, wallet, USDC) == amount * 10**6
+            state = service.ledger.sync_state(8453, wallet.lower())
+            assert state is not None and state["last_block"] == base_chain.block
+            assert service.ledger.get_balance(8453, wallet, junk) == 7
+            assert (8453, wallet.lower()) not in service._hidden_sync_at
+
+        refuse_hidden[0] = False
+        await service.sync_all()
+        assert service.ledger.get_balance(8453, wallet, junk) == 9
+        assert (8453, wallet.lower()) in service._hidden_sync_at
 
     async def test_sync_kind_tells_the_routine_pass_from_one_someone_waits_on(
         self, funded_service: TradingService, monkeypatch: pytest.MonkeyPatch

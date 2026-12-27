@@ -2676,7 +2676,7 @@ class TradingService:
                             self._auth_refused(chain, exc)
                         else:
                             self._auth_answered(chain)
-                            if include_hidden:
+                            if include_hidden and not self.syncer.hidden_read_failed:
                                 self._hidden_sync_at[hidden_key] = self._now()
                 self.last_sync_at = self._now()
             finally:
