@@ -257,6 +257,11 @@ class SessionTotalsPort(Protocol):
     declined (no session manager or no current session row); a populated
     snapshot otherwise so the equivalence harness can pin the
     post-rollup ``Session`` row across modes.
+
+    *expected_session_id* is passed only for a rollup that may run after
+    its turn ended (a stopped turn's, left to finish on its own): the port
+    declines when the key holds another session by then, so a session that
+    was reset meanwhile does not take over the old turn's usage.
     """
 
     async def rollup(
@@ -265,6 +270,7 @@ class SessionTotalsPort(Protocol):
         session_key: str,
         done_event: DoneEvent,
         resolved_model: str,
+        expected_session_id: str | None = None,
     ) -> CostRollupResult | None: ...
 
 
@@ -872,22 +878,32 @@ class TurnFinalizerStage:
             transcript_appended=transcript_appended,
         )
 
-    async def rollup_totals(self, inp: TurnFinalizerStageInput) -> CostRollupResult | None:
+    async def rollup_totals(
+        self, inp: TurnFinalizerStageInput, *, expected_session_id: str | None = None
+    ) -> CostRollupResult | None:
         """Step 5: roll the turn's usage into the session totals (log-and-continue).
 
         :meth:`run` ends with this. The harness also calls it for a stopped
         turn whose reply was stored before the stop cut the stage short, so
-        a completed turn's tokens reach the session totals once.
+        a completed turn's tokens reach the session totals once. That call
+        can run after the turn ended, so it names the session the turn was
+        stopped in (*expected_session_id*): nothing is rolled up into a
+        session that took the key's place since.
         """
         if inp.done_event is None:
             return None
         if inp.reply_persistence is not None:
             inp.reply_persistence.totals_started = True
+        # Passed only when given, so a port written before it keeps working.
+        expected: dict[str, Any] = (
+            {} if expected_session_id is None else {"expected_session_id": expected_session_id}
+        )
         try:
             return await self._session_totals.rollup(
                 session_key=inp.session_key,
                 done_event=inp.done_event,
                 resolved_model=inp.resolved_model,
+                **expected,
             )
         except Exception as exc:  # noqa: BLE001 - log-and-continue intentional
             log.warning(

@@ -481,6 +481,69 @@ async def test_the_next_turn_waits_for_a_kept_reply_whose_append_is_unfinished(
 
 
 # ---------------------------------------------------------------------------
+# The session was reset while the kept reply's write was still stalled
+# ---------------------------------------------------------------------------
+
+
+async def _reset(gateway: _Gateway, manager: SessionManager, *, destructive: bool) -> None:
+    """Start the conversation over under the same key, the way ``sessions.reset``
+    does: under the session's write lock, by either of its two rotations."""
+    from agentos.session.models import SessionIntent
+
+    async with gateway.runtime._get_session_lock_for_turn(KEY):
+        if destructive:
+            await manager.apply_intent(KEY, SessionIntent.RESET_SAME_KEY)
+        else:
+            await manager.rotate_session_id_archive_only(KEY)
+
+
+@pytest.mark.parametrize("destructive", [True, False], ids=["delete", "archive-only"])
+@pytest.mark.parametrize("step", ["commit", "touch"])
+async def test_a_kept_reply_settled_after_a_reset_is_not_counted_in_the_new_session(
+    storage: SessionStorage,
+    manager: SessionManager,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    destructive: bool,
+) -> None:
+    gateway, store, provider, record = await _stopped_first_turn(
+        storage, manager, tmp_path, monkeypatch, step=step
+    )
+    assert record.status == AgentTaskStatus.SUCCEEDED
+    stopped_in = await storage.get_session(KEY)
+    assert stopped_in is not None
+
+    # The conversation is started over while the store still sits on the write.
+    # The reset queues behind the append the stop left running and goes through
+    # once the store is back. A rollup that waits for the commit runs after
+    # it; one whose row was already committed ("touch") was queued before it.
+    reset = asyncio.ensure_future(_reset(gateway, manager, destructive=destructive))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not reset.done()
+    await store.let_go()
+    await asyncio.wait_for(reset, 5)
+    assert store.error is None
+    fresh = await storage.get_session(KEY)
+    assert fresh is not None and fresh.session_id != stopped_in.session_id
+
+    # The old turn's tokens are the old conversation's, not the new one's.
+    assert await _totals(storage) == (0, 0)
+    assert (fresh.total_tokens or 0, fresh.total_cost_usd or 0.0) == (0, 0.0)
+    # And the new conversation holds nothing of the old turn.
+    assert await manager.get_transcript(KEY) == []
+
+    # The new conversation counts its own turns from zero.
+    second = await gateway.finish(await gateway.send("And now?"))
+    assert second.status == AgentTaskStatus.SUCCEEDED
+    request = provider.calls[-1].messages
+    assert _user_texts(request) == ["And now?"]
+    assert _texts(request, "assistant") == []
+    assert await _totals(storage) == (50, 7)
+
+
+# ---------------------------------------------------------------------------
 # ReplyPersistence on its own: the verdict at the end of the wait
 # ---------------------------------------------------------------------------
 

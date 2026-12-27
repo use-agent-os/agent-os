@@ -3040,6 +3040,7 @@ class TurnRunner:
         session_key: str,
         done_event: DoneEvent,
         resolved_model: str,  # noqa: ARG002 - reserved for future model-pinning
+        expected_session_id: str | None = None,
     ) -> CostRollupResult | None:
         from agentos.session.cost_rollup import (
             normalize_event_cost_source,
@@ -3052,6 +3053,18 @@ class TurnRunner:
         async with self._session_write_context(session_key):
             current_session = await session_manager.get_session(session_key)
             if current_session is None:
+                return None
+            if (
+                expected_session_id is not None
+                and getattr(current_session, "session_id", None) != expected_session_id
+            ):
+                # The key holds another session than the one this usage was
+                # spent in (it was reset since): its totals start from zero.
+                log.info(
+                    "turn_runner.session_usage_rollup_skipped",
+                    session_key=session_key,
+                    reason="session_changed",
+                )
                 return None
 
             done_total_tokens = done_event.input_tokens + done_event.output_tokens
