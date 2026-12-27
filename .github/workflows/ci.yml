@@ -225,8 +225,9 @@ jobs:
           uv build --wheel
           python scripts/build_control_ui.py verify-archive dist/*.whl
 
-  # The frontend source gate (tsc, eslint, prettier, vitest) reads nothing
-  # outside frontend/ and needs only its npm install, not Python or a build.
+  # The frontend source gate (tsc, eslint, prettier, vitest) reads frontend/
+  # plus, via event-registry.test.ts, the desktop renderer's rpc listeners and
+  # the gateway event registry; it needs only its npm install, not Python.
   frontend-check:
     name: Frontend source check
     needs: classify-changes
