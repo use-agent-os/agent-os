@@ -1085,7 +1085,7 @@ def _working_directory_is_below_root(text: str, cwd: str | Path | None) -> bool:
     """
     if cwd is None:
         return False
-    # The starting directory as the host spells it: ``/home/me/work`` on
+    # The starting directory as the host spells it: ``/home/<user>/work`` on
     # POSIX, ``C:\\Users\\me\\work`` on Windows, where ``$PWD`` holds the
     # drive path and ``$PWD/dev`` is that directory's ``dev`` -- only a
     # command started in a root itself (``/``, ``C:\\``, a bare UNC
