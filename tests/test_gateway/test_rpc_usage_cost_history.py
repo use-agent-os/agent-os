@@ -84,10 +84,34 @@ async def test_an_empty_history_still_falls_back_to_the_session_totals(tmp_path:
 
 async def test_an_unreadable_history_is_an_error_not_the_lifetime_totals(tmp_path: Path) -> None:
     tracker = _tracker(tmp_path, ("agent:main:webchat:a", "main"))
-    (tmp_path / "usage.db").write_bytes(b"not a database" * 100)
+    # Unreadable, but not corrupt: the table is gone from a good file.
+    conn = sqlite3.connect(tmp_path / "usage.db")
+    with conn:
+        conn.execute("DROP TABLE usage_records")
+    conn.close()
     with pytest.raises(RpcHandlerError) as caught:
         await _handle_usage_cost({"agentId": "other"}, _ctx(tracker))
     assert caught.value.code == "usage.history_unavailable"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["usage.db"]
+
+
+async def test_a_corrupt_history_is_moved_aside_and_answers_like_a_new_install(
+    tmp_path: Path,
+) -> None:
+    tracker = _tracker(tmp_path, ("agent:main:webchat:a", "main"))
+    garbage = b"not a database" * 100
+    (tmp_path / "usage.db").write_bytes(garbage)
+
+    result = await _handle_usage_cost({}, _ctx(tracker))
+    again = await _handle_usage_cost({}, _ctx(tracker))
+    tracker.close()
+
+    # The same answer as before the first recorded call, not an error.
+    assert result["source"] == "session_totals" and result["recordedSince"] is None
+    assert sorted(_keys(result)) == ["agent:main:webchat:a", "agent:other:webchat:b"]
+    assert again == result
+    (moved,) = [p for p in tmp_path.iterdir() if p.name.startswith("usage.db.corrupt-")]
+    assert moved.read_bytes() == garbage
 
 
 async def test_a_recognized_agent_reads_its_own_agents_usage_only(tmp_path: Path) -> None:

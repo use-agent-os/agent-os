@@ -189,3 +189,24 @@ def test_usage_daily_is_a_control_only_read() -> None:
     assert entry.audiences == CONTROL_ONLY
     assert "usage.daily" in HTTP_RPC_METHODS
     assert "usage.daily" in CONCURRENT_READ_METHODS
+
+
+async def test_a_corrupt_history_file_is_replaced_instead_of_an_internal_error(
+    tmp_path: Path,
+) -> None:
+    """#4163: the file is moved aside once; the answer is a history that just began."""
+    tracker = _tracker(tmp_path, "2026-12-01T20:00:00+00:00")
+    garbage = b"not a database" * 100
+    (tmp_path / "usage.db").write_bytes(garbage)
+    params = {"startDate": "2026-12-01", "endDate": "2026-12-02"}
+
+    result = await _handle_usage_daily(params, _ctx(tracker))
+    again = await _handle_usage_daily(params, _ctx(tracker))
+    tracker.close()
+
+    assert result == again
+    assert result["recording"] is True and result["recordedSince"] is None
+    assert [d["modelCalls"] for d in result["days"]] == [0, 0]
+    assert result["models"] == [] and result["agents"] == []
+    (moved,) = [p for p in tmp_path.iterdir() if p.name.startswith("usage.db.corrupt-")]
+    assert moved.read_bytes() == garbage
