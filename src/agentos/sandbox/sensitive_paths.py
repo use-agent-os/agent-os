@@ -1437,6 +1437,13 @@ def _shell_words(text: str) -> list[str]:
     line, in both tiers, and ``shlex`` is the slowest part of a long line
     once the per-word checks are cheap.
     """
+    if _WINDOWS_HOST:
+        # A backslash is a path separator there, not a POSIX escape:
+        # left for ``shlex`` it eats the separators of a drive path
+        # (``cd C:\\...\\state`` reads as one mangled relative word),
+        # so the ``cd`` target -- and every relative word resolved
+        # against it -- names a directory that does not exist.
+        text = text.replace("\\", "/")
 
     def compute() -> tuple[str, ...]:
         try:

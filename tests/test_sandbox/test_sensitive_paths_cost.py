@@ -254,6 +254,11 @@ def test_windows_plain_word_aliases_still_reach_the_floor(
 
     config = (str(state / "config.toml"), True)
     assert _tiers(f"cd {state} && cat config.toml.", layout) == config
+    # On a real Windows host ``state`` is spelled with backslashes;
+    # the shell-word split must not eat them as POSIX escapes, or the
+    # ``cd`` target it resolves against is a mangled relative word.
+    win_state = str(state).replace("/", "\\")
+    assert _tiers(f"cd {win_state} && cat config.toml.", layout) == config
     assert _tiers(f"cd {state} && cat 'config.toml '", layout) == config
     assert _tiers(f"cd {state} && cat CONFIG~1.TOM", layout) == config
     assert sensitive_path_marker("unlock.key.") == "/unlock.key"
