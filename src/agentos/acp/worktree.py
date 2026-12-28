@@ -33,7 +33,7 @@ from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import MISSING, asdict, dataclass, field, fields
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 
@@ -219,7 +219,7 @@ async def _git(*args: str, cwd: str | os.PathLike[str]) -> tuple[int, str, str]:
     What each call can still run when the shared config changes under it:
 
     - ``reset``, ``status``, ``diff`` (and ``ls-files`` and ``diff-index
-      --cached`` on a worktree's index, :func:`_holds_submodules` and
+      --cached`` on a worktree's index, :func:`_worktree_state` and
       :func:`_staged_gitlink`) convert or compare files. They run in a
       private git directory (:func:`_worktree_git`) and never open the
       repository's config: nothing.
@@ -570,11 +570,41 @@ _STATUS = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submod
 
 
 async def is_dirty(path: str | os.PathLike[str]) -> bool:
+    return await _worktree_state(Path(path)) == "dirty"
+
+
+async def _worktree_state(path: Path) -> Literal["clean", "dirty", "submodule"]:
+    """Check local changes and distinguish a submodule checkout from a replacement."""
     rc, out, _err = await _git(*_STATUS, cwd=path)
+    if rc != 0 or out.strip() or await _staged_gitlink(path):
+        return "dirty"
+
+    # --ignore-submodules=all also hides an unstaged type change at a gitlink.
+    # Inspect the entry itself without following a symlink into another tree.
+    rc, out, _err = await _worktree_git("ls-files", "--stage", "-z", cwd=path)
     if rc != 0:
-        # Unknown state: treat as dirty so nothing gets thrown away.
-        return True
-    return bool(out.strip()) or await _staged_gitlink(path)
+        return "dirty"
+    checked_out = False
+    for entry in out.split("\x00"):
+        meta, tab, name = entry.partition("\t")
+        if not tab or not meta.startswith("160000 "):
+            continue
+        if "\ufffd" in name:
+            # An undecodable path cannot be ruled out as a checkout.
+            checked_out = True
+            continue
+        sub = path / name
+        try:
+            mode = sub.lstat().st_mode
+        except FileNotFoundError:
+            continue  # An uninitialised submodule can be absent.
+        except OSError:
+            return "dirty"  # Unknown state: keep the worktree.
+        if not stat.S_ISDIR(mode):
+            return "dirty"
+        if os.path.lexists(sub / ".git"):
+            checked_out = True
+    return "submodule" if checked_out else "clean"
 
 
 async def _staged_gitlink(path: str | os.PathLike[str]) -> bool:
@@ -697,31 +727,14 @@ def _shell_quote(value: str) -> str:
     return shlex.quote(value)
 
 
-async def _holds_submodules(path: Path) -> bool:
-    """Whether the worktree at *path* has a submodule checked out, as git's own
-    removal check reads it: a ``modules`` directory in the worktree's git
-    directory (the submodules' repositories, deleted with it), or a gitlink in
-    its index with something at ``<path>/.git`` (or at a path that cannot be
-    decoded, so cannot be checked)."""
+async def _has_module_repositories(path: Path) -> bool:
+    """Removal would also delete repositories in the worktree's git directory."""
     rc, modules, err = await _git(
         "rev-parse", "--path-format=absolute", "--git-path", "modules", cwd=path
     )
     if rc != 0 or not modules:
         raise WorktreeError(f"cannot find the git directory of {path}: {err}")
-    if Path(modules).is_dir():
-        return True
-    rc, out, err = await _worktree_git("ls-files", "--stage", "-z", cwd=path)
-    if rc != 0:
-        raise WorktreeError(f"cannot read the index of {path}: {err}")
-    for entry in out.split("\x00"):
-        meta, tab, name = entry.partition("\t")
-        if not tab or not meta.startswith("160000 "):
-            continue
-        # U+FFFD: the path's bytes are not UTF-8 (see ``_FILTER_NAME_RE``), so
-        # the directory cannot be looked at. Taken for a checked-out submodule.
-        if "\ufffd" in name or os.path.lexists(path / name / ".git"):
-            return True
-    return False
+    return Path(modules).is_dir()
 
 
 async def _merged_branches(repo: str) -> set[str]:
@@ -736,11 +749,12 @@ async def remove_worktree(
 ) -> None:
     path = Path(info.path)
     if path.exists() and not force:
-        if await is_dirty(path):
+        state = await _worktree_state(path)
+        if state == "dirty":
             raise WorktreeDirtyError(
                 f"Worktree {info.name} has uncommitted changes; commit them or pass force"
             )
-        if await _holds_submodules(path):
+        if state == "submodule" or await _has_module_repositories(path):
             raise WorktreeError(
                 "git worktree remove failed: working trees containing submodules cannot be "
                 "removed; pass force"
@@ -751,8 +765,8 @@ async def remove_worktree(
     # above stand in for that ``status``, without the repository's config:
     # changed and untracked files, a file outside the sparse patterns written
     # back (``_READ_SKIPPED_ENV``), a gitlink staged in the index
-    # (:func:`_staged_gitlink`) and a checked-out submodule. One ``--force``
-    # still refuses a locked worktree.
+    # (:func:`_staged_gitlink`), a replacement at a gitlink path and a
+    # checked-out submodule. One ``--force`` still refuses a locked worktree.
     rc, _out, err = await _git("worktree", "remove", "--force", str(path), cwd=info.repo_root)
     if rc != 0:
         if not force and path.exists():

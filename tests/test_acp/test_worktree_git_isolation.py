@@ -22,6 +22,7 @@ from agentos.acp.worktree import (
     WorktreeGitConfigError,
     create_worktree,
     head_commit,
+    is_dirty,
     list_worktrees,
     remove_worktree,
     worktree_report,
@@ -262,21 +263,24 @@ async def test_removal_still_refuses_modified_and_untracked_files(
     assert not Path(edited.path).exists()
 
 
-async def test_removal_still_refuses_a_worktree_holding_a_submodule(
-    repo: Path, tmp_path: Path
-) -> None:
-    """git refuses to remove a worktree with a checked-out submodule (its
-    repository, unpushed commits included, lives in the worktree's git
-    directory). The gateway's check keeps that, and ``force`` still removes."""
+@pytest.fixture
+def submodule_repo(repo: Path, tmp_path: Path) -> Path:
     lib = tmp_path / "lib"
     lib.mkdir()
     _git(lib, "init", "-q", "-b", "main")
     (lib / "l.txt").write_text("l\n")
     _git(lib, "add", "l.txt")
     _git(lib, "commit", "-q", "-m", "lib")
-    allow = ("-c", "protocol.file.allow=always")
-    _git(repo, *allow, "submodule", "add", "-q", lib.as_posix(), "sub")
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib.as_posix(), "sub")
     _git(repo, "commit", "-q", "-m", "sub")
+    return repo
+
+
+async def test_removal_still_refuses_a_worktree_holding_a_submodule(
+    submodule_repo: Path, tmp_path: Path
+) -> None:
+    """A checked-out submodule can hold unpushed commits. Only force may remove it."""
+    repo = submodule_repo
     root = worktrees_root(tmp_path / "state")
 
     bare = await create_worktree(repo, name="acp-s0", root=root)
@@ -285,7 +289,7 @@ async def test_removal_still_refuses_a_worktree_holding_a_submodule(
 
     info = await create_worktree(repo, name="acp-s", root=root)
     path = Path(info.path)
-    _git(path, *allow, "submodule", "update", "-q", "--init")
+    _git(path, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
     assert (path / "sub" / "l.txt").exists()
     with pytest.raises(WorktreeError, match="submodule") as caught:
         await remove_worktree(info)
@@ -293,6 +297,56 @@ async def test_removal_still_refuses_a_worktree_holding_a_submodule(
     assert path.exists()
     await remove_worktree(info, force=True)
     assert not path.exists()
+
+
+async def test_missing_uninitialised_submodule_allows_eviction(
+    submodule_repo: Path, tmp_path: Path
+) -> None:
+    root = worktrees_root(tmp_path / "state")
+    info = await create_worktree(submodule_repo, name="acp-old", root=root, cap=1)
+    (Path(info.path) / "sub").rmdir()
+    new = await create_worktree(submodule_repo, name="acp-new", root=root, cap=1)
+    assert not Path(info.path).exists()
+    assert list_worktrees(root) == [new]
+
+
+@pytest.mark.parametrize("action", ["remove", "evict"])
+@pytest.mark.parametrize("replacement", ["file", "symlink"])
+async def test_unstaged_submodule_replacement_survives_cleanup(
+    submodule_repo: Path, tmp_path: Path, action: str, replacement: str
+) -> None:
+    root = worktrees_root(tmp_path / "state")
+    info = await create_worktree(submodule_repo, name="acp-old", root=root, cap=1)
+    sub = Path(info.path) / "sub"
+    sub.rmdir()
+    if replacement == "file":
+        sub.write_text("new work\n")
+    else:
+        # A directory target catches checks that follow the symlink.
+        target = tmp_path / "target"
+        target.mkdir()
+        try:
+            sub.symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("creating symlinks requires privileges on this host")
+            raise
+
+    if action == "remove":
+        with pytest.raises(WorktreeDirtyError):
+            await remove_worktree(info)
+    else:
+        with pytest.raises(WorktreeError, match="cap"):
+            await create_worktree(submodule_repo, name="acp-new", root=root, cap=1)
+
+    assert list_worktrees(root) == [info]
+    if replacement == "file":
+        assert sub.read_text() == "new work\n"
+    else:
+        assert sub.is_symlink() and sub.samefile(target)
+    assert await is_dirty(info.path)
+    await remove_worktree(info, force=True)
+    assert not Path(info.path).exists()
 
 
 def _sparse_repo(repo: Path) -> None:

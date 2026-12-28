@@ -461,12 +461,13 @@ the worktree's index and object store. Repository config and local ignore
 files in `.git/info` do not apply to those commands. Status and diff still
 read a tracked file that a sparse checkout left out, or that carries a
 skip-worktree bit, when it is on disk, so an edit to it counts as a change;
-they do not rewrite the worktree's index. Removal uses the same
-private check for changed and untracked files, for a gitlink staged in the
-index and for a checked-out submodule,
-then removes with `git worktree remove --force`, so Git's own status check
-never runs in the worktree. No other gateway call converts files, so a filter
-added while one runs is not used. Hooks named in the config
+they do not rewrite the worktree's index. Unless you request forced removal,
+the gateway keeps worktrees with changed or untracked files, staged gitlink
+changes, checked-out submodules, or a file or symlink replacing a submodule
+directory. Automatic eviction uses the same checks. The gateway then runs
+`git worktree remove --force` so Git's own status check never runs in the
+worktree. No other gateway call converts files, so a filter added while one
+runs is not used. Hooks named in the config
 (`hook.<name>.command`, Git 2.54 and later) are read right before each call
 and switched off by name; cutting a worktree and deleting its branch update
 refs in the shared git directory, so a hook added to the config in that
