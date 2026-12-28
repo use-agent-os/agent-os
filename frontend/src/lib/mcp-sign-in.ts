@@ -5,6 +5,7 @@
  * the first hello, so none of it sits in the initial bundle.
  */
 import { t } from '@/i18n'
+import { noteRead, noteReadError, onAttentionRefresh } from '@/lib/attention-reads'
 import { useMcpSignIn } from '@/lib/runtime-issues'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 
@@ -54,10 +55,13 @@ interface EventRpc extends CallRpc {
 
 /** Read `mcp.status`; a gateway without MCP, or a refusal, lists nothing. */
 export async function loadMcpSignIn(rpc: CallRpc): Promise<void> {
+  const at = Date.now()
   try {
     useMcpSignIn.getState().set(mcpServersNeedingSignIn(await rpc.call('mcp.status')))
-  } catch {
+    noteRead('mcp', at)
+  } catch (error) {
     useMcpSignIn.getState().set([])
+    noteReadError('mcp', at, error)
   }
 }
 
@@ -71,9 +75,11 @@ export function bindMcpSignIn(rpc: EventRpc): () => void {
   const unsubscribe = useRuntimeSignals.subscribe((next, prev) => {
     if (next.doctor !== prev.doctor && next.doctor !== null) void loadMcpSignIn(rpc)
   })
+  const offRefresh = onAttentionRefresh('mcp', () => loadMcpSignIn(rpc))
   return () => {
     off()
     unsubscribe()
+    offRefresh()
   }
 }
 

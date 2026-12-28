@@ -110,4 +110,4 @@ async def test_drain_called_on_reset():
         )
 
     assert result.error is None, result.error
-    mock_drain.assert_awaited_once_with(task_runtime, _SESSION_KEY)
+    mock_drain.assert_awaited_once_with(task_runtime, _SESSION_KEY, source="sessions_reset")

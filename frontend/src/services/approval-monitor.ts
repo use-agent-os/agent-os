@@ -24,6 +24,7 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import { apiUrl, gatewayHttpReachable } from '@/lib/api-origin'
+import { noteRead, onAttentionRefresh } from '@/lib/attention-reads'
 import { deviceSessionReady } from '@/lib/credentials'
 import type { UnlockStatus } from '@/lib/chat-unlock'
 import type { Answer } from './approval-answer'
@@ -545,6 +546,7 @@ export class ApprovalMonitor {
     socketRpc = rpc ?? null
     window.addEventListener('focus', this.onFocus)
     document.addEventListener('visibilitychange', this.onVisibilityChange)
+    this.unsubscribers.push(onAttentionRefresh('approvals', () => this.poll()))
     if (!rpc) {
       void this.poll()
       return
@@ -600,6 +602,7 @@ export class ApprovalMonitor {
     const generation = this.generation
     const seen: InFlightEvents = { added: new Map(), removed: new Set() }
     this.inflightEvents = seen
+    const at = Date.now()
     try {
       let data: ApprovalsResponse
       const viaSocket = socketRoute()
@@ -621,6 +624,7 @@ export class ApprovalMonitor {
           // zero the badge only; an open prompt keeps
           // its pinned item (legacy never touched _modal on a failed poll).
           useApprovals.getState().zeroBadge()
+          noteRead('approvals', at, true)
           return
         }
         data = (await resp.json()) as ApprovalsResponse
@@ -632,11 +636,15 @@ export class ApprovalMonitor {
 
       const before = new Set(useApprovals.getState().pending.map((p) => p.id))
       useApprovals.getState().setFromPoll(pending, mode)
+      noteRead('approvals', at)
       if (pending.some((p) => !before.has(p.id))) this.toastRequired()
     } catch {
       // same as the non-ok branch: zero the badge,
       // preserve any pending item behind an open prompt.
-      if (generation === this.generation) useApprovals.getState().zeroBadge()
+      if (generation === this.generation) {
+        useApprovals.getState().zeroBadge()
+        noteRead('approvals', at, true)
+      }
     } finally {
       if (this.inflightEvents === seen) this.inflightEvents = null
     }

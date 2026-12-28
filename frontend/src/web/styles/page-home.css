@@ -1,74 +1,89 @@
-/* Home: the bento dashboard. The grid is laid out by its own width (a
- * container), not the viewport, so it reads right whether the sessions pane
- * is open or not. Durations and easings come from tokens.css; the global
- * reduced-motion rule in base.css makes every animation instant, and every
- * element rests in its final state. */
+/* Home. The grid is laid out by its own width (a container), not the
+ * viewport, so it reads right whether the sessions pane is open or not.
+ * Durations and easings come from tokens.css; the global reduced-motion rule
+ * in base.css makes every animation instant, and every element rests in its
+ * final state. */
 
 @layer components {
-  /* ---- The bento grid ---------------------------------------------------- */
+  /* ---- Layout ------------------------------------------------------------ */
 
+  /* Three regions in reading order: Needs you, Health, Activity. Narrow, they
+     stack. Wide, Health is a rail beside the first two rows, so a short Needs
+     you is followed at once by what is running. */
   .hm-bento {
     container: hm-bento / inline-size;
   }
   .hm-grid {
     display: grid;
-    gap: 0.75rem;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-areas:
-      'lead lead'
-      'prov up'
-      'usage usage'
-      'sess sess'
-      'next next'
-      'events events';
+    gap: 2rem 0;
+    grid-template-columns: minmax(0, 1fr);
   }
-  .hm-grid > [data-area] {
-    min-width: 0;
+  /* Its blocks are the grid's own items. */
+  .hm-activity {
+    display: contents;
   }
-  .hm-grid > [data-area='lead'] {
-    grid-area: lead;
+  .hm-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 1.0625rem;
+    font-weight: 600;
+    line-height: 1.5rem;
+    letter-spacing: -0.015em;
   }
-  .hm-grid > [data-area='prov'] {
-    grid-area: prov;
-  }
-  .hm-grid > [data-area='up'] {
-    grid-area: up;
-  }
-  .hm-grid > [data-area='usage'] {
-    grid-area: usage;
-  }
-  .hm-grid > [data-area='sess'] {
-    grid-area: sess;
-  }
-  .hm-grid > [data-area='next'] {
-    grid-area: next;
-  }
-  .hm-grid > [data-area='events'] {
-    grid-area: events;
+  .hm-heading[data-area='activity'] {
+    margin-bottom: -1.25rem;
   }
 
   @container hm-bento (min-width: 38rem) {
     .hm-grid {
-      gap: 1rem;
-      grid-template-areas:
-        'lead lead'
-        'prov up'
-        'usage usage'
-        'sess next'
-        'events events';
+      column-gap: 2.5rem;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .hm-grid > *,
+    .hm-activity > * {
+      grid-column: 1 / -1;
+    }
+    .hm-activity > [data-area='sess'],
+    .hm-activity > [data-area='next'] {
+      grid-column: auto;
     }
   }
 
-  /* Wide: a large lead with the two compact cells stacked beside it, then
-     usage and sessions, then the countdown beside a tall console. */
   @container hm-bento (min-width: 52rem) {
     .hm-grid {
-      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 2.25rem 2rem;
+      /* The rail is as wide as the approval tray, which floats over its foot
+         and so leaves Needs you clear. */
+      grid-template-columns: 18rem minmax(0, 1fr) 22.5rem;
+      grid-template-rows: auto auto 1fr;
       grid-template-areas:
-        'lead lead lead lead lead lead lead lead prov prov prov prov'
-        'lead lead lead lead lead lead lead lead up up up up'
-        'usage usage usage usage usage usage usage sess sess sess sess sess'
-        'next next next next events events events events events events events events';
+        'needs needs health'
+        'act act health'
+        'sess sess health'
+        'next usage usage'
+        'events events events';
+    }
+    .hm-grid > [data-area='needs'] {
+      grid-area: needs;
+    }
+    .hm-grid > [data-area='health'] {
+      grid-area: health;
+    }
+    .hm-activity > [data-area='activity'] {
+      grid-area: act;
+    }
+    .hm-activity > [data-area='sess'] {
+      grid-area: sess;
+    }
+    .hm-activity > [data-area='next'] {
+      grid-area: next;
+    }
+    .hm-activity > [data-area='usage'] {
+      grid-area: usage;
+    }
+    .hm-activity > [data-area='events'] {
+      grid-area: events;
     }
   }
 
@@ -78,40 +93,248 @@
     animation-delay: calc(var(--stagger-i, 0) * var(--stagger-step));
   }
 
-  /* ---- Tiles ------------------------------------------------------------- */
+  /* ---- Needs you --------------------------------------------------------- */
 
-  /* A compact cell: a quieter surface than a card, no shadow. */
-  .hm-cell {
-    position: relative;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: color-mix(in oklab, var(--surface-1) 60%, transparent);
-    transition:
-      border-color var(--duration-base) var(--ease-out),
-      background-color var(--duration-base) var(--ease-out);
+  /* The page's one raised surface. Its rows follow its own width. */
+  .hm-needs {
+    container: hm-needs / inline-size;
   }
-  @media (hover: hover) {
-    .hm-cell:hover {
-      border-color: var(--border-strong);
-      background: var(--surface-1);
+  .hm-needs-head,
+  .hm-needs-label,
+  .hm-need,
+  .hm-needs-gap,
+  .hm-needs-foot {
+    padding-inline: 1rem;
+  }
+  .hm-needs-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.125rem 0.75rem;
+    padding-block: 1rem 0.25rem;
+  }
+  .hm-needs-title {
+    font-size: 1.375rem;
+    font-weight: 600;
+    line-height: 1.75rem;
+    letter-spacing: -0.025em;
+  }
+  .hm-needs-label {
+    padding-block: 0.625rem 0.25rem;
+    font-size: var(--text-label);
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .hm-needs-group + .hm-needs-group {
+    margin-top: 0.375rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .hm-need {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-width: 0;
+    min-height: 3.25rem;
+    padding-block: 0.4375rem;
+    transition: background-color var(--duration-fast) var(--ease-out);
+  }
+  .hm-need[data-quiet] {
+    min-height: 2.5rem;
+    padding-block: 0.375rem;
+  }
+  .hm-need:hover {
+    background: color-mix(in oklab, var(--text) 4%, transparent);
+  }
+  .hm-need:focus-visible {
+    outline-offset: -2px;
+  }
+  .hm-need-glyph {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 1.125rem;
+  }
+  .hm-need-text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .hm-need-title,
+  .hm-need-meta {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hm-need-title {
+    font-weight: 500;
+  }
+  .hm-need-meta,
+  .hm-need-age {
+    font-size: var(--text-small);
+    color: var(--text-muted);
+  }
+  .hm-need-age {
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+  }
+  .hm-need-chevron,
+  .hm-more > svg {
+    flex-shrink: 0;
+    width: 0.875rem;
+    height: 0.875rem;
+    color: var(--text-muted);
+    transition: transform var(--duration-fast) var(--ease-out);
+  }
+  .hm-need:hover .hm-need-chevron,
+  .hm-more:hover > svg {
+    transform: translateX(2px);
+  }
+  @container hm-needs (min-width: 34rem) {
+    .hm-needs-head,
+    .hm-needs-label,
+    .hm-need,
+    .hm-needs-gap,
+    .hm-needs-foot {
+      padding-inline: 1.5rem;
+    }
+    /* One line each: what it is, then how it ended. */
+    .hm-need[data-quiet] .hm-need-text {
+      flex-direction: row;
+      align-items: baseline;
+      gap: 0.625rem;
+    }
+    .hm-need[data-quiet] .hm-need-title {
+      flex-shrink: 0;
+      max-width: 60%;
     }
   }
 
-  .hm-cell-value {
-    font-size: 1.125rem;
-    line-height: 1.75rem;
-    letter-spacing: -0.015em;
+  /* What the list above may lack. */
+  .hm-needs-gap {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-top: 0.375rem;
+    padding-block: 0.625rem;
+    border-top: 1px solid var(--border);
+    font-size: var(--text-small);
+  }
+  .hm-needs-gap > svg {
+    flex-shrink: 0;
+    width: 1.125rem;
+    height: 0.875rem;
+    color: var(--warn);
+  }
+
+  .hm-needs-foot {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-top: 0.375rem;
+    padding-block: 0.625rem;
+    border-top: 1px solid var(--border);
+    font-size: var(--text-small);
+  }
+  .hm-more {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+  }
+
+  /* Nothing to list: one line on the canvas, no box around it. */
+  .hm-needs-line {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 2.5rem;
+  }
+  .hm-needs-mark {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: 9999px;
+    color: var(--ov-tone);
+    background: color-mix(in oklab, var(--ov-tone) 13%, transparent);
+  }
+  .hm-needs-mark > svg {
+    width: 0.9375rem;
+    height: 0.9375rem;
+  }
+  .hm-needs-hint {
+    display: block;
+    color: var(--text-muted);
   }
   @container hm-bento (min-width: 38rem) {
-    .hm-cell-value {
-      font-size: 1.5rem;
-      line-height: 2rem;
-      letter-spacing: -0.022em;
+    .hm-needs-hint {
+      display: inline;
+      margin-left: 0.25rem;
     }
   }
 
-  /* The readiness lead: a wash and a top edge in its tone, so the state
-     reads before any text does. */
+  /* ---- Health and Activity ----------------------------------------------- */
+
+  /* Figures on the canvas, parted by rules rather than boxed. */
+  .hm-health {
+    display: grid;
+    gap: 1rem;
+    align-content: start;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hm-health > .hm-heading,
+  .hm-health > [data-area='ready'] {
+    grid-column: 1 / -1;
+  }
+  .hm-health > [data-area='ready'] {
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--border);
+  }
+  @container hm-bento (min-width: 38rem) and (max-width: 51.99rem) {
+    .hm-health {
+      grid-template-columns: 2fr 1fr 1fr;
+    }
+    .hm-health > [data-area='ready'] {
+      grid-column: auto;
+      padding-bottom: 0;
+      border-bottom: 0;
+    }
+  }
+  @container hm-bento (min-width: 52rem) {
+    .hm-health {
+      padding-left: 2rem;
+      border-left: 1px solid var(--border);
+    }
+  }
+
+  .hm-block {
+    padding-top: 0.875rem;
+    border-top: 1px solid var(--border);
+  }
+  .hm-cell {
+    position: relative;
+  }
+  .hm-cell-value,
+  .hm-second-figure {
+    font-size: 1.125rem;
+    font-weight: 600;
+    line-height: 1.625rem;
+    letter-spacing: -0.015em;
+  }
+  .hm-ready-value {
+    font-size: 1.5rem;
+    font-weight: 600;
+    line-height: 1.875rem;
+    letter-spacing: -0.028em;
+  }
+
+  /* A wash and a top edge in the region's tone, so its state reads before any
+     text does. */
   .hm-lead {
     position: relative;
     isolation: isolate;
@@ -175,10 +398,6 @@
     --ring-size: 3rem;
     --ring-stroke: 9;
   }
-  .hm-ring[data-size='lg'] {
-    --ring-size: 8.5rem;
-    --ring-stroke: 5;
-  }
   .hm-ring > svg {
     position: absolute;
     inset: 0;
@@ -240,7 +459,7 @@
   }
   .hm-countdown {
     color: var(--text);
-    font-size: 1.25rem;
+    font-size: 0.9375rem;
     font-weight: 600;
     letter-spacing: -0.02em;
   }
@@ -287,16 +506,30 @@
     background: color-mix(in oklab, var(--text-muted) 11%, transparent);
     opacity: 1;
   }
-  /* The empty chart's message sits on a soft pool of the card's surface. */
+  /* The empty chart's message sits on a soft pool of the canvas. */
   .hm-chart-empty {
     background: radial-gradient(
       closest-side,
-      var(--surface-1) 55%,
-      color-mix(in oklab, var(--surface-1) 0%, transparent)
+      var(--surface-0) 55%,
+      color-mix(in oklab, var(--surface-0) 0%, transparent)
     );
   }
 
   /* ---- Sessions: channel split and the past day ------------------------- */
+
+  .hm-pulse {
+    display: grid;
+    gap: 1rem 2rem;
+  }
+  @container hm-bento (min-width: 62rem) {
+    /* The columns of the row below, so both rows share one edge. */
+    .hm-pulse {
+      grid-template-columns: 18rem minmax(0, 1fr);
+    }
+    .hm-pulse > :first-child {
+      grid-column: 1 / -1;
+    }
+  }
 
   /* One bar split by channel; segments grow from the left on mount. */
   .hm-split {
@@ -320,19 +553,19 @@
     background: none;
   }
   .hm-bento [data-c] {
-    --hm-c: color-mix(in oklab, var(--text-muted) 55%, transparent);
+    --hm-c: color-mix(in oklab, var(--text-muted) 16%, transparent);
   }
   .hm-bento [data-c='0'] {
     --hm-c: var(--accent);
   }
   .hm-bento [data-c='1'] {
-    --hm-c: var(--info);
+    --hm-c: color-mix(in oklab, var(--text-muted) 85%, transparent);
   }
   .hm-bento [data-c='2'] {
-    --hm-c: var(--ok);
+    --hm-c: color-mix(in oklab, var(--text-muted) 55%, transparent);
   }
   .hm-bento [data-c='3'] {
-    --hm-c: var(--warn);
+    --hm-c: color-mix(in oklab, var(--text-muted) 32%, transparent);
   }
   .hm-key {
     width: 0.5rem;
@@ -347,6 +580,7 @@
     position: relative;
     display: block;
     height: 1.25rem;
+    border: 1px solid var(--border);
     border-radius: var(--radius-control);
     background:
       repeating-linear-gradient(
@@ -483,8 +717,5 @@
   .hm-day > span {
     forced-color-adjust: none;
     background: CanvasText;
-  }
-  .hm-cell {
-    border-color: CanvasText;
   }
 }
