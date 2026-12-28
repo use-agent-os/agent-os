@@ -175,11 +175,10 @@ async def _filter_overrides(cwd: str | os.PathLike[str]) -> tuple[str, ...]:
     in between is missed. No gateway call that converts files depends on that
     (see :func:`_git`); a hook added in between still runs on a ref update.
     """
-    rc, out, err = await _run_git(
-        "config", "--name-only", "-z", "--get-regexp", r"^(filter|hook)\.", cwd=cwd
-    )
-    if rc == 1 and not out:
-        return ()
+    # Every key, sorted out below. Not ``--get-regexp``: git matches its regex
+    # in the process locale, and in a UTF-8 one a key whose name starts with a
+    # byte that is not UTF-8 matches nothing, so the hook was never listed.
+    rc, out, err = await _run_git("config", "--name-only", "-z", "--list", cwd=cwd)
     if rc != 0:
         raise WorktreeGitConfigError(
             f"cannot read the git config at {cwd} ({err or f'exit {rc}'}); "

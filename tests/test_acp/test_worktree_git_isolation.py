@@ -154,16 +154,32 @@ def _append_config(repo: Path, raw: bytes) -> None:
         handle.write(raw)
 
 
-async def test_a_hook_name_that_is_not_utf8_runs_no_git(repo: Path, tmp_path: Path) -> None:
+#: Names whose bytes are not UTF-8. The bad byte comes first in three of them:
+#: in a UTF-8 locale git's own regex (``config --get-regexp``) matches no such
+#: key, so a listing that filters with it reports no hook at all.
+_UNDECODABLE_NAMES = (b"x\xff", b"\xff", b"\xffabc", b"\xc3", b"\xed\xa0\x80")
+_LOCALES = ("C", "C.UTF-8", "en_US.UTF-8")
+
+
+@pytest.mark.parametrize("locale", _LOCALES)
+@pytest.mark.parametrize("name", _UNDECODABLE_NAMES, ids=repr)
+async def test_a_hook_name_that_is_not_utf8_runs_no_git(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: bytes, locale: str
+) -> None:
     """Security: a name the gateway cannot decode cannot be switched off by
     name (the override would name another hook), so its command would run on
-    every ref update. The gateway refuses, when cutting and when removing."""
+    every ref update. The gateway refuses, when cutting and when removing,
+    wherever the bad byte sits and whatever locale git runs in."""
+    for key in ("LC_ALL", "LC_CTYPE", "LANG"):
+        monkeypatch.setenv(key, locale)
     root = worktrees_root(tmp_path / "state")
     info = await create_worktree(repo, name="acp-k", root=root)
     mark = tmp_path / "HOOKED"
     _append_config(
         repo,
-        b'[hook "x\xff"]\n\tcommand = '
+        b'[hook "'
+        + name
+        + b'"]\n\tcommand = '
         + _touch(mark).encode()
         + b"\n\tevent = reference-transaction\n",
     )
@@ -174,20 +190,67 @@ async def test_a_hook_name_that_is_not_utf8_runs_no_git(repo: Path, tmp_path: Pa
     assert [w.name for w in list_worktrees(root)] == ["acp-k"]
     assert _git(repo, "branch", "--list", "acp-k2") == ""
 
-    with pytest.raises(WorktreeGitConfigError, match="cannot be switched off"):
-        await remove_worktree(info, delete_branch=True)
-    assert not mark.exists()
-    assert Path(info.path).exists()
-    assert _git(repo, "branch", "--list", "acp-k") != ""
+    for force in (False, True):
+        with pytest.raises(WorktreeGitConfigError, match="cannot be switched off"):
+            await remove_worktree(info, force=force, delete_branch=True)
+        assert not mark.exists()
+        assert Path(info.path).exists()
+        assert _git(repo, "branch", "--list", "acp-k") != ""
 
 
-async def test_a_filter_name_that_is_not_utf8_runs_no_git(repo: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("locale", _LOCALES)
+@pytest.mark.parametrize("name", _UNDECODABLE_NAMES, ids=repr)
+async def test_a_filter_name_that_is_not_utf8_runs_no_git(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: bytes, locale: str
+) -> None:
     """The same refusal for a filter driver: its name is read the same way."""
+    for key in ("LC_ALL", "LC_CTYPE", "LANG"):
+        monkeypatch.setenv(key, locale)
     root = worktrees_root(tmp_path / "state")
-    _append_config(repo, b'[filter "y\xff"]\n\tclean = cat\n\tsmudge = cat\n')
+    mark = tmp_path / "FILTERED"
+    filtered = _touch(mark).encode() + b"; cat"
+    _append_config(
+        repo,
+        b'[filter "' + name + b'"]\n\tclean = ' + filtered + b"\n\tsmudge = " + filtered + b"\n",
+    )
     with pytest.raises(WorktreeGitConfigError, match="cannot be switched off"):
         await create_worktree(repo, name="acp-y", root=root)
+    assert not mark.exists()
     assert list_worktrees(root) == []
+
+
+async def test_names_are_listed_without_gits_regex(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing asks git for every key and sorts them here: a pattern git
+    matches itself depends on the locale and on the bytes of the name."""
+    import agentos.acp.worktree as worktree
+
+    seen: list[tuple[str, ...]] = []
+    real = worktree._run_git
+
+    async def spy(*args: str, **kwargs: object) -> tuple[int, str, str]:
+        seen.append(args)
+        return await real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(worktree, "_run_git", spy)
+    _git(repo, "config", "hook.h.command", "true")
+    _git(repo, "config", "filter.f.clean", "cat")
+    _git(repo, "config", "user.name", "someone")
+    overrides = await worktree._filter_overrides(repo)
+    assert seen == [("config", "--name-only", "-z", "--list")]
+    assert overrides == (
+        "-c",
+        "hook.h.enabled=false",
+        "-c",
+        "filter.f.smudge=",
+        "-c",
+        "filter.f.clean=",
+        "-c",
+        "filter.f.process=",
+        "-c",
+        "filter.f.required=false",
+    )
 
 
 async def test_hook_and_filter_names_in_valid_utf8_are_switched_off(
