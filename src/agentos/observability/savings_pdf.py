@@ -417,10 +417,10 @@ def _draw_logo(c: Any, cx: float, cy: float, radius: float) -> None:
 _METHOD_NOTE = (
     "Method: the baseline is the most expensive model configured in [router.tiers] - what every "
     "routed turn would have cost had it gone to your top tier. Only input tokens are priced, at "
-    "list rates, so the figure is a floor rather than a full-turn saving. Routing only: "
-    "tool-result projection, short-reply enforcement, prompt-cache hits and thinking mode are "
-    'excluded. "Requested" names the model the turn asked for, which is not the price '
-    "comparison."
+    "list rates, and cached input counts at the full input price, so the figure is an estimate, "
+    "not a full-turn saving. Routing only: tool-result projection, short-reply enforcement, "
+    "prompt-cache savings and thinking mode are excluded. "
+    '"Requested" names the model the turn asked for, which is not the price comparison.'
 )
 
 
