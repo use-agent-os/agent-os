@@ -191,7 +191,12 @@ exists. Fully pinned URLs remain available:
 ## Release SOP
 
 1. Verify `git status` is clean.
-2. Update `CHANGELOG.md`: move entries from `[Unreleased]` to the release section; reopen empty `[Unreleased]`.
+2. Update `CHANGELOG.md`. First list the PRs merged since the previous tag:
+   `git log --first-parent --oneline <previous tag>..origin/main`.
+   Every PR a user can notice needs an entry in `[Unreleased]`; if one is
+   missing, land a roll-up `docs(changelog)` PR before the bump. PRs that
+   only touch tests, docs or refactors may be skipped. Then move entries
+   from `[Unreleased]` to the release section; reopen empty `[Unreleased]`.
 3. Bump every version file at once with `python scripts/pump_version.py
    <version> --notes "..."` (`pyproject.toml`, `uv.lock`, `install.sh`,
    `install.ps1`, `README.md`, `desktop/package.json`, `CHANGELOG.md`,

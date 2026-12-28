@@ -22,8 +22,129 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   to "Start chatting". It closes setup and opens Scheduled jobs, where the
   "Morning briefing" template is one click away; nothing is created until
   you save a job there.
+- **Client functions on the OpenAI-compatible API.** Send `tools` with
+  `POST /v1/chat/completions` to replace the agent's own tools for that
+  request, up to 128 functions. The agent's call comes back with
+  `finish_reason: "tool_calls"` and nothing runs on the gateway: your client
+  decides whether to run it and sends the result as a `tool` message in the
+  next request. `tool_choice`, `parallel_tool_calls: false` and the legacy
+  `functions` / `function_call` fields are accepted.
+- **A log line for how long a microphone transcription took.** A successful
+  transcription logs one `audio.transcribed` event with the provider, the
+  upload size in bytes and `upload_ms`, `provider_ms` and `total_ms`. It
+  holds no audio, transcript or key.
+
+### Changed
+- **Trading sync re-reads the last 200 blocks instead of 10.** Ten blocks
+  covered only a second or two on Base and Robinhood Chain, so a transfer an
+  RPC node reported late could be missed. Blocks read twice are not booked
+  twice.
+
+### Security
+- **Desktop: the window cannot load `file://` URLs from another host.**
+  Content shown in the app could name `file://<other-host>/...` in an image
+  or other resource and make the OS connect to that host, which on Windows
+  can send your credentials over SMB. Such requests are now cancelled in the
+  main window and in Quick Ask. The app's own files still load.
+- **`memory_search` no longer returns transcripts of sessions the caller may
+  not read.** With transcript indexing on (`memory.session_source_enabled`),
+  `source="sessions"` or `"all"` could return text from the agent's other
+  sessions to a turn from the OpenAI-compatible API, or to an agent narrowed
+  by `[session_access]`. Those hits are now dropped, as `session_search`
+  already does. Curated memory and knowledge base hits are unchanged.
+
+### Fixed
+- **A corrupt `usage.db` no longer breaks usage reports for good.** When
+  SQLite reports the file as corrupt, the gateway renames it to
+  `usage.db.corrupt-<UTC time>` beside the original, starts an empty
+  `usage.db` and logs one warning, `usage_tracker.corrupt_db_moved_aside`.
+  Nothing is deleted and reports start over. A locked, missing or unreadable
+  file is not renamed.
+- **A late reply's usage no longer lands in a session you reset.** When a
+  stopped turn's reply finished storing after the session was reset, its
+  tokens were added to the new session's totals. They are now left out.
+- **A held completion notice goes to the chat it was held for.** On a session
+  shared across channels, a helper's notice that waited for the running turn
+  was sent to whichever chat spoke last. It now goes to the route from the
+  moment it was held.
+- **After a restart, old held wakes are not sent.** A helper result that was
+  waiting for a parent turn from before the recovery age limit used to wake
+  the parent about something long gone. It is now marked expired instead.
+- **A retried helper does not leave its previous attempt running.** If the
+  parent's call was cancelled just after a retry started, the attempt it
+  replaced could stay open beside the new one. It is now stopped and closed
+  in every case.
+- **Trading: a trigger does not stay open on a leg that can never fill.** A
+  trigger's order that failed after losing its link to the trigger left the
+  fire open. The fire is now found by order id and settles with the order.
+- **Trading: a finished order is never signed again.** The gateway also
+  forgets its in-memory signing records once an order is final. Before, one
+  record per order ever placed stayed until the gateway restarted, DCA buys
+  and trigger fires included.
+- **Trading: fewer timeouts while scanning long stretches of history.** A
+  log request wider than 50,000 blocks now waits up to 30 seconds instead of
+  10 before the window is halved and retried.
+- **Desktop: a job's detail timeline uses the job's timezone.** The upcoming
+  runs were computed in your local timezone, not the job's.
+- **Trading: a liquidity deposit can pin its pool by id.** `trading.lp.add`
+  ignored a `poolId` sent beside `token`, and refused one in a request signed
+  by a paired browser. The deposit now goes into that pool or is refused, and
+  the signing sheet shows the pinned pool.
+- **A console that connects late is sent the paired-devices integrity
+  alert.** `trading.integrity.alert` for a changed paired-devices file went
+  out once, so with no console connected nobody got it. A console that
+  connects while the file still fails the check is now sent it once.
 
 ## [2026.12.27] - 2026-12-27
+
+### Added
+- **Run one agent on a different LLM provider.** Set `provider` and `model`
+  on an agent (`agentos agents add analyst --provider ollama --model
+  qwen3:8b`, `[[agents]]` in the config, or the Agents settings page) and the
+  others stay on the gateway's provider. An explicit provider needs a model
+  and bypasses the Pilot Router and the fallback chain. Missing credentials
+  fail the turn; it is not retried on the gateway's provider. See
+  [`docs/agents.md`](docs/agents.md#choose-a-provider-and-model).
+- **Inspect nodes and run approved commands on them.** `agentos nodes` has
+  `list`, `describe`, `approve`, `reject`, `approvals`, `remove` and
+  `invoke NODE_ID COMMAND`, which calls the new RPC `node.invoke`. A command
+  runs only when the node declares it, your approval holds it and the
+  gateway's policy allows it. `clipboard.read`, `screen.capture`,
+  `system.run` and `camera` commands must be approved by name with
+  `--dangerous` and run only from the gateway's own machine.
+- **A `node` tool for the agent, off by default.** With
+  `[tools.node] enabled = true` the agent can list nodes and run `notify`
+  and `clipboard.write` on a node you approved them for. It is offered only
+  in a turn you typed yourself in the desktop app, the console or the CLI,
+  never to a subagent, scheduled job, channel message or API turn. It never
+  runs a dangerous command, and it is refused in Ask mode because it cannot
+  ask you.
+- **Pair a device for one machine's key, with its own token.** On a gateway
+  with `[auth.devices] mode = "required"`, `agentos devices request` on the
+  new machine queues its key for five minutes; `pending`, `approve` and
+  `reject` on the gateway host decide, and the code that `approve` prints
+  works for that key only. When the gateway uses token auth, a paired CLI,
+  desktop app or browser keeps a device token of its own, which
+  `agentos devices rotate-token` and `revoke-token` replace or suspend. A
+  device token cannot authenticate a node or read `/metrics`.
+- **`agentos devices revoke-sessions`.** The CLI command for
+  `devices.session.revoke`: with `DEVICE_ID` on the gateway host, or with no
+  argument on the paired machine itself, it ends that device's HTTP sessions
+  and leaves it paired.
+- **Plugins can add channels, tool approval checks, gateway methods and HTTP
+  routes.** An enabled plugin can register a managed channel, one
+  `before_tool_call` check that can require your approval in the web or
+  desktop console, methods called through the RPC `plugins.call`, and JSON
+  routes at `POST /api/v1/plugins/<plugin>/<path>`. Methods answer only the
+  local owner, and routes only the desktop app's direct local connection;
+  agents and paired devices are refused. A plugin channel allows direct
+  messages unless its adapter sets a policy. Plugins still load only when
+  named in `[plugins] enabled`.
+- **Limit which models `X-AgentOS-Model` may pick.** Set
+  `model_override_allowlist` in `[gateway.http]` to the exact model ids a
+  request may choose; `[]` turns the header off. Left unset, any model the
+  provider lists is allowed, as before. A model outside the list is refused
+  with `403` (`model_override_denied`) before a turn starts.
 
 ### Changed
 - **In Auto, a command it cannot read goes back to the agent before it asks
@@ -35,6 +156,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   The same command sent again unchanged asks you as before. A command that
   cannot be undone, touches a protected path or is on your own warnlist
   still asks straight away.
+- **A single tool result is capped at 8 MiB of characters by default.** The
+  cap now also covers results from `tools.invoke` and a result replaced by a
+  hook, which had no limit. It is far above what any built-in tool returns,
+  so normal results pass unchanged.
+- **Chat history shows which send produced a user message.** A user row in
+  chat history now carries `idempotency_key`, the key the client sent with
+  `chat.send`. Rows stored before this release have none. A database
+  migration adds the column when the gateway starts.
+- **A stopped turn ends by what was stored of its reply.** A stop waits up to
+  five seconds for the reply write. If the reply was stored, it stays in
+  history, its usage counts and a run whose whole reply was produced ends
+  `completed`. If not, the run ends `cancelled` with
+  `error_class: "reply_not_saved"`, and `task.cancelled` says so in
+  `terminal_message`.
+
+### Security
+- **A helper's failure no longer puts session keys or provider errors in the
+  chat.** The footer under a reply whose subagent did not succeed used to
+  show the helper's session key, its terminal reason and the raw provider
+  error. It now shows the helper's display name and a fixed phrase such as
+  "failed" or "timed out". Two helpers of the same agent are numbered.
 
 ### Fixed
 - **Fewer false Auto prompts for commands that read plainly.** Auto now
@@ -49,6 +191,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   there, and a credential file's name inside the single-quoted pattern
   `grep` searches for (`grep -Ei 'lock|\.npmrc'`) is no longer taken for the
   file.
+- **A reply that was not saved cannot turn up later.** A reply write that a
+  stop gave up on before its commit began could finish later and land behind
+  a newer turn's messages. That write is now refused for good.
+- **Desktop: the schedule editor previews next runs in the job's timezone.**
+  The preview was computed in your local timezone.
+- **Web and desktop: clearing a job's timezone back to UTC is saved.**
+  Before, the old zone was kept.
+- **Desktop: one clear button in the session search field.** The field drew
+  the browser engine's clear glyph next to its own.
+- **Web: two messages with the same text are no longer mixed up.** A message
+  you just sent is matched to its history row by its send key, so a repeated
+  text does not attach to the wrong row.
+- **Web: the session count stays right past the list limit.** When there are
+  more sessions than the list loads, counts use the total the gateway
+  reports, and deleting a session lowers it. A delete the gateway refuses
+  now shows an error and keeps the row.
 
 ## [2026.12.25] - 2026-12-25
 
