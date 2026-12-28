@@ -817,6 +817,9 @@ function SessionItem(props: ItemProps) {
                 viewTransition
                 onClick={(e) => {
                   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
+                  // Protect this row while React loads the destination. An
+                  // outstanding history check can finish before it renders.
+                  useShell.setState({ openSession: row.key })
                   onNavigate?.()
                 }}
                 aria-current={current ? 'page' : undefined}
