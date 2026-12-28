@@ -95,6 +95,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   out once, so with no console connected nobody got it. A console that
   connects while the file still fails the check is now sent it once.
 
+### Changed
+- **Home leads with what needs you.** The web console's Home opens with the
+  approvals, questions and other requests waiting on you, then finished work
+  to review, each row a link to where it is dealt with; health and activity
+  follow. It used to say "Nothing needs you" whenever the doctor report was
+  clean, even with an approval waiting. It now reads "All clear" only once
+  the doctor report and every list behind the Inbox have been read on the
+  current connection and nothing waits. When one of those reads fails it says
+  that it cannot confirm, and Refresh tries again.
+
 ## [2026.12.27] - 2026-12-27
 
 ### Added

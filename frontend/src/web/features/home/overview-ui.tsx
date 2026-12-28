@@ -125,12 +125,14 @@ export function DetailsLink({
   label,
   children,
   stretched = false,
+  className,
 }: {
   to: string
   /** Accessible name; it starts with the visible text (WCAG 2.5.3). */
   label: string
   children: ReactNode
   stretched?: boolean
+  className?: string
 }) {
   return (
     <Link
@@ -141,6 +143,7 @@ export function DetailsLink({
         'group/details target -mr-1.5 inline-flex h-6 shrink-0 items-center gap-0.5 rounded-full pr-1 pl-2 text-small font-medium text-accent',
         'transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)] hover:bg-accent-tint',
         stretched && "after:absolute after:inset-0 after:rounded-[inherit] after:content-['']",
+        className,
       )}
     >
       {children}

@@ -17,6 +17,7 @@
  * a deleted session and can no longer be answered.
  */
 import { create } from 'zustand'
+import { noteRead, noteReadError } from '@/lib/attention-reads'
 import { parseAskQuestions, type AskQuestion } from '@/lib/ask-questions'
 
 export interface PendingQuestion {
@@ -107,7 +108,8 @@ export async function loadPendingQuestions(
   let answer: { questions?: unknown } | null
   try {
     answer = await rpc.call<{ questions?: unknown } | null>('sessions.questions', {})
-  } catch {
+  } catch (error) {
+    noteReadError('questions', asOf, error)
     return
   }
   const loaded: PendingQuestion[] = []
@@ -129,6 +131,7 @@ export async function loadPendingQuestions(
     })
   }
   usePendingQuestions.getState().restore(loaded, asOf)
+  noteRead('questions', asOf)
 }
 
 export interface QuestionsRpc {
