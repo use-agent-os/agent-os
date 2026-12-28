@@ -2849,6 +2849,17 @@ async def build_services(
 
     session_storage = get_session_storage(session_manager)
 
+    # A retry claimed by the previous process, cut off before its spawn's
+    # outcome, left the previous attempt marked superseded with no
+    # successor: release those marks before anything can refuse the attempt
+    # (a message, a fresh retry, its own result). Never blocks boot.
+    try:
+        from agentos.tools.builtin.spawn_retry import release_stranded_superseded_marks
+
+        await release_stranded_superseded_marks(session_manager)
+    except Exception:  # noqa: BLE001 - boot carries on without the sweep
+        log.warning("build_services.stranded_mark_sweep_failed", exc_info=True)
+
     # Setup proposals: an agent files them, the operator decides (gateway/setup_proposals.py).
     if session_storage is not None:
         from agentos.gateway.setup_proposals import (

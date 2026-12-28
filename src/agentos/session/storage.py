@@ -1508,6 +1508,28 @@ class SessionStorage:
             row = await cur.fetchone()
         return str(row[0]) if row else None
 
+    async def list_unfinished_superseded_sessions(self, *, limit: int = 500) -> list[SessionNode]:
+        """Attempts marked superseded whose successor was never named, oldest first.
+
+        The boot sweep's input (:func:`agentos.session.attempts.unfinished_mark`
+        says which of these are stranded): a claim persists the mark before
+        the spawn's outcome and the finish names the successor session, so a
+        mark without that name is a retry that was still starting when the
+        process ended, a finish whose row write failed, or a release whose
+        clearing write failed. A failed spawn's own released row is excluded.
+        """
+        sql = (
+            "SELECT * FROM sessions WHERE json_valid(origin) AND "
+            "json_extract(origin, '$.attempt.superseded_by') IS NOT NULL AND "
+            "json_extract(origin, '$.attempt.superseded_by') != 'released' AND "
+            "json_extract(origin, '$.attempt.superseded_by_session') IS NULL AND "
+            "NOT COALESCE(json_extract(origin, '$.attempt.released'), 0) "
+            "ORDER BY created_at ASC, session_key ASC LIMIT ?"
+        )
+        async with self.conn.execute(sql, (limit,)) as cur:
+            rows = await cur.fetchall()
+        return [SessionNode(**_deserialize_row(dict(r))) for r in rows]
+
     async def count_child_sessions(self, parent_key: str) -> int:
         """How many sessions ``parent_key`` spawned."""
         sql = "SELECT COUNT(*) FROM sessions WHERE spawned_by = ?"
