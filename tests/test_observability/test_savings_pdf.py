@@ -91,6 +91,9 @@ def test_pdf_states_that_the_comparison_is_the_top_tier_on_input_tokens(
     # a reader must be able to see both limits on the page itself.
     assert "most expensive model configured in [router.tiers]" in text
     assert "Only input tokens are priced" in text
+    # Cached input is priced in full, so the figure is an estimate, not a minimum.
+    assert "cached input counts at the full input price" in text
+    assert "floor" not in text.lower()
 
 
 def test_pdf_lists_each_route_pair(tmp_path: Path) -> None:

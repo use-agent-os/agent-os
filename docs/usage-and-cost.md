@@ -183,13 +183,15 @@ decision log instead of the gateway, so it works with the gateway stopped, and
 `--pdf` writes a branded one-page report you can send on.
 
 The baseline is the most expensive model configured in `[router.tiers]` — what
-every routed turn would have cost on your top tier — priced on input tokens
-only at list rates. That makes the dollar `saved` figure a floor, not a
-full-turn saving. It is a list-price estimate: `actual` is the whole turn,
+every routed turn would have cost on your top tier. Only input tokens are
+priced, at list rates, so the dollar `saved` figure is an estimate of the
+input-side difference, not a full-turn saving. Input read from the prompt
+cache is counted at the full input price, so the real difference can be
+smaller. It is a list-price estimate: `actual` is the whole turn,
 `top tier = actual + saved`, and the percentage is `saved` over that estimated
-total, not a percentage of a real bill (it is not a floor). It covers routing
-alone: tool-result projection, short-reply enforcement, prompt-cache hits and
-thinking mode are excluded. See
+total, not a percentage of a real bill. It covers routing alone: tool-result
+projection, short-reply enforcement, prompt-cache savings and thinking mode
+are excluded. See
 [`cli.md`](cli.md#agentos-cost-savings) for the full option list.
 
 ## What to Check First
