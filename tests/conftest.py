@@ -160,33 +160,6 @@ def _restore_process_globals(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
-def _reset_held_notices():
-    """Each test starts with no held completion notices or watchers (#4162 item 9).
-
-    ``gateway.subagent_announce`` holds a child's chat line in module globals
-    while the spawning turn runs, with a watcher task to send it when that
-    turn ends. A test that ends with a notice still held (or a watcher still
-    sending) would otherwise leave both for the next test in this process,
-    whose chat assertions then race a line it never asked for. The module is
-    looked up, not imported, so tests that never announce pay nothing.
-    """
-
-    def _reset() -> None:
-        announce = sys.modules.get("agentos.gateway.subagent_announce")
-        if announce is None:
-            return
-        for watcher in list(announce._notice_watchers):
-            if not watcher.done() and not watcher.get_loop().is_closed():
-                watcher.cancel()
-        announce._notice_watchers.clear()
-        announce._held_notices.clear()
-
-    _reset()
-    yield
-    _reset()
-
-
-@pytest.fixture(autouse=True)
 def _fresh_config_approval():
     """Each test starts with no operator config approval on file.
 
