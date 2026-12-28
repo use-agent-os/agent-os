@@ -626,9 +626,41 @@ def _home() -> Path | None:
 
 
 def _expand(path: str) -> str:
-    """Expand ``~`` and resolve to absolute without requiring existence."""
+    """Expand ``~`` and resolve to absolute without requiring existence.
+
+    A long line names a thousand siblings (``$PWD/dev/x0`` ... ``x999``)
+    and resolving each from scratch -- a ``stat`` per component, slowest
+    on Windows -- was most of the scan. Siblings share a parent, so the
+    parent is resolved once per scan and the leaf appended: that is the
+    same spelling ``resolve`` gives unless the leaf itself names another
+    file (a link or junction, a Windows trailing-dot/space or 8.3
+    alias), and those leaves take the full resolve as before.
+    """
+    expanded = _expanduser(path)
+    text = str(expanded)
+    separator = text.rfind("/")
+    if _WINDOWS_HOST:
+        separator = max(separator, text.rfind("\\"))
+    leaf = text[separator + 1 :] if separator >= 0 else ""
+    if (
+        leaf
+        and leaf not in {".", ".."}
+        and not (_WINDOWS_HOST and ":" in leaf)
+        and not _plain_word_aliases_another_name(leaf, expanded)
+    ):
+        parent = text[:separator] or text[: separator + 1]
+        if parent.endswith(":"):
+            parent += "/"  # ``C:`` alone is that drive's working directory
+        try:
+            resolved_parent = _memo(
+                ("resolved_parent", parent),
+                lambda: str(Path(parent).resolve(strict=False)),
+            )
+        except (OSError, RuntimeError):
+            return path
+        return resolved_parent.rstrip("/\\") + os.sep + leaf
     try:
-        return str(_expanduser(path).resolve(strict=False))
+        return str(expanded.resolve(strict=False))
     except (OSError, RuntimeError):
         return path
 
@@ -666,18 +698,22 @@ def _comparison_path_candidates(path: str) -> list[str]:
         raw = str(path).strip().replace("\\", "/")
         if raw:
             candidates.append(raw.casefold() if os.name == "nt" else raw)
-        home = _home()
-        if raw.startswith("~/") and home is not None:
-            expanded_home = str(home).replace("\\", "/") + raw[1:]
-            candidates.append(expanded_home.casefold() if os.name == "nt" else expanded_home)
+        if raw.startswith("~/"):
+            home = _home()
+            if home is not None:
+                expanded_home = str(home).replace("\\", "/") + raw[1:]
+                candidates.append(expanded_home.casefold() if os.name == "nt" else expanded_home)
         # ``%APPDATA%`` is ``~/AppData/Roaming`` by default but can be redirected
         # (roaming profiles, folder redirection), so the ``~/AppData/Roaming/...``
         # entries also match wherever it actually points.
         appdata = os.environ.get("APPDATA")
-        if appdata and raw.casefold().startswith(_APPDATA_ROAMING + "/"):
+        if appdata and raw.startswith("~") and raw.casefold().startswith(_APPDATA_ROAMING + "/"):
             expanded_appdata = appdata.replace("\\", "/").rstrip("/") + raw[len(_APPDATA_ROAMING) :]
             candidates.append(expanded_appdata.casefold() if os.name == "nt" else expanded_appdata)
-        if _WINDOWS_HOST:
+        if _WINDOWS_HOST and any(
+            candidate.endswith((".", " ")) or "./" in candidate or " /" in candidate
+            for candidate in candidates
+        ):
             # The spelling Win32 actually opens (see
             # :func:`_windows_trailing_alias_form`), beside the written
             # and resolved ones -- an extra candidate only ever adds a
@@ -705,10 +741,16 @@ def _expand_env_vars(text: str) -> str:
     """
     if "$" not in text and "%" not in text:
         return text
-    try:
-        return os.path.expandvars(text)
-    except (KeyError, TypeError, ValueError):
-        return text
+
+    def compute() -> str:
+        try:
+            return os.path.expandvars(text)
+        except (KeyError, TypeError, ValueError):
+            return text
+
+    # The same word is expanded by every layer and tier of one scan;
+    # the environment is that scan's snapshot either way.
+    return _memo(("expand_env", text), compute)
 
 
 def _is_rooted_path_text(normalized: str) -> bool:
@@ -883,14 +925,24 @@ def _listed_path_marker(candidates: list[str], *, fold: bool) -> str | None:
     config_copy = _config_copy_marker(candidates, fold=fold)
     if config_copy is not None:
         return config_copy
-    suffixes = tuple(
-        suffix.replace("\\", "/").casefold()
-        if fold or os.name == "nt"
-        else suffix.replace("\\", "/")
-        for suffix in _active_suffixes()
-    )
+
+    def suffix_forms() -> tuple[tuple[str, str], ...]:
+        return tuple(
+            (
+                suffix,
+                suffix.replace("\\", "/").casefold()
+                if fold or os.name == "nt"
+                else suffix.replace("\\", "/"),
+            )
+            for suffix in _active_suffixes()
+        )
+
+    # Rebuilt per word before: the suffix spellings do not move within a
+    # scan, so memoize them beside the prefix forms.
+    suffix_pairs = _memo(("listed_suffix_forms", _floor_only.get(), fold), suffix_forms)
+    suffixes = tuple(normalized for _suffix, normalized in suffix_pairs)
     if any(expanded.endswith(suffixes) for expanded in candidates):
-        for suffix, normalized_suffix in zip(_active_suffixes(), suffixes, strict=True):
+        for suffix, normalized_suffix in suffix_pairs:
             if any(expanded.endswith(normalized_suffix) for expanded in candidates):
                 return suffix
     return None
@@ -1028,11 +1080,47 @@ def sensitive_path_marker(
         and not _plain_word_aliases_another_name(path, path)
     ):
         return None
+    if "$" in path or "%" in path:
+        # The uncached check judges the expanded spelling and nothing
+        # else, so judge that spelling under its own memo key: a line
+        # naming ``$PWD/dev/x<i>`` a thousand times is also scanned in
+        # its expanded spelling, and the two must not each pay.
+        expanded = _expand_env_vars(path.strip())
+        if expanded != path.strip():
+            return sensitive_path_marker(expanded, workspace=workspace)
     with _memoized_scan():
         return _memo(
             ("marker", path, str(workspace) if workspace is not None else None, _floor_only.get()),
             lambda: _sensitive_path_marker_uncached(path, workspace=workspace),
         )
+
+
+def _ordinary_leaf_outside_roots(text: str) -> bool:
+    """Whether rooted *text* provably matches no listed marker.
+
+    A thousand siblings under one parent (``$PWD/dev/x<i>``) each paid
+    the full check -- resolve, every prefix form, every suffix -- to
+    learn the same thing about their parent. What the parent can reach
+    is computed once per scan (:func:`_base_reach`): if it sits inside
+    no protected root and the leaf names no root directly below it,
+    an ordinary leaf -- not a credential name, dotenv, config-copy
+    shape, link or Windows alias -- matches nothing the full check
+    would find. Anything else takes the full check as before.
+    """
+    normalized = text.replace("\\", "/") if _WINDOWS_HOST else text
+    parent, separator, leaf = normalized.rpartition("/")
+    if not separator or not leaf or leaf in {".", ".."}:
+        return False
+    if (
+        leaf.casefold() in _SUFFIX_LEAF_NAMES
+        or _is_dotenv_secret_name(leaf.lower())
+        or ".backup." in leaf.casefold()
+        or (leaf.startswith(".") and leaf.casefold().endswith(".tmp"))
+        or _plain_word_aliases_another_name(leaf, text)
+    ):
+        return False
+    inside, children = _base_reach(parent or "/")
+    return not inside and leaf.casefold() not in children
 
 
 def _sensitive_path_marker_uncached(
@@ -1044,14 +1132,10 @@ def _sensitive_path_marker_uncached(
     # turns into an absolute sensitive path, and the narrow leaf-marker
     # fallback below would be the only check it ever faced.
     text = _expand_env_vars(str(path).strip())
-    raw = _expanduser(text)
-    if (
-        text
-        and not text.startswith("~")
-        and not raw.is_absolute()
-        and not _looks_like_rooted_path_text(text)
-    ):
+    if text and not text.startswith("~") and not _looks_like_rooted_path_text(text):
         return _sensitive_leaf_marker(text)
+    if text and _ordinary_leaf_outside_roots(text):
+        return None
 
     marker = is_sensitive_path(text)
     if marker is None:
@@ -1228,8 +1312,15 @@ def _continues_a_path(text: str, start: int, cwd: str | Path | None = None) -> b
     return all(char.isalnum() or char in "._-" for char in segment)
 
 
+#: Characters that make ``shlex`` read a line differently from a plain
+#: whitespace split: quotes, escapes and punctuation operators.
+_SHLEX_SPECIAL_CHARS = frozenset("\"'\\;()<>|&")
+
+
 def _shlex_split(text: str) -> tuple[str, ...]:
     def compute() -> tuple[str, ...]:
+        if _SHLEX_SPECIAL_CHARS.isdisjoint(text):
+            return tuple(text.split())
         try:
             return tuple(shlex.split(text))
         except ValueError:
@@ -1244,28 +1335,34 @@ def _scan_text_for_marker(
     workspace: str | Path | None = None,
     cwd: str | Path | None = None,
 ) -> str | None:
-    candidates: list[str] = []
-    with_context: list[tuple[str, int]] = []
-    candidates.extend(_shlex_split(text))
-    candidates.extend(text.split())
-    with_context.extend(
-        (match.group(0), match.start()) for match in _ABSOLUTE_OR_TILDE_PATH_RE.finditer(text)
-    )
-    with_context.extend(
-        (match.group("path"), match.start("path")) for match in _DOTENV_LITERAL_RE.finditer(text)
-    )
+    def tokenize() -> tuple[tuple[str, ...], tuple[tuple[str, int], ...]]:
+        # The shlex and plain splits name most words twice; a word
+        # already judged in this scan cannot change the first marker,
+        # so judge each distinct candidate once, in first-seen order.
+        # Tokenizing is memoized: both tiers scan the same spellings.
+        seen: set[str] = set()
+        candidates: list[str] = []
+        for raw in (*_shlex_split(text), *text.split()):
+            if "://" in raw:
+                continue
+            candidate = raw.strip(_TOKEN_EDGE_CHARS)
+            if candidate and candidate not in seen:
+                seen.add(candidate)
+                candidates.append(candidate)
+        with_context = (
+            *(
+                (match.group(0), match.start())
+                for match in _ABSOLUTE_OR_TILDE_PATH_RE.finditer(text)
+            ),
+            *(
+                (match.group("path"), match.start("path"))
+                for match in _DOTENV_LITERAL_RE.finditer(text)
+            ),
+        )
+        return tuple(candidates), with_context
 
-    # The shlex and plain splits name most words twice; a word already
-    # judged in this scan cannot change the first marker, so judge each
-    # distinct candidate once, in first-seen order.
-    seen: set[str] = set()
-    for raw in candidates:
-        if "://" in raw:
-            continue
-        candidate = raw.strip(_TOKEN_EDGE_CHARS)
-        if not candidate or candidate in seen:
-            continue
-        seen.add(candidate)
+    candidates, with_context = _memo(("scan_tokens", text), tokenize)
+    for candidate in candidates:
         marker = sensitive_path_marker(candidate, workspace=workspace)
         if marker is not None:
             return marker
@@ -1371,7 +1468,6 @@ def _literal_marker_in_text(
     # `}` is a token edge too), which matches as a filename tail and would
     # report that instead of the `~/.npmrc` prefix the expansion resolves to.
     # Both block, but the two spellings must report the same marker.
-    expanded = _expand_env_vars(text)
     # Three spellings of the same command can each reach the scanner
     # differently, and on Windows they disagree about which marker to report.
     # `$HOME` expands to `C:\Users\<name>`, `shlex.split` runs in POSIX mode
@@ -1385,11 +1481,12 @@ def _literal_marker_in_text(
     # `$HOME/X` name the same file and must report the same marker, which is
     # the parity property #985 exists to protect. A tail is only reported when
     # no spelling could reach the prefix at all.
-    normalized = expanded.replace("\\", "/")
-    spellings: list[str] = []
-    for spelling in (expanded, normalized, text):
-        if spelling not in spellings:
-            spellings.append(spelling)
+    def compute_spellings() -> tuple[str, ...]:
+        expanded = _expand_env_vars(text)
+        normalized = expanded.replace("\\", "/") if "\\" in expanded else expanded
+        return tuple(dict.fromkeys((expanded, normalized, text)))
+
+    spellings = _memo(("literal_spellings", text), compute_spellings)
 
     tail_marker: str | None = None
     for spelling in spellings:
@@ -1437,7 +1534,7 @@ def _shell_words(text: str) -> list[str]:
     line, in both tiers, and ``shlex`` is the slowest part of a long line
     once the per-word checks are cheap.
     """
-    if _WINDOWS_HOST:
+    if _WINDOWS_HOST and "\\" in text:
         # A backslash is a path separator there, not a POSIX escape:
         # left for ``shlex`` it eats the separators of a drive path
         # (``cd C:\\...\\state`` reads as one mangled relative word),
@@ -1446,6 +1543,8 @@ def _shell_words(text: str) -> list[str]:
         text = text.replace("\\", "/")
 
     def compute() -> tuple[str, ...]:
+        if _SHLEX_SPECIAL_CHARS.isdisjoint(text):
+            return tuple(text.split())
         try:
             lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
             lexer.whitespace_split = True
@@ -1529,6 +1628,8 @@ def _absolute_text(word: str, base: Path | None) -> str | None:
             if base is None:
                 return None
             expanded = f"{base}/{expanded}"
+        if "//" not in expanded and "/." not in expanded and not expanded.endswith("/"):
+            return expanded.replace("\\", "/")
         return os.path.normpath(expanded).replace("\\", "/")
     # ``/``-separated from here: on Windows the home expansion above is
     # ``C:\\Users\\...``, which is rooted even though it does not start
@@ -1541,6 +1642,8 @@ def _absolute_text(word: str, base: Path | None) -> str | None:
             return None
         base_text = str(base).replace("\\", "/").rstrip("/")
         normalized = f"{base_text}/{normalized}"
+    if "//" not in normalized and "/." not in normalized and not normalized.endswith("/"):
+        return normalized
     return posixpath.normpath(normalized)
 
 
@@ -1581,6 +1684,24 @@ def _glob_config_copy_marker(segments: list[str]) -> str | None:
     return _memo(("glob_config_copy", tuple(segments)), compute)
 
 
+def _glob_target_index() -> dict[tuple[str, ...], tuple[int, str]]:
+    """Glob targets by segment tuple, for exact (glob-free) words.
+
+    An exact word reaches a target only by naming it or lying inside
+    it (``_pattern_reaches`` with no glob segment to consume the
+    rest), so hashing the word's own prefixes against this index
+    finds the first reaching target without walking every target.
+    """
+
+    def compute() -> dict[tuple[str, ...], tuple[int, str]]:
+        targets: dict[tuple[str, ...], tuple[int, str]] = {}
+        for index, (target, marker) in enumerate(_glob_targets()):
+            targets.setdefault(tuple(target), (index, marker))
+        return targets
+
+    return _memo(("glob_target_index", _floor_only.get()), compute)
+
+
 def _glob_marker(word: str, bases: list[Path]) -> str | None:
     return _memo(
         ("glob_marker", word, tuple(str(base) for base in bases), _floor_only.get()),
@@ -1589,29 +1710,49 @@ def _glob_marker(word: str, bases: list[Path]) -> str | None:
 
 
 def _glob_marker_uncached(word: str, bases: list[Path]) -> str | None:
-    pattern_text = _UNEVALUATED_RE.sub("*", _expand_env_vars(word))
+    pattern_text = _expand_env_vars(word)
+    if "$" in pattern_text or "`" in pattern_text:
+        pattern_text = _UNEVALUATED_RE.sub("*", pattern_text)
     anchors: list[Path | None] = (
         [None]
         if pattern_text.startswith("~") or _is_rooted_word(pattern_text)
         else list(bases) or [None]
     )
     targets = _glob_targets()
+    # A word whose variables all expanded (``$PWD/dev/x<i>`` a thousand
+    # times) carries no glob at all: reaching a target is then naming
+    # it or lying inside it, a config copy must spell
+    # its backup/staging shape, and a sensitive name must match
+    # exactly -- none of which needs the pattern machinery per word.
+    exact = _GLOB_CHARS.isdisjoint(pattern_text)
     for base in anchors:
         absolute = _absolute_text(pattern_text, base)
         if absolute is None:
             continue
         segments = [seg for seg in absolute.split("/") if seg]
-        for target, marker in targets:
-            if _pattern_reaches(segments, target):
-                return marker
-        copy_marker = _glob_config_copy_marker(segments)
-        if copy_marker is not None:
-            return copy_marker
+        if exact:
+            if segments:
+                target_index = _glob_target_index()
+                hits = [
+                    hit
+                    for length in range(len(segments) + 1)
+                    if (hit := target_index.get(tuple(segments[:length]))) is not None
+                ]
+                if hits:
+                    return min(hits)[1]
+        else:
+            for target, marker in targets:
+                if _pattern_reaches(segments, target):
+                    return marker
         last = segments[-1] if segments else ""
+        if not exact or ".backup." in last or (last.startswith(".") and last.endswith(".tmp")):
+            copy_marker = _glob_config_copy_marker(segments)
+            if copy_marker is not None:
+                return copy_marker
         literals = sum(1 for char in last if char not in "*?[]")
         if literals >= _GLOB_NAME_MIN_LITERALS:
             for name in _GLOB_SENSITIVE_NAMES:
-                if _segment_matches(last, name):
+                if last == name if exact else _segment_matches(last, name):
                     return f"/{name}"
     return None
 
@@ -1637,7 +1778,7 @@ def _is_glob_or_unevaluated(word: str) -> bool:
     return ("$" in word or "`" in word) and _UNEVALUATED_RE.search(word) is not None
 
 
-def _base_reach(base: Path) -> tuple[bool, frozenset[str]]:
+def _base_reach(base: str | Path) -> tuple[bool, frozenset[str]]:
     """What a plain relative word under *base* could reach, precomputed.
 
     ``(inside, children)``: whether *base* itself sits inside a protected
@@ -1701,7 +1842,8 @@ def _shell_marker(
         if match is not None:
             assigned[match.group(1)] = _expand_assignments(match.group(2), assigned)
     literal_words = words
-    words = [_expand_assignments(word, assigned) for word in words]
+    if assigned:
+        words = [_expand_assignments(word, assigned) for word in words]
 
     # ``cd`` chains: each target is a directory the following words resolve
     # against, and a sensitive directory in its own right.
