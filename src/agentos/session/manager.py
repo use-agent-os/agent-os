@@ -963,9 +963,31 @@ class SessionManager:
         await self._storage.upsert_session(node)
         return node
 
-    async def update(self, session_key: str, **fields: Any) -> SessionNode:
-        """Merge fields into an existing session and persist."""
+    async def update(
+        self, session_key: str, *, expected_session_id: str | None = None, **fields: Any
+    ) -> SessionNode:
+        """Merge fields into an existing session and persist.
+
+        *expected_session_id*: the session the caller read the values from;
+        when the key holds another session by the time of the write (it was
+        reset meanwhile), nothing is written and
+        :class:`SessionChangedError` is raised instead of putting the old
+        session's values into the new one. The check is part of the write
+        itself, so a reset landing after the caller's read is still seen.
+        """
         session_key = canonicalize_session_key(session_key)
+        if expected_session_id is not None:
+            fields = self._normalize_name_field(fields)
+            fields["updated_at"] = _now_ms()
+            written = await self._storage.update_session_fields(
+                session_key, fields, expected_session_id=expected_session_id
+            )
+            if not written:
+                raise SessionChangedError(session_key)
+            node = await self._storage.get_session(session_key)
+            if node is None:  # deleted between the write and the read back
+                raise SessionChangedError(session_key)
+            return node
         node = await self._storage.get_session(session_key)
         if node is None:
             raise KeyError(f"Session not found: {session_key}")

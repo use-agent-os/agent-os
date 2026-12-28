@@ -314,6 +314,21 @@ def test_ci_change_classifier_runs_frontend_gate_for_run_all(tmp_path: Path) -> 
     assert outputs["frontend_changed"] == "true"
 
 
+def test_ci_change_classifier_runs_frontend_gate_for_event_registry_inputs(
+    tmp_path: Path,
+) -> None:
+    """event-registry.test.ts (frontend gate) scans desktop renderer rpc
+    listeners against the gateway _events.json registry, so either side
+    changing alone must run it."""
+    for path in (
+        "desktop/src/renderer/src/stores/pet.ts",
+        "src/agentos/gateway/contract/schema/_events.json",
+    ):
+        outputs = _classify_changed_files(tmp_path, [path])
+        assert outputs["frontend_changed"] == "true", path
+        assert outputs["runtime_changed"] == "true", path
+
+
 def test_ci_change_classifier_runs_desktop_check_for_desktop_and_its_console_imports(
     tmp_path: Path,
 ) -> None:

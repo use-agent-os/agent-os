@@ -618,16 +618,20 @@ class ReplyPersistence:
         return False
 
     async def confirmed(self) -> bool:
-        """The row is durable. Waits, without a bound, for a commit under way.
+        """The row is durable and its write is over. Waits without a bound.
 
         For work detached from the turn (:meth:`settle`): the turn itself
         goes by :attr:`stored`, which is already ``True`` while a commit the
-        store began is still running.
+        store began is still running. Detached work waits for the whole
+        append, not just the commit: what it does next (the totals roll-up)
+        must observe the store as it is once it resumes -- a session reset
+        that landed while the append was stalled included -- rather than
+        queue a write behind the stall that lands after such a reset.
         """
         if not self.stored:
             return False
         task = self._write
-        if self.token.committed or task is None:
+        if task is None:
             return True
         if not task.done():
             await asyncio.wait({task})
