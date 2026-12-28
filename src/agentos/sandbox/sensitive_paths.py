@@ -861,6 +861,13 @@ def _is_sensitive_path_uncached(path: str) -> str | None:
         return None
     if is_benign_device_path(_expand_env_vars(str(path))):
         return None
+    # The ordinary-leaf fast reject lives here, not in
+    # sensitive_path_marker: that function is the seam callers (and
+    # tests) substitute, so a verdict must come from it, never from a
+    # shortcut around it.
+    text = _expand_env_vars(str(path).strip())
+    if _looks_like_rooted_path_text(text) and _ordinary_leaf_outside_roots(text):
+        return None
     candidates = _comparison_path_candidates(path)
     for expanded in candidates:
         if _floor_only.get():
@@ -1134,8 +1141,6 @@ def _sensitive_path_marker_uncached(
     text = _expand_env_vars(str(path).strip())
     if text and not text.startswith("~") and not _looks_like_rooted_path_text(text):
         return _sensitive_leaf_marker(text)
-    if text and _ordinary_leaf_outside_roots(text):
-        return None
 
     marker = is_sensitive_path(text)
     if marker is None:
