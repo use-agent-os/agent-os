@@ -398,6 +398,8 @@ class _Recovery:
     # Its settling of the session's held subagent wakes raised: they are left
     # to the boot sweep (``has_recovery``).
     held_wakes_failed: bool = False
+    # Its held subagent wakes were settled (``_release`` need not redo it).
+    held_wakes_settled: bool = False
 
     def persisted(self) -> dict[str, Any]:
         return {
@@ -545,7 +547,8 @@ class TurnRecovery:
 
         Its end settles the session's held subagent wakes, also once it is
         ``resumed`` (that state is set before the settling runs). False again
-        once that settling raised: the held wakes are no longer its to settle.
+        once that settling raised, or once a recovery whose handling raised
+        was released (``_release``): the held wakes are no longer its to settle.
         """
 
         recovery = self._by_session.get(canonicalize_session_key(session_key))
@@ -608,13 +611,23 @@ class TurnRecovery:
                 return
             try:
                 await self._consider(record, now=now, resume_enabled=resume_enabled)
-            except Exception:  # noqa: BLE001 - one session never blocks the others
+            except Exception as exc:  # noqa: BLE001 - one session never blocks the others
                 log.warning(
                     "turn_recovery.consider_failed",
                     session_key=session_key,
                     task_id=record.task_id,
                     exc_info=True,
                 )
+                # Registered before it raised, it would stay pending (and
+                # hold the session's wakes) for the process lifetime. A
+                # cancellation is the gateway stopping: leave it for the
+                # next boot, as ``stop`` does.
+                recovery = self._by_session.get(session_key)
+                if recovery is not None and not isinstance(exc, asyncio.CancelledError):
+                    # Even releasing must not block the other sessions; a
+                    # failure here leaves the holds to the orphan sweep.
+                    with contextlib.suppress(Exception):
+                        await self._release(recovery)
         if self._recoveries:
             log.info("turn_recovery.scanned", **self.snapshot())
 
@@ -938,6 +951,10 @@ class TurnRecovery:
                 run_id=recovery.origin_task_id,
                 exc_info=True,
             )
+            # Left registered, it would stay pending/running (and hold the
+            # session's wakes) for the process lifetime: ``_finish`` is the
+            # only other place either is settled.
+            await self._release(recovery)
 
     async def _attempts(self, recovery: _Recovery) -> None:
         while recovery.attempts < self._max_attempts:
@@ -1143,6 +1160,38 @@ class TurnRecovery:
         if state != "resumed":
             await self._settle_held_wakes(recovery)
 
+    async def _release(self, recovery: _Recovery) -> None:
+        """Deregister a recovery whose handling raised; settle its held wakes.
+
+        Without this it stays registered pending/running: ``is_recovering``
+        and ``has_recovery`` keep reporting it, so the session's held
+        subagent wakes are held back (and the boot sweep for orphaned holds
+        skips the session) until the process ends. Deregistering first means
+        a wake arriving while the settling runs is not held for a recovery
+        that is already over, and a settling that raises leaves the holds to
+        that sweep instead of to this recovery.
+
+        Nothing final is persisted -- in particular not ``reported`` -- so
+        the next boot considers the interrupted turn again (attempts already
+        counted stay counted). The held wakes are settled as not resumed
+        now rather than held until then, so if that next boot does resume
+        the turn the parent may be told about its children twice: once by
+        the wake sent here, once by the resumed turn carrying on with them.
+        """
+        if recovery.state in _FINAL_STATES and recovery.held_wakes_settled:
+            return  # it ended and settled; the failure came after that
+        if self._by_session.get(recovery.session_key) is recovery:
+            del self._by_session[recovery.session_key]
+        if self._recoveries.get(recovery.origin_task_id) is recovery:
+            del self._recoveries[recovery.origin_task_id]
+        log.warning(
+            "turn_recovery.released_after_failure",
+            session_key=recovery.session_key,
+            run_id=recovery.origin_task_id,
+            state=recovery.state,
+        )
+        await self._settle_held_wakes(recovery)
+
     async def _settle_held_wakes(self, recovery: _Recovery) -> None:
         """Wake the parent for children whose wake waited on this recovery.
 
@@ -1150,9 +1199,9 @@ class TurnRecovery:
         back the parent's wake for its abandoned children (the resumed turn
         carries on with them). Without a resumed turn, nothing else tells it.
         """
-        from agentos.gateway.subagent_announce import settle_wakes_held_for_recovery
-
         try:
+            from agentos.gateway.subagent_announce import settle_wakes_held_for_recovery
+
             await settle_wakes_held_for_recovery(
                 recovery.session_key,
                 resumed=recovery.state == "resumed",
@@ -1160,6 +1209,7 @@ class TurnRecovery:
                 session_manager=self._session_manager,
                 task_runtime=self._task_runtime,
             )
+            recovery.held_wakes_settled = True
         except Exception:  # noqa: BLE001 - bookkeeping is best-effort
             recovery.held_wakes_failed = True
             log.warning(
