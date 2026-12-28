@@ -3,6 +3,7 @@ import {
   CalendarClock,
   CandlestickChart,
   ChartColumn,
+  GitPullRequest,
   History,
   House,
   ListChecks,
@@ -69,6 +70,14 @@ export const PAGES: readonly PageEntry[] = [
     titleKey: 'webShell.pageAutomations',
     descriptionKey: 'webShell.pageAutomationsDescription',
     icon: CalendarClock,
+    group: 'work',
+  },
+  {
+    id: 'github',
+    path: '/github',
+    titleKey: 'webShell.pageGithub',
+    descriptionKey: 'webShell.pageGithubDescription',
+    icon: GitPullRequest,
     group: 'work',
   },
   {

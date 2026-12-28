@@ -1,0 +1,728 @@
+/* The GitHub page. Laid out by its own width (a container), so it reads right
+ * whether the sessions pane is open or not. One raised surface, what needs you;
+ * the rest sits on the canvas, parted by hairlines. Tones come from
+ * overview.css (data-ov-tone), durations and easings from tokens.css. */
+
+@layer components {
+  /* ---- Layout ------------------------------------------------------------ */
+
+  .gh-page {
+    container: gh-page / inline-size;
+  }
+  .gh-grid {
+    display: grid;
+    gap: 2.5rem;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .gh-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2rem;
+    min-width: 0;
+  }
+  @container gh-page (min-width: 52rem) {
+    .gh-grid {
+      gap: 2rem;
+      grid-template-columns: minmax(0, 1fr) 20rem;
+    }
+    .gh-rail {
+      padding-left: 2rem;
+      border-left: 1px solid var(--border);
+    }
+  }
+  @container gh-page (min-width: 64rem) {
+    .gh-grid {
+      grid-template-columns: minmax(0, 1fr) 22.5rem;
+    }
+  }
+
+  .gh-heading {
+    font-size: 1.0625rem;
+    font-weight: 600;
+    line-height: 1.5rem;
+    letter-spacing: -0.015em;
+  }
+  .gh-label {
+    font-size: var(--text-label);
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--text-muted);
+  }
+  .gh-note {
+    font-size: var(--text-small);
+    line-height: 1.5;
+    color: var(--text-muted);
+  }
+  .gh-empty {
+    color: var(--text-muted);
+    text-wrap: pretty;
+  }
+  .gh-count {
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .gh-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.125rem;
+    border-radius: 0.25rem;
+    color: var(--text-muted);
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition:
+      color var(--duration-fast) var(--ease-out),
+      text-decoration-color var(--duration-fast) var(--ease-out);
+  }
+  .gh-link:hover {
+    color: var(--accent);
+    text-decoration-color: currentColor;
+  }
+  .gh-link > svg {
+    flex-shrink: 0;
+    width: 0.75rem;
+    height: 0.75rem;
+  }
+  .gh-older {
+    align-self: flex-start;
+    margin-left: -0.625rem;
+    color: var(--text-muted);
+  }
+
+  /* A finger's target is taller than the line: let it reach over the lines
+     around it, so the rows stay as tight as with a mouse. */
+  @media (pointer: coarse) {
+    :is(.gh-links, .gh-decision-who, .gh-facts-list) .gh-link {
+      margin-block: -0.75rem;
+    }
+  }
+
+  /* ---- The source -------------------------------------------------------- */
+
+  /* Facts on one line, parted by dots; they wrap whole. Each fact brings the
+     dot before it, and the dot of the first one on a line is clipped away. */
+  .gh-facts {
+    display: flex;
+    gap: 0.5rem;
+    font-size: 0.8125rem;
+    line-height: 1.5rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .gh-facts-dot {
+    flex-shrink: 0;
+    margin-top: 0.5rem;
+  }
+  .gh-facts-list {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    min-width: 0;
+    margin-left: -1.125rem;
+    clip-path: inset(-0.25rem -0.25rem -0.25rem 1rem);
+  }
+  .gh-facts-list > * {
+    position: relative;
+    padding-left: 1.125rem;
+    overflow-wrap: anywhere;
+  }
+  .gh-facts-list > *::before {
+    content: '·';
+    position: absolute;
+    left: 0.4375rem;
+  }
+  .gh-facts-lead {
+    color: var(--text);
+  }
+  .gh-repo {
+    color: var(--text);
+    font-weight: 500;
+  }
+
+  .gh-mark {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: 9999px;
+    color: var(--ov-tone);
+    background: color-mix(in oklab, var(--ov-tone) 13%, transparent);
+  }
+  .gh-mark > svg {
+    width: 0.9375rem;
+    height: 0.9375rem;
+  }
+
+  .gh-notice {
+    display: flex;
+    gap: 0.875rem;
+    padding: 1rem;
+    border-radius: var(--radius-card);
+    background: color-mix(in oklab, var(--ov-tone) 5%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ov-tone) 20%, transparent);
+  }
+  .gh-notice-body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+    max-width: 46rem;
+    text-wrap: pretty;
+  }
+  .gh-notice-kicker {
+    font-size: var(--text-small);
+    line-height: 1.75rem;
+    color: var(--ov-tone);
+    font-weight: 500;
+  }
+  .gh-notice-title {
+    font-size: 1.125rem;
+    font-weight: 600;
+    line-height: 1.5rem;
+    letter-spacing: -0.02em;
+  }
+  .gh-setting {
+    margin-top: 0.375rem;
+  }
+  .gh-setting-label {
+    margin-right: 0.25rem;
+    font-size: var(--text-small);
+    color: var(--text-muted);
+  }
+  .gh-setting ol {
+    margin-top: 0.25rem;
+    padding-left: 0.75rem;
+    border-left: 2px solid var(--border-strong);
+  }
+  .gh-setting code {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+  .gh-notice-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.5rem;
+    margin-top: 0.375rem;
+  }
+  .gh-notice-facts > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.5rem;
+    min-width: 0;
+  }
+  .gh-notice-facts dt {
+    font-size: var(--text-small);
+    color: var(--text-muted);
+  }
+  .gh-notice-facts code {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+  .gh-notice .gh-link {
+    color: var(--text);
+    text-decoration-color: var(--border-control);
+  }
+  .gh-notice .gh-facts {
+    margin-top: 0.375rem;
+  }
+
+  /* ---- Off: how to set it up --------------------------------------------- */
+
+  .gh-setup {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    max-width: 44rem;
+  }
+  .gh-setup-title {
+    font-size: 1.375rem;
+    font-weight: 600;
+    line-height: 1.75rem;
+    letter-spacing: -0.025em;
+  }
+  .gh-setup-lead {
+    margin-top: 0.375rem;
+    text-wrap: pretty;
+  }
+  .gh-setup-note,
+  .gh-step-body {
+    color: var(--text-muted);
+    text-wrap: pretty;
+  }
+  .gh-setup-note {
+    margin-top: 0.375rem;
+  }
+  .gh-steps {
+    counter-reset: gh-step;
+    align-self: stretch;
+    margin-top: 1.5rem;
+  }
+  .gh-step {
+    counter-increment: gh-step;
+    position: relative;
+    padding: 0 0 1.5rem 2.25rem;
+  }
+  .gh-step::before {
+    content: counter(gh-step);
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: 9999px;
+    font-size: var(--text-small);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+    background: var(--surface-3);
+  }
+  .gh-step:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    top: 2rem;
+    bottom: 0.5rem;
+    left: 0.75rem;
+    width: 1px;
+    background: var(--border-strong);
+  }
+  .gh-step-title {
+    font-weight: 600;
+    line-height: 1.5rem;
+  }
+  .gh-code {
+    overflow-x: auto;
+    margin-top: 0.625rem;
+    padding: 0.625rem 0.875rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.6;
+    color: var(--code-text);
+    background: var(--code-bg);
+  }
+  .gh-command {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    color: var(--text);
+  }
+  .gh-config {
+    position: relative;
+  }
+  .gh-copy {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.75rem;
+    margin-top: 0.5rem;
+  }
+  .gh-copy-note {
+    font-size: var(--text-small);
+    color: var(--text-muted);
+  }
+  .gh-setup-warning {
+    padding-left: 0.875rem;
+    border-left: 2px solid var(--warn);
+    text-wrap: pretty;
+  }
+  .gh-setup-guide {
+    margin-top: 1rem;
+    color: var(--accent);
+    font-weight: 500;
+  }
+
+  /* ---- Needs you --------------------------------------------------------- */
+
+  .gh-line {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 2.5rem;
+  }
+  .gh-line-hint {
+    color: var(--text-muted);
+  }
+
+  .gh-needs {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    padding: 1rem 1rem 0.5rem;
+    animation: agentos-rise var(--duration-enter) var(--ease-enter) both;
+  }
+  .gh-needs::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(
+      70% 14rem at 0% 0%,
+      color-mix(in oklab, var(--ov-tone) 13%, transparent),
+      transparent 70%
+    );
+  }
+  .gh-needs::after {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    top: 0;
+    height: 1px;
+    pointer-events: none;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      color-mix(in oklab, var(--ov-tone) 55%, transparent) 30%,
+      transparent 85%
+    );
+  }
+  .gh-needs-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.125rem 0.75rem;
+    padding-bottom: 0.375rem;
+  }
+  .gh-needs-title {
+    font-size: 1.375rem;
+    font-weight: 600;
+    line-height: 1.75rem;
+    letter-spacing: -0.025em;
+  }
+  @container gh-page (min-width: 38rem) {
+    .gh-needs {
+      padding: 1.25rem 1.5rem 0.625rem;
+    }
+  }
+
+  /* ---- Tickets ----------------------------------------------------------- */
+
+  .gh-tickets,
+  .gh-group,
+  .gh-rail {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .gh-tickets {
+    gap: 1.25rem;
+  }
+  .gh-tickets-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+  }
+  .gh-group {
+    gap: 0.25rem;
+  }
+  .gh-list > * + * {
+    border-top: 1px solid var(--border);
+  }
+  .gh-ticket-row {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding-block: 0.6875rem;
+  }
+  /* The row lights up a little past its text on both sides. */
+  .gh-ticket-row::before {
+    content: '';
+    position: absolute;
+    inset: 0 -0.625rem;
+    border-radius: var(--radius-control);
+    transition: background-color var(--duration-fast) var(--ease-out);
+  }
+  .gh-ticket-row:hover::before {
+    background: color-mix(in oklab, var(--text) 4%, transparent);
+  }
+  .gh-glyph {
+    position: relative;
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 1.125rem;
+    height: 1.25rem;
+  }
+  .gh-ticket-text {
+    flex: 1;
+    min-width: 0;
+  }
+  /* A ticket that waits: a ring that stands still. */
+  .gh-queued {
+    width: 0.5rem;
+    height: 0.5rem;
+    border: 1.5px solid var(--text-muted);
+    border-radius: 9999px;
+  }
+  .gh-ticket-title {
+    font-weight: 500;
+    line-height: 1.25rem;
+  }
+  .gh-ticket-title > button {
+    position: static;
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    max-width: 100%;
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  /* The whole row opens the ticket; its links lie above. */
+  .gh-ticket-title > button::after {
+    content: '';
+    position: absolute;
+    inset: 0 -0.625rem;
+    border-radius: var(--radius-control);
+  }
+  .gh-ticket-title > button:focus-visible {
+    outline: none;
+  }
+  .gh-ticket-title > button:focus-visible::after {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+  .gh-thread {
+    color: var(--text-muted);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+  .gh-why {
+    margin-top: 0.125rem;
+    line-height: 1.25rem;
+    text-wrap: pretty;
+  }
+  .gh-why > strong {
+    font-weight: 500;
+  }
+  .gh-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.125rem 0.875rem;
+    margin-top: 0.1875rem;
+    font-size: var(--text-small);
+    line-height: 1.25rem;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  [data-stage='queued'] .gh-stage,
+  [data-stage='running'] .gh-stage,
+  [data-stage='replying'] .gh-stage {
+    color: var(--text);
+  }
+  .gh-links {
+    position: relative;
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0 0.875rem;
+  }
+  .gh-when {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .gh-age {
+    flex-shrink: 0;
+    font-size: var(--text-small);
+    line-height: 1.25rem;
+    color: var(--text-muted);
+  }
+  .gh-chevron {
+    flex-shrink: 0;
+    width: 0.875rem;
+    height: 1.25rem;
+    color: var(--text-muted);
+    transition: transform var(--duration-fast) var(--ease-out);
+  }
+  .gh-ticket[data-open] .gh-chevron {
+    transform: rotate(180deg);
+  }
+
+  /* An opened ticket shows its whole title. */
+  .gh-ticket[data-open] .gh-ticket-title > button {
+    display: block;
+    -webkit-line-clamp: none;
+    line-clamp: none;
+  }
+  /* With room, the age stands beside the title; without, in the line below, and
+     the title is as long as it is. In rem, so large text counts as little room. */
+  @container gh-page (min-width: 24rem) {
+    .gh-ticket-text {
+      padding-right: 4.5rem;
+    }
+    .gh-ticket-age {
+      position: absolute;
+      top: 0.6875rem;
+      right: 1.625rem;
+    }
+  }
+  @container gh-page (max-width: 23.99rem) {
+    .gh-ticket-title > button {
+      display: block;
+      -webkit-line-clamp: none;
+      line-clamp: none;
+    }
+    .gh-ticket-row {
+      gap: 0.5rem;
+    }
+    .gh-needs {
+      padding-inline: 0.75rem;
+    }
+  }
+  @container gh-page (max-width: 13rem) {
+    .gh-glyph {
+      display: none;
+    }
+    .gh-detail {
+      margin-left: 0;
+      padding-left: 0.5rem;
+    }
+  }
+
+  /* An open ticket: under its title, held together by a rule. */
+  .gh-detail {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    margin: 0 0 1rem 0.5rem;
+    padding: 0.25rem 0 0.25rem 1.3125rem;
+    border-left: 1px solid var(--border-strong);
+    animation: anim-gh-open var(--duration-base) var(--ease-out);
+  }
+  .gh-next,
+  .gh-detail > .gh-note {
+    max-width: 38rem;
+    text-wrap: pretty;
+  }
+  .gh-detail-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.625rem 1rem;
+    margin-top: 0.25rem;
+  }
+  .gh-detail-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.125rem 1.25rem;
+    font-size: var(--text-small);
+  }
+  .gh-detail-facts > div {
+    display: flex;
+    gap: 0.375rem;
+  }
+  .gh-detail-facts dt {
+    color: var(--text-muted);
+  }
+  .gh-detail-facts dd {
+    overflow-wrap: anywhere;
+  }
+
+  /* ---- Decisions --------------------------------------------------------- */
+
+  .gh-rail > .gh-note {
+    margin-bottom: 0.5rem;
+  }
+  .gh-decision {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    min-width: 0;
+    padding-block: 0.75rem;
+  }
+  .gh-decision + .gh-decision {
+    border-top: 1px solid var(--border);
+  }
+  .gh-decision-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    align-self: stretch;
+    font-size: var(--text-small);
+    line-height: 1.25rem;
+  }
+  .gh-decision-who {
+    min-width: 0;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  .gh-reason {
+    margin-top: 0.125rem;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    text-wrap: pretty;
+  }
+  .gh-decided {
+    font-weight: 600;
+  }
+  .gh-decided::after {
+    content: '.';
+  }
+  .gh-decided[data-decision='refused'] {
+    color: var(--danger);
+  }
+  .gh-decided[data-decision='would_accept']::after {
+    content: none;
+  }
+  .gh-not-run {
+    margin-inline: 0.375rem 0.125rem;
+    padding: 0.0625rem 0.375rem;
+    border: 1px dashed var(--border-control);
+    border-radius: 9999px;
+    font-size: var(--text-small);
+    font-weight: 400;
+    color: var(--text-muted);
+  }
+  .gh-excerpt {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    margin-top: 0.25rem;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  .gh-decisions[data-in-thread] .gh-excerpt {
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+  }
+  .gh-decisions[data-in-thread] > .gh-decision:first-child {
+    padding-top: 0;
+  }
+}
+
+@keyframes anim-gh-open {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (forced-colors: active) {
+  .gh-needs::before,
+  .gh-needs::after {
+    display: none;
+  }
+  .gh-notice,
+  .gh-mark {
+    border: 1px solid CanvasText;
+  }
+}
