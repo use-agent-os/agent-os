@@ -1,6 +1,7 @@
 // Shared harness for the web shell's tests: the real route tree under a
 // FakeRpc that answers the shell's list calls.
 import { useActivityInbox } from '@/lib/activity-inbox'
+import { ATTENTION_SOURCES, noteRead } from '@/lib/attention-reads'
 import { usePairingRequests } from '@/lib/pairing-requests'
 import { useMcpSignIn } from '@/lib/runtime-issues'
 import { useApprovals } from '@/services/approval-monitor'
@@ -46,6 +47,8 @@ export function shellRpc(sessions: Record<string, unknown>[] = []): FakeRpc {
       .handle('usage.status', { sessions: [] })
       .handle('usage.quota', { harnesses: [], now: NOW / 1000, deferPct: 90 })
       .handle('cron.list', { jobs: [] })
+      // Read on every page (TradeApprovalsSync).
+      .handle('trading.approvals.list', { approvals: [], count: 0 })
   )
 }
 
@@ -59,6 +62,9 @@ export function resetShellState(): void {
   useMcpSignIn.getState().set([])
   useProvisionalSessions.setState({ rows: [] })
   useConnection.getState().setState('connected')
+  // No providers here, so nothing reads the inbox: its stores hold what a test
+  // puts in them, as if each source had answered.
+  for (const source of ATTENTION_SOURCES) noteRead(source, Date.now())
 }
 
 export function renderShell(path = '/home', rpc: FakeRpc = shellRpc()) {

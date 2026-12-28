@@ -40,8 +40,9 @@ mark_release_changed() {
   release_changed=true
 }
 
-# The frontend source gate (tsc, eslint, prettier, vitest) reads nothing
-# outside frontend/, so a Python-only change skips it.
+# The frontend source gate (tsc, eslint, prettier, vitest) reads frontend/
+# plus, via event-registry.test.ts, the desktop renderer's rpc listeners and
+# the gateway event registry (_events.json); other Python-only changes skip it.
 mark_frontend_changed() {
   docs_only=false
   frontend_changed=true
@@ -115,9 +116,23 @@ while IFS= read -r path || [[ -n "${path}" ]]; do
         *) mark_desktop_changed ;;
       esac
       ;;
+    desktop/src/renderer/src/*)
+      # event-registry.test.ts (frontend gate) scans the renderer's rpc
+      # listeners, so a renderer-only change must run it too.
+      mark_runtime_changed
+      mark_desktop_changed
+      mark_frontend_changed
+      ;;
     desktop/*)
       mark_runtime_changed
       mark_desktop_changed
+      ;;
+    src/agentos/gateway/contract/schema/_events.json)
+      # The registry event-registry.test.ts checks client listeners against:
+      # renaming/registering an event must run the frontend gate, or the
+      # failure only surfaces on main after the merge.
+      mark_runtime_changed
+      mark_frontend_changed
       ;;
     scripts/build_control_ui.py | src/agentos/gateway/control_ui.py | src/agentos/gateway/boot.py | Dockerfile | .dockerignore | .gitignore)
       mark_runtime_changed
