@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Browser tool: hover, forward and reload.** `hover` moves the pointer over
+  an element, for menus and tooltips that only open on hover, and answers with
+  what appeared. `forward` is the other half of `back`. `reload` loads the page
+  again by opening its address rather than with the browser's own reload, which
+  re-sends a submitted form without asking, so reloading an order confirmation
+  would place the order again. See
+  [`docs/features/browser.md`](docs/features/browser.md#reloading).
 - **Ask an agent on GitHub.** Mention the agent's own GitHub account in an
   issue or pull request comment and it answers there, once. You name the
   repository, the agent and the people who may ask in the new `[work]` config

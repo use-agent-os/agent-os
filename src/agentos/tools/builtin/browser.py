@@ -101,7 +101,7 @@ _SETTLE_POLL_S = 0.05
 #: navigate are given this long for it to arrive before "nothing is loading"
 #: is believed.
 _SETTLE_GRACE_S = 0.15
-_NAVIGATING_ACTIONS = frozenset({"click", "press", "select", "back"})
+_NAVIGATING_ACTIONS = frozenset({"click", "press", "select", "back", "forward"})
 
 _ACTIONS = (
     "navigate",
@@ -110,10 +110,13 @@ _ACTIONS = (
     "type",
     "fill",
     "select",
+    "hover",
     "wait",
     "press",
     "scroll",
     "back",
+    "forward",
+    "reload",
     "screenshot",
     "tabs",
     "tab_new",
@@ -129,23 +132,29 @@ _ACTIONS = (
 )
 
 #: Actions that change the page: each answers with the page view after it.
-_PAGE_ACTIONS = frozenset({"click", "type", "fill", "select", "wait", "press", "scroll", "back"})
+_PAGE_ACTIONS = frozenset(
+    {"click", "type", "fill", "select", "hover", "wait", "press", "scroll", "back", "forward"}
+)
 
 #: Actions that check the page's address themselves before they read it (or,
-#: for navigate, leave it). eval is not one: it runs on the page first and
-#: checks after, so inside a batch it gets the guard before it too.
+#: for navigate, leave it; reload checks it as the address to open). eval is
+#: not one: it runs on the page first and checks after, so inside a batch it
+#: gets the guard before it too.
 #: The tab actions are here too: each is the way off a page, and checks the one
 #: it lands on before reading it.
 _TAB_ACTIONS = frozenset({"tabs", "tab_new", "tab_switch", "tab_close"})
 _SELF_GUARDED = (
-    frozenset({"navigate", "snapshot", "get_text", "title", "url", "screenshot"}) | _TAB_ACTIONS
+    frozenset({"navigate", "reload", "snapshot", "get_text", "title", "url", "screenshot"})
+    | _TAB_ACTIONS
 )
 
-#: Actions the control sign is not drawn before: navigate leaves the page (the
-#: one it opens is marked after), a dialog blocks the page's scripts, the
+#: Actions the control sign is not drawn before: navigate and reload leave the
+#: page (the one they open is marked after), a dialog blocks the page's scripts, the
 #: screenshot must not show the sign, a tab action marks the tab it ends up in,
 #: and the rest do not touch the page.
-_UNMARKED_ACTIONS = frozenset({"navigate", "dialog", "screenshot", "close"}) | _TAB_ACTIONS
+_UNMARKED_ACTIONS = (
+    frozenset({"navigate", "reload", "dialog", "screenshot", "close"}) | _TAB_ACTIONS
+)
 
 #: What a batch step may do: the tool's own actions, minus nesting and teardown.
 _BATCH_ACTIONS = frozenset(_ACTIONS) - {"batch", "close"}
@@ -521,7 +530,7 @@ def _require_fields(step: _Step) -> None:
     action = step.action
     if action == "navigate" and not step.url:
         raise ToolError("navigate requires a url")
-    if action in {"click", "type", "fill", "select"} and not step.ref:
+    if action in {"click", "type", "fill", "select", "hover"} and not step.ref:
         raise ToolError(f"{action} requires a ref")
     if action == "wait" and len(_wait_targets(step)) != 1:
         raise ToolError(
@@ -1268,6 +1277,34 @@ async def _do_navigate(session_key: str, url: str) -> dict[str, Any]:
     return payload
 
 
+async def _do_reload(session_key: str) -> dict[str, Any]:
+    """Load the page again by opening the address it is on.
+
+    Not the engine's ``reload``: that repeats the request that produced the
+    page, and for the answer to a submitted form it sends the form again, with
+    none of the confirmation a browser asks a person for. Opening the address
+    is a plain GET, and it is a navigation like any other, so the address goes
+    through the navigation policy first.
+    """
+    url = await _current_page_url_async(session_key)
+    if not url:
+        return _failure("Nothing to reload: no page is open. navigate opens one.")
+    _check_operand("url", url)
+    _check_navigable(url)
+    document, has_fragment, _ = url.partition("#")
+    if has_fragment:
+        # Opening an address that differs from the current one only in its
+        # fragment moves within the document it has. Loading the document
+        # first, without the fragment, makes the open below land in a new one.
+        result = await _run(session_key, "open", [document])
+        if not result.get("success", False):
+            return _failure(str(result.get("error", "reload failed")))
+    payload = await _do_navigate(session_key, url)
+    if payload.get("success", False):
+        payload["action"] = "reload"
+    return payload
+
+
 async def _do_snapshot(session_key: str, key: _ViewKey) -> dict[str, Any]:
     guard = await _private_page_guard(session_key)
     if guard is not None:
@@ -1810,8 +1847,12 @@ async def _run_step(session_key: str, step: _Step, *, view: bool = True) -> dict
         if action == "scroll":
             args = [step.direction or "down"]
             return await _do_page_action(session_key, "scroll", "scroll", args, view=view)
-        if action == "back":
-            return await _do_page_action(session_key, "back", "back", [], view=view)
+        if action == "hover":
+            return await _do_page_action(session_key, "hover", "hover", [step.ref], view=view)
+        if action in ("back", "forward"):
+            return await _do_page_action(session_key, action, action, [], view=view)
+        if action == "reload":
+            return await _do_reload(session_key)
         if action == "screenshot":
             guard = await _private_page_guard(session_key)
             if guard is not None:
@@ -1955,7 +1996,7 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
                 view_needed = True
                 acted = True
                 last_action = step.action
-            elif step.action in _TAB_ACTIONS or step.action == "navigate":
+            elif step.action in _TAB_ACTIONS or step.action in ("navigate", "reload"):
                 # The step said which tab it is in, and read it.
                 view_needed = False
                 acted = False
@@ -2005,8 +2046,8 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
     name="browser",
     description=(
         "Drive a real browser. navigate opens a URL and lists its interactive elements "
-        "with refs (e1, e2, …); click/type/fill/select/press/scroll/back/wait act on refs "
-        "and return what changed (page: unchanged|changed|new, plus the delta or new "
+        "with refs (e1, e2, …); click/type/fill/select/hover/press/scroll/back/forward/wait "
+        "act on refs and return what changed (page: unchanged|changed|new, plus the delta or new "
         "elements when short). snapshot re-reads (full: with text; selector/depth: "
         "narrower); get_text reads text; title/url are cheap checks; batch runs steps in "
         "one call. tabs lists the open tabs; tab_new/tab_switch/tab_close open, change and "

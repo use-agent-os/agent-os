@@ -106,10 +106,13 @@ confirmation.
 | `type` | `ref`, `text` | type into a field (secret-guarded) |
 | `fill` | `ref`, `text` | clear then set a field's value (secret-guarded) |
 | `select` | `ref`, `value` | choose a `<select>` option |
+| `hover` | `ref` | move the pointer over an element, for menus and tooltips that open on hover |
 | `wait` | one of `condition`, `text`, `url` | wait for a selector or ref to appear or a number of milliseconds (`condition`), for text to appear on the page (`text`), or for the address to match (`url`) |
 | `press` | `key` | keyboard key (Enter, Tab, …) |
 | `scroll` | `direction` | scroll the viewport |
 | `back` | — | history back |
+| `forward` | — | history forward |
+| `reload` | — | load the current page again, by opening its address (see [Reloading](#reloading)) |
 | `get_text` | `selector` (default `body`) | the text of the first element the selector (or ref) matches, bounded by `snapshot_max_chars` |
 | `title` | — | the page title |
 | `url` | — | the page URL |
@@ -128,7 +131,8 @@ confirmation.
 
 ### What an action returns
 
-`click`, `type`, `fill`, `select`, `press`, `scroll`, `back` and `wait` answer
+`click`, `type`, `fill`, `select`, `hover`, `press`, `scroll`, `back`,
+`forward` and `wait` answer
 with what they did to the page, so the model rarely needs a separate snapshot:
 
 - `"page": "unchanged"` — nothing in the interactive view changed; refs the
@@ -142,7 +146,7 @@ with what they did to the page, so the model rarely needs a separate snapshot:
 When the delta or the new page is longer than about 2,000 characters, the
 answer names the page (URL and title) and says how to look instead of inlining
 it, so a click that opens a long article does not cost thousands of tokens the
-model may not need. After a click, key press, select or back, the answer waits
+model may not need. After a click, key press, select, back or forward, the answer waits
 (up to 5 s) for a navigation the action started to finish before reading the
 page; this needs the dialog supervisor's CDP connection, and without it a read
 that races a navigation is retried once.
@@ -183,6 +187,30 @@ A wait gives up after 25 seconds, and the error says what did not happen and
 which action shows the page as it is (`snapshot`, or `url` for the address).
 In managed mode a `text` wait is refused on a private address, like a read:
 whether the page holds some text is its content.
+
+### Reloading
+
+`reload` loads the page again by opening the address it is on. It answers like
+`navigate`: the address, the title and the whole interactive view, with fresh
+refs.
+
+It does not use the browser's own reload. That repeats the request that
+produced the page, and for the answer to a submitted form it sends the form
+again: reloading an order confirmation would place the order a second time. A
+browser asks a person before it does that; the engine does not ask. Opening
+the address is a plain GET, so a form is never sent twice. When the page was
+the answer to a form, what comes back is whatever the site serves for a GET of
+that address.
+
+Because it is a navigation, the address goes through the same checks as
+`navigate` (allowlist, private addresses): a page the agent could not have
+navigated to is not loaded again. For an address with a `#fragment` the
+document is loaded without the fragment first and the fragment is then
+restored, since opening the same address with its fragment only moves within
+the document that is already there; that leaves two extra entries in the
+tab's history, so `back` from there passes through them.
+
+`forward` and `back` with nowhere to go succeed and answer `page: unchanged`.
 
 ### Long pages
 
