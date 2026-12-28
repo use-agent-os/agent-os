@@ -9,6 +9,7 @@ deadlock-free stress under 10K requests / 100 sessions.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -208,6 +209,51 @@ async def test_relay_close_on_success() -> None:
     )
 
     relay.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "cancel_source,cancel_reason,expected",
+    [
+        # /abort and /reset typed in the chat already answered it
+        # ("Turn aborted." / "Conversation context reset."): no extra line.
+        ("channel_abort", "user_abort", []),
+        ("channel_reset", "session_reset", []),
+        # The same stop from another surface (Web UI Stop, Tasks page, CLI)
+        # never answered the chat, so the cancelled line is its only news.
+        ("sessions_abort", "user_abort", ["The task was cancelled before it finished."]),
+        ("webui_abort", "user_abort", ["The task was cancelled before it finished."]),
+        ("sessions_reset", "session_reset", ["The task was cancelled before it finished."]),
+        # Any other cancel keeps its notice: nothing else told the chat.
+        ("test", "session_deleted", ["The task was cancelled before it finished."]),
+    ],
+)
+@pytest.mark.asyncio
+async def test_cancelled_turn_terminal_line(
+    cancel_source: str, cancel_reason: str, expected: list[str]
+) -> None:
+    channel = _make_channel()
+    record = SimpleNamespace(
+        status="cancelled",
+        terminal_reason="cancelled",
+        error_class=None,
+        error_message=None,
+        details={"cancellation": {"source": cancel_source, "reason": cancel_reason}},
+    )
+    rt = MagicMock()
+    rt.wait = AsyncMock(return_value=record)
+
+    await _deliver_runtime_channel_reply(
+        channel=channel,
+        task_runtime=rt,
+        session_manager=_make_session_manager(),
+        session_key="s:test",
+        task_id="task-1",
+        route_envelope=_make_route_envelope(),
+        inbound=_make_inbound(),
+        transcript_watermark=0,
+    )
+
+    assert [call[0][0].content for call in channel.send.call_args_list] == expected
 
 
 # ── done_callback surfaces exceptions ────────────────────────────────────────
