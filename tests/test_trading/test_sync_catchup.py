@@ -683,6 +683,54 @@ class TestServiceReporting:
         # A catch-up of a wallet that has a cursor is the engine's routine pass, not a first sweep.
         assert kinds == {"background"}
 
+    async def test_status_shows_catch_up_progress_while_it_runs(
+        self,
+        funded_service: TradingService,
+        base_chain: FakeChain,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        service = funded_service
+        address = service.test_wallet  # type: ignore[attr-defined]
+        key = address.lower()
+        await service.sync_all()
+        assert (await service.status())["catchUp"] is None
+        state = service.ledger.sync_state(8453, key)
+        settled = int(state["last_block"])
+        start = max(int(state["oldest_block"]), settled + 1 - SYNC_OVERLAP_BLOCKS)
+        base_chain.block = settled + 300_000
+        seen: list[dict[str, Any]] = []
+        kinds: set[str | None] = set()
+        handle = base_chain.handle
+
+        def watch(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content or b"null")
+            if isinstance(payload, dict) and payload.get("method") == "eth_getLogs":
+                kinds.add(service.sync_kind)
+                progress = service.syncer.catch_up_progress
+                if progress is not None:
+                    seen.append(dict(progress))
+            return handle(request)
+
+        monkeypatch.setattr(base_chain, "handle", watch)
+        await service.sync_all()
+
+        # The pass is still the engine's routine background pass; the progress
+        # is what a client can now show for it.
+        assert kinds == {"background"}
+        assert seen
+        assert seen[0] == {
+            "chainId": 8453,
+            "wallet": key,
+            "from": start,
+            "latest": base_chain.block,
+            "scannedUpTo": start - 1,
+            "pct": 0.0,
+        }
+        assert [row["scannedUpTo"] for row in seen] == sorted(row["scannedUpTo"] for row in seen)
+        assert seen[-1]["pct"] > seen[0]["pct"]
+        assert (await service.status())["catchUp"] is None
+        assert (await service.portfolio())["catchUp"] is None
+
 
 async def test_one_transaction_books_each_deposited_token_once(make_world: MakeWorld) -> None:
     world = await make_world()

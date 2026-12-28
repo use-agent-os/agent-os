@@ -150,6 +150,10 @@ class WalletSyncer:
         self._block_ts: dict[tuple[int, int], int] = {}
         # Progress of the rebuild in flight (for trading.status), else None.
         self.rebuild_progress: dict[str, Any] | None = None
+        # Progress of the catch-up sweep in flight (for trading.status), else
+        # None: a resumable gap wider than one window, not a first sweep
+        # (that pass already reports ``initial``) and not a steady pass.
+        self.catch_up_progress: dict[str, Any] | None = None
         # Whether the pass in flight reads hidden (junk) tokens too.
         self.include_hidden = False
         # (chain id, wallet key) -> tokens whose last balance read failed. One that
@@ -271,22 +275,46 @@ class WalletSyncer:
         changed = False
         moved: set[str] = set()
         cursor = start
-        while cursor <= latest:
-            end = min(latest, cursor + window - 1)
-            # Within the node's span the call is the steady pass's own: an
-            # outage fails it at once, as it always has, instead of halving.
-            wide = end - cursor + 1 > evm.max_log_span
-            logs = await evm.transfer_logs(
-                address, from_block=cursor, to_block=end, max_span=window if wide else None
-            )
-            moved.update(t.token for t in logs)
-            changed = await self._record_transfers(wallet, chain, logs) or changed
-            if resumable and end < latest:
-                self.ledger.set_sync_state(
-                    chain.chain_id, address, last_block=end, oldest_block=oldest
+        # A catch-up runs as the engine's routine background pass, so
+        # ``syncKind`` alone never tells a client it is happening; its
+        # progress is what ``trading.status`` shows while it sweeps.
+        catch_up = resumable and blocks > window
+        try:
+            while cursor <= latest:
+                if catch_up:
+                    self._catch_up_progress(chain, address, start, latest, cursor)
+                end = min(latest, cursor + window - 1)
+                # Within the node's span the call is the steady pass's own: an
+                # outage fails it at once, as it always has, instead of halving.
+                wide = end - cursor + 1 > evm.max_log_span
+                logs = await evm.transfer_logs(
+                    address, from_block=cursor, to_block=end, max_span=window if wide else None
                 )
-            cursor = end + 1
+                moved.update(t.token for t in logs)
+                changed = await self._record_transfers(wallet, chain, logs) or changed
+                if resumable and end < latest:
+                    self.ledger.set_sync_state(
+                        chain.chain_id, address, last_block=end, oldest_block=oldest
+                    )
+                cursor = end + 1
+        finally:
+            if catch_up:
+                self.catch_up_progress = None
         return changed, moved
+
+    def _catch_up_progress(
+        self, chain: ChainSpec, wallet: str, start: int, latest: int, cursor: int
+    ) -> None:
+        span = max(1, latest + 1 - start)
+        done = max(0, cursor - start)
+        self.catch_up_progress = {
+            "chainId": chain.chain_id,
+            "wallet": wallet,
+            "from": start,
+            "latest": latest,
+            "scannedUpTo": cursor - 1,
+            "pct": round(min(100.0, 100.0 * done / span), 1),
+        }
 
     def _record_read(self, chain: ChainSpec, wallet: str, read: BalanceRead) -> None:
         # What the recorded read left unknown is what the next ordinary pass
