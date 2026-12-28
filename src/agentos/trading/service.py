@@ -2642,7 +2642,7 @@ class TradingService:
                             continue
                         # Hidden tokens ride along once an hour per pair; the
                         # fast lane skips them. The stamp is taken below, only
-                        # once this pair's sync has succeeded.
+                        # once this pair's hourly read has succeeded.
                         hidden_key = (chain.chain_id, record.key)
                         include_hidden = (
                             self._now() - self._hidden_sync_at.get(hidden_key, 0.0)
@@ -2676,7 +2676,7 @@ class TradingService:
                             self._auth_refused(chain, exc)
                         else:
                             self._auth_answered(chain)
-                            if include_hidden and not self.syncer.hidden_read_failed:
+                            if include_hidden and not self.syncer.hourly_read_failed:
                                 self._hidden_sync_at[hidden_key] = self._now()
                 self.last_sync_at = self._now()
             finally:

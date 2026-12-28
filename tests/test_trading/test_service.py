@@ -319,6 +319,58 @@ class TestTokensAndBalances:
         assert service.ledger.get_balance(8453, wallet, junk) == 9
         assert (8453, wallet.lower()) in service._hidden_sync_at
 
+    async def test_a_refused_known_zero_read_does_not_block_the_pair(
+        self,
+        funded_service: TradingService,
+        base_chain: FakeChain,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A visible known-zero token rides the tolerant hourly read too.
+
+        Only the hourly pass re-reads a token already known to be zero, so
+        a node refusing that batch must not wedge the pair: live balances
+        and the cursor keep advancing, the stamp stays unset, and the next
+        pass retries the hourly read until it succeeds and stamps.
+        """
+        service = funded_service
+        wallet = service.test_wallet  # type: ignore[attr-defined]
+        await service.sync_all()
+        stray = "0x9999000000000000000000000000000000000002"
+        service.ledger.upsert_token(8453, stray, symbol="S", name="Stray", decimals=18)
+        service.ledger.set_balance(8453, wallet.lower(), stray, 0)
+        base_chain.tokens[stray] = ("S", "Stray", 18)
+        base_chain.set_erc20(stray, wallet, 4)
+        # The hourly read is due again.
+        service._hidden_sync_at = {}
+
+        real_balances = EvmClient.erc20_balances
+        refuse_stray = [True]
+
+        async def balances(self: EvmClient, address: str, tokens: object) -> dict:
+            if refuse_stray[0] and stray in list(tokens):  # type: ignore[arg-type]
+                raise EvmTransportError("HTTP 429", status=429)
+            return await real_balances(self, address, tokens)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(EvmClient, "erc20_balances", balances)
+
+        for amount in (1_100, 1_200):
+            base_chain.block += 5
+            base_chain.set_erc20(USDC, wallet, amount * 10**6)
+            await service.sync_all()
+            # Visible live balance and cursor advance; the known-zero row
+            # is untouched and the pair is still due, so the next pass
+            # retries the hourly read.
+            assert service.ledger.get_balance(8453, wallet, USDC) == amount * 10**6
+            state = service.ledger.sync_state(8453, wallet.lower())
+            assert state is not None and state["last_block"] == base_chain.block
+            assert service.ledger.get_balance(8453, wallet, stray) == 0
+            assert (8453, wallet.lower()) not in service._hidden_sync_at
+
+        refuse_stray[0] = False
+        await service.sync_all()
+        assert service.ledger.get_balance(8453, wallet, stray) == 4
+        assert (8453, wallet.lower()) in service._hidden_sync_at
+
     async def test_sync_kind_tells_the_routine_pass_from_one_someone_waits_on(
         self, funded_service: TradingService, monkeypatch: pytest.MonkeyPatch
     ) -> None:
