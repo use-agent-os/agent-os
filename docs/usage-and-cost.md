@@ -34,7 +34,15 @@ report falls back to each session's lifetime totals, which cannot be filtered
 by date, tool or skill. Under the table a dim line names the basis: the date
 of the first recorded call, or that the figures are lifetime session totals
 (the `usage.cost` answer carries the same as `source`, `records` or
-`session_totals`, and `recordedSince`, epoch milliseconds or `null`). A read
+`session_totals`, and `recordedSince`, epoch milliseconds or `null`).
+At most 500 breakdown rows come back, most recent first, so an unfiltered
+report over a long history stays bounded; `--limit <n>` (1–5000) raises or
+lowers that cap. When more rows match, the answer carries `truncated: true`
+and the CLI says so under the table (CSV and exports warn on stderr, so the
+data stays parseable); `totalCostUsd` still covers every matching row, not
+just the ones shown. The `usage.cost` RPC takes the same cap as its `limit`
+param and always answers with the `truncated` flag and the `limit` it
+applied (`/api/usage` carries both next to its merged `breakdown`). A read
 of `usage.db` that fails is an error (`usage.history_unavailable`), never the
 lifetime totals, unless the file is corrupt: that file is
 [moved aside](#usage-per-day) and the report starts over.

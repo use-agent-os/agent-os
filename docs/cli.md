@@ -2537,7 +2537,11 @@ recorded does it show each session's lifetime totals instead (that fallback
 cannot filter by date, tool or skill). A dim line under the table says which:
 "Recorded per model call since <first call, UTC>" or "Lifetime session
 totals"; `--json` carries the same as `source` (`records` or
-`session_totals`) and `recordedSince` (epoch ms or `null`). If `usage.db`
+`session_totals`) and `recordedSince` (epoch ms or `null`). At most 500
+breakdown rows come back, most recent first; `--limit <n>` (1–5000) changes
+the cap. When more rows match, `--json` carries `truncated: true`, the table
+says so underneath, and CSV/export warn on stderr; the total still covers
+every matching row. If `usage.db`
 cannot be read the command fails (`usage.history_unavailable`) rather than
 show lifetime totals; a corrupt `usage.db` is instead renamed to
 `usage.db.corrupt-<UTC time>` and a new one started (see
@@ -2552,6 +2556,7 @@ agentos cost [--by-model] [--json] [--csv]
 agentos cost --start-date YYYY-MM-DD --end-date YYYY-MM-DD
 agentos cost --agent-id <agent-id> --channel-type <channel-type>
 agentos cost --tool-name <tool-name> --skill <skill-name>
+agentos cost --limit 100
 agentos cost --export /path/to/export.csv
 ```
 
@@ -2566,6 +2571,7 @@ agentos cost --export /path/to/export.csv
 | `--channel-type` | Filter by channel type. |
 | `--tool-name` | Filter by tool name. |
 | `--skill` | Filter by skill name. |
+| `--limit` | Max breakdown rows, most recent first (default 500, max 5000); `truncated` says whether more matched. |
 | `--export` | Path to export results (JSON/CSV). |
 
 ### `agentos usage quota`

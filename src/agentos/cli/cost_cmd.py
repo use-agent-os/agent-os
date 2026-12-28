@@ -34,6 +34,11 @@ def cost(
     channel_type: str = typer.Option(None, "--channel-type", help="Filter by channel type"),
     tool_name: str = typer.Option(None, "--tool-name", help="Filter by tool name"),
     skill: str = typer.Option(None, "--skill", help="Filter by skill name"),
+    limit: int = typer.Option(
+        None,
+        "--limit",
+        help="Max breakdown rows to show, most recent first (default 500, max 5000)",
+    ),
     export_path: str = typer.Option(None, "--export", help="Path to export results (JSON/CSV)"),
 ) -> None:
     """Show aggregate usage/cost from the running gateway."""
@@ -44,7 +49,7 @@ def cost(
     if ctx.invoked_subcommand is not None:
         return
 
-    params = {}
+    params: dict[str, Any] = {}
     if start_date:
         params["startDate"] = start_date
     if end_date:
@@ -57,6 +62,8 @@ def cost(
         params["toolName"] = tool_name
     if skill:
         params["skill"] = skill
+    if limit is not None:
+        params["limit"] = limit
 
     async def _run(client) -> dict[Any, Any]:
         return cast(dict[Any, Any], await client.usage_cost(params))
@@ -64,6 +71,7 @@ def cost(
     payload = run_gateway_sync(_run, json_output=(json_output or csv_output or bool(export_path)))
 
     rows = payload.get("breakdown", [])
+    truncated = bool(payload.get("truncated"))
 
     if export_path:
         path = Path(export_path)
@@ -112,6 +120,8 @@ def cost(
         else:
             path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         console.print(f"Exported usage data to {export_path}")
+        if truncated:
+            typer.echo(_truncated_line(len(rows)), err=True)
         return
 
     if csv_output:
@@ -151,6 +161,8 @@ def cost(
                 ]
             )
         print_text(f.getvalue().strip())
+        if truncated:
+            typer.echo(_truncated_line(len(rows)), err=True)
         return
 
     if by_model:
@@ -177,6 +189,8 @@ def cost(
                         for model, data in sorted(grouped.items())
                     ],
                     "totalCostUsd": payload.get("totalCostUsd"),
+                    "truncated": truncated,
+                    "limit": payload.get("limit"),
                 }
             )
             return
@@ -193,6 +207,8 @@ def cost(
                 f"${data['cost']:.6f}",
             )
         console.print(table)
+        if truncated:
+            console.print(f"[dim]{_truncated_line(len(rows), grouped=True)}[/dim]")
         return
 
     if json_output:
@@ -226,6 +242,17 @@ def cost(
     basis = _basis_line(payload)
     if basis:
         console.print(f"[dim]{basis}[/dim]")
+    if truncated:
+        console.print(f"[dim]{_truncated_line(len(rows))}[/dim]")
+
+
+def _truncated_line(shown: int, *, grouped: bool = False) -> str:
+    """Say the breakdown was capped, so a partial list is never read as all of it."""
+    subject = f"Grouped from the {shown} most recent rows" if grouped else f"Showing {shown} rows"
+    return (
+        f"{subject}; more match (truncated). Raise --limit or narrow the filters. "
+        "The total covers every matching row."
+    )
 
 
 def _basis_line(payload: dict[Any, Any]) -> str | None:

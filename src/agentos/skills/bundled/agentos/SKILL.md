@@ -1339,6 +1339,7 @@ agentos cost                   # usage + billed spend, estimated for calls witho
 # agentos cost --start-date YYYY-MM-DD --end-date YYYY-MM-DD
 # agentos cost --agent-id <agent-id> --channel-type <channel-type>
 # agentos cost --tool-name <tool-name> --skill <skill-name>
+# agentos cost --limit <n>   # max rows, most recent first (default 500, max 5000); truncated=true when more match, total still covers all
 # agentos cost --export /path/to/export.csv
 agentos cost savings           # what the Pilot Router saved, from the local decision log
 # agentos cost savings [--json] [--csv] [--start-date …] [--end-date …] [--log-dir …]
