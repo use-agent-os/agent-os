@@ -64,9 +64,10 @@ class _SynthesisStreamCollector:
     def __init__(self) -> None:
         self._text_deltas: list[str] = []
         self._done_text = ""
-        #: The turn ran a tool that answers on its own: ``message`` sent to a
-        #: chat, or ``sessions_spawn`` started children whose results come later.
-        self.handed_on = False
+        #: ``sessions_spawn`` started children whose results come later.
+        self._spawned = False
+        #: Each successful ``message`` send's ``(target, thread_id)``.
+        self._message_sends: list[tuple[str | None, str | None]] = []
 
     async def __call__(self, event: Any) -> None:
         event_kind = _event_kind(event)
@@ -82,10 +83,27 @@ class _SynthesisStreamCollector:
             tool_name = _event_value(event, "tool_name")
             arguments = _event_value(event, "arguments")
             action = arguments.get("action") if isinstance(arguments, dict) else None
-            if tool_name == "sessions_spawn" or (
-                tool_name == "message" and action in (None, "", "send")
-            ):
-                self.handed_on = True
+            if tool_name == "sessions_spawn":
+                self._spawned = True
+            elif tool_name == "message" and action in (None, "", "send"):
+                args = arguments if isinstance(arguments, dict) else {}
+                self._message_sends.append(
+                    (_id_str(args.get("target")), _id_str(args.get("thread_id")))
+                )
+
+    def handed_on(self, delivery_target: _DeliveryTarget | None) -> bool:
+        """Whether the turn answered some other way than its own text.
+
+        It delegated again (spawned children, whose results come later), or
+        sent its answer with the ``message`` tool to the chat that asked.
+        A send to another chat is not that chat's answer.
+        """
+        if self._spawned:
+            return True
+        return any(
+            _message_send_reaches(target, thread_id, delivery_target)
+            for target, thread_id in self._message_sends
+        )
 
     def text(self) -> str:
         if self._text_deltas:
@@ -98,6 +116,49 @@ class _SynthesisStreamCollector:
 
         text = self.text()
         return bool(text) and _unwrap_sentinel(text) in _SENTINELS
+
+
+def _id_str(value: Any) -> str | None:
+    """A chat/thread id as text; a numeric id names the same chat."""
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
+def _message_send_reaches(
+    target: str | None, thread_id: str | None, delivery_target: _DeliveryTarget | None
+) -> bool:
+    """Whether a ``message`` send can be the answer of the chat that asked.
+
+    Conservative: a send counts unless it names a different chat, or a
+    different thread of that chat. The channel name is never compared --
+    it is a configured name with aliases (``tg`` for ``telegram``, or a
+    personal name for either), so comparing it would call a correct answer
+    lost. A send that names no target, and any send when there is no
+    delivery target (the console), counts as before.
+    """
+    if delivery_target is None:
+        return True
+    if target is not None and delivery_target.channel_id is not None:
+        if target != delivery_target.channel_id:
+            # Some adapters are addressed by the thread itself.
+            return target == delivery_target.thread_id or (
+                thread_id is not None and thread_id == delivery_target.thread_id
+            )
+    elif target is not None and delivery_target.thread_id is not None:
+        # Only the thread is known: a send naming neither it nor its
+        # thread went somewhere else.
+        if target != delivery_target.thread_id and thread_id != delivery_target.thread_id:
+            return False
+    if (
+        thread_id is not None
+        and delivery_target.thread_id is not None
+        and thread_id != delivery_target.thread_id
+    ):
+        return False
+    return True
 
 
 #: Sent to the chat when the turn that was to answer with the subagents'
@@ -603,14 +664,16 @@ class BackgroundCompletionManager:
         parent_session_key: str,
         synthesis_task_id: str,
         task_runtime: Any,
+        delivery_target: _DeliveryTarget | None = None,
     ) -> bool:
         """Whether a wake turn with no text answers some other way.
 
-        It sent its answer with the ``message`` tool, or delegated again:
-        spawned children (and possibly yielded to them), whose results come
-        in a later wake or notice.
+        It sent its answer with the ``message`` tool to the chat that
+        asked (*delivery_target*), or delegated again: spawned children
+        (and possibly yielded to them), whose results come in a later
+        wake or notice.
         """
-        if stream_collector.handed_on:
+        if stream_collector.handed_on(delivery_target):
             return True
         from agentos.gateway.subagent_announce import spawned_more_work
 
@@ -691,7 +754,11 @@ class BackgroundCompletionManager:
         if stream_collector.silent():
             answer = ""  # it chose to say nothing (``NO_REPLY``): not sent, not a failure
         elif not answer and not await self._wake_turn_handed_on(
-            stream_collector, parent_session_key, synthesis_task_id, task_runtime
+            stream_collector,
+            parent_session_key,
+            synthesis_task_id,
+            task_runtime,
+            delivery_target,
         ):
             # Succeeded with nothing to say and nothing left to say it: the
             # chat got no completion notice either, so it would hear nothing.
