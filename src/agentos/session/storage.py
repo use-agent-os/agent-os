@@ -10,6 +10,7 @@ import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
+from enum import Enum
 from functools import wraps
 from itertools import product
 from typing import Any, Concatenate, Literal
@@ -1247,6 +1248,42 @@ class SessionStorage:
         )
         await self.conn.execute(sql, values)
         await self.conn.commit()
+
+    @_serialized_write
+    async def update_session_fields(
+        self,
+        session_key: str,
+        fields: dict[str, Any],
+        *,
+        expected_session_id: str | None = None,
+    ) -> bool:
+        """Write only *fields* of a session row; ``False`` when it is not there.
+
+        A targeted UPDATE rather than :meth:`upsert_session`, for the same
+        reason as :meth:`touch_session`: the rest of the row stays as the
+        other writers made it. With *expected_session_id* the identity
+        check is part of the statement, so a same-key reset that lands
+        between the caller's read and this write cannot be overwritten by
+        values computed for the session that was reset away: the update
+        simply matches no row.
+        """
+        session_key = canonicalize_session_key(session_key)
+        columns = [name for name in fields if name in SessionNode.model_fields]
+        if not columns:
+            return False
+        assignments = ", ".join(f"{name} = ?" for name in columns)
+        values = [
+            _serialize(fields[name].value if isinstance(fields[name], Enum) else fields[name])
+            for name in columns
+        ]
+        sql = f"UPDATE sessions SET {assignments} WHERE session_key = ?"
+        values.append(session_key)
+        if expected_session_id is not None:
+            sql += " AND session_id = ?"
+            values.append(expected_session_id)
+        cur = await self.conn.execute(sql, values)
+        await self.conn.commit()
+        return bool(cur.rowcount)
 
     @_serialized_write
     async def set_session_pinned_at(self, session_key: str, pinned_at: int | None) -> bool:
