@@ -119,6 +119,14 @@ call.
 
 Read: [`features/agentos-router.md`](features/agentos-router.md#the-pilot-strategy)
 
+## Ticket
+
+One request made to an agent on GitHub, and every follow-up in the same
+thread. Each of its runs has a session of its own. It stays open until you stop
+it or give the work to another agent.
+
+Read: [`github-work.md`](github-work.md)
+
 ## Tool Compression
 
 A context-saving feature that keeps large tool results useful while sending a

@@ -64,7 +64,8 @@
     "trading.integrity.alert",
     "trading.order.finished",
     "trading.trigger.changed",
-    "trading.trigger.fired"
+    "trading.trigger.fired",
+    "work.changed"
   ],
   "fixed": [
     "activity.changed",
@@ -104,7 +105,8 @@
     "trading.integrity.alert",
     "trading.order.finished",
     "trading.trigger.changed",
-    "trading.trigger.fired"
+    "trading.trigger.fired",
+    "work.changed"
   ],
   "families": [
     {

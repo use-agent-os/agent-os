@@ -1,0 +1,672 @@
+{
+  "module": "work",
+  "methods": {
+    "work.events": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cursor"
+          },
+          "ticketId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ticketid"
+          }
+        },
+        "title": "WorkEventsParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "WorkEvent": {
+            "additionalProperties": true,
+            "properties": {
+              "eventId": {
+                "title": "Eventid",
+                "type": "string"
+              },
+              "repoThread": {
+                "title": "Repothread",
+                "type": "string"
+              },
+              "actorLogin": {
+                "title": "Actorlogin",
+                "type": "string"
+              },
+              "actorId": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Actorid"
+              },
+              "mentioned": {
+                "title": "Mentioned",
+                "type": "boolean"
+              },
+              "decision": {
+                "enum": [
+                  "accepted",
+                  "joined",
+                  "would_accept",
+                  "refused"
+                ],
+                "title": "Decision",
+                "type": "string"
+              },
+              "reason": {
+                "title": "Reason",
+                "type": "string"
+              },
+              "excerpt": {
+                "title": "Excerpt",
+                "type": "string"
+              },
+              "url": {
+                "title": "Url",
+                "type": "string"
+              },
+              "ticketId": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Ticketid"
+              },
+              "createdAt": {
+                "title": "Createdat",
+                "type": "integer"
+              },
+              "receivedAt": {
+                "title": "Receivedat",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "eventId",
+              "repoThread",
+              "actorLogin",
+              "mentioned",
+              "decision",
+              "reason",
+              "excerpt",
+              "url",
+              "createdAt",
+              "receivedAt"
+            ],
+            "title": "WorkEvent",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/$defs/WorkEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Nextcursor"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "title": "WorkEventsResult",
+        "type": "object"
+      }
+    },
+    "work.status": {
+      "params": {
+        "additionalProperties": true,
+        "description": "Params of a method that reads none (any object is accepted).",
+        "properties": {},
+        "title": "NoParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "state": {
+            "enum": [
+              "off",
+              "blocked",
+              "held",
+              "failing",
+              "ready"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Repo"
+          },
+          "agentId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agentid"
+          },
+          "acceptMode": {
+            "enum": [
+              "off",
+              "observe"
+            ],
+            "title": "Acceptmode",
+            "type": "string"
+          },
+          "accountLogin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accountlogin"
+          },
+          "lastOkAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Lastokat"
+          },
+          "lastError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Lasterror"
+          },
+          "failures": {
+            "title": "Failures",
+            "type": "integer"
+          },
+          "nextPollAt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Nextpollat"
+          }
+        },
+        "required": [
+          "state",
+          "acceptMode",
+          "failures"
+        ],
+        "title": "WorkStatusResult",
+        "type": "object"
+      }
+    },
+    "work.stop": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "ticketId": {
+            "title": "Ticketid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticketId"
+        ],
+        "title": "WorkStopParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "WorkTicket": {
+            "additionalProperties": true,
+            "properties": {
+              "ticketId": {
+                "title": "Ticketid",
+                "type": "string"
+              },
+              "repo": {
+                "title": "Repo",
+                "type": "string"
+              },
+              "number": {
+                "title": "Number",
+                "type": "integer"
+              },
+              "isPull": {
+                "title": "Ispull",
+                "type": "boolean"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "url": {
+                "title": "Url",
+                "type": "string"
+              },
+              "stage": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "replying",
+                  "answered",
+                  "needs_you",
+                  "stopped"
+                ],
+                "title": "Stage",
+                "type": "string"
+              },
+              "stageReason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Stagereason"
+              },
+              "openedBy": {
+                "title": "Openedby",
+                "type": "string"
+              },
+              "agentId": {
+                "title": "Agentid",
+                "type": "string"
+              },
+              "sessionKey": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sessionkey"
+              },
+              "attempt": {
+                "title": "Attempt",
+                "type": "integer"
+              },
+              "replyUrl": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Replyurl"
+              },
+              "createdAt": {
+                "title": "Createdat",
+                "type": "integer"
+              },
+              "updatedAt": {
+                "title": "Updatedat",
+                "type": "integer"
+              },
+              "endedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Endedat"
+              }
+            },
+            "required": [
+              "ticketId",
+              "repo",
+              "number",
+              "isPull",
+              "title",
+              "url",
+              "stage",
+              "openedBy",
+              "agentId",
+              "attempt",
+              "createdAt",
+              "updatedAt"
+            ],
+            "title": "WorkTicket",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "ticket": {
+            "$ref": "#/$defs/WorkTicket"
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ticket",
+          "stopped"
+        ],
+        "title": "WorkStopResult",
+        "type": "object"
+      }
+    },
+    "work.tickets": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cursor"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "queued",
+                  "running",
+                  "replying",
+                  "answered",
+                  "needs_you",
+                  "stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stage"
+          }
+        },
+        "title": "WorkTicketsParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "WorkTicket": {
+            "additionalProperties": true,
+            "properties": {
+              "ticketId": {
+                "title": "Ticketid",
+                "type": "string"
+              },
+              "repo": {
+                "title": "Repo",
+                "type": "string"
+              },
+              "number": {
+                "title": "Number",
+                "type": "integer"
+              },
+              "isPull": {
+                "title": "Ispull",
+                "type": "boolean"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "url": {
+                "title": "Url",
+                "type": "string"
+              },
+              "stage": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "replying",
+                  "answered",
+                  "needs_you",
+                  "stopped"
+                ],
+                "title": "Stage",
+                "type": "string"
+              },
+              "stageReason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Stagereason"
+              },
+              "openedBy": {
+                "title": "Openedby",
+                "type": "string"
+              },
+              "agentId": {
+                "title": "Agentid",
+                "type": "string"
+              },
+              "sessionKey": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sessionkey"
+              },
+              "attempt": {
+                "title": "Attempt",
+                "type": "integer"
+              },
+              "replyUrl": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Replyurl"
+              },
+              "createdAt": {
+                "title": "Createdat",
+                "type": "integer"
+              },
+              "updatedAt": {
+                "title": "Updatedat",
+                "type": "integer"
+              },
+              "endedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Endedat"
+              }
+            },
+            "required": [
+              "ticketId",
+              "repo",
+              "number",
+              "isPull",
+              "title",
+              "url",
+              "stage",
+              "openedBy",
+              "agentId",
+              "attempt",
+              "createdAt",
+              "updatedAt"
+            ],
+            "title": "WorkTicket",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "tickets": {
+            "items": {
+              "$ref": "#/$defs/WorkTicket"
+            },
+            "title": "Tickets",
+            "type": "array"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Nextcursor"
+          }
+        },
+        "required": [
+          "tickets"
+        ],
+        "title": "WorkTicketsResult",
+        "type": "object"
+      }
+    }
+  }
+}

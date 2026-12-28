@@ -8,7 +8,8 @@ import logging
 import re
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from enum import Enum
 from functools import wraps
@@ -28,6 +29,7 @@ from agentos.session.models import (
     TranscriptEntry,
 )
 from agentos.session.turn_write import TurnWriteRefusedError, TurnWriteToken
+from agentos.session.work_tables import WORK_DDL
 
 log = logging.getLogger(__name__)
 
@@ -871,6 +873,8 @@ class SessionStorage:
         await self._conn.execute(_CREATE_PEER_CONVERSATIONS)
         await self._conn.execute(_CREATE_MEMORY_DURABLE_RECEIPTS)
         await self._conn.execute(_CREATE_IDX_MEMORY_DURABLE_RECEIPTS_SESSION)
+        for statement in WORK_DDL:
+            await self._conn.execute(statement)
         # FTS5 full-text search index + auto-sync triggers
         await self._conn.execute(_CREATE_TRANSCRIPT_FTS)
         await self._conn.execute(_CREATE_FTS_TRIGGER_INSERT)
@@ -1230,6 +1234,24 @@ class SessionStorage:
         if self._conn is None:
             raise RuntimeError("Storage not connected. Call connect() first.")
         return self._conn
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[Any]:
+        """Several statements as one write: all of them, or none when the block raises.
+
+        Holds the lock every write of this class holds, so nothing else commits
+        in between. For stores kept in modules of their own.
+        """
+        async with self._write_lock:
+            try:
+                if not self.conn.in_transaction:
+                    await self.conn.execute("BEGIN IMMEDIATE")
+                yield self.conn
+                await self.conn.commit()
+            except BaseException:
+                if self.conn.in_transaction:
+                    await self.conn.rollback()
+                raise
 
     # ── Session CRUD ────────────────────────────────────────────────────────
 

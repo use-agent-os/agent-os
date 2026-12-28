@@ -1020,3 +1020,18 @@ cron_default_mode = "bypass"            # off | bypass | full
 # command = "agent"                      # replaces the built-in command (with args)
 # args = ["acp"]
 # env = {}                               # extra environment for this harness only
+
+# [work]
+# Answer mentions in one GitHub repository's issues and pull requests. The agent
+# can only browse and read files in its own workspace. Owner-only; restart to
+# apply. See docs/github-work.md.
+# enabled = false
+# accept_mode = "observe"                # observe | off: a comment that does not mention the agent
+# agent_id = "helper"                    # an agent of its own with skills = [], never main
+# max_runs_per_day = 20                  # mentions accepted in any 24 hours
+# [work.github]
+# repo = "acme/site"                     # owner/name
+# gh_config_dir = "~/.config/gh/agentos-helper"   # that account's own gh login, under ~/.config/gh/
+# account_id = 1234567                   # numeric id of the agent's GitHub account
+# poll_seconds = 60                      # 15 to 3600
+# allowed_users = [{ id = 7654321, login = "alice" }]   # who may ask; only the id counts

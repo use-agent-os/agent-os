@@ -44,6 +44,7 @@ from agentos.sandbox.config import SandboxSettings
 from agentos.session.keys import normalize_agent_id
 from agentos.skills.injector import DEFAULT_MAX_SKILLS_PROMPT_CHARS
 from agentos.skills.outline import DEFAULT_MAX_SKILL_VIEW_CHARS
+from agentos.work.config import WorkConfig
 
 
 class ContextOverflowPolicy(StrEnum):
@@ -3616,6 +3617,7 @@ class GatewayConfig(BaseSettings):
     push: PushConfig = Field(default_factory=PushConfig)
     hooks: HooksConfig = Field(default_factory=HooksConfig)
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
+    work: WorkConfig = Field(default_factory=WorkConfig)
 
     # Component enable flags
     control_ui: ControlUiConfig = Field(default_factory=ControlUiConfig)

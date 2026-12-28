@@ -54,6 +54,7 @@ from agentos.tools.types import (
     TurnRequester,
     UnlockRef,
 )
+from agentos.work.model import TICKET_TOOLS
 
 log = structlog.get_logger(__name__)
 
@@ -403,6 +404,47 @@ def build_cron_route_envelope(
         input_provenance={"kind": "cron_job", "job_id": job_id},
         delivery_context=delivery_context,
         metadata=metadata,
+        interaction_mode=InteractionMode.UNATTENDED,
+    )
+
+
+def build_work_route_envelope(
+    *,
+    ticket_id: str,
+    session_key: str,
+    agent_id: str,
+    source_name: str = "github",
+) -> RouteEnvelope:
+    """Build a route for one run of a ticket (``agentos.work``).
+
+    The text it runs on came from outside, so the turn is nobody's at the
+    console: it takes the scheduled surface, unattended and unelevated, and
+    carries a ceiling of :data:`~agentos.work.model.TICKET_TOOLS`. The ceiling
+    is applied when the context is built and again after every config policy
+    layer, so no tool policy widens it.
+    """
+    ceiling = ToolAuthority(
+        allowed_tools=TICKET_TOOLS,
+        restricted=True,
+        caller_kind=CallerKind.CRON.value,
+        agent_id=normalize_agent_id(agent_id),
+        session_key=session_key,
+        workspace_lockdown=True,
+    )
+    return RouteEnvelope(
+        source_kind=SourceKind.CRON,
+        source_name=source_name,
+        agent_id=_agent_id(agent_id, session_key),
+        session_key=session_key,
+        sender_id=f"work-ticket-{ticket_id}",
+        channel_type="work",
+        channel_name="work",
+        channel_id=f"work:{ticket_id}",
+        input_provenance={"kind": "github_event", "ticket_id": ticket_id},
+        metadata={
+            "ticket_id": ticket_id,
+            AUTHORITY_METADATA_KEY: authority_to_metadata(ceiling),
+        },
         interaction_mode=InteractionMode.UNATTENDED,
     )
 
