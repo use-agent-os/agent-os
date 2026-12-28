@@ -3,6 +3,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { useRpc } from '@/app/providers'
 import { usePendingQuestions } from '@/lib/pending-questions'
+import type { ChatHistoryResult } from '@/lib/protocol/chat.generated'
 import type { WsRpcClient } from '@/lib/ws-rpc'
 import {
   parseSingleDeleteResult,
@@ -10,6 +11,7 @@ import {
   type DeleteResult,
 } from '@/views/sessions/logic'
 import type { SessionRow } from './session-list'
+import { useShell } from './shell-store'
 
 // The live Sessions list (D6, shell spec "Live session list"): one React Query
 // cache filled by sessions.list, invalidated by `sessions.changed`, refetched
@@ -185,26 +187,38 @@ export async function createSessionOptimistic(
 }
 
 /**
- * Delete a session nothing was ever sent to (one a page created ahead of its
- * first message, then gave up on) and take its row out of the cache. Its
- * history is read first and must be empty. Best effort and silent: a delete
- * that fails or is refused leaves the row listed.
+ * Best-effort cleanup of an abandoned session created before its first
+ * message. Opening, pinning or naming the chat keeps it. A failed or
+ * refused delete leaves the row in the list.
  */
 export async function discardEmptySession(
   rpc: WsRpcClient,
   queryClient: QueryClient,
   key: string,
 ): Promise<void> {
+  // Remember an open even if the user leaves again before history arrives.
+  let opened = useShell.getState().openSession === key
+  const unsubscribe = useShell.subscribe((state) => {
+    if (state.openSession === key) opened = true
+  })
+  const adopted = () => {
+    const row = queryClient
+      .getQueryData<SessionsListData>(SESSIONS_QUERY_KEY)
+      ?.rows.find((r) => r.key === key)
+    return opened || row?.pinned || row?.display_name || row?.displayName
+  }
   try {
-    // The page's own bookkeeping says it is empty; the gateway has the last
-    // word. A session that holds a message after all is never deleted.
-    const history = await rpc.call<{ messages?: unknown[] }>('chat.history', {
+    if (adopted()) return
+    const history = await rpc.call<ChatHistoryResult>('chat.history', {
       sessionKey: key,
       limit: 1,
       includeCanonical: false,
       includeSummaries: false,
     })
     if (!Array.isArray(history?.messages) || history.messages.length > 0) return
+    if (history.in_flight_run || history.pending_inputs?.length) return
+    // The user may have opened, pinned or renamed it during the read.
+    if (adopted()) return
     const res = await rpc.call<DeleteResult>('sessions.delete', { key })
     if (!parseSingleDeleteResult(res, key).ok) return
     queryClient.setQueryData<SessionsListData>(SESSIONS_QUERY_KEY, (prev) =>
@@ -218,6 +232,8 @@ export async function discardEmptySession(
     void queryClient.invalidateQueries({ queryKey: SESSIONS_QUERY_KEY })
   } catch {
     // Still listed: the user can delete it from the list.
+  } finally {
+    unsubscribe()
   }
 }
 

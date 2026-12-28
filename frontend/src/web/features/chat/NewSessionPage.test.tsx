@@ -1,5 +1,5 @@
 import '@/test/web'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -8,6 +8,7 @@ import { RpcError } from '@/lib/ws-rpc'
 import { renderWeb } from '@/test/render-web'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 import { SESSIONS_QUERY_KEY, type SessionsListData } from '@/web/shell/session-data'
+import { sessionKeyToPath } from '@/web/shell/session-url'
 import { clearUnlocks } from './chat-unlock'
 import { NewSessionPage } from './NewSessionPage'
 
@@ -20,6 +21,16 @@ function newRpc(create: (p: Record<string, unknown>) => unknown) {
     .handle('chat.history', { messages: [] })
     .handle('sessions.messages.subscribe', { subscribed: true })
     .handle('sessions.messages.unsubscribe', null)
+}
+
+/** Click the session's row in the list, as a user opening it does. */
+async function openRow(user: ReturnType<typeof userEvent.setup>, key: string) {
+  const row = await waitFor(() => {
+    const link = document.querySelector<HTMLAnchorElement>(`a[href$="${sessionKeyToPath(key)}"]`)
+    expect(link).not.toBeNull()
+    return link!
+  })
+  await user.click(row)
 }
 
 describe('New session page', () => {
@@ -222,6 +233,16 @@ describe('New session page: the session a failed Start created', () => {
   const cached = (queryClient: { getQueryData(key: unknown): unknown }) =>
     (queryClient.getQueryData(SESSIONS_QUERY_KEY) as SessionsListData).rows.map((r) => r.key)
 
+  async function leaveChat(router: ReturnType<typeof renderShell>['router']) {
+    const row = await waitFor(() => {
+      const link = document.querySelector(`a[href$="${sessionKeyToPath(N1)}"]`)
+      expect(link).toHaveAttribute('aria-current', 'page')
+      return link!
+    })
+    await router.navigate('/home')
+    await waitFor(() => expect(row).not.toHaveAttribute('aria-current', 'page'))
+  }
+
   /** Type a message and press Start; resolves once the first send was refused. */
   async function failStart(user: ReturnType<typeof userEvent.setup>) {
     const prompt = await screen.findByRole('textbox', { name: 'First message' })
@@ -384,10 +405,124 @@ describe('New session page: the session a failed Start created', () => {
         expect.objectContaining({ sessionKey: N1, limit: 1 }),
       ),
     )
-    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(rpc.callsTo('sessions.delete')).toEqual([])
     expect(cached(queryClient)).toEqual([N1])
   })
+
+  it.each([
+    ['a turn is running', { in_flight_run: { run_id: 'r1', status: 'running' } }],
+    ['a message is queued', { pending_inputs: [{ task_id: 't1', text: 'Hello', attachments: 0 }] }],
+  ])('keeps a session with no message yet in which %s', async (_, extra) => {
+    const user = userEvent.setup()
+    const rpc = leavingRpc().handle('chat.history', { messages: [], ...extra })
+    const { router, queryClient } = renderShell('/new', rpc)
+    await failStart(user)
+    await router.navigate('/home')
+    await waitFor(() =>
+      expect(rpc.callsTo('chat.history')).toContainEqual(
+        expect.objectContaining({ sessionKey: N1, limit: 1 }),
+      ),
+    )
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+    expect(cached(queryClient)).toEqual([N1])
+  })
+
+  it.each([
+    ['pinned', { pinned: true }],
+    ['renamed', { display_name: 'Keep this chat' }],
+  ])('keeps the empty session the user %s', async (_, change) => {
+    const user = userEvent.setup()
+    const rpc = leavingRpc()
+    const { router, queryClient } = renderShell('/new', rpc)
+    await failStart(user)
+    rpc.handle('sessions.list', { sessions: [{ key: N1, ...change }], total: 1 })
+    await queryClient.invalidateQueries({ queryKey: SESSIONS_QUERY_KEY })
+    await router.navigate('/home')
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'First message' })).toBeNull())
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+    expect(cached(queryClient)).toEqual([N1])
+  })
+
+  it.each(['stay', 'leave'])(
+    'keeps a chat opened during its history check (%s)',
+    async (action) => {
+      const user = userEvent.setup()
+      const rpc = leavingRpc()
+      const { router, queryClient } = renderShell('/new', rpc)
+      await failStart(user)
+      let finish!: () => void
+      rpc.handle('chat.history', ({ limit }: { limit?: number }) =>
+        limit === 1
+          ? new Promise((resolve) => {
+              finish = () => resolve({ messages: [] })
+            })
+          : { messages: [] },
+      )
+      await router.navigate('/home')
+      await waitFor(() => expect(finish).toBeDefined())
+      await openRow(user, N1)
+      await waitFor(() => expect(router.state.location.pathname).toBe(sessionKeyToPath(N1)))
+      if (action === 'leave') await leaveChat(router)
+      await act(async () => finish())
+      expect(rpc.callsTo('sessions.delete')).toEqual([])
+      expect(cached(queryClient)).toEqual([N1])
+    },
+  )
+
+  it('keeps it when the user opens its row after the refused Start', async () => {
+    const user = userEvent.setup()
+    const rpc = leavingRpc()
+    const { router, queryClient } = renderShell('/new', rpc)
+    await failStart(user)
+    await openRow(user, N1)
+    await waitFor(() => expect(router.state.location.pathname).toBe(sessionKeyToPath(N1)))
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'First message' })).toBeNull())
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+    expect(cached(queryClient)).toEqual([N1])
+    // Opened, it is the user's: leaving it later deletes nothing either.
+    await router.navigate('/home')
+    await screen.findByRole('heading', { level: 1 })
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+    expect(cached(queryClient)).toEqual([N1])
+  })
+
+  it.each(['stay', 'leave', 'via home'])(
+    'keeps an opened chat when Start is refused later (%s)',
+    async (action) => {
+      const user = userEvent.setup()
+      let refuse!: (e: Error) => void
+      const rpc = leavingRpc().handle(
+        'chat.send',
+        () => new Promise((_, reject) => (refuse = reject)),
+      )
+      const { router, queryClient } = renderShell('/new', rpc)
+      const prompt = await screen.findByRole('textbox', { name: 'First message' })
+      await waitFor(() => expect(agentChip()).toBeEnabled())
+      await user.type(prompt, 'Hello')
+      await user.click(screen.getByRole('button', { name: 'Start' }))
+      await waitFor(() => expect(rpc.callsTo('chat.send')).toHaveLength(1))
+      if (action === 'via home') {
+        await router.navigate('/home')
+        await waitFor(() =>
+          expect(screen.queryByRole('textbox', { name: 'First message' })).toBeNull(),
+        )
+        await router.navigate(sessionKeyToPath(N1))
+      } else {
+        await openRow(user, N1)
+      }
+      await waitFor(() => expect(router.state.location.pathname).toBe(sessionKeyToPath(N1)))
+      await waitFor(() =>
+        expect(screen.queryByRole('textbox', { name: 'First message' })).toBeNull(),
+      )
+      if (action !== 'stay') await leaveChat(router)
+      await act(async () => refuse(new RpcError('provider down')))
+      expect(router.state.location.pathname).toBe(
+        action === 'stay' ? sessionKeyToPath(N1) : '/home',
+      )
+      expect(rpc.callsTo('sessions.delete')).toEqual([])
+      expect(cached(queryClient)).toEqual([N1])
+    },
+  )
 
   it.each([
     ['fails', () => Promise.reject(new Error('gateway busy'))],
@@ -579,6 +714,26 @@ describe('New session page on a paired browser', () => {
     expect(rpc.callsTo('sessions.delete')).toEqual([])
     await router.navigate('/home')
     await waitFor(() => expect(rpc.callsTo('sessions.delete')).toEqual([{ key: N1 }]))
+  })
+
+  it('keeps the chat unlocked ahead, still unlocked, when the user opens its row', async () => {
+    const user = userEvent.setup()
+    const listed: { key: string }[] = []
+    const rpc = lockingRpc()
+      .handle('sessions.list', () => ({ sessions: structuredClone(listed), total: listed.length }))
+      .handle('sessions.create', () => {
+        listed.push({ key: N1 })
+        return { key: N1 }
+      })
+      .handle('sessions.delete', (p: { key: string }) => ({ deleted: [p.key], errors: [] }))
+    const { router } = renderShell('/new', rpc)
+    await user.click(await chip())
+    await waitFor(async () => expect(await chip()).toHaveTextContent(/Unlocked/))
+    await openRow(user, N1)
+    await waitFor(() => expect(router.state.location.pathname).toBe(sessionKeyToPath(N1)))
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'First message' })).toBeNull())
+    expect(rpc.callsTo('sessions.delete')).toEqual([])
+    expect(rpc.callsTo('chat.lock')).toEqual([])
   })
 
   it('offers no unlock off a browser passkey session', async () => {

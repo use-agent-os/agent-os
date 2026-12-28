@@ -1662,11 +1662,12 @@ says the state and action), so the first turn need not start locked:
 afterwards locks the chat made ahead, and **Start** creates another.
 If creation fails, the page keeps your message and attachments and shows the
 error; if the first message fails, **Start** again sends into the same new
-session instead of creating another. A session made here that never got a
-message (by **Unlock**, or by a **Start** whose message the gateway refused)
-is deleted when you change the agent or leave the page, so it does not stay
-in the list empty; one whose message may have arrived (the connection dropped
-mid-send), or whose history is not empty, is kept. A link may preset the choices:
+session instead of creating another. If you change agents or leave the page,
+the console tries to delete the empty session created by **Unlock** or a
+refused **Start**. Opening it from the list keeps the chat and its unlock,
+even if the gateway refuses **Start** later. The console also keeps pinned
+or renamed chats, chats with messages or pending work, and chats whose
+first message may have arrived before a disconnect. A link may preset the choices:
 Use `?agent=<id>` to select an agent or `?prompt=<text>` to fill in the first
 message. Missing agents are ignored. If the agent list fails to load,
 choose **Retry**. The Skills

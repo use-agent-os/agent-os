@@ -115,7 +115,7 @@ export function NewSessionPage() {
   // list; a Start or Unlock still running on it settles first.
   const emptyKey = useRef<string | null>(null)
   const working = useRef(false)
-  const abandoned = useRef(false)
+  const stopWatching = useRef<(() => void) | null>(null)
   const discardEmpty = () => {
     const key = emptyKey.current
     emptyKey.current = null
@@ -124,13 +124,22 @@ export function NewSessionPage() {
     void discardEmptySession(rpc, queryClient, key)
   }
   const abandonEmpty = () => {
-    if (working.current) abandoned.current = true
-    else discardEmpty()
+    if (!working.current) return discardEmpty()
+    // The user may open and leave the chat before Start or Unlock settles.
+    // Once opened, it no longer belongs to this page.
+    if (stopWatching.current) return
+    const adopt = () => {
+      if (emptyKey.current === useShell.getState().openSession) emptyKey.current = null
+    }
+    adopt()
+    stopWatching.current = useShell.subscribe(adopt)
   }
   const settle = () => {
     working.current = false
-    if (abandoned.current) discardEmpty()
-    abandoned.current = false
+    if (!stopWatching.current) return
+    stopWatching.current()
+    stopWatching.current = null
+    discardEmpty()
   }
   const onLeave = useRef(abandonEmpty)
   useEffect(() => {
