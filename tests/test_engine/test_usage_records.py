@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 import threading
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -12,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from agentos.engine import usage as usage_module
 from agentos.engine.usage import UNATTRIBUTED_AGENT_ID, UsageTracker, _UsageRecordWriter
 
 SESSION = "agent:main:webchat:peer"
@@ -666,6 +668,189 @@ def test_a_truncated_usage_db_is_quarantined_at_init(tmp_path: Path) -> None:
     _add(tracker)
     assert tracker.flush_records()
     assert _count(db) == 1
+
+
+def test_an_interior_damaged_usage_db_of_the_same_size_is_quarantined_at_init(
+    tmp_path: Path,
+) -> None:
+    """Same size, valid header, one b-tree page header destroyed.
+
+    Unlike truncation nothing about the file's length or header gives the
+    damage away, so this pins the ``quick_check`` half of the probe: the
+    damaged bytes are moved aside exactly as they were and a fresh file
+    takes over.
+    """
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    assert tracker.close()
+    _insert(db, *[(SESSION, "m", 1, 1, 0.0, 1_000 + i) for i in range(2_000)])
+    original = db.read_bytes()
+    page_size = int.from_bytes(original[16:18], "big")
+    if page_size == 1:  # the header encodes 65536 as 1
+        page_size = 65_536
+    # A b-tree page well past the schema page: 0x02/0x05 interior, 0x0a/0x0d leaf.
+    damaged_page = next(
+        page
+        for page in range(3, len(original) // page_size)
+        if original[page * page_size] in (0x02, 0x05, 0x0A, 0x0D)
+    )
+    damaged = bytearray(original)
+    damaged[damaged_page * page_size] = 0xFF
+    assert len(damaged) == len(original)
+    assert damaged[:16] == original[:16] == b"SQLite format 3\x00"
+    db.write_bytes(damaged)
+
+    tracker = UsageTracker(db_path=str(db))
+
+    quarantined = list(tmp_path.glob("usage.db.corrupt-*"))
+    assert len(quarantined) == 1
+    assert quarantined[0].read_bytes() == bytes(damaged)
+    assert quarantined[0].stat().st_size == len(original)
+    assert tracker.recorded_since() is None  # fresh file, empty history
+    _add(tracker)
+    assert tracker.flush_records()
+    assert _count(db) == 1
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "disk I/O error",
+        "*** in database main ***\nPage 35: unable to get the page. error code=266",
+        "*** in database main ***\nTree 2 page 2: btreeInitPage() returns error code 10",
+    ],
+)
+def test_a_quick_check_io_error_at_init_does_not_move_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detail: str
+) -> None:
+    """``quick_check`` reports I/O trouble as a row, not by raising.
+
+    That row is not corruption: the disk may be transiently unreadable
+    while the file itself is healthy, so init logs the failure and leaves
+    every byte where it was instead of moving a good history aside.
+    """
+    import structlog.testing
+
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    _add(tracker)
+    assert tracker.flush_records()
+    assert tracker.close()
+    original = db.read_bytes()
+
+    class _IoErrorConnection:
+        def execute(self, sql: str) -> SimpleNamespace:
+            assert "quick_check" in sql
+            return SimpleNamespace(fetchall=lambda: [(detail,)])
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(usage_module.sqlite3, "connect", lambda _path: _IoErrorConnection())
+    with structlog.testing.capture_logs() as logs:
+        tracker = UsageTracker(db_path=str(db))
+    monkeypatch.undo()
+    tracker.close()
+
+    assert db.read_bytes() == original
+    assert _count(db) == 1
+    assert list(tmp_path.glob("usage.db.corrupt-*")) == []
+    assert [entry["event"] for entry in logs] == ["usage_tracker.db_init_failed"]
+
+
+def test_quick_check_io_detail_is_told_apart_from_corruption() -> None:
+    from agentos.engine.usage import _quick_check_detail_is_io_error
+
+    assert _quick_check_detail_is_io_error("disk I/O error")
+    assert _quick_check_detail_is_io_error(
+        "*** in database main ***\nPage 35: unable to get the page. error code=266"
+    )
+    # The same wording with a corruption code is corruption, not I/O.
+    assert not _quick_check_detail_is_io_error(
+        "*** in database main ***\nPage 35: unable to get the page. error code=11"
+    )
+    assert not _quick_check_detail_is_io_error(
+        "*** in database main ***\nTree 2 page 2: btreeInitPage() returns error code 11"
+    )
+    assert not _quick_check_detail_is_io_error("database disk image is malformed")
+    assert not _quick_check_detail_is_io_error("*** in database main ***\nPage 3: never used")
+
+
+def _recoverable_snapshot(tmp_path: Path, kind: str) -> Path:
+    """A usage.db whose header is torn but whose sidecar can still recover it.
+
+    The snapshot is copied out from under a live connection, the way a
+    crash leaves it: for ``wal`` a committed transaction (page 1 included,
+    via ``user_version``) sits in the ``-wal``; for ``journal`` an
+    uncommitted one sits in a hot ``-journal`` holding the original pages.
+    The main file's header is then mangled, which SQLite's own recovery
+    undoes on open -- if the probe lets it open the file.
+    """
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    source = source_dir / "usage.db"
+    tracker = UsageTracker(db_path=str(source))
+    assert tracker.close()
+    _insert(source, *[("s" * 200, "original", 1, 1, 0.0, 1_000 + i) for i in range(1_000)])
+
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    target = target_dir / "usage.db"
+    conn = sqlite3.connect(source)
+    try:
+        if kind == "wal":
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.execute("PRAGMA user_version=42")
+            conn.execute("UPDATE usage_records SET model='recovered'")
+            conn.commit()
+            shutil.copyfile(source, target)
+            shutil.copyfile(f"{source}-wal", f"{target}-wal")
+        else:
+            conn.execute("PRAGMA journal_mode=DELETE")
+            conn.execute("PRAGMA cache_size=10")
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("PRAGMA user_version=42")
+            conn.execute("UPDATE usage_records SET model='uncommitted'")
+            shutil.copyfile(source, target)
+            shutil.copyfile(f"{source}-journal", f"{target}-journal")
+            conn.rollback()
+    finally:
+        conn.close()
+
+    torn = bytearray(target.read_bytes())
+    torn[:16] = b"not a database!!"
+    target.write_bytes(torn)
+    return target
+
+
+@pytest.mark.parametrize(("kind", "model"), [("wal", "recovered"), ("journal", "original")])
+def test_a_recoverable_usage_db_is_not_moved_aside_at_init(
+    tmp_path: Path, kind: str, model: str
+) -> None:
+    """A torn header with a live WAL/hot journal is SQLite's to recover.
+
+    The header probe must not pre-empt that recovery and move a database
+    SQLite would have restored -- WAL replay for the committed change,
+    journal rollback for the uncommitted one -- header and rows included.
+    """
+    db = _recoverable_snapshot(tmp_path, kind)
+
+    tracker = UsageTracker(db_path=str(db))
+
+    assert list(db.parent.glob("usage.db.corrupt-*")) == []
+    assert db.read_bytes()[:16] == b"SQLite format 3\x00"
+    assert _count(db) == 1_000
+    conn = sqlite3.connect(db)
+    try:
+        assert conn.execute("SELECT DISTINCT model FROM usage_records").fetchall() == [(model,)]
+    finally:
+        conn.close()
+    assert tracker.recorded_since() == 1_000
+    _add(tracker)
+    assert tracker.flush_records()
+    assert _count(db) == 1_001
+    tracker.close()
 
 
 def test_a_healthy_usage_db_is_left_alone_at_init(tmp_path: Path) -> None:
