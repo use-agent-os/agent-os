@@ -511,6 +511,11 @@ def _parse_step(raw: Mapping[str, Any], allowed: frozenset[str]) -> _Step:
     )
 
 
+def _wait_targets(step: _Step) -> list[str]:
+    """The fields of a wait step that name something to wait for."""
+    return [name for name in ("condition", "text", "url") if getattr(step, name).strip()]
+
+
 def _require_fields(step: _Step) -> None:
     """The per-action required fields, checked once for both entry points."""
     action = step.action
@@ -518,8 +523,11 @@ def _require_fields(step: _Step) -> None:
         raise ToolError("navigate requires a url")
     if action in {"click", "type", "fill", "select"} and not step.ref:
         raise ToolError(f"{action} requires a ref")
-    if action == "wait" and not step.condition:
-        raise ToolError("wait requires a condition")
+    if action == "wait" and len(_wait_targets(step)) != 1:
+        raise ToolError(
+            "wait requires one of: condition (a selector or ref to appear, or ms), "
+            "text (to appear on the page), url (for the address to match)"
+        )
     if action == "press" and not step.key:
         raise ToolError("press requires a key")
     if action == "eval" and not step.expression:
@@ -1299,6 +1307,44 @@ async def _do_page_action(
     return payload
 
 
+#: The engine's own words for a wait that ran out, and what each kind of wait
+#: says instead: the engine names neither what was missing nor what to do next.
+_WAIT_TIMED_OUT = re.compile(r"Wait timed out after (\d+)ms")
+_WAIT_ADVICE = {
+    "text": (
+        "that text did not appear on the page (the match is case-sensitive). "
+        "snapshot shows the page as it is."
+    ),
+    "url": "the address did not come to match. url gives the current one.",
+    "condition": "nothing matched that selector. snapshot shows the page as it is.",
+}
+
+
+async def _do_wait(session_key: str, step: _Step, *, view: bool) -> dict[str, Any]:
+    """Wait for a selector or a time, for text, or for the address to match."""
+    (target,) = _wait_targets(step)
+    if target == "text":
+        # Whether the page holds some text is its content, one answer at a
+        # time: the same question a read asks, so it gets a read's answer.
+        guard = await _private_page_guard(session_key)
+        if guard is not None:
+            return _failure(guard)
+        args = ["--text", step.text]
+    elif target == "url":
+        # A pattern the current address is compared with, never one to open:
+        # the navigation policy has nothing to check in it.
+        args = ["--url", step.url]
+    else:
+        args = [step.condition]
+    payload = await _do_page_action(session_key, "wait", "wait", args, view=view)
+    if not payload.get("success", False):
+        timed_out = _WAIT_TIMED_OUT.fullmatch(str(payload.get("error", "")).strip())
+        if timed_out is not None:
+            seconds = int(timed_out.group(1)) / 1000
+            return _failure(f"Timed out after {seconds:g}s: {_WAIT_ADVICE[target]}")
+    return payload
+
+
 async def _do_simple(
     session_key: str, action: str, command: str, args: list[str]
 ) -> dict[str, Any]:
@@ -1758,7 +1804,7 @@ async def _run_step(session_key: str, step: _Step, *, view: bool = True) -> dict
             args = [step.ref, step.value]
             return await _do_page_action(session_key, "select", "select", args, view=view)
         if action == "wait":
-            return await _do_page_action(session_key, "wait", "wait", [step.condition], view=view)
+            return await _do_wait(session_key, step, view=view)
         if action == "press":
             return await _do_page_action(session_key, "press", "press", [step.key], view=view)
         if action == "scroll":
@@ -1975,9 +2021,15 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
     ),
     params={
         "action": {"type": "string", "enum": list(_ACTIONS)},
-        "url": {"type": "string", "description": "navigate/tab_new: URL."},
+        "url": {
+            "type": "string",
+            "description": "navigate/tab_new: URL. wait: address part or glob (**/done).",
+        },
         "ref": {"type": "string", "description": "Element ref, e.g. e5."},
-        "text": {"type": "string", "description": "type/fill: text."},
+        "text": {
+            "type": "string",
+            "description": "type/fill: text. wait: text to appear (case-sensitive).",
+        },
         "value": {"type": "string", "description": "select: option value."},
         "key": {"type": "string", "description": "press: key, e.g. Enter."},
         "direction": {"type": "string", "enum": ["up", "down"]},

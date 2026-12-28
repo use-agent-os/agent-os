@@ -22,6 +22,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   why each comment was accepted, refused or only noted. Stop a ticket there once
   the browser is unlocked. See
   [`docs/web-ui.md`](docs/web-ui.md#github).
+- **Browser tool: wait for text or for an address.** `wait` took a selector or
+  a number of milliseconds, so after a click that loads a result or sends a
+  form the agent guessed a delay or polled with `snapshot`. `wait` with `text`
+  now waits for that text to appear on the page, and with `url` for the address
+  to match (a part of it, or a glob such as `**/receipt`). A wait that runs out
+  says what did not happen and how to look at the page instead of the engine's
+  bare `Wait timed out`. See
+  [`docs/features/browser.md`](docs/features/browser.md#waiting).
 - **Browser tool: switch, close and open tabs.** A link that opens a new tab
   moves the agent into it, and until now there was no way back: `back` does
   nothing in a tab with no history, and the page the agent was on stayed open

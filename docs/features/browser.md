@@ -106,7 +106,7 @@ confirmation.
 | `type` | `ref`, `text` | type into a field (secret-guarded) |
 | `fill` | `ref`, `text` | clear then set a field's value (secret-guarded) |
 | `select` | `ref`, `value` | choose a `<select>` option |
-| `wait` | `condition` | wait for a selector or ref to appear, or a number of milliseconds |
+| `wait` | one of `condition`, `text`, `url` | wait for a selector or ref to appear or a number of milliseconds (`condition`), for text to appear on the page (`text`), or for the address to match (`url`) |
 | `press` | `key` | keyboard key (Enter, Tab, …) |
 | `scroll` | `direction` | scroll the viewport |
 | `back` | — | history back |
@@ -152,6 +152,37 @@ say) is a delta too; asked again with nothing done in between, it is the whole
 view. A delta is only ever used against the exact view the model last read;
 anything else (another view in between, a new browser, a page too large to
 have been shown) gets the whole view.
+
+### Waiting
+
+`wait` takes exactly one thing to wait for:
+
+- `condition`: a CSS selector or a ref that has to appear, or a number of
+  milliseconds.
+- `text`: text that has to appear anywhere on the page. The match is a
+  case-sensitive substring, so `Order placed` does not match `order placed`.
+- `url`: what the address has to become. Without a `*` it is a part of the
+  address (`/receipt`); with one it is a glob over the whole address
+  (`**/orders/*`). It is compared with the address and never opened, so the
+  navigation checks do not apply to it.
+
+`text` and `url` are for what a click starts and finishes later: a result that
+loads into the page, or a redirect after a form is sent. In a `batch` they sit
+between the action and the read:
+
+```json
+{"action": "batch", "steps": [
+  {"action": "click", "ref": "e7"},
+  {"action": "wait", "url": "**/receipt"},
+  {"action": "wait", "text": "Order placed"},
+  {"action": "get_text", "selector": "main"}
+]}
+```
+
+A wait gives up after 25 seconds, and the error says what did not happen and
+which action shows the page as it is (`snapshot`, or `url` for the address).
+In managed mode a `text` wait is refused on a private address, like a read:
+whether the page holds some text is its content.
 
 ### Long pages
 
