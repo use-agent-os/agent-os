@@ -638,6 +638,21 @@ def _comparison_path(path: str) -> str:
     return normalized.casefold() if os.name == "nt" else normalized
 
 
+def _windows_trailing_alias_form(candidate: str) -> str:
+    """*candidate* with each segment's trailing dots and spaces removed.
+
+    Win32 strips them, so ``config.toml.`` and ``config.toml `` open
+    ``config.toml`` -- including for a file that does not exist yet,
+    whose resolved spelling may keep the trailing character. Segments
+    of nothing but dots are navigation (``.``/``..``) and stay.
+    """
+    if not (candidate.endswith((".", " ")) or "./" in candidate or " /" in candidate):
+        return candidate
+    return "/".join(
+        segment.rstrip(". ") if segment.strip(". ") else segment for segment in candidate.split("/")
+    )
+
+
 def _comparison_path_candidates(path: str) -> list[str]:
     """The spellings *path* is compared as; memoized within one scan.
 
@@ -662,6 +677,16 @@ def _comparison_path_candidates(path: str) -> list[str]:
         if appdata and raw.casefold().startswith(_APPDATA_ROAMING + "/"):
             expanded_appdata = appdata.replace("\\", "/").rstrip("/") + raw[len(_APPDATA_ROAMING) :]
             candidates.append(expanded_appdata.casefold() if os.name == "nt" else expanded_appdata)
+        if _WINDOWS_HOST:
+            # The spelling Win32 actually opens (see
+            # :func:`_windows_trailing_alias_form`), beside the written
+            # and resolved ones -- an extra candidate only ever adds a
+            # match the alias would have reached anyway.
+            candidates.extend(
+                form
+                for candidate in list(candidates)
+                if (form := _windows_trailing_alias_form(candidate)) != candidate
+            )
         return tuple(dict.fromkeys(candidates))
 
     return list(_memo(("candidates", path), compute))
@@ -917,18 +942,40 @@ def _workspace_nested_under_marker(workspace: str | Path | None, marker: str) ->
     return _memo(("workspace_nested", str(workspace), marker), compute)
 
 
+def _plain_word_aliases_another_name(word: str, target: str | Path) -> bool:
+    """Whether the plain *word* may open a file under a different name.
+
+    The plain-word fast rejects assume the word names the file it
+    spells. Windows breaks that three ways: Win32 strips trailing
+    dots and spaces (``config.toml.`` opens ``config.toml``), an 8.3
+    short name (``CONFIG~1.TOM``) names the long-named file, and a
+    junction is not a symbolic link, so ``islink`` misses it. Any of
+    those takes the full check, whose resolved spelling names the
+    real file. On POSIX a trailing dot or a ``~`` is an ordinary
+    filename character and a junction cannot exist, so only the link
+    tests run there.
+    """
+    if _WINDOWS_HOST and ("~" in word or word.endswith((".", " "))):
+        return True
+    return os.path.islink(target) or os.path.isjunction(target)
+
+
 def _sensitive_leaf_marker(path: str) -> str | None:
     # Fast reject for the ordinary word. A leaf marker can only come from a
     # candidate spelling ending in a suffix name or a dotenv name, and every
     # spelling of *path* -- as written, home-expanded, resolved -- ends in
     # the same final segment unless that segment is ``.``/``..``, a ``~``
-    # expansion, a drive-relative name, or a symbolic link whose target is
-    # named differently (``notes`` -> ``unlock.key``). Those take the full
-    # check below; everything else is decided by the segment alone, without
+    # expansion, a drive-relative name, or a link or Windows alias whose
+    # target is named differently (``notes`` -> ``unlock.key``,
+    # ``config.toml.`` -> ``config.toml``). Those take the full check
+    # below; everything else is decided by the segment alone, without
     # resolving the word. A trailing slash is stripped before the link test,
-    # because ``islink("notes/")`` follows the link it should report.
+    # because ``islink("notes/")`` follows the link it should report, and
+    # the alias test reads the final segment before ``strip`` above can
+    # erase the trailing space it looks for.
     normalized = str(path).strip().replace("\\", "/").rstrip("/")
     leaf = normalized.rpartition("/")[2]
+    raw_leaf = str(path).rstrip("/\\").replace("\\", "/").rpartition("/")[2]
     if (
         leaf
         and leaf not in {".", ".."}
@@ -936,7 +983,7 @@ def _sensitive_leaf_marker(path: str) -> str | None:
         and not normalized.startswith("~")
         and leaf.casefold() not in _SUFFIX_LEAF_NAMES
         and not _is_dotenv_secret_name(leaf.lower())
-        and not os.path.islink(str(path).strip().rstrip("/\\"))
+        and not _plain_word_aliases_another_name(raw_leaf, str(path).strip().rstrip("/\\"))
     ):
         return None
     candidates = _comparison_path_candidates(path)
@@ -967,10 +1014,10 @@ def sensitive_path_marker(
     such as ``.env`` and private-key names remain blocked.
     """
     # The ordinary word of a long command: no variable, separator or drive
-    # to expand, not a credential name, not a link to one. The full check
-    # below routes it to the leaf marker, whose fast reject answers None
-    # for exactly these words; answering here skips the path machinery a
-    # many-thousand-word line would otherwise pay per word.
+    # to expand, not a credential name, not a link or Windows alias to one.
+    # The full check below routes it to the leaf marker, whose fast reject
+    # answers None for exactly these words; answering here skips the path
+    # machinery a many-thousand-word line would otherwise pay per word.
     if (
         path
         and path == path.strip()
@@ -978,7 +1025,7 @@ def sensitive_path_marker(
         and not any(char in path for char in "$%~\\/:")
         and path.casefold() not in _SUFFIX_LEAF_NAMES
         and not _is_dotenv_secret_name(path.lower())
-        and not os.path.islink(path)
+        and not _plain_word_aliases_another_name(path, path)
     ):
         return None
     with _memoized_scan():
@@ -1708,7 +1755,8 @@ def _shell_marker(
         # A plain word resolved against a base outside the workspace is
         # the many-thousand-word case: skip the bases it cannot reach a
         # protected root from (:func:`_base_reach`), unless it is itself
-        # a credential name, a config-copy name or a link to one.
+        # a credential name, a config-copy name, or a link or Windows
+        # alias to one.
         plain = (
             not climbs
             and word not in {".", ".."}
@@ -1722,7 +1770,7 @@ def _shell_marker(
             if plain:
                 inside, children = _base_reach(base)
                 if not inside and word.casefold() not in children:
-                    if not os.path.islink(base / word):
+                    if not _plain_word_aliases_another_name(word, base / word):
                         continue
             absolute = _absolute_text(word, base)
             if absolute is None:

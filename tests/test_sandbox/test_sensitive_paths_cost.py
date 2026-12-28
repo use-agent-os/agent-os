@@ -29,6 +29,7 @@ from agentos.sandbox.sensitive_paths import (
     reset_protected_secret_paths,
     scan_tiers,
     sensitive_path_in_text,
+    sensitive_path_marker,
     sensitive_target_in_command,
 )
 
@@ -215,6 +216,71 @@ def test_windows_spellings_get_the_same_verdicts(
     assert tiers("ls $PWD/dev", cwd="C:\\") == ("/dev", False)
     assert tiers("ls $PWD/dev", cwd=r"\\server\share") == ("/dev", False)
     assert tiers("ls $PWD/dev", cwd=r"\\server\share\work") == (None, False)
+
+
+def test_windows_plain_word_aliases_still_reach_the_floor(
+    layout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plain word that aliases the config must not fast-reject.
+
+    Win32 strips trailing dots and spaces and resolves an 8.3 short
+    name, so each spelling below opens the state root's ``config.toml``
+    while naming none of the protected segments the plain-word
+    shortcut looks for; a junction likewise opens its target while
+    ``islink`` reports False. Simulated on any host: the flag, the
+    junction test, and the resolution Windows would perform.
+    """
+    state = layout.parent / "state"
+    (state / "config.toml").touch()
+    monkeypatch.setattr(sensitive_paths, "_WINDOWS_HOST", True)
+    real_resolve = Path.resolve
+    vault = layout.parent / "home" / ".agentos" / "wallets"
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        if self.name.casefold() == "config~1.tom":
+            self = self.with_name("config.toml")
+        elif self.name == "vaultlink":
+            return real_resolve(vault, strict=strict)
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    real_islink = os.path.islink
+    monkeypatch.setattr(
+        os.path,
+        "islink",
+        lambda path: False if str(path).endswith("vaultlink") else real_islink(path),
+    )
+    monkeypatch.setattr(os.path, "isjunction", lambda path: str(path).endswith("vaultlink"))
+
+    config = (str(state / "config.toml"), True)
+    assert _tiers(f"cd {state} && cat config.toml.", layout) == config
+    assert _tiers(f"cd {state} && cat 'config.toml '", layout) == config
+    assert _tiers(f"cd {state} && cat CONFIG~1.TOM", layout) == config
+    assert sensitive_path_marker("unlock.key.") == "/unlock.key"
+    # Resolved against a directory outside the workspace, as in the
+    # symlink spelling of this test above.
+    marker = scan_tiers(
+        lambda: sensitive_path_in_text("cat vaultlink", workspace=layout / "src", cwd=layout)
+    )
+    assert marker == ("~/.agentos/wallets", True)
+    # Aliases of ordinary names stay ordinary.
+    assert _tiers(f"cd {state} && cat notes.", layout) == (None, False)
+    assert _tiers(f"cd {state} && cat NOTES~1.TXT", layout) == (None, False)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX path semantics")
+def test_posix_trailing_dot_and_short_names_stay_ordinary(
+    layout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On POSIX ``config.toml.`` is a different file, not an alias."""
+    state = layout.parent / "state"
+    (state / "config.toml").touch()
+    monkeypatch.setattr(sensitive_paths, "_WINDOWS_HOST", False)
+
+    assert _tiers(f"cd {state} && cat config.toml.", layout) == (None, False)
+    assert _tiers(f"cd {state} && cat 'config.toml '", layout) == (None, False)
+    assert _tiers(f"cd {state} && cat CONFIG~1.TOM", layout) == (None, False)
+    assert sensitive_path_marker("unlock.key.") is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX path semantics")
