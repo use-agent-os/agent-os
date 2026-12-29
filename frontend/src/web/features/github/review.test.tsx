@@ -637,7 +637,7 @@ describe('two windows', () => {
     ['discard', 'approve', APPROVE, 'Approve', 'Discarded'],
     ['approve', 'discard', 'Discard', 'Discard change', 'Approved, publishing is not finished'],
   ] as const)(
-    'a %s in the other one comes first: the %s here does nothing and says so',
+    'the %s in the other one comes first: the %s here does nothing and says so',
     async (other, here, name, confirm, state) => {
       const work = new FakeChanges(change())
       await open(work)
