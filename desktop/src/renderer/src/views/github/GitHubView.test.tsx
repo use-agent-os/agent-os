@@ -5,6 +5,7 @@ import type { WorkEvent } from '@/lib/protocol/work.generated'
 import { ADD_AGENT, SIGN_IN } from '@/lib/github/setup-example'
 import { approvalFor, ERROR_WORDS, errorText, HOLD_WORDS, holdText } from '@/lib/github/words'
 import { coded, event, move, status, T0, ticket } from '@/test/github-work'
+import { useOperatorStanding } from '@/lib/operator-standing'
 import { useAttentionPanel } from '~/stores/attention'
 import { useDeviceAccess } from '~/stores/device-access'
 import { useUi } from '~/stores/ui'
@@ -425,7 +426,11 @@ describe('a gateway that cannot be asked', () => {
 
     // The command has ended: this connection is taken for the owner's.
     connection(rpc, 'disconnected')
-    expect(screen.getByRole('button', { name: 'Reconnecting…' })).toHaveAttribute('aria-disabled')
+    const waiting = screen.getByRole('button', { name: 'Reconnecting…' })
+    expect(waiting).toHaveAttribute('aria-disabled')
+    // One attempt is on its way: another press would start over.
+    await userEvent.click(waiting)
+    expect(rpc.reconnects).toHaveLength(1)
     rpc.handle('work.status', () => status())
     connection(rpc, 'connected')
     act(() => {
@@ -433,6 +438,64 @@ describe('a gateway that cannot be asked', () => {
       rpc.emit('_hello', {})
     })
     expect(await screen.findByRole('heading', { name: 'Tickets' })).toBeVisible()
+    // The button is gone with its page: the keyboard goes on at the top of the new one.
+    expect(screen.getByRole('heading', { name: 'GitHub', level: 1 })).toHaveFocus()
+  })
+
+  it('says so also when only the refusal names the command', async () => {
+    useOperatorStanding.setState({ known: false, proved: false, via: null })
+    const { rpc, show } = mount()
+    rpc.handle('work.status', () => {
+      throw Object.assign(coded('work.operator_required', 'raw'), { details: { via: 'window' } })
+    })
+    show()
+    expect(await screen.findByRole('button', { name: 'Reconnect' })).toBeVisible()
+  })
+
+  it('takes the keyboard along when that takes the place of an open dialog', async () => {
+    await open(
+      (work) => void (work.tickets = [ticket(7, { stage: 'running' })]),
+      '/github?ticket=t7',
+    )
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop ticket #7' }))
+    act(() => standing('window'))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toHaveFocus()
+  })
+
+  it('takes no keyboard that was not in the page', async () => {
+    const { rpc } = await open()
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    act(() => outside.focus())
+    act(() => outside.blur())
+    act(() => standing('window'))
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeVisible()
+    expect(document.body).toHaveFocus()
+    expect(rpc.reconnects).toEqual([])
+    outside.remove()
+  })
+
+  it.each([
+    ['not_paired', 'This Mac is waiting to be paired', 'Pair this Mac to use it.'],
+    ['not_confirmed', 'Touch ID was not confirmed', 'This Mac is paired with the gateway'],
+    ['rejected', 'The gateway does not accept this Mac', 'no longer accepts this Mac’s key'],
+    ['host_mismatch', 'The gateway does not accept this Mac', 'at another address'],
+  ] as const)('says why the gateway holds the connection: %s', (hold, title, words) => {
+    useDeviceAccess.setState({ required: true, enroll: true, hold })
+    const { show } = mount()
+    show()
+    expect(screen.getByText(title)).toBeVisible()
+    expect(document.querySelector('.ghv-whole')).toHaveTextContent(words)
+  })
+
+  it('does not tell to update a gateway it is just connecting to again', () => {
+    // After pairing: the client still has the short list of a connection that was held.
+    const { rpc, show } = mount()
+    rpc.methods = ['devices.enroll.complete']
+    connection(rpc, 'disconnected')
+    show()
+    expect(screen.queryByText('Not available on this gateway')).toBeNull()
   })
 
   it('leads to the pairing while the gateway holds the connection', async () => {

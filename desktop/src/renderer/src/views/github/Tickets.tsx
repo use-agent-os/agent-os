@@ -30,8 +30,10 @@ export interface RowContext {
   open: string | null
   /** The gateway would refuse a stop from this app. */
   unproved: boolean
-  /** There is a gateway to ask right now. */
-  connected: boolean
+  /** What is shown is from the last connection. */
+  stale: boolean
+  /** There is a connection again, and what is shown is being checked against it. */
+  checking: boolean
   onToggle: (ticketId: string) => void
   onStop: (ticket: WorkTicket) => void
 }
@@ -50,22 +52,23 @@ function Stop({ ticket, context }: { ticket: WorkTicket; context: RowContext }) 
   const reason = useId()
   if (ticket.endedAt != null) return null
   if (context.unproved) return <Locked />
-  const { connected } = context
+  const { stale, checking } = context
   return (
     <div className="ghv-stop">
-      {connected ? null : (
-        <p id={reason} className="ghv-note">
-          {t('github.stop.offline')}
-        </p>
-      )}
       <Button
         aria-label={tShared('webGithub.stopLabel', { thread: threadOf(ticket, context.repo) })}
-        aria-disabled={!connected || undefined}
-        aria-describedby={connected ? undefined : reason}
-        onClick={() => (connected ? context.onStop(ticket) : undefined)}
+        aria-disabled={stale || undefined}
+        aria-describedby={stale ? reason : undefined}
+        onClick={() => (stale ? undefined : context.onStop(ticket))}
       >
         {tShared('webGithub.stop')}
       </Button>
+      {/* Below, so that the button stays where it is when this comes and goes. */}
+      {stale ? (
+        <p id={reason} className="ghv-note">
+          {t(checking ? 'github.stop.checking' : 'github.stop.offline')}
+        </p>
+      ) : null}
     </div>
   )
 }
@@ -148,7 +151,8 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
           {said ? (
             <p className="ghv-why">
               {said.stage ? `${said.stage}. ` : null}
-              {said.why}.{/* An open row says the next step in full. */}
+              <span className="ghv-why__reason">{said.why}.</span>
+              {/* An open row says the next step in full. */}
               {said.todo && !open ? <strong> {said.todo}</strong> : null}
             </p>
           ) : null}

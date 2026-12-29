@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import type { FakeWork } from '@/test/github-work'
 import { coded, move, ticket } from '@/test/github-work'
@@ -105,6 +105,40 @@ describe('an app the gateway takes for its owner’s', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
   })
 
+  it('sends one stop for a key that is held down', async () => {
+    const { rpc, dialog } = await ask()
+    rpc.handle('work.stop', () => {
+      throw new Error('the database is locked')
+    })
+    const button = confirm(dialog)
+    act(() => button.focus())
+    // A browser presses a button again with each repeat of the key, unless that is prevented.
+    for (const repeat of [false, true, true, true]) {
+      const goes = fireEvent.keyDown(button, { key: 'Enter', repeat })
+      if (goes) await act(async () => void fireEvent.click(button, { detail: 0 }))
+    }
+    expect(rpc.callsTo('work.stop')).toHaveLength(1)
+  })
+
+  it('stays open over the second press of the double click that opened it', async () => {
+    const { rpc, dialog } = await ask()
+    const beside = dialog.parentElement!
+    fireEvent.mouseDown(beside, { detail: 2 })
+    expect(dialog).toBeInTheDocument()
+    fireEvent.mouseDown(beside, { detail: 1 })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(rpc.callsTo('work.stop')).toEqual([])
+  })
+
+  it('says so when the gateway has no such ticket any more', async () => {
+    const { work, dialog } = await ask()
+    work.tickets = []
+    await userEvent.click(confirm(dialog))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      /^The gateway has no such ticket any more\.$/,
+    )
+  })
+
   it('says so when the ticket had ended already', async () => {
     const { work, dialog } = await ask()
     Object.assign(work.tickets[0]!, { stage: 'stopped', endedAt: Date.now() })
@@ -179,37 +213,64 @@ describe('an app that cannot prove it', () => {
     return note
   }
 
-  it('says so for a gateway that was running already, with both ways out', async () => {
-    standing('unbound')
-    gatewayStatus({ pid: null })
-    const note = await locked()
-    expect(note).toHaveTextContent('This gateway was started outside the app')
-    expect(note).toHaveTextContent('Stop it where it was started, then press Restart')
-    expect(within(note).getByText('agentos console --unlock')).toBeVisible()
-    await userEvent.click(within(note).getByRole('button', { name: 'Open Settings › Gateway' }))
-    expect(useUi.getState()).toMatchObject({ settingsOpen: true, settingsSection: 'gateway' })
-  })
+  const lines = (box: HTMLElement) =>
+    [...box.querySelectorAll('p, .wsp-cmd__text, .mac-button')].map((el) =>
+      el.textContent!.trim().replaceAll('\u00a0', ' '),
+    )
+  const FIRST = [
+    'This app cannot stop the ticket',
+    'The gateway cannot tell this app from an agent’s connection.',
+    'Stop the ticket in the web console. Run this on the gateway’s machine and open the link it prints:',
+    'agentos console --unlock',
+  ]
+  const PAIR =
+    'Or pair this Mac, if the gateway is on another machine and not behind an SSH tunnel. How to pair a Mac'
+  const RUN_IT =
+    'Or, if the gateway runs on this Mac, let the app run it: stop the gateway where it was started, then set Run mode to Managed in Settings › Gateway.'
+  const SETTINGS = 'Open Settings › Gateway'
 
-  it('says so for a gateway behind a tunnel, and leads to the pairing guide', async () => {
+  it.each([
+    [
+      'one that was running already',
+      'managed',
+      '127.0.0.1',
+      null,
+      [
+        'Or stop the gateway where it was started, then press Restart in Settings › Gateway.',
+        SETTINGS,
+      ],
+    ],
+    [
+      'one the app started itself',
+      'managed',
+      '127.0.0.1',
+      4242,
+      ['Or restart the gateway in Settings › Gateway.', SETTINGS],
+    ],
+    ['one behind a proxy', 'external', 'agent.example.com', null, [PAIR]],
+    // Here or at the other end of a tunnel: neither can be paired with, so it is not offered.
+    ['one at an address of this Mac', 'external', 'localhost', null, [RUN_IT, SETTINGS]],
+  ] as const)(
+    'says why, then the console, then what else helps for %s',
+    async (_name, mode, host, pid, rest) => {
+      standing('unbound')
+      gatewayMode(mode, host)
+      gatewayStatus({ pid })
+      expect(lines(await locked())).toEqual([...FIRST, ...rest])
+    },
+  )
+
+  it('leads to the settings of the gateway, or to the pairing guide', async () => {
     standing('unbound')
-    gatewayMode('external')
-    gatewayStatus({ pid: null })
-    const note = await locked()
-    expect(note).toHaveTextContent('Through an SSH tunnel or a proxy, or on this Mac')
-    expect(within(note).getByRole('link', { name: 'How to pair a Mac' })).toHaveAttribute(
+    gatewayMode('external', 'agent.example.com')
+    const guide = within(await locked()).getByRole('link', { name: 'How to pair a Mac' })
+    expect(guide).toHaveAttribute(
       'href',
       'https://github.com/use-agent-os/agent-os/blob/main/docs/remote-access.md#paired-devices',
     )
-    // Settings has nothing to press there: the gateway did not ask for a device.
-    expect(within(note).queryByRole('button', { name: /Settings/ })).toBeNull()
-    expect(within(note).getByText('agentos console --unlock')).toBeVisible()
-  })
-
-  it('does not blame another start when the app started the gateway itself', async () => {
-    standing('unbound')
-    const note = await locked()
-    expect(note).toHaveTextContent('did not take the app for the owner’s')
-    expect(note).not.toHaveTextContent('outside the app')
+    act(() => gatewayMode('external', '127.0.0.1'))
+    await userEvent.click(screen.getByRole('button', { name: SETTINGS }))
+    expect(useUi.getState()).toMatchObject({ settingsOpen: true, settingsSection: 'gateway' })
   })
 
   it('has no such note, and no Stop, on a ticket that ended', async () => {
@@ -233,11 +294,13 @@ describe('an app that cannot prove it', () => {
     await waitFor(() => expect(dialog).toHaveTextContent('Nothing was stopped.'))
     expect(dialog).toHaveAccessibleName('This app cannot stop the ticket')
     expect(dialog).toHaveTextContent('agentos console --unlock')
-    expect(buttons(dialog)).toEqual(['Copy command', 'Close'])
-    // The pressed button is gone; Escape still reaches the dialog.
+    expect(buttons(dialog)).toEqual(['Copy command', 'Open Settings › Gateway', 'Close'])
+    // The pressed button is gone; Escape and Tab still reach the dialog.
     expect(dialog).toContainElement(document.activeElement as HTMLElement)
-    await userEvent.keyboard('{Escape}')
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    // One sheet at a time: the dialog makes room for Settings.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Open Settings › Gateway' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(useUi.getState().settingsOpen).toBe(true)
   })
 
   it('offers to reconnect when the refusal names an agent command', async () => {
@@ -253,6 +316,77 @@ describe('an app that cannot prove it', () => {
     expect(buttons(dialog)).toEqual(['Close', 'Reconnect'])
     await userEvent.click(within(dialog).getByRole('button', { name: 'Reconnect' }))
     expect(rpc.reconnects).toEqual([{ force: true }])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+})
+
+describe('a stop without an answer', () => {
+  beforeEach(() => void vi.useFakeTimers({ shouldAdvanceTime: true }))
+  afterEach(() => vi.useRealTimers())
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+
+  /** The dialog with a stop on its way, and what answers it. */
+  async function send() {
+    const page = await open(running, '/github?ticket=t7')
+    act(() => screen.getByRole('button', { name: 'Stop ticket #7' }).click())
+    const dialog = screen.getByRole('alertdialog')
+    const answer = holdStop(page.work)
+    await act(async () => void fireEvent.click(confirm(dialog), { detail: 1 }))
+    return { ...page, dialog, answer }
+  }
+
+  it('can be left after ten seconds, and says that it is not confirmed', async () => {
+    const { dialog, rpc } = await send()
+    await pass(9_000)
+    expect(buttons(dialog)).toEqual(['Keep it', 'Stopping…'])
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(dialog).toBeInTheDocument()
+    await pass(1_500)
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Not confirmed yet.')
+    // "Keep it" would not be true: the stop is on its way. And it is not sent twice.
+    expect(buttons(dialog)).toEqual(['Close', 'Stopping…'])
+    fireEvent.click(within(dialog).getByText('Stopping…'), { detail: 1 })
+    expect(rpc.callsTo('work.stop')).toHaveLength(1)
+    act(() => within(dialog).getByRole('button', { name: 'Close' }).click())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it.each([
+    ['Escape', (dialog: HTMLElement) => fireEvent.keyDown(dialog, { key: 'Escape' })],
+    ['a click beside it', (dialog: HTMLElement) => fireEvent.mouseDown(dialog.parentElement!)],
+  ])('is left with %s as well', async (_name, leave) => {
+    const { dialog } = await send()
+    await pass(10_500)
+    act(() => void leave(dialog))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it.each([
+    ['done', undefined, 'The ticket for #7 is stopped.'],
+    [
+      'refused',
+      coded('work.operator_required', 'raw'),
+      'This app cannot stop the ticket. Nothing was stopped.',
+    ],
+    ['gone', coded('work.not_found', 'raw'), 'The gateway has no such ticket any more.'],
+    ['lost', new Error('Connection closed'), /did not confirm the stop: Connection closed/],
+  ])('is told after closing: %s', async (_name, error, words) => {
+    const { dialog, answer } = await send()
+    await pass(10_500)
+    act(() => within(dialog).getByRole('button', { name: 'Close' }).click())
+    await act(async () => answer(error))
+    expect(await screen.findByText(words)).toBeInTheDocument()
+  })
+
+  it('does not say that the ticket ended before the stop is answered', async () => {
+    const { work, dialog, answer } = await send()
+    // Its own doing, heard before the answer.
+    move(work.tickets[0]!, 'stopped', { endedAt: Date.now() })
+    act(() => work.change('tickets'))
+    await pass(500)
+    expect(dialog).toHaveAccessibleName('Stop the ticket for #7?')
+    expect(buttons(dialog)).toEqual(['Keep it', 'Stopping…'])
+    await act(async () => answer())
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 })

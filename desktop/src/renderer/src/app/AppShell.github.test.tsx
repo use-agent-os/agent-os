@@ -52,7 +52,7 @@ const rowLink = () => screen.queryByRole('link', { name: 'GitHub' })
 
 beforeEach(() => {
   resetWorkspacePanelForTests()
-  useGitHubGateway.setState({ epoch: 0, awaited: false })
+  useGitHubGateway.setState({ epoch: 0, awaited: false, checking: false })
 })
 
 describe('on a gateway with GitHub work', () => {

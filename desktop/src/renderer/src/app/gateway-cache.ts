@@ -1,4 +1,4 @@
-import type { QueryClient } from '@tanstack/react-query'
+import type { Query, QueryClient } from '@tanstack/react-query'
 import { SESSIONS_QUERY_KEY } from '~/stores/sessions'
 
 /**
@@ -13,6 +13,9 @@ export const GATEWAY_LIST_KEYS = [SESSIONS_QUERY_KEY] as const
  * its whole catalog along, and this one loads at startup.
  */
 export const GITHUB_WORK_KEYS = [['github-work'], ['github-work-patch']] as const
+
+/** Which gateway it is, as far as GitHub work tells: the one answer that names a repository. */
+export const GITHUB_STATUS_KEY = ['github-work', 'status'] as const
 
 /**
  * Drop what the last gateway reported once there is no gateway to ask. The
@@ -33,9 +36,12 @@ export function clearGatewayLists(queryClient: QueryClient): void {
  * Drop everything that was read of GitHub work. Query by query, because
  * `resetQueries` would read those on screen again at once: that request would
  * wait for the next connection and be sent to a gateway that may not know it.
+ * *keep*: the one answer that is the new gateway's already.
  */
-export function clearGitHubWork(queryClient: QueryClient): void {
+export function clearGitHubWork(queryClient: QueryClient, keep?: Query): void {
   for (const queryKey of GITHUB_WORK_KEYS) {
-    for (const query of queryClient.getQueryCache().findAll({ queryKey })) query.reset()
+    for (const query of queryClient.getQueryCache().findAll({ queryKey })) {
+      if (query !== keep) query.reset()
+    }
   }
 }

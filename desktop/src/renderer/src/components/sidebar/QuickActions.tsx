@@ -8,7 +8,7 @@ import {
   Workflow,
   type LucideIcon,
 } from 'lucide-react'
-import { Link } from 'react-router'
+import { Link, NavLink } from 'react-router'
 import { formatCombo } from '@/components/KeyboardShortcuts'
 import { t, type MessageKey } from '~/i18n'
 import { useUi } from '~/stores/ui'
@@ -24,8 +24,10 @@ interface Action {
   label: MessageKey
   icon: LucideIcon
   shortcut?: readonly string[]
-  /** Navigate here (never shown as the selected place). */
+  /** Navigate here. */
   to?: string
+  /** It is a page of its own, and the row shows when one is there. */
+  page?: true
   /** Or open a panel over the window instead of navigating. */
   panel?: 'jobs' | 'skills'
   /** Or show a tab of the workspace panel that has a row and a shortcut of its own. */
@@ -43,12 +45,13 @@ export const QUICK_ACTIONS: readonly Action[] = [
   { panel: 'jobs', label: 'sidebar.jobs', icon: CalendarClock },
   { workspace: 'files', label: 'sidebar.files', icon: FolderOpen },
   { workspace: 'browser', label: 'sidebar.browser', icon: Globe },
-  { to: '/flows', label: 'sidebar.flows', icon: Workflow },
+  { to: '/flows', label: 'sidebar.flows', icon: Workflow, page: true },
   {
     to: '/github',
     label: 'sidebar.github',
     icon: GitPullRequest,
     combo: GITHUB_COMBO,
+    page: true,
     github: true,
   },
 ]
@@ -81,6 +84,8 @@ export function QuickActions() {
       {QUICK_ACTIONS.map((action) => {
         if (action.github && !github) return null
         const { to, panel, workspace: tab, label, icon: Icon, shortcut, combo } = action
+        // New session is no place one is at: every session's address begins with its own.
+        const Row = action.page ? NavLink : Link
         const body = (
           <>
             <Icon
@@ -130,7 +135,7 @@ export function QuickActions() {
           )
         }
         return (
-          <Link
+          <Row
             key={label}
             to={to ?? '/'}
             className="mac-row"
@@ -140,7 +145,7 @@ export function QuickActions() {
             onClick={to === '/sessions' ? requestComposerFocus : undefined}
           >
             {body}
-          </Link>
+          </Row>
         )
       })}
     </nav>

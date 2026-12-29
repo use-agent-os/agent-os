@@ -46,6 +46,7 @@
   display: flex;
   min-height: 100%;
   flex-direction: column;
+  outline: none;
 }
 .ghv-whole .wsp-state__title,
 .ghv-whole .wsp-state__body {
@@ -198,6 +199,11 @@
   font-weight: 650;
   letter-spacing: -0.01em;
   line-height: 28px;
+  border-radius: var(--radius-compact);
+}
+.ghv-head h1:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 .ghv-head__text p {
   color: var(--muted-foreground);
@@ -475,6 +481,10 @@
 }
 .ghv-why {
   text-wrap: pretty;
+}
+/* Why it waits stands apart from its title, in the ink of the raised hand beside it. */
+[data-stage='needs_you'] .ghv-why__reason {
+  color: var(--warn);
 }
 .ghv-meta {
   display: flex;

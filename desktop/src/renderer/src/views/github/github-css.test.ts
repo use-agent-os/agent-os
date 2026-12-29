@@ -32,6 +32,11 @@ describe('github.css', () => {
     expect(rule('.gr-row')).toMatch(/overflow:\s*clip/)
   })
 
+  it('sets the reason in "Needs you" apart from the title, and nothing else of the row', () => {
+    expect(rule("[data-stage='needs_you'] .ghv-why__reason")).toMatch(/color:\s*var\(--warn\)/)
+    expect(rule('.ghv-why')).not.toMatch(/color/)
+  })
+
   it('has no blur behind the dialog when transparency is reduced', () => {
     expect(rule("html[data-transparency='reduced'] .ghv-alert__overlay")).toMatch(
       /backdrop-filter:\s*none/,

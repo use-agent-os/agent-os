@@ -66,9 +66,9 @@ export function gatewayStatus(extra: Partial<GatewayStatus> = {}): void {
 }
 
 /** Managed is the default: *pid* names the process when the app started it. */
-export function gatewayMode(mode: 'managed' | 'external'): void {
+export function gatewayMode(mode: 'managed' | 'external', host = '127.0.0.1'): void {
   const settings = structuredClone(DEFAULT_SETTINGS)
-  settings.gateway.mode = mode
+  Object.assign(settings.gateway, { mode, host })
   useSettings.setState({ settings })
 }
 
@@ -86,7 +86,7 @@ export function resetStores(): void {
   useConnection.setState({ state: 'connected' })
   useOperatorStanding.setState(useOperatorStanding.getInitialState(), true)
   useDeviceAccess.setState({ ...NO_DEVICE_ACCESS })
-  useGitHubGateway.setState({ epoch: 0, awaited: false })
+  useGitHubGateway.setState({ epoch: 0, awaited: false, checking: false })
   useAttentionPanel.setState({ open: false })
   useUi.setState({ settingsOpen: false, settingsSection: 'overview' })
   standing(null)

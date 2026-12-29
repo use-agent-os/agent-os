@@ -23,6 +23,7 @@ import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { useNow } from '~/lib/use-now'
+import { useConnection } from '@/stores/connection'
 import { useDeviceAccess } from '~/stores/device-access'
 import { OfflineScreen, useWorkspaceOffline } from '~/views/workspace/offline'
 import { Seg, StateScreen, Wait } from '~/views/workspace/parts'
@@ -34,6 +35,7 @@ import { Source } from './Source'
 import { StopDialog } from './StopDialog'
 import { TicketGroup, TicketRow, type RowContext } from './Tickets'
 import { useGitHubGateway, useGitHubOffered } from './use-github-sync'
+import { HadKeyboard, useHandOver, useNoteKeyboard } from './use-hand-over'
 import { useKeepFocus } from './use-keep-focus'
 
 // GitHub work: does something need me, is GitHub being read, what happened and
@@ -47,10 +49,22 @@ import { useKeepFocus } from './use-keep-focus'
 /** Times on the page are relative: how often they move. */
 const TICK_MS = 5_000
 
-/** `#/github`: whether there is a gateway to ask, and which one; the page is `Work`. */
+/** `#/github`, in whatever state it is. */
 export function GitHubView() {
+  const { had, handlers } = useNoteKeyboard()
+  return (
+    <HadKeyboard value={had}>
+      <div className="contents" {...handlers}>
+        <State />
+      </div>
+    </HadKeyboard>
+  )
+}
+
+/** Whether there is a gateway to ask, and which one; the page itself is `Work`. */
+function State() {
   const [, setSearch] = useSearchParams()
-  const { epoch, awaited } = useGitHubGateway()
+  const { epoch, awaited, checking } = useGitHubGateway()
   const seen = useRef(epoch)
   useEffect(() => {
     if (seen.current === epoch) return
@@ -60,6 +74,7 @@ export function GitHubView() {
   }, [epoch, setSearch])
 
   const offline = useWorkspaceOffline()
+  const up = useConnection((s) => s.state === 'connected')
   const enroll = useDeviceAccess((s) => s.enroll)
   const methods = useGatewayMethods()
   const offered = useGitHubOffered()
@@ -81,14 +96,24 @@ export function GitHubView() {
   // So it is while the app waits for another gateway's hello: a dialog about a ticket
   // of the last one goes with the page.
   if (!offered) {
-    const known = methods && !awaited
+    // The client keeps the last list of methods while it has no connection.
+    const known = methods && !awaited && up
     return <Whole>{offline ? <Lost /> : known ? <NotOffered /> : <Connecting />}</Whole>
   }
-  return <Work connected={!offline} />
+  // Another gateway is another page: a dialog about a ticket of the last one goes too.
+  return <Work key={epoch} connected={!offline} checking={checking} />
 }
 
 /** A state of the whole page, in the middle of it. */
-const Whole = ({ children }: { children: ReactNode }) => <div className="ghv-whole">{children}</div>
+function Whole({ children }: { children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null)
+  useHandOver(() => box.current?.querySelector('button') ?? box.current)
+  return (
+    <div ref={box} tabIndex={-1} className="ghv-whole">
+      {children}
+    </div>
+  )
+}
 
 const Connecting = () => <Wait label={t('github.connecting')} />
 
@@ -118,7 +143,7 @@ function NeedsYou({
   reading: boolean
   context: RowContext
 }) {
-  const { connected } = context
+  const connected = !context.stale
   const title = (
     <h2 id="ghv-needs" className={rows?.length ? 'ghv-heading' : 'sr-only'}>
       {tShared('webGithub.needsTitle')}
@@ -191,7 +216,20 @@ function NeedsYou({
 const detailsVia = (error: unknown) =>
   (error as { details?: { via?: unknown } } | null)?.details?.via
 
-function Work({ connected }: { connected: boolean }) {
+/** The heading, which has the keyboard after another state of the page gave way. */
+function Title() {
+  const heading = useRef<HTMLHeadingElement>(null)
+  useHandOver(() => heading.current)
+  return (
+    <h1 ref={heading} tabIndex={-1}>
+      {tShared('webGithub.title')}
+    </h1>
+  )
+}
+
+function Work({ connected, checking }: { connected: boolean; checking: boolean }) {
+  // What is on the page may be another gateway's while that is being checked.
+  const stale = !connected || checking
   const visible = usePageVisible()
   const [search, setSearch] = useSearchParams()
   const show = showFrom(search.get('show'))
@@ -280,7 +318,8 @@ function Work({ connected }: { connected: boolean }) {
     repo,
     open,
     unproved: proof.unproved,
-    connected,
+    stale,
+    checking: connected && checking,
     onToggle: (ticketId) => setParam('ticket', open === ticketId ? null : ticketId),
     onStop: setStopping,
   }
@@ -318,7 +357,7 @@ function Work({ connected }: { connected: boolean }) {
   const off = status.data?.state === 'off'
   // Turned off again after it was in use: what happened stays readable.
   const history = !off || latest.size > 0 || (events.data?.rows.length ?? 0) > 0
-  const pace = status.data ? paceOf(status.data, connected && !status.isError, now) : 'unknown'
+  const pace = status.data ? paceOf(status.data, !stale && !status.isError, now) : 'unknown'
   const current = stopping ? freshest([...latest.values(), stopping]).get(stopping.ticketId)! : null
   const login = status.data?.accountLogin
 
@@ -358,7 +397,7 @@ function Work({ connected }: { connected: boolean }) {
           <GitPullRequest size={20} strokeWidth={1.75} />
         </span>
         <div className="ghv-head__text">
-          <h1>{tShared('webGithub.title')}</h1>
+          <Title />
           <p>{tShared('webGithub.subtitle')}</p>
         </div>
         <div className="ghv-head__state" role="status">
@@ -433,6 +472,7 @@ function Work({ connected }: { connected: boolean }) {
         <StopDialog
           ticket={current}
           thread={threadOf(current, repo)}
+          checking={checking}
           onClose={() => {
             closed.current = current.ticketId
             setStopping(null)

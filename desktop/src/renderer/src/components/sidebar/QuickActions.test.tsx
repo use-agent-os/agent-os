@@ -6,12 +6,14 @@ import { providersFor } from '@/test/providers'
 import { resetWorkspacePanelForTests, useWorkspacePanel } from '~/stores/workspace-panel'
 import { QUICK_ACTIONS, QuickActions } from './QuickActions'
 
-function mount() {
+function mount(path = '/') {
+  const rpc = new FakeRpc()
+  rpc.methods = ['work.status']
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[path]}>
       <QuickActions />
     </MemoryRouter>,
-    { wrapper: providersFor(new FakeRpc()).wrapper },
+    { wrapper: providersFor(rpc).wrapper },
   )
 }
 
@@ -35,6 +37,7 @@ describe('QuickActions', () => {
       'Files',
       'Browser',
       'Flows',
+      'GitHub',
     ])
   })
 
@@ -63,5 +66,19 @@ describe('QuickActions', () => {
     fireEvent.click(files)
     expect(useWorkspacePanel.getState().open).toBe(false)
     expect(files).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it.each([
+    ['/flows', 'Flows'],
+    ['/flows/f1', 'Flows'],
+    ['/github?ticket=t7', 'GitHub'],
+    // A session has a row of its own further down, and a new one is no place yet.
+    ['/sessions', undefined],
+    ['/sessions/agent%3Amain', undefined],
+  ])('shows where one is: %s', (path, name) => {
+    mount(path)
+    const here = document.querySelectorAll('nav [aria-current]')
+    expect([...here].map((row) => row.textContent)).toEqual(name ? [name] : [])
+    for (const row of here) expect(row).toHaveAttribute('aria-current', 'page')
   })
 })

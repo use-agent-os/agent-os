@@ -1,13 +1,13 @@
 // A new connection and another gateway: what the shared reading of GitHub work leaves
 // to the app around it.
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { patchKey } from '@/lib/github/use-review'
 import { WORK_KEYS } from '@/lib/github/use-work'
 import { change } from '@/test/github-change'
-import { event, FakeWork, status, ticket } from '@/test/github-work'
-import { GITHUB_WORK_KEYS } from '~/app/gateway-cache'
+import { coded, event, FakeWork, status, ticket } from '@/test/github-work'
+import { GITHUB_STATUS_KEY, GITHUB_WORK_KEYS } from '~/app/gateway-cache'
 import {
   area,
   at,
@@ -81,7 +81,7 @@ describe('a new connection to the same gateway', () => {
     expect(at.path).toBe('/github?ticket=t7')
   })
 
-  it('also marks what was read as old while the page is closed', async () => {
+  it('keeps nothing for later that was read before it, while the page is closed', async () => {
     const { rpc, queryClient } = await open((it) => void (it.tickets = [ticket(7)]))
     act(() => at.go('/elsewhere'))
     await pass()
@@ -94,7 +94,151 @@ describe('a new connection to the same gateway', () => {
       queryClient.getQueryCache().findAll({ queryKey }),
     )
     expect(all.length).toBeGreaterThan(7)
-    expect(all.every((query) => query.state.isInvalidated)).toBe(true)
+    expect(all.every((query) => query.state.data === undefined)).toBe(true)
+  })
+
+  it('leaves the keyboard where it is, and older rows that were loaded', async () => {
+    const { rpc } = await open(
+      (it) => void (it.tickets = Array.from({ length: 25 }, (_, i) => ticket(i + 1))),
+      '/github?ticket=t25',
+    )
+    act(() => screen.getByRole('button', { name: 'Show older: Answered' }).click())
+    await waitFor(() => expect(listed()).toHaveLength(25))
+    const stop = screen.getByRole('button', { name: 'Stop ticket #25' })
+    act(() => stop.focus())
+    connection(rpc, 'disconnected')
+    await pass(1_000)
+    connection(rpc, 'connected')
+    hello(rpc)
+    await pass()
+    expect(stop).toHaveFocus()
+    expect(stop).not.toHaveAttribute('aria-disabled')
+    expect(listed()).toHaveLength(25)
+    expect(at.path).toBe('/github?ticket=t25')
+  })
+
+  it.each([
+    ['learned its account meanwhile', { accountLogin: null }, {}],
+    ['spells the repository in another way', {}, { repo: 'Acme/Site' }],
+  ])('takes a gateway for the same one that %s', async (_name, first, then) => {
+    const { work, rpc } = await open((it) => {
+      it.status = status(first)
+      it.tickets = [ticket(7)]
+    }, '/github?ticket=t7')
+    connection(rpc, 'disconnected')
+    work.status = status(then)
+    connection(rpc, 'connected')
+    hello(rpc)
+    await pass()
+    expect(at.path).toBe('/github?ticket=t7')
+  })
+})
+
+describe('another gateway at the same address, as at the end of an SSH tunnel', () => {
+  /** The connection drops, and *second* is behind the address when it comes back. */
+  async function swap(rpc: GatewayRpc, prepare: (second: FakeWork) => void) {
+    connection(rpc, 'disconnected')
+    await pass(4_000)
+    const second = new FakeWork(rpc)
+    second.status = status({ repo: 'other/place' })
+    prepare(second)
+    return second
+  }
+  const back = async (rpc: GatewayRpc) => {
+    connection(rpc, 'connected')
+    hello(rpc)
+    await pass()
+  }
+
+  it('shows nothing of the last one as current before the new one answered', async () => {
+    const { rpc } = await open((it) => {
+      it.tickets = [ticket(7, { stage: 'running', title: 'Of the first gateway' })]
+      it.events = [event(1, { excerpt: 'Said on the first' })]
+    }, '/github?ticket=t7')
+    let answer = () => {}
+    await swap(rpc, (second) => {
+      second.tickets = [ticket(9, { repo: 'other/place', title: 'Of the second gateway' })]
+      const real = rpc.handlers.get('work.status')!
+      rpc.handle('work.status', async (params: Record<string, unknown>) => {
+        await new Promise<void>((done) => (answer = done))
+        return real(params)
+      })
+    })
+    const before = reads(rpc)
+    await back(rpc)
+    expect(source()).toHaveTextContent('Last known: acme/site')
+    expect(screen.queryByText('Nothing needs you')).toBeNull()
+    const stop = screen.getByRole('button', { name: 'Stop ticket #7' })
+    expect(stop).toHaveAttribute('aria-disabled', 'true')
+    expect(stop).toHaveAccessibleDescription(/once the gateway has answered/)
+    // Nothing else is asked before it is known whom.
+    expect(reads(rpc)).toEqual({ ...before, status: before.status + 1 })
+
+    await act(async () => answer())
+    await waitFor(() => expect(listed()).toEqual(['t9']))
+    expect(source()).toHaveTextContent('Reading other/place')
+    expect(document.body).not.toHaveTextContent(/the first|acme\/site/)
+    expect(at.path).toBe('/github')
+  })
+
+  it('lists all tickets of the new one, however old they are', async () => {
+    const { rpc } = await open(
+      (it) => void (it.tickets = Array.from({ length: 25 }, (_, i) => ticket(i + 1001))),
+    )
+    await waitFor(() => expect(listed()).toHaveLength(20))
+    await swap(rpc, (second) => {
+      second.tickets = Array.from({ length: 6 }, (_, i) => ticket(i + 1, { repo: 'other/place' }))
+    })
+    await back(rpc)
+    await waitFor(() => expect(listed()).toEqual(['t6', 't5', 't4', 't3', 't2', 't1']))
+  })
+
+  it('sends it no stop for a ticket of the last one', async () => {
+    const { rpc } = await open(
+      (it) => void (it.tickets = [ticket(7, { stage: 'running' })]),
+      '/github?ticket=t7',
+    )
+    act(() => screen.getByRole('button', { name: 'Stop ticket #7' }).click())
+    let answer = () => {}
+    await swap(rpc, () => {
+      const real = rpc.handlers.get('work.status')!
+      rpc.handle('work.status', async (params: Record<string, unknown>) => {
+        await new Promise<void>((done) => (answer = done))
+        return real(params)
+      })
+    })
+    await back(rpc)
+    const dialog = screen.getByRole('alertdialog')
+    expect(within(dialog).getByRole('status')).toHaveTextContent('once the gateway has answered')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop ticket' }), { detail: 1 })
+    await act(async () => answer())
+    await pass()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(rpc.callsTo('work.stop')).toEqual([])
+  })
+
+  it('knows it by the account as well', async () => {
+    const { rpc } = await open((it) => void (it.tickets = [ticket(7)]), '/github?ticket=t7')
+    await swap(rpc, (second) => void (second.status = status({ accountLogin: 'other-bot' })))
+    await back(rpc)
+    expect(at.path).toBe('/github')
+    expect(listed()).toEqual([])
+  })
+
+  it('keeps asking who it is when the first answer fails', async () => {
+    const { rpc } = await open((it) => void (it.tickets = [ticket(7)]), '/github?ticket=t7')
+    await swap(rpc, (second) => {
+      second.tickets = [ticket(9, { repo: 'other/place' })]
+      rpc.handle('work.status', () => {
+        throw coded('INTERNAL', 'the database is locked')
+      })
+    })
+    await back(rpc)
+    expect(source()).toHaveTextContent('Last known: acme/site')
+    expect(listed()).toEqual(['t7'])
+    rpc.handle('work.status', () => status({ repo: 'other/place' }))
+    act(() => screen.getByRole('button', { name: 'Try again' }).click())
+    await waitFor(() => expect(listed()).toEqual(['t9']))
   })
 })
 
@@ -185,6 +329,7 @@ it('names the same keys as the shared code reads by', () => {
   const keys = [...Object.values(WORK_KEYS), patchKey(version, version.files![0]!)]
   const roots = keys.map((key) => key[0])
   expect([...new Set(roots)].sort()).toEqual(GITHUB_WORK_KEYS.map(([root]) => root).sort())
+  expect(GITHUB_STATUS_KEY).toEqual(WORK_KEYS.source)
 })
 
 it('keeps the filter of the page while the gateway stays the same', async () => {
