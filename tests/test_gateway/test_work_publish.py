@@ -243,6 +243,23 @@ async def test_the_same_for_an_update(desk: Desk, at: str, after: bool) -> None:
     assert len(_pulls(another)) == 1 and len(another.replies()) == 2
 
 
+async def test_a_draft_that_github_lists_late_is_not_given_back(desk: Desk) -> None:
+    """The answer about it was lost, the list does not have it yet, and a second is refused."""
+    await desk.ask()
+    shown = await desk.approve()
+    (await desk.reach("create_pull", after=True)).cancel()
+    another = await _next(desk)
+    _answers(another, "/pulls$", (0, b"HTTP/2.0 200 OK\r\n\r\n[]", b""), "GET")
+
+    async def _listed() -> None:
+        another.hub.before = lambda _args: None
+
+    another.cut("create_pull", _listed)
+    await another.round()
+    assert await another.where() == DONE and another.sent().count("pulls") == 2
+    assert len(_pulls(another)) == 1 and set(another.refs().values()) == {shown["commit"]}
+
+
 async def test_an_approval_right_before_the_process_ends_is_not_lost(desk: Desk) -> None:
     await desk.ask()
     shown = await desk.approve()
@@ -367,6 +384,8 @@ async def test_a_setup_that_changes_ends_the_try_at_the_next_step(
     written = [WRITES[call] for call in FIRST[: place + 1] if call in WRITES]
     assert desk.sent() == written
     assert _pulls(desk) == [] and desk.replies() == []
+    if login and at == "create_fork":
+        assert desk.naps == []  # it is not ours, so nobody waits for it
     said = "account_mismatch" if login else None
     assert await desk.where() == ("replying", said, "approved", None)
     assert ((await desk.shown())["pushedAt"] is not None) == bool(desk.refs())
