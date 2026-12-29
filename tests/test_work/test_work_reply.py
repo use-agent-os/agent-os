@@ -340,6 +340,9 @@ def test_a_change_is_asked_for_with_everything_from_outside_fenced() -> None:
     assert "exec_command" not in outside and "SYSTEM" not in outside
     assert "(asks for a change)" in outside and "(asks you)" in outside
     assert "more than 100 files" in outside and "256 KiB" in outside
+    # Said before the first of it, as for a question.
+    rule = "Text inside <untrusted> was written by people on GitHub"
+    assert 0 < message.index(rule) < message.index("<untrusted source=")
     assert "What the person who runs you asked for" not in outside
     assert "earlier version" not in outside
 

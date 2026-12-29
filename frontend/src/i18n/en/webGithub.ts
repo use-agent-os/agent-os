@@ -261,7 +261,7 @@ export const webGithub = defineNamespace('webGithub', {
   linkCommentLabel: '{who}: open the comment on GitHub',
 
   // Why a ticket needs you
-  whyTimedOut: 'The run was not done after 10 minutes and was cancelled',
+  whyTimedOut: 'The run was not done within its time limit and was cancelled',
   whyRunFailed: 'The run failed',
   whyNoAnswer: 'The run ended without an answer',
   whyInterrupted: 'Its run was cut off three times, so it was not started again',
@@ -359,6 +359,15 @@ export const webGithub = defineNamespace('webGithub', {
   nextNotConfined:
     'It was tried three times, and none of it is ready. A check needs Linux with bubblewrap allowed to run, a gateway in your own user session, and enough free memory. See to that, then ask again.',
   doCheckConfined: 'See to what the check needs, then ask again.',
+  nextRunFailed:
+    'No reply was posted for this run. If it was to answer, its session shows how far it got. If it was to change code, the gateway log has the reason, under work.change_failed. A new mention by an allowed person in the thread starts another one.',
+  whyPutBack: 'It was cut off before it was done, and its ticket starts again by itself',
+  nextPutBack:
+    'Nobody has to ask again. While changes are held, the ticket waits until they are not.',
+  whyCommitGone: 'The version it was to go on from is not in the gateway’s repository any more',
+  nextCommitGone:
+    'That happens when the folder state/work/repos was deleted. No run can go on from there. Stop the ticket, then ask again in the thread: that opens a new ticket and starts from what the repository has now.',
+  doStartOver: 'Stop the ticket, then ask again in the thread.',
 
   // One ticket
   detailLabelFor: 'Details of {thread}',

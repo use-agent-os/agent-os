@@ -138,6 +138,12 @@ CHANGE_NOT_ALLOWED: Final = "change_not_allowed"
 #: The change was written, but nothing here could close its check off, three times.
 NOT_CONFINED: Final = "change_check_not_confined"
 
+#: The version a run was to go on from is not in the gateway's repository any more.
+COMMIT_GONE: Final = "change_commit_gone"
+#: On a version alone, never on its ticket: its run was cut off or put back, and the
+#: ticket gets another one by itself.
+PUT_BACK: Final = "change_put_back"
+
 #: What the owner could not judge from the changed lines: the repository's word for
 #: it (``RepositoryError.detail``), and the reason the ticket and the change get.
 NOT_REVIEWABLE: Final[dict[str, str]] = {
@@ -161,6 +167,7 @@ FAILURES: Final[frozenset[str]] = frozenset(
         *NOT_REVIEWABLE.values(),
         "repository_too_large",
         "fetch_failed",
+        COMMIT_GONE,
         NOT_CONFINED,
     }
 )
@@ -174,9 +181,9 @@ PUBLISH_REFUSALS: Final[frozenset[str]] = frozenset(
         "publish_not_done",
     }
 )
-#: Every ``stageReason`` that only a change brings.
+#: Every reason that only a change brings, to its ticket or to itself.
 TICKET_REASONS: Final[frozenset[str]] = (
-    frozenset({CHANGE_READY, CHANGE_DISCARDED, CHANGE_HELD, CHANGE_NOT_ALLOWED})
+    frozenset({CHANGE_READY, CHANGE_DISCARDED, CHANGE_HELD, CHANGE_NOT_ALLOWED, PUT_BACK})
     | FAILURES
     | PUBLISH_REFUSALS
 )

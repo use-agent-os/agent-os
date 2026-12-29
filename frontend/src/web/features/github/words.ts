@@ -270,7 +270,7 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
   run_failed: {
     why: 'webGithub.whyRunFailed',
     do: 'webGithub.doAsk',
-    next: 'webGithub.nextSession',
+    next: 'webGithub.nextRunFailed',
   },
   no_answer: { why: 'webGithub.whyNoAnswer', do: 'webGithub.doAsk', next: 'webGithub.nextSession' },
   interrupted: {
@@ -395,6 +395,11 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
     do: 'webGithub.doCheckConfined',
     next: 'webGithub.nextNotConfined',
   },
+  change_commit_gone: {
+    why: 'webGithub.whyCommitGone',
+    do: 'webGithub.doStartOver',
+    next: 'webGithub.nextCommitGone',
+  },
   publish_branch_moved: { why: 'webGithub.whyBranchMoved', next: 'webGithub.nextNotPublished' },
   publish_pull_closed: { why: 'webGithub.whyPullClosed', next: 'webGithub.nextNotPublished' },
   publish_fork_refused: { why: 'webGithub.whyForkRefused', next: 'webGithub.nextNotPublished' },
@@ -406,6 +411,8 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
     next: 'webGithub.nextChangeDiscarded',
   },
   change_held: { why: 'webGithub.whyChangeHeld', next: 'webGithub.nextChangeHeld' },
+  // On a version only: its ticket goes on.
+  change_put_back: { why: 'webGithub.whyPutBack', next: 'webGithub.nextPutBack' },
   agent_changed: { why: 'webGithub.whyAgentChanged', next: 'webGithub.nextAgentChanged' },
   repository_changed: { why: 'webGithub.whyRepositoryChanged', next: 'webGithub.nextRepository' },
 }

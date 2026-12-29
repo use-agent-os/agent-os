@@ -63,7 +63,15 @@ _REF = re.compile(r"([A-Za-z0-9_-]{1,64})/([1-9][0-9]{0,8})")
 
 
 class _NotNowError(Exception):
-    """Changes are held, or the ticket was stopped: the run ends before its next step."""
+    """The run ends before its next step: changes are held, or the ticket was stopped."""
+
+
+class _FailedError(Exception):
+    """The run leaves no change. ``str()`` is the fixed word its log line has."""
+
+    def __init__(self, said: str, reason: str = "run_failed") -> None:
+        super().__init__(said)
+        self.reason = reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +133,7 @@ class ChangeRuns:
         self._running: tuple[str, asyncio.Task[RunResult]] | None = None
         #: A run or a decision may have left something for :meth:`tidy`.
         self.untidy = True
+        self._untidied: str | None = None
 
     # ── what this machine needs ──────────────────────────────────────────────
 
@@ -190,9 +199,11 @@ class ChangeRuns:
             self._unconfined_at_ms = self._clock()
             await self.look()
             return RunResult(lost=change.NOT_CONFINED)
-        except RepositoryError as exc:
-            # Fixed words, and the only place where trouble of the machine is told.
+        except (RepositoryError, _FailedError) as exc:
+            # Fixed words. Where the ticket says ``run_failed``, only this line says why.
             log.warning("work.change_failed", ticket_id=ticket["ticket_id"], error=str(exc))
+            if isinstance(exc, _FailedError):
+                return RunResult(failed=exc.reason)
             return RunResult(failed=change.failure(exc.code, exc.detail))
         except RunSpoiledError:
             raise
@@ -211,7 +222,7 @@ class ChangeRuns:
         ticket_id, attempt, number = ticket["ticket_id"], ticket["attempt"], ticket["number"]
         login = str((await self._store.source(SOURCE) or {}).get("account_login") or "")
         if not login:
-            return RunResult(failed="run_failed")  # nobody a commit could name as its author
+            raise _FailedError("account_unknown")  # nobody a commit could name as its author
         await self._go_on(ticket)
         start = await self._start(ticket_id)
         await self._go_on(ticket)
@@ -232,14 +243,18 @@ class ChangeRuns:
         self._checks = checks = self._new_checks()
         await self.look()
         await self._go_on(ticket)
+        if await self._changes.asked_again(ticket_id):
+            raise _NotNowError  # its change would be replaced at once: take both requests
 
         def clean(text: str) -> str:
             return self._clean(text, tree)
 
         ended = await self._turn(ticket, message, tree)
-        if ended.failed or ended.put_back:
+        await self._go_on(ticket)  # a turn that was stopped, or on a setup that changed
+        if ended.put_back:
             return ended
-        await self._go_on(ticket)
+        if ended.failed:
+            raise _FailedError(f"turn: {ended.failed}", ended.failed)
         title = change.pull_title(ticket["title"], number, clean=clean)
         snapshot = await self._snapshot(ticket, start, tree, login, title)
         await self._remove(tree)
@@ -297,6 +312,10 @@ class ChangeRuns:
         """
         files, parent = await self._changes.start_point(ticket_id)
         known = parent or files
+        there = await asyncio.to_thread(_commits, self.repository.git_dir, ticket_id)
+        if not {commit for commit in (files, parent) if commit} <= there:
+            # Somebody deleted the repository. Nothing here brings the commit back.
+            raise _FailedError(change.COMMIT_GONE, change.COMMIT_GONE)
         if known is None:
             branch = await self.repository.default_branch()
             base = await self.repository.fetch(branch)
@@ -340,6 +359,7 @@ class ChangeRuns:
         """
         if not self.untidy:
             return
+        self.untidy = False  # first, as a decision may come in while this works
         try:
             for folder in (self.trees, self.copies):
                 await remove_folder(folder)
@@ -347,9 +367,14 @@ class ChangeRuns:
             for ticket_id, attempt in await asyncio.to_thread(_refs, self.repository.git_dir):
                 if (ticket_id, attempt) not in kept:
                     await self.repository.drop(work_ref(ticket_id, attempt))
-            self.untidy = False
-        except RepositoryError as exc:
-            log.warning("work.change_not_tidied", error=str(exc))
+            self._untidied = None
+        except BaseException as exc:
+            self.untidy = True
+            if not isinstance(exc, RepositoryError):
+                raise
+            if str(exc) != self._untidied:  # it is tried again every half a minute
+                self._untidied = str(exc)
+                log.warning("work.change_not_tidied", error=str(exc))
 
 
 def _refs(git_dir: Path) -> list[tuple[str, int]]:
@@ -360,6 +385,12 @@ def _refs(git_dir: Path) -> list[tuple[str, int]]:
     files = (git_dir / "refs" / "work").glob("*/*")
     names = [_REF.fullmatch(f"{file.parent.name}/{file.name}") for file in files]
     return [(name[1], int(name[2])) for name in names if name]
+
+
+def _commits(git_dir: Path, ticket_id: str) -> set[str]:
+    """The commits of *ticket_id* the repository keeps, read as :func:`_refs` does. Blocking."""
+    files = (git_dir / "refs" / "work" / ticket_id).glob("*")
+    return {file.read_text(encoding="ascii", errors="replace").strip() for file in files}
 
 
 def _fenced(text: str, source: str) -> str:

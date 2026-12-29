@@ -53,6 +53,8 @@ _ITS_TICKET = (
 )
 _WAITING = "SELECT 1 FROM work_events WHERE ticket_id = ? AND attempt IS NULL AND mentioned = 1"
 _WAITING_CHANGE = f"{_WAITING} AND reason IN ('change_request', 'owner_note')"
+#: The same for the ticket a statement on ``work_tickets`` is at.
+CHANGE_WAITS = f"EXISTS ({_WAITING_CHANGE.replace('?', 'work_tickets.ticket_id')})"
 
 
 class ChangeRefusedError(Exception):
@@ -197,6 +199,10 @@ class ChangeStore:
             (ticket_id,),
         )
         return row["files"], row["parent"]
+
+    async def asked_again(self, ticket_id: str) -> bool:
+        """Whether a request for a change came in that no run has taken yet."""
+        return bool(await self._rows(f"{_WAITING_CHANGE} LIMIT 1", (ticket_id,)))
 
     async def base_of(self, ticket_id: str, commit: str) -> tuple[str, str]:
         """The branch, and the commit of it, that the version *commit* was made on."""
