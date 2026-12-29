@@ -329,7 +329,7 @@ async def test_a_stop_ends_it_and_what_is_public_by_then_is_on_record(desk: Desk
         assert seen["pull"] == {"number": 8, "url": LINK} and shown["pull"] is None
     if name in ("push", "note_pushed", "create_pull", "published"):
         assert "changes" in desk.reasons[told[0] :]
-    assert (await desk.delivery())["state"] in ("dropped", "delivered")
+    assert (await desk.delivery())["state"] == ("delivered" if past else "dropped")
     calls = len(desk.hub.calls)
     await desk.settle()
     assert len(desk.hub.calls) == calls
@@ -376,6 +376,7 @@ async def test_a_draft_that_a_stop_overtook_is_on_record_when_github_lists_it_la
     seen = await desk.shown()
     assert (seen["state"], seen["pull"]) == ("discarded", {"number": 8, "url": LINK})
     assert len(_pulls(desk)) == 1 and desk.replies() == []
+    assert (await desk.delivery())["reason"] == "not_owed"
 
     # The ticket is over. What is asked next is another one, with a draft of its own.
     desk.hub.before = lambda _args: None
