@@ -3,7 +3,7 @@
 A file with the flag ``hidden_text`` has a character that shows nothing or
 changes the order of the text. The owner reads that file on the console's
 review page, which gives such a character a visible mark
-(``frontend/src/web/features/github/marks.tsx``). A character that only one of
+(``frontend/src/lib/github/marks.tsx``). A character that only one of
 the two knows would be a warning with nothing to find, or worse, a file that
 hides something without a warning.
 """
@@ -16,15 +16,7 @@ from pathlib import Path
 
 from agentos.work.change import HIDDEN_TEXT, file_flags
 
-_MARKS = (
-    Path(__file__).resolve().parents[1]
-    / "frontend"
-    / "src"
-    / "web"
-    / "features"
-    / "github"
-    / "marks.tsx"
-)
+_MARKS = Path(__file__).resolve().parents[1] / "frontend" / "src" / "lib" / "github" / "marks.tsx"
 
 
 def _marked() -> re.Pattern[str]:

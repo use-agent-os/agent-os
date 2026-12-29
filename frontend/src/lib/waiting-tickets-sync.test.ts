@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { refreshAttention, useAttentionReads } from '@/lib/attention-reads'
 import { NO_TICKETS, useWaitingTickets } from '@/lib/waiting-tickets'
 import { FakeRpc } from '@/test/fake-rpc'
-import { ticket } from '@/test/web-github'
+import { ticket } from '@/test/github-work'
 import { bindWaitingTickets, loadWaitingTickets } from './waiting-tickets-sync'
 
 const one = ticket(1, { stage: 'needs_you', stageReason: 'run_failed' })

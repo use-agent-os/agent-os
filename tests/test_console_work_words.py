@@ -2,7 +2,7 @@
 
 The gateway names each state and each reason with one fixed word. The page
 turns it into a sentence with the tables in
-``frontend/src/web/features/github/words.ts``. This reads the words out of the
+``frontend/src/lib/github/words.ts``. This reads the words out of the
 gateway's source, so a word that is added there without a text here fails, and
 so does a text whose word is gone.
 """
@@ -25,15 +25,7 @@ from agentos.gateway.contract.methods import work_change as change_contract
 from agentos.session_messaging.outbox import DELIVERY_TIMEOUT_REASON
 from agentos.work import change, engine, github, model, policy, publish, repository
 
-_WORDS_TS = (
-    Path(__file__).resolve().parents[1]
-    / "frontend"
-    / "src"
-    / "web"
-    / "features"
-    / "github"
-    / "words.ts"
-)
+_WORDS_TS = Path(__file__).resolve().parents[1] / "frontend" / "src" / "lib" / "github" / "words.ts"
 
 
 def _table_body(name: str) -> str:
@@ -286,7 +278,7 @@ def test_every_reason_is_a_failure_or_named_as_none() -> None:
 
 def test_the_documented_reasons_are_the_ones_the_gateway_gives() -> None:
     """The guide's list is what the texts were written from."""
-    guide = (_WORDS_TS.parents[5] / "docs" / "github-work.md").read_text(encoding="utf-8")
+    guide = (_WORDS_TS.parents[4] / "docs" / "github-work.md").read_text(encoding="utf-8")
     documented = set(re.findall(r"`([a-z_]+)`", guide))
     assert hold_reasons() - documented <= {"check_failed"}
     assert ticket_reasons() - change.TICKET_REASONS - documented <= {DELIVERY_TIMEOUT_REASON}

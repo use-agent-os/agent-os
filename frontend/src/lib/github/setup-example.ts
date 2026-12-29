@@ -24,4 +24,9 @@ export const ADD_AGENT = [
   'git clone https://github.com/acme/site.git <workspace folder>/site',
 ] as const
 
+/** Makes the gateway take an edit of the config file. */
+export const RELOAD = 'agentos config reload'
+/** The same for a setting that is read at the start alone. */
+export const APPLY_COMMANDS = [RELOAD, 'agentos gateway restart'] as const
+
 export const GUIDE_URL = 'https://github.com/use-agent-os/agent-os/blob/main/docs/github-work.md'

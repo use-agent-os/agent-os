@@ -3,24 +3,17 @@ import { useId, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { formatNumber, t } from '@/i18n'
 import '@/i18n/en/webGithub'
+import { plain } from '@/lib/github/logic'
+import { nextStep, rowNote, stageOf, threadOf } from '@/lib/github/tickets'
+import { useEvents } from '@/lib/github/use-work'
+import { stageGlyph } from '@/lib/github/words'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { StatusGlyph } from '@/views/activity/StatusGlyph'
 import { Button } from '@/web/components/ui/button'
 import { LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { DecisionList } from './Decisions'
-import { plain, threadName } from './logic'
 import { GitHubLink, Older, ReadError, Setting, When } from './parts'
-import { useEvents } from './use-work'
-import {
-  errorText,
-  publishes,
-  replyTrouble,
-  stageGlyph,
-  stageText,
-  ticketWhy,
-  type TicketNote,
-} from './words'
 
 // Tickets as rows that open in place: the row's title is the button, the links
 // beside it stay links. An open row shows what was decided on each comment.
@@ -35,66 +28,6 @@ export interface RowContext {
   open: string | null
   onToggle: (ticketId: string) => void
   onStop: (ticket: WorkTicket) => void
-}
-
-export function threadOf(ticket: WorkTicket, repo: string | null): string {
-  return threadName(plain(ticket.repo), ticket.number, repo)
-}
-
-interface RowNote extends Partial<TicketNote> {
-  why: string
-  /** What the ticket does now, said before what went wrong. */
-  stage: string | null
-}
-
-/** What the ticket does now. Where a change is published, no answer is saved yet. */
-const stageOf = (ticket: WorkTicket) =>
-  publishes(ticket) ? t('webGithub.stagePublishing') : stageText(ticket.stage)
-
-/** Why the ticket is where it is, when there is more to say than its stage. */
-function note(ticket: WorkTicket, repo: string | null): RowNote | null {
-  const { stage, stageReason } = ticket
-  const elsewhere = !!repo && ticket.repo.toLowerCase() !== repo.toLowerCase()
-  if (stage === 'needs_you') {
-    const said = { stage: null, ...ticketWhy(stageReason) }
-    // Asking again does not help there; a reply that was posted can still be looked at.
-    if (!elsewhere || stageReason === 'posted_as_other_account') return said
-    return {
-      ...said,
-      todo: t('webGithub.doNotRead'),
-      next: t('webGithub.nextNotRead'),
-      setting: 'work.github.repo',
-    }
-  }
-  // Neither runs nor posts while another repository is read. The gateway writes
-  // that down only when the ticket would have had its turn, so go by the names.
-  const waits = stage === 'queued' || stage === 'replying'
-  if (waits && elsewhere) {
-    const said = { ...ticketWhy('repository_changed'), setting: 'work.github.repo' }
-    if (stage === 'queued') return { ...said, stage: stageText(stage) }
-    return publishes(ticket)
-      ? {
-          ...said,
-          stage: t('webGithub.stagePublishWaits'),
-          next: t('webGithub.nextRepositoryPublish'),
-        }
-      : {
-          ...said,
-          stage: t('webGithub.stageReplyWaits'),
-          next: t('webGithub.nextRepositoryReply'),
-        }
-  }
-  // Its repository is read again, and the ticket had no turn since.
-  if (!stageReason || (waits && stageReason === 'repository_changed')) return null
-  if (stage === 'replying') {
-    const why = t('webGithub.lastTry', { why: replyTrouble(stageReason) ?? '' })
-    if (!publishes(ticket))
-      return { stage: stageOf(ticket), why, next: t('webGithub.nextReplying') }
-    const { fix, setting } = errorText(stageReason)
-    const next = `${fix} ${t('webGithub.nextPublishing')}`
-    return { stage: stageOf(ticket), why, next, setting: setting ?? undefined }
-  }
-  return { stage: stageText(stage), ...ticketWhy(stageReason) }
 }
 
 /** To the change of a ticket, keeping the filter and the opened ticket for the way back. */
@@ -136,8 +69,8 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
   const comments = useEvents(ticket.ticketId, COMMENTS)
   const thread = threadOf(ticket, repo)
   const rows = comments.data?.rows
-  const said = note(ticket, repo)
-  const next = said?.next ?? (publishes(ticket) ? t('webGithub.nextPublishing') : null)
+  const said = rowNote(ticket, repo)
+  const next = nextStep(ticket, repo)
   return (
     <div
       id={id}
@@ -195,7 +128,7 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
   const open = context.open === ticket.ticketId
   const thread = threadOf(ticket, repo)
   const needsYou = ticket.stage === 'needs_you'
-  const said = note(ticket, repo)
+  const said = rowNote(ticket, repo)
   const login = plain(ticket.openedBy)
   const asked = login ? t('webGithub.askedBy', { login }) : t('webGithub.askedBySomeone')
   return (

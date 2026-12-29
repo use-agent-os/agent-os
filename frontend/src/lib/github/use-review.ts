@@ -14,7 +14,7 @@ import { MAX_PAGE } from './window'
 
 // What the review page reads. The change is read again with every `changes` of
 // `work.changed`. Its lines belong to two commits and do not change, so they are read
-// again only on a new connection, as everything is.
+// again only on a new connection, as everything is (see `use-work.ts`).
 
 const changeKey = (ticketId: string) => [...WORK_KEYS.changes, ticketId]
 
