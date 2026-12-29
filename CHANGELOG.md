@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Browser tool: scroll by an amount, sideways, and inside an element.**
+  `scroll` moved the page 300 pixels up or down and nothing else. It now takes
+  an `amount` in pixels (a large one reaches the end, for pages that load more
+  as you scroll), `left` and `right`, and a `selector` for a list or pane that
+  scrolls on its own. See
+  [`docs/features/browser.md`](docs/features/browser.md#scrolling).
 - **Browser tool: hover, forward and reload.** `hover` moves the pointer over
   an element, for menus and tooltips that only open on hover, and answers with
   what appeared. `forward` is the other half of `back`. `reload` loads the page
