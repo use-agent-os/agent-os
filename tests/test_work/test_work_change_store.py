@@ -370,6 +370,30 @@ async def test_a_decision_needs_a_change_that_waits_for_it(desk: Desk, state: st
     assert await desk.stands() == before
 
 
+@pytest.mark.parametrize("state", ["discarded", "published"])
+async def test_a_note_does_not_reopen_what_was_decided(desk: Desk, state: str) -> None:
+    changes = await desk.to(state)
+    if state == "published":
+        await desk.store.record_reply("t1", 1, body="link", url="u", posted_at_ms=72, now_ms=72)
+    before = await desk.stands()
+    assert before[0] == "answered"
+    assert await _refused(changes.revise("t1", 1, "x", now_ms=90)) == ("not_ready", state)
+    assert await desk.stands() == before
+
+
+@pytest.mark.parametrize("moved", ["stage = 'answered'", "attempt = 2", "ended_at_ms = 50"])
+async def test_no_step_is_taken_without_the_ticket_it_belongs_to(desk: Desk, moved: str) -> None:
+    """The two rows disagree, which no step here can bring about: then nothing is decided."""
+    changes = await desk.to("ready")
+    async with desk.storage.transaction() as conn:
+        await conn.execute(f"UPDATE work_tickets SET {moved}")
+    ticket = await desk.store.ticket("t1")
+    assert await _refused(desk.approve()) == ("not_ready", "ready")
+    assert await _refused(changes.discard("t1", 1, now_ms=60)) == ("not_ready", "ready")
+    assert await desk.store.ticket("t1") == ticket
+    assert (await changes.get("t1"))["state"] == "ready"
+
+
 @pytest.mark.parametrize("rival", ["discard", "revise", "stop"])
 async def test_of_two_decisions_at_once_exactly_one_wins(
     tmp_path: Path, policy: Policy, comment: Callable[..., Any], rival: str

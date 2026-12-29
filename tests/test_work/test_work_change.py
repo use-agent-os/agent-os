@@ -331,7 +331,7 @@ def test_a_long_or_empty_title_and_summary_still_fit() -> None:
 def test_the_body_says_how_the_check_ended_and_nothing_it_printed(
     state: str, exit_code: int | None, said: str
 ) -> None:
-    check = CheckResult(state, ("/home/me/check",), exit_code, 1, 2, output="all PASSED")
+    check = CheckResult(state, ("/opt/private/check",), exit_code, 1, 2, output="all PASSED")
     body = change.pull_body("Did it.", 7, check, clean=_clean)
     assert f"The check that is set up for the agent {said}" in body
-    assert "PASSED" not in body and "/home/me" not in body
+    assert "PASSED" not in body and "/opt/private" not in body
