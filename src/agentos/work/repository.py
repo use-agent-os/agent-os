@@ -40,6 +40,7 @@ import tempfile
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any, Final
 
@@ -56,6 +57,8 @@ PUSH_FAILED: Final = "push_failed"
 GIT_NOT_FOUND: Final = "git_not_found"
 GIT_FAILED: Final = "git_failed"
 STORAGE_FAILED: Final = "storage_failed"
+#: Asked for the patch of a file that the change does not touch.
+FILE_NOT_CHANGED: Final = "file_not_changed"
 TIMED_OUT: Final = "timed_out"
 OUTPUT_TOO_LARGE: Final = "output_too_large"
 
@@ -125,16 +128,13 @@ _SETTINGS: tuple[str, ...] = (
     "credential.helper=",
 )
 
+_PROXY_NAMES = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
 #: What git needs from the gateway's environment to reach the network.
 _NETWORK_NAMES: tuple[str, ...] = (
-    *(name for upper in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
-      for name in (upper, upper.lower())),
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "CURL_CA_BUNDLE",
-    "GIT_SSL_CAINFO",
-    "GIT_SSL_CAPATH",
-)  # fmt: skip
+    *_PROXY_NAMES,
+    *(name.upper() for name in _PROXY_NAMES),
+    *("SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH"),
+)
 
 _BASE_REF = "refs/agentos/base"
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.{1,2}\Z)[A-Za-z0-9._-]{1,100}")
@@ -415,8 +415,8 @@ class Repository:
             if len(entries) > MAX_CHANGED_FILES:
                 raise RepositoryError(CHANGE_TOO_LARGE)
             await self._refuse_unreadable(entries)
-            files = await self._patches(parent, tree, entries, max_diff_bytes)
-            if any("\0" in file.text for file in files):
+            patches = await self._patches(parent, tree, entries, max_diff_bytes)
+            if any(b"\0" in patch for patch in patches):
                 # git calls a file binary for its first 8,000 bytes only.
                 raise RepositoryError(NOT_REVIEWABLE, BINARY)
             when = f"@{at} +0000"
@@ -436,12 +436,41 @@ class Repository:
                 )
             )
             await self._git("update-ref", ref, commit)
-        return Snapshot(commit, files)
+        return Snapshot(commit, tuple(map(_file_diff, entries, patches)))
 
     async def diff(self, old: str, new: str) -> tuple[FileDiff, ...]:
         """What *new* changes against *old*, file by file, renames recognised."""
         entries = await self._entries(_matching(_COMMIT, old), _matching(_COMMIT, new))
-        return await self._patches(old, new, entries, MAX_PATCH_BYTES)
+        patches = await self._patches(old, new, entries, MAX_PATCH_BYTES)
+        return tuple(map(_file_diff, entries, patches))
+
+    async def file_patch(
+        self, parent_sha: str, commit_sha: str, path: str, *, old_path: str | None = None
+    ) -> bytes:
+        """The whole patch of one file, in the bytes git prints.
+
+        *path* and *old_path* are those of its :class:`FileDiff`. Two names never
+        have the same shown form, so they mean one file or none.
+        """
+        if not (_COMMIT.fullmatch(parent_sha) and _COMMIT.fullmatch(commit_sha)):
+            raise RepositoryError(GIT_FAILED)
+
+        def asked_for(entry: _Entry) -> bool:
+            before = None if entry.old_path is None else shown(entry.old_path)
+            return (shown(entry.path), before) == (path, old_path)
+
+        both = (parent_sha, commit_sha)
+        found = [entry for entry in await self._entries(*both) if asked_for(entry)]
+        if not found:
+            raise RepositoryError(FILE_NOT_CHANGED)
+        names = [os.fsdecode(name) for name in (found[0].old_path, found[0].path) if name]
+        # Where a file became a folder, its name stands for everything in there too.
+        near = await self._entries(*both, *names)
+        patches = await self._patches(*both, near, MAX_PATCH_BYTES, *names)
+        for entry, patch in zip(near, patches, strict=True):
+            if asked_for(entry):
+                return patch
+        raise RepositoryError(GIT_FAILED)
 
     async def drop(self, ref: str) -> None:
         """Forget the commit kept under *ref*. One that is not there is fine."""
@@ -468,28 +497,25 @@ class Repository:
 
     # ── the difference ───────────────────────────────────────────────────────
 
-    async def _entries(self, old: str, new: str) -> list[_Entry]:
-        return _parse_entries(await self._git(*_DIFF, "--raw", "--numstat", "-z", old, new))
+    async def _entries(self, old: str, new: str, *names: str) -> list[_Entry]:
+        listing = ("--raw", "--numstat", "-z", old, new, "--", *names)
+        return _parse_entries(await self._git(*_DIFF, *listing))
 
     async def _patches(
-        self, old: str, new: str, entries: Sequence[_Entry], limit: int
-    ) -> tuple[FileDiff, ...]:
+        self, old: str, new: str, entries: Sequence[_Entry], limit: int, *names: str
+    ) -> list[bytes]:
+        """One patch for each of *entries*, which are all there is for *names*."""
         with _said_as(CHANGE_TOO_LARGE, OUTPUT_TOO_LARGE):
-            data = await self._git(*_DIFF, "--patch", old, new, limit=limit)
+            data = await self._git(*_DIFF, "--patch", old, new, "--", *names, limit=limit)
         # Every line of a file starts with a space, ``+``, ``-`` or ``\`` in a
         # patch, and a line break in a name is escaped: no file can fake this.
         parts = [b"diff --git " + part for part in re.split(rb"(?m)^diff --git ", data)[1:]]
-        files = []
-        for entry in entries:
-            # A file that became a link or the reverse is shown as two patches.
-            count = 2 if entry.status == "T" else 1
-            patch, parts = b"".join(parts[:count]), parts[count:]
-            if not patch:
-                raise RepositoryError(GIT_FAILED)
-            files.append(_file_diff(entry, patch))
-        if parts:
+        # A file that became a link or the reverse is shown as two patches.
+        counts = [2 if entry.status == "T" else 1 for entry in entries]
+        if len(parts) != sum(counts):
             raise RepositoryError(GIT_FAILED)
-        return tuple(files)
+        rest = iter(parts)
+        return [b"".join(islice(rest, count)) for count in counts]
 
     async def _refuse_unreadable(self, entries: Sequence[_Entry]) -> None:
         """Refuse what the owner could not judge from the text of the patch."""
@@ -543,13 +569,13 @@ class Repository:
         stdin: bytes = b"",
         extra: Mapping[str, str] | None = None,
         network: bool = False,
-        limit: int = _MAX_LISTING_BYTES,
+        limit: int | None = None,
         timeout_s: float | None = None,
         watch: Callable[[], Awaitable[None]] | None = None,
     ) -> _Done:
         await _apart(self._prepare)
         path = _absolute_folders(os.environ.get("PATH", os.defpath))
-        git = shutil.which("git", path=path)
+        git = await _apart(shutil.which, "git", path=path)
         if git is None:
             raise RepositoryError(GIT_NOT_FOUND)
         settings = list(_SETTINGS)
@@ -588,7 +614,7 @@ class Repository:
             cwd=self.git_dir,
             environment=environment,
             stdin=stdin,
-            limit=limit,
+            limit=limit or _MAX_LISTING_BYTES,
             timeout_s=timeout_s or self._local_timeout_s,
             watch=watch,
         )
@@ -616,7 +642,12 @@ class Repository:
         """Alone with the refs and objects, without the leftovers of a killed git."""
         async with self._write_lock:
             await _apart(_clear_leftovers, self.git_dir)
-            yield
+            try:
+                yield
+            except BaseException:
+                # What a stopped fetch had so far can be gigabytes.
+                await _apart(_clear_leftovers, self.git_dir)
+                raise
 
     @contextlib.asynccontextmanager
     async def _index(self) -> AsyncIterator[Path]:
@@ -630,7 +661,7 @@ class Repository:
 
     def _outside(self, folder: Path) -> None:
         """Refuse a folder that is not a place for files only."""
-        if not folder.is_absolute() or folder == Path(folder.anchor):
+        if not folder.is_absolute() or ".." in folder.parts or folder == Path(folder.anchor):
             raise ValueError("the folder must be named in full")
         if self.git_dir.is_relative_to(folder) or folder.is_relative_to(self.git_dir):
             raise ValueError("the folder and the repository must not contain each other")

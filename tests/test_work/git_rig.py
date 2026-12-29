@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import http.server
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -69,6 +72,82 @@ def read_back(text: str) -> bytes:
     return b"".join(
         bytes([int(part, 16)]) if index % 2 else part.encode() for index, part in enumerate(parts)
     )
+
+
+class GitServer:
+    """Serves the repositories below *root* over HTTP, to one login only.
+
+    Runs ``git http-backend``, on 127.0.0.1. Every request is noted with the
+    login it carried.
+    """
+
+    def __init__(self, root: Path, *, login: str = "", moved_to: str = "") -> None:
+        #: ``name:password`` or ``""``, and the path that was asked for.
+        self.seen: list[tuple[str, str]] = []
+        rig = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802 - the name the server looks for
+                self.answer()
+
+            def do_POST(self) -> None:  # noqa: N802
+                self.answer()
+
+            def log_message(self, *_args: object) -> None:
+                pass
+
+            def reply(self, code: int, headers: Mapping[str, str], body: bytes = b"") -> None:
+                self.send_response(code)
+                for name, value in {**headers, "Content-Length": str(len(body))}.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def answer(self) -> None:
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                given = (self.headers.get("Authorization") or "").removeprefix("Basic ")
+                said = base64.b64decode(given).decode()
+                rig.seen.append((said, self.path))
+                if moved_to:
+                    return self.reply(301, {"Location": f"{moved_to}{self.path}"})
+                if not login or said != login:
+                    return self.reply(401, {"WWW-Authenticate": 'Basic realm="git"'})
+                path, _, query = self.path.partition("?")
+                done = subprocess.run(
+                    ["git", "http-backend"],
+                    input=body,
+                    capture_output=True,
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "GIT_CONFIG_NOSYSTEM": "1",
+                        "GIT_CONFIG_GLOBAL": os.devnull,
+                        "GIT_PROJECT_ROOT": str(root),
+                        "GIT_HTTP_EXPORT_ALL": "1",
+                        "REMOTE_USER": "agent",
+                        "REQUEST_METHOD": self.command,
+                        "PATH_INFO": path,
+                        "QUERY_STRING": query,
+                        "CONTENT_TYPE": self.headers.get("Content-Type") or "",
+                        "CONTENT_LENGTH": str(len(body)),
+                        "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding") or "",
+                        "GIT_PROTOCOL": self.headers.get("Git-Protocol") or "",
+                    },
+                )
+                head, _, content = done.stdout.partition(b"\r\n\r\n")
+                headers = dict(line.split(": ", 1) for line in head.decode().split("\r\n"))
+                code = int(headers.pop("Status", "200").split()[0])
+                return self.reply(code, headers, content)
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.address = f"http://127.0.0.1:{self._server.server_port}"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def logins(self) -> set[str]:
+        return {login for login, _path in self.seen}
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
 
 
 class Place:

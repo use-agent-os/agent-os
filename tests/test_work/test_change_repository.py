@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -241,6 +242,11 @@ async def test_the_shown_diff_rebuilds_the_commit_byte_for_byte(place: Place) ->
     assert "caf⟦E9⟧\n+⟦FF⟧⟦FE⟧\n" in by_path["latin1.txt"].text
     assert {read_back(path) for path in by_path} >= set(AWKWARD)
 
+    for file in snapshot.files:
+        one = await repository.file_patch(base, snapshot.commit, file.path, old_path=file.old_path)
+        assert (shown(one), len(one)) == (file.text, file.size), file.path
+        assert one == read_back(file.text)
+
     await repository.push(snapshot.commit, FORK, BRANCH)
     tree = _sha(place.fork, f"{BRANCH}^{{tree}}")
     assert _rebuild(place, base, snapshot.files) == tree
@@ -298,6 +304,46 @@ def test_a_shown_byte_can_be_told_from_text_that_looks_like_one() -> None:
     assert len({shown(sample) for sample in samples}) == len(samples)
     assert shown(b"caf\xe9") == "caf⟦E9⟧"
     shown(bytes(range(256))).encode("utf-8")  # and it can be sent as JSON
+
+
+async def test_the_patch_of_one_file_is_that_file_or_an_error(place: Place) -> None:
+    names = ("*", "a.txt", "--help", ":(top)a.txt", ":!a.txt", "caf⟦E9⟧", "caf\udce9", "was")
+    base = place.commit(dict.fromkeys(names, "one\n") | {"moved.txt": LONG, "same.txt": "x\n"})
+    repository = place.repository()
+    _base, folder = await place.start(repository)
+    for name in names[:-1]:
+        (folder / name).write_text(f"two {ascii(name)}\n", encoding="utf-8")
+    (folder / "moved.txt").rename(folder / "to.txt")
+    (folder / "was").unlink()
+    (folder / "was").mkdir()  # the name of a file that went and of a folder that came
+    (folder / "was/inner.txt").write_text("inner\n", encoding="utf-8")
+    commit = (await place.snap(repository, folder, base)).commit
+
+    async def patch(path: str, old_path: str | None = None) -> bytes:
+        return await repository.file_patch(base, commit, path, old_path=old_path)
+
+    for name in names[:-1]:
+        one = await patch(shown(os.fsencode(name)))
+        assert one.count(b"diff --git ") == 1
+        assert f"-one\n+two {ascii(name)}\n".encode() in one
+    gone, inner = await patch("was"), await patch("was/inner.txt")
+    assert (gone.count(b"diff --git "), inner.count(b"diff --git ")) == (1, 1)
+    assert b"deleted file" in gone and b"+inner" in inner
+    assert b"rename from moved.txt\nrename to to.txt\n" in await patch("to.txt", "moved.txt")
+
+    for path, old_path in (
+        *(("nowhere.txt", None), ("same.txt", None), ("", None), (".", None), ("was/", None)),
+        *(("a.*", None), ("caf\udce9", None), ("a.tx⟦74⟧", None), ("a.txt\0", None)),
+        # A rename is one file with two names, not either of them.
+        *(("to.txt", None), ("moved.txt", None), ("a.txt", "moved.txt"), ("to.txt", "a.txt")),
+    ):
+        with pytest.raises(RepositoryError) as caught:
+            await patch(path, old_path)
+        assert _said(caught) == ("file_not_changed", ""), path
+    for pair in ((base, "f" * 40), ("f" * 40, commit), (base, "HEAD"), ("--help", commit)):
+        with pytest.raises(RepositoryError) as caught:
+            await repository.file_patch(*pair, "a.txt")
+        assert _said(caught) == ("git_failed", "")
 
 
 # ── refusals ─────────────────────────────────────────────────────────────────
@@ -494,8 +540,6 @@ async def test_a_repository_that_is_too_large_is_refused(
     for name, value in (("MAX_TREE_FILES", 2), ("MAX_TREE_BYTES", 1000), ("_MAX_LISTING_BYTES", 9)):
         with monkeypatch.context() as patched:
             patched.setattr(repository_module, name, value)
-            if name == "_MAX_LISTING_BYTES":
-                patched.setitem(Repository._call.__kwdefaults__, "limit", value)
             with pytest.raises(RepositoryError) as caught:
                 await repository.export(base, place.trees / "t")
         assert caught.value.code == "repository_too_large"
@@ -518,10 +562,13 @@ async def test_a_growing_fetch_is_stopped_while_it_runs(
         return await original(self, name)
 
     monkeypatch.setattr(Repository, "_resolve", resolve)
+    script = 'case "$*" in *" fetch "*) touch objects/pack/tmp_pack_half; sleep 60;; esac'
+    monkeypatch.setenv("PATH", _slow_git(place, f'{script}\nexec {shutil.which("git")} "$@"'))
     with pytest.raises(RepositoryError) as caught:
         await repository.fetch("main")
     assert _said(caught) == ("repository_too_large", "")
     assert seen == []
+    assert list((repository.git_dir / "objects/pack").iterdir()) == []  # nothing half fetched
 
 
 # ── fetching and pushing ─────────────────────────────────────────────────────
@@ -635,6 +682,7 @@ async def test_values_that_could_be_options_never_reach_git(place: Place) -> Non
         lambda: place.snap(repository, folder, base, ref="refs/heads/main"),
         lambda: repository.export(commit, Path("relative")),
         lambda: repository.export(commit, repository.git_dir / "x"),
+        lambda: repository.export(commit, place.trees / ".." / "repos/acme/site.git"),
         lambda: repository.export(commit, repository.git_dir.parent.parent),
     ):
         with pytest.raises(ValueError):  # noqa: PT011
@@ -683,7 +731,7 @@ async def test_a_git_that_does_not_end_is_killed_with_what_it_started(
     path = _slow_git(place, f"trap '' TERM\nsleep 60 &\necho $! > '{child}'\n{flood}")
     monkeypatch.setenv("PATH", path)
     if how == "output":
-        monkeypatch.setitem(Repository._call.__kwdefaults__, "limit", 100_000)
+        monkeypatch.setattr(repository_module, "_MAX_LISTING_BYTES", 100_000)
     repository = place.repository(local_timeout_s=0.5 if how == "time" else 30.0)
     started = time.monotonic()
     call = asyncio.ensure_future(repository.drop(work_ref("t1", 1)))

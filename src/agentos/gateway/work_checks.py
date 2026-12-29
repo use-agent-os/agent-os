@@ -151,15 +151,20 @@ class CheckRunner:
         *,
         timeout_s: float,
         read_paths: Sequence[str] = (),
+        private: Sequence[Path] = (),
         backend: Backend | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """*read_paths* have passed :func:`read_path_allowed`. *backend* is for tests."""
+        """*read_paths* are mounted if :func:`read_path_allowed` says so with *private*.
+
+        *backend* is for tests.
+        """
         if not command:
             raise ValueError("a check needs a command")
         self._command = tuple(command)
         self._timeout_s = timeout_s
-        self._read_paths = tuple(Path(path) for path in read_paths)
+        self._read_paths = tuple(read_paths)
+        self._private = tuple(private)
         self._backend = backend or BubblewrapBackend()
         self._clock = clock
         self._probing = asyncio.Lock()
@@ -214,8 +219,8 @@ class CheckRunner:
     async def _confined(self, folder: Path, argv: Sequence[str], wall_s: float) -> SandboxResult:
         if not sys.platform.startswith("linux") or not self._backend.available():
             raise CannotConfineError
-        request = await asyncio.to_thread(self._request, folder, tuple(argv), wall_s)
         try:
+            request = await asyncio.to_thread(self._request, folder, tuple(argv), wall_s)
             return await self._backend.run(request)
         except SandboxBackendError:
             raise CannotConfineError from None
@@ -230,10 +235,13 @@ class CheckRunner:
         environment = dict.fromkeys(blank, "")
         environment |= {"PATH": _PATH, "HOME": "/tmp", "LANG": "C.UTF-8", "TERM": "dumb"}
         mounts = [MountSpec(host_path=folder, sandbox_path=_WORKSPACE, mode="rw")]
-        mounts += [
-            MountSpec(host_path=path.resolve(strict=False), sandbox_path=path, mode="ro")
-            for path in self._read_paths
-        ]
+        for path in self._read_paths:
+            # Asked again each time: a link may lead somewhere else by now.
+            if not read_path_allowed(path, self._private):
+                raise CannotConfineError
+            mounts.append(
+                MountSpec(host_path=Path(path).resolve(), sandbox_path=Path(path), mode="ro")
+            )
         cpu_s = math.ceil(self._timeout_s)
         return SandboxRequest(
             argv=(*_limited(cpu_s), *argv),
