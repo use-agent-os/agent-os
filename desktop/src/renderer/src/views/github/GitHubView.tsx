@@ -1,19 +1,11 @@
 import './github.css'
-import { Check, CloudOff, GitPullRequest, TriangleAlert, Unplug } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Check, CloudOff, GitPullRequest } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { t as tShared, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { useGatewayMethods, usePageVisible } from '@/lib/gateway-methods'
-import {
-  errorCode,
-  freshest,
-  paceOf,
-  readErrorText,
-  showFrom,
-  type Group,
-  type Show,
-} from '@/lib/github/logic'
+import { freshest, paceOf, showFrom, type Group, type Show } from '@/lib/github/logic'
 import { spelled } from '@/lib/github/marks'
 import { useOwnerProof } from '@/lib/github/owner-proof'
 import { threadOf } from '@/lib/github/tickets'
@@ -21,22 +13,30 @@ import { olderOf, rowsOf, useAllTickets, type TicketQuery } from '@/lib/github/u
 import { useSlow } from '@/lib/github/use-slow'
 import { useEvents, useWorkLive, useWorkStatus } from '@/lib/github/use-work'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
-import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { useNow } from '~/lib/use-now'
 import { useConnection } from '@/stores/connection'
 import { useDeviceAccess } from '~/stores/device-access'
 import { OfflineScreen, useWorkspaceOffline } from '~/views/workspace/offline'
-import { Banner, Seg, StateScreen, Wait } from '~/views/workspace/parts'
+import { Seg, Wait } from '~/views/workspace/parts'
 import { Decisions, RECENT } from './Decisions'
-import { CommandWasRunning, WaitingToBePaired } from './owner'
+import { WaitingToBePaired } from './owner'
 import { Older, ReadError } from './parts'
 import { Setup } from './Setup'
 import { Source } from './Source'
+import {
+  Connecting,
+  Lost,
+  NotOffered,
+  SourceTrouble,
+  Title,
+  unreadableState,
+  Whole,
+} from './states'
 import { StopDialog } from './StopDialog'
 import { TicketGroup, TicketRow, type RowContext } from './Tickets'
 import { useGitHubGateway, useGitHubOffered } from './use-github-sync'
-import { HadKeyboard, useHandOver, useNoteKeyboard } from './use-hand-over'
+import { HadKeyboard, useNoteKeyboard } from './use-hand-over'
 import { useKeepFocus } from './use-keep-focus'
 
 // GitHub work: does something need me, is GitHub being read, what happened and
@@ -104,31 +104,6 @@ function State() {
   // Another gateway is another page: a dialog about a ticket of the last one goes too.
   return <Work key={epoch} connected={!offline} checking={checking} />
 }
-
-/** A state of the whole page, in the middle of it. */
-function Whole({ children }: { children: ReactNode }) {
-  const box = useRef<HTMLDivElement>(null)
-  useHandOver(box, 'button')
-  return (
-    <div ref={box} tabIndex={-1} className="ghv-whole">
-      {children}
-    </div>
-  )
-}
-
-const Connecting = () => <Wait label={t('github.connecting')} />
-
-const Lost = () => (
-  <StateScreen icon={Unplug} title={t('workspace.offline.lost')} body={t('github.offline.body')} />
-)
-
-const NotOffered = () => (
-  <StateScreen
-    icon={GitPullRequest}
-    title={tShared('webGithub.unsupportedTitle')}
-    body={tShared('webGithub.unsupportedBody')}
-  />
-)
 
 /** What needs you: the page's one raised surface, or one line saying nothing does. */
 function NeedsYou({
@@ -214,20 +189,6 @@ function NeedsYou({
   )
 }
 
-const detailsVia = (error: unknown) =>
-  (error as { details?: { via?: unknown } } | null)?.details?.via
-
-/** The heading, which has the keyboard after another state of the page gave way. */
-function Title() {
-  const heading = useRef<HTMLHeadingElement>(null)
-  useHandOver(heading)
-  return (
-    <h1 ref={heading} tabIndex={-1}>
-      {tShared('webGithub.title')}
-    </h1>
-  )
-}
-
 function Work({ connected, checking }: { connected: boolean; checking: boolean }) {
   // What is on the page may be another gateway's while that is being checked.
   const stale = !connected || checking
@@ -268,51 +229,8 @@ function Work({ connected, checking }: { connected: boolean; checking: boolean }
       { replace: true, preventScrollReset: true },
     )
 
-  const code = errorCode(status.error)
-  if (code === 'METHOD_NOT_FOUND') {
-    return (
-      <Whole>
-        <NotOffered />
-      </Whole>
-    )
-  }
-  // The gateway takes the app for an agent's until it connects again, and refuses
-  // every read: one reason with one way out, instead of the same refusal four times.
-  if (proof.busy || (code === 'work.operator_required' && detailsVia(status.error) === 'window')) {
-    return (
-      <Whole>
-        <CommandWasRunning />
-      </Whole>
-    )
-  }
-  if (!status.data && !connected) {
-    return (
-      <Whole>
-        <Lost />
-      </Whole>
-    )
-  }
-  // Refused or not running at all: every other read would say the same.
-  if (code && !status.data) {
-    return (
-      <Whole>
-        <StateScreen
-          icon={TriangleAlert}
-          tone="danger"
-          title={tShared('webGithub.sourceError')}
-          body={readErrorText(status.error)}
-          actions={
-            <Button
-              aria-disabled={status.isFetching || undefined}
-              onClick={() => (status.isFetching ? undefined : void status.refetch())}
-            >
-              {t('github.tryAgain')}
-            </Button>
-          }
-        />
-      </Whole>
-    )
-  }
+  const unreadable = unreadableState(status, proof.busy, connected)
+  if (unreadable) return unreadable
 
   const repo = status.data?.repo ?? null
   const context: RowContext = {
@@ -419,17 +337,7 @@ function Work({ connected, checking }: { connected: boolean; checking: boolean }
       ) : status.isError ? null : (
         <Wait label={t('github.loading')} />
       )}
-      {checking && (status.isError || late) ? (
-        <Banner
-          tone="warn"
-          text={status.isError ? `${tShared('webGithub.sourceError')}.` : t('github.check.late')}
-          rest={status.isError ? readErrorText(status.error) : t('github.check.late.rest')}
-          // Also over a request that is on its way: it may never be answered.
-          action={{ label: t('github.tryAgain'), onClick: () => void status.refetch() }}
-        />
-      ) : status.isError ? (
-        <ReadError title={tShared('webGithub.sourceError')} query={status} />
-      ) : null}
+      <SourceTrouble status={status} checking={checking} late={late} />
       {off ? <Setup /> : null}
 
       {history && (status.data || status.isError) ? (
