@@ -222,7 +222,7 @@ async def test_a_process_that_dies_anywhere_is_followed_by_one_that_finishes(
     shown = await desk.approve()
     dead = await desk.reach(at, after=after)
     another = await _next(desk)
-    await another.settle()
+    await another.round()  # at once: it does not wait for what the dead one held
     dead.cancel()
     await _one_of_each(another, shown)
     assert (await another.shown())["pushedAt"] is not None
@@ -401,6 +401,18 @@ async def test_a_setup_that_changes_ends_the_try_at_the_next_step(
     assert await desk.where() == DONE
     assert set(desk.refs().values()) == {shown["commit"]}
     assert len(_pulls(desk)) == 1 and len(desk.replies()) == 1
+
+
+async def test_a_hold_costs_no_try(desk: Desk) -> None:
+    """So it goes on right after it, and not after the pause that follows a failure."""
+    await desk.ask()
+    shown = await desk.approve()
+    back = _tools_reduced(desk)
+    await desk.round()
+    assert await desk.where() == WAITS and desk.hub.writes() == []
+    back()
+    await desk.round()
+    await _one_of_each(desk, shown)
 
 
 @pytest.mark.parametrize("at", range(FIRST.index("stage_reply")))
