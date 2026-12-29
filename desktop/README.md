@@ -23,6 +23,13 @@ renderer, the session/chat pure logic, and the runtime honesty layer
 disabled-with-reason checks and `useUpdatePreflight`). One protocol implementation, one
 place to fix a gateway change.
 
+`@/lib/github` is ready to be shared the same way, but no view here uses it yet:
+reading GitHub work, its words, the marks for hidden characters and the rules for
+deciding on a change. Nothing in it listens for a new connection. A view that uses
+it has to read the query keys `github-work` and `github-work-patch` again after a
+reconnect, and drop them when the app changes to another gateway. The marks need
+styles of their own for the classes `gr-mark` and `gr-row`.
+
 What it does **not** take is the console's appearance. `frontend`'s
 stylesheets and the web console's own tree (`frontend/src/web`) are never
 imported here, and `eslint.config.js` enforces it (`CONSOLE_BOUNDARY`); `views/chat/chat.css` restyles the
