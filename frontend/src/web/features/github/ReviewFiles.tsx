@@ -12,7 +12,13 @@ import { formatNumber, t, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { errorCode, readErrorText } from '@/lib/github/logic'
 import { parsePatch, type PatchLine } from '@/lib/github/patch'
-import { changedLines, complete, startsOpen } from '@/lib/github/review-logic'
+import {
+  changedLines,
+  complete,
+  FILE_LETTERS,
+  fileStatusText,
+  startsOpen,
+} from '@/lib/github/review-logic'
 import { usePatch } from '@/lib/github/use-review'
 import { flagText } from '@/lib/github/words'
 import type { WorkChange, WorkChangeFile } from '@/lib/protocol/work_change.generated'
@@ -24,37 +30,17 @@ import { Section } from './ReviewSection'
 // keys inside; every file under it opens and closes in place. Nothing here needs
 // an unlock, and nothing a file holds is ever more than text.
 
-const LETTERS: Record<WorkChangeFile['status'], string> = {
-  added: 'A',
-  modified: 'M',
-  deleted: 'D',
-  renamed: 'R',
-}
-
-function statusText(status: WorkChangeFile['status']): string {
-  switch (status) {
-    case 'added':
-      return t('webGithub.fileAdded')
-    case 'deleted':
-      return t('webGithub.fileDeleted')
-    case 'renamed':
-      return t('webGithub.fileRenamed')
-    default:
-      return t('webGithub.fileModified')
-  }
-}
-
 /**
  * The letter, the name and the counts: what the list and a file's own row say. Letter,
  * mark and counts are said in words to whoever does not see them. *flags*: those too.
  */
 function FileName({ file, flags = false }: { file: WorkChangeFile; flags?: boolean }) {
   const { added, removed } = file
-  const about = t('webGithub.fileAbout', { status: statusText(file.status), added, removed })
+  const about = t('webGithub.fileAbout', { status: fileStatusText(file.status), added, removed })
   return (
     <>
       <span className="gr-letter" data-status={file.status} aria-hidden>
-        {LETTERS[file.status]}
+        {FILE_LETTERS[file.status]}
       </span>
       <span className="gr-path">
         <bdi>

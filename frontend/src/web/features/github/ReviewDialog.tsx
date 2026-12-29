@@ -1,30 +1,13 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { TriangleAlert } from 'lucide-react'
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type Dispatch,
-  type ReactNode,
-  type SetStateAction,
-} from 'react'
-import { toast } from 'sonner'
-import { useRpc } from '@/app/providers'
+import { useId, useRef, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
 import '@/i18n/en/webSetup'
-import { isSecondClick } from '@/lib/github/logic'
-import { checkWarning, refusalOf, type Refusal } from '@/lib/github/review-logic'
-import { noteDecided } from '@/lib/github/use-review'
-import { WORK_KEYS } from '@/lib/github/use-work'
+import { checkWarning } from '@/lib/github/review-logic'
+import type { Decision } from '@/lib/github/use-deciding'
+import { MAX_NOTE, useSendDecision } from '@/lib/github/use-send-decision'
 import { flagText, publicText, type FixText } from '@/lib/github/words'
-import type {
-  WorkChange,
-  WorkChangeApproveResult,
-  WorkChangeDiscardResult,
-  WorkChangeReviseResult,
-} from '@/lib/protocol/work_change.generated'
+import type { WorkChange } from '@/lib/protocol/work_change.generated'
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -37,22 +20,11 @@ import {
 import { Button } from '@/web/components/ui/button'
 import { Textarea } from '@/web/components/ui/input'
 import { Shown, spelled } from './marks'
-import { UNLOCK_COMMAND, useOwnerProof } from './use-unlock'
+import { UNLOCK_COMMAND } from './use-unlock'
 
-// The three decisions on a change, each asked once more before it is sent. A dialog
-// belongs to the version it was opened for and to no other: what is sent names that
-// one, its run, and for an approval its commit and its digest. The gateway takes a
-// decision only from a connection that proved it is the owner's, and only while the
-// version is what was read.
+// The confirmation of a decision, as the web console draws it. What it is about, what is
+// sent and when it is over is decided in `lib/github/use-send-decision.ts`.
 
-export type Decision = 'approve' | 'revise' | 'discard'
-
-/** What the gateway takes at most, counted as it counts. */
-export const MAX_NOTE = 4_000
-const lengthOf = (note: string) => [...note].length
-
-/** After this long without an answer the dialog can be left. */
-const PATIENCE_MS = 10_000
 /** As much of the digest as somebody compares by eye with the one a signature names. */
 const DIGEST_SHOWN = 12
 /** Files that are named in the confirmation; there can be a hundred. */
@@ -144,81 +116,22 @@ export function DecideDialog({
   onUnlock: () => void
   onCloseAutoFocus: (event: Event) => void
 }) {
-  const rpc = useRpc()
-  const queryClient = useQueryClient()
-  const { unproved, busy: commandRuns, refuse } = useOwnerProof()
-  const [busy, setBusy] = useState(false)
-  const [slow, setSlow] = useState(false)
-  const [refusal, setRefusal] = useState<Refusal | null>(null)
-  /** Closed while its request was on the way. */
-  const left = useRef(false)
+  const {
+    unproved,
+    commandRuns,
+    busy,
+    slow,
+    refusal,
+    ended,
+    stopped,
+    length,
+    tooLong,
+    empty,
+    decide,
+    leave,
+  } = useSendDecision({ decision, change, over, held, connected, note, onNote, onClose })
   const field = useRef<HTMLTextAreaElement>(null)
   const ids = { note: useId(), count: useId() }
-
-  const { ticketId, attempt } = change
-  const length = lengthOf(note)
-  const tooLong = decision === 'revise' && length > MAX_NOTE
-  const empty = decision === 'revise' && !note.trim()
-  const ended = !busy && (over || refusal?.over === true)
-  /** Why it cannot be sent now, though the version is still the one. */
-  let stopped: string | null = null
-  if (!busy && !connected) stopped = t('webGithub.decideOffline')
-  else if (!busy && held && decision !== 'discard') {
-    stopped = t('webGithub.decideHeld', { why: held.title, fix: held.fix })
-  }
-
-  useEffect(() => {
-    if (!busy) return
-    const timer = window.setTimeout(() => setSlow(true), PATIENCE_MS)
-    return () => window.clearTimeout(timer)
-  }, [busy])
-  const leave = () => {
-    left.current = true
-    onClose()
-  }
-
-  const send = async () => {
-    if (decision === 'approve') {
-      const { commit, approvalDigest } = change
-      const terms = { ticketId, attempt, commit, approvalDigest }
-      const answer = await rpc.call<WorkChangeApproveResult>('work.change.approve', terms)
-      noteDecided(queryClient, answer.change)
-    } else if (decision === 'discard') {
-      const which = { ticketId, attempt }
-      const answer = await rpc.call<WorkChangeDiscardResult>('work.change.discard', which)
-      noteDecided(queryClient, answer.change)
-    } else {
-      await rpc.call<WorkChangeReviseResult>('work.change.revise', { ticketId, attempt, note })
-      // Not what was typed since in another dialog, when this one was left.
-      onNote((now) => (now === note ? '' : now))
-      // The answer does not carry the change. A version that waited is void at once.
-      if (change.state === 'ready') {
-        noteDecided(queryClient, { ...change, state: 'superseded', approvalDigest: null })
-      }
-    }
-  }
-
-  const decide = async (event: { detail: number }) => {
-    if (busy || stopped || empty || tooLong || isSecondClick(event)) return
-    setBusy(true)
-    setSlow(false)
-    setRefusal(null)
-    try {
-      await send()
-      if (!left.current) onClose()
-    } catch (error) {
-      const refused = refusalOf(error)
-      if (left.current) toast.error(refused.text || t('webGithub.unlockTitle'))
-      else if (refused.unproved) refuse(refused.unproved.via)
-      else setRefusal(refused)
-      // Why changes are held is read with the state of GitHub work.
-      void queryClient.invalidateQueries({ queryKey: WORK_KEYS.source })
-    } finally {
-      setBusy(false)
-      void queryClient.invalidateQueries({ queryKey: WORK_KEYS.changes })
-      void queryClient.invalidateQueries({ queryKey: WORK_KEYS.tickets })
-    }
-  }
 
   let title: string
   let body: ReactNode

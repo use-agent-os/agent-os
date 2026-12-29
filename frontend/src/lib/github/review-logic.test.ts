@@ -10,14 +10,22 @@ import {
   commandLine,
   complete,
   duration,
+  failedWhy,
+  FILE_LETTERS,
+  fileStatusText,
   follows,
   holdOf,
   movedOn,
+  offersOf,
+  planText,
+  publicNow,
+  publicTexts,
   refusalOf,
   sameVersion,
   show,
   startsOpen,
 } from './review-logic'
+import { changeHoldText, ticketWhy } from './words'
 
 const kinds = (text: string) =>
   parsePatch(text).map(({ kind, text, old, new: now }) => [kind, text, old, now])
@@ -314,5 +322,147 @@ describe('a decision the gateway did not take', () => {
     const closed = Object.assign(new Error('Cancelled'), { name: 'SignCancelled' })
     expect(refusalOf(closed).text).toBe('Nothing was signed, so nothing was sent.')
     expect(refusalOf(new Error('Connection closed')).text).toContain('Connection closed')
+  })
+})
+
+const PULL = { number: 12, url: 'https://github.com/acme/site/pull/12' }
+
+describe('what approving does', () => {
+  it('is said for a new pull request and for one that is there', () => {
+    const now = { ahead: true, held: false }
+    expect(planText(change(), '#7', now)).toEqual({
+      title: 'What approving does',
+      lead: 'The gateway pushes this commit to a branch in helper-bot’s fork, opens a draft pull request from it, and answers in #7.',
+    })
+    expect(planText(change({ pull: PULL }), '#7', now).lead).toBe(
+      'The gateway pushes this commit to the branch of pull request #12, and answers in #7.',
+    )
+  })
+
+  it('promises nothing while changes are held, or while that is not known', () => {
+    for (const pull of [null, PULL]) {
+      const held = planText(change({ pull }), '#7', { ahead: true, held: true })
+      expect(held.title).toBe('What approving would do')
+      expect(held.lead).toMatch(/^It is off for now\. The gateway would push /)
+      const unknown = planText(change({ pull }), '#7', { ahead: true, held: null })
+      expect(unknown.lead).toBe('It is not known yet whether changes are held.')
+    }
+  })
+
+  it('is nothing once there is nothing to approve', () => {
+    for (const held of [true, false, null]) {
+      expect(planText(change(), '#7', { ahead: false, held })).toEqual({
+        title: 'Where it goes',
+        lead: null,
+      })
+    }
+  })
+
+  it('shows what hides in the name of the fork', () => {
+    const odd = { owner: `helper${String.fromCodePoint(0x202e)}`, repo: null, branch: 'b' }
+    const { lead } = planText(change({ head: odd }), '#7', { ahead: true, held: false })
+    expect(lead).toContain('helper[U+202E]’s fork')
+  })
+})
+
+describe('what is public', () => {
+  it('is said of the newest version, as the gateway has it now, and of no other', () => {
+    const one = change()
+    expect(publicNow(one, { current: true, newer: null })).toBe('Nothing of it is public.')
+    expect(publicNow(one, { current: false, newer: null })).toBeNull()
+    expect(publicNow(one, { current: true, newer: change({ attempt: 2 }) })).toBeNull()
+  })
+
+  it('is never nothing after an approval or a push', () => {
+    for (const extra of [{ approvedAt: 5 }, { pushedAt: 5 }, { approvedAt: 5, pushedAt: 6 }]) {
+      const said = publicNow(change(extra), { current: true, newer: null })
+      expect(said).toBeTruthy()
+      expect(said).not.toContain('Nothing')
+    }
+  })
+
+  it('will be every text for GitHub, word for word', () => {
+    const { kept, texts } = publicTexts(change(), '#7')
+    expect(kept).toBeNull()
+    expect(texts.map(({ name, text }) => [name, text])).toEqual([
+      ['Title of the pull request', 'Say which port'],
+      ['Text of the pull request', 'Requested in #7.\n\nThe README names the port now.'],
+      ['Answer in #7', 'The README names the port now.'],
+      ['Commit message', 'Say which port\n\nRequested in #7. Written by an AI agent.'],
+    ])
+  })
+
+  it('will not be the title and the text where a pull request is there and keeps its own', () => {
+    const { kept, texts } = publicTexts(change({ pull: PULL }), '#7')
+    expect(kept).toBe('Pull request #12 keeps the title and text it has.')
+    expect(texts.map(({ name }) => name)).toEqual(['Answer in #7', 'Commit message'])
+    // Once it is published, that pull request may be the one it opened.
+    const after = publicTexts(change({ pull: PULL, state: 'published' }), '#7')
+    expect(after.kept).toBeNull()
+    expect(after.texts).toHaveLength(4)
+  })
+})
+
+describe('the decisions that are offered', () => {
+  const held = changeHoldText('safe_mode')
+  const free = { ready: true, held: null, connected: true }
+
+  it('are three on a version that waits', () => {
+    expect(offersOf(change(), free)).toEqual({
+      approve: 'on',
+      revise: 'on',
+      discard: 'on',
+      why: null,
+    })
+  })
+
+  it('have no approval for a version without a digest', () => {
+    expect(offersOf(change({ approvalDigest: null }), free)).toEqual({
+      approve: 'off',
+      revise: 'on',
+      discard: 'on',
+      why: 'This version cannot be approved.',
+    })
+  })
+
+  it('are a discard alone while changes are held', () => {
+    const said = offersOf(change(), { ...free, held })
+    expect(said).toMatchObject({ approve: 'off', revise: 'off', discard: 'on' })
+    expect(said.why).toBe(`Held: ${held.title}. Discarding works.`)
+  })
+
+  it('are off while the gateway is away, whatever else is so', () => {
+    for (const more of [{}, { held }]) {
+      const said = offersOf(change(), { ...free, ...more, connected: false })
+      expect(said).toMatchObject({ approve: 'off', revise: 'off', discard: 'off' })
+      expect(said.why).toBe('The decisions are off until the connection is back.')
+    }
+  })
+
+  it('are another version alone where nothing waits for a decision', () => {
+    const over = change({ state: 'failed', approvalDigest: null })
+    const last = { ...free, ready: false }
+    expect(offersOf(over, last)).toEqual({ approve: null, revise: 'on', discard: null, why: null })
+    // Of a run that left nothing there is nothing to discard.
+    expect(offersOf(over, { ...last, held })).toEqual({
+      approve: null,
+      revise: 'off',
+      discard: null,
+      why: `Held: ${held.title}.`,
+    })
+  })
+})
+
+describe('words that differ for a change', () => {
+  it('do not give the time limit of a question for that of a change', () => {
+    expect(failedWhy('timed_out')).toBe('The run took too long and was cancelled')
+    expect(failedWhy('timed_out')).not.toBe(ticketWhy('timed_out').why)
+    expect(failedWhy('no_change')).toBe(ticketWhy('no_change').why)
+  })
+
+  it('name what became of a file, each in its own way', () => {
+    const states = ['added', 'modified', 'deleted', 'renamed'] as const
+    expect(states.map((state) => FILE_LETTERS[state]).join('')).toBe('AMDR')
+    expect(new Set(states.map(fileStatusText)).size).toBe(4)
   })
 })

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { unlockState, useOperatorStanding } from '@/lib/operator-standing'
-export { useOwnerProof } from '@/lib/github/owner-proof'
 import { useWantUnlock } from '@/lib/useWantUnlock'
 
 // Unlocking this browser, where the owner's proof (`lib/github/owner-proof.ts`) is missing.
