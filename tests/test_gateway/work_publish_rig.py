@@ -144,12 +144,14 @@ class Desk:
 
     # ── what people do ───────────────────────────────────────────────────────
 
-    async def ask(self, text: str = FORM, *, files: dict[str, str] | None = None) -> dict[str, Any]:
+    async def ask(
+        self, text: str = FORM, *, files: dict[str, str] | None = None, number: int = 7
+    ) -> dict[str, Any]:
         """Alice asks in the thread, and a run answers; the newest change."""
         if files is not None:
             self.turns = [(files, SAID)]
         login = self.hub.state["users"][str(self.hub.state["signed_in"])]["login"]
-        self.hub.say(7, ALICE, text.replace("@helper-bot", f"@{login}"))
+        self.hub.say(number, ALICE, text.replace("@helper-bot", f"@{login}"))
         await self.service.poll_once()
         await self.service.run_waiting()
         return await self.change()

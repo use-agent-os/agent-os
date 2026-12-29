@@ -917,6 +917,20 @@ async def test_a_pause_github_asks_for_holds_reads_and_posts_too(desk: Desk) -> 
     assert await desk.where() == DONE
 
 
+async def test_a_pause_holds_the_next_publication_of_the_same_round_too(desk: Desk) -> None:
+    for number in (7, 8):
+        await desk.ask(number=number)
+        await desk.approve()
+    desk.hub.calls.clear()
+    _answers(desk, "graphql", LIMIT, "GRAPHQL")
+    await desk.round()
+    assert [args for args, _stdin in desk.hub.calls if "graphql" in args] == [desk.hub.calls[1][0]]
+    desk.hub.before = lambda _args: None
+    await desk.settle()
+    assert len(_pulls(desk)) == 2 and len(desk.refs()) == 2
+    assert desk.sent().count("forks") == 1
+
+
 async def test_a_push_that_fails_is_tried_again(desk: Desk) -> None:
     await desk.ask()
     shown = await desk.approve()
@@ -1108,7 +1122,8 @@ async def test_a_hold_while_it_is_asked_puts_the_run_back(desk: Desk) -> None:
     desk.service.change_runs._settle = _held
     calls = len(desk.hub.calls)
     await desk.service.run_waiting()
-    assert (await desk.ticket())["stage"] == "queued" and len(desk.hub.calls) == calls
+    ticket = await desk.ticket()
+    assert (ticket["stage"], ticket["tries"]) == ("queued", 0) and len(desk.hub.calls) == calls
 
 
 # ── which fork ───────────────────────────────────────────────────────────────
