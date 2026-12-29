@@ -704,7 +704,8 @@ describe('a version that is not there to be decided on', () => {
       throw refused('UNAVAILABLE', { reason: 'not_kept' })
     })
     await open(work)
-    expect(notices()).toHaveTextContent('The gateway keeps its lines for at least 30 days.')
+    // True on the first day and after the last one.
+    expect(notices()).toHaveTextContent('deleted 30 days after the discard at the earliest')
     await waitFor(() =>
       expect(area('files')).toHaveTextContent('The gateway does not keep these lines any more.'),
     )

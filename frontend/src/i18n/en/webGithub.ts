@@ -498,7 +498,7 @@ export const webGithub = defineNamespace('webGithub', {
     'Publishing waits until changes are not held any more. If that takes more than 7 days from your approval, you decide again.',
   standPublished: 'It is in pull request',
   standDiscarded:
-    'Nothing more of it is published. The gateway keeps its lines for at least {days} days.',
+    'Nothing more of it is published. Its lines are deleted {days} days after the discard at the earliest.',
   standSuperseded: 'The version for that request can be opened here once it is ready.',
   standSupersededOver:
     'That request left no other version. You can ask for changes to this one again.',
