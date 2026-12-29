@@ -854,8 +854,9 @@ the steps and an example. The page cannot save the setup.
 - **Decisions**: every comment that was decided, the latest first. **Would
   accept** is marked "not run": nothing happened for that comment.
 - **Stop ticket** says what it does to a ticket in its present stage and asks
-  first. Later tickets in the thread start without its earlier comments and
-  replies. A browser that has not proved it is yours cannot stop one: the page
+  first. If no answer comes for ten seconds you can close the question; how it
+  ended is still told. Later tickets in the thread start without its earlier
+  comments and replies. A browser that has not proved it is yours cannot stop one: the page
   then offers the [unlock bar](#attention-inbox).
 
 ### Reviewing a change

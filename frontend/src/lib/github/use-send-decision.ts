@@ -15,6 +15,7 @@ import { useOwnerProof } from './owner-proof'
 import { refusalOf, type Refusal } from './review-logic'
 import type { Decision } from './use-deciding'
 import { noteDecided } from './use-review'
+import { useSlow } from './use-slow'
 import { WORK_KEYS } from './use-work'
 import type { FixText } from './words'
 
@@ -26,9 +27,6 @@ import type { FixText } from './words'
 /** What the gateway takes at most, counted as it counts. */
 export const MAX_NOTE = 4_000
 const lengthOf = (note: string) => [...note].length
-
-/** After this long without an answer the dialog can be left. */
-const PATIENCE_MS = 10_000
 
 /** What the dialog for one decision knows and does; the dialog itself only draws it. */
 export function useSendDecision({
@@ -58,7 +56,7 @@ export function useSendDecision({
   const queryClient = useQueryClient()
   const { unproved, busy: commandRuns, refuse } = useOwnerProof()
   const [busy, setBusy] = useState(false)
-  const [slow, setSlow] = useState(false)
+  const slow = useSlow(busy)
   const [refusal, setRefusal] = useState<Refusal | null>(null)
   /** Closed while its request was on the way. */
   const left = useRef(false)
@@ -74,11 +72,6 @@ export function useSendDecision({
     stopped = t('webGithub.decideHeld', { why: held.title, fix: held.fix })
   }
 
-  useEffect(() => {
-    if (!busy) return
-    const timer = window.setTimeout(() => setSlow(true), PATIENCE_MS)
-    return () => window.clearTimeout(timer)
-  }, [busy])
   // Taken off the screen is left as well: a link or a notification leads away at any
   // time, and what came of the request must still be told.
   useEffect(() => {
@@ -116,7 +109,6 @@ export function useSendDecision({
   const decide = async (event: { detail: number }) => {
     if (busy || ended || unproved || stopped || empty || tooLong || isSecondClick(event)) return
     setBusy(true)
-    setSlow(false)
     setRefusal(null)
     try {
       await send()
