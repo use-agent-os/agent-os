@@ -25,9 +25,12 @@ import contextvars
 import hashlib
 import json
 import re
+import shutil
 import time
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
@@ -1435,6 +1438,95 @@ async def _do_simple(
 
 
 # ---------------------------------------------------------------------------
+# Screenshot
+# ---------------------------------------------------------------------------
+
+#: Where screenshots go, under the session's workspace.
+_SCREENSHOT_DIR = "screenshots"
+_SCREENSHOT_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
+_SCREENSHOT_NOTE = (
+    "Saved in the workspace: the image tool can read it and publish_artifact can "
+    "send it to the user."
+)
+
+
+def _screenshot_target(suffix: str = ".png", stem: str = "") -> Path | None:
+    """Where in the session's workspace a screenshot goes; ``None`` with no workspace.
+
+    The engine writes into a directory of its own, on the host: a path
+    ``publish_artifact`` cannot send and, in a strict workspace, the ``image``
+    tool cannot read. In the workspace the image is a file like any other the
+    agent made.
+
+    Raises ``ToolError`` when this context may not write there.
+    """
+    from agentos.tools.builtin.filesystem import gate_confined_write
+
+    ctx = current_tool_context.get()
+    if ctx is None or not ctx.workspace_dir:
+        return None
+    root = Path(ctx.workspace_dir).expanduser().resolve(strict=False)
+    if not stem:
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+        stem = f"browser-{stamp}-{uuid.uuid4().hex[:6]}"
+    target = root / _SCREENSHOT_DIR / f"{stem}{suffix}"
+    gate_confined_write("browser", target, f"{_SCREENSHOT_DIR}/{target.name}")
+    return target
+
+
+def _keep_screenshot(source: Path, target: Path) -> int:
+    """Move the engine's image to *target*; its size in bytes."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(source), str(target))
+    return target.stat().st_size
+
+
+async def _do_screenshot(session_key: str) -> dict[str, Any]:
+    guard = await _private_page_guard(session_key)
+    if guard is not None:
+        return _failure(guard)
+    try:
+        # Asked before the page is captured: a context that may not write to
+        # its workspace gets no image at all, rather than one left on the host.
+        target = _screenshot_target()
+    except ToolError as exc:
+        return _failure(str(exc))
+    if not _pending_dialog(session_key):
+        await agent_browser.hide_mark(session_key)
+    result = await _run(session_key, "screenshot", [])
+    await _mark_tab(session_key)
+    if not result.get("success", False):
+        return _failure(str(result.get("error", "screenshot failed")))
+    data = _engine_data(result)
+    if target is None:
+        # No workspace to keep it in: the engine's own answer, as before.
+        return {"success": True, "action": "screenshot", "data": _wrap_json(data)}
+    written = data.get("path") if isinstance(data, Mapping) else None
+    source = Path(written) if isinstance(written, str) and written else None
+    if source is None or not await asyncio.to_thread(source.is_file):
+        return _failure("screenshot failed: the engine wrote no image")
+    suffix = source.suffix.lower()
+    if suffix in _SCREENSHOT_SUFFIXES and suffix != target.suffix:
+        try:
+            kept = _screenshot_target(suffix, target.stem)
+        except ToolError as exc:
+            return _failure(str(exc))
+        if kept is not None:
+            target = kept
+    try:
+        size = await asyncio.to_thread(_keep_screenshot, source, target)
+    except OSError as exc:
+        return _failure(f"screenshot failed: could not save the image in the workspace: {exc}")
+    return {
+        "success": True,
+        "action": "screenshot",
+        "path": f"{_SCREENSHOT_DIR}/{target.name}",
+        "size_bytes": size,
+        "note": _SCREENSHOT_NOTE,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Tabs
 # ---------------------------------------------------------------------------
 
@@ -1895,14 +1987,7 @@ async def _run_step(session_key: str, step: _Step, *, view: bool = True) -> dict
         if action == "reload":
             return await _do_reload(session_key)
         if action == "screenshot":
-            guard = await _private_page_guard(session_key)
-            if guard is not None:
-                return _failure(guard)
-            if not _pending_dialog(session_key):
-                await agent_browser.hide_mark(session_key)
-            shot = await _do_simple(session_key, "screenshot", "screenshot", [])
-            await _mark_tab(session_key)
-            return shot
+            return await _do_screenshot(session_key)
         if action == "tabs":
             return await _do_tabs(session_key)
         if action == "tab_new":
@@ -1967,6 +2052,8 @@ _STEP_OUTPUT_KEYS = (
     "dialog",
     "tab",
     "closed",
+    "path",
+    "size_bytes",
 )
 
 

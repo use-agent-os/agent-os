@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import zoneinfo
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from agentos.gateway.access import CONTROL_ONLY
 from agentos.gateway.agent_surface import AgentBinding
 from agentos.gateway.http_rpc import HTTP_RPC_METHODS
 from agentos.gateway.rpc import RpcHandlerError, get_dispatcher
-from agentos.gateway.rpc_usage import _handle_usage_daily
+from agentos.gateway.rpc_usage import _handle_usage_daily, _time_zone
 from agentos.gateway.websocket import CONCURRENT_READ_METHODS
 
 
@@ -100,6 +101,29 @@ async def test_an_unresolvable_zone_name_falls_back_to_the_callers_offset(
     )
     assert result["timeZone"] == "+07:00"
     assert [d["inputTokens"] for d in result["days"]] == [0, 10]
+
+
+def test_an_iana_zone_resolves_without_a_system_tz_database() -> None:
+    """The bundled `tzdata` dependency covers hosts with no system database.
+
+    An empty TZPATH simulates such a host: `zoneinfo` can then only resolve
+    names from the `tzdata` package. Without that dependency `_time_zone`
+    falls back to the caller's fixed offset (+01:00 here), which is an hour
+    off for the summer side of a range spanning a DST change (#4163 item 4).
+    """
+
+    original = zoneinfo.TZPATH
+    zoneinfo.reset_tzpath([])
+    ZoneInfo.clear_cache()
+    try:
+        tz, name = _time_zone("Europe/Berlin", 60)
+    finally:
+        zoneinfo.reset_tzpath(original)
+        ZoneInfo.clear_cache()
+
+    assert name == "Europe/Berlin"
+    assert datetime(2026, 1, 15, 12, tzinfo=tz).utcoffset() == timedelta(hours=1)
+    assert datetime(2026, 7, 15, 12, tzinfo=tz).utcoffset() == timedelta(hours=2)
 
 
 @pytest.mark.parametrize(
