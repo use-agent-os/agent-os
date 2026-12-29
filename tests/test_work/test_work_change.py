@@ -345,6 +345,14 @@ def _public(text: str) -> str:
         "[ci-skip]",
         "skip-checks: true",
         "***NO_CI***",
+        "<b>Fixes</b> #1",
+        "fixes <span class=x>#1</span>",
+        "fixes<br/>#1",
+        "fixes&nbsp;#1",
+        "fixes <https://github.com/acme/site/issues/1>",
+        "fixes ************ #1",
+        "fixes \uff031",
+        "\u4fee\u590dfixes #1",
     ],
 )
 def test_words_a_forge_acts_on_are_broken_in_a_pull_request(words: str) -> None:
@@ -353,7 +361,8 @@ def test_words_a_forge_acts_on_are_broken_in_a_pull_request(words: str) -> None:
     message = change.commit_message(f"Crash on start, {words}", 7)
     body = change.pull_body(f"Done. {words}", 7, None, clean=_public)
     acts = re.compile(
-        r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[\s:*]*(?:[\w/-]*#|gh-|https?:)"
+        r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?:<[^>h]*>|&nbsp;|[\s:*<])*"
+        r"(?:[\w/-]*[#\uff03]|gh-|https?:)"
         r"|\[(?:skip ci|ci skip|no ci|skip actions|ci-skip)\]|skip-checks:|no_ci",
         re.IGNORECASE,
     )
@@ -371,7 +380,9 @@ def test_words_a_forge_acts_on_are_broken_in_a_pull_request(words: str) -> None:
         "Fix the port",
         "It closes the window, see #1",
         "prefix #1",
+        "hotfix #1",
         "fixes 12 of them",
+        "fixes <b>it</b>, see #1",
         "[skipper] and [x]",
         "skip this",
         "[a link](https://example.invalid/skip)",
@@ -391,7 +402,22 @@ def test_a_summary_cannot_fold_away_what_the_gateway_says() -> None:
 
 
 @pytest.mark.parametrize(
-    "unit", ["fix.", "fix_", "fix-", "[skip ", "[", "closes a/", "no ", "fix *"]
+    "unit",
+    [
+        "fix.",
+        "fix_",
+        "fix-",
+        "[skip ",
+        "[",
+        "closes a/",
+        "no ",
+        "fix *",
+        "fix<b>",
+        "fix" + "<>" * 30,
+        "fix" + "<b " * 20,
+        "fix" + "&a;" * 20,
+        "fix" + " " * 60,
+    ],
 )
 def test_a_long_text_is_read_quickly(unit: str) -> None:
     start = time.process_time()

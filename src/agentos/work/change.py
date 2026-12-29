@@ -361,11 +361,14 @@ Clean = Callable[[str], str]
 
 
 _ZERO_WIDTH = "\u200b"
-#: ``fixes #12`` in a commit or a pull request closes that issue on a merge,
-#: also with markup between the two. The word is broken, not the reference.
+#: ``fixes #12`` in a commit or a pull request closes that issue on a merge. A
+#: tag, an entity or any mark may stand between the two. The word is broken, not
+#: the reference. ``(?>``: what stands between is read once, never a second way.
 _CLOSES = re.compile(
-    r"(?<![^\W_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
-    r"(?=[\W_]{0,10}(?:(?:[\w.-]{1,40}/[\w.-]{1,100})?\#\u200b?\d|gh-\d"
+    r"(?<![a-z])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
+    r"(?=(?>(?:</?[a-z][a-z0-9]{0,9}(?:\s[^<>\n]{0,60})?/?>|&\#?[a-z0-9]{1,8};"
+    r"|[^\w\#\uff03]|_){0,60})"
+    r"(?:(?:[\w.-]{1,40}/[\w.-]{1,100})?[\#\uff03]\u200b?\d|gh-\d"
     r"|(?:https?://)?(?:www\.)?github\.com/))",
     re.IGNORECASE,
 )

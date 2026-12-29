@@ -3,10 +3,10 @@
 The owner's decision, a finished run and a publication are each decided by one
 conditional statement that names the state and the ticket's stage it needs. The
 other steps follow from what happens to the ticket: a run that ended, a newer
-request, a stop. They and ``note_pushed`` name only the state they leave. A step
-and the ticket's own move are one transaction, so of two callers racing for a
-change one wins, and no crash leaves a change and its ticket telling different
-stories.
+request, a stop. They name only the state they leave. A step and the ticket's
+own move are one transaction, so of two callers racing for a change one wins,
+and no crash leaves a change and its ticket telling different stories.
+``note_pushed`` moves nothing: it puts on record what has happened already.
 
 ====================  ==========================  =============================
 State                 Next                        Ticket
@@ -237,15 +237,20 @@ class ChangeStore:
     async def note_pushed(
         self, ticket_id: str, attempt: int, *, head_repo: str, now_ms: int
     ) -> bool:
-        """The approved commit is public now, in the fork *head_repo*."""
+        """The commit is public now, in the fork *head_repo*; whether to go on publishing.
+
+        On record for every change that was approved once, as the push may have
+        overtaken a stop or an end of the approval. ``False`` then: publish no more.
+        """
         async with self._storage.transaction() as conn:
-            cur = await conn.execute(
+            row = await _change(conn, ticket_id, attempt)
+            await conn.execute(
                 "UPDATE work_changes SET pushed_at_ms = COALESCE(pushed_at_ms, ?), "
                 "head_repo = ?, updated_at_ms = ? "
-                "WHERE ticket_id = ? AND attempt = ? AND state = 'approved'",
+                "WHERE ticket_id = ? AND attempt = ? AND approved_at_ms IS NOT NULL",
                 (now_ms, head_repo, now_ms, ticket_id, attempt),
             )
-            return bool(cur.rowcount)
+            return bool(row["state"] == APPROVED)
 
     async def published(
         self,
@@ -281,7 +286,9 @@ class ChangeStore:
     ) -> str | None:
         """Publishing cannot work: the approval is void and the owner decides again.
 
-        Answers as :meth:`ready` does.
+        Without its digest the approval covers nothing any more. When and by whom
+        it was given stays: the commit may have been pushed. Answers as
+        :meth:`ready` does.
         """
         if reason not in PUBLISH_REFUSALS:
             raise ValueError("not a reason for a change that cannot be published")
@@ -296,8 +303,6 @@ class ChangeStore:
                 now_ms=now_ms,
                 state_reason=reason,
                 approved_digest=None,
-                approved_at_ms=None,
-                approved_by=None,
             ):
                 return None
             return await _wait_for_owner(conn, ticket_id, reason, now_ms)

@@ -404,10 +404,12 @@ export const CHANGE_STATE_WORDS: Record<WorkChange['state'], MessageKey> = {
 
 /**
  * Whether anything of a change is public. A pushed commit stays in the agent's fork,
- * also when no pull request came of it, so this never follows from the `state`.
+ * also when no pull request came of it, so this never follows from the `state`. Once a
+ * change was approved, only the note of a push is certain: none may just be missing.
  */
-export function publicText(change: Pick<WorkChange, 'pushedAt'>): string {
-  return t(change.pushedAt == null ? 'webGithub.changeNotPublic' : 'webGithub.changePublic')
+export function publicText(change: Pick<WorkChange, 'approvedAt' | 'pushedAt'>): string {
+  if (change.pushedAt != null) return t('webGithub.changePublic')
+  return t(change.approvedAt == null ? 'webGithub.changeNotPublic' : 'webGithub.changeMayBePublic')
 }
 
 /** How the check of a change ended, from the gateway's record of it. */

@@ -221,11 +221,15 @@ describe('the source', () => {
 })
 
 describe('whether something is public', () => {
-  it('is said from the time of the push alone', () => {
-    expect(publicText({ pushedAt: null })).toBe('Nothing of it is public.')
+  it('is certain once a push is noted, or nothing was ever approved', () => {
+    expect(publicText({ approvedAt: null, pushedAt: null })).toBe('Nothing of it is public.')
     expect(publicText({})).toBe('Nothing of it is public.')
-    expect(publicText({ pushedAt: T0 })).toMatch(
-      /^Its commit is public .* does not take it back\.$/,
+    for (const approvedAt of [T0, null])
+      expect(publicText({ approvedAt, pushedAt: T0 })).toMatch(
+        /^Its commit is public .* does not take it back\.$/,
+      )
+    expect(publicText({ approvedAt: T0, pushedAt: null })).toBe(
+      'It was approved, so its commit may be public in the agent’s fork already.',
     )
   })
 

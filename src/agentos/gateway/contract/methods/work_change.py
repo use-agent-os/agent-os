@@ -93,10 +93,12 @@ class WorkChange(WireModel):
     checks: WorkChangeChecks | None = None
     #: What ``work.change.approve`` needs. Null when there is nothing to approve.
     approvalDigest: str | None = None  # noqa: N815 - wire name
-    #: Epoch milliseconds, as every time here.
+    #: Epoch milliseconds, as every time here. The last approval, also when the
+    #: change was stopped or could not be published after it.
     approvedAt: int | None = None  # noqa: N815 - wire name
     #: The commit is public in the agent account's fork since then, whatever
-    #: became of the change afterwards. Null: nothing of it is public.
+    #: became of the change afterwards. Null with an ``approvedAt``: it may be
+    #: public already. Null without one: nothing of it is.
     pushedAt: int | None = None  # noqa: N815 - wire name
     createdAt: int  # noqa: N815 - wire name
     updatedAt: int  # noqa: N815 - wire name

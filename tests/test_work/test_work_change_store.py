@@ -467,6 +467,22 @@ async def test_a_decision_needs_a_change_that_waits_for_it(desk: Desk, state: st
     assert await desk.stands() == before
 
 
+async def test_a_note_waits_until_a_reply_that_is_due_is_posted(desk: Desk) -> None:
+    changes = await desk.to("failed")
+    await desk.say("@helper-bot why?")
+    await desk.claim()
+    await desk.store.save_answer("t1", 2, "because", now_ms=40)
+    assert await _refused(changes.revise("t1", 1, "try again", now_ms=41)) == (
+        "not_ready",
+        "failed",
+    )
+    assert await desk.stands() == ("replying", None, "failed")
+    reply = {"body": "because", "url": "u", "posted_at_ms": 42}
+    assert await desk.store.record_reply("t1", 2, **reply, now_ms=42)
+    await changes.revise("t1", 1, "try again", now_ms=43)
+    assert await desk.stands() == ("queued", None, "failed")
+
+
 @pytest.mark.parametrize("state", ["discarded", "published"])
 async def test_a_note_does_not_reopen_what_was_decided(desk: Desk, state: str) -> None:
     changes = await desk.to(state)
@@ -572,6 +588,22 @@ async def test_the_next_version_goes_on_from_the_newest_since_the_last_discard(
         assert await desk.changes.start_point("t1") == (commit, None)
 
 
+async def test_the_last_discard_counts_and_a_failed_run_is_none(desk: Desk) -> None:
+    await desk.say()
+    await desk.write(1)
+    await desk.changes.discard("t1", 1, now_ms=60)
+    await desk.say()
+    second = await desk.write(2)
+    await desk.changes.revise("t1", 2, "shorter", now_ms=61)
+    await desk.claim()
+    await desk.store.fail_run("t1", 3, "timed_out", now_ms=62)
+    assert await desk.changes.start_point("t1") == (second, None)
+    await desk.changes.revise("t1", 3, "try again", now_ms=63)
+    await desk.write(4)
+    await desk.changes.discard("t1", 4, now_ms=64)
+    assert await desk.changes.start_point("t1") == (None, None)
+
+
 async def test_a_discard_drops_the_versions_it_had_replaced(desk: Desk) -> None:
     """Version 1 was sent back with a note and version 2 discarded: neither is a start."""
     await desk.say()
@@ -609,6 +641,62 @@ async def test_a_pushed_version_that_was_discarded_is_the_parent_and_not_the_sta
     assert await desk.changes.start_point("t1") == (None, pushed)
 
 
+OVERTAKEN = {
+    "nothing": "approved",
+    "the owner stops the ticket": "discarded",
+    "a start with another agent": "discarded",
+    "publishing is given up": "ready",
+    "given up, and discarded": "discarded",
+    "given up, and another version asked for": "superseded",
+}
+
+
+@pytest.mark.parametrize("between", list(OVERTAKEN))
+async def test_a_push_is_on_record_whatever_came_between_it_and_its_note(
+    desk: Desk, between: str
+) -> None:
+    """git has pushed the approved commit. Before that is noted, something else happens."""
+    changes = await desk.to("approved")
+    if "stops" in between:
+        assert await desk.store.stop("t1", by="operator", now_ms=70)
+    if "another agent" in between:
+        assert await desk.store.retire(agent_id="other", repo="acme/site", now_ms=70)
+    if "given up" in between:
+        await changes.refuse_publish("t1", 1, "publish_not_done", now_ms=70)
+    if "discarded" in between:
+        assert await changes.discard("t1", 1, now_ms=71)
+    if "asked for" in between:
+        await changes.revise("t1", 1, "shorter", now_ms=71)
+    before = await changes.get("t1")
+    assert (before["state"], before["approved_at_ms"]) == (OVERTAKEN[between], 60)
+
+    # Only an approval that still holds lets the publisher go on.
+    noted = await changes.note_pushed("t1", 1, head_repo="site", now_ms=80)
+    assert noted is (between == "nothing")
+    told = {"pushed_at_ms": 80, "head_repo": "site", "updated_at_ms": 80}
+    assert await changes.get("t1") == {**before, **told}
+    # The next version goes on top of what is public.
+    assert (await changes.start_point("t1"))[1] == "c" * 40
+
+
+async def test_a_stop_after_the_note_keeps_the_time_of_the_push(desk: Desk) -> None:
+    changes = await desk.to("approved")
+    assert await changes.note_pushed("t1", 1, head_repo="site", now_ms=65)
+    await desk.store.stop("t1", by="operator", now_ms=70)
+    assert not await changes.note_pushed("t1", 1, head_repo="site", now_ms=80)
+    row = await changes.get("t1")
+    assert (row["state"], row["pushed_at_ms"]) == ("discarded", 65)
+
+
+@pytest.mark.parametrize("state", ["writing", "ready", "failed", "superseded", "discarded"])
+async def test_a_change_nobody_approved_is_never_marked_as_pushed(desk: Desk, state: str) -> None:
+    changes = await desk.to(state)
+    before = await changes.get("t1")
+    assert not await changes.note_pushed("t1", 1, head_repo="site", now_ms=80)
+    assert await changes.get("t1") == before
+    assert (await changes.start_point("t1"))[1] is None
+
+
 @pytest.mark.parametrize("meanwhile", [None, "@helper-bot change: and the host"])
 async def test_a_change_that_cannot_be_published_needs_a_new_approval(
     desk: Desk, meanwhile: str | None
@@ -621,8 +709,8 @@ async def test_a_change_that_cannot_be_published_needs_a_new_approval(
         await changes.refuse_publish("t1", 1, "whatever git said", now_ms=70)
     await changes.refuse_publish("t1", 1, "publish_branch_moved", now_ms=70)
     row = await changes.get("t1")
-    assert (row["approved_digest"], row["approved_at_ms"], row["approved_by"]) == (None,) * 3
-    assert not await changes.note_pushed("t1", 1, head_repo="site", now_ms=71)
+    # Void without its digest. That there was one stays: the push may have worked.
+    assert (row["approved_digest"], row["approved_at_ms"], row["pushed_at_ms"]) == (None, 60, None)
     assert not await changes.published("t1", 1, **PULL, reply="link", now_ms=71)
     assert await changes.refuse_publish("t1", 1, "publish_refused", now_ms=71) is None
     if meanwhile:

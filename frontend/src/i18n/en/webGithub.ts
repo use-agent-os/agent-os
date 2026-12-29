@@ -174,7 +174,7 @@ export const webGithub = defineNamespace('webGithub', {
   changeGitNotFoundFix: 'Install git on the gateway’s machine, on the PATH the gateway runs with.',
   changeRepository: 'The config names another repository than the one of this ticket',
   changeRepositoryFix:
-    'You can discard the change. Everything else needs its own repository back in the setting.',
+    'Nothing more is written or published for this ticket until the setting names its repository again. A change that is ready can still be discarded, and the ticket stopped.',
   changeCannotConfine: 'This machine cannot close the check off from the rest of it',
   changeCannotConfineFix: 'It needs Linux with bubblewrap (bwrap) installed and allowed to run.',
 
@@ -388,6 +388,7 @@ export const webGithub = defineNamespace('webGithub', {
   changeSuperseded: 'Replaced by a newer request',
   changeFailed: 'Not finished',
   changeNotPublic: 'Nothing of it is public.',
+  changeMayBePublic: 'It was approved, so its commit may be public in the agent’s fork already.',
   changePublic:
     'Its commit is public in the agent’s fork. Discarding the change or asking for another version does not take it back.',
   checkPassed: 'Passed',
