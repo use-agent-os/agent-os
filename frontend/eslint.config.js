@@ -113,6 +113,43 @@ const WEB_BOUNDARY = {
   ],
 }
 
+// Everything beside src/web is shared with the desktop app, which must not load the
+// web console. Its own rule (desktop/eslint.config.js) sees what it imports itself,
+// not what a shared file would bring in with it.
+const NO_WEB = {
+  regex: '^(@/|(\\.\\./)+)web(/|$)',
+  message:
+    'src/web is the web console, and this file is shared with the desktop app. Move what both need out of it.',
+}
+/** `import('…')` and `vi.mock('…')` of the same, which the rule for imports does not see. */
+const NO_WEB_LOAD = {
+  selector: [
+    ':matches(ImportExpression, CallExpression[callee.object.name="vi"])',
+    '> Literal[value=/^(@\\x2F|(\\.\\.\\x2F)+)web(\\x2F|$)/]',
+  ].join(' '),
+  message: NO_WEB.message,
+}
+/** The test helpers that import the web console. No other file outside src/web does. */
+const WEB_TEST_HELPERS = [
+  'src/test/render-web.tsx',
+  'src/test/web-chat.tsx',
+  'src/test/web-shell.tsx',
+]
+/** What the logic in src/lib does without, so that both apps can use it as it is. */
+const LIB_BOUNDARY = [
+  NO_WEB,
+  {
+    regex: '^react-router(-dom)?(/|$)',
+    message:
+      'Each app has its own router and its own copy of it. Take what the address says as an argument.',
+  },
+  { regex: '\\.css$', message: 'Each app styles the shared markup in its own stylesheets.' },
+  {
+    regex: '(^@/|/)test/(render-web|web-(chat|change|github|shell))$',
+    message: 'This helper loads the web console. Use fake-rpc, github-work or github-change.',
+  },
+]
+
 export default tseslint.config(
   // Written by scripts/protocol_schema.py; tsc still checks them, and only the
   // Python emitter could fix what a lint rule found there.
@@ -131,12 +168,28 @@ export default tseslint.config(
     ignores: ['**/*.test.{ts,tsx}'],
     // no-restricted-syntax is replaced, not merged, by a later config that also
     // sets it — so the migrated-view block below repeats this entry.
-    rules: { 'no-restricted-syntax': ['error', NO_MODULE_SCOPE_T] },
+    rules: { 'no-restricted-syntax': ['error', NO_MODULE_SCOPE_T, NO_WEB_LOAD] },
   },
   {
     files: I18N_MIGRATED,
     ignores: ['**/*.test.{ts,tsx}'],
-    rules: { 'no-restricted-syntax': ['error', NO_MODULE_SCOPE_T, ...NO_HARDCODED_COPY] },
+    rules: {
+      'no-restricted-syntax': ['error', NO_MODULE_SCOPE_T, NO_WEB_LOAD, ...NO_HARDCODED_COPY],
+    },
+  },
+  {
+    files: ['src/**/*.test.{ts,tsx}'],
+    ignores: ['src/web/**'],
+    rules: { 'no-restricted-syntax': ['error', NO_WEB_LOAD] },
+  },
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/web/**', ...WEB_TEST_HELPERS],
+    rules: { 'no-restricted-imports': ['error', { patterns: [NO_WEB] }] },
+  },
+  {
+    files: ['src/lib/**/*.{ts,tsx}'],
+    rules: { 'no-restricted-imports': ['error', { patterns: LIB_BOUNDARY }] },
   },
   {
     files: ['src/web/**/*.{ts,tsx}'],
