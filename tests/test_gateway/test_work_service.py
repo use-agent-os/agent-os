@@ -1010,7 +1010,8 @@ async def test_start_continues_what_the_last_process_left(
     async def _gone(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("the process ended here")
 
-    broken = (first.service.engine, "stage_reply") if left != "running" else (first.runtime, "enqueue")
+    engine, runtime = first.service.engine, first.runtime
+    broken = (engine, "stage_reply") if left != "running" else (runtime, "enqueue")
     monkeypatch.setattr(*broken, _gone)
     await first.service.run_waiting()
     assert (await first.tickets())[0]["stage"] == ("replying" if left != "running" else "running")
