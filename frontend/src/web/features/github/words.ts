@@ -1,5 +1,6 @@
 import { t, type MessageKey } from '@/i18n'
 import '@/i18n/en/webGithub'
+import { hasReadyChange } from '@/lib/attention-inbox'
 import type { ActivityState } from '@/views/activity/StatusGlyph'
 import type { WorkEvent, WorkTicket } from '@/lib/protocol/work.generated'
 import type { WorkChange, WorkChangeChecks } from '@/lib/protocol/work_change.generated'
@@ -516,6 +517,18 @@ export function ticketWhy(reason: string | null | undefined): TicketNote {
     todo: null,
     next: t('webGithub.nextSession'),
   }
+}
+
+/**
+ * Why a ticket waits for the owner, in one line of a list with other things that wait. A
+ * change that is ready comes first, also when an earlier approval of it came to nothing.
+ */
+export function waitingText(ticket: WorkTicket): string {
+  const { stageReason } = ticket
+  const { why } = ticketWhy(stageReason)
+  if (!hasReadyChange(ticket)) return why
+  const ready = t('webGithub.waitingChange')
+  return stageReason && stageReason !== 'change_ready' ? `${ready} · ${why}` : ready
 }
 
 export function decisionText(decision: string): string {

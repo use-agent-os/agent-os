@@ -1,10 +1,11 @@
 /**
  * React side of the attention inbox: reads the approval monitor's store, the
  * pending questions, the gateway's unread activity (ended children, failed or
- * held-back scheduled runs), channel pairing requests, the runtime signals,
- * MCP servers waiting for a sign-in and the session-scoped dismissals, and
- * memoises the merged list. Shared by the web inbox view, the web nav
- * badge, the truth badge and the desktop's attention panel.
+ * held-back scheduled runs), channel pairing requests, GitHub tickets that need
+ * the owner, the runtime signals, MCP servers waiting for a sign-in and the
+ * session-scoped dismissals, and memoises the merged list. Shared by the web
+ * inbox view, the web nav badge, the truth badge and the desktop's attention
+ * panel.
  *
  * Each input is a store, and the list is recomputed when one changes:
  * approvals are sourced from the approvals store (`useApprovals`) and refresh
@@ -32,6 +33,7 @@ import {
 } from '@/lib/runtime-issues'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { useTradeApprovals } from '@/lib/trade-approvals'
+import { useWaitingTickets } from '@/lib/waiting-tickets'
 
 export interface AttentionHost extends IssueHost {
   /** A failed update the host tracks itself (the desktop's engine updater). */
@@ -41,6 +43,8 @@ export interface AttentionHost extends IssueHost {
 export interface AttentionInbox {
   items: AttentionItem[]
   count: number
+  /** The gateway has more GitHub tickets than it lists: *count* is "at least". */
+  more: boolean
   issues: RuntimeIssue[]
 }
 
@@ -85,6 +89,7 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
   const hidden = useActivityInbox((s) => s.hidden)
   const pairingItems = usePairingRequests((s) => s.items)
   const pairingHidden = usePairingRequests((s) => s.hidden)
+  const { tickets, more } = useWaitingTickets()
   return useMemo(() => {
     const activity = readableActivity({ items: activityItems, hidden })
     const pairings = waitingPairingRequests({ items: pairingItems, hidden: pairingHidden })
@@ -97,8 +102,9 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
       trades,
       activity,
       pairings,
+      tickets,
     })
-    return { items, count: attentionCount(items), issues }
+    return { items, count: attentionCount(items), more, issues }
   }, [
     approvals,
     questions,
@@ -110,5 +116,7 @@ export function useAttentionInbox(host?: AttentionHost): AttentionInbox {
     hidden,
     pairingItems,
     pairingHidden,
+    tickets,
+    more,
   ])
 }

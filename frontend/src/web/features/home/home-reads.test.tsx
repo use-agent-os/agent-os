@@ -16,6 +16,7 @@ import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { RpcError } from '@/lib/ws-rpc'
 import { TooltipProvider } from '@/web/components/ui/tooltip'
 import { FakeRpc } from '@/test/fake-rpc'
+import { FakeWork, move, ticket } from '@/test/web-github'
 import { NOW, resetShellState, shellRpc } from '@/test/web-shell'
 import { mandate, tradeApproval } from '@/test/web-trading'
 import { webRoutes } from '@/web/app/WebApp'
@@ -53,6 +54,13 @@ const later = () => {
 
 const refused = (code: string) => Object.assign(new RpcError(code), { code })
 const approval = { id: 'a1', namespace: 'exec', toolName: 'shell', command: 'git push' }
+
+/** Ticket 7, with a change that waits for the owner. */
+const READY = ticket(7, {
+  stage: 'needs_you',
+  stageReason: 'change_ready',
+  change: { attempt: 1, state: 'ready' },
+})
 
 /** Each source: how to answer it, and one item of it with the text its row shows. */
 const SOURCES: Record<
@@ -147,6 +155,12 @@ const SOURCES: Record<
     }),
     row: /Sign in to linear/,
   },
+  github: {
+    answer: (fn) => rpc.handle('work.tickets', fn),
+    empty: { tickets: [], nextCursor: null },
+    one: () => ({ tickets: [READY], nextCursor: null }),
+    row: /Question 7/,
+  },
 }
 
 const answerWith = (source: AttentionSource, value: unknown) => SOURCES[source].answer(() => value)
@@ -215,6 +229,7 @@ beforeAll(async () => {
     import('@/lib/pairing-sync'),
     import('@/lib/activity-sync'),
     import('@/lib/mcp-sign-in'),
+    import('@/lib/waiting-tickets-sync'),
   ])
 }, 60_000)
 
@@ -277,7 +292,7 @@ describe('Home says "All clear" once every source has answered', () => {
   }, 15_000)
 
   it('counts a list the gateway does not offer, or trading being off, as answered', async () => {
-    for (const s of ['questions', 'activity', 'pairing', 'setup', 'mcp'] as const) {
+    for (const s of ['questions', 'activity', 'pairing', 'setup', 'mcp', 'github'] as const) {
       SOURCES[s].answer(() => Promise.reject(refused('METHOD_NOT_FOUND')))
     }
     SOURCES.trades.answer(() => Promise.reject(refused('trading.disabled')))
@@ -288,7 +303,7 @@ describe('Home says "All clear" once every source has answered', () => {
 
   it('does not wait for lists the hello leaves out', async () => {
     rpc.methods = ['doctor.status', 'sessions.questions', 'activity.inbox']
-    for (const s of ['pairing', 'mcp'] as const) {
+    for (const s of ['pairing', 'mcp', 'github'] as const) {
       SOURCES[s].answer(() => Promise.reject(refused('METHOD_NOT_FOUND')))
     }
     open()
@@ -398,6 +413,251 @@ describe('Home waits for each source', () => {
     expect(await says('Checking what needs you…')).toBeInTheDocument()
     expect(screen.queryByText(CLEAR)).toBeNull()
   }, 15_000)
+})
+
+describe('Home and the GitHub tickets that need the owner', () => {
+  /** The gateway's side: `work.tickets` as the real store answers it. */
+  const gateway = (...tickets: FakeWork['tickets']) => {
+    const work = new FakeWork()
+    work.tickets = tickets
+    SOURCES.github.answer(() => work.rpc.call('work.tickets', rpc.callsTo('work.tickets').at(-1)))
+    return work
+  }
+  const reads = () => rpc.callsTo('work.tickets').length
+  const changed = (...reasons: string[]) =>
+    act(async () => rpc.emit('work.changed', reasons.length ? { reasons } : {}))
+  const row = async (name: RegExp) => within(await region()).findByRole('link', { name })
+  const shown = async () =>
+    within(await region())
+      .getAllByRole('link')
+      .filter((link) => link.closest('li'))
+      .map((link) => link.getAttribute('href'))
+
+  it('names the change that is ready and leads to its review', async () => {
+    gateway(READY)
+    open()
+    await up()
+    const link = await row(/acme\/site#7 Question 7/)
+    expect(link).toHaveTextContent('Change ready for review')
+    expect(link).toHaveAttribute('href', '/github?review=t7')
+    expect(screen.getByText('1 waiting')).toBeInTheDocument()
+    expect(rpc.callsTo('work.tickets')).toEqual([{ stage: 'needs_you', limit: 100 }])
+    // Nothing else of GitHub work is asked for here.
+    expect(rpc.calls.map((call) => call.method).filter((m) => m.startsWith('work.'))).toEqual([
+      'work.tickets',
+    ])
+  }, 15_000)
+
+  it('leads any other ticket to itself, says why it waits, and nothing about changes', async () => {
+    gateway(ticket(5, { stage: 'needs_you', stageReason: 'timed_out', change: null }))
+    open()
+    await up()
+    const link = await row(/acme\/site#5 Question 5/)
+    expect(link).toHaveTextContent('The run was not done after 10 minutes and was cancelled')
+    expect(link).toHaveAttribute('href', '/github?ticket=t5')
+    expect(within(await region()).queryByText(/change/i)).toBeNull()
+  }, 15_000)
+
+  it('lists the changes first, then the longest wait, one entry for each ticket', async () => {
+    const waits = { stage: 'needs_you', stageReason: 'run_failed' } as const
+    gateway(ticket(3, waits), ticket(1, waits), READY, ticket(2, { stage: 'running' }))
+    open()
+    await up()
+    await row(/#7/)
+    expect(await shown()).toEqual(['/github?review=t7', '/github?ticket=t1', '/github?ticket=t3'])
+    expect(screen.getByText('3 waiting')).toBeInTheDocument()
+  }, 15_000)
+
+  it('shows a ticket that starts to wait, and lets it go, without a reload', async () => {
+    const asked = ticket(7, { stage: 'running' })
+    const work = gateway(asked)
+    open()
+    await up()
+    expect(await says('All clear')).toBeInTheDocument()
+    Object.assign(asked, { ...READY, updatedAt: asked.updatedAt + 1000 })
+    await changed('changes', 'tickets')
+    expect(await row(/acme\/site#7/)).toHaveAttribute('href', '/github?review=t7')
+    expect(screen.queryByText(CLEAR)).toBeNull()
+
+    // Decided, here or anywhere else.
+    move(work.tickets[0]!, 'answered', { change: { attempt: 1, state: 'discarded' } })
+    await changed('changes', 'events', 'tickets')
+    expect(await says('All clear')).toBeInTheDocument()
+    expect(reads()).toBe(3)
+  }, 15_000)
+
+  it('reads only when tickets or changes are named, or nothing is, and never on a clock', async () => {
+    gateway(READY)
+    open()
+    await up()
+    await row(/#7/)
+    await changed('source')
+    await changed('events')
+    expect(reads()).toBe(1)
+    await changed('changes')
+    await changed('tickets')
+    await changed()
+    await waitFor(() => expect(reads()).toBe(4))
+    vi.useFakeTimers()
+    try {
+      await act(async () => vi.advanceTimersByTimeAsync(10 * 60_000))
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(reads()).toBe(4)
+  }, 15_000)
+
+  it('reads once more for what changed while a read was on its way', async () => {
+    const read = later()
+    SOURCES.github.answer(read.answer)
+    open()
+    await up()
+    await othersRead('github')
+    await changed('tickets')
+    await changed('changes')
+    expect(reads()).toBe(1)
+    answerWith('github', SOURCES.github.empty)
+    // The first answer is from before the ticket was dealt with.
+    await read.land(SOURCES.github.one())
+    expect(await says('All clear')).toBeInTheDocument()
+    expect(reads()).toBe(2)
+  }, 15_000)
+
+  it.each(['METHOD_NOT_FOUND', 'UNAVAILABLE', 'work.operator_required'])(
+    'takes %s for a list that is not offered, and drops what it had',
+    async (code) => {
+      gateway(READY)
+      open()
+      await up()
+      await row(/#7/)
+      await drop()
+      SOURCES.github.answer(() => Promise.reject(refused(code)))
+      await up()
+      expect(await says('All clear')).toBeInTheDocument()
+    },
+    15_000,
+  )
+
+  it('does not take a gateway too busy to answer for one without tickets', async () => {
+    const busy = Object.assign(refused('UNAVAILABLE'), {
+      details: { code: 'REQUEST_START_TIMEOUT', method: 'work.tickets' },
+    })
+    SOURCES.github.answer(() => Promise.reject(busy))
+    open()
+    await up()
+    await othersRead()
+    expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+  }, 15_000)
+
+  it('does not take an answer without a list for an empty one', async () => {
+    answerWith('github', {})
+    open()
+    await up()
+    await othersRead()
+    expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
+  }, 15_000)
+
+  it('keeps the ticket when a later read fails, and says the list may be short', async () => {
+    gateway(READY)
+    open()
+    await up()
+    await row(/#7/)
+    SOURCES.github.answer(() => Promise.reject(new Error('down')))
+    await changed('tickets')
+    expect(await says(/Part of the Inbox could not be read/)).toBeInTheDocument()
+    expect(await row(/#7/)).toBeInTheDocument()
+  }, 15_000)
+
+  it('a ticket that came while the socket was down is never "all clear"', async () => {
+    const asked = ticket(7, { stage: 'running' })
+    const work = gateway(asked)
+    open()
+    await up()
+    expect(await says('All clear')).toBeInTheDocument()
+    await drop()
+    const read = later()
+    SOURCES.github.answer(read.answer)
+    Object.assign(asked, READY)
+    await up()
+    await othersRead('github')
+    expect(await says('Checking what needs you…')).toBeInTheDocument()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+    await read.land({ tickets: work.tickets, nextCursor: null })
+    expect(await row(/#7/)).toBeInTheDocument()
+  }, 15_000)
+
+  it('says "at least" wherever a number would be too small', async () => {
+    const many = Array.from({ length: 130 }, (_, i) =>
+      ticket(i + 1, { stage: 'needs_you', stageReason: 'run_failed' }),
+    )
+    const work = gateway(...many)
+    answerWith('questions', SOURCES.questions.one())
+    open()
+    await up()
+    await row(/Which branch/)
+    const needs = await region()
+    expect(screen.getByText('At least 101 waiting')).toBeInTheDocument()
+    expect(
+      within(needs).getByRole('heading', { name: 'Waiting on you at least 101' }),
+    ).toBeVisible()
+    expect(within(needs).getByText('At least 96 more waiting')).toBeInTheDocument()
+    expect(
+      within(needs).getByRole('link', { name: 'Open Inbox at least 101 items' }),
+    ).toHaveTextContent('101+')
+    expect(
+      screen.getByRole('link', { name: 'Inbox, at least 101 items need attention' }),
+    ).toHaveTextContent('99+')
+
+    // One page holds them all: the number is exact again.
+    for (const one of many.slice(3)) move(one, 'answered')
+    expect(work.tickets.filter((one) => one.stage === 'needs_you')).toHaveLength(3)
+    await changed('tickets')
+    expect(await screen.findByText('4 waiting')).toBeInTheDocument()
+    expect(
+      within(await region()).getByRole('link', { name: 'Open Inbox 4 items' }),
+    ).toBeInTheDocument()
+  }, 15_000)
+
+  it('shows a hostile title as one line of text with its hidden characters marked', async () => {
+    const bidi = String.fromCodePoint(0x202e)
+    const title = `<img src=x onerror=alert(1)>${bidi}gnp.exe\n[x](https://evil.example)`
+    gateway({ ...READY, title })
+    open()
+    await up()
+    const link = await row(/onerror/)
+    expect(link).toHaveTextContent('<img src=x onerror=alert(1)>U+202Egnp.exeLF[x](https://evil')
+    expect(link.querySelector('img')).toBeNull()
+    expect([...link.querySelectorAll('.gr-mark')].map((mark) => mark.textContent)).toEqual([
+      'U+202E',
+      'LF',
+    ])
+    expect(document.body.innerHTML).not.toContain(bidi)
+    expect(within(link).getByTitle(/\[U\+202E\]gnp\.exe\[LF\]/)).toBeInTheDocument()
+    expect(link).toHaveAttribute('href', '/github?review=t7')
+  }, 15_000)
+
+  it('is opened with the keyboard, and the page goes on at that ticket', async () => {
+    const user = userEvent.setup()
+    const work = gateway(ticket(5, { stage: 'needs_you', stageReason: 'run_failed' }))
+    for (const method of ['work.status', 'work.events']) {
+      rpc.handle(method, (params: Record<string, unknown>) => work.rpc.call(method, params))
+    }
+    rpc.handle('work.tickets', (params: Record<string, unknown>) =>
+      work.rpc.call('work.tickets', params),
+    )
+    open()
+    await up()
+    const link = await row(/#5/)
+    await othersRead()
+    while (document.activeElement !== link) {
+      await user.tab()
+      expect(document.activeElement).not.toBe(document.body)
+    }
+    await user.keyboard('{Enter}')
+    const opened = await screen.findByRole('button', { name: /Question 5/, expanded: true })
+    await waitFor(() => expect(opened).toHaveFocus())
+  }, 20_000)
 })
 
 describe('Home names what it could not load', () => {

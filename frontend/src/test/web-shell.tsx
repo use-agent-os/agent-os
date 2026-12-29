@@ -4,6 +4,7 @@ import { useActivityInbox } from '@/lib/activity-inbox'
 import { ATTENTION_SOURCES, noteRead } from '@/lib/attention-reads'
 import { usePairingRequests } from '@/lib/pairing-requests'
 import { useMcpSignIn } from '@/lib/runtime-issues'
+import { NO_TICKETS, useWaitingTickets } from '@/lib/waiting-tickets'
 import { useApprovals } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { webRoutes } from '@/web/app/WebApp'
@@ -60,6 +61,7 @@ export function resetShellState(): void {
   useActivityInbox.getState().reset()
   usePairingRequests.getState().reset()
   useMcpSignIn.getState().set([])
+  useWaitingTickets.setState(NO_TICKETS)
   useProvisionalSessions.setState({ rows: [] })
   useConnection.getState().setState('connected')
   // No providers here, so nothing reads the inbox: its stores hold what a test

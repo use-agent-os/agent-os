@@ -5,6 +5,7 @@ import type { PendingQuestion } from './pending-questions'
 import type { RuntimeIssue } from './runtime-issues'
 import type { Approval } from '@/services/approval-monitor'
 import { makeProposal } from '@/test/setup-proposals'
+import { ticket } from '@/test/web-github'
 
 const approval = (
   id: string,
@@ -44,6 +45,54 @@ const issue = (id: string, severity: 'error' | 'warn'): RuntimeIssue => ({
   surface: null,
   fixSteps: [],
   actions: [],
+})
+
+describe('GitHub tickets that need the owner', () => {
+  const waits = (number: number, updatedAt: number, ready = false) =>
+    ticket(number, {
+      stage: 'needs_you',
+      updatedAt,
+      change: ready ? { attempt: 1, state: 'ready' } : null,
+    })
+
+  it('stand after questions and before finished work, a ready change first, then the longest wait', () => {
+    const items = buildAttentionItems({
+      approvals: [approval('a1', 's1')],
+      questions: [question('s2')],
+      issues: [issue('issue:e', 'error')],
+      tickets: [waits(4, 400), waits(3, 300), waits(2, 200, true), waits(1, 100, true)],
+      activity: [
+        {
+          id: 'child:1',
+          kind: 'child',
+          state: 'done',
+          needsInput: false,
+          read: false,
+          createdAt: 1,
+          sessionKey: null,
+          title: 'Child',
+          preview: '',
+        } as ActivityItem,
+      ],
+    })
+    expect(items.map((i) => i.id.split(':').slice(0, 2).join(':'))).toEqual([
+      expect.stringMatching(/^approval/),
+      expect.stringMatching(/^question/),
+      'github:t1',
+      'github:t2',
+      'github:t3',
+      'github:t4',
+      'child:1',
+      'issue:e',
+    ])
+    expect(attentionCount(items)).toBe(8)
+    // When it began to wait, not when somebody opened the ticket.
+    expect(items[2]).toMatchObject({ kind: 'github', createdAt: 100, sessions: [] })
+  })
+
+  it('are none where nobody reads them, as on the desktop', () => {
+    expect(buildAttentionItems({ approvals: [], questions: [], issues: [] })).toEqual([])
+  })
 })
 
 describe('buildAttentionItems', () => {

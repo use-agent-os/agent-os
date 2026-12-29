@@ -136,6 +136,19 @@ export function AppProviders({
       },
       notLoaded('setup'),
     )
+    // GitHub tickets that need the owner (read on hello and on `work.changed`).
+    // Web only, as above: the desktop's panel has no row for a ticket.
+    let unbindTickets: (() => void) | null = null
+    const offTickets = loadOnHello(
+      rpc,
+      () => import('@/lib/waiting-tickets-sync'),
+      (m) => {
+        if (cancelled) return
+        unbindTickets = m.bindWaitingTickets(rpc)
+        void m.loadWaitingTickets(rpc)
+      },
+      notLoaded('github'),
+    )
     fetchBootstrap()
       // Legacy served bootstrap inline (it could not fail): the shell always
       // rendered and _autoConnect used the location-derived default WS URL with
@@ -177,6 +190,8 @@ export function AppProviders({
       unbindActivity?.()
       offSetup()
       stopSetup?.()
+      offTickets()
+      unbindTickets?.()
       rpc.disconnect()
     }
   }, [rpc])
