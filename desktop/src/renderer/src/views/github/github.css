@@ -161,6 +161,9 @@
   border-radius: var(--radius-control);
   font-size: 12px;
 }
+.ghv .wsp-banner[data-tone='warn'] {
+  border-color: color-mix(in srgb, var(--warn) 26%, transparent);
+}
 .ghv .wsp-wait {
   flex: 0 0 auto;
   justify-content: flex-start;

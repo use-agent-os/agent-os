@@ -1,5 +1,6 @@
 // A new connection and another gateway: what the shared reading of GitHub work leaves
 // to the app around it.
+import { onlineManager } from '@tanstack/react-query'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -223,6 +224,83 @@ describe('another gateway at the same address, as at the end of an SSH tunnel', 
     await back(rpc)
     expect(at.path).toBe('/github')
     expect(listed()).toEqual([])
+  })
+
+  it('does not wait for the internet to ask a gateway on this machine', async () => {
+    const { rpc } = await open(
+      (it) => void (it.tickets = [ticket(7, { stage: 'running' })]),
+      '/github?ticket=t7',
+    )
+    connection(rpc, 'disconnected')
+    act(() => onlineManager.setOnline(false))
+    try {
+      await back(rpc)
+      expect(source()).toHaveTextContent('Reading acme/site')
+      act(() => screen.getByRole('button', { name: 'Stop ticket #7' }).click())
+      const dialog = screen.getByRole('alertdialog')
+      await act(async () =>
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Stop ticket' }), { detail: 1 }),
+      )
+      expect(rpc.callsTo('work.stop')).toEqual([{ ticketId: 't7' }])
+    } finally {
+      act(() => onlineManager.setOnline(true))
+    }
+  })
+
+  it('knows the answer also after the page was closed for longer than answers are kept', async () => {
+    const { rpc } = await open((it) => void (it.tickets = [ticket(7)]))
+    connection(rpc, 'disconnected')
+    rpc.handle('work.status', () => {
+      throw coded('INTERNAL', 'the database is locked')
+    })
+    await back(rpc)
+    act(() => at.go('/elsewhere'))
+    await pass(6 * 60_000)
+    rpc.handle('work.status', () => status())
+    act(() => at.go('/github?ticket=t7'))
+    await pass(1_000)
+    expect(source()).toHaveTextContent('Reading acme/site')
+    expect(screen.getByRole('button', { name: 'Stop ticket #7' })).not.toHaveAttribute(
+      'aria-disabled',
+    )
+  })
+
+  it('starts over with the next hello, whatever became of the last question', async () => {
+    const { rpc } = await open((it) => void (it.tickets = [ticket(7)]))
+    connection(rpc, 'disconnected')
+    rpc.handle('work.status', () => new Promise(() => {}))
+    await back(rpc)
+    expect(source()).toHaveTextContent('Last known: acme/site')
+    // The page is closed at the next one, so everything is dropped and nothing is checked.
+    act(() => at.go('/elsewhere'))
+    connection(rpc, 'disconnected')
+    await back(rpc)
+    rpc.handle('work.status', () => status())
+    act(() => at.go('/github?ticket=t7'))
+    await pass(1_000)
+    expect(source()).toHaveTextContent('Reading acme/site')
+  })
+
+  it('offers to try again when no answer comes, and stops nothing until one does', async () => {
+    const { rpc } = await open((it) => void (it.tickets = [ticket(7)]), '/github?ticket=t7')
+    connection(rpc, 'disconnected')
+    rpc.handle('work.status', () => new Promise(() => {}))
+    await back(rpc)
+    await pass(9_000)
+    expect(screen.queryByRole('alert')).toBeNull()
+    await pass(1_500)
+    expect(screen.getByRole('alert')).toHaveTextContent('has not answered since the app connected')
+    const locked = () => screen.getByRole('button', { name: 'Stop ticket #7' })
+    expect(locked()).toHaveAttribute('aria-disabled', 'true')
+    await pass(20 * 60_000)
+    expect(locked()).toHaveAttribute('aria-disabled', 'true')
+    // Asked once more, though the first question is still open.
+    rpc.handle('work.status', () => status())
+    act(() => screen.getByRole('button', { name: 'Try again' }).click())
+    await pass()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(source()).toHaveTextContent('Reading acme/site')
+    expect(locked()).not.toHaveAttribute('aria-disabled')
   })
 
   it('keeps asking who it is when the first answer fails', async () => {

@@ -133,8 +133,11 @@ describe('an app the gateway takes for its owner’s', () => {
   it('stays open over the second press of the double click that opened it', async () => {
     const { rpc, dialog } = await ask()
     const beside = dialog.parentElement!
-    fireEvent.mouseDown(beside, { detail: 2 })
+    // Nor does it take the keyboard along, which it does unless that is prevented.
+    expect(fireEvent.mouseDown(beside, { detail: 2 })).toBe(false)
     expect(dialog).toBeInTheDocument()
+    // Within the dialog it selects a word, as anywhere.
+    expect(fireEvent.mouseDown(within(dialog).getByRole('heading'), { detail: 2 })).toBe(true)
     fireEvent.mouseDown(beside, { detail: 1 })
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(rpc.callsTo('work.stop')).toEqual([])
@@ -376,16 +379,29 @@ describe('a stop without an answer', () => {
     [
       'refused',
       coded('work.operator_required', 'raw'),
-      'This app cannot stop the ticket. Nothing was stopped.',
+      '#7: This app cannot stop the ticket. Nothing was stopped.',
     ],
-    ['gone', coded('work.not_found', 'raw'), 'The gateway has no such ticket any more.'],
-    ['lost', new Error('Connection closed'), /did not confirm the stop: Connection closed/],
+    ['gone', coded('work.not_found', 'raw'), '#7: The gateway has no such ticket any more.'],
+    ['lost', new Error('Connection closed'), /^#7: .* did not confirm the stop: Connection closed/],
   ])('is told after closing: %s', async (_name, error, words) => {
     const { dialog, answer } = await send()
     await pass(10_500)
     act(() => within(dialog).getByRole('button', { name: 'Close' }).click())
     await act(async () => answer(error))
     expect(await screen.findByText(words)).toBeInTheDocument()
+  })
+
+  it('has the same patience with a second try', async () => {
+    const { work, dialog, answer } = await send()
+    await pass(10_500)
+    await act(async () => answer(new Error('Connection closed')))
+    expect(buttons(dialog)).toEqual(['Keep it', 'Stop ticket'])
+    holdStop(work)
+    await act(async () => void fireEvent.click(confirm(dialog), { detail: 1 }))
+    await pass(9_000)
+    expect(buttons(dialog)).toEqual(['Keep it', 'Stopping…'])
+    await pass(1_500)
+    expect(buttons(dialog)).toEqual(['Close', 'Stopping…'])
   })
 
   it('does not say that the ticket ended before the stop is answered', async () => {

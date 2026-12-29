@@ -77,7 +77,9 @@ export function StopDialog({
     if (sending || !ready || isSecondClick(event)) return
     setSending(true)
     setFailure(null)
-    const fail = (message: string) => (gone.current ? toast.error(message) : setFailure(message))
+    // On its own it has to say which ticket: several can be on their way.
+    const tell = (message: string) => toast.error(`${thread}: ${message}`)
+    const fail = (message: string) => (gone.current ? tell(message) : setFailure(message))
     try {
       const result = await rpc.call<WorkStopResult>('work.stop', { ticketId: ticket.ticketId })
       if (result.stopped) toast.success(tShared('webGithub.stopDone', { thread }))
@@ -86,7 +88,7 @@ export function StopDialog({
     } catch (error) {
       const code = errorCode(error)
       if (code === 'work.operator_required') {
-        if (gone.current) toast.error(`${t('github.locked.title')}. ${t('github.locked.nothing')}`)
+        if (gone.current) tell(`${t('github.locked.title')}. ${t('github.locked.nothing')}`)
         setRefused(true)
         refuse(refusedVia(error))
       } else if (code === 'work.not_found') fail(tShared('webGithub.stopGone'))
@@ -124,12 +126,15 @@ export function StopDialog({
   }
 
   return (
-    // The second press of a double click on the page's button lands beside the dialog,
-    // and is not meant to close it. A key that is held down presses nothing again.
+    // The second press of a double click on the page's button lands beside the dialog. It
+    // is not meant to close it, nor to take the keyboard out of it. A key that is held
+    // down presses nothing again.
     <div
       className="contents"
       onMouseDownCapture={(event: MouseEvent) => {
-        if (isSecondClick(event)) event.stopPropagation()
+        if (!isSecondClick(event)) return
+        event.stopPropagation()
+        if (!(event.target as Element).closest('.ghv-alert')) event.preventDefault()
       }}
       onKeyDownCapture={(event: KeyboardEvent) => {
         if (event.repeat && event.key === 'Enter') event.preventDefault()

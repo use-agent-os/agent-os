@@ -43,6 +43,9 @@ export const github = {
   'github.locked.local':
     'Or, if the gateway runs on this Mac, let the app run it: stop the gateway where it was started, then set Run mode to Managed in Settings\u00a0›\u00a0Gateway.',
 
+  'github.check.late': 'The gateway has not answered since the app connected again.',
+  'github.check.late.rest': 'What is shown is from before, and no ticket can be stopped yet.',
+
   'github.stop.offline':
     'The app is not connected to the gateway. The ticket can be stopped once it is.',
   'github.stop.checking':

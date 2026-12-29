@@ -37,12 +37,14 @@ export function useNoteKeyboard() {
 
 /**
  * One state of the page takes the place of another, and with it goes what the keyboard
- * was on. It goes on at *target* of the new one then, and stays wherever else it is.
+ * was on. It goes on at *box* of the new one then, or at the first *inside* of it, and
+ * stays wherever else it is.
  */
-export function useHandOver(target: () => HTMLElement | null | undefined): void {
+export function useHandOver(box: RefObject<HTMLElement | null>, inside?: string): void {
   const had = useContext(HadKeyboard)
-  const latest = useRef(target)
   useEffect(() => {
-    if (had.current && document.activeElement === document.body) latest.current()?.focus()
-  }, [had])
+    if (!had.current || document.activeElement !== document.body) return
+    const first = inside ? box.current?.querySelector<HTMLElement>(inside) : null
+    ;(first ?? box.current)?.focus()
+  }, [had, box, inside])
 }

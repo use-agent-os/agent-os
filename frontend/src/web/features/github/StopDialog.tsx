@@ -62,7 +62,9 @@ export function StopDialog({
     if (busy || isSecondClick(event)) return
     setBusy(true)
     setFailure(null)
-    const fail = (message: string) => (gone.current ? toast.error(message) : setFailure(message))
+    // On its own it has to say which ticket: several can be on their way.
+    const tell = (message: string) => toast.error(`${thread}: ${message}`)
+    const fail = (message: string) => (gone.current ? tell(message) : setFailure(message))
     try {
       const result = await rpc.call<WorkStopResult>('work.stop', { ticketId: ticket.ticketId })
       if (result.stopped) toast.success(t('webGithub.stopDone', { thread }))
@@ -71,7 +73,7 @@ export function StopDialog({
     } catch (error) {
       const code = errorCode(error)
       if (code === 'work.operator_required') {
-        if (gone.current) toast.error(t('webGithub.stopRefusedTitle'))
+        if (gone.current) tell(t('webGithub.stopRefusedTitle'))
         refuse()
       } else if (code === 'work.not_found') fail(t('webGithub.stopGone'))
       else {

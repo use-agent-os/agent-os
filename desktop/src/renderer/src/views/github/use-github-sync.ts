@@ -73,11 +73,13 @@ export function useGitHubSync(): void {
     let stopWaiting = () => {}
 
     /** Read the state first. The rest is kept or dropped by what it says. */
-    const check = (status: Query, before: WorkStatusResult) => {
+    const check = ({ queryHash }: Query, before: WorkStatusResult) => {
       useGitHubGateway.setState({ checking: true })
       stopWaiting = cache.subscribe((event) => {
         if (event.type !== 'updated' || event.action.type !== 'success') return
-        if (event.query !== status) return
+        // By its name: left unused for a while, the query itself is made anew.
+        const status = event.query
+        if (status.queryHash !== queryHash) return
         stopWaiting()
         if (sameGateway(before, status.state.data as WorkStatusResult)) {
           useGitHubGateway.setState({ checking: false })

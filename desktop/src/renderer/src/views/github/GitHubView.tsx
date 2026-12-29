@@ -18,6 +18,7 @@ import { spelled } from '@/lib/github/marks'
 import { useOwnerProof } from '@/lib/github/owner-proof'
 import { threadOf } from '@/lib/github/tickets'
 import { olderOf, rowsOf, useAllTickets, type TicketQuery } from '@/lib/github/use-tickets'
+import { useSlow } from '@/lib/github/use-slow'
 import { useEvents, useWorkLive, useWorkStatus } from '@/lib/github/use-work'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { Button } from '~/components/ui/button'
@@ -26,7 +27,7 @@ import { useNow } from '~/lib/use-now'
 import { useConnection } from '@/stores/connection'
 import { useDeviceAccess } from '~/stores/device-access'
 import { OfflineScreen, useWorkspaceOffline } from '~/views/workspace/offline'
-import { Seg, StateScreen, Wait } from '~/views/workspace/parts'
+import { Banner, Seg, StateScreen, Wait } from '~/views/workspace/parts'
 import { Decisions, RECENT } from './Decisions'
 import { CommandWasRunning, WaitingToBePaired } from './owner'
 import { Older, ReadError } from './parts'
@@ -107,7 +108,7 @@ function State() {
 /** A state of the whole page, in the middle of it. */
 function Whole({ children }: { children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
-  useHandOver(() => box.current?.querySelector('button') ?? box.current)
+  useHandOver(box, 'button')
   return (
     <div ref={box} tabIndex={-1} className="ghv-whole">
       {children}
@@ -219,7 +220,7 @@ const detailsVia = (error: unknown) =>
 /** The heading, which has the keyboard after another state of the page gave way. */
 function Title() {
   const heading = useRef<HTMLHeadingElement>(null)
-  useHandOver(() => heading.current)
+  useHandOver(heading)
   return (
     <h1 ref={heading} tabIndex={-1}>
       {tShared('webGithub.title')}
@@ -230,6 +231,7 @@ function Title() {
 function Work({ connected, checking }: { connected: boolean; checking: boolean }) {
   // What is on the page may be another gateway's while that is being checked.
   const stale = !connected || checking
+  const late = useSlow(connected && checking)
   const visible = usePageVisible()
   const [search, setSearch] = useSearchParams()
   const show = showFrom(search.get('show'))
@@ -417,7 +419,15 @@ function Work({ connected, checking }: { connected: boolean; checking: boolean }
       ) : status.isError ? null : (
         <Wait label={t('github.loading')} />
       )}
-      {status.isError ? (
+      {checking && (status.isError || late) ? (
+        <Banner
+          tone="warn"
+          text={status.isError ? `${tShared('webGithub.sourceError')}.` : t('github.check.late')}
+          rest={status.isError ? readErrorText(status.error) : t('github.check.late.rest')}
+          // Also over a request that is on its way: it may never be answered.
+          action={{ label: t('github.tryAgain'), onClick: () => void status.refetch() }}
+        />
+      ) : status.isError ? (
         <ReadError title={tShared('webGithub.sourceError')} query={status} />
       ) : null}
       {off ? <Setup /> : null}

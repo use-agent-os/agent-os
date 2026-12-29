@@ -299,8 +299,10 @@ address in Settings › Gateway, nothing of the last gateway stays. Behind an SS
 tunnel the address is the same for every machine, so there the page goes by the
 repository and the agent's GitHub account: until the gateway has named them after a
 new connection, what is shown counts as old and nothing can be stopped, and if one
-of them differs, all of it is dropped. Two gateways with the same repository and
-the same account look like one.
+of them differs, all of it is dropped. If no answer comes for ten seconds, the page
+says so and offers **Try again**. Two gateways with the same repository and the same
+account look like one, and so do two with the same repository when the first has
+never read GitHub and so knows no account.
 
 **Stop ticket** is in an opened ticket. It says what it does and asks first. If the
 gateway has not answered after ten seconds, you can close the question; the app
