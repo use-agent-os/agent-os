@@ -817,7 +817,10 @@ describe('a version that is replaced', () => {
     expect(work.rpc.callsTo('work.change.approve')).toEqual([])
   })
 
-  it('does not hand an open question on to the version that comes after it', async () => {
+  it.each([
+    ['heard of the run', true],
+    ['heard only of what it left', false],
+  ])('does not hand an open question on to the version after it: %s', async (_name, heard) => {
     const nothing: Partial<WorkChange> = {
       commit: null,
       files: [],
@@ -831,9 +834,11 @@ describe('a version that is replaced', () => {
     await userEvent.type(within(dialog).getByRole('textbox'), 'Change the README, please')
     // Somebody asks again in the thread, and that run leaves a version nobody has read.
     work.put(change({ attempt: 2, state: 'writing', ...nothing }))
-    move(work.asked, 'running')
-    act(() => work.change('changes', 'tickets'))
-    await waitFor(() => expect(dialog).toHaveTextContent('not up for a decision any more'))
+    if (heard) {
+      move(work.asked, 'running')
+      act(() => work.change('changes', 'tickets'))
+      await waitFor(() => expect(dialog).toHaveTextContent('not up for a decision any more'))
+    }
     Object.assign(work.versions[1]!, second())
     move(work.asked, 'needs_you')
     act(() => work.change('changes', 'tickets'))
@@ -875,6 +880,32 @@ describe('a version that is replaced', () => {
     expect(dialog).toHaveTextContent('not up for a decision any more')
     expect(within(dialog).queryByRole('button', { name: yes })).toBeNull()
     expect(work.rpc.callsTo(method)).toEqual([])
+  })
+
+  it('stays over in a dialog whose ticket went on and came back with the same one', async () => {
+    const work = new FakeChanges(
+      change({
+        state: 'failed',
+        stateReason: 'no_change',
+        commit: null,
+        files: [],
+        approvalDigest: null,
+      }),
+    )
+    await open(work)
+    await waitFor(() => expect(decisions()).toEqual(['Ask for changes']))
+    const dialog = await press('Ask for changes')
+    move(work.asked, 'running')
+    act(() => work.change('tickets'))
+    await waitFor(() => expect(dialog).toHaveTextContent('not up for a decision any more'))
+    move(work.asked, 'needs_you')
+    act(() => work.change('tickets'))
+    // The page offers it again, and only a dialog that is opened now can take it up.
+    await waitFor(() =>
+      expect(document.querySelectorAll('[data-area="decide"] [data-decide]')).toHaveLength(1),
+    )
+    expect(dialog).toHaveTextContent('not up for a decision any more')
+    expect(within(dialog).queryByRole('button', { name: 'Send' })).toBeNull()
   })
 
   it('is over for good, also when the same one is up for a decision again', async () => {
