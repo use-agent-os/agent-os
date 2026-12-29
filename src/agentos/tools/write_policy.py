@@ -79,7 +79,10 @@ def match_workspace_write_deny(
     patterns = _workspace_write_deny_globs(ctx)
     if not patterns:
         return None
-    resolved = path.expanduser().resolve(strict=False)
+    try:
+        resolved = path.expanduser().resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        resolved = path  # the OS refuses it as a path (NUL, too long): match as written
     workspace = workspace if workspace is not None else _workspace_root(ctx)
     original = original_path if original_path is not None else str(path)
     candidates = _candidate_strings(resolved, original, workspace)
