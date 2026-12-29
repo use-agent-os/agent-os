@@ -317,6 +317,24 @@
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
+/* Two lines of a title, beside its number. */
+.attn__open .attn__item-head {
+  align-items: flex-start;
+  line-height: 1.4;
+}
+.attn__open .attn__item-head > svg {
+  margin-top: 1.5px;
+}
+.attn__open .attn__kind {
+  line-height: 1.6;
+}
+.attn__open .attn__item-title {
+  display: -webkit-box;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 .attn__number {
   flex: none;
   font-weight: 600;
