@@ -331,6 +331,11 @@ async def test_a_stop_after_a_crash_still_learns_what_is_public(desk: Desk, at: 
     before = await another.shown()
     assert before["pull"] is None and (before["pushedAt"] is None) == (at == "note_pushed")
     await another.owner("work.stop")
+    back = _other_login(another)
+    await another.settle()  # another account cannot tell, and that is no answer
+    assert (await another.shown())["pushedAt"] == before["pushedAt"]
+    assert (await another.delivery())["state"] == "pending"
+    back()
     await another.settle()
     dead.cancel()
     seen = await another.shown()
@@ -926,6 +931,21 @@ async def test_an_error_nobody_expected_keeps_its_text(desk: Desk) -> None:
     assert (await desk.delivery())["last_error"] == "KeyError" and "HOSTILE" not in repr(logs)
     await desk.settle()
     assert await desk.where() == DONE
+
+
+async def test_a_reply_that_could_not_be_handed_over_is_not_forgotten(desk: Desk) -> None:
+    """The change is published already when the database is locked for a moment."""
+    await desk.ask()
+    shown = await desk.approve()
+
+    async def _locked() -> None:
+        raise OSError("database is locked")
+
+    desk.cut("stage_reply", _locked)
+    await desk.round()
+    assert await desk.where() == ("replying", None, "published", None) and desk.replies() == []
+    await desk.settle()
+    await _one_of_each(desk, shown)
 
 
 async def test_a_step_that_never_ends_is_ended(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:

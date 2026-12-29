@@ -278,8 +278,7 @@ class Publisher:
             ),
             now_ms=self._clock(),
         ):
-            await self._note_pull(change, pull)
-            raise _NotOwedError
+            raise _NotOwedError  # a stop overtook it: the look back puts the draft on record
         self._changed("changes")
         self._changed("tickets")
         await self._stage_reply(ticket_id)
@@ -287,10 +286,15 @@ class Publisher:
     async def _again(self, ticket_id: str, attempt: int) -> tuple[Row, gh.Account]:
         """Asked before every step and every write: may it be taken, and as whom?"""
         await self._still(ticket_id, attempt)
+        account = await self._account()
+        return await self._still(ticket_id, attempt), account
+
+    async def _account(self) -> gh.Account:
+        """The account ``gh`` uses now; refuses any but the configured one."""
         account = await self._github.account()
         if account.id != self.settings.account_id or not account.login:
             raise AccountMismatchError
-        return await self._still(ticket_id, attempt), account
+        return account
 
     async def _still(self, ticket_id: str, attempt: int) -> Row:
         """The change as it is on record, while it is what the owner approved."""
@@ -433,16 +437,6 @@ class Publisher:
             raise _RefusedError(NOT_AS_APPROVED, "other_pull_request")
         return still_open[0]
 
-    async def _note_pull(self, change: Row, pull: gh.Pull) -> None:
-        if await self._changes.note_pull(
-            change["ticket_id"],
-            change["attempt"],
-            pull_number=pull.number,
-            pull_url=pull.url,
-            now_ms=self._clock(),
-        ):
-            self._changed("changes")
-
     # ── what is public already ───────────────────────────────────────────────
 
     async def settle(self, ticket_id: str) -> None:
@@ -466,9 +460,7 @@ class Publisher:
             return  # nothing to ask, or nobody who can: it was another account's fork
         if (reason := self._hold()) is not None:
             raise HeldError(reason)
-        account = await self._github.account()
-        if account.id != self.settings.account_id or not account.login:
-            raise AccountMismatchError
+        account = await self._account()
         fork = (await self._github.upstream(account.id, change["branch"])).fork
         if fork is None:
             return
@@ -477,7 +469,14 @@ class Publisher:
         if not known:
             for pull in await self._github.pulls(account.login, change["branch"]):
                 if pull.author_id == account.id and pull.commit == change["commit_sha"]:
-                    await self._note_pull(change, pull)
+                    await self._changes.note_pull(
+                        change["ticket_id"],
+                        change["attempt"],
+                        pull_number=pull.number,
+                        pull_url=pull.url,
+                        now_ms=self._clock(),
+                    )
+                    self._changed("changes")
 
 
 def _digest(change: Row) -> str | None:
