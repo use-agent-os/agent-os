@@ -101,7 +101,7 @@ confirmation.
 | action | args | what it does |
 | --- | --- | --- |
 | `navigate` | `url` | open a URL in the current tab; returns final URL, title, and the page's interactive elements with refs |
-| `snapshot` | `full`, `selector`, `depth` (all optional) | read the page again: interactive elements by default, the whole tree with text when `full` is true, scoped to a CSS `selector` and/or limited to `depth` levels |
+| `snapshot` | `full`, `urls`, `selector`, `depth` (all optional) | read the page again: interactive elements by default, the whole tree with text when `full` is true, with each link's address when `urls` is true, scoped to a CSS `selector` and/or limited to `depth` levels |
 | `click` | `ref` | click an element by ref |
 | `type` | `ref`, `text` | type into a field (secret-guarded) |
 | `fill` | `ref`, `text` | clear then set a field's value (secret-guarded) |
@@ -234,6 +234,29 @@ the document that is already there; that leaves two extra entries in the
 tab's history, so `back` from there passes through them.
 
 `forward` and `back` with nowhere to go succeed and answer `page: unchanged`.
+
+### Where links go
+
+A link in the page view is its name and a ref: `- link "Pricing" [ref=e3]`.
+That is enough to click it, not to know where it leads. `snapshot` with
+`urls: true` adds the address to each link's line, resolved against the page:
+
+```
+- link "Pricing" [ref=e3, url=https://example.com/pricing]
+- link "Contact" [ref=e4, url=mailto:hello@example.com]
+```
+
+Use it to choose among links without opening them, to report the links a page
+has, or to open one in a tab of its own with `tab_new`. It is off unless asked
+for, because an address is often longer than the rest of its line: `navigate`
+and the answer of an action never carry addresses. It combines with `full`,
+`selector` and `depth`, and scoping it (`selector: "main"`) keeps a link-heavy
+page inside `snapshot_max_chars`.
+
+The addresses are page content like the rest of the snapshot: they come inside
+the untrusted envelope, and a credential in one (a password before the `@`, a
+bearer or access token) is masked like any other page text, so an address that
+was masked is for reading, not for opening.
 
 ### Long pages
 

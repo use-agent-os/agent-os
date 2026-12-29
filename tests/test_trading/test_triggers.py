@@ -1069,6 +1069,83 @@ async def test_reconcile_settles_a_fire_whose_order_finished_unheard(world: Worl
     assert world.row(trigger_id)["status"] == "paused"
 
 
+def _rewrite_trigger_id(world: World, order_id: str, trigger_id: str | None) -> None:
+    """An outside write to the order's row: raw SQL, no engine, no seal."""
+    changed = world.service.ledger._conn.execute(
+        "UPDATE orders SET trigger_id = ? WHERE order_id = ?", (trigger_id, order_id)
+    ).rowcount
+    assert changed == 1
+
+
+#: What the order became -> (its reason, the fire, the trigger, the trigger's reason).
+_PARKED_ORDER_ENDS = {
+    "confirmed": (None, "filled", "done", None),
+    "expired": ("expired", "expired", "paused", "the sell waited for approval and expired"),
+    "rejected": ("not now", "rejected", "stopped", "sell rejected by you"),
+}
+
+
+@pytest.mark.parametrize("status", sorted(_PARKED_ORDER_ENDS))
+async def test_a_fire_follows_an_order_whose_trigger_id_is_gone(world: World, status: str) -> None:
+    """Every end of a trigger's order settles its fire without the row's ``trigger_id``.
+
+    The fire is found by order id (#4275): an order whose ``trigger_id`` was
+    erased in the file still belongs to the fire that placed it, and the
+    trigger must not stay ``triggered`` on it, whatever the order became. The
+    failed end is pinned in ``test_ledger_integrity.py``.
+    """
+    trigger_id = await _parked(world)
+    fire = world.fires(trigger_id)[0]
+    order_id = str(fire["order_id"])
+    reason, fire_status, trigger_status, why = _PARKED_ORDER_ENDS[status]
+    _rewrite_trigger_id(world, order_id, None)
+    world.service.ledger.update_order(order_id, status=status, reason=reason)
+
+    assert await world.service._trigger_on_order(order_id) is True
+
+    settled = world.service.ledger.get_fire(fire["fire_id"])
+    assert settled is not None and settled["status"] == fire_status
+    row = world.row(trigger_id)
+    assert row["status"] == trigger_status
+    if why is not None:
+        assert row["status_reason"] == why
+    # Settled once: the same order does not move it again.
+    assert await world.service._trigger_on_order(order_id) is False
+
+
+async def test_reconcile_settles_a_fire_whose_orders_trigger_id_is_gone(world: World) -> None:
+    trigger_id = await _parked(world)
+    fire = world.fires(trigger_id)[0]
+    # The row loses its ``trigger_id`` and the order expires unheard.
+    _rewrite_trigger_id(world, fire["order_id"], None)
+    world.service.ledger.update_order(fire["order_id"], status="expired", reason="expired")
+    await world.check(1890)
+    assert world.service.ledger.get_fire(fire["fire_id"])["status"] == "expired"  # type: ignore[index]
+    assert world.row(trigger_id)["status"] == "paused"
+
+
+async def test_an_order_rewritten_onto_another_trigger_settles_the_one_that_fired_it(
+    world: World,
+) -> None:
+    """The row's ``trigger_id`` names another trigger: that one is not touched."""
+    trigger_id = await _parked(world)
+    world.haircut = 0.0
+    other_id = (await world.create(price="1000", name="Deep stop"))["trigger"]["id"]
+    other = world.row(other_id)
+    fire = world.fires(trigger_id)[0]
+    order_id = str(fire["order_id"])
+    _rewrite_trigger_id(world, order_id, other_id)
+    world.service.ledger.update_order(order_id, status="failed", reason="trading.no_route: none")
+
+    assert await world.service._trigger_on_order(order_id) is True
+
+    assert world.fires(trigger_id)[0]["status"] == "failed"
+    row = world.row(trigger_id)
+    assert (row["status"], row["bad_streak"], row["fires_failed"]) == ("armed", 1, 1)
+    assert world.fires(other_id) == []
+    assert world.row(other_id) == other
+
+
 async def test_reconcile_writes_off_an_orphan_fire_and_unsticks_its_trigger(world: World) -> None:
     trigger_id = (await world.create())["trigger"]["id"]
     ledger = world.service.ledger

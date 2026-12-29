@@ -12,6 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `work.status` says `not_available` when it is switched on. Mentions are
   answered as before. See
   [`docs/github-work.md`](docs/github-work.md#changing-code-not-available-yet).
+- **Browser tool: see where links go.** A link in the page view was a name and
+  a ref, so the agent had to click it, or run `eval`, to learn its address.
+  `snapshot` with `urls: true` now adds the address to each link's line. It is
+  off unless asked for, to keep the usual views short. See
+  [`docs/features/browser.md`](docs/features/browser.md#where-links-go).
 - **Browser tool: scroll by an amount, sideways, and inside an element.**
   `scroll` moved the page 300 pixels up or down and nothing else. It now takes
   an `amount` in pixels (a large one reaches the end, for pages that load more
