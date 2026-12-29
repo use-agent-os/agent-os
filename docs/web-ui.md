@@ -250,7 +250,7 @@ deep links, through reload and browser history.
 | `/usage` | Usage. |
 | `/trading` | Trading (read-only, except on a paired browser). |
 | `/automations` | Scheduled jobs (cron). |
-| `/github` | GitHub: tickets, decisions and the state of the source; `?ticket=<id>` opens one. |
+| `/github` | GitHub: tickets, decisions and the state of the source; `?ticket=<id>` opens one, `?review=<id>` its change of the code. |
 | `/inbox` | Inbox. |
 | `/timeline` | Timeline: what happened, in order; `?session=<key>` for one session. |
 | `/settings` | Settings. |
@@ -843,11 +843,58 @@ the steps and an example. The page cannot save the setup.
   replies. A browser that has not proved it is yours cannot stop one: the page
   then offers the [unlock bar](#attention-inbox).
 
+### Reviewing a change
+
+**Not available yet:** this release makes no change of the code (see
+[GitHub work](github-work.md#changing-code-not-available-yet)), so no ticket has
+one and nothing leads to this page.
+
+A ticket with a change has **Review change**, which opens it full width at
+`/github?review=<ticketId>`. From top to bottom the page has:
+
+1. **What approving does**: the repository, the branch it goes into, the branch it
+   comes from, the commit, whether it opens a draft pull request or updates one,
+   whether anything of it is public, and what you asked for if it is your own
+   request.
+2. **Texts for GitHub**: the title and the text of the pull request, the answer in
+   the issue and the commit message, word for word. A pull request that is there
+   keeps its title and text.
+3. **Check**: how it ended, from the gateway's own record and not from what it
+   printed, with the command and the output.
+4. **Files**: a list (one tab stop, arrow keys inside) and the changed lines of
+   each file. Lines wrap beside their numbers. A file with more than 400 changed
+   lines starts closed. The gateway points out files that change what runs by
+   itself, the rules agents follow, or that hold characters which do not show.
+5. **Your decision**, last.
+
+| The change | What you can do |
+| --- | --- |
+| Waits for you | **Approve and open draft pull request** (or **Approve and update pull request**), **Ask for changes**, **Discard**. Each asks once more. |
+| Was replaced or changed while you read | **Show the new version**. The decisions are off until you did: the page never swaps what you are reading. |
+| Is being published, is published or was discarded | Nothing; the page says where it stands, with the link to the pull request. |
+| Its run left none, or the request that replaced it came to nothing | **Ask for changes**, once the ticket waits. |
+
+An approval names the commit and the digest that are on the page, so it can never
+fit another version; the gateway refuses it then. If the checks did not pass, the
+confirmation says so first, also when they were stopped for time, memory or disk.
+You can still approve. The confirmation also counts the files whose lines you have
+not opened.
+
+Reading needs no unlock; deciding does, as for **Stop ticket**. While changes are
+held the page gives the reason and what to do about it, and only **Discard** works.
+It says that nothing of a version is public only when that version was never
+approved.
+
+File names, lines, output and texts are shown as plain text. A character that
+shows nothing or turns the text around gets a visible mark, such as `U+202E`.
+
+### Text and updates
+
 Text from GitHub is shown as plain text, and a link is made only when it leads
 to `https://github.com/`.
 
 Live: the page follows `work.changed` and reads again only the parts it names
-(the source, the tickets, the comments), one read of a list at a time; a new
+(the source, the tickets, the comments, a change), one read of a list at a time; a new
 connection reads all of them. A read of GitHub that finds nothing sends no
 event, so the state is read once more shortly after each read is due. **Show
 older** joins the next rows on; new ones come in on top, and what is on screen

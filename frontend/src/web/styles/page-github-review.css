@@ -1,0 +1,482 @@
+/* Reviewing a change (`/github?review=…`). One column of names and files beside
+ * one column of what they stand for, parted by hairlines; a narrow page stacks
+ * them. Laid out by its own width, like the GitHub page, whose notices, labels
+ * and links (page-github.css) it uses. Sizes in rem, so large text makes the
+ * page a narrow one. */
+
+@layer components {
+  .gr-page {
+    container: gr-page / inline-size;
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    width: 100%;
+    max-width: 96rem;
+    margin-inline: auto;
+    padding: 1rem;
+  }
+  @media (min-width: 768px) {
+    .gr-page {
+      padding: 2rem;
+    }
+  }
+  .gr-back {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 0.375rem;
+    border-radius: 0.25rem;
+    font-size: var(--text-small);
+    color: var(--text-muted);
+  }
+  .gr-back:hover {
+    color: var(--text);
+  }
+  .gr-back > svg {
+    flex-shrink: 0;
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+
+  /* ---- Where it stands --------------------------------------------------- */
+
+  .gr-standing {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  .gr-standing:empty {
+    display: none;
+  }
+  .gr-notice {
+    flex-wrap: wrap;
+    background: color-mix(in oklab, var(--ov-tone) 6%, var(--surface-0));
+  }
+  .gr-notice > .gh-notice-body {
+    flex: 1 1 14rem;
+  }
+  .gr-notice > button {
+    align-self: center;
+  }
+  /* Another version is there: said wherever the page is read. */
+  @container gr-page (min-width: 24rem) {
+    .gr-standing[data-newer-there] {
+      position: sticky;
+      z-index: var(--z-sticky);
+      top: 0.5rem;
+    }
+    .gr-standing[data-newer-there] > .gr-notice {
+      box-shadow:
+        inset 0 0 0 1px color-mix(in oklab, var(--ov-tone) 34%, transparent),
+        var(--elevation-2);
+    }
+  }
+
+  /* ---- The parts --------------------------------------------------------- */
+
+  .gr-section {
+    display: grid;
+    gap: 0.75rem;
+    grid-template-columns: minmax(0, 1fr);
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--border);
+  }
+  .gr-side,
+  .gr-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .gr-side {
+    gap: 0.25rem;
+  }
+  .gr-main {
+    gap: 1rem;
+  }
+  .gr-section h2 {
+    border-radius: 0.25rem;
+  }
+  @container gr-page (min-width: 52rem) {
+    .gr-section {
+      gap: 2rem;
+      grid-template-columns: 14rem minmax(0, 1fr);
+      padding-block: 1.5rem 0.75rem;
+    }
+  }
+  .gr-lead,
+  .gr-main > p,
+  .gr-text-block {
+    max-width: 46rem;
+    text-wrap: pretty;
+  }
+
+  .gr-facts > div,
+  .gr-target > div {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 1rem;
+    padding-block: 0.1875rem;
+  }
+  :is(.gr-facts, .gr-target) dt {
+    flex: 0 0 7.5rem;
+    color: var(--text-muted);
+  }
+  :is(.gr-facts, .gr-target) dd {
+    flex: 1 1 12rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .gr-facts code,
+  .gr-command > code,
+  .gr-notice code {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+  .gr-facts .gh-link {
+    color: var(--text);
+    text-decoration-color: var(--border-control);
+  }
+  .gr-target {
+    font-size: 0.8125rem;
+    color: var(--text);
+  }
+  .gr-target dt {
+    flex-basis: 6rem;
+  }
+
+  /* Somebody else's words, as they are: set apart from the page's own. */
+  .gr-text-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+  }
+  .gr-prose {
+    padding: 0.625rem 0.875rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: var(--surface-1);
+  }
+  .gr-mark {
+    margin-inline: 1px;
+    padding-inline: 0.1875rem;
+    border-radius: 0.1875rem;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    white-space: nowrap;
+    color: var(--warn);
+    background: color-mix(in oklab, var(--warn) 12%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--warn) 34%, transparent);
+    user-select: none;
+  }
+
+  /* ---- The check --------------------------------------------------------- */
+
+  .gr-check,
+  .gr-warning {
+    display: flex;
+    gap: 0.5rem;
+  }
+  :is(.gr-check, .gr-warning) > svg {
+    flex-shrink: 0;
+    width: 1rem;
+    height: 1.25rem;
+    color: var(--ov-tone, currentColor);
+  }
+  .gr-warning {
+    color: var(--danger);
+    font-weight: 500;
+  }
+  .gr-output > summary {
+    width: fit-content;
+    border-radius: 0.25rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .gr-output > pre {
+    max-height: 24rem;
+    margin-top: 0.375rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* ---- The files --------------------------------------------------------- */
+
+  .gr-skip {
+    align-self: flex-start;
+    border-radius: 0.25rem;
+    font-size: var(--text-small);
+    text-decoration: underline;
+    text-decoration-color: var(--border-control);
+    text-underline-offset: 3px;
+  }
+  .gr-list {
+    max-height: 16rem;
+    margin-top: 0.375rem;
+  }
+  .gr-list-file,
+  .gr-file-name {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    width: 100%;
+    text-align: start;
+    cursor: pointer;
+  }
+  .gr-list-file {
+    padding: 0.3125rem 0.5rem;
+    border-radius: var(--radius-control);
+  }
+  .gr-list-file:hover,
+  .gr-file-name:hover {
+    background: var(--surface-3);
+  }
+  :is(.gr-list-file, .gr-file-name):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+  .gr-letter {
+    flex-shrink: 0;
+    width: 0.75rem;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .gr-letter[data-status='added'],
+  .gr-added {
+    color: var(--ok);
+  }
+  .gr-letter[data-status='deleted'],
+  .gr-removed {
+    color: var(--danger);
+  }
+  .gr-letter[data-status='renamed'] {
+    color: var(--info);
+  }
+  .gr-path {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1.125rem;
+    overflow-wrap: anywhere;
+  }
+  .gr-counts {
+    display: flex;
+    flex-shrink: 0;
+    gap: 0.375rem;
+    font-size: var(--text-small);
+    font-variant-numeric: tabular-nums;
+  }
+  .gr-flagged {
+    align-self: center;
+    flex-shrink: 0;
+    width: 0.8125rem;
+    height: 0.8125rem;
+    color: var(--warn);
+  }
+
+  .gr-files {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  .gr-file {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    scroll-margin-top: 0.5rem;
+    background: var(--surface-1);
+  }
+  .gr-file-head {
+    border-radius: inherit;
+    background: var(--surface-1);
+  }
+  .gr-file[data-open] > .gr-file-head {
+    border-bottom: 1px solid var(--border);
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+  }
+  .gr-file-name {
+    padding: 0.5rem 0.75rem;
+    border-radius: inherit;
+  }
+  .gr-file-name .gr-path {
+    font-size: 0.8125rem;
+    font-weight: 500;
+  }
+  .gr-chevron {
+    align-self: center;
+    flex-shrink: 0;
+    width: 0.875rem;
+    height: 0.875rem;
+    color: var(--text-muted);
+    transform: rotate(-90deg);
+    transition: transform var(--duration-fast) var(--ease-out);
+  }
+  .gr-file[data-open] .gr-chevron {
+    transform: none;
+  }
+  .gr-file-notes {
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+    padding: 0.5rem 0.75rem;
+    font-size: var(--text-small);
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  .gr-file[data-open] > .gr-file-notes {
+    border-bottom: 1px solid var(--border);
+  }
+  .gr-file-notes > li[data-flag] {
+    display: flex;
+    gap: 0.375rem;
+    color: var(--warn);
+  }
+  .gr-file-notes svg {
+    flex-shrink: 0;
+    width: 0.8125rem;
+    height: 1.125rem;
+  }
+  .gr-pad {
+    padding: 0.625rem 0.75rem;
+  }
+
+  /* ---- The lines --------------------------------------------------------- */
+
+  /* Drawn when they are near; the rest stays in the document for a search. */
+  .gr-file-body {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 20rem;
+  }
+  .gr-lines {
+    padding-block: 0.375rem;
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.25rem;
+    tab-size: 4;
+  }
+  /* The numbers keep their width, the line wraps beside them. */
+  .gr-line {
+    --gr-number: calc(var(--gr-digits, 2) * 1ch + 0.75rem);
+    display: grid;
+    grid-template-columns: var(--gr-number) 1rem minmax(0, 1fr);
+    direction: ltr;
+  }
+  .gr-line:is([data-kind='part'], [data-kind='about']) {
+    grid-template-columns: minmax(0, 1fr);
+    padding-inline: 0.75rem;
+    color: var(--text-muted);
+  }
+  .gr-line[data-kind='part'] {
+    margin-block: 0.25rem;
+    background: color-mix(in oklab, var(--text) 4%, transparent);
+  }
+  .gr-line[data-kind='add'] {
+    background: color-mix(in oklab, var(--ok) 12%, transparent);
+  }
+  .gr-line[data-kind='del'] {
+    background: color-mix(in oklab, var(--danger) 11%, transparent);
+  }
+  .gr-no,
+  .gr-sign {
+    user-select: none;
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+  }
+  .gr-no {
+    padding-right: 0.375rem;
+  }
+  .gr-sign {
+    text-align: center;
+  }
+  [data-kind='add'] > .gr-sign {
+    color: var(--ok);
+  }
+  [data-kind='del'] > .gr-sign {
+    color: var(--danger);
+  }
+  .gr-text {
+    padding-right: 0.5rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    unicode-bidi: isolate;
+  }
+  .gr-text > .sr-only {
+    user-select: none;
+  }
+  /* One number: the line's place in the file as it is after, or was before. */
+  .gr-no:empty,
+  [data-kind='same'] > .gr-no[data-side='old'] {
+    display: none;
+  }
+  @container gr-page (min-width: 52rem) {
+    .gr-line {
+      grid-template-columns: var(--gr-number) var(--gr-number) 1.25rem minmax(0, 1fr);
+    }
+    .gr-no:empty,
+    [data-kind='same'] > .gr-no[data-side='old'] {
+      display: block;
+    }
+    /* The list and the name of the file that is read stay in view. */
+    [data-area='files'] > .gr-side {
+      position: sticky;
+      top: 1rem;
+      align-self: start;
+    }
+    .gr-list {
+      max-height: calc(100dvh - 9rem);
+      margin-inline: -0.5rem;
+    }
+    .gr-file-head {
+      position: sticky;
+      z-index: 1;
+      top: 0;
+    }
+    .gr-standing[data-newer-there] ~ .gr-section .gr-file-head {
+      position: static;
+    }
+  }
+
+  /* ---- The decision ------------------------------------------------------ */
+
+  .gr-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  @container gr-page (max-width: 30rem) {
+    .gr-actions {
+      flex-direction: column;
+    }
+  }
+}
+
+/* A long name wraps where the page is narrow or its text is large; this has to win
+   over the button's own utilities. */
+.gr-actions > button {
+  height: auto;
+  min-height: 2.25rem;
+  max-width: 100%;
+  padding-block: 0.375rem;
+  white-space: normal;
+}
+@media (pointer: coarse) {
+  .gr-actions > button {
+    min-height: 2.75rem;
+  }
+}
+
+@media (forced-colors: active) {
+  .gr-mark,
+  .gr-notice {
+    border: 1px solid CanvasText;
+  }
+  .gr-line:is([data-kind='add'], [data-kind='del']) {
+    font-weight: 600;
+  }
+}

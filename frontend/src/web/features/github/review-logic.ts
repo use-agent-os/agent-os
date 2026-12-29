@@ -1,0 +1,135 @@
+import { t } from '@/i18n'
+import '@/i18n/en/webGithub'
+import type { WorkStatusResult } from '@/lib/protocol/work.generated'
+import type {
+  WorkChange,
+  WorkChangeChecks,
+  WorkChangeFile,
+} from '@/lib/protocol/work_change.generated'
+import { errorCode } from './logic'
+import { changeHoldText, changeStateText, holdText, type FixText } from './words'
+
+// ── which version is on the page ────────────────────────────────────────────
+
+/** What is read and decided on: everything but where the change stands. */
+function content(change: WorkChange): string {
+  const { ticketId, attempt, repo, number, baseBranch, baseSha, parentSha, commit } = change
+  const { title, body, reply, commitMessage, note, files, checks, head } = change
+  // The fork's name is known, and a pull request there, once it is published.
+  const target = [ticketId, attempt, repo, number, baseBranch, baseSha, parentSha, commit]
+  const texts = [head?.owner, head?.branch, title, body, reply, commitMessage, note]
+  return JSON.stringify([target, texts, files, checks])
+}
+
+/**
+ * Whether *now* is the version *shown*, wherever it stands by now. The gateway
+ * gives a version that waits a digest, and none once it is not what the gateway
+ * wrote: that is another version too.
+ */
+export function sameVersion(shown: WorkChange, now: WorkChange): boolean {
+  if (shown === now) return true
+  const waits = shown.state === 'ready' && now.state === 'ready'
+  if (waits && (shown.approvalDigest ?? null) !== (now.approvalDigest ?? null)) return false
+  return content(shown) === content(now)
+}
+
+/**
+ * Whether *now* may take the place of *shown* unasked: it is the same version, or
+ * there was nothing to read yet. Anything else waits until the owner asks for it.
+ */
+export function follows(shown: WorkChange | null, now: WorkChange): boolean {
+  return !shown || shown.commit == null || sameVersion(shown, now)
+}
+
+// ── why nothing can be published ────────────────────────────────────────────
+
+/** Why nothing is written or published for this change now, or null when nothing holds it. */
+export function holdOf(change: WorkChange, status: WorkStatusResult | undefined): FixText | null {
+  if (!status) return null
+  // `disabled` is the word for either switch: without the first the second does nothing.
+  if (status.state === 'off') return holdText(status.reason)
+  if (status.change.state !== 'ready') return changeHoldText(status.change.reason)
+  const here = change.repo.toLowerCase() === (status.repo ?? '').toLowerCase()
+  return here ? null : changeHoldText('repository_changed')
+}
+
+// ── the check ───────────────────────────────────────────────────────────────
+
+/** Why the owner has to look twice, for the confirmation; null when the checks passed. */
+export function checkWarning(checks: WorkChangeChecks | null | undefined): string | null {
+  if (!checks) return t('webGithub.confirmNoCheck')
+  switch (checks.state) {
+    case 'passed':
+      return null
+    case 'timed_out':
+      return t('webGithub.confirmTimedOut')
+    case 'not_started':
+      return t('webGithub.confirmNotStarted')
+    default:
+      return checks.exitCode == null
+        ? t('webGithub.confirmStopped')
+        : t('webGithub.confirmFailed', { code: checks.exitCode })
+  }
+}
+
+/** The command as one line; an argument with a space or a quote in it is quoted. */
+export function commandLine(command: readonly string[]): string {
+  return command.map((arg) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : JSON.stringify(arg))).join(' ')
+}
+
+/** `850 ms`, `12 s`, `3 min 5 s`. */
+export function duration(ms: number): string {
+  if (ms < 1000) return t('webGithub.tookMs', { ms: Math.round(ms) })
+  const seconds = Math.round(ms / 1000)
+  if (seconds < 60) return t('webGithub.tookSeconds', { count: seconds })
+  return t('webGithub.tookMinutes', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 })
+}
+
+// ── files ───────────────────────────────────────────────────────────────────
+
+/** A file with more changed lines than this starts closed. */
+export const LONG_FILE = 400
+
+export const changedLines = (file: WorkChangeFile) => file.added + file.removed
+export const startsOpen = (file: WorkChangeFile) => changedLines(file) <= LONG_FILE
+
+// ── a decision the gateway did not take ─────────────────────────────────────
+
+export interface Refusal {
+  /** Only a proved owner decides. *via*: why this browser is not taken for one. */
+  unproved?: { via?: string }
+  /** What was read is not up for this decision: nothing to try again. */
+  over?: boolean
+  text: string
+}
+
+/** What came of a decision that failed, in words. */
+export function refusalOf(error: unknown): Refusal {
+  const details = ((error as { details?: unknown } | null)?.details ?? {}) as {
+    via?: string
+    reason?: string
+    state?: string
+  }
+  switch (errorCode(error)) {
+    case 'work.operator_required':
+      return { unproved: { via: details.via }, text: '' }
+    case 'work.change_held': {
+      const why = changeHoldText(details.reason)
+      return { text: t('webGithub.decideHeld', { why: why.title, fix: why.fix }) }
+    }
+    case 'work.change_terms_changed':
+      return { over: true, text: t('webGithub.decideOther') }
+    case 'work.change_not_ready': {
+      const state = changeStateText(details.state ?? '')
+      return { over: true, text: t('webGithub.decideTooLate', { state }) }
+    }
+    case 'work.not_found':
+      return { over: true, text: t('webGithub.decideGone') }
+  }
+  // The signing sheet was closed (`lib/passkey-request.ts`): nothing was sent.
+  if ((error as Error | null)?.name === 'SignCancelled') {
+    return { text: t('webGithub.decideNotSigned') }
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return { text: t('webGithub.decideFailed', { message }) }
+}

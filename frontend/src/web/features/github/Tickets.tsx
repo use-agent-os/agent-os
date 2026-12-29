@@ -1,6 +1,6 @@
 import { ChevronDown } from 'lucide-react'
 import { useId, type ReactNode } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { formatNumber, t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
@@ -77,6 +77,31 @@ function note(ticket: WorkTicket, repo: string | null): RowNote | null {
     }
   }
   return { stage: stageText(stage), ...ticketWhy(stageReason) }
+}
+
+/** To the change of a ticket, keeping the filter and the opened ticket for the way back. */
+function ReviewLink({
+  ticket,
+  thread,
+  className,
+}: {
+  ticket: WorkTicket
+  thread: string
+  className?: string
+}) {
+  const [search] = useSearchParams()
+  const to = new URLSearchParams(search)
+  to.set('ticket', ticket.ticketId)
+  to.set('review', ticket.ticketId)
+  return (
+    <Link
+      to={{ search: `?${to}` }}
+      aria-label={t('webGithub.reviewLabel', { thread })}
+      className={className}
+    >
+      {t('webGithub.review')}
+    </Link>
+  )
 }
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
@@ -185,6 +210,13 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
               {said.todo && !open ? <strong> {said.todo}</strong> : null}
             </p>
           ) : null}
+          {ticket.change?.state === 'ready' ? (
+            <div className="gh-links mt-1.5">
+              <Button asChild size="sm" variant="outline">
+                <ReviewLink ticket={ticket} thread={thread} />
+              </Button>
+            </div>
+          ) : null}
           <div className="gh-meta">
             {needsYou || said?.stage ? null : (
               <span className="gh-stage">{stageText(ticket.stage)}</span>
@@ -199,6 +231,9 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
               <GitHubLink url={ticket.replyUrl} label={t('webGithub.linkReplyLabel', { thread })}>
                 {t('webGithub.linkReply')}
               </GitHubLink>
+              {ticket.change && ticket.change.state !== 'ready' ? (
+                <ReviewLink ticket={ticket} thread={thread} className="gh-link target" />
+              ) : null}
               {/* Every run has a session of its own; before the first there is none. */}
               {ticket.sessionKey ? (
                 <Link

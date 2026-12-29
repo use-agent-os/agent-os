@@ -387,6 +387,7 @@ export const webGithub = defineNamespace('webGithub', {
   changeDiscarded: 'Discarded',
   changeSuperseded: 'Replaced by a newer request',
   changeFailed: 'Not finished',
+  changeUnknown: 'In a state this console does not know: {word}',
   changeNotPublic: 'Nothing of it is public.',
   changeMayBePublic: 'It was approved, so its commit may be public in the agent’s fork already.',
   changePublic:
@@ -395,10 +396,174 @@ export const webGithub = defineNamespace('webGithub', {
   checkFailed: 'Failed',
   checkTimedOut: 'Did not end in time',
   checkNotStarted: 'Could not be started',
+  checkUnknown: 'Ended in a way this console does not know: {word}',
   flagAutomation: 'Changes what runs by itself, or who has to review',
   flagAgentRules: 'Changes the rules agents follow in this repository',
   flagExecutable: 'Can be run as a program',
   flagHiddenText: 'Has characters that do not show or change the order of the text',
+  flagUnknown: 'Pointed out by the gateway: {word}',
+
+  // Reviewing a change
+  review: 'Review change',
+  reviewLabel: 'Review change for {thread}',
+  reviewBack: 'Back to the ticket',
+  reviewTitle: 'Change for {thread}',
+  reviewLoading: 'Loading the change…',
+  reviewError: 'Could not load the change',
+  reviewNoneTitle: 'No change to review',
+  reviewNoneBody: 'This ticket has no change of the code.',
+  reviewGoneTitle: 'No such ticket',
+  reviewGoneBody: 'The gateway has no ticket with this id.',
+  reviewUnsupported: 'Update the gateway to review changes of the code.',
+
+  // Where a change stands
+  heldKicker: 'Changes are held',
+  heldEffect: 'Nothing is written or published until this is fixed.',
+  newerTitle: 'Another version took the place of this one',
+  newerBody: 'The decisions are off until you have seen it.',
+  newerWriting:
+    'The agent is writing another version. The decisions on this one are off. The new one can be opened here once it is ready.',
+  newerShow: 'Show the new version',
+  standWriting: 'There is nothing to read yet. The change shows up here once its run is done.',
+  standApproved:
+    'The gateway pushes the commit and opens or updates the draft pull request. How it ended shows up here.',
+  standPublished: 'It is in pull request',
+  standDiscarded: 'Nothing more of it is published.',
+  standSuperseded: 'The version for that request can be opened here once it is ready.',
+  standSupersededOver:
+    'That request left no other version. You can ask for changes to this one again.',
+  standTampered:
+    'This version cannot be approved: what is stored is not what the gateway wrote. Ask for changes to get another one, or discard it.',
+  failedTimedOut: 'The run took too long and was cancelled',
+
+  // What approving does
+  planTitle: 'What approving does',
+  planTitleOver: 'Where it goes',
+  planNew:
+    'The gateway pushes this commit to a branch in {owner}’s fork, opens a draft pull request from it, and answers in {thread}.',
+  planUpdate:
+    'The gateway pushes this commit to the branch of pull request #{pull}, and answers in {thread}.',
+  factRepository: 'Repository',
+  factIssue: 'Asked for in',
+  factInto: 'Into',
+  factBranch: 'Branch',
+  factCommit: 'Commit',
+  factPull: 'Pull request',
+  factWritten: 'Written',
+  pullNew: 'a new one, as a draft',
+  pullLabel: 'Pull request #{pull} on GitHub',
+  writtenIn: 'in run {run},',
+  youAsked: 'What you asked for',
+
+  // The texts
+  textsTitle: 'Texts for GitHub',
+  textsHint: 'Published word for word once you approve.',
+  textTitle: 'Title of the pull request',
+  textBody: 'Text of the pull request',
+  textReply: 'Answer in {thread}',
+  textReplyHint: 'The gateway puts the link to the pull request in front of it.',
+  textCommit: 'Commit message',
+  textNone: '(empty)',
+  textsKept: 'Pull request #{pull} keeps the title and text it has.',
+  marksHint:
+    'A mark such as {mark} stands for a character that shows nothing or turns the text around. The gateway adds some itself, so that GitHub does not act on a name or a command.',
+
+  // The check
+  checkTitle: 'Check',
+  checkNone: 'No check ran for this version.',
+  checkExit: 'exit {code}',
+  checkStopped:
+    'It was stopped before it ended. That happens when it needs too much memory or disk.',
+  checkLate: 'It was stopped at its time limit.',
+  checkTook: 'took {duration}',
+  tookMs: '{ms} ms',
+  tookSeconds: '{count} s',
+  tookMinutes: '{minutes} min {seconds} s',
+  outputTitle: 'Output',
+  outputCut: 'The middle was left out: only the start and the end are kept.',
+  outputEmpty: 'It printed nothing.',
+
+  // The files
+  filesTitle: 'Files',
+  filesSum_one: '{count} file, +{added} −{removed}',
+  filesSum_other: '{count} files, +{added} −{removed}',
+  filesList: 'Changed files',
+  filesSkip: 'Go to your decision',
+  fileAdded: 'added',
+  fileModified: 'modified',
+  fileDeleted: 'deleted',
+  fileRenamed: 'renamed',
+  fileLabel: '{path}, {status}, {added} added and {removed} removed lines',
+  fileFrom: 'Was {path}',
+  fileLong: 'Closed at first, as {count} lines changed.',
+  fileNoLines: 'No line changed.',
+  linesOf: 'Changed lines of {path}',
+  linesLoading: 'Loading the lines…',
+  linesError: 'Could not load the lines of this file',
+  linesUnavailable: 'The gateway cannot read them from its copy of the repository now.',
+  lineAdded: 'Added, line {number}:',
+  lineRemoved: 'Removed, line {number}:',
+
+  // Deciding
+  decideTitle: 'Your decision',
+  decideOff: 'The decisions are off, as another version took the place of this one.',
+  decideOffline: 'The decisions are off until the connection is back.',
+  decideHeldShort: 'Held: {why}. Discarding works.',
+  approveNew: 'Approve and open draft pull request',
+  approveUpdate: 'Approve and update pull request',
+  ask: 'Ask for changes',
+  discard: 'Discard',
+  unlockTitle: 'Unlock this browser to decide',
+  unlockBody:
+    'Only the gateway’s owner may decide, and until you unlock it the gateway cannot tell this browser from an agent’s connection.',
+  unlockHow:
+    'Run this in your terminal and open the link it prints, or paste the owner secret here.',
+  unlockNothing: 'Nothing was decided.',
+
+  approveTitleNew: 'Open a draft pull request?',
+  approveTitleUpdate: 'Update pull request #{pull}?',
+  approveBody: 'The commit and the texts for GitHub on this page become public.',
+  approveFinal: 'You cannot undo it: a commit that was pushed stays in the fork.',
+  confirmFailed: 'The checks failed (exit {code}). You are publishing it anyway.',
+  confirmStopped:
+    'The checks were stopped before they ended, as happens when they need too much memory or disk. You are publishing it anyway.',
+  confirmTimedOut: 'The checks were stopped at their time limit. You are publishing it anyway.',
+  confirmNotStarted:
+    'The checks could not be started, so nothing was checked. You are publishing it anyway.',
+  confirmNoCheck: 'No check ran for this version. You are publishing it anyway.',
+  confirmUnopened_one: 'You have not seen the lines of {count} file.',
+  confirmUnopened_other: 'You have not seen the lines of {count} files.',
+  approveConfirm: 'Approve',
+  approveCancel: 'Cancel',
+  approveWorking: 'Approving…',
+
+  askTitle: 'Ask for changes',
+  askBody:
+    'Your words start another run of the agent. The gateway does not post them. This version can no longer be approved then.',
+  askBodyOver: 'Your words start another run of the agent. The gateway does not post them.',
+  askField: 'What should be different?',
+  askTooLong: 'At most {max} characters. These are {count}.',
+  askSend: 'Send',
+  askCancel: 'Cancel',
+  askWorking: 'Sending…',
+
+  discardTitle: 'Discard this change?',
+  discardBody:
+    'Nothing more of it is published, and a later version does not start from it. You cannot undo it.',
+  discardConfirm: 'Discard change',
+  discardCancel: 'Keep it',
+  discardWorking: 'Discarding…',
+
+  overTitle: 'This version is not up for a decision any more',
+  overBody: 'It was replaced, changed or decided on while this was open. Nothing was sent.',
+  decideHeld: 'Nothing was decided, as changes are held. {why}. {fix}',
+  decideOther:
+    'Nothing was decided: what the gateway has now is not what you read. Read it again first.',
+  decideTooLate: 'Nothing was decided: this version does not wait for it any more. It is: {state}.',
+  decideGone: 'Nothing was decided: the gateway has no such change any more.',
+  decideNotSigned: 'Nothing was signed, so nothing was sent.',
+  decideFailed:
+    'The gateway did not confirm it: {message}. Look at the change before you try again.',
 
   // Stop
   stop: 'Stop ticket',
