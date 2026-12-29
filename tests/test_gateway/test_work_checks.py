@@ -1,8 +1,8 @@
 """The check of a change runs in bubblewrap or not at all.
 
 Tests with ``confined`` run real bubblewrap. They are skipped where it is not
-installed or may not create its namespaces. The others give the runner a stand-in
-backend and need none.
+installed or may not create its namespaces, with a warning, as a quiet run does
+not say why it skipped something. The others give the runner a stand-in backend.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import time
+import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -45,7 +46,9 @@ def folder(tmp_path: Path) -> Path:
 @pytest.fixture
 async def confined() -> None:
     if await CheckRunner(["true"], timeout_s=10).hold_reason():
-        pytest.skip("bubblewrap is not installed or may not create namespaces on this machine")
+        reason = "bubblewrap is not installed or may not create namespaces on this machine"
+        warnings.warn(f"confined checks were not tested: {reason}", stacklevel=1)
+        pytest.skip(reason)
 
 
 def _bash(script: str, **how: object) -> CheckRunner:
