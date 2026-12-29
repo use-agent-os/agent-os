@@ -641,6 +641,7 @@ export const webGithub = defineNamespace('webGithub', {
   stopWorking: 'Stopping…',
   stopCancel: 'Keep it',
   stopClose: 'Close',
+  stopSlow: 'Not confirmed yet. You can close this. You will still be told how it ended.',
   stopDone: 'The ticket for {thread} is stopped.',
   stopAlready: 'The ticket for {thread} had already ended. Nothing was changed.',
   stopEndedTitle: 'This ticket has ended',

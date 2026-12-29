@@ -792,6 +792,26 @@ describe('stopping a ticket', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
   })
 
+  it('can be closed after ten seconds without an answer, and still tells how it ended', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'running' })]
+    let answer: (error: Error) => void = () => {}
+    work.rpc.handle('work.stop', () => new Promise((_done, fail) => (answer = fail)))
+    const { dialog } = await ask(work)
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop ticket' }), { detail: 1 })
+    await act(async () => void (await vi.advanceTimersByTimeAsync(9_000)))
+    expect(within(dialog).getByRole('button', { name: 'Keep it' })).toBeDisabled()
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_500)))
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Not confirmed yet.')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    vi.useRealTimers()
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    await act(async () => answer(new Error('Connection closed')))
+    expect(await screen.findByText(/did not confirm the stop: Connection closed/)).toBeVisible()
+    expect(work.rpc.callsTo('work.stop')).toHaveLength(1)
+  })
+
   it('does not take the second half of a double click for a yes', async () => {
     const work = new FakeWork()
     work.tickets = [ticket(7, { stage: 'running' })]

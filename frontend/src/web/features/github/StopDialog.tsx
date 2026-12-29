@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
@@ -8,6 +8,7 @@ import '@/i18n/en/webSetup'
 import { errorCode, isSecondClick } from '@/lib/github/logic'
 import { useOwnerProof } from '@/lib/github/owner-proof'
 import { stopEffect } from '@/lib/github/tickets'
+import { useSlow } from '@/lib/github/use-slow'
 import { WORK_KEYS } from '@/lib/github/use-work'
 import type { WorkStopResult, WorkTicket } from '@/lib/protocol/work.generated'
 import {
@@ -44,7 +45,16 @@ export function StopDialog({
   const queryClient = useQueryClient()
   const { unproved, busy: commandRuns, refuse } = useOwnerProof()
   const [busy, setBusy] = useState(false)
+  const slow = useSlow(busy)
   const [failure, setFailure] = useState<string | null>(null)
+  // Closed or left while a stop was on its way: how it ended is told as a message.
+  const gone = useRef(false)
+  useEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
+    }
+  }, [])
 
   const ended = ticket.endedAt != null && !busy
 
@@ -52,18 +62,21 @@ export function StopDialog({
     if (busy || isSecondClick(event)) return
     setBusy(true)
     setFailure(null)
+    const fail = (message: string) => (gone.current ? toast.error(message) : setFailure(message))
     try {
       const result = await rpc.call<WorkStopResult>('work.stop', { ticketId: ticket.ticketId })
       if (result.stopped) toast.success(t('webGithub.stopDone', { thread }))
       else toast.info(t('webGithub.stopAlready', { thread }))
-      onClose()
+      if (!gone.current) onClose()
     } catch (error) {
       const code = errorCode(error)
-      if (code === 'work.operator_required') refuse()
-      else if (code === 'work.not_found') setFailure(t('webGithub.stopGone'))
+      if (code === 'work.operator_required') {
+        if (gone.current) toast.error(t('webGithub.stopRefusedTitle'))
+        refuse()
+      } else if (code === 'work.not_found') fail(t('webGithub.stopGone'))
       else {
         const message = error instanceof Error ? error.message : String(error)
-        setFailure(t('webGithub.stopFailed', { message }))
+        fail(t('webGithub.stopFailed', { message }))
       }
     } finally {
       setBusy(false)
@@ -91,7 +104,7 @@ export function StopDialog({
   }
 
   return (
-    <AlertDialog open onOpenChange={(open) => (open || busy ? undefined : onClose())}>
+    <AlertDialog open onOpenChange={(open) => (open || (busy && !slow) ? undefined : onClose())}>
       {/* Scrolls on a low window (400% zoom): which ticket it is and what the stop
           does must be readable before it is confirmed. */}
       <AlertDialogContent
@@ -117,9 +130,10 @@ export function StopDialog({
             {failure}
           </p>
         ) : null}
+        {slow ? <p role="status">{t('webGithub.stopSlow')}</p> : null}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>
-            {ended || unproved ? t('webGithub.stopClose') : t('webGithub.stopCancel')}
+          <AlertDialogCancel disabled={busy && !slow}>
+            {ended || unproved || slow ? t('webGithub.stopClose') : t('webGithub.stopCancel')}
           </AlertDialogCancel>
           {ended || commandRuns ? null : unproved ? (
             <Button variant="primary" onClick={onUnlock}>
