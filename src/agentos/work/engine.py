@@ -6,7 +6,8 @@ clock), so the order of the steps is all this module holds:
 1. :meth:`Engine.poll` reads new comments, verifies them and commits the
    decisions together with the cursor.
 2. :meth:`Engine.run_next` claims the oldest waiting ticket, runs one turn and
-   saves the cleaned answer, then hands it to the outbox.
+   saves the cleaned answer, then hands it to the outbox. A run for a change of
+   the code posts nothing: what it leaves waits for the owner.
 3. :meth:`Engine.deliver` posts the answer once: it looks for the reply's
    marker first, and right before posting whether the ticket is still open and
    the setup still holds.
@@ -26,11 +27,12 @@ import structlog
 
 from agentos.work import github as gh
 from agentos.work import reply
-from agentos.work.change import CHANGE_REQUEST
+from agentos.work.change import CHANGE_REQUEST, DISABLED, OWNER_NOTE
 from agentos.work.model import (
     ACCEPT_OBSERVE,
     ACCEPTED,
     JOINED,
+    MAX_TRIES,
     REPLYING,
     SOURCE,
     ChangePolicy,
@@ -67,6 +69,10 @@ class HeldError(Exception):
     """The setup does not hold any more, seen right before posting."""
 
 
+class RunSpoiledError(Exception):
+    """The run saw something it must not, or ran on a setup that changed. Its answer is void."""
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """What the owner configured when the gateway started. Used until it restarts."""
@@ -83,10 +89,20 @@ class Settings:
 
 @dataclass(frozen=True, slots=True)
 class RunResult:
-    """How a turn ended: its *answer*, or a fixed word saying why there is none."""
+    """How a run ended: its *answer*, or a fixed word saying why there is none.
+
+    The other three are for a run that writes a change.
+    """
 
     answer: str = ""
     failed: str | None = None
+    #: The change is on record already, and the ticket has moved on with it.
+    recorded: bool = False
+    #: Changes are held now, which says nothing about this run: it waits again.
+    put_back: bool = False
+    #: What it did is void. It is done again, and once its tries are used up the
+    #: ticket waits for the owner with this word.
+    lost: str | None = None
 
 
 class Store(Protocol):
@@ -98,7 +114,7 @@ class Store(Protocol):
     async def open_threads(self, source: str, thread_keys: Any) -> set[str]: ...
     async def run_events(self, ticket_id: str, attempt: int) -> list[Row]: ...
     async def earlier(self, ticket: Row, *, allowed_ids: Any, limit: int) -> list[Row]: ...
-    async def next_queued(self, repo: str) -> Row | None: ...
+    async def next_queued(self, repo: str, *, changes_held: bool = True) -> Row | None: ...
     async def replying(self) -> list[Row]: ...
     async def set_source(self, source: str, *, now_ms: int, **fields: Any) -> None: ...
     async def record_page(
@@ -113,7 +129,7 @@ class Store(Protocol):
         now_ms: int,
     ) -> list[tuple[Comment, Decision]]: ...
     async def claim_run(
-        self, ticket_id: str, *, allowed_ids: Any, now_ms: int
+        self, ticket_id: str, *, allowed_ids: Any, change_ids: Any = None, now_ms: int
     ) -> tuple[Row | None, list[Row], int]: ...
     async def release_run(self, ticket_id: str, attempt: int, *, now_ms: int) -> bool: ...
     async def save_answer(
@@ -144,10 +160,20 @@ class Outbox(Protocol):
 StartTurn = Callable[[Row, Sequence[Row], Sequence[Row]], Awaitable[RunResult]]
 
 
+def for_change(events: Sequence[Row]) -> bool:
+    """Whether the run that took these comments writes a change, as its claim decided."""
+    return any(
+        event["mentioned"] and event["reason"] in (CHANGE_REQUEST, OWNER_NOTE) for event in events
+    )
+
+
 class Engine:
     """See the module's text. *changed* is told, right after a write that ``work.*``
     shows, which of them to read again: ``source``, ``events``, ``tickets`` or
     ``changes``.
+
+    *write_change* runs a ticket a change was asked for in, as *start_turn* runs the
+    others. Without it, or while *change_hold* has a reason, no such run starts.
     """
 
     def __init__(
@@ -163,6 +189,8 @@ class Engine:
         hold: Callable[[], str | None],
         clock: Callable[[], int],
         changed: Callable[[str], None] = lambda _reason: None,
+        write_change: StartTurn | None = None,
+        change_hold: Callable[[], str | None] = lambda: DISABLED,
     ) -> None:
         self.settings = settings
         self._store = store
@@ -174,6 +202,8 @@ class Engine:
         self._hold = hold
         self._clock = clock
         self._changed = changed
+        self._write_change = write_change
+        self._change_hold = change_hold
 
     # ── 1. read and decide ───────────────────────────────────────────────────
 
@@ -365,11 +395,18 @@ class Engine:
         # Runs go one at a time, so a run still marked as running here has none:
         # it was thrown away, or what followed it failed. It counts as a try.
         await self._recover_runs()
-        waiting = await self._store.next_queued(self.settings.repo)
+        change, write = self.settings.change, self._write_change
+        change_ids = None if change is None else change.allowed_ids
+        if write is None or self._change_hold() is not None:
+            change_ids = None
+        waiting = await self._store.next_queued(self.settings.repo, changes_held=change_ids is None)
         if waiting is None:
             return False
         ticket, events, refused = await self._store.claim_run(
-            waiting["ticket_id"], allowed_ids=self.settings.allowed_ids, now_ms=self._clock()
+            waiting["ticket_id"],
+            allowed_ids=self.settings.allowed_ids,
+            change_ids=change_ids,
+            now_ms=self._clock(),
         )
         if refused:
             self._changed("events")
@@ -381,6 +418,10 @@ class Engine:
             earlier = await self._store.earlier(
                 ticket, allowed_ids=self.settings.allowed_ids, limit=MAX_EARLIER
             )
+            if write is not None and for_change(events):
+                self._changed("changes")
+                await self._end_change(ticket, await write(ticket, events, earlier))
+                return True
             result = await self._start_turn(ticket, events, earlier)
             body = "" if result.failed else self._clean(result.answer)
             if body:
@@ -400,6 +441,19 @@ class Engine:
                 log.warning("work.release_failed", ticket_id=ticket_id, exc_info=True)
             raise
         return True
+
+    async def _end_change(self, ticket: Row, result: RunResult) -> None:
+        """Put on record how a run for a change ended, unless it did so itself."""
+        ticket_id, attempt, now = ticket["ticket_id"], ticket["attempt"], self._clock()
+        if result.put_back:
+            await self._store.release_run(ticket_id, attempt, now_ms=now)
+        elif result.lost and ticket["tries"] < MAX_TRIES:
+            await self._recover_runs()
+        elif not result.recorded:
+            why = result.lost or result.failed or "run_failed"
+            await self._store.fail_run(ticket_id, attempt, why, now_ms=now)
+        self._changed("changes")
+        self._changed("tickets")
 
     async def _recover_runs(self) -> None:
         if any(await self._store.recover_interrupted(now_ms=self._clock())):

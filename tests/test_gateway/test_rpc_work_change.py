@@ -40,6 +40,7 @@ from tests.test_gateway.test_work_service import (  # noqa: F401
     home,
     nothing_left_open,
 )
+from tests.test_work.git_rig import nowhere
 from tests.test_work.test_work_change_store import PREPARED
 
 FORM = "@helper-bot change: say which port"
@@ -80,6 +81,7 @@ class Desk:
             clock=self.hub.now_ms,
             which=_which,
             changes_available=available,
+            repository=nowhere(Path(config.state_dir)),
         )
 
     async def _broadcast(self, name: str, payload: dict[str, Any]) -> None:
@@ -337,7 +339,7 @@ async def test_a_file_is_shown_whole_with_bytes_that_are_no_text_escaped(desk: D
     answer = (await call("work.change.diff", desk.named(path="README.md"))).payload
     assert desk.service.repository.asked == [("b" * 40, "c" * 40, "README.md", None)]
     assert answer["totalBytes"] == len(whole)
-    assert answer["text"].startswith("@@ -1 +1,2 @@\n-a\r\n+caf\\xe9\n+ø")
+    assert answer["text"].startswith("@@ -1 +1,2 @@\n-a\r\n+caf⟦E9⟧\n+ø")
     assert answer["text"].count("ø") == 200_000
     for other in (desk.named(path="setup.py"), desk.named(path="README.md", attempt=2)):
         assert (await call("work.change.diff", other)).error.code == "work.not_found"
@@ -613,21 +615,6 @@ async def test_the_status_says_whether_changes_can_be_asked_for(
     finally:
         work_wiring.set_work_service(None)
         await storage.close()
-
-
-async def test_a_run_for_a_change_does_not_start_in_this_release(desk: Desk) -> None:
-    """Even with the lock taken away: the run itself is a later part."""
-    desk.service._runtime = type("Runtime", (), {"admitting": True})()
-    await desk.service.poll_once()
-    desk.hub.say(7, ALICE, FORM)
-    await desk.service.poll_once()
-    await desk.service.run_waiting()  # a turn would fail loudly: there is no session manager
-    (ticket,) = await desk.service.store.tickets(limit=5)
-    assert (ticket["stage"], ticket["stage_reason"], ticket["attempt"]) == (
-        "queued",
-        "change_held",
-        0,
-    )
 
 
 async def _conversation(path: Path, change: dict[str, Any] | None) -> dict[str, Any]:

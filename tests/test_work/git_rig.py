@@ -41,6 +41,12 @@ def git(*args: str, cwd: Path, env: Mapping[str, str] | None = None, data: bytes
     return done.stdout
 
 
+def nowhere(base: Path) -> Repository:
+    """A repository that is not there, for a service no change is written with."""
+    place = f"file://{base / 'no-remotes'}"
+    return Repository(base / "no-repos", REPO, address=place, protocol="file")
+
+
 def plant(path: Path, marker: Path) -> str:
     """An executable at *path* that leaves *marker* when it runs. Its input passes through."""
     path.parent.mkdir(parents=True, exist_ok=True)

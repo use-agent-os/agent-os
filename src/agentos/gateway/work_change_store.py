@@ -53,6 +53,8 @@ _ITS_TICKET = (
 )
 _WAITING = "SELECT 1 FROM work_events WHERE ticket_id = ? AND attempt IS NULL AND mentioned = 1"
 _WAITING_CHANGE = f"{_WAITING} AND reason IN ('change_request', 'owner_note')"
+#: The same for the ticket a statement on ``work_tickets`` is at.
+CHANGE_WAITS = f"EXISTS ({_WAITING_CHANGE.replace('?', 'work_tickets.ticket_id')})"
 
 
 class ChangeRefusedError(Exception):
@@ -197,6 +199,34 @@ class ChangeStore:
             (ticket_id,),
         )
         return row["files"], row["parent"]
+
+    async def asked_again(self, ticket_id: str) -> bool:
+        """Whether a request for a change came in that no run has taken yet."""
+        return bool(await self._rows(f"{_WAITING_CHANGE} LIMIT 1", (ticket_id,)))
+
+    async def base_of(self, ticket_id: str, commit: str) -> tuple[str, str]:
+        """The branch, and the commit of it, that the version *commit* was made on."""
+        (row,) = await self._rows(
+            "SELECT base_branch, base_sha FROM work_changes WHERE ticket_id = ? "
+            "AND commit_sha = ? ORDER BY attempt LIMIT 1",
+            (ticket_id, commit),
+        )
+        return row["base_branch"], row["base_sha"]
+
+    async def kept(self) -> set[tuple[str, int]]:
+        """The versions whose commit has to stay: ``(ticket, attempt)``.
+
+        All that were finished, but for those discarded without an approval: no
+        later version starts from one of them, and nothing of them is public.
+        With them the one that is being written.
+        """
+        rows = await self._rows(
+            "SELECT ticket_id, attempt FROM work_changes WHERE state = 'writing' "
+            "OR (commit_sha IS NOT NULL AND (state != 'discarded' "
+            "OR approved_at_ms IS NOT NULL OR pushed_at_ms IS NOT NULL))",
+            (),
+        )
+        return {(row["ticket_id"], row["attempt"]) for row in rows}
 
     # ── the gateway's steps ──────────────────────────────────────────────────
 

@@ -261,7 +261,7 @@ export const webGithub = defineNamespace('webGithub', {
   linkCommentLabel: '{who}: open the comment on GitHub',
 
   // Why a ticket needs you
-  whyTimedOut: 'The run was not done after 10 minutes and was cancelled',
+  whyTimedOut: 'The run was not done within its time limit and was cancelled',
   whyRunFailed: 'The run failed',
   whyNoAnswer: 'The run ended without an answer',
   whyInterrupted: 'Its run was cut off three times, so it was not started again',
@@ -335,6 +335,39 @@ export const webGithub = defineNamespace('webGithub', {
   nextChangeDiscarded:
     'Nothing more of it is published. If its commit was pushed already, it stays public in the agent’s fork. A new request by an allowed person in the thread starts another run.',
   nextChangeHeld: 'It goes on by itself once changes are not held any more.',
+  whyHasLink: 'The change adds, changes or moves a link, which cannot be shown to you',
+  nextHasLink:
+    'A link can lead out of the repository, so none is ever part of a change. Ask again without it, or add it yourself.',
+  whyHasSubmodule: 'The change touches a submodule, which cannot be shown to you',
+  nextHasSubmodule: 'Update the submodule yourself, and ask again for the rest.',
+  whyHasRepository: 'The change has a repository of its own inside, a .git folder',
+  nextHasRepository: 'Ask again, and say that no .git folder belongs in it.',
+  whyHasSpecialFile: 'The change has something that is neither a file nor a folder',
+  nextHasSpecialFile:
+    'The agent’s tools cannot make that. Look for another program that writes in the gateway’s state folder, then ask again.',
+  whyHasBinary: 'The change adds or changes a binary file, which cannot be shown to you',
+  nextHasBinary: 'Add that file yourself, and ask again for the rest.',
+  whyHasLfsPointer: 'The change touches a file that is kept in Git LFS',
+  nextHasLfsPointer:
+    'The agent sees only the pointer to such a file. Change the file yourself, and ask again for the rest.',
+  whyHasForbiddenName:
+    'The change has a file with a name that Git or another system takes for something else',
+  nextHasForbiddenName: 'Ask again, and give the file another name.',
+  whyPathTooLong: 'The change has a path that is too long',
+  nextPathTooLong: 'Ask again for shorter names.',
+  whyNotConfined: 'The change was written, but its check could not be closed off on this machine',
+  nextNotConfined:
+    'It was tried three times, and none of it is ready. A check needs Linux with bubblewrap allowed to run, a gateway in your own user session, and enough free memory. See to that, then ask again.',
+  doCheckConfined: 'See to what the check needs, then ask again.',
+  nextRunFailed:
+    'No reply was posted for this run. If it was to answer, its session shows how far it got. If it was to change code, the gateway log has the reason, under work.change_failed. A new mention by an allowed person in the thread starts another one.',
+  whyPutBack: 'It was cut off before it was done, and its ticket starts again by itself',
+  nextPutBack:
+    'Nobody has to ask again. While changes are held, the ticket waits until they are not.',
+  whyCommitGone: 'The version it was to go on from is not in the gateway’s repository any more',
+  nextCommitGone:
+    'That happens when the folder state/work/repos was deleted. No run can go on from there. Stop the ticket, then ask again in the thread: that opens a new ticket and starts from what the repository has now.',
+  doStartOver: 'Stop the ticket, then ask again in the thread.',
 
   // One ticket
   detailLabelFor: 'Details of {thread}',

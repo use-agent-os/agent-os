@@ -13,6 +13,9 @@ SOURCE: Final = "github"
 #: as the turn's authority ceiling (``gateway.routing``), so an agent's own tool
 #: policy can take tools away from a ticket turn and never add one.
 TICKET_TOOLS: Final[frozenset[str]] = frozenset({"read_file", "list_dir"})
+#: The same for a turn that writes a change: files, and nothing that starts a
+#: program. They reach the one folder the run made for it (``gateway.work_change``).
+CHANGE_TOOLS: Final[frozenset[str]] = TICKET_TOOLS | {"write_file", "edit_file", "apply_patch"}
 
 ACCEPT_OFF: Final = "off"
 ACCEPT_OBSERVE: Final = "observe"

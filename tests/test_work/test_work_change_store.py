@@ -197,11 +197,14 @@ async def test_while_changes_are_held_the_ticket_waits_and_answers_go_on(desk: D
     await desk.say()
     await desk.say("@helper-bot where?", number=8)
     before = (await desk.store.ticket("t1"))["updated_at_ms"]
+    # The question goes first, although the change was asked for before it.
+    assert (await desk.store.next_queued("acme/site"))["ticket_id"] == "t2"
+    await desk.store.claim_run("t2", allowed_ids={ALICE}, change_ids=None, now_ms=20)
     assert (await desk.store.next_queued("acme/site"))["ticket_id"] == "t1"
     assert await desk.claim(may_change=None) == []
     assert await desk.stands() == ("queued", "change_held")
-    assert (await desk.store.next_queued("acme/site"))["ticket_id"] == "t2"
-    # Once they are not held any more, it is the first in the queue again.
+    assert await desk.store.next_queued("acme/site") is None
+    # Once they are not held any more, its turn comes again.
     waiting = await desk.store.next_queued("acme/site", changes_held=False)
     assert (waiting["ticket_id"], waiting["updated_at_ms"]) == ("t1", before)
     assert await desk.claim() == [FORM]
@@ -223,7 +226,10 @@ async def test_a_run_that_is_cut_off_leaves_no_live_change(desk: Desk) -> None:
         assert await desk.claim() == [FORM]
         await desk.store.recover_interrupted(now_ms=22)
     assert await desk.stands() == ("needs_you", "interrupted", *["failed"] * (MAX_TRIES + 1))
-    assert (await desk.changes.get("t1"))["state_reason"] == "interrupted"
+    # Each time but the last it started again by itself, and says so.
+    rows = await desk.changes._rows("SELECT state_reason FROM work_changes ORDER BY attempt", ())
+    assert [row["state_reason"] for row in rows][-1] == "interrupted"
+    assert {row["state_reason"] for row in rows[:-1]} == {"change_put_back"}
 
 
 # ── a change is ready ────────────────────────────────────────────────────────

@@ -279,7 +279,7 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
     why: 'webGithub.whyRunFailed',
     failed: true,
     do: 'webGithub.doAsk',
-    next: 'webGithub.nextSession',
+    next: 'webGithub.nextRunFailed',
   },
   no_answer: {
     why: 'webGithub.whyNoAnswer',
@@ -376,6 +376,66 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
     do: 'webGithub.doAsk',
     next: 'webGithub.nextChangeFailed',
   },
+  change_has_link: {
+    why: 'webGithub.whyHasLink',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasLink',
+  },
+  change_has_submodule: {
+    why: 'webGithub.whyHasSubmodule',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasSubmodule',
+  },
+  change_has_repository: {
+    why: 'webGithub.whyHasRepository',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasRepository',
+  },
+  change_has_special_file: {
+    why: 'webGithub.whyHasSpecialFile',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasSpecialFile',
+  },
+  change_has_binary: {
+    why: 'webGithub.whyHasBinary',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasBinary',
+  },
+  change_has_lfs_pointer: {
+    why: 'webGithub.whyHasLfsPointer',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasLfsPointer',
+  },
+  change_has_forbidden_name: {
+    why: 'webGithub.whyHasForbiddenName',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasForbiddenName',
+  },
+  change_path_too_long: {
+    why: 'webGithub.whyPathTooLong',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextPathTooLong',
+  },
+  change_check_not_confined: {
+    why: 'webGithub.whyNotConfined',
+    failed: true,
+    do: 'webGithub.doCheckConfined',
+    next: 'webGithub.nextNotConfined',
+  },
+  change_commit_gone: {
+    why: 'webGithub.whyCommitGone',
+    failed: true,
+    do: 'webGithub.doStartOver',
+    next: 'webGithub.nextCommitGone',
+  },
   publish_branch_moved: {
     why: 'webGithub.whyBranchMoved',
     failed: true,
@@ -407,6 +467,8 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
     next: 'webGithub.nextChangeDiscarded',
   },
   change_held: { why: 'webGithub.whyChangeHeld', next: 'webGithub.nextChangeHeld' },
+  // On a version only: its ticket goes on.
+  change_put_back: { why: 'webGithub.whyPutBack', next: 'webGithub.nextPutBack' },
   agent_changed: { why: 'webGithub.whyAgentChanged', next: 'webGithub.nextAgentChanged' },
   repository_changed: { why: 'webGithub.whyRepositoryChanged', next: 'webGithub.nextRepository' },
 }

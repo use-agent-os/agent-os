@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from agentos.gateway import work_change_store, work_store, work_wiring
+from agentos.gateway import work_change, work_change_store, work_store, work_wiring
 from agentos.gateway.contract.methods import work as contract
 from agentos.gateway.contract.methods import work_change as change_contract
 from agentos.session_messaging.outbox import DELIVERY_TIMEOUT_REASON
@@ -148,9 +148,10 @@ def ticket_reasons() -> set[str]:
     """What a ticket that needs the owner can carry as its ``stageReason``."""
     failed_runs = {
         word
-        for call in _calls(work_wiring, "RunResult")
+        for module in (work_wiring, work_change)
+        for call in _calls(module, "RunResult")
         for keyword in call.keywords
-        if keyword.arg == "failed"
+        if keyword.arg in ("failed", "lost")
         for word in _strings(keyword.value)
     }
     no_text = {word for call in _calls(engine, "fail_run") for word in _strings(call.args[2])}
