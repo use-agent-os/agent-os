@@ -8,7 +8,7 @@ import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { useWaitingTickets } from '@/lib/waiting-tickets'
 import { useApprovals } from '@/services/approval-monitor'
 import { change, FakeChanges } from '@/test/web-change'
-import { coded, ticket } from '@/test/web-github'
+import { coded, FakeWork, ticket } from '@/test/web-github'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 
 const READY = ticket(7, {
@@ -74,6 +74,34 @@ describe('GitHub tickets in the Inbox', () => {
     await user.keyboard('{Enter}')
     expect(
       await screen.findByRole('heading', { name: /^Change for #7/ }, { timeout: 5000 }),
+    ).toBeInTheDocument()
+  })
+
+  it('open the ticket with the keyboard, and the page goes on there', async () => {
+    const user = userEvent.setup()
+    const work = new FakeWork()
+    work.tickets = [FAILED]
+    list([FAILED])
+    renderShell('/inbox', work.rpc)
+    within(await group())
+      .getByRole('link')
+      .focus()
+    await user.keyboard('{Enter}')
+    const opened = await screen.findByRole('button', { name: /Question 5/, expanded: true })
+    await waitFor(() => expect(opened).toHaveFocus())
+  })
+
+  it('show a failed run as a failure, and a change to review as waiting', async () => {
+    list([FAILED, READY])
+    renderShell('/inbox')
+    const [review, failed] = within(await group()).getAllByRole('article')
+    expect(within(review!).getByRole('img', { name: 'Needs you' })).toBeInTheDocument()
+    expect(review).toHaveAttribute('data-ov-tone', 'warn')
+    expect(within(failed!).getByRole('img', { name: 'Failed' })).toBeInTheDocument()
+    expect(failed).toHaveAttribute('data-ov-tone', 'danger')
+    // The page does not promise that everything is answered on it.
+    expect(
+      screen.getByText('Everything waiting on you, answered here or one click away.'),
     ).toBeInTheDocument()
   })
 

@@ -33,10 +33,10 @@ function Row({ item, quiet }: { item: AttentionItem; quiet: boolean }) {
         </span>
         <span className="hm-need-text">
           <span
-            title={row.title}
+            title={row.ticket ? undefined : row.title}
             className={cn('hm-need-title', row.mono && 'font-mono tracking-tight')}
           >
-            {row.ticket ? <TicketName ticket={row.ticket} /> : row.title}
+            {row.ticket ? <TicketName ticket={row.ticket} mark /> : row.title}
           </span>{' '}
           {row.meta ? <span className="hm-need-meta">{row.meta}</span> : null}
         </span>{' '}

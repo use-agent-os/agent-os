@@ -16,6 +16,7 @@ import type { RpcState } from '@/lib/ws-rpc'
 import type { ActivityState } from '@/views/activity/StatusGlyph'
 import { findingGroupKind, type Finding } from '@/views/health/logic'
 import { ticketLabel, ticketLine, ticketPath } from '@/web/features/github/waiting'
+import { waitingGlyph } from '@/web/features/github/words'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 
 // What Home's "Needs you" says, from the attention inbox and the doctor
@@ -269,6 +270,7 @@ export function needsRow(item: AttentionItem): NeedsRow {
         to: ticketPath(ticket),
         title: ticketLabel(ticket),
         meta: ticketLine(ticket),
+        state: waitingGlyph(ticket),
         ticket,
       }
     }

@@ -76,6 +76,7 @@ import {
   ticketPath,
   TO_TICKET,
 } from '@/web/features/github/waiting'
+import { waitingGlyph } from '@/web/features/github/words'
 import {
   IconTile,
   PAGE_CLASS,
@@ -344,11 +345,13 @@ function ItemRow({
 /** A GitHub ticket: the row itself leads to where the owner deals with it. */
 function TicketItem({ item, ticket }: { item: AttentionItem; ticket: WorkTicket }) {
   const kind = t('webGithub.title')
+  const state = waitingGlyph(ticket)
+  const tone = state === 'failed' ? 'danger' : 'warn'
   return (
     <article
       aria-label={t('webPagesOverview.inboxItemLabel', { kind, title: ticketLabel(ticket) })}
       data-kind={item.kind}
-      data-ov-tone="warn"
+      data-ov-tone={tone}
       className="ib-row"
     >
       <Link to={ticketPath(ticket)} state={TO_TICKET} viewTransition className={ROW_HEAD}>
@@ -357,8 +360,8 @@ function TicketItem({ item, ticket }: { item: AttentionItem; ticket: WorkTicket 
           title={<TicketName ticket={ticket} />}
           icon={<GitPullRequest />}
           kind={kind}
-          tone="warn"
-          state="needs_you"
+          tone={tone}
+          state={state}
           preview={ticketLine(ticket)}
         />
         <ChevronRight aria-hidden className="size-4 shrink-0 text-text-muted" />

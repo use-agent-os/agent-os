@@ -16,18 +16,19 @@ interface CallRpc {
 }
 
 interface EventRpc extends CallRpc {
+  /** The address of the gateway the client is connected to. */
+  currentUrl?: string
   on(event: string, handler: (...args: unknown[]) => void): () => void
 }
 
 /**
- * The gateway has no such list for this connection: an older one, one whose
- * GitHub work did not start, or one that takes this connection for an agent's.
- * A gateway too busy to start the request also says `UNAVAILABLE`, but names
- * why in `details.code`: that one knows of tickets and did not tell.
+ * The gateway has no such list for this connection: an older one, or one that
+ * takes this connection for an agent's. `UNAVAILABLE` is not among them, a
+ * gateway without GitHub work answers with an empty list: it comes from one that
+ * is stopping, is too busy, or could not set GitHub work up, and tickets may wait.
  */
 function notOffered(error: unknown): boolean {
-  const { code, details } = (error ?? {}) as { code?: unknown; details?: { code?: unknown } | null }
-  if (code === 'UNAVAILABLE') return !details?.code
+  const code = (error as { code?: unknown } | null)?.code
   return code === 'METHOD_NOT_FOUND' || code === 'work.operator_required'
 }
 
@@ -60,9 +61,9 @@ export function loadWaitingTickets(rpc: CallRpc): Promise<void> {
         noteRead('github', at, !none)
       }
     } while (again)
-  })().finally(() => {
+    // In the same step as the check: a call after it starts a read of its own.
     loading = null
-  })
+  })()
   return loading
 }
 
@@ -74,8 +75,14 @@ function mentionsTickets(payload: unknown): boolean {
 
 /** Keep the store in step with one client's connection. Returns the disposer. */
 export function bindWaitingTickets(rpc: EventRpc): () => void {
+  let url = rpc.currentUrl
   const offs = [
-    rpc.on('_hello', () => void loadWaitingTickets(rpc)),
+    rpc.on('_hello', () => {
+      // Another gateway does not know the tickets of the one before.
+      if (rpc.currentUrl !== url) useWaitingTickets.setState(NO_TICKETS)
+      url = rpc.currentUrl
+      void loadWaitingTickets(rpc)
+    }),
     rpc.on('work.changed', (payload) => {
       if (mentionsTickets(payload)) void loadWaitingTickets(rpc)
     }),

@@ -37,9 +37,10 @@ describe('waiting tickets', () => {
 
   it.each([
     [{ code: 'METHOD_NOT_FOUND' }, false, []],
-    [{ code: 'UNAVAILABLE' }, false, []],
-    [{ code: 'UNAVAILABLE', details: null }, false, []],
     [{ code: 'work.operator_required', details: { kind: 'process' } }, false, []],
+    // A gateway that is stopping, and one that is too busy.
+    [{ code: 'UNAVAILABLE' }, true, ['t1']],
+    [{ code: 'UNAVAILABLE', details: null }, true, ['t1']],
     [{ code: 'UNAVAILABLE', details: { code: 'REQUEST_START_TIMEOUT' } }, true, ['t1']],
     [{ code: 'INTERNAL_ERROR' }, true, ['t1']],
     [{}, true, ['t1']],
@@ -53,6 +54,35 @@ describe('waiting tickets', () => {
     expect(useAttentionReads.getState().github?.failed).toBe(failed)
     expect(ids()).toEqual(listed)
     expect(useWaitingTickets.getState().more).toBe(listed.length > 0)
+  })
+
+  it('lets the tickets go with the gateway they are from, also when the next one does not tell', async () => {
+    rpc.currentUrl = 'ws://one/ws'
+    rpc.handle('work.tickets', { tickets: [one], nextCursor: '1:1' })
+    const off = bindWaitingTickets(rpc)
+    rpc.emit('_hello', {})
+    await vi.waitFor(() => expect(ids()).toEqual(['t1']))
+    rpc.handle('work.tickets', () => {
+      throw new Error('down')
+    })
+    // The same gateway again: what it said stands until it says otherwise.
+    rpc.emit('_hello', {})
+    await vi.waitFor(() => expect(useAttentionReads.getState().github?.failed).toBe(true))
+    expect(ids()).toEqual(['t1'])
+
+    rpc.currentUrl = 'ws://two/ws'
+    rpc.emit('_hello', {})
+    expect(useWaitingTickets.getState()).toEqual(NO_TICKETS)
+    await vi.waitFor(() => expect(rpc.callsTo('work.tickets')).toHaveLength(3))
+    expect(useWaitingTickets.getState()).toEqual(NO_TICKETS)
+
+    // From then on it is this one that is known.
+    rpc.handle('work.tickets', { tickets: [two], nextCursor: null })
+    rpc.emit('_hello', {})
+    await vi.waitFor(() => expect(ids()).toEqual(['t2']))
+    rpc.emit('_hello', {})
+    expect(ids()).toEqual(['t2'])
+    off()
   })
 
   it('follows the connection until it is let go', async () => {

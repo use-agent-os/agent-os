@@ -1,3 +1,4 @@
+import { GitPullRequest } from 'lucide-react'
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { hasReadyChange } from '@/lib/attention-inbox'
@@ -5,6 +6,7 @@ import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { threadName } from './logic'
 import { Shown, spelled } from './marks'
 import { waitingText } from './words'
+import '@/web/styles/waiting.css'
 
 // A ticket that waits for the owner, as Home and the Inbox list it.
 
@@ -20,15 +22,27 @@ export function ticketPath(ticket: WorkTicket): string {
  */
 export const TO_TICKET = { from: 'review' }
 
-/** Its number and title. The title is anybody's text: what hides in it gets a mark. */
-export function TicketName({ ticket }: { ticket: WorkTicket }) {
+/**
+ * Its number and title. The title is anybody's text: what hides in it gets a mark, and it
+ * runs and is cut in its own direction, beside the number. *mark*: in a list of other
+ * things, a sign that this one is from GitHub.
+ */
+export function TicketName({ ticket, mark = false }: { ticket: WorkTicket; mark?: boolean }) {
   return (
-    <>
-      <span className="font-normal text-text-muted">#{ticket.number}</span>{' '}
-      <bdi>
+    <span className="wt-name" title={ticketLabel(ticket)}>
+      <span className="wt-number">
+        {mark ? (
+          <>
+            <GitPullRequest aria-hidden />
+            <span className="sr-only">{t('webGithub.title')}</span>{' '}
+          </>
+        ) : null}
+        #{ticket.number}
+      </span>{' '}
+      <span dir="auto" className="wt-title">
         {ticket.title.trim() ? <Shown name>{ticket.title}</Shown> : t('webGithub.untitled')}
-      </bdi>
-    </>
+      </span>
+    </span>
   )
 }
 

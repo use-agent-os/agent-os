@@ -437,7 +437,7 @@ describe('Home and the GitHub tickets that need the owner', () => {
     gateway(READY)
     open()
     await up()
-    const link = await row(/^#7 Question 7 /)
+    const link = await row(/^GitHub #7 Question 7 /)
     expect(link).toHaveTextContent('Change ready for review · acme/site')
     expect(link).toHaveAttribute('href', '/github?review=t7')
     expect(screen.getByText('1 waiting')).toBeInTheDocument()
@@ -452,7 +452,7 @@ describe('Home and the GitHub tickets that need the owner', () => {
     gateway(ticket(5, { stage: 'needs_you', stageReason: 'timed_out', change: null }))
     open()
     await up()
-    const link = await row(/^#5 Question 5 /)
+    const link = await row(/^GitHub #5 Question 5 /)
     expect(link).toHaveTextContent('The run was not done after 10 minutes and was cancelled')
     expect(link).toHaveAttribute('href', '/github?ticket=t5')
     expect(within(await region()).queryByText(/change/i)).toBeNull()
@@ -476,7 +476,7 @@ describe('Home and the GitHub tickets that need the owner', () => {
     expect(await says('All clear')).toBeInTheDocument()
     Object.assign(asked, { ...READY, updatedAt: asked.updatedAt + 1000 })
     await changed('changes', 'tickets')
-    expect(await row(/^#7 /)).toHaveAttribute('href', '/github?review=t7')
+    expect(await row(/^GitHub #7 /)).toHaveAttribute('href', '/github?review=t7')
     expect(screen.queryByText(CLEAR)).toBeNull()
 
     // Decided, here or anywhere else.
@@ -507,7 +507,7 @@ describe('Home and the GitHub tickets that need the owner', () => {
       gateway(READY)
       open()
       await up()
-      await row(/^#7 /)
+      await row(/^GitHub #7 /)
       const polled = rpc.callsTo('status').length
       await act(async () => vi.advanceTimersByTimeAsync(10 * 60_000))
       // The clock did run: Home reads its figures again on it.
@@ -534,7 +534,7 @@ describe('Home and the GitHub tickets that need the owner', () => {
     expect(reads()).toBe(2)
   }, 15_000)
 
-  it.each(['METHOD_NOT_FOUND', 'UNAVAILABLE', 'work.operator_required'])(
+  it.each(['METHOD_NOT_FOUND', 'work.operator_required'])(
     'takes %s for a list that is not offered, and drops what it had',
     async (code) => {
       gateway(READY)
@@ -548,6 +548,43 @@ describe('Home and the GitHub tickets that need the owner', () => {
     },
     15_000,
   )
+
+  it('does not take a gateway that is stopping for one without tickets', async () => {
+    gateway(READY)
+    open()
+    await up()
+    await row(/#7/)
+    // GitHub work ends first, then the gateway waits for its turns and still serves the page.
+    SOURCES.github.answer(() => Promise.reject(refused('UNAVAILABLE')))
+    await refresh()
+    expect(await says(/Part of the Inbox could not be read/)).toBeInTheDocument()
+    expect(await row(/#7/)).toBeInTheDocument()
+    expect(screen.getByText('1 waiting')).toBeInTheDocument()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+  }, 15_000)
+
+  it('and cannot confirm anything when it is opened at such a gateway', async () => {
+    SOURCES.github.answer(() => Promise.reject(refused('UNAVAILABLE')))
+    open()
+    await up()
+    await othersRead()
+    expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+  }, 15_000)
+
+  it('tells a failed run from a change that waits, and both from what is not GitHub', async () => {
+    gateway(READY, ticket(5, { stage: 'needs_you', stageReason: 'run_failed' }))
+    answerWith('questions', SOURCES.questions.one())
+    open()
+    await up()
+    const glyph = (link: HTMLElement) => link.querySelector<HTMLElement>('.status-glyph')!.dataset
+    expect(glyph(await row(/^GitHub #7 /)).state).toBe('needs_you')
+    const failed = await row(/^GitHub #5 /)
+    expect(glyph(failed).state).toBe('failed')
+    expect(failed).toHaveTextContent('The run failed')
+    expect(failed.querySelector('.lucide-git-pull-request')).not.toBeNull()
+    expect((await row(/Which branch/)).querySelector('.lucide-git-pull-request')).toBeNull()
+  }, 15_000)
 
   it('does not take a gateway too busy to answer for one without tickets', async () => {
     const busy = Object.assign(refused('UNAVAILABLE'), {

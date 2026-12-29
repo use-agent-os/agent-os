@@ -244,7 +244,7 @@ export const webPagesOverview = defineNamespace('webPagesOverview', {
 
   // Inbox
   inboxTitle: 'Inbox',
-  inboxSubtitle: 'Everything waiting on you, answered in place.',
+  inboxSubtitle: 'Everything waiting on you, answered here or one click away.',
   inboxRecheck: 'Re-check',
   inboxSummary: 'Waiting',
   inboxApprovals: 'Approvals',
