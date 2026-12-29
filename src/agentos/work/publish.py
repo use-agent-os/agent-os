@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable
 from typing import Any, Final, Protocol
 
 import structlog
@@ -95,7 +95,6 @@ class Changes(Protocol):
     """``agentos.gateway.work_change_store.ChangeStore``, likewise."""
 
     async def get(self, ticket_id: str, attempt: int | None = None) -> Row | None: ...
-    async def latest(self, ticket_ids: Iterable[str]) -> dict[str, Row]: ...
     async def note_pushed(
         self, ticket_id: str, attempt: int, *, head_repo: str, now_ms: int
     ) -> bool: ...
@@ -181,14 +180,12 @@ class Publisher:
         lost when the process dies right after one, or when a version is approved again
         while the row of its first approval is being settled.
         """
-        tickets = await self._tickets.replying()
-        latest = await self._changes.latest([t["ticket_id"] for t in tickets]) if tickets else {}
-        for ticket in tickets:
+        for ticket in await self._tickets.replying():
             ticket_id, attempt = ticket["ticket_id"], ticket["attempt"]
-            if latest.get(ticket_id) != {"attempt": attempt, "state": APPROVED}:
-                continue
             change = await self._changes.get(ticket_id, attempt)
-            if change is not None and not await self._outbox.owe(
+            if change is None or change["state"] != APPROVED:
+                continue  # it owes an answer, or its change is published
+            if not await self._outbox.owe(
                 publication_id(ticket_id, attempt),
                 ticket,
                 {"ticket_id": ticket_id, "attempt": attempt},
