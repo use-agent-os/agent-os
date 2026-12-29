@@ -1,20 +1,12 @@
 import { GitPullRequest } from 'lucide-react'
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
-import { hasReadyChange } from '@/lib/attention-inbox'
-import { threadName } from '@/lib/github/logic'
-import { waitingText } from '@/lib/github/words'
+import { ticketLabel } from '@/lib/github/waiting'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
-import { Shown, spelled } from './marks'
+import { Shown } from './marks'
 import '@/web/styles/waiting.css'
 
 // A ticket that waits for the owner, as Home and the Inbox list it.
-
-/** Where the owner deals with it: the change when one is ready, else the ticket. */
-export function ticketPath(ticket: WorkTicket): string {
-  const id = encodeURIComponent(ticket.ticketId)
-  return hasReadyChange(ticket) ? `/github?review=${id}` : `/github?ticket=${id}`
-}
 
 /**
  * The `state` of a link to `ticketPath`. The GitHub page then goes on at the opened
@@ -44,13 +36,4 @@ export function TicketName({ ticket, mark = false }: { ticket: WorkTicket; mark?
       </span>
     </span>
   )
-}
-
-/** The line below its name: why it waits, then where, which a narrow screen may cut. */
-export const ticketLine = (ticket: WorkTicket): string =>
-  `${waitingText(ticket)} · ${spelled(ticket.repo)}`
-
-/** Its whole name as one text, for a label. */
-export function ticketLabel(ticket: WorkTicket): string {
-  return `${spelled(threadName(ticket.repo, ticket.number))} ${spelled(ticket.title).trim() || t('webGithub.untitled')}`
 }

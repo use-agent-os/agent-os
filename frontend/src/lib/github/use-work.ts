@@ -16,10 +16,12 @@ import { readAgain, readOlder, type Page, type Reading } from './window'
 // What the page reads and when it reads it again.
 //
 // Live: `work.changed` names the parts that changed, and only those are read
-// again, one read per part at a time. A new connection reads everything again
-// (the shell's `useGatewayCacheSync`). While the tab is hidden the page listens
-// to no change and asks nothing of its own accord (a new connection still reads
-// once); shown again, it reads every part once.
+// again, one read per part at a time. While the page is hidden it listens to no
+// change and asks nothing of its own accord; shown again, it reads every part once.
+//
+// A new connection has to read everything again, and that is up to the app around
+// this: nothing here listens for one. The web console does it in
+// `web/shell/use-gateway-cache-sync.ts`, also while the page is hidden.
 
 export const WORK_KEYS: Record<Part, readonly string[]> = {
   source: ['github-work', 'status'],

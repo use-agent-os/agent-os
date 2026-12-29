@@ -3,9 +3,10 @@ import { useId, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { formatNumber, t } from '@/i18n'
 import '@/i18n/en/webGithub'
-import { plain, threadName } from '@/lib/github/logic'
+import { plain } from '@/lib/github/logic'
+import { rowNote, threadOf } from '@/lib/github/tickets'
 import { useEvents } from '@/lib/github/use-work'
-import { replyTrouble, stageGlyph, stageText, ticketWhy, type TicketNote } from '@/lib/github/words'
+import { stageGlyph, stageText } from '@/lib/github/words'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { StatusGlyph } from '@/views/activity/StatusGlyph'
 import { Button } from '@/web/components/ui/button'
@@ -27,56 +28,6 @@ export interface RowContext {
   open: string | null
   onToggle: (ticketId: string) => void
   onStop: (ticket: WorkTicket) => void
-}
-
-export function threadOf(ticket: WorkTicket, repo: string | null): string {
-  return threadName(plain(ticket.repo), ticket.number, repo)
-}
-
-interface RowNote extends Partial<TicketNote> {
-  why: string
-  /** What the ticket does now, said before what went wrong. */
-  stage: string | null
-}
-
-/** Why the ticket is where it is, when there is more to say than its stage. */
-function note(ticket: WorkTicket, repo: string | null): RowNote | null {
-  const { stage, stageReason } = ticket
-  const elsewhere = !!repo && ticket.repo.toLowerCase() !== repo.toLowerCase()
-  if (stage === 'needs_you') {
-    const said = { stage: null, ...ticketWhy(stageReason) }
-    // Asking again does not help there; a reply that was posted can still be looked at.
-    if (!elsewhere || stageReason === 'posted_as_other_account') return said
-    return {
-      ...said,
-      todo: t('webGithub.doNotRead'),
-      next: t('webGithub.nextNotRead'),
-      setting: 'work.github.repo',
-    }
-  }
-  // Neither runs nor posts while another repository is read. The gateway writes
-  // that down only when the ticket would have had its turn, so go by the names.
-  const waits = stage === 'queued' || stage === 'replying'
-  if (waits && elsewhere) {
-    const saved = stage === 'replying'
-    return {
-      ...ticketWhy('repository_changed'),
-      stage: saved ? t('webGithub.stageReplyWaits') : stageText(stage),
-      ...(saved ? { next: t('webGithub.nextRepositoryReply') } : {}),
-      setting: 'work.github.repo',
-    }
-  }
-  // Its repository is read again, and the ticket had no turn since.
-  if (!stageReason || (waits && stageReason === 'repository_changed')) return null
-  if (stage === 'replying') {
-    const why = replyTrouble(stageReason) ?? ''
-    return {
-      stage: stageText(stage),
-      why: t('webGithub.lastTry', { why }),
-      next: t('webGithub.nextReplying'),
-    }
-  }
-  return { stage: stageText(stage), ...ticketWhy(stageReason) }
 }
 
 /** To the change of a ticket, keeping the filter and the opened ticket for the way back. */
@@ -118,7 +69,7 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
   const comments = useEvents(ticket.ticketId, COMMENTS)
   const thread = threadOf(ticket, repo)
   const rows = comments.data?.rows
-  const said = note(ticket, repo)
+  const said = rowNote(ticket, repo)
   return (
     <div
       id={id}
@@ -176,7 +127,7 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
   const open = context.open === ticket.ticketId
   const thread = threadOf(ticket, repo)
   const needsYou = ticket.stage === 'needs_you'
-  const said = note(ticket, repo)
+  const said = rowNote(ticket, repo)
   const login = plain(ticket.openedBy)
   const asked = login ? t('webGithub.askedBy', { login }) : t('webGithub.askedBySomeone')
   return (

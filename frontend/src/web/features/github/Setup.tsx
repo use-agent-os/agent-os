@@ -3,9 +3,15 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { copyWithFallback } from '@/lib/clipboard'
-import { ADD_AGENT, CONFIG_EXAMPLE, GUIDE_URL, SIGN_IN } from '@/lib/github/setup-example'
+import {
+  ADD_AGENT,
+  APPLY_COMMANDS,
+  CONFIG_EXAMPLE,
+  GUIDE_URL,
+  SIGN_IN,
+} from '@/lib/github/setup-example'
 import { Button } from '@/web/components/ui/button'
-import { APPLY_COMMANDS, GitHubLink } from './parts'
+import { GitHubLink } from './parts'
 
 // GitHub work is off: what it does, and how it is set up. The page has no way
 // to save the setup, and says where that is done.

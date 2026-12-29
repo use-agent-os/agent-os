@@ -10,13 +10,13 @@ import {
   type AttentionReads,
   type ReadState,
 } from '@/lib/attention-reads'
+import { ticketLabel, ticketLine, ticketPath } from '@/lib/github/waiting'
 import { waitingGlyph } from '@/lib/github/words'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import type { IssueKind, RuntimeIssue } from '@/lib/runtime-issues'
 import type { RpcState } from '@/lib/ws-rpc'
 import type { ActivityState } from '@/views/activity/StatusGlyph'
 import { findingGroupKind, type Finding } from '@/views/health/logic'
-import { ticketLabel, ticketLine, ticketPath } from '@/web/features/github/waiting'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 
 // What Home's "Needs you" says, from the attention inbox and the doctor

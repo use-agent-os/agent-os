@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { ago, githubUrl, readErrorText } from '@/lib/github/logic'
+import { APPLY_COMMANDS, RELOAD } from '@/lib/github/setup-example'
 import { approvalFor } from '@/lib/github/words'
 import { cn } from '@/lib/utils'
 import { Button } from '@/web/components/ui/button'
@@ -79,10 +80,6 @@ export function Older({
   )
 }
 
-const APPROVE = 'agentos config reload'
-const RESTART = 'agentos gateway restart'
-export const APPLY_COMMANDS = [APPROVE, RESTART] as const
-
 /** The setting that decides something, and what makes the gateway use an edit of it. */
 export function Setting({ name }: { name: string }) {
   const approval = approvalFor(name)
@@ -95,7 +92,7 @@ export function Setting({ name }: { name: string }) {
         <>
           <p>{approval === 'restart' ? t('webGithub.applyRestart') : t('webGithub.applyOnly')}</p>
           <ol role="list">
-            {(approval === 'restart' ? APPLY_COMMANDS : [APPROVE]).map((command) => (
+            {(approval === 'restart' ? APPLY_COMMANDS : [RELOAD]).map((command) => (
               <li key={command}>
                 <code>{command}</code>
               </li>
