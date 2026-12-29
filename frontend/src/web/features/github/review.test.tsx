@@ -673,6 +673,34 @@ describe('a version that is not there to be decided on', () => {
     expect(screen.queryByText('Waiting for you')).toBeNull()
   })
 
+  it.each([
+    ['change_put_back', 'Nobody has to ask again'],
+    ['change_commit_gone', 'Stop the ticket, then ask again in the thread'],
+    ['change_check_not_confined', 'See to that, then ask again'],
+    ['run_failed', 'the gateway log has the reason, under work.change_failed'],
+    ['change_has_binary', 'Add that file yourself, and ask again for the rest'],
+    ['no_change', 'A new request by an allowed person in the thread starts another one'],
+  ])('says what to do about a version whose run left none: %s', async (stateReason, next) => {
+    const nothing = { commit: null, files: [] }
+    const work = new FakeChanges(change({ ...closed, state: 'failed', stateReason, ...nothing }))
+    move(work.asked, 'running')
+    await open(work)
+    expect(notices()).toHaveTextContent(next)
+    if (stateReason !== 'no_change') {
+      expect(notices()).not.toHaveTextContent('The run left no change to look at.')
+    }
+  })
+
+  it('links to a draft that was opened while the ticket was stopped', async () => {
+    const extra = { state: 'discarded', approvedAt: T0, pushedAt: T0, pull: PULL } as const
+    await open(new FakeChanges(change({ ...closed, ...extra })))
+    expect(within(area('plan')!).getByRole('link', { name: /#12/ })).toHaveAttribute(
+      'href',
+      PULL.url,
+    )
+    expect(area('plan')).toHaveTextContent('Its commit is public in the agent’s fork.')
+  })
+
   it('links to the pull request it became', async () => {
     const extra = { state: 'published', approvedAt: T0, pushedAt: T0, pull: PULL } as const
     const { unmount } = await open(new FakeChanges(change({ ...closed, ...extra })))

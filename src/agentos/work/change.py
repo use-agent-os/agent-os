@@ -138,8 +138,12 @@ CHANGE_NOT_ALLOWED: Final = "change_not_allowed"
 #: The change was written, but nothing here could close its check off, three times.
 NOT_CONFINED: Final = "change_check_not_confined"
 
-#: The version a run was to go on from is not in the gateway's repository any more.
+#: A commit is not in the gateway's repository any more: the version a run was to go on
+#: from, or the one that was to be published.
 COMMIT_GONE: Final = "change_commit_gone"
+#: What would be published is not what was approved: the row, the account of the config or
+#: the pull request is another one. Approving the same version again cannot mend that.
+NOT_AS_APPROVED: Final = "publish_not_as_approved"
 #: On a version alone, never on its ticket: its run was cut off or put back, and the
 #: ticket gets another one by itself.
 PUT_BACK: Final = "change_put_back"
@@ -179,6 +183,8 @@ PUBLISH_REFUSALS: Final[frozenset[str]] = frozenset(
         "publish_fork_refused",
         "publish_refused",
         "publish_not_done",
+        NOT_AS_APPROVED,
+        COMMIT_GONE,
     }
 )
 #: Every reason that only a change brings, to its ticket or to itself.

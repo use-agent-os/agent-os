@@ -150,6 +150,9 @@ export const webGithub = defineNamespace('webGithub', {
   errThreadMovedFix: 'Nothing is posted there.',
   errThreadTooLong: 'The thread is too long to look for an earlier reply',
   errThreadTooLongFix: 'Nothing is posted, so an answer is not posted twice.',
+  errPushFailed: 'The commit could not be pushed to GitHub',
+  errPushFailedFix:
+    'Check the network of the gateway’s machine, and that the agent’s account may push to its fork.',
   errInternal: 'Reading failed inside the gateway',
   errInternalFix: 'The gateway log has the error, under work.poll_failed.',
 
@@ -364,9 +367,12 @@ export const webGithub = defineNamespace('webGithub', {
   whyPutBack: 'It was cut off before it was done, and its ticket starts again by itself',
   nextPutBack:
     'Nobody has to ask again. While changes are held, the ticket waits until they are not.',
-  whyCommitGone: 'The version it was to go on from is not in the gateway’s repository any more',
+  whyCommitGone: 'A commit of this change is not in the gateway’s repository any more',
   nextCommitGone:
-    'That happens when the folder state/work/repos was deleted. No run can go on from there. Stop the ticket, then ask again in the thread: that opens a new ticket and starts from what the repository has now.',
+    'That happens when the folder state/work/repos was deleted. No run can go on from there, and nothing of it can be published. Stop the ticket, then ask again in the thread: that opens a new ticket and starts from what the repository has now. If a commit was pushed already, it stays public in the agent’s fork.',
+  whyNotAsApproved: 'Publishing stopped: it would not have been what you approved',
+  nextNotAsApproved:
+    'What is stored for this version was changed, or the config names another account than you approved it for. Approving it again does not help. Ask for changes to get another version, or discard it. If the ticket has a pull request of the former account, or one whose fork is gone, stop the ticket and ask again in the thread. If its commit was pushed already, it stays public in the agent’s fork.',
   doStartOver: 'Stop the ticket, then ask again in the thread.',
 
   // One ticket

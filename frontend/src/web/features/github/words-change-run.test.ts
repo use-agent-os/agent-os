@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ticketWhy } from './words'
+import { replyTrouble, ticketWhy } from './words'
 
 describe('how a run that writes a change ended', () => {
   it('says of a version that was put back that nobody has to ask again', () => {
@@ -25,5 +25,21 @@ describe('how a run that writes a change ended', () => {
   it('says how to start over when the commit is gone', () => {
     const { todo, next } = ticketWhy('change_commit_gone')
     for (const text of [todo, next]) expect(text).toMatch(/stop the ticket, then ask again/i)
+  })
+})
+
+describe('why an approved change is not published', () => {
+  it('sends nobody to approve again what can never be published', () => {
+    for (const reason of ['publish_not_as_approved', 'change_commit_gone']) {
+      const { next } = ticketWhy(reason)
+      expect(next).not.toContain('decide again')
+      // Either can end a publication whose commit was pushed before.
+      expect(next).toMatch(/pushed already, it stays public/)
+    }
+    expect(ticketWhy('publish_not_as_approved').next).toContain('Approving it again does not help')
+  })
+
+  it('has a text for a push that is tried again', () => {
+    expect(replyTrouble('push_failed')).toBe('The commit could not be pushed to GitHub')
   })
 })

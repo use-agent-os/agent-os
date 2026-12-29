@@ -166,7 +166,7 @@ function Standing({ change, waits, held }: { change: WorkChange; waits: boolean;
     default:
       return (
         <Notice tone="warn" icon={<CircleX />} kicker={title} title={failedWhy(reason)}>
-          <p>{t('webGithub.nextChangeFailed')}</p>
+          <p>{ticketWhy(reason).next}</p>
         </Notice>
       )
   }

@@ -240,6 +240,8 @@ export const ERROR_WORDS: Record<string, Fix> = {
   thread_locked: { title: 'webGithub.errThreadLocked', fix: 'webGithub.errThreadLockedFix' },
   thread_moved: { title: 'webGithub.errThreadMoved', fix: 'webGithub.errThreadMovedFix' },
   thread_too_long: { title: 'webGithub.errThreadTooLong', fix: 'webGithub.errThreadTooLongFix' },
+  // Never of a read: of a change that was approved, on its ticket.
+  push_failed: { title: 'webGithub.errPushFailed', fix: 'webGithub.errPushFailedFix' },
   internal: { title: 'webGithub.errInternal', fix: 'webGithub.errInternalFix' },
 }
 
@@ -405,6 +407,10 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
   publish_fork_refused: { why: 'webGithub.whyForkRefused', next: 'webGithub.nextNotPublished' },
   publish_refused: { why: 'webGithub.whyPublishRefused', next: 'webGithub.nextNotPublished' },
   publish_not_done: { why: 'webGithub.whyPublishNotDone', next: 'webGithub.nextNotPublished' },
+  publish_not_as_approved: {
+    why: 'webGithub.whyNotAsApproved',
+    next: 'webGithub.nextNotAsApproved',
+  },
   // These never wait for the owner: two are over, two go on by themselves.
   change_discarded: {
     why: 'webGithub.whyChangeDiscarded',

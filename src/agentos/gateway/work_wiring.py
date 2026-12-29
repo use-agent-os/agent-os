@@ -24,7 +24,15 @@ from agentos.gateway.work_change import ChangeRuns
 from agentos.gateway.work_change_store import ChangeStore
 from agentos.gateway.work_checks import CheckRunner
 from agentos.gateway.work_store import WorkStore
-from agentos.session_messaging.outbox import Delivery, DurableOutbox, OutboxWorker
+from agentos.session_messaging.outbox import (
+    DELIVERY_TIMEOUT_REASON,
+    DROPPED,
+    PENDING,
+    Delivery,
+    DropListener,
+    DurableOutbox,
+    OutboxWorker,
+)
 from agentos.work import github as gh
 from agentos.work.change import (
     CHANGES_AVAILABLE,
@@ -42,6 +50,7 @@ from agentos.work.engine import (
 )
 from agentos.work.model import CHANGE_TOOLS, SOURCE, TICKET_TOOLS, Row, delivery_id
 from agentos.work.prompt import ticket_message
+from agentos.work.publish import Publisher
 from agentos.work.reply import final_answer, public_reply
 from agentos.work.repository import Repository, gh_login
 
@@ -50,6 +59,7 @@ log = structlog.get_logger(__name__)
 WORK_CHANGED = "work.changed"
 CHANGE_REASONS = frozenset({"source", "events", "tickets", "changes"})
 KIND = "work_reply"
+PUBLISH_KIND = "work_publish"
 
 #: One run may take this long, waiting for a free turn slot included.
 RUN_TIMEOUT_S = 10 * 60.0
@@ -57,10 +67,11 @@ RUN_TIMEOUT_S = 10 * 60.0
 MAX_BACKOFF_S = 30 * 60.0
 #: How often the run loop looks for a queued ticket without being told.
 IDLE_CHECK_S = 30.0
+#: For replies and publications alike.
 REPLY_BACKOFF_S = (10.0, 30.0, 120.0, 600.0, 1800.0)
 REPLY_MAX_AGE_S = 7 * 24 * 60 * 60
-#: How often the post loop looks for a reply that is due, and after how many
-#: looks it clears finished deliveries away.
+#: How often the post loop looks for a reply that is due, and the publish loop for a
+#: change that was approved. After how many looks each clears finished deliveries away.
 POST_CHECK_S = 2.0
 PRUNE_EVERY = 1800
 #: Message id prefix of the row a running turn keeps of its own work.
@@ -354,6 +365,35 @@ class _Replies:
         return None if row is None else (str(row["state"]), row["reason"])
 
 
+class _Publications:
+    """The publisher's outbox: one row per version, used again when it is approved again."""
+
+    def __init__(self, outbox: DurableOutbox) -> None:
+        self.outbox = outbox
+
+    async def owe(self, delivery: str, ticket: Row, payload: Row, *, since_ms: int) -> bool:
+        row = await self.outbox.get(delivery)
+        if row is not None and row["state"] == PENDING:
+            return True
+        if row is not None and row["state"] == DROPPED:
+            if row["reason"] == DELIVERY_TIMEOUT_REASON and int(row["staged_at"] or 0) >= since_ms:
+                return False
+            await self.outbox.reopen(delivery, reason=str(row["reason"]))
+        staged = Delivery(
+            delivery_id=delivery,
+            source_session_key=ticket["session_key"],
+            # Not a session: deleting one must not drop what is still owed.
+            dest_session_key=f"work:{ticket['ticket_id']}",
+            payload=payload,
+        )
+        if await self.outbox.stage(staged):
+            await self.outbox.release(delivery)  # only the worker sends
+        return True
+
+    async def drop(self, delivery: str, *, reason: str) -> None:
+        await self.outbox.drop(delivery, reason=reason)
+
+
 class _Changes:
     """One ``work.changed`` per burst, carrying reason words only.
 
@@ -435,15 +475,19 @@ class WorkService:
         self.store = WorkStore(storage)
         self.change_store = ChangeStore(storage)
         self._changes = _Changes(broadcast)
-        outbox = DurableOutbox(
-            storage,
-            KIND,
-            clock=clock,
-            on_dropped=self._reply_expired,
-            backoff_s=REPLY_BACKOFF_S,
-            max_pending_age_s=REPLY_MAX_AGE_S,
-            ordered_attempts=0,
-        )
+
+        def _outbox(kind: str, on_dropped: DropListener) -> DurableOutbox:
+            return DurableOutbox(
+                storage,
+                kind,
+                clock=clock,
+                on_dropped=on_dropped,
+                backoff_s=REPLY_BACKOFF_S,
+                max_pending_age_s=REPLY_MAX_AGE_S,
+                ordered_attempts=0,
+            )
+
+        outbox = _outbox(KIND, self._reply_expired)
         self._in_use = copy.deepcopy(kept_until_restart(config))
         work = self._in_use[0]
         self.poll_seconds = float(work.github.poll_seconds)
@@ -468,10 +512,11 @@ class WorkService:
         self.repository: ChangeRepository | None = (
             self.change_runs.repository if self.change_runs else None
         )
+        github = gh.GitHub(runner, self.settings.repo)
         self.engine = Engine(
             settings=self.settings,
             store=self.store,
-            github=gh.GitHub(runner, self.settings.repo),
+            github=github,
             outbox=_Replies(outbox),
             start_turn=self._start_turn,
             cancel_turn=self._cancel_run,
@@ -484,6 +529,24 @@ class WorkService:
         )
         self.outbox = outbox
         self.worker = OutboxWorker(outbox, self._deliver)
+        #: Publishes what the owner approved. ``None`` as long as the lock is on.
+        self.publisher: Publisher | None = None
+        if self.change_runs is not None:
+            self.publications = _outbox(PUBLISH_KIND, self._publication_expired)
+            self.publisher = Publisher(
+                settings=self.settings,
+                tickets=self.store,
+                changes=self.change_store,
+                github=github,
+                git=self.change_runs.repository,
+                kept=self.change_runs.kept,
+                outbox=_Publications(self.publications),
+                stage_reply=self.engine.stage_reply,
+                hold=self.change_hold,
+                clock=clock,
+                changed=self._on_change,
+            )
+            self.publish_worker = OutboxWorker(self.publications, self._publish)
         self._wake = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
         self._start_failed = False
@@ -535,6 +598,7 @@ class WorkService:
             store=self.store,
             changes=self.change_store,
             turn=self._write_turn,
+            settle=self._settle,
             hold=self.change_hold,
             clean=self._clean,
             clock=self._clock,
@@ -609,6 +673,8 @@ class WorkService:
             self._paused_until_ms = min(int(row.get("paused_until_ms") or 0), latest)
             await self.engine.recover()
             await self.outbox.recover()
+            if self.publisher is not None:
+                await self.publications.recover()
         except Exception:
             self._start_failed = True
             self._changes("source")
@@ -618,6 +684,9 @@ class WorkService:
             asyncio.create_task(self._run_loop(), name="work-run"),
             asyncio.create_task(self._post_loop(), name="work-post"),
         ]
+        if self.publisher is not None:
+            # Apart from the replies: a push may take minutes.
+            self._tasks.append(asyncio.create_task(self._publish_loop(), name="work-publish"))
 
     async def close(self) -> None:
         """Stop reading, running and posting. What is unfinished continues at the next start.
@@ -759,6 +828,28 @@ class WorkService:
             self._logged.discard("work.post_failed")
         except Exception:  # noqa: BLE001 - the rows stay; look again later
             self._log_once("work.post_failed")
+
+    async def _publish_loop(self) -> None:
+        while True:
+            with contextlib.suppress(Exception):
+                await self.publications.prune()
+            for _ in range(PRUNE_EVERY):
+                await self.publish_waiting()
+                self._end_if_cancelled()
+                await asyncio.sleep(POST_CHECK_S)
+
+    async def publish_waiting(self) -> None:
+        """Publish what is approved, while changes are not held and GitHub asks for no pause."""
+        if self.publisher is None:
+            return
+        try:
+            ready = await self._ready() and self.change_hold() is None
+            if ready and self._pause_left_s() <= 0:
+                await self.publisher.stage()
+                await self.publish_worker.run_once()
+            self._logged.discard("work.publish_failed")
+        except Exception:  # noqa: BLE001 - the changes stay approved; look again later
+            self._log_once("work.publish_failed")
 
     def now_ms(self) -> int:
         return self._clock()
@@ -940,6 +1031,30 @@ class WorkService:
         except gh.GitHubError as exc:
             await self._note_limit(exc)
             raise
+
+    async def _publish(self, row: Row, report: Callable[[BaseException | None], Any]) -> None:
+        assert self.publisher is not None
+        if self._pause_left_s() > 0:
+            raise gh.GitHubError(gh.RATE_LIMITED)  # an earlier one of this round was refused
+        try:
+            await self.publisher.deliver(row, report)
+        except gh.GitHubError as exc:
+            await self._note_limit(exc)
+            raise
+
+    async def _settle(self, ticket_id: str) -> None:
+        """Before another version of a change: what of the earlier ones is public?"""
+        assert self.publisher is not None
+        try:
+            await self.publisher.settle(ticket_id)
+        except gh.GitHubError as exc:
+            await self._note_limit(exc)
+            raise
+
+    async def _publication_expired(self, row: Row, _reason: str) -> None:
+        assert self.publisher is not None
+        payload = row["payload"]
+        await self.publisher.given_up(str(payload["ticket_id"]), int(payload["attempt"]))
 
     async def _reply_expired(self, row: Row, _reason: str) -> None:
         payload = row["payload"]
