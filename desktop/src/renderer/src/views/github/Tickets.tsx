@@ -1,6 +1,6 @@
 import { ChevronDown } from 'lucide-react'
 import { useId, type ReactNode } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { formatNumber, t as tShared } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { Shown } from '@/lib/github/marks'
@@ -28,6 +28,8 @@ export interface RowContext {
   /** The repository that is read: its threads are named by number alone. */
   repo: string | null
   open: string | null
+  /** This release of the gateway writes no changes of the code: nothing leads to one. */
+  noChanges: boolean
   /** The gateway would refuse a stop from this app. */
   unproved: boolean
   /** What is shown is from the last connection. */
@@ -44,6 +46,23 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
       <dt>{label}</dt>
       <dd>{children}</dd>
     </div>
+  )
+}
+
+/** To the change of a ticket, with the filter and the opened ticket for the way back. */
+function ReviewLink({ ticket, thread }: { ticket: WorkTicket; thread: string }) {
+  const [search] = useSearchParams()
+  const to = new URLSearchParams(search)
+  to.set('ticket', ticket.ticketId)
+  to.set('review', ticket.ticketId)
+  return (
+    <Link
+      to={{ search: `?${to}` }}
+      aria-label={tShared('webGithub.reviewLabel', { thread })}
+      className="ghv-link ghv-link--strong"
+    >
+      {tShared('webGithub.review')}
+    </Link>
   )
 }
 
@@ -169,6 +188,9 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
               )}
             </span>
             <span className="ghv-links">
+              {ticket.change && !context.noChanges ? (
+                <ReviewLink ticket={ticket} thread={thread} />
+              ) : null}
               <GitHubLink url={ticket.url} label={tShared('webGithub.linkThreadLabel', { thread })}>
                 {tShared('webGithub.linkThread')}
               </GitHubLink>

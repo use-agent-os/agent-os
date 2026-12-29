@@ -22,6 +22,7 @@ import { Seg, Wait } from '~/views/workspace/parts'
 import { Decisions, RECENT } from './Decisions'
 import { WaitingToBePaired } from './owner'
 import { Older, ReadError } from './parts'
+import { Review } from './Review'
 import { Setup } from './Setup'
 import { Source } from './Source'
 import {
@@ -42,7 +43,8 @@ import { useKeepFocus } from './use-keep-focus'
 // GitHub work: does something need me, is GitHub being read, what happened and
 // why. Reads `work.status`, `work.tickets` (a list per stage, so "nothing needs
 // you" is the gateway's answer and not a guess from the newest rows) and
-// `work.events`; the only thing it changes is `work.stop`.
+// `work.events`; the only thing it changes is `work.stop`. With `?review=<ticket>` the
+// change of that ticket takes its place (`Review.tsx`).
 //
 // Everything from GitHub is text: shown as it is, never as markup, with a mark
 // for what does not show, and linked only when it leads to https://github.com/.
@@ -64,8 +66,12 @@ export function GitHubView() {
 
 /** Whether there is a gateway to ask, and which one; the page itself is `Work`. */
 function State() {
-  const [, setSearch] = useSearchParams()
+  const [search, setSearch] = useSearchParams()
   const { epoch, awaited, checking } = useGitHubGateway()
+  const review = search.get('review')
+  /** The change that was read last, of which gateway: the page goes on at its ticket. */
+  const [left, setLeft] = useState<{ epoch: number; review: string } | null>(null)
+  if (review && (left?.review !== review || left.epoch !== epoch)) setLeft({ epoch, review })
   const seen = useRef(epoch)
   useEffect(() => {
     if (seen.current === epoch) return
@@ -102,7 +108,16 @@ function State() {
     return <Whole>{offline ? <Lost /> : known ? <NotOffered /> : <Connecting />}</Whole>
   }
   // Another gateway is another page: a dialog about a ticket of the last one goes too.
-  return <Work key={epoch} connected={!offline} checking={checking} />
+  const at = { connected: !offline, checking }
+  if (review) return <Review key={`${epoch}:${review}`} ticketId={review} {...at} />
+  return (
+    <Work
+      key={epoch}
+      {...at}
+      from={left?.epoch === epoch ? left.review : null}
+      onBack={() => setLeft(null)}
+    />
+  )
 }
 
 /** What needs you: the page's one raised surface, or one line saying nothing does. */
@@ -189,7 +204,19 @@ function NeedsYou({
   )
 }
 
-function Work({ connected, checking }: { connected: boolean; checking: boolean }) {
+function Work({
+  connected,
+  checking,
+  from,
+  onBack,
+}: {
+  connected: boolean
+  checking: boolean
+  /** The ticket whose change was on the page before this. */
+  from: string | null
+  /** The page has gone on there. */
+  onBack: () => void
+}) {
   // What is on the page may be another gateway's while that is being checked.
   const stale = !connected || checking
   const late = useSlow(connected && checking)
@@ -217,6 +244,13 @@ function Work({ connected, checking }: { connected: boolean; checking: boolean }
     goOnAt(closed.current)
     closed.current = null
   }, [stopping, goOnAt])
+  const [origin] = useState(from)
+  useEffect(() => {
+    if (!origin || from !== origin) return
+    onBack()
+    goOnAt(origin)
+    document.activeElement?.closest('.ghv-ticket')?.scrollIntoView?.({ block: 'nearest' })
+  }, [origin, from, onBack, goOnAt])
 
   const setParam = (name: string, value: string | null) =>
     setSearch(
@@ -237,6 +271,7 @@ function Work({ connected, checking }: { connected: boolean; checking: boolean }
     now,
     repo,
     open,
+    noChanges: status.data?.change.reason === 'not_available',
     unproved: proof.unproved,
     stale,
     checking: connected && checking,
@@ -317,7 +352,7 @@ function Work({ connected, checking }: { connected: boolean; checking: boolean }
           <GitPullRequest size={20} strokeWidth={1.75} />
         </span>
         <div className="ghv-head__text">
-          <Title />
+          <Title handOver={!origin}>{tShared('webGithub.title')}</Title>
           <p>{tShared('webGithub.subtitle')}</p>
         </div>
         <div className="ghv-head__state" role="status">
@@ -337,7 +372,12 @@ function Work({ connected, checking }: { connected: boolean; checking: boolean }
       ) : status.isError ? null : (
         <Wait label={t('github.loading')} />
       )}
-      <SourceTrouble status={status} checking={checking} late={late} />
+      <SourceTrouble
+        status={status}
+        checking={checking}
+        late={late}
+        rest={t('github.check.late.rest')}
+      />
       {off ? <Setup /> : null}
 
       {history && (status.data || status.isError) ? (

@@ -42,12 +42,19 @@ export const NotOffered = () => (
 )
 
 /** The heading, which has the keyboard after another state of the page gave way. */
-export function Title() {
+export function Title({
+  handOver = true,
+  children,
+}: {
+  /** Not where the keyboard has a better place to go on at. */
+  handOver?: boolean
+  children: ReactNode
+}) {
   const heading = useRef<HTMLHeadingElement>(null)
-  useHandOver(heading)
+  useHandOver(heading, undefined, handOver)
   return (
     <h1 ref={heading} tabIndex={-1}>
-      {tShared('webGithub.title')}
+      {children}
     </h1>
   )
 }
@@ -112,23 +119,25 @@ export function unreadableState(
   return null
 }
 
-/** Why the state of GitHub work is not known. */
+/** Why the state of GitHub work is not known; *rest*: what that means for the page. */
 export function SourceTrouble({
   status,
   checking,
   late,
+  rest,
 }: {
   status: StatusQuery
   /** Connected again, and it is not known yet whether to the same gateway. */
   checking: boolean
   /** That takes longer than one waits. */
   late: boolean
+  rest: string
 }) {
   return checking && (status.isError || late) ? (
     <Banner
       tone="warn"
       text={status.isError ? `${tShared('webGithub.sourceError')}.` : t('github.check.late')}
-      rest={status.isError ? readErrorText(status.error) : t('github.check.late.rest')}
+      rest={status.isError ? readErrorText(status.error) : rest}
       // Also over a request that is on its way: it may never be answered.
       action={{ label: t('github.tryAgain'), onClick: () => void status.refetch() }}
     />
