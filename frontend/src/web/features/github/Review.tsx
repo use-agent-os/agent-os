@@ -109,7 +109,7 @@ function PullLink({ change }: { change: WorkChange }) {
 }
 
 /** Where the version on the page stands, in words, or nothing while it plainly waits. */
-function Standing({ change, waits }: { change: WorkChange; waits: boolean }) {
+function Standing({ change, waits, held }: { change: WorkChange; waits: boolean; held: boolean }) {
   const title = changeStateText(change.state)
   const reason = change.stateReason
   switch (change.state) {
@@ -137,7 +137,7 @@ function Standing({ change, waits }: { change: WorkChange; waits: boolean }) {
     case 'approved':
       return (
         <Notice tone="info" icon={<Info />} title={title}>
-          <p>{t('webGithub.standApproved')}</p>
+          <p>{held ? t('webGithub.standApprovedHeld') : t('webGithub.standApproved')}</p>
         </Notice>
       )
     case 'published':
@@ -173,6 +173,33 @@ function Standing({ change, waits }: { change: WorkChange; waits: boolean }) {
   }
 }
 
+/** The version on the page is not the ticket's newest any more, and it stays there. */
+function Newer({ state, onShow }: { state: WorkChange['state']; onShow: () => void }) {
+  const failed = state === 'failed'
+  const none = failed || state === 'writing'
+  const body = failed
+    ? t('webGithub.newerFailed')
+    : none
+      ? t('webGithub.newerWriting')
+      : t('webGithub.newerBody')
+  return (
+    <Notice
+      tone="warn"
+      icon={<Info />}
+      title={none ? t('webGithub.newerRequest') : t('webGithub.newerTitle')}
+      action={
+        state === 'writing' ? null : (
+          <Button variant="primary" data-newer onClick={onShow}>
+            {failed ? t('webGithub.newerShowFailed') : t('webGithub.newerShow')}
+          </Button>
+        )
+      }
+    >
+      <p>{body}</p>
+    </Notice>
+  )
+}
+
 // ── the parts ───────────────────────────────────────────────────────────────
 
 function Fact({ name, children }: { name: string; children: ReactNode }) {
@@ -189,6 +216,7 @@ function Plan({
   thread,
   now,
   ahead,
+  held,
   isPublic,
 }: {
   change: WorkChange
@@ -196,17 +224,28 @@ function Plan({
   now: number
   /** Approving is still to come. */
   ahead: boolean
+  /** Nothing can be approved for now, so nothing is promised. */
+  held: boolean
   /** Whether something of it is public; null while that is not known. */
   isPublic: string | null
 }) {
   const { head, pull, commit, baseBranch } = change
-  const lead = !ahead
-    ? null
-    : pull
-      ? t('webGithub.planUpdate', { pull: String(pull.number), thread })
-      : t('webGithub.planNew', { owner: spelled(head?.owner ?? ''), thread })
+  let title = t('webGithub.planTitleOver')
+  let lead: string | null = null
+  if (ahead) {
+    title = held ? t('webGithub.planTitleHeld') : t('webGithub.planTitle')
+    lead = pull
+      ? t(held ? 'webGithub.planUpdateHeld' : 'webGithub.planUpdate', {
+          pull: String(pull.number),
+          thread,
+        })
+      : t(held ? 'webGithub.planNewHeld' : 'webGithub.planNew', {
+          owner: spelled(head?.owner ?? ''),
+          thread,
+        })
+  }
   return (
-    <Section area="plan" title={ahead ? t('webGithub.planTitle') : t('webGithub.planTitleOver')}>
+    <Section area="plan" title={title}>
       {lead ? <p className="gr-lead">{lead}</p> : null}
       <dl className="gr-facts">
         <Fact name={t('webGithub.factRepository')}>
@@ -432,15 +471,16 @@ function Decide({
     </Button>
   )
   const stopped = !connected || !!held
+  const reason = !connected
+    ? t('webGithub.decideOffline')
+    : held
+      ? t('webGithub.decideHeldShort', { why: held.title })
+      : ready && !change.approvalDigest
+        ? t('webGithub.decideTampered')
+        : null
   return (
     <>
-      {stopped ? (
-        <p id={why}>
-          {connected
-            ? t('webGithub.decideHeldShort', { why: held!.title })
-            : t('webGithub.decideOffline')}
-        </p>
-      ) : null}
+      {reason ? <p id={why}>{reason}</p> : null}
       <div className="gr-actions">
         {ready
           ? button(
@@ -500,7 +540,8 @@ export function Review({ ticketId }: { ticketId: string }) {
       const target = root.current?.querySelector<HTMLElement>(selector)
       if (!target) continue
       target.focus({ preventScroll: true })
-      target.scrollIntoView({ block: 'nearest' })
+      // With what belongs to it: the buttons under the name of the decision.
+      target.scrollIntoView({ block: 'center' })
       return
     }
   }, [])
@@ -585,7 +626,6 @@ export function Review({ ticketId }: { ticketId: string }) {
 
   const { state } = change
   const read = change.commit != null
-  const ahead = state === 'ready'
   // Nothing of it goes on any more, whatever holds changes.
   const settled = state === 'published' || state === 'discarded'
   const open = (what: Decision) => {
@@ -622,36 +662,20 @@ export function Review({ ticketId }: { ticketId: string }) {
       {query.isError ? <ReadError title={t('webGithub.reviewError')} query={query} /> : null}
       <div role="status" className="gr-standing" data-newer-there={newer ? true : undefined}>
         {newer ? (
-          <Notice
-            tone="warn"
-            icon={<Info />}
-            title={t('webGithub.newerTitle')}
-            action={
-              newer.state === 'writing' ? null : (
-                <Button
-                  variant="primary"
-                  data-newer
-                  onClick={() => {
-                    passing.current = false
-                    showNewest()
-                    document.getElementById('main-content')?.scrollTo?.({ top: 0 })
-                    // Once it is on the page.
-                    window.setTimeout(() => focusOn('[data-standing]', 'h2'), 0)
-                  }}
-                >
-                  {t('webGithub.newerShow')}
-                </Button>
-              )
-            }
-          >
-            <p>
-              {newer.state === 'writing' ? t('webGithub.newerWriting') : t('webGithub.newerBody')}
-            </p>
-          </Notice>
+          <Newer
+            state={newer.state}
+            onShow={() => {
+              passing.current = false
+              showNewest()
+              document.getElementById('main-content')?.scrollTo?.({ top: 0 })
+              // Once it is on the page.
+              window.setTimeout(() => focusOn('[data-standing]', 'h2'), 0)
+            }}
+          />
         ) : (
           <>
             {hold && !settled ? <Held why={hold} /> : null}
-            <Standing change={change} waits={waits} />
+            <Standing change={change} waits={waits} held={hold !== null} />
           </>
         )}
       </div>
@@ -661,10 +685,11 @@ export function Review({ ticketId }: { ticketId: string }) {
             change={change}
             thread={thread}
             now={now}
-            ahead={ahead}
+            ahead={ready}
+            held={hold !== null}
             isPublic={current && !newer ? publicText(change) : null}
           />
-          <Texts change={change} thread={thread} ahead={ahead} />
+          <Texts change={change} thread={thread} ahead={ready && !hold} />
           <Check checks={change.checks} now={now} />
           <Files
             key={`${change.attempt}:${change.commit}`}

@@ -13,6 +13,7 @@ import {
   holdOf,
   refusalOf,
   sameVersion,
+  show,
   startsOpen,
 } from './review-logic'
 
@@ -123,7 +124,7 @@ describe('characters that would hide something', () => {
 })
 
 describe('the version on the page', () => {
-  const read = change()
+  const read = show(change())
 
   it('is the same one wherever it stands by now', () => {
     const later = [
@@ -158,10 +159,22 @@ describe('the version on the page', () => {
     expect(follows(read, now)).toBe(false)
   })
 
+  it('is known by its digest, also after a time without one', () => {
+    const approved = { state: 'approved', approvalDigest: null, approvedAt: 1 } as const
+    const again = (digest: string | null) =>
+      change({ stateReason: 'publish_refused', approvedAt: 1, approvalDigest: digest })
+    const later = show(change(approved), read)
+    expect(follows(later, again(read.digest))).toBe(true)
+    expect(follows(later, again('e'.repeat(64)))).toBe(false)
+    expect(follows(later, again(null))).toBe(false)
+    // Opened while it had none: there is nothing to compare, and nothing was decided on.
+    expect(follows(show(change(approved)), again(read.digest))).toBe(true)
+  })
+
   it('gives way unasked only while there was nothing to read', () => {
     const writing = change({ state: 'writing', commit: null, files: [], approvalDigest: null })
-    expect(follows(null, read)).toBe(true)
-    expect(follows(writing, read)).toBe(true)
+    expect(follows(null, read.change)).toBe(true)
+    expect(follows(show(writing), read.change)).toBe(true)
     expect(follows(read, { ...writing, attempt: 2 })).toBe(false)
   })
 })

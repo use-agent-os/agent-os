@@ -362,6 +362,7 @@ export const webGithub = defineNamespace('webGithub', {
   decidedUnknown: 'Decided: {word}',
   notRun: 'not run',
   unnamedAccount: 'unnamed account',
+  you: 'You',
 
   whyDirectMention: 'An allowed person mentioned the agent.',
   whyFollowUp: 'An allowed person mentioned the agent again in an open ticket’s thread.',
@@ -418,15 +419,19 @@ export const webGithub = defineNamespace('webGithub', {
 
   // Where a change stands
   heldKicker: 'Changes are held',
-  heldEffect: 'Nothing is written or published until this is fixed.',
+  heldEffect: 'For now nothing is written or published.',
   newerTitle: 'Another version took the place of this one',
   newerBody: 'The decisions are off until you have seen it.',
+  newerRequest: 'A newer request took the place of this one',
   newerWriting:
-    'The agent is writing another version. The decisions on this one are off. The new one can be opened here once it is ready.',
+    'The agent is writing another version, so the decisions are off. It can be opened here once it is ready.',
+  newerFailed: 'Its run left no other version. The decisions on this one are off.',
   newerShow: 'Show the new version',
+  newerShowFailed: 'Show what came of it',
   standWriting: 'There is nothing to read yet. The change shows up here once its run is done.',
   standApproved:
     'The gateway pushes the commit and opens or updates the draft pull request. How it ended shows up here.',
+  standApprovedHeld: 'Publishing waits until changes are not held any more.',
   standPublished: 'It is in pull request',
   standDiscarded: 'Nothing more of it is published.',
   standSuperseded: 'The version for that request can be opened here once it is ready.',
@@ -438,11 +443,16 @@ export const webGithub = defineNamespace('webGithub', {
 
   // What approving does
   planTitle: 'What approving does',
+  planTitleHeld: 'What approving would do',
   planTitleOver: 'Where it goes',
   planNew:
     'The gateway pushes this commit to a branch in {owner}’s fork, opens a draft pull request from it, and answers in {thread}.',
   planUpdate:
     'The gateway pushes this commit to the branch of pull request #{pull}, and answers in {thread}.',
+  planNewHeld:
+    'It is off for now. The gateway would push this commit to a branch in {owner}’s fork, open a draft pull request from it, and answer in {thread}.',
+  planUpdateHeld:
+    'It is off for now. The gateway would push this commit to the branch of pull request #{pull}, and answer in {thread}.',
   factRepository: 'Repository',
   factIssue: 'Asked for in',
   factInto: 'Into',
@@ -508,6 +518,7 @@ export const webGithub = defineNamespace('webGithub', {
   decideTitle: 'Your decision',
   decideOff: 'The decisions are off, as another version took the place of this one.',
   decideOffline: 'The decisions are off until the connection is back.',
+  decideTampered: 'This version cannot be approved.',
   decideHeldShort: 'Held: {why}. Discarding works.',
   approveNew: 'Approve and open draft pull request',
   approveUpdate: 'Approve and update pull request',

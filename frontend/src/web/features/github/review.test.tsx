@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import type { WorkChange } from '@/lib/protocol/work_change.generated'
 import { useSetupProposals } from '@/lib/setup-proposals-store'
+import { SignCancelled } from '@/lib/passkey-request'
+import { useSignPrompt } from '@/lib/sign-prompt'
 import { useConnection } from '@/stores/connection'
 import { change, checks, COMMIT, FakeChanges, PATCH, refused } from '@/test/web-change'
 import { event, move, status, T0 } from '@/test/web-github'
@@ -397,17 +399,37 @@ describe('the decisions', () => {
     expect(within(dialog).getByRole('button', { name: 'Approve' })).toBeVisible()
   })
 
-  it('send nothing when the signing sheet is closed', async () => {
+  it('send nothing when the signing sheet is closed, which opens over the dialog', async () => {
     const work = new FakeChanges(change())
-    // As `lib/passkey-request.ts` rejects then.
+    // As `lib/passkey-request.ts` asks on a paired browser, and rejects.
     work.rpc.handle('work.change.approve', () => {
-      throw Object.assign(new Error('Cancelled'), { name: 'SignCancelled' })
+      return new Promise((_done, reject) => {
+        const cancel = () => {
+          useSignPrompt.setState({ prompt: null })
+          reject(new SignCancelled())
+        }
+        const said = { lines: ['PUBLISH change 1'], rows: [], secrets: [], problem: null }
+        const method = 'work.change.approve'
+        useSignPrompt.setState({
+          prompt: { method, ...said, phase: 'ready', confirm: () => {}, cancel },
+        })
+      })
     })
     await open(work)
     const dialog = await press(APPROVE)
     await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
+    const terms = await screen.findByTestId('sign-terms')
+    expect(terms).toHaveTextContent('PUBLISH change 1')
+    await userEvent.click(
+      within(terms.closest<HTMLElement>('[role="alertdialog"]')!).getByRole('button', {
+        name: 'Cancel',
+      }),
+    )
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Nothing was signed')
     expect(work.versions[0]!.state).toBe('ready')
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Approve' })).toHaveFocus(),
+    )
   })
 })
 
@@ -480,6 +502,7 @@ describe('a version that is not there to be decided on', () => {
     await open(work)
     expect(notices()).toHaveTextContent('what is stored is not what the gateway wrote')
     expect(button(APPROVE)).toHaveAttribute('aria-disabled', 'true')
+    expect(button(APPROVE)).toHaveAccessibleDescription('This version cannot be approved.')
     await userEvent.click(button(APPROVE))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(await press('Discard')).toBeVisible()
@@ -500,6 +523,8 @@ describe('a version that is replaced', () => {
     expect(area('texts')).toHaveTextContent('Say which port')
     expect(decisions()).toEqual([])
     expect(area('decide')).toHaveTextContent('The decisions are off')
+    expect(area('plan')).toHaveTextContent('Where it goes')
+    expect(area('plan')).not.toHaveTextContent('The gateway pushes')
     // It says no more what nobody has looked up: whether that version is public.
     expect(area('plan').querySelector('[data-public]')).toBeNull()
     await userEvent.click(show)
@@ -584,6 +609,26 @@ describe('a version that is replaced', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
     expect(await screen.findByRole('button', { name: 'Show the new version' })).toBeVisible()
     expect(decisions()).toEqual([])
+  })
+
+  it('says so when the newer request left no version, and leads to what came of it', async () => {
+    const work = new FakeChanges(change())
+    await open(work)
+    const nothing: Partial<WorkChange> = {
+      commit: null,
+      files: [],
+      approvalDigest: null,
+      title: null,
+    }
+    work.put(change({ attempt: 2, state: 'failed', stateReason: 'no_change', ...nothing }))
+    act(() => work.change('changes'))
+    await waitFor(() => expect(notices()).toHaveTextContent('Its run left no other version.'))
+    expect(notices()).not.toHaveTextContent('Another version')
+    expect(decisions()).toEqual([])
+    await userEvent.click(button('Show what came of it'))
+    const said = await screen.findByRole('heading', { name: 'The run changed nothing' })
+    await waitFor(() => expect(said).toHaveFocus())
+    await waitFor(() => expect(decisions()).toEqual(['Ask for changes']))
   })
 })
 
@@ -702,6 +747,11 @@ describe('while changes are held', () => {
     expect(notices()).toHaveTextContent('Changes are held')
     expect(notices()).toHaveTextContent('This release cannot change code yet')
     expect(notices()).toHaveTextContent('The setting has no effect.')
+    // Nothing is promised that cannot happen.
+    expect(area('plan')).toHaveTextContent('What approving would do')
+    expect(area('plan')).toHaveTextContent('It is off for now.')
+    expect(area('plan')).not.toHaveTextContent('The gateway pushes')
+    expect(area('texts')).not.toHaveTextContent('once you approve')
     const why = area('decide')
     expect(why).toHaveTextContent('Held: This release cannot change code yet. Discarding works.')
     for (const name of [APPROVE, 'Ask for changes']) {
@@ -713,6 +763,16 @@ describe('while changes are held', () => {
     const dialog = await press('Discard')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Discard change' }))
     await waitFor(() => expect(work.versions[0]!.state).toBe('discarded'))
+  })
+
+  it('says that publishing waits, too', async () => {
+    const work = new FakeChanges(
+      change({ state: 'approved', approvalDigest: null, approvedAt: T0 }),
+    )
+    work.status = status({ change: { state: 'blocked', reason: 'git_not_found' } })
+    await open(work)
+    expect(notices()).toHaveTextContent('Publishing waits until changes are not held any more.')
+    expect(notices()).not.toHaveTextContent('The gateway pushes')
   })
 
   it('names the setting and the commands that apply it', async () => {
@@ -920,7 +980,7 @@ describe('words nobody here wrote', () => {
     }
     const dialog = await press(APPROVE)
     expect(dialog.textContent).not.toMatch(hidden)
-    expect(dialog).toHaveTextContent('helper-bot:agentos/[U+200B]x')
+    expect(dialog).toHaveTextContent('helper-bot:agentos/U+200Bx')
   })
 
   it('go back to the gateway as they are', async () => {
@@ -936,8 +996,11 @@ describe('words nobody here wrote', () => {
 describe('by keyboard alone', () => {
   it('reads and decides from top to bottom', async () => {
     const work = new FakeChanges(change({ checks: checks({ state: 'failed', exitCode: 1 }) }))
-    work.events = [event(1)]
+    const note = { reason: 'owner_note', decision: 'joined', actorLogin: '', url: '' } as const
+    work.events = [event(1), event(2, { ...note, excerpt: 'Name the host too.' })]
     await open(work, '/github')
+    // The owner's words are the owner's, not those of an account without a name.
+    expect(area('decisions')).toHaveTextContent('You #7')
     const link = await screen.findByRole('link', { name: 'Review change for #7' })
     link.focus()
     await userEvent.keyboard('{Enter}')

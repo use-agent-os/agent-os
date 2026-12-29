@@ -1,5 +1,5 @@
 import { ChevronDown, TriangleAlert } from 'lucide-react'
-import { useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { memo, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { formatNumber, t, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
 import type { WorkChange, WorkChangeFile } from '@/lib/protocol/work_change.generated'
@@ -101,8 +101,9 @@ function Line({ line }: { line: PatchLine }) {
   )
 }
 
-export function Lines({ text, path }: { text: string; path: string }) {
-  const lines = useMemo(() => parsePatch(text), [text])
+/** Ten thousand lines at most: not drawn again for the clock, or for a letter typed elsewhere. */
+const Lines = memo(function Lines({ text, path }: { text: string; path: string }) {
+  const lines = parsePatch(text)
   const highest = lines.reduce((most, line) => Math.max(most, line.old ?? 0, line.new ?? 0), 0)
   return (
     <div
@@ -117,7 +118,7 @@ export function Lines({ text, path }: { text: string; path: string }) {
       {highest ? null : <p className="gh-note gr-pad">{t('webGithub.fileNoLines')}</p>}
     </div>
   )
-}
+})
 
 function Patch({ change, file }: { change: WorkChange; file: WorkChangeFile }) {
   const query = usePatch(change, file, true)

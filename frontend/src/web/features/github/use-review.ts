@@ -7,7 +7,7 @@ import type {
   WorkChangeFile,
   WorkChangeGetResult,
 } from '@/lib/protocol/work_change.generated'
-import { follows } from './review-logic'
+import { follows, show, type ShownChange } from './review-logic'
 import { retry, useTickets, WORK_KEYS } from './use-work'
 
 // What the review page reads. The change is read again with every `changes` of
@@ -33,16 +33,16 @@ export function useReview(ticketId: string) {
     retry,
   })
   const newest = query.data
-  const [shown, setShown] = useState<WorkChange | null>(null)
-  if (newest && newest !== shown && follows(shown, newest)) setShown(newest)
+  const [shown, setShown] = useState<ShownChange | null>(null)
+  if (newest && newest !== shown?.change && follows(shown, newest)) setShown(show(newest, shown))
   // Another gateway, or one that knows nothing of it any more.
   if (!newest && shown) setShown(null)
   return {
     query,
-    shown,
+    shown: shown?.change ?? null,
     /** Another version than the one on the page, once there is one. */
     newer: shown && newest && !follows(shown, newest) ? newest : null,
-    showNewest: () => setShown(newest ?? null),
+    showNewest: () => setShown(newest ? show(newest) : null),
   }
 }
 

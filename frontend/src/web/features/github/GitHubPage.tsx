@@ -231,7 +231,9 @@ export function GitHubPage() {
   useEffect(() => {
     if (!returned.current || !settled || !open) return
     returned.current = false
-    if (document.activeElement === document.body) focusTicket(open, true)
+    if (document.activeElement !== document.body) return
+    focusTicket(open, true)
+    document.activeElement.scrollIntoView({ block: 'center' })
   }, [settled, open, focusTicket])
   const askUnlock = useUnlockBar()
   const unlocking = useRef(false)

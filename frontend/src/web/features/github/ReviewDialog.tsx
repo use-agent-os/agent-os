@@ -22,7 +22,7 @@ import {
 } from '@/web/components/ui/alert-dialog'
 import { Button } from '@/web/components/ui/button'
 import { Textarea } from '@/web/components/ui/input'
-import { spelled } from './marks'
+import { Shown, spelled } from './marks'
 import { checkWarning, refusalOf, type Refusal } from './review-logic'
 import { noteDecided } from './use-review'
 import { UNLOCK_COMMAND, useOwnerProof } from './use-unlock'
@@ -43,11 +43,16 @@ const lengthOf = (note: string) => [...note].length
 /** Where an approval sends the commit, and which one. */
 function Target({ change }: { change: WorkChange }) {
   const { head, pull } = change
+  const code = (text: string | null | undefined) => (
+    <code>
+      <Shown name>{text ?? ''}</Shown>
+    </code>
+  )
   const facts: [string, ReactNode][] = [
-    [t('webGithub.factRepository'), change.repo],
-    [t('webGithub.factInto'), change.baseBranch],
-    [t('webGithub.factBranch'), head ? `${head.owner}:${head.branch}` : null],
-    [t('webGithub.factCommit'), change.commit],
+    [t('webGithub.factRepository'), spelled(change.repo)],
+    [t('webGithub.factInto'), code(change.baseBranch)],
+    [t('webGithub.factBranch'), code(head && `${head.owner}:${head.branch}`)],
+    [t('webGithub.factCommit'), code(change.commit)],
     [t('webGithub.factPull'), pull ? `#${pull.number}` : t('webGithub.pullNew')],
   ]
   return (
@@ -56,7 +61,7 @@ function Target({ change }: { change: WorkChange }) {
         <div key={name}>
           <dt>{name}</dt>
           <dd>
-            <bdi>{typeof value === 'string' ? spelled(value) : value}</bdi>
+            <bdi>{value}</bdi>
           </dd>
         </div>
       ))}

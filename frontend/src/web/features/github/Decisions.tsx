@@ -44,7 +44,11 @@ export function DecisionList({
   return (
     <ol role="list" className="gh-decisions" data-in-thread={inThread || undefined}>
       {events.map((event) => {
-        const login = plain(event.actorLogin) || t('webGithub.unnamedAccount')
+        // The owner's own words come from this console, not from an account on GitHub.
+        const login =
+          event.reason === 'owner_note'
+            ? t('webGithub.you')
+            : plain(event.actorLogin) || t('webGithub.unnamedAccount')
         const text = plain(event.excerpt)
         const who = inThread ? login : `${login} ${eventThread(event.repoThread, repo)}`
         const name = (

@@ -21,24 +21,36 @@ function content(change: WorkChange): string {
   return JSON.stringify([target, texts, files, checks])
 }
 
+/** The version on the page. */
+export interface ShownChange {
+  change: WorkChange
+  /** Its digest, also while it is not up for a decision and the gateway gives none. */
+  digest: string | null
+}
+
 /**
- * Whether *now* is the version *shown*, wherever it stands by now. The gateway
- * gives a version that waits a digest, and none once it is not what the gateway
- * wrote: that is another version too.
+ * Whether *now* is the version *shown*, wherever it stands by now. A version that
+ * waits has a digest, always the same one, and none once it is not what the gateway
+ * wrote. Another digest is another version, whatever else looks the same.
  */
-export function sameVersion(shown: WorkChange, now: WorkChange): boolean {
-  if (shown === now) return true
-  const waits = shown.state === 'ready' && now.state === 'ready'
-  if (waits && (shown.approvalDigest ?? null) !== (now.approvalDigest ?? null)) return false
-  return content(shown) === content(now)
+export function sameVersion({ change, digest }: ShownChange, now: WorkChange): boolean {
+  if (change === now) return true
+  const known = digest !== null || change.state === 'ready'
+  if (known && now.state === 'ready' && (now.approvalDigest ?? null) !== digest) return false
+  return content(change) === content(now)
 }
 
 /**
  * Whether *now* may take the place of *shown* unasked: it is the same version, or
  * there was nothing to read yet. Anything else waits until the owner asks for it.
  */
-export function follows(shown: WorkChange | null, now: WorkChange): boolean {
-  return !shown || shown.commit == null || sameVersion(shown, now)
+export function follows(shown: ShownChange | null, now: WorkChange): boolean {
+  return !shown || shown.change.commit == null || sameVersion(shown, now)
+}
+
+export function show(now: WorkChange, before: ShownChange | null = null): ShownChange {
+  const same = before && sameVersion(before, now)
+  return { change: now, digest: now.approvalDigest ?? (same ? before.digest : null) }
 }
 
 // ── why nothing can be published ────────────────────────────────────────────
