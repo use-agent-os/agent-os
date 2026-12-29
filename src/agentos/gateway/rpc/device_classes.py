@@ -383,6 +383,10 @@ _DEVICE_SESSION: frozenset[str] = frozenset(
         "wallet.setup",
         "wallet.status",
         "wallet.unlock",
+        "work.change.diff",
+        "work.change.discard",
+        "work.change.get",
+        "work.change.revise",
         "work.events",
         "work.status",
         "work.stop",
@@ -419,6 +423,8 @@ _DEVICE_SIGNED: frozenset[str] = frozenset(
         "trading.trigger.resume",
         "wallet.export",
         "wallet.exportBatch",
+        # Publishes an agent's change of the code under the owner's yes.
+        "work.change.approve",
     }
 )
 
@@ -691,6 +697,10 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "wallet.list",
         "wallet.lock",
         "wallet.status",
+        "work.change.diff",
+        # Discarding a change is the safe direction: nothing more of it is published.
+        "work.change.discard",
+        "work.change.get",
         "work.events",
         "work.status",
         "work.stop",
@@ -825,6 +835,9 @@ _BROWSER_SIGNED: frozenset[str] = frozenset(
         "wallet.setUnlockMode",
         "wallet.setup",
         "wallet.unlock",
+        # Publishes an agent's change, and starts a run on the text it carries.
+        "work.change.approve",
+        "work.change.revise",
     }
 )
 

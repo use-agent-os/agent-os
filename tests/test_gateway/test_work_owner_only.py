@@ -103,6 +103,30 @@ def test_no_config_method_lets_anyone_but_the_owner_change_it(
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize("binding", ["unbound", "token"])
+def test_who_may_ask_for_a_change_and_what_checks_it_is_the_owners_too(
+    config: GatewayConfig, binding: str
+) -> None:
+    before = Path(str(config.config_path)).read_bytes()
+    auth = {}
+    if binding == "token":
+        auth = {"agentToken": get_agent_surface().mint_token("agent:helper:main", "helper")}
+    with _open(config) as ws:
+        client = _Client(ws, auth)
+        answers = [
+            client.call("config.set", {"path": f"work.change.{key}", "value": value})
+            for key, value in (
+                ("enabled", True),
+                ("allowed_users", [STRANGER]),
+                ("check_command", ["sh", "-c", "true"]),
+                ("check_read_paths", ["/"]),
+            )
+        ]
+    assert [answer["ok"] for answer in answers] == [False] * 4, answers
+    assert config.work.change == type(config.work.change)()
+    assert Path(str(config.config_path)).read_bytes() == before
+
+
 def test_the_owner_changes_it(config: GatewayConfig) -> None:
     get_agent_surface().set_operator_secret("desktop-secret")
     with _open(config) as ws:

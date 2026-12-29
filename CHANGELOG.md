@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Groundwork for changes asked for on GitHub.** Nothing you can use yet: the
+  config takes a `[work.change]` table that has no effect in this release, and
+  `work.status` says `not_available` when it is switched on. Mentions are
+  answered as before. See
+  [`docs/github-work.md`](docs/github-work.md#changing-code-not-available-yet).
 - **Browser tool: see where links go.** A link in the page view was a name and
   a ref, so the agent had to click it, or run `eval`, to learn its address.
   `snapshot` with `urls: true` now adds the address to each link's line. It is

@@ -135,8 +135,8 @@ describe('reading the state again', () => {
   it('takes the parts a change names, and all of them when it names none', () => {
     expect(changedParts({ reasons: ['tickets', 'source'] })).toEqual(['source', 'tickets'])
     expect(changedParts({ reasons: ['later'] })).toEqual([])
-    expect(changedParts({})).toEqual(['source', 'events', 'tickets'])
-    expect(changedParts(undefined)).toEqual(['source', 'events', 'tickets'])
+    expect(changedParts({})).toEqual(['source', 'events', 'tickets', 'changes'])
+    expect(changedParts(undefined)).toEqual(['source', 'events', 'tickets', 'changes'])
   })
 })
 

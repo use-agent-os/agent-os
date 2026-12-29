@@ -29,6 +29,7 @@ from agentos.session.models import (
     TranscriptEntry,
 )
 from agentos.session.turn_write import TurnWriteRefusedError, TurnWriteToken
+from agentos.session.work_change_tables import WORK_CHANGE_DDL
 from agentos.session.work_tables import WORK_DDL
 
 log = logging.getLogger(__name__)
@@ -873,7 +874,7 @@ class SessionStorage:
         await self._conn.execute(_CREATE_PEER_CONVERSATIONS)
         await self._conn.execute(_CREATE_MEMORY_DURABLE_RECEIPTS)
         await self._conn.execute(_CREATE_IDX_MEMORY_DURABLE_RECEIPTS_SESSION)
-        for statement in WORK_DDL:
+        for statement in (*WORK_DDL, *WORK_CHANGE_DDL):
             await self._conn.execute(statement)
         # FTS5 full-text search index + auto-sync triggers
         await self._conn.execute(_CREATE_TRANSCRIPT_FTS)

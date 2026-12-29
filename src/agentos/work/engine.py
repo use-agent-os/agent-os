@@ -26,12 +26,14 @@ import structlog
 
 from agentos.work import github as gh
 from agentos.work import reply
+from agentos.work.change import CHANGE_REQUEST
 from agentos.work.model import (
     ACCEPT_OBSERVE,
     ACCEPTED,
     JOINED,
     REPLYING,
     SOURCE,
+    ChangePolicy,
     Comment,
     Decision,
     Policy,
@@ -75,6 +77,8 @@ class Settings:
     allowed_ids: frozenset[int]
     accept_mode: str
     max_per_day: int
+    #: ``None``: nobody can ask for a change of the code.
+    change: ChangePolicy | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +146,8 @@ StartTurn = Callable[[Row, Sequence[Row], Sequence[Row]], Awaitable[RunResult]]
 
 class Engine:
     """See the module's text. *changed* is told, right after a write that ``work.*``
-    shows, which of them to read again: ``source``, ``events`` or ``tickets``.
+    shows, which of them to read again: ``source``, ``events``, ``tickets`` or
+    ``changes``.
     """
 
     def __init__(
@@ -189,6 +194,7 @@ class Engine:
             accept_mode=self.settings.accept_mode,
             allowed_ids=self.settings.allowed_ids,
             max_per_day=self.settings.max_per_day,
+            change=self.settings.change,
         )
         mine = cursors[self.settings.repo.lower()]
         since = str(mine["comments"])
@@ -220,6 +226,8 @@ class Engine:
                 self._changed("events")
             if any(decision.outcome in (ACCEPTED, JOINED) for _comment, decision in decided):
                 self._changed("tickets")  # a comment that joins may bring a new title
+            if any(decision.reason == CHANGE_REQUEST for _comment, decision in decided):
+                self._changed("changes")  # it may take the place of one that was ready
             if resume_at is not None or len(listed) < size:
                 break
             # A full page of one second's updates has no newer time to go on from.

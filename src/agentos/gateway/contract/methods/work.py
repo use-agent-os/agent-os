@@ -9,6 +9,23 @@ from pydantic import Field
 from agentos.gateway.contract.spec import MethodSpec, NoParams, WireModel
 
 WorkStage = Literal["queued", "running", "replying", "answered", "needs_you", "stopped"]
+WorkChangeState = Literal[
+    "writing", "ready", "approved", "published", "discarded", "superseded", "failed"
+]
+
+
+class WorkChangeStatus(WireModel):
+    #: ``off``: ``[work.change]`` is not enabled. ``blocked``: something is
+    #: missing or not allowed, see ``reason``; questions are answered all the same.
+    state: Literal["off", "blocked", "ready"]
+    #: One fixed word, or null when changes can be asked for.
+    reason: str | None = None
+
+
+class WorkTicketChange(WireModel):
+    #: The run it belongs to.
+    attempt: int
+    state: WorkChangeState
 
 
 class WorkStatusResult(WireModel):
@@ -29,6 +46,8 @@ class WorkStatusResult(WireModel):
     #: Failed reads in a row.
     failures: int
     nextPollAt: int | None = None  # noqa: N815 - wire name
+    #: Whether people can ask for a change of the code.
+    change: WorkChangeStatus
 
 
 class WorkTicketsParams(WireModel):
@@ -60,6 +79,8 @@ class WorkTicket(WireModel):
     attempt: int
     #: The last reply on GitHub.
     replyUrl: str | None = None  # noqa: N815 - wire name
+    #: The latest change of the code asked for in it: ``work.change.get`` has the rest.
+    change: WorkTicketChange | None = None
     #: Epoch milliseconds, as every time here.
     createdAt: int  # noqa: N815 - wire name
     updatedAt: int  # noqa: N815 - wire name

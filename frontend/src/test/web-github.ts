@@ -61,6 +61,7 @@ export function status(extra: Partial<WorkStatusResult> = {}): WorkStatusResult 
     lastError: null,
     failures: 0,
     nextPollAt: Date.now() + 40_000,
+    change: { state: 'off', reason: 'disabled' },
     ...extra,
   }
 }

@@ -2,6 +2,7 @@ import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { t } from '@/i18n'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import { useSetupProposals } from '@/lib/setup-proposals-store'
 import type { WorkEvent, WorkTicket } from '@/lib/protocol/work.generated'
@@ -10,12 +11,17 @@ import { renderShell, resetShellState } from '@/test/web-shell'
 import { useConnection } from '@/stores/connection'
 import {
   approvalFor,
+  CHANGE_HOLD_WORDS,
+  CHANGE_STATE_WORDS,
+  CHECK_WORDS,
   DECISION_WORDS,
   decisionText,
   ERROR_WORDS,
   errorText,
+  FLAG_WORDS,
   HOLD_WORDS,
   holdText,
+  publicText,
   REASON_WORDS,
   reasonText,
   STAGE_WORDS,
@@ -214,6 +220,30 @@ describe('the source', () => {
   })
 })
 
+describe('whether something is public', () => {
+  it('is certain once a push is noted, or nothing was ever approved', () => {
+    expect(publicText({ approvedAt: null, pushedAt: null })).toBe('Nothing of it is public.')
+    expect(publicText({})).toBe('Nothing of it is public.')
+    for (const approvedAt of [T0, null])
+      expect(publicText({ approvedAt, pushedAt: T0 })).toMatch(
+        /^Its commit is public .* does not take it back\.$/,
+      )
+    expect(publicText({ approvedAt: T0, pushedAt: null })).toBe(
+      'It was approved, so its commit may be public in the agent’s fork already.',
+    )
+  })
+
+  it('is left open where only the reason or the state is known', () => {
+    for (const word of ['change_discarded', 'publish_refused', 'publish_branch_moved'])
+      expect(ticketWhy(word).next).toContain('If its commit was pushed already, it stays public')
+    const texts = [
+      ...Object.keys(TICKET_WORDS).flatMap((w) => [ticketWhy(w).why, ticketWhy(w).next]),
+      ...Object.values(CHANGE_STATE_WORDS).map((key) => t(key)),
+    ]
+    for (const text of texts) expect(text).not.toMatch(/not published|nothing (of it )?(was|is) p/i)
+  })
+})
+
 describe('every word has a text', () => {
   it('in a sentence of its own, never the word itself', () => {
     const texts = [
@@ -223,6 +253,10 @@ describe('every word has a text', () => {
       ...Object.keys(TICKET_WORDS).flatMap((w) => [ticketWhy(w).why, ticketWhy(w).next]),
       ...Object.keys(DECISION_WORDS).map(decisionText),
       ...Object.keys(REASON_WORDS).map(reasonText),
+      ...Object.values(CHANGE_HOLD_WORDS).flatMap((w) => [t(w.title), t(w.fix)]),
+      ...[CHANGE_STATE_WORDS, CHECK_WORDS, FLAG_WORDS].flatMap((words) =>
+        Object.values(words).map((key) => t(key)),
+      ),
     ]
     for (const text of texts) {
       expect(text).toMatch(/^[A-Z]|^gh /)

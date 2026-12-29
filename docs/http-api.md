@@ -1282,8 +1282,8 @@ passkey session. Times are epoch milliseconds.
 
 | Method | Params | Answer |
 | --- | --- | --- |
-| `work.status` | none | `{state, reason, repo, agentId, acceptMode, accountLogin, lastOkAt, lastError, failures, nextPollAt}`. `state` is `off`, `blocked` (see `reason`), `held` (safe mode), `failing` or `ready`. |
-| `work.tickets` | `limit` (1 to 100, default 50), `cursor`, `stage` | `{tickets, nextCursor}`, newest first. `stage` keeps one stage (`queued`, `running`, `replying`, `answered`, `needs_you`, `stopped`; anything else is `INVALID_PARAMS`), and a cursor belongs to the `stage` it was read with. A ticket is `{ticketId, repo, number, isPull, title, url, stage, stageReason, openedBy, agentId, sessionKey, attempt, replyUrl, createdAt, updatedAt, endedAt}`. `sessionKey` is the session of the latest run, `null` before the first. |
+| `work.status` | none | `{state, reason, repo, agentId, acceptMode, accountLogin, lastOkAt, lastError, failures, nextPollAt, change}`. `state` is `off`, `blocked` (see `reason`), `held` (safe mode), `failing` or `ready`. `change` is `{state, reason}` for changes of the code: `off`, `blocked` or `ready`. In this release never `ready`: with `[work.change] enabled = true` it is `blocked`, `not_available`. |
+| `work.tickets` | `limit` (1 to 100, default 50), `cursor`, `stage` | `{tickets, nextCursor}`, newest first. `stage` keeps one stage (`queued`, `running`, `replying`, `answered`, `needs_you`, `stopped`; anything else is `INVALID_PARAMS`), and a cursor belongs to the `stage` it was read with. A ticket is `{ticketId, repo, number, isPull, title, url, stage, stageReason, openedBy, agentId, sessionKey, attempt, replyUrl, change, createdAt, updatedAt, endedAt}`. `sessionKey` is the session of the latest run, `null` before the first. `change` is `{attempt, state}` of the latest change of the code, `null` without one. |
 | `work.events` | `limit`, `cursor`, `ticketId` | `{events, nextCursor}`: comments that were decided, newest first, each with its `decision` and `reason`. |
 | `work.stop` | `ticketId` | `{ticket, stopped}`. `stopped` is `false` when the ticket had ended before. |
 
@@ -1292,10 +1292,35 @@ The three reads refuse a connection the gateway recognises as an agent's
 (`unbound`): only the owner stops a ticket. When something changes, Control
 connections get one `work.changed {reasons}` per burst (250 ms), except those
 opened with an agent's token: `reasons` is a sorted subset of `source`,
-`events` and `tickets`, and nothing else. `source` stands for `work.status`. A
+`events`, `tickets` and `changes`, and nothing else. `source` stands for
+`work.status`, `changes` for `work.change.get`. A
 read that finds nothing sends none, so `lastOkAt` and `nextPollAt` move on
 without one; nor does a `[work]` that is switched on while it is off, because
 nothing of it runs before the restart.
+
+#### Changes of the code (`work.change.*`)
+
+For a later release: **nothing makes a change yet**, so in this one there is
+none to read, and the two methods that would start something answer
+`work.change_held`. They are Control connections' only, like the others.
+
+| Method | Params | Answer |
+| --- | --- | --- |
+| `work.change.get` | `ticketId`, `attempt` (default: the latest) | `{change}`, `null` when the ticket has none. `change` has its `state` (`writing`, `ready`, `approved`, `published`, `discarded`, `superseded`, `failed`), the commits, the texts that would become public, `files`, `checks` and, while it is `ready`, the `approvalDigest`. `pushedAt` is when its commit became public in the agent account's fork; it stays set whatever becomes of the change. While it is `null` and `approvedAt` (the last approval) is set, the commit may be public already; without either, nothing of it is. |
+| `work.change.diff` | `ticketId`, `attempt`, `path` (one of `files`) | `{path, oldPath, text, totalBytes}`: the changed lines of one file, never cut. Bytes that are not UTF-8 are escaped. |
+| `work.change.approve` | `ticketId`, `attempt`, `commit`, `approvalDigest` | `{change, ticket, approved}`. Fits exactly the change that was read: if a text, the commit or the check result differs, it is refused. |
+| `work.change.revise` | `ticketId`, `attempt`, `note` (1 to 4,000 characters) | `{ticket}`. Asks for another version of the ticket's latest change, while the ticket waits: one that is `ready` or `failed`, or `superseded` by a request that came to nothing. |
+| `work.change.discard` | `ticketId`, `attempt` | `{change, ticket, discarded}`. Nothing more of the change is published; a commit that was pushed stays in the fork. |
+
+`approved` and `discarded` are `false` when that was decided before. The two
+reads refuse an agent's connection. The three decisions also refuse one that
+proves nothing, a paired device signs `approve`, and a browser's passkey session
+signs `approve` and `revise`. Errors: `work.not_found`,
+`work.operator_required`, `work.change_terms_changed`, `work.change_not_ready`
+(`details.state`) and, from `approve` and `revise`, `work.change_held`
+(`details.reason`: a reason of `work.status`, or `repository_changed` when the
+config names another repository than the ticket's). `work.change.diff` answers
+`UNAVAILABLE` when the lines of a file that is part of the change cannot be read.
 
 ### Environment variables (`env.*`)
 
