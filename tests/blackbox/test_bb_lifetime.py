@@ -138,8 +138,13 @@ def test_stop_twice_is_harmless(tmp_path: Path) -> None:
     assert not gateway.root.exists()
 
 
-def test_a_boot_failure_that_does_not_exit_ends_the_wait_quickly(tmp_path: Path) -> None:
+def test_a_boot_failure_that_does_not_exit_ends_the_wait_quickly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The gateway prints its traceback, then hangs at interpreter exit."""
+    # The stand-in never exits and writes nothing more, so the test need not
+    # sit out the grace a real gateway gets to finish its error and exit.
+    monkeypatch.setattr(bb_gateway, "BOOT_FAILURE_EXIT_GRACE_S", 0.5)
     gateway = _stand_in(
         tmp_path,
         "import time\n"
@@ -167,6 +172,48 @@ def test_a_boot_failure_that_does_not_exit_ends_the_wait_quickly(tmp_path: Path)
     # connection (about 2 s on its own) no longer stalls a round; the 15 s
     # bound still leaves room for a slow runner.
     assert elapsed < 15, f"the wait took {elapsed:.1f}s"
+
+
+# Longer than a lull the wait may take for the end of the error: the CLI
+# prints a config error one line at a time and only then exits.
+MID_ERROR_PAUSE_S = 1.5
+
+
+def test_a_boot_failure_still_being_written_is_reported_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first line of an error, then a pause, then the rest and the exit."""
+    release = tmp_path / "release"
+    gateway = _stand_in(
+        tmp_path,
+        "import os, sys, time\n"
+        "print('AgentOS config error: the gateway configuration is invalid', flush=True)\n"
+        "for _ in range(3000):\n"
+        f"    if os.path.exists({str(release)!r}):\n"
+        "        break\n"
+        "    time.sleep(0.02)\n"
+        "print('  updates.notify: Input should be a valid boolean', flush=True)\n"
+        "sys.exit(78)\n",
+    )
+    try:
+        _wait_for_line(gateway.log_path, "AgentOS config error")
+        held_from = time.monotonic()
+
+        def probe(port: int) -> bool:
+            # Runs once a round, after the wait has looked at the log.
+            if time.monotonic() - held_from >= MID_ERROR_PAUSE_S:
+                release.touch()
+            return False
+
+        monkeypatch.setattr(bb_gateway, "_listening", probe)
+        with pytest.raises(AssertionError) as failure:
+            _wait_ready(gateway)
+    finally:
+        stop_gateway(gateway)
+    message = str(failure.value)
+    assert "gateway exited with 78" in message, message
+    assert "AgentOS config error" in message, message
+    assert "updates.notify" in message, message
 
 
 def test_a_gateway_that_cannot_boot_fails_fast_with_its_log(

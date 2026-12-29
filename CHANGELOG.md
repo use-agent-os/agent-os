@@ -7,6 +7,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Browser tool: see where links go.** A link in the page view was a name and
+  a ref, so the agent had to click it, or run `eval`, to learn its address.
+  `snapshot` with `urls: true` now adds the address to each link's line. It is
+  off unless asked for, to keep the usual views short. See
+  [`docs/features/browser.md`](docs/features/browser.md#where-links-go).
+- **Browser tool: a screenshot the agent can use.** `screenshot` answered with
+  a path in the engine's own directory on the host: `publish_artifact` cannot
+  send a file from there, and in a strict workspace the `image` tool cannot
+  read it, so the agent could not show the image and often could not look at
+  it. The image is now saved in
+  the session's workspace (`screenshots/browser-….png`) and the answer carries
+  that workspace-relative path. See
+  [`docs/features/browser.md`](docs/features/browser.md#screenshots).
 - **Browser tool: scroll by an amount, sideways, and inside an element.**
   `scroll` moved the page 300 pixels up or down and nothing else. It now takes
   an `amount` in pixels (a large one reaches the end, for pages that load more
