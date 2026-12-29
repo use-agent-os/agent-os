@@ -426,8 +426,8 @@ async def test_the_gateway_outlives_a_check_under_a_bound_they_share(
     capped_slice: subprocess.Popen, folder: Path
 ) -> None:
     filled = await _bash(_files("/tmp")).run(folder)
-    assert filled.output.count("got") <= 2
     assert capped_slice.poll() is None, "the kernel ended the gateway"
+    assert filled.output.count("got") <= 2
     many = "for i in {1..90}; do sleep 1 & done; jobs -p | wc -l; wait"
     counted = await _bash(many).run(folder)
     assert "Resource temporarily unavailable" in counted.output
