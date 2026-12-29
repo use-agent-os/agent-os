@@ -9,12 +9,14 @@ import asyncio
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -78,7 +80,7 @@ async def test_a_change_goes_from_the_base_to_one_branch_of_the_fork(place: Plac
     )
     assert "-print('hi')\n+print('hello')\n" in changed.text
     assert await repository.diff(base, snapshot.commit) == snapshot.files
-    assert await repository.push(snapshot.commit, FORK, BRANCH) is True
+    assert await repository.push(snapshot.commit, FORK, BRANCH, parent=base) is True
 
     log = git("log", "--format=%H %P|%an <%ae>|%at|%s", BRANCH, "-1", cwd=place.fork).decode()
     assert log.strip() == (
@@ -113,8 +115,29 @@ async def test_a_follow_up_starts_from_an_earlier_commit(place: Place) -> None:
     second = await place.snap(repository, again, first.commit, ref=work_ref("t1", 2))
 
     assert [file.path for file in second.files] == ["b.txt"]
-    assert await repository.push(second.commit, FORK, BRANCH) is True
+    # The branch is behind and gets the second commit on top of the first.
+    assert await repository.push(first.commit, FORK, BRANCH, parent=base) is True
+    assert await repository.push(second.commit, FORK, BRANCH, parent=first.commit) is True
+    assert _sha(place.fork, BRANCH) == second.commit
     assert _sha(place.fork, f"{BRANCH}^") == first.commit
+
+
+async def test_a_version_nobody_approved_is_not_published_with_the_next_one(place: Place) -> None:
+    place.commit({"a.txt": "one\n"})
+    repository = place.repository()
+    base, folder = await place.start(repository)
+    (folder / "a.txt").write_text("one\nnot for the public\n", encoding="utf-8")
+    refused = await place.snap(repository, folder, base)
+    (folder / "a.txt").write_text("one\nfine\n", encoding="utf-8")
+    on_top = await place.snap(repository, folder, refused.commit, ref=work_ref("t1", 2))
+    with pytest.raises(RepositoryError) as caught:
+        await repository.push(on_top.commit, FORK, BRANCH, parent=base)
+    assert _said(caught) == ("publish_refused", "other_parent")
+    assert git("cat-file", "--batch-all-objects", "--batch-check", cwd=place.fork) == b""
+    from_base = await place.snap(repository, folder, base, ref=work_ref("t1", 3))
+    assert await repository.push(from_base.commit, FORK, BRANCH, parent=base) is True
+    published = git("cat-file", "--batch-all-objects", "--batch", cwd=place.fork)
+    assert b"fine" in published and b"not for the public" not in published
 
 
 async def test_nothing_changed_is_said_so(place: Place) -> None:
@@ -168,6 +191,81 @@ async def test_drop_forgets_one_commit_and_does_not_mind_a_second_time(place: Pl
     await repository.drop(work_ref("t1", 1))
     refs = git("for-each-ref", "--format=%(refname)", "refs/work", cwd=repository.git_dir)
     assert refs.decode().split() == [work_ref("t1", 2)]
+
+
+def deep(folder: Path, levels: int, name: str) -> None:
+    """Folders inside folders, made from inside as the whole path may be too long."""
+    current = os.open(folder, os.O_RDONLY)
+    for level in range(levels):
+        os.mkdir(name, dir_fd=current)
+        os.symlink("/etc", "link", dir_fd=current)
+        if level == 3:
+            os.mkdir("closed", 0, dir_fd=current)
+        inner = os.open(name, os.O_RDONLY, dir_fd=current)
+        os.close(current)
+        current = inner
+    os.close(current)
+
+
+@pytest.mark.parametrize(("levels", "name"), [(30, "d" * 200), (400, "d")], ids=["long", "deep"])
+async def test_a_folder_of_any_shape_can_be_deleted_and_used_again(
+    place: Place, levels: int, name: str
+) -> None:
+    import resource
+
+    place.commit({"a.txt": "one\n"})
+    repository = place.repository()
+    base, folder = await place.start(repository)
+    deep(folder, levels, name)
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (len(os.listdir("/proc/self/fd")) + 100, hard))
+    try:
+        await repository.export(base, folder)
+        assert tree_bytes(folder) == {b"a.txt": ("-", b"one\n")}
+        deep(folder, levels, name)
+        await remove_folder(folder)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    assert not folder.exists()
+    assert os.path.isdir("/etc")
+
+
+async def test_a_link_on_the_way_never_leads_to_the_owners_files(place: Place) -> None:
+    """``trees`` became a link to a folder of the owner that has one of the same name."""
+    place.commit({"a.txt": "from the repository\n"})
+    repository = place.repository()
+    base = await repository.fetch("main")
+    owner = place.base / "owner"
+    (owner / "t1-1").mkdir(parents=True)
+    (owner / "t1-1/thesis.txt").write_text("the only copy\n", encoding="utf-8")
+    before = tree_bytes(owner)
+    place.trees.symlink_to(owner)
+    folder = place.trees / "t1-1"
+    for call in (
+        lambda: repository.export(base, folder),
+        lambda: place.snap(repository, folder, base),
+        lambda: remove_folder(folder),
+    ):
+        with pytest.raises(RepositoryError) as caught:
+            await call()
+        assert _said(caught) == ("storage_failed", "link")
+    assert tree_bytes(owner) == before
+    await remove_folder(place.trees)  # the folder itself: the link goes
+    assert not os.path.lexists(place.trees)
+    assert tree_bytes(owner) == before
+
+
+async def test_a_snapshot_waits_for_whoever_writes(place: Place) -> None:
+    place.commit({"a.txt": "one\n"})
+    repository = place.repository()
+    base, folder = await place.start(repository)
+    (folder / "a.txt").write_text("two\n", encoding="utf-8")
+    async with repository._writing():
+        waiting = asyncio.ensure_future(place.snap(repository, folder, base))
+        done, _ = await asyncio.wait({waiting}, timeout=0.3)
+        assert not done
+        assert git("for-each-ref", "refs/work", cwd=repository.git_dir) == b""
+    assert (await waiting).files
 
 
 # ── byte for byte (B9) ───────────────────────────────────────────────────────
@@ -252,7 +350,7 @@ async def test_the_shown_diff_rebuilds_the_commit_byte_for_byte(place: Place) ->
         assert (shown(one), len(one)) == (file.text, file.size), file.path
         assert one == read_back(file.text)
 
-    await repository.push(snapshot.commit, FORK, BRANCH)
+    await repository.push(snapshot.commit, FORK, BRANCH, parent=base)
     tree = _sha(place.fork, f"{BRANCH}^{{tree}}")
     assert _rebuild(place, base, snapshot.files) == tree
     # And the commit is the folder, file by file.
@@ -351,6 +449,56 @@ async def test_the_patch_of_one_file_is_that_file_or_an_error(place: Place) -> N
         assert _said(caught) == ("git_failed", "")
 
 
+async def test_the_patch_of_one_file_when_names_are_taken_over(place: Place) -> None:
+    """``was`` goes and ``other`` moves below it; ``a`` moves away and becomes a folder."""
+    text = b"changed\n" + LONG.split(b"\n", 1)[1]
+    base = place.commit({"was": LONG, "other": text, "a": LONG * 2})
+    repository = place.repository()
+    _base, folder = await place.start(repository)
+    (folder / "was").unlink()
+    (folder / "was").mkdir()
+    (folder / "other").rename(folder / "was/inner.txt")
+    (folder / "a").rename(folder / "to.txt")
+    (folder / "a").mkdir()
+    (folder / "a/x").write_text("new\n", encoding="utf-8")
+    snapshot = await place.snap(repository, folder, base)
+    assert [(file.path, file.old_path) for file in snapshot.files] == [
+        *(("a/x", None), ("to.txt", "a"), ("was", None), ("was/inner.txt", "other")),
+    ]
+    for file in snapshot.files:
+        one = await repository.file_patch(base, snapshot.commit, file.path, old_path=file.old_path)
+        assert shown(one) == file.text
+
+
+async def test_a_base_with_old_file_modes_is_no_change(place: Place) -> None:
+    blob = git("hash-object", "-w", "--stdin", cwd=place.upstream, data=b"x\n").decode().strip()
+    entry = b"100664 a.txt\0" + bytes.fromhex(blob)
+    written = ("hash-object", "-t", "tree", "-w", "--literally", "--stdin")
+    tree = git(*written, cwd=place.upstream, data=entry).decode().strip()
+    commit = git("commit-tree", tree, "-m", "x", cwd=place.upstream).decode().strip()
+    git("update-ref", "refs/heads/main", commit, cwd=place.upstream)
+    repository = place.repository()
+    base, folder = await place.start(repository)
+    with pytest.raises(RepositoryError) as caught:
+        await place.snap(repository, folder, base)
+    assert _said(caught) == ("no_change", "")
+
+
+async def test_an_object_that_is_gone_is_an_error_of_this_module(place: Place) -> None:
+    repository, base, commit = await _ready(place)
+    blob = _sha(repository.git_dir, f"{commit}:a.txt")
+    (repository.git_dir / "objects" / blob[:2] / blob[2:]).unlink()
+    for call in (
+        lambda: repository.files(commit),
+        lambda: repository.export(commit, place.trees / "t"),
+        lambda: repository.diff(base, commit),
+        lambda: repository.file_patch(base, commit, "a.txt"),
+    ):
+        with pytest.raises(RepositoryError) as caught:
+            await call()
+        assert _said(caught) == ("git_failed", "")
+
+
 # ── refusals ─────────────────────────────────────────────────────────────────
 
 POINTER = "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 12\n"
@@ -404,12 +552,25 @@ def _nested_invisible(folder: Path) -> None:
     (folder / "sub/.g\u200cit/config").write_text("x\n", encoding="utf-8")
 
 
+def _nested_stream(folder: Path) -> None:
+    (folder / ".git::$INDEX_ALLOCATION").mkdir()  # the same folder to Windows
+    (folder / ".git::$INDEX_ALLOCATION/config").write_text("x\n", encoding="utf-8")
+
+
+def _too_long(folder: Path) -> None:
+    deep(folder / "sub", 30, "d" * 200)
+
+
 def _git_in_root(folder: Path) -> None:
     (folder / ".git").mkdir()
 
 
 def _new_binary(folder: Path) -> None:
     (folder / "x.bin").write_bytes(b"\x89PNG\0\1")
+
+
+def _moved_binary(folder: Path) -> None:
+    (folder / "old.bin").rename(folder / "sub/old.bin")
 
 
 def _changed_binary(folder: Path) -> None:
@@ -456,10 +617,13 @@ REFUSALS: list[tuple[Callable[[Path], None], str, str]] = [
     (_nested_folder, "change_not_reviewable", "nested_repository"),
     (_nested_file, "change_not_reviewable", "nested_repository"),
     (_nested_other_case, "change_not_reviewable", "nested_repository"),
-    (_nested_invisible, "git_failed", ""),  # git itself says no
+    (_nested_invisible, "change_not_reviewable", "forbidden_name"),  # git itself says no
+    (_nested_stream, "change_not_reviewable", "forbidden_name"),
+    (_too_long, "change_not_reviewable", "path_too_long"),
     (_git_in_root, "change_not_reviewable", "nested_repository"),
     (_new_binary, "change_not_reviewable", "binary"),
     (_changed_binary, "change_not_reviewable", "binary"),
+    (_moved_binary, "change_not_reviewable", "binary"),
     (_late_nul, "change_not_reviewable", "binary"),
     (_pointer_changed, "change_not_reviewable", "lfs_pointer"),
     (_pointer_replaced, "change_not_reviewable", "lfs_pointer"),
@@ -493,30 +657,54 @@ async def test_what_the_owner_could_not_review_is_refused(
     repository = place.repository()
     base, folder = await place.start(repository)
     change(folder)
+    objects = tree_bytes(repository.git_dir / "objects")
     with pytest.raises(RepositoryError) as caught:
         await place.snap(repository, folder, base, max_diff_bytes=16 * 1024)
     assert _said(caught) == (code, detail)
     # Nothing is kept of it.
     assert git("for-each-ref", "refs/work", cwd=repository.git_dir) == b""
+    assert tree_bytes(repository.git_dir / "objects") == objects
+
+
+async def test_a_folder_that_grew_without_measure_is_refused(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place.commit({"a.txt": "one\n"})
+    repository = place.repository()
+    base, folder = await place.start(repository)
+    (folder / "b.txt").write_text("two\n" * 100, encoding="utf-8")
+    for name, value in (("MAX_TREE_BYTES", 100), ("MAX_TREE_FILES", 1)):
+        with monkeypatch.context() as patched:
+            patched.setattr(repository_module, name, value)
+            patched.setattr(repository_module, "MAX_CHANGED_FILES", 0)
+            with pytest.raises(RepositoryError) as caught:
+                await place.snap(repository, folder, base)
+        assert _said(caught) == ("change_too_large", "")
 
 
 async def test_a_text_change_beside_a_link_binary_pointer_and_submodule_is_fine(
     place: Place,
 ) -> None:
+    (place.seed / "late.txt").write_bytes(b"text\n" * 2000 + b"\0\n")
     _mixed_base(place)
     repository = place.repository()
     base, folder = await place.start(repository)
+    assert "module" not in await repository.files(base)
     assert (folder / "old-link").is_symlink()
     assert list((folder / "module").iterdir()) == []
     (folder / "a.txt").write_text("two\n", encoding="utf-8")
-    (folder / "old-link").unlink()  # going away is fine: the patch says it all
-    (folder / "big.dat").unlink()
+    for name in ("old-link", "big.dat", "old.bin", "late.txt"):
+        (folder / name).unlink()  # nothing of them is left to be judged
     snapshot = await place.snap(repository, folder, base)
     assert [(file.path, file.status) for file in snapshot.files] == [
         ("a.txt", "modified"),
         ("big.dat", "deleted"),
+        ("late.txt", "deleted"),
         ("old-link", "deleted"),
+        ("old.bin", "deleted"),
     ]
+    tree = git("rev-parse", f"{snapshot.commit}^{{tree}}", cwd=repository.git_dir).decode().strip()
+    assert _rebuild(place, base, snapshot.files) == tree
     listed = git("ls-tree", "-r", snapshot.commit, cwd=repository.git_dir).decode()
     assert "160000 commit" in listed
 
@@ -606,6 +794,38 @@ async def test_the_base_is_followed_when_its_history_was_rewritten(place: Place)
     assert await repository.files(first) == ("a.txt",)  # what a review still needs
 
 
+async def test_only_the_branch_is_fetched_into_a_closed_repository(place: Place) -> None:
+    place.commit({"a.txt": "one\n"})
+    git("tag", "v1", cwd=place.seed)
+    git("push", "--quiet", str(place.upstream), "v1", "HEAD:refs/heads/other", cwd=place.seed)
+    repository = place.repository()
+    await repository.fetch("main")
+    refs = git("for-each-ref", "--format=%(refname)", cwd=repository.git_dir).decode().split()
+    assert refs == ["refs/agentos/base"]
+    assert repository.git_dir.stat().st_mode & 0o777 == 0o700
+
+
+async def test_a_fetch_from_a_server_that_says_nothing_ends_by_itself(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git gives up on its own, so one that outlives a killed gateway does too."""
+    monkeypatch.setattr(
+        repository_module,
+        "_SETTINGS",
+        tuple(
+            "http.lowSpeedTime=1" if item == "http.lowSpeedTime=60" else item
+            for item in repository_module._SETTINGS
+        ),
+    )
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        address = f"http://127.0.0.1:{server.getsockname()[1]}"
+        repository = place.repository(address=address, protocol="http", fetch_timeout_s=20)
+        with pytest.raises(RepositoryError) as caught:
+            await repository.fetch("main")
+    # Not ``timed_out``: nobody had to stop it.
+    assert _said(caught) == ("fetch_failed", "git_failed")
+
+
 async def _ready(place: Place) -> tuple[Repository, str, str]:
     place.commit({"a.txt": "one\n"})
     repository = place.repository()
@@ -615,22 +835,22 @@ async def _ready(place: Place) -> tuple[Repository, str, str]:
 
 
 async def test_pushing_again_finds_the_commit_there_and_does_nothing(place: Place) -> None:
-    repository, _base, commit = await _ready(place)
+    repository, base, commit = await _ready(place)
     hook = place.fork / "hooks/pre-receive"
-    assert await repository.push(commit, FORK, BRANCH) is True
+    assert await repository.push(commit, FORK, BRANCH, parent=base) is True
     hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     hook.chmod(0o755)
-    assert await repository.push(commit, FORK, BRANCH) is False
+    assert await repository.push(commit, FORK, BRANCH, parent=base) is False
 
 
 async def test_a_branch_somebody_else_moved_is_left_alone(place: Place) -> None:
     repository, base, commit = await _ready(place)
-    await repository.push(commit, FORK, BRANCH)
+    await repository.push(commit, FORK, BRANCH, parent=base)
     other = git("commit-tree", f"{base}^{{tree}}", "-p", base, "-m", "x", cwd=place.fork)
     elsewhere = other.decode().strip()
     git("update-ref", f"refs/heads/{BRANCH}", elsewhere, cwd=place.fork)
     with pytest.raises(RepositoryError) as caught:
-        await repository.push(commit, FORK, BRANCH)
+        await repository.push(commit, FORK, BRANCH, parent=base)
     assert _said(caught) == ("publish_branch_moved", "")
     assert _sha(place.fork, BRANCH) == elsewhere
 
@@ -639,7 +859,7 @@ async def test_git_itself_refuses_a_branch_that_moves_after_the_look(
     place: Place, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repository, base, commit = await _ready(place)
-    await repository.push(commit, FORK, BRANCH)
+    await repository.push(commit, FORK, BRANCH, parent=base)
     other = git("commit-tree", f"{base}^{{tree}}", "-p", base, "-m", "x", cwd=place.fork)
     elsewhere = other.decode().strip()
     git("update-ref", f"refs/heads/{BRANCH}", elsewhere, cwd=place.fork)
@@ -649,32 +869,71 @@ async def test_git_itself_refuses_a_branch_that_moves_after_the_look(
 
     monkeypatch.setattr(Repository, "_look", saw_nothing)
     with pytest.raises(RepositoryError) as caught:
-        await repository.push(commit, FORK, BRANCH)
+        await repository.push(commit, FORK, BRANCH, parent=base)
     assert _said(caught) == ("publish_branch_moved", "")
     assert _sha(place.fork, BRANCH) == elsewhere
+
+
+@pytest.mark.parametrize("how", ["timed out", "refused", "really refused"])
+async def test_a_push_is_looked_at_again_when_it_failed(
+    place: Place, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The other side finished what this side gave up on, or had finished it just before."""
+    repository, base, commit = await _ready(place)
+    call = Repository._call
+
+    async def late(self: Repository, *args: str, **more: Any) -> repository_module._Done:
+        if args[0] != "push":
+            return await call(self, *args, **more)
+        if how != "really refused":
+            assert (await call(self, *args, **more)).code == 0
+        if how == "timed out":
+            raise RepositoryError("timed_out")
+        return repository_module._Done(1, b"!\ta:b\t[remote rejected] (declined)\nDone\n", b"")
+
+    monkeypatch.setattr(Repository, "_call", late)
+    if how == "really refused":
+        with pytest.raises(RepositoryError) as caught:
+            await repository.push(commit, FORK, BRANCH, parent=base)
+        assert _said(caught) == ("publish_refused", "")
+        return
+    assert await repository.push(commit, FORK, BRANCH, parent=base) is True
+    assert _sha(place.fork, BRANCH) == commit
+
+
+async def test_a_trouble_of_the_other_side_that_may_pass_is_no_refusal(place: Place) -> None:
+    repository, base, commit = await _ready(place)
+    lock = place.fork / "refs/heads" / f"{BRANCH}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.touch()
+    with pytest.raises(RepositoryError) as caught:
+        await repository.push(commit, FORK, BRANCH, parent=base)
+    assert _said(caught) == ("push_failed", "")
+    lock.unlink()
+    assert await repository.push(commit, FORK, BRANCH, parent=base) is True
 
 
 async def test_a_push_the_other_side_declines_is_refused_and_one_that_fails_is_not(
     place: Place,
 ) -> None:
-    repository, _base, commit = await _ready(place)
+    repository, base, commit = await _ready(place)
     hook = place.fork / "hooks/pre-receive"
     hook.write_text("#!/bin/sh\necho SECRET-TEXT >&2\nexit 1\n", encoding="utf-8")
     hook.chmod(0o755)
     with pytest.raises(RepositoryError) as caught:
-        await repository.push(commit, FORK, BRANCH)
+        await repository.push(commit, FORK, BRANCH, parent=base)
     assert _said(caught) == ("publish_refused", "")
     assert "SECRET-TEXT" not in str(caught.value)
     with pytest.raises(RepositoryError) as caught:
-        await repository.push(commit, "helper-bot/gone", BRANCH)
+        await repository.push(commit, "helper-bot/gone", BRANCH, parent=base)
     assert _said(caught) == ("push_failed", "git_failed")
 
 
 @pytest.mark.parametrize("branch", ["main", "master", "agentos/", "agentos/../main", "agentos/a:b"])
 async def test_only_a_branch_of_its_own_can_be_pushed_to(place: Place, branch: str) -> None:
-    repository, _base, commit = await _ready(place)
+    repository, base, commit = await _ready(place)
     with pytest.raises(ValueError, match="git may be called with"):
-        await repository.push(commit, FORK, branch)
+        await repository.push(commit, FORK, branch, parent=base)
     assert git("for-each-ref", cwd=place.fork) == b""
 
 
@@ -686,8 +945,9 @@ async def test_values_that_could_be_options_never_reach_git(place: Place) -> Non
         lambda: repository.export("HEAD", folder),
         lambda: repository.files(base[:12]),
         lambda: repository.diff(base, "--output=/tmp/x"),
-        lambda: repository.push(commit, "--upload-pack=x/y", BRANCH),
-        lambda: repository.push(commit, "../../x", BRANCH),
+        lambda: repository.push(commit, "--upload-pack=x/y", BRANCH, parent=base),
+        lambda: repository.push(commit, "../../x", BRANCH, parent=base),
+        lambda: repository.push(commit, FORK, BRANCH, parent="--all"),
         lambda: repository.drop("refs/heads/main"),
         lambda: repository.drop("refs/work/../agentos/base"),
         lambda: place.snap(repository, folder, base, ref="refs/heads/main"),
@@ -781,13 +1041,14 @@ async def test_files_are_touched_away_from_the_event_loop(
         return call
 
     names = ("_look_over", "_remove", "_clear_leftovers", "_pack_bytes", "_new_folder")
+    names += ("_in_its_own_place", "_objects", "_parse_tree", "_parse_entries", "_file_diffs")
     for name in names:
         monkeypatch.setattr(
             repository_module, name, watched(name, getattr(repository_module, name))
         )
     monkeypatch.setattr(Repository, "_prepare", watched("_prepare", Repository._prepare))
-    repository, _base, commit = await _ready(place)
-    await repository.push(commit, FORK, BRANCH)
+    repository, base, commit = await _ready(place)
+    await repository.push(commit, FORK, BRANCH, parent=base)
     await remove_folder(place.trees / "t1-1")
     assert seen == dict.fromkeys((*names, "_prepare"), False)
 
@@ -849,7 +1110,7 @@ async def whole_way(place: Place) -> str:
     await repository.export(snapshot.commit, check)
     await remove_folder(check)
     await remove_folder(folder)
-    await repository.push(snapshot.commit, FORK, BRANCH)
+    await repository.push(snapshot.commit, FORK, BRANCH, parent=base)
     await repository.drop(work_ref("t1", 1))
     return snapshot.commit
 
@@ -896,7 +1157,7 @@ async def test_a_killed_gateway_leaves_nothing_that_breaks_the_next_run(tmp_path
 
 
 async def test_leftovers_of_a_killed_git_are_cleared_away(place: Place) -> None:
-    repository, _base, commit = await _ready(place)
+    repository, base, commit = await _ready(place)
     refs, objects = repository.git_dir / "refs", repository.git_dir / "objects"
     left = [
         repository.git_dir / "packed-refs.lock",

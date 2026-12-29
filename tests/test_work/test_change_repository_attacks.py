@@ -7,12 +7,14 @@ does start it.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import shutil
 import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -79,7 +81,7 @@ async def _everything(place: Place, repository: Repository, folder: Path, base: 
     for file in await repository.diff(base, snapshot.commit):
         await repository.file_patch(base, snapshot.commit, file.path, old_path=file.old_path)
     await repository.export(snapshot.commit, place.trees / "check")
-    await repository.push(snapshot.commit, FORK, BRANCH)
+    await repository.push(snapshot.commit, FORK, BRANCH, parent=base)
     await repository.drop(work_ref("t1", 1))
     return snapshot
 
@@ -159,6 +161,69 @@ async def test_a_nested_repository_is_refused_and_nothing_of_it_runs(
 
     git("status", cwd=inner)
     assert place.ran(), "the trap was not live"
+
+
+def _text_index() -> str:
+    """An index with ``b.txt`` in it that is valid UTF-8, so that a text tool can write it."""
+    entry = bytes(24) + b"\x00\xe2\x81\xa4" + bytes(12) + b"A" * 20
+    entry += (5).to_bytes(2, "big") + b"b.txt"
+    entry += bytes(8 - len(entry) % 8)
+    head = b"DIRC" + (2).to_bytes(4, "big") + (1).to_bytes(4, "big")
+    return (head + entry + bytes(20)).decode("utf-8")
+
+
+def _plant_in_submodule(folder: Path, commit: str, program: str) -> None:
+    """Make the empty folder of a submodule a repository at *commit*, with text files only."""
+    files = {
+        ".git/index": _text_index(),
+        ".git/HEAD": f"{commit}\n",
+        ".git/config": f"{_evil_config(program)}\tprocess = {program}\n",
+        ".git/objects/info/x": "x\n",
+        ".git/refs/x": "x\n",
+        ".git/info/attributes": "* filter=x\n",
+        "b.txt": "b\n",
+    }
+    for name, text in files.items():
+        (folder / "module" / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / "module" / name).write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("layer", ["look", "mark", "none"])
+async def test_a_repository_in_a_submodules_folder_starts_nothing(
+    place: Place, program: str, monkeypatch: pytest.MonkeyPatch, layer: str
+) -> None:
+    """It appears while the snapshot waits for its turn. Each of the two layers holds alone."""
+    commit = place.commit({"a.txt": "one\n"})
+    git("update-index", "--add", "--cacheinfo", f"160000,{commit},module", cwd=place.seed)
+    git("commit", "--quiet", "-m", "submodule", cwd=place.seed)
+    git("push", "--quiet", str(place.upstream), "HEAD:refs/heads/main", cwd=place.seed)
+    if layer != "look":
+        _stand_aside(monkeypatch)
+    if layer != "mark":
+        git_call = Repository._git
+
+        async def unmarked(self: Repository, *args: str, **how: Any) -> bytes:
+            return b"" if args[0] == "update-index" else await git_call(self, *args, **how)
+
+        monkeypatch.setattr(Repository, "_git", unmarked)
+    repository = place.repository()
+    base, folder = await place.start(repository)
+    (folder / "a.txt").write_text("two\n", encoding="utf-8")
+
+    async with repository._writing():
+        waiting = asyncio.ensure_future(place.snap(repository, folder, base))
+        await asyncio.wait({waiting}, timeout=0.3)
+        _plant_in_submodule(folder, commit, program)
+    if layer == "look":
+        with pytest.raises(RepositoryError) as caught:
+            await waiting
+        assert (caught.value.code, caught.value.detail) == ("change_not_reviewable", "submodule")
+    elif layer == "mark":
+        assert [file.path for file in (await waiting).files] == ["a.txt"]
+    else:
+        await asyncio.wait({waiting})
+        waiting.exception()
+    assert place.ran() is (layer == "none")
 
 
 async def test_a_folder_replaced_by_a_link_is_not_followed(place: Place) -> None:
@@ -293,7 +358,7 @@ async def test_a_planted_end_of_the_history_does_not_stop_a_push(place: Place) -
     counted = ("rev-list", "--count", snapshot.commit)
     assert git(*counted, cwd=repository.git_dir).split() == [b"2"], "the trap was not live"
 
-    assert await repository.push(snapshot.commit, FORK, BRANCH) is True
+    assert await repository.push(snapshot.commit, FORK, BRANCH, parent=base) is True
 
     assert git(*counted, cwd=place.fork).split() == [b"3"]
 
@@ -386,6 +451,9 @@ async def test_git_gets_an_environment_built_from_nothing(
         network = any(f" {name} " in f"{command} " for name in ("fetch", "ls-remote", "push"))
         # Set and not empty: libcurl looks up the real home folder otherwise.
         assert environment["HOME"] == os.devnull
+        assert environment["GIT_CONFIG_NOSYSTEM"] == "1"
+        assert environment["GIT_CONFIG_GLOBAL"] == os.devnull
+        assert environment["GIT_TERMINAL_PROMPT"] == "0"
         assert environment["GIT_ALLOW_PROTOCOL"] == ("file" if network else "")
         assert ("https_proxy" in environment) is network
         assert all(os.path.isabs(part) for part in environment["PATH"].split(os.pathsep))

@@ -1,14 +1,20 @@
-"""The check of a change runs in bubblewrap or not at all.
+"""The check of a change runs in bubblewrap, in a scope with bounds, or not at all.
 
-Tests with ``confined`` run real bubblewrap. They are skipped where it is not
-installed or may not create its namespaces, with a warning, as a quiet run does
-not say why it skipped something. The others give the runner a stand-in backend.
+Tests with ``confined`` run real bubblewrap in a real systemd user scope. They are
+skipped where there is none, with a warning, as a quiet run does not say why it
+skipped something. The others give the runner a stand-in backend. Every test that
+takes memory, disk or processes has small bounds of its own.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import io
 import os
 import shlex
+import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -21,15 +27,17 @@ import pytest
 
 from agentos.gateway import work_checks
 from agentos.gateway.work_checks import (
+    BoundedBubblewrap,
     CannotConfineError,
     CheckRunner,
     read_path_allowed,
 )
 from agentos.sandbox import sensitive_paths
 from agentos.sandbox.backend.base import Backend
-from agentos.sandbox.backend.bubblewrap import NETWORK_ENV_NAMES, BubblewrapBackend
+from agentos.sandbox.backend.bubblewrap import NETWORK_ENV_NAMES
 from agentos.sandbox.types import SandboxBackendError, SandboxRequest, SandboxResult
 from agentos.tools.env_passthrough import clear_env_passthrough, register_env_passthrough
+from agentos.work.repository import remove_folder
 from tests.test_work.git_rig import NEEDS_GIT, Place, tree_bytes
 
 LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="checks run on Linux only")
@@ -46,7 +54,7 @@ def folder(tmp_path: Path) -> Path:
 @pytest.fixture
 async def confined() -> None:
     if await CheckRunner(["true"], timeout_s=10).hold_reason():
-        reason = "bubblewrap is not installed or may not create namespaces on this machine"
+        reason = "no bubblewrap that may create namespaces, or no systemd user session"
         warnings.warn(f"confined checks were not tested: {reason}", stacklevel=1)
         pytest.skip(reason)
 
@@ -101,10 +109,10 @@ async def test_elsewhere_nothing_is_run(
 @LINUX
 @pytest.mark.parametrize("how", ["missing", "always 0", "always 1", "raises"])
 async def test_without_a_working_bubblewrap_the_command_never_starts(
-    tmp_path: Path, folder: Path, how: str
+    confined: None, tmp_path: Path, folder: Path, how: str
 ) -> None:
     log, touched = tmp_path / "calls", tmp_path / "touched"
-    backend: Backend = BubblewrapBackend(binary=str(tmp_path / "bwrap"))
+    backend: Backend = BoundedBubblewrap(binary=str(tmp_path / "bwrap"))
     if how == "raises":
 
         class Refusing(Stand):
@@ -132,7 +140,39 @@ async def test_without_a_working_bubblewrap_the_command_never_starts(
 
 
 @LINUX
-async def test_a_probe_comes_right_before_every_check_and_is_set_up_the_same(folder: Path) -> None:
+@pytest.mark.parametrize("how", ["no systemd-run", "no session", "no bounds", "fails"])
+async def test_without_a_scope_that_has_the_bounds_the_command_never_starts(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """As in a container or a system service, or where systemd ignores a bound."""
+    touched, found = folder / "touched", tmp_path / "bin"
+    found.mkdir()
+    for name in ("bwrap", "sh", "env", "sed", "cat"):
+        (found / name).symlink_to(shutil.which(name) or "/bin/true")
+    # Starts what it is given without any scope: the bounds are the ones of this process.
+    script = 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'
+    if how == "no session":
+        (found / "systemd-run").symlink_to(shutil.which("systemd-run") or "/bin/false")
+        for name in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+            monkeypatch.delenv(name, raising=False)
+    elif how != "no systemd-run":
+        (found / "systemd-run").write_text(
+            f"#!/bin/sh\n{script if how == 'no bounds' else 'exit 1'}\n", encoding="utf-8"
+        )
+        (found / "systemd-run").chmod(0o755)
+    monkeypatch.setenv("PATH", str(found))
+    runner = CheckRunner(["touch", "touched"], timeout_s=5)
+    assert await runner.hold_reason() == "cannot_confine"
+    with pytest.raises(CannotConfineError):
+        await runner.run(folder)
+    assert not touched.exists()
+
+
+@LINUX
+async def test_a_probe_comes_right_before_every_check_and_is_set_up_the_same(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(work_checks, "_memory_mib", lambda: 1234)
     stand = Stand(0, 0)
     runner = CheckRunner(["make", "test"], timeout_s=90, backend=stand)
     await runner.run(folder)
@@ -147,6 +187,8 @@ async def test_a_probe_comes_right_before_every_check_and_is_set_up_the_same(fol
         *(check.cwd, check.env, check.policy.mounts, check.policy.network),
     )
     assert check.policy.limits.wall_timeout_s == 90
+    for request in (probe, check):
+        assert (request.policy.limits.memory_mb, request.policy.limits.pids) == (1234, 512)
 
 
 @LINUX
@@ -160,6 +202,30 @@ async def test_the_hold_asks_at_most_once_in_ten_minutes(code: int, reason: str 
         assert await runner.hold_reason() == reason
         assert len(stand.requests) == asked
     assert not stand.requests[0].cwd.exists()
+
+
+@LINUX
+async def test_a_probe_out_of_time_or_without_a_folder_proves_nothing(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Late(Stand):
+        async def run(self, request: SandboxRequest) -> SandboxResult:
+            result = await super().run(request)
+            result.timed_out = True
+            return result
+
+    late = Late(0)
+    with pytest.raises(CannotConfineError):
+        await CheckRunner(["true"], timeout_s=5, backend=late).run(folder)
+    assert len(late.requests) == 1
+
+    def no_room(**_how: object) -> str:
+        raise OSError(28, "No space left on device", "/a/name/that/stays/inside")
+
+    monkeypatch.setattr(work_checks.tempfile, "mkdtemp", no_room)
+    stand = Stand(0)
+    assert await CheckRunner(["true"], timeout_s=5, backend=stand).hold_reason() == "cannot_confine"
+    assert stand.requests == []
 
 
 @LINUX
@@ -245,25 +311,24 @@ async def test_nothing_of_the_gateways_environment_is_passed_on(
 
 
 @LINUX
-async def test_limits_never_ask_for_more_than_the_gateway_has(
-    folder: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_bounds_never_ask_for_more_than_there_is(monkeypatch: pytest.MonkeyPatch) -> None:
     import resource
 
-    given = {resource.RLIMIT_NPROC: 100, resource.RLIMIT_CPU: resource.RLIM_INFINITY}
-    monkeypatch.setattr(
-        resource, "getrlimit", lambda which: (0, given.get(which, resource.RLIM_INFINITY))
-    )
-    monkeypatch.setattr(work_checks.shutil, "which", lambda name, path: f"/usr/bin/{name}")
-    assert work_checks._limited(61) == (
-        "/usr/bin/prlimit",
-        f"--data={4 * 1024**3}",
-        "--nproc=100",
-        f"--fsize={1024**3}",
-        "--cpu=61",
-    )
-    monkeypatch.setattr(work_checks.shutil, "which", lambda name, path: None)
-    assert work_checks._limited(61) == ()
+    found = {"prlimit": "/usr/bin/prlimit"}
+    monkeypatch.setattr(work_checks.shutil, "which", lambda name, path: found.get(name))
+    # Only the size of one file: time and memory of a single process end good checks.
+    for hard, size in ((resource.RLIM_INFINITY, 1024**3), (5000, 5000)):
+        monkeypatch.setattr(resource, "getrlimit", lambda _which, hard=hard: (0, hard))
+        assert work_checks._file_limit() == ("/usr/bin/prlimit", f"--fsize={size}")
+    found.clear()
+    assert work_checks._file_limit() == ()
+
+    def machine(available_kib: int) -> int:
+        text = f"MemTotal:  99999999 kB\nMemAvailable:  {available_kib} kB\n"
+        monkeypatch.setattr("builtins.open", lambda *_args, **_how: io.StringIO(text))
+        return work_checks._memory_mib()
+
+    assert [machine(gib * 1024**2) for gib in (64, 8, 2)] == [4096, 4096, 1024]
 
 
 # ── which folders of the machine a check may read ────────────────────────────
@@ -284,6 +349,7 @@ def test_only_folders_without_anything_private_can_be_read(
     links = {"to-deps": deps, "to-home": home, "to-state": state / "work", "to-ssh": home / ".ssh"}
     for name, target in links.items():
         (tmp_path / name).symlink_to(target)
+    (state / "harmless").symlink_to(deps)
 
     def allowed(path: Path | str) -> bool:
         return read_path_allowed(str(path), [state, login])
@@ -297,6 +363,7 @@ def test_only_folders_without_anything_private_can_be_read(
         *(home / ".ssh", home / ".config/gh", home / ".config"),
         *("/etc", "/etc/ssl", "/proc", "/dev", "/sys", "/run", "/tmp"),
         *(tmp_path / "to-home", tmp_path / "to-state", tmp_path / "to-ssh"),
+        state / "harmless",  # what it leads to is fine, where it is is not
     ]
     assert [path for path in refused if allowed(path)] == []
 
@@ -330,7 +397,54 @@ def test_a_folder_in_the_place_of_the_change_cannot_be_read(
     assert not read_path_allowed(str(workspace / "inner"), [])
 
 
+@LINUX
+async def test_what_was_looked_at_is_what_is_mounted(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The link is exchanged right after it was followed."""
+    deps, private, link = tmp_path / "deps", tmp_path / "private", tmp_path / "link"
+    deps.mkdir()
+    private.mkdir()
+    link.symlink_to(deps)
+    marker = sensitive_paths.sensitive_path_marker
+
+    def exchanged(path: str) -> str | None:
+        link.unlink(missing_ok=True)
+        link.symlink_to(private)
+        return marker(path)
+
+    monkeypatch.setattr(sensitive_paths, "sensitive_path_marker", exchanged)
+    stand = Stand(0)
+    how = {"timeout_s": 5.0, "read_paths": [str(link)], "private": [private], "backend": stand}
+    with pytest.raises(CannotConfineError):
+        await CheckRunner(["true"], **how).run(folder)  # type: ignore[arg-type]
+    [probe] = stand.requests  # the look before the check itself sees where it leads now
+    assert [mount.host_path for mount in probe.policy.mounts] == [folder, deps.resolve()]
+
+
 # ── real bubblewrap ──────────────────────────────────────────────────────────
+
+
+@LINUX
+async def test_the_command_arrives_as_it_was_written(confined: None, folder: Path) -> None:
+    odd = [
+        "$$",
+        "${HOME}",
+        "$HOME",
+        "%h",
+        "%%",
+        "a b",
+        "'",
+        '"',
+        "\\",
+        "x\ny",
+        "*",
+        "",
+        "é",
+        "$(id)",
+    ]
+    result = await CheckRunner(["printf", "%s|", *odd], timeout_s=10).run(folder)
+    assert result.output == "|".join(odd) + "|"
 
 
 @LINUX
@@ -514,21 +628,166 @@ async def test_a_detached_child_ends_with_the_check(confined: None, folder: Path
     assert _running(f"sleep {seconds}") == []
 
 
+def _files(where: str) -> str:
+    return f"for i in {{1..10}}; do head -c 40000000 /dev/zero > {where}/$i && echo got; done"
+
+
+#: Each takes 400 MB in all, and says so for every 40 MB it got.
+HUNGRY = {
+    "files in /tmp": _files("/tmp"),
+    "files in /": _files(""),
+    "files in /dev/shm": _files("/dev/shm"),
+    "processes": "for i in {1..10}; do (x=$(head -c 40000000 /dev/zero | tr '\\0' x); "
+    "echo got; sleep 2) & done; wait",
+}
+
+
+@LINUX
+@pytest.mark.parametrize("name", list(HUNGRY))
+async def test_all_of_a_check_together_gets_no_more_than_its_memory(
+    confined: None, folder: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Also what belongs to no process: files in memory. This process stands for the gateway."""
+    monkeypatch.setattr(work_checks, "MEMORY_MIB", 150)
+    result = await _bash(HUNGRY[name]).run(folder)
+    assert result.output.count("got") <= 3
+    assert result.state == "failed"
+    assert (await _bash("echo fine").run(folder)).state == "passed"
+
+
+@LINUX
+async def test_a_check_ended_from_outside_says_so(confined: None, folder: Path) -> None:
+    runner = _bash("echo started; touch ready; sleep 30")
+    running = asyncio.ensure_future(runner.run(folder))
+    while not (folder / "ready").exists():
+        await asyncio.sleep(0.02)
+    for path in Path("/proc").glob("[0-9]*/cmdline"):
+        with contextlib.suppress(OSError):
+            command = path.read_bytes()
+            if b"/bwrap\0" in command[:80] and os.fsencode(folder) in command:
+                os.kill(int(path.parent.name), signal.SIGTERM)
+    result = await running
+    assert (result.state, result.exit_code) == ("failed", None)
+    assert result.output.startswith("started\n")
+    assert result.output.endswith("too much memory]")
+
+
+@LINUX
+async def test_all_processes_of_a_check_are_counted_together(
+    confined: None, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(work_checks, "TASKS", 40)
+    count = "import os, time\nn = 0\ntry:\n    while n < 200:\n        if os.fork() == 0:\n"
+    count += "            time.sleep(1)\n            os._exit(0)\n        n += 1\nexcept OSError:\n"
+    count += "    pass\nprint(n)"
+    result = await CheckRunner(["python3", "-c", count], timeout_s=20).run(folder)
+    if result.state == "not_started":
+        pytest.skip("no python3 of the system itself")
+    assert 20 < int(result.output) < 40
+
+
+@LINUX
+@pytest.mark.parametrize("what", ["bytes", "files"])
+async def test_a_check_that_fills_the_disk_is_stopped_and_cleaned_up(
+    confined: None, folder: Path, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """The disk seems to have room for 60 MB and 6,000 files. The check wants ten times that."""
+    monkeypatch.setattr(work_checks, "WATCH_INTERVAL_S", 0.1)
+    free = work_checks._free
+    at_first = free(folder)
+    seems = (60_000_000, 6_000)
+
+    def small(of: Path) -> tuple[int, int]:
+        taken = [before - now for before, now in zip(at_first, free(of), strict=True)]
+        return seems[0] - taken[0], seems[1] - taken[1]
+
+    monkeypatch.setattr(work_checks, "_free", small)
+    script = {
+        "bytes": "for i in {1..60}; do head -c 10000000 /dev/zero > big$i; sleep 0.05; done",
+        "files": "for i in {1..60}; do mkdir d$i; touch d$i/{1..1000}; done",
+    }[what]
+    if what == "files" and not os.statvfs(folder).f_files:
+        pytest.skip("this file system does not count files")
+    result = await _bash(f"echo started; {script}; sleep 9; echo end").run(folder)
+    assert (result.state, result.exit_code) == ("failed", None)
+    assert result.output.startswith("started\n") and "end" not in result.output.split("\n")
+    assert result.output.endswith("[the check was stopped: it left too little of the disk free]")
+    assert result.duration_ms < 9_000
+    await remove_folder(folder)
+    assert not folder.exists()
+
+
+@LINUX
+def test_a_disk_that_is_almost_full_leaves_a_check_half_of_it() -> None:
+    assert work_checks.KEEP_FREE[0] >= 1024**3
+    assert work_checks._reserve((100, 10)) == [50, 5]
+    assert work_checks._reserve((10**15, 10**9)) == list(work_checks.KEEP_FREE)
+
+
+@LINUX
+@pytest.mark.parametrize("how", ["time", "cancel"])
+async def test_nothing_of_a_stopped_check_stays_in_its_scope(
+    confined: None, tmp_path: Path, folder: Path, how: str
+) -> None:
+    """In place of bubblewrap: a program that leaves something the signal does not reach."""
+    seconds = f"8{os.getpid():07d}"
+    fake = tmp_path / "bwrap"
+    fake.write_text(
+        f'#!/bin/sh\ncase "$*" in *"exit 37"*) exit 37;; esac\n'
+        f"setsid sleep {seconds} >/dev/null 2>&1 &\ntouch '{folder}/ready'\nsleep {seconds}\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    runner = CheckRunner(["x"], timeout_s=1.0, backend=BoundedBubblewrap(binary=str(fake)))
+    running = asyncio.ensure_future(runner.run(folder))
+    if how == "cancel":
+        while not (folder / "ready").exists():
+            await asyncio.sleep(0.02)
+        assert _running(f"sleep {seconds}")
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+    else:
+        assert (await running).state == "timed_out"
+    for _ in range(100):  # a killed process is gone a moment later
+        if not _running(f"sleep {seconds}"):
+            break
+        await asyncio.sleep(0.02)
+    assert _running(f"sleep {seconds}") == []
+
+
+@LINUX
+async def test_a_check_without_its_gateway_ends_soon_after_its_time(
+    confined: None, folder: Path
+) -> None:
+    running = asyncio.ensure_future(_bash("touch ready; sleep 20", timeout_s=12.5).run(folder))
+    while not (folder / "ready").exists():
+        await asyncio.sleep(0.02)
+    shown = subprocess.run(
+        ["systemctl", "--user", "show", "--property=RuntimeMaxUSec", "agentos-check-*.scope"],
+        capture_output=True,
+        text=True,
+    )
+    running.cancel()
+    await asyncio.wait({running})
+    assert "RuntimeMaxUSec=43s" in shown.stdout.split()
+
+
 @LINUX
 async def test_the_limits_are_in_force_inside(confined: None, folder: Path) -> None:
-    if not work_checks._limited(1):
+    if not work_checks._file_limit():
         pytest.skip("prlimit is not installed")
-    result = await _bash("ulimit -d; ulimit -u; ulimit -f; ulimit -t", timeout_s=20).run(folder)
-    assert result.output.split() == ["4194304", "512", "1048576", "20"]
+    result = await _bash("ulimit -f; ulimit -t; ulimit -d", timeout_s=20).run(folder)
+    assert result.output.split() == ["1048576", "unlimited", "unlimited"]
 
 
 @LINUX
 async def test_a_file_that_grows_too_large_ends_the_check(
     confined: None, folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if not work_checks._limited(1):
+    if not work_checks._file_limit():
         pytest.skip("prlimit is not installed")
-    monkeypatch.setattr(work_checks, "_LIMITS", (("fsize", "RLIMIT_FSIZE", 1_000_000),))
+    monkeypatch.setattr(work_checks, "FILE_BYTES", 1_000_000)
     result = await _bash("head -c 2000000 /dev/zero > big").run(folder)
     assert result.state == "failed"
     assert (folder / "big").stat().st_size == 1_000_000

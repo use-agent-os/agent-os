@@ -8,14 +8,15 @@ What the folder holds is untrusted, so nothing in it may start a program or
 change what git does:
 
 * Every git call names ``--git-dir``, ``--work-tree`` and an index outside the
-  folder. git never looks for a repository there.
+  folder. Submodules, which git would go into, are marked so that it does not.
 * ``config`` and ``info/attributes`` are written from constants before every
   call. The attributes win over any ``.gitattributes`` in the folder: no filter
   runs, and what is stored is byte for byte what the file holds.
 * git's environment is built from nothing. ``HOME`` is no folder at all, as git
   sends a login from ``~/.netrc`` before it asks the credential helper.
 * Links, submodules, nested repositories, binary files and Git LFS pointers are
-  refused when they are new or changed: the owner could not review them.
+  refused when they are new, changed or moved: the owner could not review them.
+  All but a submodule may be deleted.
 
 Every process has a time limit and an output limit. One that passes a limit, or
 whose caller is cancelled, is killed with its whole process group. Files are
@@ -23,7 +24,10 @@ touched in worker threads. An error carries fixed words only, never git's own
 text or a path.
 
 Standard library only. One :class:`Repository` per repository and process: it
-clears away what a killed git left behind before it writes.
+clears away what a killed git left behind before it writes. A folder is refused
+when a link leads to the place it is in, so callers resolve the state folder
+first. A thread that deletes or looks at files goes on after its caller was
+cancelled: use a new folder name then.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ import contextlib
 import errno
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -70,6 +75,11 @@ NESTED_REPOSITORY: Final = "nested_repository"
 SPECIAL_FILE: Final = "special_file"
 BINARY: Final = "binary"
 LFS_POINTER: Final = "lfs_pointer"
+#: One that is ``.git`` on another system, or that git refuses for a reason like it.
+FORBIDDEN_NAME: Final = "forbidden_name"
+PATH_TOO_LONG: Final = "path_too_long"
+#: Why a push was refused here: it would publish a commit nobody named.
+OTHER_PARENT: Final = "other_parent"
 
 #: Files one change may touch.
 MAX_CHANGED_FILES = 100
@@ -83,8 +93,9 @@ MAX_PATCH_BYTES = 4 * 1024 * 1024
 
 LOCAL_TIMEOUT_S = 120.0
 FETCH_TIMEOUT_S = 600.0
-LOOK_TIMEOUT_S = 30.0
-PUSH_TIMEOUT_S = 80.0
+#: A push looks before and after: two minutes at most for all three.
+LOOK_TIMEOUT_S = 20.0
+PUSH_TIMEOUT_S = 75.0
 #: How long a killed git may take to go away.
 END_TIMEOUT_S = 5.0
 #: How often the size of a running fetch is looked at.
@@ -125,6 +136,9 @@ _SETTINGS: tuple[str, ...] = (
     "fetch.unpackLimit=1",
     # An approval names one repository. A renamed one answers with a redirect.
     "http.followRedirects=false",
+    # Ends a transfer in which nothing moves, also when the gateway is gone by then.
+    "http.lowSpeedLimit=1",
+    "http.lowSpeedTime=60",
     # Clears the list; the one helper follows it on network calls.
     "credential.helper=",
 )
@@ -153,6 +167,9 @@ _LFS = b"version https://git-lfs.github.com/spec/"
 _LFS_MAX_BYTES = 1024
 _DIFF = ("diff-tree", "-r", "-M", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color")
 _BYTE_IN_TEXT = re.compile("⟦(?=[0-9A-F]{2}⟧)")
+#: What the other side says when it does not want the commit. Anything else, such
+#: as a lock or a full disk, may be gone the next time.
+_NOT_WANTED = re.compile(rb"\[remote rejected\] \([^\n]*(?:declined|refusing to allow)")
 
 
 class RepositoryError(Exception):
@@ -204,6 +221,8 @@ class Snapshot:
 class _Done:
     code: int
     stdout: bytes
+    #: For this module to tell failures apart. It never leaves it.
+    stderr: bytes
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,21 +337,24 @@ class Repository:
                 await self._watch_size()
                 return await self._resolve(f"{_BASE_REF}^{{commit}}")
 
-    async def push(self, commit: str, repo: str, branch: str) -> bool:
+    async def push(self, commit: str, repo: str, branch: str, *, parent: str) -> bool:
         """Put *commit* on *branch* of *repo*; ``False`` when it was there already.
 
-        Never forced, and only to an ``agentos/`` branch. A branch that is not
-        at an ancestor of *commit* was moved by somebody else and stays as it is.
+        *parent* is the public commit it may build on. The history goes along, so
+        a commit on top of anything else is refused: it would publish that too.
+        Never forced, and only to an ``agentos/`` branch. A branch that is not at
+        an ancestor of *commit* was moved by somebody else and stays as it is.
         """
         _matching(_COMMIT, commit)
+        _matching(_COMMIT, parent)
         target = f"refs/heads/{_matching(_WORK_BRANCH, branch)}"
         url = self._url(_matching(_REPO, repo))
+        why, answer = "", b""
         with _said_as(PUSH_FAILED):
-            there = None
-            for line in (await self._look(url, target)).splitlines():
-                sha, _, name = line.partition(b"\t")
-                if name == target.encode():
-                    there = sha.decode("ascii", "replace")
+            line = _line(await self._git("rev-list", "--parents", "--max-count=1", commit))
+            if line.split() != [commit, parent]:
+                raise RepositoryError(PUSH_REFUSED, OTHER_PARENT)
+            there = await self._remote_commit(url, target)
             if there == commit:
                 return False
             if there is not None:
@@ -340,17 +362,36 @@ class Repository:
                 behind = ("merge-base", "--is-ancestor", there, commit)
                 if not known or (await self._call(*behind)).code:
                     raise RepositoryError(BRANCH_MOVED)
-            done = await self._call(
-                *("push", "--porcelain", "--no-verify", "--no-follow-tags", "--no-signed"),
-                *("--no-recurse-submodules", url, f"{commit}:{target}"),
-                network=True,
-                timeout_s=self._push_timeout_s,
-            )
-        if done.code == 0:
-            return True
-        if b"[remote rejected]" in done.stdout:
+            try:
+                done = await self._call(
+                    *("push", "--porcelain", "--no-verify", "--no-follow-tags", "--no-signed"),
+                    *("--no-recurse-submodules", url, f"{commit}:{target}"),
+                    network=True,
+                    timeout_s=self._push_timeout_s,
+                )
+                if done.code == 0:
+                    return True
+                answer = done.stdout
+            except RepositoryError as exc:
+                if exc.code != TIMED_OUT:
+                    raise
+                why = exc.code
+            # The other side may have finished what this side gave up on.
+            if await self._remote_commit(url, target) == commit:
+                return True
+        if b"[rejected]" in answer:
+            raise RepositoryError(BRANCH_MOVED)
+        if _NOT_WANTED.search(answer):
             raise RepositoryError(PUSH_REFUSED)
-        raise RepositoryError(BRANCH_MOVED if b"[rejected]" in done.stdout else PUSH_FAILED)
+        raise RepositoryError(PUSH_FAILED, why)
+
+    async def _remote_commit(self, url: str, target: str) -> str | None:
+        """Where the branch *target* is at *url*, or ``None`` when there is none."""
+        for line in (await self._look(url, target)).splitlines():
+            sha, _, name = line.partition(b"\t")
+            if name == target.encode():
+                return sha.decode("ascii", "replace")
+        return None
 
     async def _look(self, *args: str) -> bytes:
         return await self._git("ls-remote", *args, network=True, timeout_s=LOOK_TIMEOUT_S)
@@ -367,7 +408,8 @@ class Repository:
     async def files(self, commit: str) -> tuple[str, ...]:
         """The paths in *commit*, submodules left out."""
         listed = await self._tree(commit)
-        return tuple(shown(path) for mode, _size, path in listed if mode != _SUBMODULE_MODE)
+        paths = [path for mode, _size, path in listed if mode != _SUBMODULE_MODE]
+        return await _apart(lambda: tuple(map(shown, paths)))
 
     async def export(self, commit: str, folder: Path) -> None:
         """Make *folder* hold the files of *commit* and nothing else.
@@ -375,7 +417,7 @@ class Repository:
         Whatever was there before is deleted. A submodule becomes an empty folder.
         """
         await self._tree(commit)
-        self._outside(folder)
+        await self._outside(folder)
         await remove_folder(folder)
         await _apart(_new_folder, folder)
         async with self._index() as index:
@@ -398,28 +440,28 @@ class Repository:
         Files a ``.gitignore`` names are part of it: what is in the folder is
         what the owner sees. *at* is the commit's time in seconds, so the same
         folder gives the same commit again. Nothing is kept of a change that is
-        refused.
+        refused. Nobody may write in *folder* any more.
         """
         _matching(_COMMIT, parent)
         _matching(_WORK_REF, ref)
-        self._outside(folder)
+        await self._outside(folder)
         submodules = [path for mode, _, path in await self._tree(parent) if mode == _SUBMODULE_MODE]
-        await _apart(_look_over, folder, submodules)
-        async with self._writing():
+        async with self._writing(), self._all_or_nothing():
             async with self._index() as index:
                 await self._git("read-tree", parent, index=index)
-                await self._git("add", "--all", "--force", index=index, tree=folder)
+                await self._stage(folder, index, submodules)
                 tree = _line(await self._git("write-tree", index=index))
-            if tree == await self._resolve(f"{parent}^{{tree}}"):
-                raise RepositoryError(NO_CHANGE)
             entries = await self._entries(parent, tree)
+            if not entries:
+                raise RepositoryError(NO_CHANGE)
             if len(entries) > MAX_CHANGED_FILES:
                 raise RepositoryError(CHANGE_TOO_LARGE)
             await self._refuse_unreadable(entries)
             patches = await self._patches(parent, tree, entries, max_diff_bytes)
-            if any(b"\0" in patch for patch in patches):
+            for entry, patch in zip(entries, patches, strict=True):
                 # git calls a file binary for its first 8,000 bytes only.
-                raise RepositoryError(NOT_REVIEWABLE, BINARY)
+                if entry.status != "D" and b"\0" in patch:
+                    raise RepositoryError(NOT_REVIEWABLE, BINARY)
             when = f"@{at} +0000"
             commit = _line(
                 await self._git(
@@ -437,13 +479,27 @@ class Repository:
                 )
             )
             await self._git("update-ref", ref, commit)
-        return Snapshot(commit, tuple(map(_file_diff, entries, patches)))
+        return Snapshot(commit, await _apart(_file_diffs, entries, patches))
+
+    async def _stage(self, folder: Path, index: Path, submodules: Sequence[bytes]) -> None:
+        """Put what *folder* holds into *index*, which has the parent's files."""
+        if submodules:
+            # git would open each of them, and start what is set up in there.
+            marked = b"".join(path + b"\0" for path in submodules)
+            mark = ("update-index", "-z", "--skip-worktree", "--stdin")
+            await self._git(*mark, index=index, stdin=marked)
+        await _apart(_look_over, folder, submodules)
+        added = await self._call("add", "--all", "--force", index=index, tree=folder)
+        if b"error: invalid path " in added.stderr:
+            raise RepositoryError(NOT_REVIEWABLE, FORBIDDEN_NAME)
+        if added.code:
+            raise RepositoryError(GIT_FAILED)
 
     async def diff(self, old: str, new: str) -> tuple[FileDiff, ...]:
         """What *new* changes against *old*, file by file, renames recognised."""
         entries = await self._entries(_matching(_COMMIT, old), _matching(_COMMIT, new))
         patches = await self._patches(old, new, entries, MAX_PATCH_BYTES)
-        return tuple(map(_file_diff, entries, patches))
+        return await _apart(_file_diffs, entries, patches)
 
     async def file_patch(
         self, parent_sha: str, commit_sha: str, path: str, *, old_path: str | None = None
@@ -461,17 +517,18 @@ class Repository:
             return (shown(entry.path), before) == (path, old_path)
 
         both = (parent_sha, commit_sha)
-        found = [entry for entry in await self._entries(*both) if asked_for(entry)]
-        if not found:
+        entries = await self._entries(*both)
+        wanted = next(filter(asked_for, entries), None)
+        if wanted is None:
             raise RepositoryError(FILE_NOT_CHANGED)
-        names = [os.fsdecode(name) for name in (found[0].old_path, found[0].path) if name]
+        names = [os.fsdecode(name) for name in (wanted.old_path, wanted.path) if name]
         # Where a file became a folder, its name stands for everything in there too.
         near = await self._entries(*both, *names)
+        if wanted not in near:
+            # Alone with those, git took another file for the one that was moved.
+            near, names = entries, []
         patches = await self._patches(*both, near, MAX_PATCH_BYTES, *names)
-        for entry, patch in zip(near, patches, strict=True):
-            if asked_for(entry):
-                return patch
-        raise RepositoryError(GIT_FAILED)
+        return patches[near.index(wanted)]
 
     async def drop(self, ref: str) -> None:
         """Forget the commit kept under *ref*. One that is not there is fine."""
@@ -484,11 +541,7 @@ class Repository:
         _matching(_COMMIT, commit)
         with _said_as(REPOSITORY_TOO_LARGE, OUTPUT_TOO_LARGE):
             data = await self._git("ls-tree", "-r", "-l", "-z", "--full-tree", commit)
-        found = []
-        for line in data.split(b"\0")[:-1]:
-            about, _, path = line.partition(b"\t")
-            mode, _kind, _sha, size = about.decode("ascii").split()
-            found.append((mode, int(size) if size != "-" else 0, path))
+        found = await _apart(_parse_tree, data)
         if len(found) > MAX_TREE_FILES or sum(size for _, size, _ in found) > MAX_TREE_BYTES:
             raise RepositoryError(REPOSITORY_TOO_LARGE)
         return found
@@ -500,7 +553,7 @@ class Repository:
 
     async def _entries(self, old: str, new: str, *names: str) -> list[_Entry]:
         listing = ("--raw", "--numstat", "-z", old, new, "--", *names)
-        return _parse_entries(await self._git(*_DIFF, *listing))
+        return await _apart(_parse_entries, await self._git(*_DIFF, *listing))
 
     async def _patches(
         self, old: str, new: str, entries: Sequence[_Entry], limit: int, *names: str
@@ -526,7 +579,7 @@ class Repository:
                 raise RepositoryError(NOT_REVIEWABLE, SUBMODULE)
             if stays and _LINK_MODE in modes:
                 raise RepositoryError(NOT_REVIEWABLE, LINK)
-            if entry.binary:
+            if stays and entry.binary:
                 raise RepositoryError(NOT_REVIEWABLE, BINARY)
         kept = [entry for entry in entries if entry.status != "D"]
         blobs = {blob for entry in kept for blob in (entry.old_blob, entry.blob)} - {_NO_BLOB}
@@ -651,6 +704,16 @@ class Repository:
                 raise
 
     @contextlib.asynccontextmanager
+    async def _all_or_nothing(self) -> AsyncIterator[None]:
+        """Delete the objects that were added inside when it ends with an error."""
+        known = await _apart(_objects, self.git_dir)
+        try:
+            yield
+        except BaseException:
+            await _apart(_delete_objects_but, self.git_dir, known)
+            raise
+
+    @contextlib.asynccontextmanager
     async def _index(self) -> AsyncIterator[Path]:
         """A new index in a folder of its own, away from the files it lists."""
         await _apart(self._prepare)
@@ -660,17 +723,28 @@ class Repository:
         finally:
             await _apart(_remove, folder)
 
-    def _outside(self, folder: Path) -> None:
+    async def _outside(self, folder: Path) -> None:
         """Refuse a folder that is not a place for files only."""
         if not folder.is_absolute() or ".." in folder.parts or folder == Path(folder.anchor):
             raise ValueError("the folder must be named in full")
         if self.git_dir.is_relative_to(folder) or folder.is_relative_to(self.git_dir):
             raise ValueError("the folder and the repository must not contain each other")
+        await _apart(_in_its_own_place, folder)
 
 
 async def remove_folder(folder: Path) -> None:
-    """Delete *folder* and everything in it. A link goes, not what it leads to."""
+    """Delete *folder* and everything in it. A link goes, not what it leads to.
+
+    To delete what is in ``trees``, name ``trees`` itself: it may be a link too.
+    """
+    await _apart(_in_its_own_place, folder)
     await _apart(_remove, folder)
+
+
+def _in_its_own_place(folder: Path) -> None:
+    """Refuse a folder that lies behind a link: what is there may be the owner's."""
+    if os.path.realpath(folder.parent) != str(folder.parent):
+        raise RepositoryError(STORAGE_FAILED, LINK)
 
 
 async def _apart[**P, T](work: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
@@ -702,19 +776,48 @@ def _new_folder(folder: Path) -> None:
 
 
 def _remove(folder: Path) -> None:
+    """Delete *folder* by descriptor, never by a path into it, which may be too long.
+
+    Folders are moved to the top before the one around them is deleted, so depth
+    does not matter and at most three files are open. Their modes do not matter
+    either: a check may have taken the rights to them away.
+    """
     if not os.path.lexists(folder):
         return
     if folder.is_symlink() or not folder.is_dir():
         folder.unlink()
         return
-    # A check may have taken the rights to its folders away.
-    waiting = [str(folder)]
-    while waiting:
-        current = waiting.pop()
-        os.chmod(current, 0o700)
-        with os.scandir(current) as listed:
-            waiting += [item.path for item in listed if item.is_dir(follow_symlinks=False)]
-    shutil.rmtree(folder)
+    os.chmod(folder, 0o700)
+    name, number = secrets.token_hex(8), 0
+    how = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    top = os.open(folder, how)
+    try:
+        while folders := _delete_files(top):
+            for item in folders:
+                inner = os.open(item, how, dir_fd=top)
+                try:
+                    for below in _delete_files(inner):
+                        number += 1
+                        os.rename(below, f"{name}-{number}", src_dir_fd=inner, dst_dir_fd=top)
+                finally:
+                    os.close(inner)
+                os.rmdir(item, dir_fd=top)
+    finally:
+        os.close(top)
+    os.rmdir(folder)
+
+
+def _delete_files(folder: int) -> list[str]:
+    """Delete all but the folders in the open *folder*. Their names, each opened up."""
+    folders = []
+    with os.scandir(folder) as listed:
+        for item in listed:
+            if item.is_dir(follow_symlinks=False):
+                os.chmod(item.name, 0o700, dir_fd=folder)
+                folders.append(item.name)
+            else:
+                os.unlink(item.name, dir_fd=folder)
+    return folders
 
 
 def _look_over(folder: Path, submodules: Sequence[bytes]) -> None:
@@ -723,25 +826,30 @@ def _look_over(folder: Path, submodules: Sequence[bytes]) -> None:
         raise RepositoryError(GIT_FAILED)
     for path in submodules:
         inner = os.path.join(os.fsencode(folder), path)
-        # git says nothing about files in there, and leaves them out.
-        if os.path.isdir(inner) and not os.path.islink(inner) and os.listdir(inner):
+        # git is told not to look there, so it would not say that anything changed.
+        if os.path.islink(inner) or not os.path.isdir(inner) or os.listdir(inner):
             raise RepositoryError(NOT_REVIEWABLE, SUBMODULE)
     waiting, files, size = [str(folder)], 0, 0
-    while waiting:
-        with os.scandir(waiting.pop()) as listed:
-            for item in listed:
-                # Also as other systems spell it: ``.GIT``, ``.git.`` and ``git~1``.
-                if item.name.casefold().rstrip(" .") in (".git", "git~1"):
-                    raise RepositoryError(NOT_REVIEWABLE, NESTED_REPOSITORY)
-                about = item.stat(follow_symlinks=False)
-                if stat.S_ISDIR(about.st_mode):
-                    waiting.append(item.path)
-                elif not (stat.S_ISREG(about.st_mode) or stat.S_ISLNK(about.st_mode)):
-                    raise RepositoryError(NOT_REVIEWABLE, SPECIAL_FILE)
-                else:
-                    files, size = files + 1, size + about.st_size
-        if files > MAX_TREE_FILES + MAX_CHANGED_FILES or size > MAX_TREE_BYTES:
-            raise RepositoryError(CHANGE_TOO_LARGE)
+    try:
+        while waiting:
+            with os.scandir(waiting.pop()) as listed:
+                for item in listed:
+                    # Also as other systems spell it: ``.GIT``, ``.git.`` and ``git~1``.
+                    if item.name.casefold().rstrip(" .") in (".git", "git~1"):
+                        raise RepositoryError(NOT_REVIEWABLE, NESTED_REPOSITORY)
+                    about = item.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(about.st_mode):
+                        waiting.append(item.path)
+                    elif not (stat.S_ISREG(about.st_mode) or stat.S_ISLNK(about.st_mode)):
+                        raise RepositoryError(NOT_REVIEWABLE, SPECIAL_FILE)
+                    else:
+                        files, size = files + 1, size + about.st_size
+            if files > MAX_TREE_FILES + MAX_CHANGED_FILES or size > MAX_TREE_BYTES:
+                raise RepositoryError(CHANGE_TOO_LARGE)
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:
+            raise RepositoryError(NOT_REVIEWABLE, PATH_TOO_LONG) from None
+        raise
 
 
 def _clear_leftovers(git_dir: Path) -> None:
@@ -758,6 +866,15 @@ def _clear_leftovers(git_dir: Path) -> None:
             with contextlib.suppress(FileNotFoundError):
                 if time.time() - path.lstat().st_mtime > _STALE_S:
                     _remove(path)
+
+
+def _objects(git_dir: Path) -> set[Path]:
+    return set((git_dir / "objects").glob("*/*"))
+
+
+def _delete_objects_but(git_dir: Path, known: set[Path]) -> None:
+    for path in _objects(git_dir) - known:
+        path.unlink(missing_ok=True)
 
 
 def _pack_bytes(git_dir: Path) -> int:
@@ -782,6 +899,18 @@ def _matching(pattern: re.Pattern[str], value: str) -> str:
 
 def _line(data: bytes) -> str:
     return data.decode("ascii").strip()
+
+
+def _parse_tree(data: bytes) -> list[tuple[str, int, bytes]]:
+    """Read ``ls-tree -r -l -z``. A submodule has no size; an object that is gone, a word."""
+    found = []
+    for line in data.split(b"\0")[:-1]:
+        about, _, path = line.partition(b"\t")
+        mode, _kind, _sha, size = about.decode("ascii").split()
+        if not size.isdigit() and size != "-":
+            raise RepositoryError(GIT_FAILED)
+        found.append((mode, int(size) if size != "-" else 0, path))
+    return found
 
 
 def _parse_entries(data: bytes) -> list[_Entry]:
@@ -820,6 +949,10 @@ def _parse_entries(data: bytes) -> list[_Entry]:
         )
         for (about, old_path, path), (added, removed) in zip(changed, counts, strict=True)
     ]
+
+
+def _file_diffs(entries: Sequence[_Entry], patches: Sequence[bytes]) -> tuple[FileDiff, ...]:
+    return tuple(map(_file_diff, entries, patches))
 
 
 def _file_diff(entry: _Entry, patch: bytes) -> FileDiff:
@@ -889,10 +1022,10 @@ async def _run(
             await asyncio.wait({talk})
     if not finished:
         raise RepositoryError(TIMED_OUT)
-    stdout, _stderr, _sent, code = talk.result()
+    stdout, stderr, _sent, code = talk.result()
     if len(stdout) > limit:
         raise RepositoryError(OUTPUT_TOO_LARGE)
-    return _Done(code, stdout)
+    return _Done(code, stdout, stderr)
 
 
 async def _keep(
