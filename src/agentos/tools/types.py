@@ -212,6 +212,11 @@ class ToolContext:
     workspace_strict: bool = False
     scratch_dir: str | None = None
     workspace_lockdown: bool = False
+    # ``workspace_dir`` was made for this turn and is deleted after it, and its
+    # content is somebody else's: no file checkpoint and no published artifact is
+    # taken of it, and a tool call is waited for even when it is cancelled, so that
+    # nothing writes there once the turn is over. Set only by the route.
+    disposable_workspace: bool = False
     workspace_write_deny_globs: list[str] = field(default_factory=list)
     session_key: str | None = None
     channel_kind: str | None = None

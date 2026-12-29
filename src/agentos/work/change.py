@@ -135,15 +135,33 @@ CHANGE_READY: Final = "change_ready"
 CHANGE_DISCARDED: Final = "change_discarded"
 CHANGE_HELD: Final = "change_held"
 CHANGE_NOT_ALLOWED: Final = "change_not_allowed"
+#: The change was written, but nothing here could close its check off, three times.
+NOT_CONFINED: Final = "change_check_not_confined"
+
+#: What the owner could not judge from the changed lines: the repository's word for
+#: it (``RepositoryError.detail``), and the reason the ticket and the change get.
+NOT_REVIEWABLE: Final[dict[str, str]] = {
+    "link": "change_has_link",
+    "submodule": "change_has_submodule",
+    "nested_repository": "change_has_repository",
+    "special_file": "change_has_special_file",
+    "binary": "change_has_binary",
+    "lfs_pointer": "change_has_lfs_pointer",
+    "forbidden_name": "change_has_forbidden_name",
+    "path_too_long": "change_path_too_long",
+}
 
 #: Why a run left no change to review, besides what any run can fail with.
 FAILURES: Final[frozenset[str]] = frozenset(
     {
         "no_change",
         "change_too_large",
+        # Only for a detail that NOT_REVIEWABLE does not know.
         "change_not_reviewable",
+        *NOT_REVIEWABLE.values(),
         "repository_too_large",
         "fetch_failed",
+        NOT_CONFINED,
     }
 )
 #: Why an approved change could not be published. It is ready again after that.
@@ -162,6 +180,18 @@ TICKET_REASONS: Final[frozenset[str]] = (
     | FAILURES
     | PUBLISH_REFUSALS
 )
+
+
+def failure(code: str, detail: str) -> str:
+    """The reason a ticket gets when the repository failed with *code* and *detail*.
+
+    Trouble of this machine is none of them, as it says nothing about the change:
+    git or the disk failed, or a step took too long. Such a run just failed.
+    """
+    if code == "change_not_reviewable":
+        return NOT_REVIEWABLE.get(detail, code)
+    return code if code in FAILURES else "run_failed"
+
 
 # ── what a finished change is ────────────────────────────────────────────────
 
@@ -428,6 +458,11 @@ def _check_sentence(check: CheckResult) -> str:
         return "The check that is set up for the agent did not end in time."
     if check.state == CHECK_NOT_STARTED:
         return "The check that is set up for the agent could not be started."
+    if check.exit_code is None:
+        return (
+            "The check that is set up for the agent failed: it was stopped before it ended, "
+            "as happens when it needs too much memory or disk."
+        )
     return f"The check that is set up for the agent failed (exit {check.exit_code})."
 
 

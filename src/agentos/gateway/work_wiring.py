@@ -20,7 +20,9 @@ from typing import Any
 import structlog
 
 from agentos import run_kinds
+from agentos.gateway.work_change import ChangeRuns
 from agentos.gateway.work_change_store import ChangeStore
+from agentos.gateway.work_checks import CheckRunner
 from agentos.gateway.work_store import WorkStore
 from agentos.session_messaging.outbox import Delivery, DurableOutbox, OutboxWorker
 from agentos.work import github as gh
@@ -31,10 +33,17 @@ from agentos.work.change import (
     change_policy,
     setup_reason,
 )
-from agentos.work.engine import AccountMismatchError, Engine, RunResult, Settings
-from agentos.work.model import SOURCE, TICKET_TOOLS, Row, delivery_id
+from agentos.work.engine import (
+    AccountMismatchError,
+    Engine,
+    RunResult,
+    RunSpoiledError,
+    Settings,
+)
+from agentos.work.model import CHANGE_TOOLS, SOURCE, TICKET_TOOLS, Row, delivery_id
 from agentos.work.prompt import ticket_message
 from agentos.work.reply import final_answer, public_reply
+from agentos.work.repository import Repository, gh_login
 
 log = structlog.get_logger(__name__)
 
@@ -195,8 +204,13 @@ def _keeps_own_tools(config: Any, agent: Any) -> bool:
     return "codex_cli" in names or ("claude_cli" in names and bool(extra))
 
 
-def ticket_tools_left(config: Any, agent_id: str) -> frozenset[str]:
-    """The ticket tools the owner's own tool policy leaves a turn of *agent_id*."""
+def ticket_tools_left(
+    config: Any, agent_id: str, *, work_tree: Path | None = None
+) -> frozenset[str]:
+    """The ticket tools the owner's own tool policy leaves a turn of *agent_id*.
+
+    With a *work_tree*, those of a turn that writes a change.
+    """
     from agentos.gateway.routing import build_work_route_envelope, tool_context_from_envelope
     from agentos.tools.policy import (
         ToolSurfaceCapabilities,
@@ -209,7 +223,10 @@ def ticket_tools_left(config: Any, agent_id: str) -> frozenset[str]:
         return frozenset()
     names = get_default_registry().list_names()
     envelope = build_work_route_envelope(
-        ticket_id="check", session_key=f"agent:{agent_id}:github:channel:check", agent_id=agent_id
+        ticket_id="check",
+        session_key=f"agent:{agent_id}:github:channel:check",
+        agent_id=agent_id,
+        work_tree=work_tree,
     )
     ctx = apply_tool_policy_from_config(
         tool_context_from_envelope(envelope), available_tools=names, config=config
@@ -223,10 +240,6 @@ def ticket_tools_left(config: Any, agent_id: str) -> frozenset[str]:
 
 #: Why an answer must not be used: somebody's words may be in what the turn read.
 WRITTEN_INTO = "written_into"
-
-
-class RunSpoiledError(Exception):
-    """The run saw something it must not, or ran on a setup that changed. Its answer is void."""
 
 
 class _TurnText:
@@ -265,6 +278,11 @@ class _TurnText:
         from agentos.chat.display_text import strip_assistant_text
 
         return strip_assistant_text(final_answer(self.parts) or self.whole)
+
+
+def _a_message(row: dict[str, Any], own: str) -> bool:
+    """Whether *row* of a turn's own session is a message to it other than *own*."""
+    return row["role"] not in ("assistant", "tool") and row["message_id"] != own
 
 
 def _printable(name: str) -> str:
@@ -399,7 +417,13 @@ class WorkService:
         which: Callable[[str], str | None] = shutil.which,
         run_timeout_s: float = RUN_TIMEOUT_S,
         changes_available: bool = CHANGES_AVAILABLE,
+        repository: Repository | None = None,
+        new_checks: Callable[[], CheckRunner] | None = None,
+        change_timeout_s: float | None = None,
     ) -> None:
+        """*repository*, *new_checks* and *change_timeout_s* take the place of what
+        ``[work]`` says, for a test or a demonstration.
+        """
         self._config = config
         self._sessions = session_manager
         self._runtime = task_runtime
@@ -410,8 +434,6 @@ class WorkService:
         self._changes_available = changes_available
         self.store = WorkStore(storage)
         self.change_store = ChangeStore(storage)
-        #: Where the lines of a change are read. ``None``: nothing has opened one.
-        self.repository: ChangeRepository | None = None
         self._changes = _Changes(broadcast)
         outbox = DurableOutbox(
             storage,
@@ -437,17 +459,28 @@ class WorkService:
         if runner is None:
             folder = str(Path(work.github.gh_config_dir or "").expanduser())
             runner = gh.GhProcess(folder, command=(which("gh") or "gh",))
+        #: Writes changes. ``None`` as long as the lock of ``CHANGES_AVAILABLE`` is on.
+        self.change_runs: ChangeRuns | None = None
+        if changes_available and self.settings.repo:
+            self._change_timeout_s = change_timeout_s or work.change.run_timeout_minutes * 60.0
+            self.change_runs = self._open_changes(work, repository, new_checks)
+        #: Where the lines of a change are read. ``None``: nothing has opened one.
+        self.repository: ChangeRepository | None = (
+            self.change_runs.repository if self.change_runs else None
+        )
         self.engine = Engine(
             settings=self.settings,
             store=self.store,
             github=gh.GitHub(runner, self.settings.repo),
             outbox=_Replies(outbox),
             start_turn=self._start_turn,
-            cancel_turn=self._cancel_turn,
+            cancel_turn=self._cancel_run,
             clean=self._clean,
             hold=self.hold_reason,
             clock=clock,
             changed=self._on_change,
+            write_change=self.change_runs.run if self.change_runs else None,
+            change_hold=self.change_hold,
         )
         self.outbox = outbox
         self.worker = OutboxWorker(outbox, self._deliver)
@@ -464,6 +497,49 @@ class WorkService:
         self._paused_until_ms = 0
         #: The ticket that runs now, and its task.
         self._running: tuple[str, str] | None = None
+
+    def _open_changes(
+        self,
+        work: Any,
+        repository: Repository | None,
+        new_checks: Callable[[], CheckRunner] | None,
+    ) -> ChangeRuns:
+        """What writes changes. Nothing is made on the disk before a run needs it."""
+        from agentos.paths import default_agentos_home, state_dir
+
+        login = Path(work.github.gh_config_dir or "").expanduser()
+        # Its folders are refused behind a link, so follow one now.
+        folder = state_dir("work").resolve()
+        private = [default_agentos_home(), login]
+        private += [Path(self._config.state_dir).expanduser()] if self._config.state_dir else []
+
+        def checks() -> CheckRunner:
+            return CheckRunner(
+                work.change.check_command,
+                timeout_s=work.change.check_timeout_minutes * 60.0,
+                read_paths=work.change.check_read_paths,
+                private=private,
+            )
+
+        return ChangeRuns(
+            work,
+            folder=folder,
+            repository=repository
+            or Repository(
+                folder / "repos",
+                self.settings.repo,
+                login=gh_login(self._which("gh") or "gh", str(login)),
+            ),
+            new_checks=new_checks or checks,
+            private=private,
+            store=self.store,
+            changes=self.change_store,
+            turn=self._run_turn,
+            hold=self.change_hold,
+            clean=self._clean,
+            clock=self._clock,
+            which=self._which,
+        )
 
     # ── the one gate ─────────────────────────────────────────────────────────
 
@@ -485,10 +561,15 @@ class WorkService:
     def change_hold(self) -> str | None:
         """Why no change is written or published right now, or ``None``.
 
-        Answers go on while only this holds.
+        Answers go on while only this holds. What the machine lacks is what the run loop
+        saw last (``ChangeRuns.look``); before its first look nothing is known to.
         """
         work = self._in_use[0]
-        return setup_reason(work, available=self._changes_available) or self.hold_reason()
+        reason = setup_reason(work, available=self._changes_available) or self.hold_reason()
+        if reason is not None or self.change_runs is None:
+            return reason
+        left = ticket_tools_left(self._config, work.agent_id, work_tree=self.change_runs.trees)
+        return "change_tools_reduced" if left != CHANGE_TOOLS else self.change_runs.held
 
     def _gate(self) -> str | None:
         """:meth:`hold_reason`, telling clients when it is not what it was the last time."""
@@ -627,10 +708,25 @@ class WorkService:
                     await self._wake.wait()
             self._wake.clear()
 
+    async def _changes_ready(self) -> None:
+        """Before every run, and with none under way: clear up, and look at the machine."""
+        if self.change_runs is None:
+            return
+        await self.change_runs.tidy()
+        before = self.change_hold()
+        # Not while something else holds: a look may start a process.
+        if before in (None, self.change_runs.held):
+            await self.change_runs.look()
+            if self.change_hold() != before:
+                self._changes("source")
+
     async def run_waiting(self) -> float:
         """Run every waiting ticket, one after another; the seconds to wait before looking again."""
         try:
-            while self._runtime.admitting and await self._ready():
+            while True:
+                await self._changes_ready()
+                if not (self._runtime.admitting and await self._ready()):
+                    break
                 if not await self.engine.run_next():
                     break
         except RunSpoiledError as exc:
@@ -672,6 +768,8 @@ class WorkService:
         self._changes(reason)
         if reason == "tickets":
             self._wake.set()
+        if reason == "changes" and self.change_runs is not None:
+            self.change_runs.untidy = True
 
     # ── one turn ─────────────────────────────────────────────────────────────
 
@@ -683,19 +781,32 @@ class WorkService:
     async def _start_turn(
         self, ticket: Row, events: Sequence[Row], earlier: Sequence[Row]
     ) -> RunResult:
-        """One turn in a session of its own, on a message built from the work tables alone."""
-        from agentos.gateway.routing import build_work_route_envelope
+        """The turn that answers, on a message built from the work tables alone."""
         from agentos.safety.injection_guard import wrap_untrusted_boundary
+
+        listing = await asyncio.to_thread(clone_listing, self._workspace())
+        message = ticket_message(
+            ticket, events, earlier=earlier, fence=wrap_untrusted_boundary, listing=listing
+        )
+        return await self._run_turn(ticket, message)
+
+    async def _run_turn(
+        self, ticket: Row, message: str, work_tree: Path | None = None
+    ) -> RunResult:
+        """One turn in a session of its own. With a *work_tree* it writes a change there."""
+        from agentos.gateway.routing import build_work_route_envelope
         from agentos.session.models import AgentTaskStatus
 
         ticket_id, session_key = ticket["ticket_id"], ticket["session_key"]
         workspace = self._workspace()
-        listing = await asyncio.to_thread(clone_listing, workspace)
-        message = ticket_message(
-            ticket, events, earlier=earlier, fence=wrap_untrusted_boundary, listing=listing
-        )
+        hold, timeout_s = self.hold_reason, self._run_timeout_s
+        if work_tree is not None:
+            hold, timeout_s = self.change_hold, self._change_timeout_s
         envelope = build_work_route_envelope(
-            ticket_id=ticket_id, session_key=session_key, agent_id=self.settings.agent_id
+            ticket_id=ticket_id,
+            session_key=session_key,
+            agent_id=self.settings.agent_id,
+            work_tree=work_tree,
         )
         if await self._sessions.get_session(session_key) is not None:
             raise RunSpoiledError("session_exists")  # somebody else made it
@@ -710,7 +821,7 @@ class WorkService:
 
         async def _check() -> str | None:
             """What the turn has read by now that it must not have."""
-            if reason := self.hold_reason():
+            if reason := hold():
                 return reason
             if self._workspace() != workspace:
                 return "workspace_changed"
@@ -737,7 +848,7 @@ class WorkService:
             if current is None or current["ended_at_ms"] is not None:
                 # Stopped before there was a task to cancel.
                 await self._cancel_turn(ticket_id)
-            record = await self._runtime.wait(handle.task_id, timeout=self._run_timeout_s)
+            record = await self._runtime.wait(handle.task_id, timeout=timeout_s)
         except TimeoutError:
             await self._cancel_turn(ticket_id)
             return RunResult(failed="timed_out")
@@ -752,11 +863,25 @@ class WorkService:
         if spoiled == WRITTEN_INTO and record.status in failed:
             # There is no answer to protect, and a turn that fails writes a row about it.
             spoiled = None
-        if spoiled := spoiled or self.hold_reason():
+        if work_tree is not None:
+            if hold() is not None:
+                return RunResult(put_back=True)
+            if record.status == AgentTaskStatus.SUCCEEDED:
+                # A long turn reads its session again, so once more, for all of it.
+                rows = await self._sessions.read_transcript(session_key)
+                if any(_a_message(row, entry.message_id) for row in rows):
+                    spoiled = spoiled or WRITTEN_INTO
+        if spoiled := spoiled or hold():
             raise RunSpoiledError(spoiled)
         if record.status != AgentTaskStatus.SUCCEEDED:
             return RunResult(failed="run_failed")
         return RunResult(answer=text.answer())
+
+    async def _cancel_run(self, ticket_id: str) -> None:
+        """The ticket was stopped: end what runs for it, at whatever step it is."""
+        await self._cancel_turn(ticket_id)
+        if self.change_runs is not None:
+            self.change_runs.cancel(ticket_id)
 
     async def _cancel_turn(self, ticket_id: str) -> None:
         """Cancel the run of *ticket_id*, if that is what runs now."""
@@ -777,10 +902,12 @@ class WorkService:
         except Exception:  # noqa: BLE001 - its answer is not used either way
             log.warning("work.cancel_failed", ticket_id=ticket_id, exc_info=True)
 
-    def _clean(self, answer: str) -> str:
+    def _clean(self, answer: str, work_tree: Path | None = None) -> str:
         from agentos.redact import redact_sensitive_text
 
         folders = [(self._workspace(), "", "the workspace")]
+        if work_tree is not None:
+            folders.append((work_tree, "", "the repository"))
         if len(Path.home().parts) > 1:
             folders.append((Path.home(), "~/", "~"))
         hidden = {

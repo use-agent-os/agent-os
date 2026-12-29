@@ -350,6 +350,51 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
     do: 'webGithub.doAsk',
     next: 'webGithub.nextChangeFailed',
   },
+  change_has_link: {
+    why: 'webGithub.whyHasLink',
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasLink',
+  },
+  change_has_submodule: {
+    why: 'webGithub.whyHasSubmodule',
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasSubmodule',
+  },
+  change_has_repository: {
+    why: 'webGithub.whyHasRepository',
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasRepository',
+  },
+  change_has_special_file: {
+    why: 'webGithub.whyHasSpecialFile',
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasSpecialFile',
+  },
+  change_has_binary: {
+    why: 'webGithub.whyHasBinary',
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasBinary',
+  },
+  change_has_lfs_pointer: {
+    why: 'webGithub.whyHasLfsPointer',
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasLfsPointer',
+  },
+  change_has_forbidden_name: {
+    why: 'webGithub.whyHasForbiddenName',
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextHasForbiddenName',
+  },
+  change_path_too_long: {
+    why: 'webGithub.whyPathTooLong',
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextPathTooLong',
+  },
+  change_check_not_confined: {
+    why: 'webGithub.whyNotConfined',
+    do: 'webGithub.doCheckConfined',
+    next: 'webGithub.nextNotConfined',
+  },
   publish_branch_moved: { why: 'webGithub.whyBranchMoved', next: 'webGithub.nextNotPublished' },
   publish_pull_closed: { why: 'webGithub.whyPullClosed', next: 'webGithub.nextNotPublished' },
   publish_fork_refused: { why: 'webGithub.whyForkRefused', next: 'webGithub.nextNotPublished' },

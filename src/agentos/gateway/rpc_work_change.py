@@ -28,6 +28,7 @@ from agentos.work.change import (
     REPOSITORY_CHANGED,
     approval_digest,
 )
+from agentos.work.repository import shown
 
 log = structlog.get_logger(__name__)
 _d = get_dispatcher()
@@ -203,7 +204,7 @@ async def _handle_work_change_diff(params: dict | None, ctx: RpcContext) -> dict
     return {
         "path": path,
         "oldPath": file["old_path"],
-        "text": patch.decode("utf-8", errors="backslashreplace"),
+        "text": shown(patch),
         "totalBytes": len(patch),
     }
 
