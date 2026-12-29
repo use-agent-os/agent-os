@@ -1306,18 +1306,21 @@ none to read, and the two methods that would start something answer
 
 | Method | Params | Answer |
 | --- | --- | --- |
-| `work.change.get` | `ticketId`, `attempt` (default: the latest) | `{change}`, `null` when the ticket has none. `change` has its `state` (`writing`, `ready`, `approved`, `published`, `discarded`, `superseded`, `failed`), the commits, the texts that would become public, `files`, `checks` and, while it is `ready`, the `approvalDigest`. |
+| `work.change.get` | `ticketId`, `attempt` (default: the latest) | `{change}`, `null` when the ticket has none. `change` has its `state` (`writing`, `ready`, `approved`, `published`, `discarded`, `superseded`, `failed`), the commits, the texts that would become public, `files`, `checks` and, while it is `ready`, the `approvalDigest`. `pushedAt` is when its commit became public in the agent account's fork, `null` before that; it stays set whatever becomes of the change. |
 | `work.change.diff` | `ticketId`, `attempt`, `path` (one of `files`) | `{path, oldPath, text, totalBytes}`: the changed lines of one file, never cut. Bytes that are not UTF-8 are escaped. |
 | `work.change.approve` | `ticketId`, `attempt`, `commit`, `approvalDigest` | `{change, ticket, approved}`. Fits exactly the change that was read: if a text, the commit or the check result differs, it is refused. |
-| `work.change.revise` | `ticketId`, `attempt`, `note` (1 to 4,000 characters) | `{ticket}`. Asks for another version of a change that is `ready` or `failed`. |
-| `work.change.discard` | `ticketId`, `attempt` | `{change, ticket, discarded}`. |
+| `work.change.revise` | `ticketId`, `attempt`, `note` (1 to 4,000 characters) | `{ticket}`. Asks for another version of the ticket's latest change, while the ticket waits: one that is `ready` or `failed`, or `superseded` by a request that came to nothing. |
+| `work.change.discard` | `ticketId`, `attempt` | `{change, ticket, discarded}`. Nothing more of the change is published; a commit that was pushed stays in the fork. |
 
 `approved` and `discarded` are `false` when that was decided before. The two
 reads refuse an agent's connection. The three decisions also refuse one that
 proves nothing, a paired device signs `approve`, and a browser's passkey session
 signs `approve` and `revise`. Errors: `work.not_found`,
 `work.operator_required`, `work.change_terms_changed`, `work.change_not_ready`
-(`details.state`) and `work.change_held` (`details.reason`).
+(`details.state`) and, from `approve` and `revise`, `work.change_held`
+(`details.reason`: a reason of `work.status`, or `repository_changed` when the
+config names another repository than the ticket's). `work.change.diff` answers
+`UNAVAILABLE` when the lines of a file that is part of the change cannot be read.
 
 ### Environment variables (`env.*`)
 

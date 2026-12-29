@@ -21,6 +21,7 @@ import {
   FLAG_WORDS,
   HOLD_WORDS,
   holdText,
+  publicText,
   REASON_WORDS,
   reasonText,
   STAGE_WORDS,
@@ -216,6 +217,26 @@ describe('the source', () => {
     work.tickets = [ticket(7)]
     await open(work)
     await waitFor(() => expect(listed()).toEqual(['t7']))
+  })
+})
+
+describe('whether something is public', () => {
+  it('is said from the time of the push alone', () => {
+    expect(publicText({ pushedAt: null })).toBe('Nothing of it is public.')
+    expect(publicText({})).toBe('Nothing of it is public.')
+    expect(publicText({ pushedAt: T0 })).toMatch(
+      /^Its commit is public .* does not take it back\.$/,
+    )
+  })
+
+  it('is left open where only the reason or the state is known', () => {
+    for (const word of ['change_discarded', 'publish_refused', 'publish_branch_moved'])
+      expect(ticketWhy(word).next).toContain('If its commit was pushed already, it stays public')
+    const texts = [
+      ...Object.keys(TICKET_WORDS).flatMap((w) => [ticketWhy(w).why, ticketWhy(w).next]),
+      ...Object.values(CHANGE_STATE_WORDS).map((key) => t(key)),
+    ]
+    for (const text of texts) expect(text).not.toMatch(/not published|nothing (of it )?(was|is) p/i)
   })
 })
 

@@ -33,6 +33,14 @@ describe('a decision on a change', () => {
     expect(more.ok && more.lines.at(-1)).toBe('force = true')
   })
 
+  it('claims nothing about a push that the request does not say', () => {
+    const note = { ticketId: 't1', attempt: 1, note: 'shorter' }
+    const said = describeRequest('work.change.revise', note, null)
+    const lines = said.ok ? said.lines.join('\n') : ''
+    expect(lines).toContain('If its commit was pushed already, it stays public')
+    expect(lines).not.toContain('not published')
+  })
+
   it('shows a note whole, with nothing hidden in it', () => {
     const note = `shorter\u202e${'\xe4'.repeat(3_000)}`
     const said = describeRequest('work.change.revise', { ticketId: 't1', attempt: 1, note }, null)

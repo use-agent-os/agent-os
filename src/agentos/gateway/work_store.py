@@ -192,6 +192,21 @@ class WorkStore:
         merged = sorted(comments + replies, key=lambda row: row["created_at_ms"])
         return merged[-limit:]
 
+    async def owner_notes(self, ticket: Row, *, limit: int) -> list[Row]:
+        """What the owner asked for in earlier runs of *ticket*, oldest first.
+
+        Only for a run that writes a change. For one that answers there are
+        none: its answer is public, and the notes are not. Apart from
+        :meth:`earlier`, so talk in the thread never pushes one out.
+        """
+        rows = await self._rows(
+            "SELECT text, created_at_ms FROM work_events WHERE ticket_id = ?1 "
+            "AND kind = 'owner_note' AND attempt < ?2 AND EXISTS (SELECT 1 FROM work_changes "
+            "WHERE ticket_id = ?1 AND attempt = ?2) ORDER BY received_at_ms DESC LIMIT ?3",
+            (ticket["ticket_id"], ticket["attempt"], limit),
+        )
+        return rows[::-1]
+
     async def next_queued(self, repo: str, *, changes_held: bool = True) -> Row | None:
         """The ticket of *repo* that has waited longest for a run.
 
@@ -409,7 +424,7 @@ class WorkStore:
                 return None, [], 0
             cur = await conn.execute(
                 "UPDATE work_events SET decision = ?, reason = 'sender_not_allowed', attempt = ? "
-                "WHERE ticket_id = ? AND attempt IS NULL "
+                "WHERE ticket_id = ? AND attempt IS NULL AND actor_id IS NOT NULL "
                 "AND actor_id NOT IN (SELECT value FROM json_each(?))",
                 (REFUSED, NEVER_RUN, ticket_id, json.dumps(sorted(allowed_ids))),
             )

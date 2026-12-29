@@ -73,12 +73,17 @@ DISABLED: Final = "disabled"
 #: Switched on by the owner, but not a part of this release.
 NOT_AVAILABLE: Final = "not_available"
 
-#: What ``work.status`` can give as ``change.reason``, besides the reason that
-#: holds all of GitHub work.
+#: The ticket's repository is not the configured one: only its own change is held.
+REPOSITORY_CHANGED: Final = "repository_changed"
+
+#: Why changes are held, besides the reason that holds all of GitHub work: what
+#: ``work.status`` gives as ``change.reason``, and a refused decision as its
+#: reason. Only the latter gives :data:`REPOSITORY_CHANGED`.
 HOLD_REASONS: Final[frozenset[str]] = frozenset(
     {
         DISABLED,
         NOT_AVAILABLE,
+        REPOSITORY_CHANGED,
         "change_nobody_allowed",
         "change_user_cannot_ask",
         "check_command_missing",
@@ -304,12 +309,13 @@ _AUTOMATION = re.compile(
     | ^(?:\.(?:github|gitlab|gitea|forgejo)/|docs/)?codeowners$
     | (?:^|/)[^/]*\.gitlab-ci\.ya?ml$ | ^\.gitlab/ci/
     | ^\.(?:circleci|buildkite|semaphore|teamcity|woodpecker|azure-pipelines|builds)/
+    | ^\.(?:tekton|mergify|azure/pipelines)/
     | ^\.?(?:travis|appveyor|drone|woodpecker|cirrus|build)\.ya?ml$
     | (?:^|/)azure-pipelines[^/]*\.ya?ml$
     | (?:^|/)jenkinsfile[^/]*$
     | ^bitbucket-pipelines\.ya?ml$ | ^(?:buildspec|cloudbuild)\.ya?ml$
     | ^\.pre-commit-config\.ya?ml$
-    | ^\.github/(?:dependabot|renovate|mergify)\.[a-z0-9]+$
+    | ^\.(?:github|gitlab|gitea|forgejo)/(?:dependabot|renovate|mergify|settings)\.[a-z0-9]+$
     | ^\.?(?:renovate|mergify)(?:rc)?(?:\.[a-z0-9]+)?$
     """,
     re.VERBOSE,
@@ -354,9 +360,37 @@ MAX_SUMMARY_CHARS: Final = 6_000
 Clean = Callable[[str], str]
 
 
+_ZERO_WIDTH = "\u200b"
+#: ``fixes #12`` in a commit or a pull request closes that issue on a merge,
+#: also with markup between the two. The word is broken, not the reference.
+_CLOSES = re.compile(
+    r"(?<![^\W_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
+    r"(?=[\W_]{0,10}(?:(?:[\w.-]{1,40}/[\w.-]{1,100})?\#\u200b?\d|gh-\d"
+    r"|(?:https?://)?(?:www\.)?github\.com/))",
+    re.IGNORECASE,
+)
+#: ``[skip ci]`` and what other services take for it: no check runs then.
+_SKIPS = re.compile(
+    r"\[(?!\u200b)(?=[^\[\]\n]{0,40}(?<![a-z])skip(?![a-z])[^\[\]\n]{0,40}\]"
+    r"|\s*no[\s_-]*(?:ci|actions?)\s*\])"
+    r"|(?<=skip)-(?=checks\s*:)"
+    r"|(?<=\bno)_(?=ci\b)",
+    re.IGNORECASE,
+)
+
+
+def _inert(text: str) -> str:
+    """*text* with a zero-width space in every word a commit or a pull request acts on.
+
+    A comment closes nothing and stops no check, so the cleaner leaves these alone.
+    """
+    text = _CLOSES.sub(lambda word: f"{word[0][0]}{_ZERO_WIDTH}{word[0][1:]}", text)
+    return _SKIPS.sub(lambda start: f"{start[0]}{_ZERO_WIDTH}", text)
+
+
 def pull_title(issue_title: str, number: int, *, clean: Clean) -> str:
     """The pull request's title: the issue's own, on one line."""
-    title = " ".join(clean(" ".join(issue_title.split())).split())
+    title = " ".join(_inert(clean(" ".join(issue_title.split()))).split())
     if len(title) > MAX_TITLE_CHARS:
         title = f"{title[: MAX_TITLE_CHARS - 1].rstrip()}…"
     return title or f"Change requested in #{number}"
@@ -364,19 +398,24 @@ def pull_title(issue_title: str, number: int, *, clean: Clean) -> str:
 
 def commit_message(title: str, number: int) -> str:
     """*title* is the one :func:`pull_title` made."""
-    return f"{title}\n\nRequested in #{number}. Written by an AI agent.\n"
+    return f"{_inert(title)}\n\nRequested in #{number}. Written by an AI agent.\n"
 
 
 def pull_body(summary: str, number: int, check: CheckResult | None, *, clean: Clean) -> str:
-    """The pull request's text: what was done, who asked, how the check ended."""
-    parts = [cut(clean(summary), MAX_SUMMARY_CHARS), f"Requested in #{number}."]
+    """The pull request's text: who asked, how the check ended, who wrote and approved it.
+
+    The agent's *summary* comes last: whatever it leaves open hides nothing of that.
+    """
+    parts = [f"Requested in #{number}."]
     if check is not None:
         parts.append(_check_sentence(check))
     parts.append(
         "An AI agent wrote this change. The person who runs the agent approved it "
         "before it was published."
     )
-    return "\n\n".join(part for part in parts if part)
+    if said := cut(_inert(clean(summary)), MAX_SUMMARY_CHARS):
+        parts += ["What the agent says about it:", said]
+    return "\n\n".join(parts)
 
 
 def _check_sentence(check: CheckResult) -> str:

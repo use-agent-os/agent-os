@@ -172,6 +172,9 @@ export const webGithub = defineNamespace('webGithub', {
     'Allow read_file, list_dir, write_file, edit_file and apply_patch for this agent.',
   changeGitNotFound: 'Git is not installed where the gateway looks',
   changeGitNotFoundFix: 'Install git on the gateway’s machine, on the PATH the gateway runs with.',
+  changeRepository: 'The config names another repository than the one of this ticket',
+  changeRepositoryFix:
+    'You can discard the change. Everything else needs its own repository back in the setting.',
   changeCannotConfine: 'This machine cannot close the check off from the rest of it',
   changeCannotConfineFix: 'It needs Linux with bubblewrap (bwrap) installed and allowed to run.',
 
@@ -280,11 +283,11 @@ export const webGithub = defineNamespace('webGithub', {
     'The change has a part that cannot be shown to you, such as a link or a binary file',
   whyRepositoryTooLarge: 'The repository is too large for the agent to change',
   whyFetchFailed: 'The repository could not be fetched',
-  whyBranchMoved: 'Not published: somebody else changed its branch',
-  whyPullClosed: 'Not published: its pull request is closed',
-  whyForkRefused: 'Not published: GitHub refused the agent’s account a fork',
-  whyPublishRefused: 'Not published: GitHub refused it',
-  whyPublishNotDone: 'Not published: it could not be done for 7 days',
+  whyBranchMoved: 'Publishing failed: somebody else changed its branch',
+  whyPullClosed: 'Publishing failed: its pull request is closed',
+  whyForkRefused: 'Publishing failed: GitHub refused the agent’s account a fork',
+  whyPublishRefused: 'Publishing failed: GitHub refused it',
+  whyPublishNotDone: 'Publishing failed: it was not done within 7 days',
   whyChangeDiscarded: 'You discarded the change',
   whyChangeHeld: 'Changes are held, so its run waits',
   lastTry: 'The last try failed: {why}. It is tried again',
@@ -320,14 +323,17 @@ export const webGithub = defineNamespace('webGithub', {
   nextAgentChanged:
     'A new mention by an allowed person in the thread opens a new ticket for that agent.',
   nextReplying: 'The answer is saved. Posting it is tried for up to 7 days.',
-  nextChangeReady: 'Nothing is published before you approve it.',
+  nextChangeReady: 'It is published only after you approve it.',
   nextChangerNotAllowed:
     'No run was started for it. A new request by somebody who is on that list starts one.',
   nextChangeFailed:
-    'Nothing was published. A new request by an allowed person in the thread starts another run.',
-  nextNotPublished: 'The change is still there and your approval of it is void: decide again.',
+    'The run left no change to look at. A new request by an allowed person in the thread starts another one.',
+  // Only the reason is known where these two stand, not whether a commit was pushed
+  // (`publicText`): so they say what holds in both cases.
+  nextNotPublished:
+    'Your approval of the change is void: decide again. If its commit was pushed already, it stays public in the agent’s fork.',
   nextChangeDiscarded:
-    'Nothing of it was published. A new request by an allowed person in the thread starts another run.',
+    'Nothing more of it is published. If its commit was pushed already, it stays public in the agent’s fork. A new request by an allowed person in the thread starts another run.',
   nextChangeHeld: 'It goes on by itself once changes are not held any more.',
 
   // One ticket
@@ -376,11 +382,14 @@ export const webGithub = defineNamespace('webGithub', {
   // A change of the code
   changeWriting: 'Being written',
   changeReady: 'Waiting for you',
-  changeApproved: 'Approved, not published yet',
+  changeApproved: 'Approved, publishing is not finished',
   changePublished: 'Published',
   changeDiscarded: 'Discarded',
   changeSuperseded: 'Replaced by a newer request',
   changeFailed: 'Not finished',
+  changeNotPublic: 'Nothing of it is public.',
+  changePublic:
+    'Its commit is public in the agent’s fork. Discarding the change or asking for another version does not take it back.',
   checkPassed: 'Passed',
   checkFailed: 'Failed',
   checkTimedOut: 'Did not end in time',

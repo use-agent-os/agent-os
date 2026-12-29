@@ -698,7 +698,7 @@ _BROWSER_SESSION: frozenset[str] = frozenset(
         "wallet.lock",
         "wallet.status",
         "work.change.diff",
-        # Discarding a change is the safe direction: nothing of it is published.
+        # Discarding a change is the safe direction: nothing more of it is published.
         "work.change.discard",
         "work.change.get",
         "work.events",

@@ -22,10 +22,18 @@ from agentos.gateway.rpc.registry import (
 )
 from agentos.gateway.rpc_work import _refuse_agent, _require_operator, _service, _ticket, _ticket_id
 from agentos.gateway.work_change_store import ChangeRefusedError
-from agentos.work.change import MAX_NOTE_CHARS, READY, approval_digest
+from agentos.work.change import (
+    MAX_NOTE_CHARS,
+    READY,
+    REPOSITORY_CHANGED,
+    approval_digest,
+)
 
 log = structlog.get_logger(__name__)
 _d = get_dispatcher()
+
+#: The largest number the database can hold.
+_MAX_ATTEMPT = 2**63 - 1
 
 
 def _named(params: dict | None) -> tuple[dict[str, Any], str]:
@@ -39,7 +47,7 @@ def _named(params: dict | None) -> tuple[dict[str, Any], str]:
 
 def _attempt(params: dict[str, Any]) -> int:
     value = params.get("attempt")
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= _MAX_ATTEMPT:
         raise ValueError("params.attempt is the number of one of the ticket's runs")
     return int(value)
 
@@ -70,8 +78,14 @@ def _refusal(refused: ChangeRefusedError) -> RpcHandlerError:
     )
 
 
-def _refuse_held(service: Any) -> None:
-    if reason := service.change_hold():
+async def _refuse_held(service: Any, ticket_id: str) -> None:
+    """Refuse a decision that would start something this gateway cannot do now."""
+    reason = service.change_hold()
+    if reason is None:
+        ticket = await service.store.ticket(ticket_id)
+        if ticket is not None and ticket["repo"].lower() != service.settings.repo.lower():
+            reason = REPOSITORY_CHANGED
+    if reason:
         raise RpcHandlerError(
             "work.change_held",
             "Changes are held, so nothing was decided.",
@@ -134,6 +148,7 @@ def _change(row: dict[str, Any]) -> dict[str, Any]:
         },
         "approvalDigest": row["digest"] if approvable else None,
         "approvedAt": row["approved_at_ms"],
+        "pushedAt": row["pushed_at_ms"],
         "createdAt": row["created_at_ms"],
         "updatedAt": row["updated_at_ms"],
     }
@@ -201,7 +216,7 @@ async def _handle_work_change_approve(params: dict | None, ctx: RpcContext) -> d
     attempt = _attempt(params)
     commit, digest = _required(params, "commit"), _required(params, "approvalDigest")
     service = _service()
-    _refuse_held(service)
+    await _refuse_held(service, ticket_id)
     try:
         approved = await service.change_store.approve(
             ticket_id,
@@ -227,7 +242,7 @@ async def _handle_work_change_revise(params: dict | None, ctx: RpcContext) -> di
     if not note.strip() or len(note) > MAX_NOTE_CHARS:
         raise ValueError(f"params.note has 1 to {MAX_NOTE_CHARS} characters")
     service = _service()
-    _refuse_held(service)
+    await _refuse_held(service, ticket_id)
     try:
         await service.change_store.revise(ticket_id, attempt, note, now_ms=service.now_ms())
     except ChangeRefusedError as refused:
@@ -238,7 +253,7 @@ async def _handle_work_change_revise(params: dict | None, ctx: RpcContext) -> di
 
 @_d.method("work.change.discard")
 async def _handle_work_change_discard(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
-    """Publish nothing of a change that waits for the owner. Works while changes are held."""
+    """Publish nothing more of a change that waits. Works while changes are held."""
     _require_operator(ctx, "Discarding a change")
     params, ticket_id = _named(params)
     attempt = _attempt(params)

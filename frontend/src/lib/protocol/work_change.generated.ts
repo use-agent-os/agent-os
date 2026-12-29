@@ -41,6 +41,7 @@ export type WorkChange = {
   checks?: WorkChangeChecks | null
   approvalDigest?: string | null
   approvedAt?: number | null
+  pushedAt?: number | null
   createdAt: number
   updatedAt: number
 }

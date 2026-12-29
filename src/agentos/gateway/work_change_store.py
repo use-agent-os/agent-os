@@ -1,9 +1,12 @@
 """Every statement that reads or writes ``work_changes``, and what each means for the ticket.
 
-Every transition is decided by one conditional statement that names the state
-it leaves and what its ticket must be, inside one transaction with the ticket's
-own move. Of two callers racing for a change one wins, and no crash leaves a
-change and its ticket telling different stories.
+The owner's decision, a finished run and a publication are each decided by one
+conditional statement that names the state and the ticket's stage it needs. The
+other steps follow from what happens to the ticket: a run that ended, a newer
+request, a stop. They and ``note_pushed`` name only the state they leave. A step
+and the ticket's own move are one transaction, so of two callers racing for a
+change one wins, and no crash leaves a change and its ticket telling different
+stories.
 
 ====================  ==========================  =============================
 State                 Next                        Ticket
@@ -110,7 +113,7 @@ async def supersede_ready(conn: Any, ticket_id: str, now_ms: int) -> None:
 
 
 async def discard_live(conn: Any, ticket_id: str, now_ms: int) -> None:
-    """The ticket was stopped: nothing of it is published any more."""
+    """The ticket was stopped: nothing more of it is published."""
     await conn.execute(
         f"UPDATE work_changes SET state = 'discarded', updated_at_ms = ? "
         f"WHERE ticket_id = ? AND {_LIVE}",
@@ -175,19 +178,25 @@ class ChangeStore:
     async def start_point(self, ticket_id: str) -> tuple[str | None, str | None]:
         """Where the next version starts: ``(the files of this commit, this parent)``.
 
-        The newest commit nobody discarded, and the last one that was pushed. A
-        version the owner did not approve is never the parent of a public one.
-        ``None``: the branch the repository starts from.
+        The files are those of the newest version since the last one the owner
+        discarded, else of the newest published one: a discard drops the
+        versions it had replaced too. The parent is the newest commit that was
+        pushed, also when it was discarded later, so no version the owner did
+        not approve is in the history of a public one. ``None``: the branch the
+        repository starts from.
         """
         (row,) = await self._rows(
-            "SELECT (SELECT commit_sha FROM work_changes WHERE ticket_id = ?1 "
-            "AND commit_sha IS NOT NULL AND state != 'discarded' "
-            "ORDER BY attempt DESC LIMIT 1) AS newest, "
+            "SELECT COALESCE((SELECT commit_sha FROM work_changes WHERE ticket_id = ?1 "
+            "AND commit_sha IS NOT NULL AND attempt > COALESCE((SELECT MAX(attempt) "
+            "FROM work_changes WHERE ticket_id = ?1 AND state = 'discarded'), 0) "
+            "ORDER BY attempt DESC LIMIT 1), "
             "(SELECT commit_sha FROM work_changes WHERE ticket_id = ?1 "
-            "AND pushed_at_ms IS NOT NULL ORDER BY attempt DESC LIMIT 1) AS pushed",
+            "AND state = 'published' ORDER BY attempt DESC LIMIT 1)) AS files, "
+            "(SELECT commit_sha FROM work_changes WHERE ticket_id = ?1 "
+            "AND pushed_at_ms IS NOT NULL ORDER BY attempt DESC LIMIT 1) AS parent",
             (ticket_id,),
         )
-        return row["newest"], row["pushed"]
+        return row["files"], row["parent"]
 
     # ── the gateway's steps ──────────────────────────────────────────────────
 
@@ -332,8 +341,9 @@ class ChangeStore:
     async def revise(self, ticket_id: str, attempt: int, note: str, *, now_ms: int) -> None:
         """Ask for another version: *note* joins the ticket as the owner's own request.
 
-        On the latest change while it waits for a decision, or after its run
-        failed. The version it is about is void at once.
+        On the latest change while it waits for a decision, after its run
+        failed, or when the request that replaced it came to nothing. The
+        version it is about is void at once.
         """
         async with self._storage.transaction() as conn:
             row = await _change(conn, ticket_id, attempt)
@@ -342,8 +352,9 @@ class ChangeStore:
                 "updated_at_ms = ? WHERE ticket_id = ? AND ended_at_ms IS NULL "
                 "AND stage IN ('needs_you', 'answered') AND EXISTS (SELECT 1 FROM work_changes "
                 "AS c WHERE c.ticket_id = work_tickets.ticket_id AND c.attempt = ? "
-                "AND c.state IN ('ready', 'failed')) AND NOT EXISTS (SELECT 1 FROM work_changes "
-                "AS n WHERE n.ticket_id = work_tickets.ticket_id AND n.attempt > ?)",
+                "AND c.state IN ('ready', 'failed', 'superseded')) "
+                "AND NOT EXISTS (SELECT 1 FROM work_changes AS n "
+                "WHERE n.ticket_id = work_tickets.ticket_id AND n.attempt > ?)",
                 (now_ms, ticket_id, attempt, attempt),
             )
             if not cur.rowcount:
@@ -358,7 +369,10 @@ class ChangeStore:
             )
 
     async def discard(self, ticket_id: str, attempt: int, *, now_ms: int) -> bool:
-        """Publish nothing of this change. ``False`` when it was discarded before."""
+        """Publish nothing more of this change. ``False`` when it was discarded before.
+
+        A commit that was pushed before stays public: see ``pushed_at_ms``.
+        """
         async with self._storage.transaction() as conn:
             row = await _change(conn, ticket_id, attempt)
             if row["state"] == DISCARDED:

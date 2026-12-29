@@ -2194,7 +2194,9 @@ function describeOther(method: string, params: Row): SignTerms | null {
       terms = {
         reason: `ask the agent for another version of ${change}`,
         lines: [
-          `Ask the agent for another version of ${change}. This one is not published.`,
+          `Ask the agent for another version of ${change}.`,
+          // The request does not say whether it was pushed: words for both cases.
+          "Nothing more of this one is published. If its commit was pushed already, it stays public in the agent's fork.",
           // Whole: every character can take six once it is spelled out.
           `Your words, which start its next run: "${text(params.note, 24_000)}"`,
         ],

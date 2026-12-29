@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import time
 from dataclasses import replace
 from typing import Any
 
@@ -14,6 +16,7 @@ from agentos.work.change import CheckResult, approval_digest, asks_for_change, f
 from agentos.work.config import WorkConfig
 from agentos.work.model import ACCEPTED, JOINED, REFUSED, ChangePolicy, Comment, Policy
 from agentos.work.policy import decide, mentions, own_text
+from agentos.work.reply import public_reply
 
 ALICE, BOB, AGENT = 1, 2, 900
 QUESTIONS = Policy(
@@ -260,6 +263,13 @@ def test_every_version_of_a_ticket_has_one_branch() -> None:
         ("docs/CODEOWNERS", {}, ("automation",)),
         (".github/dependabot.yml", {}, ("automation",)),
         ("renovate.json5", {}, ("automation",)),
+        (".gitlab/renovate.json", {}, ("automation",)),
+        (".mergify/config.yml", {}, ("automation",)),
+        (".github/settings.yml", {}, ("automation",)),
+        (".tekton/build.yaml", {}, ("automation",)),
+        (".azure/pipelines/build.yml", {}, ("automation",)),
+        (".azure/readme.md", {}, ()),
+        (".github/settings.md", {}, ("automation",)),
         (".renovaterc", {}, ("automation",)),
         # Moved away, it stops doing what it did.
         ("old/ci.yml", {"old_path": ".github/workflows/ci.yml"}, ("automation",)),
@@ -300,13 +310,93 @@ def test_every_public_text_goes_through_the_cleaner() -> None:
         "Requested in #7. Written by an AI agent.",
     ]
     body = change.pull_body("Did it, @alice.", 7, None, clean=_clean)
-    assert body.startswith("Did it, (at)alice.\n\nRequested in #7.\n\nAn AI agent wrote")
+    assert body.startswith("Requested in #7.\n\nAn AI agent wrote")
+    assert body.endswith("\n\nWhat the agent says about it:\n\nDid it, (at)alice.")
+    assert change.pull_body("", 7, None, clean=_clean).endswith("before it was published.")
     reply = change.issue_reply("Did it, @alice.", clean=_clean)
     assert reply.startswith("Did it, (at)alice.\n\nIt is a draft")
     url = "https://github.com/acme/site/pull/12"
     opened = change.with_pull_link(reply, url, updated=False)
     assert opened == f"Opened a draft pull request: {url}\n\n{reply}"
     assert change.with_pull_link(reply, url, updated=True).startswith("Updated a draft")
+
+
+def _public(text: str) -> str:
+    return public_reply(text, redact=lambda one: one)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "fixes #1",
+        "Fix #1",
+        "FIXED: #1",
+        "closes #1",
+        "resolved GH-1",
+        "Resolves acme/other#1",
+        "close https://github.com/acme/site/issues/1",
+        "fixes **#1**",
+        "fix&#101;s #1",
+        "(closes #1)",
+        "[skip ci]",
+        "[CI Skip]",
+        "[no ci]",
+        "[skip actions]",
+        "[ci-skip]",
+        "skip-checks: true",
+        "***NO_CI***",
+    ],
+)
+def test_words_a_forge_acts_on_are_broken_in_a_pull_request(words: str) -> None:
+    """Broken with a character that shows nothing: what is read stays the same."""
+    title = change.pull_title(f"Crash on start, {words}", 7, clean=_public)
+    message = change.commit_message(f"Crash on start, {words}", 7)
+    body = change.pull_body(f"Done. {words}", 7, None, clean=_public)
+    acts = re.compile(
+        r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[\s:*]*(?:[\w/-]*#|gh-|https?:)"
+        r"|\[(?:skip ci|ci skip|no ci|skip actions|ci-skip)\]|skip-checks:|no_ci",
+        re.IGNORECASE,
+    )
+    plain = _public(words).replace("\u200b", "")
+    assert acts.search(plain), "the test itself looks for the wrong thing"
+    for text in (title, body, change.commit_message(title, 7)):
+        assert not acts.search(text)
+        assert plain in text.replace("\u200b", "")
+    assert not acts.search(message)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Fix the port",
+        "It closes the window, see #1",
+        "prefix #1",
+        "fixes 12 of them",
+        "[skipper] and [x]",
+        "skip this",
+        "[a link](https://example.invalid/skip)",
+    ],
+)
+def test_other_words_stay_as_they_are(words: str) -> None:
+    assert change.pull_title(words, 7, clean=lambda text: text) == words
+    assert change.pull_body(words, 7, None, clean=lambda text: text).endswith(f"\n\n{words}")
+
+
+def test_a_summary_cannot_fold_away_what_the_gateway_says() -> None:
+    check = CheckResult("failed", ("make",), 1, 1, 2)
+    body = change.pull_body("Done.\n\n<details><summary>x", 7, check, clean=_public)
+    summary = body.index("Done.")
+    for said in ("Requested in #7.", "failed (exit 1).", "An AI agent wrote this change."):
+        assert body.index(said) < summary
+
+
+@pytest.mark.parametrize(
+    "unit", ["fix.", "fix_", "fix-", "[skip ", "[", "closes a/", "no ", "fix *"]
+)
+def test_a_long_text_is_read_quickly(unit: str) -> None:
+    start = time.process_time()
+    change.pull_body(unit * (16_000 // len(unit)), 7, None, clean=lambda text: text)
+    assert time.process_time() - start < 1.0
 
 
 def test_a_long_or_empty_title_and_summary_still_fit() -> None:

@@ -99,6 +99,26 @@ class Desk:
             "t1", attempt, commit=row["commit_sha"], digest=row["digest"], **APPROVE
         )
 
+    async def write(self, attempt: int) -> str:
+        """The run for the request that waits finishes a change; its commit."""
+        assert await self.claim()
+        commit = str(attempt) * 40
+        prepared = replace(PREPARED, commit_sha=commit)
+        assert await self.changes.ready("t1", attempt, prepared, now_ms=30) == "ready"
+        return commit
+
+    async def push(self, attempt: int, *, refused: bool = False) -> None:
+        """The owner approves, the commit is pushed, and the pull request is there or refused."""
+        assert await self.approve(attempt)
+        assert await self.changes.note_pushed("t1", attempt, head_repo="site", now_ms=65)
+        if refused:
+            reason = "publish_refused"
+            assert await self.changes.refuse_publish("t1", attempt, reason, now_ms=70) == "ready"
+            return
+        assert await self.changes.published("t1", attempt, **PULL, reply="link", now_ms=70)
+        done = {"body": "link", "url": "u", "posted_at_ms": 72}
+        assert await self.store.record_reply("t1", attempt, **done, now_ms=72)
+
     async def stands(self) -> tuple[Any, ...]:
         """``(stage, reason, the state of every change)``."""
         ticket = await self.store.ticket("t1")
@@ -155,7 +175,9 @@ async def test_the_limit_for_changes_counts_accepted_requests_only(desk: Desk) -
         "change_daily_limit",
         "follow_up",
     ]
-    assert await desk.say(now=2 * DAY_MS + 1) == "change_request"
+    # The whole 24 hours count, and not a moment more.
+    assert await desk.say(now=2 * DAY_MS - 1) == "change_daily_limit"
+    assert await desk.say(now=2 * DAY_MS) == "change_request"
 
 
 async def test_the_list_is_looked_at_again_when_the_run_is_claimed(desk: Desk) -> None:
@@ -271,6 +293,18 @@ async def test_an_approval_moves_both_and_is_the_same_the_second_time(desk: Desk
     assert await changes.get("t1") == row
 
 
+@pytest.mark.parametrize("state", ["approved", "published"])
+@pytest.mark.parametrize("wrong", [{"commit": "d" * 40}, {"digest": "0" * 64}])
+async def test_what_was_approved_before_is_not_an_approval_of_something_else(
+    desk: Desk, state: str, wrong: dict[str, str]
+) -> None:
+    changes = await desk.to(state)
+    terms = {"commit": "c" * 40, "digest": (await changes.get("t1"))["digest"]}
+    assert await changes.approve("t1", 1, **terms, **APPROVE) is False
+    other = changes.approve("t1", 1, **{**terms, **wrong}, **APPROVE)
+    assert await _refused(other) == ("terms_changed", state)
+
+
 @pytest.mark.parametrize(
     ("wrong", "refusal"),
     [
@@ -337,6 +371,69 @@ async def test_a_note_after_a_failed_run_is_try_again(desk: Desk) -> None:
     # Not on a failure that a newer attempt has left behind.
     await desk.store.fail_run("t1", 2, "timed_out", now_ms=62)
     assert await _refused(changes.revise("t1", 1, "old", now_ms=63)) == ("not_ready", "failed")
+
+
+@pytest.mark.parametrize("asked_since", [None, "@helper-bot why?"])
+async def test_a_request_that_came_to_nothing_leaves_the_version_to_the_owner(
+    desk: Desk, asked_since: str | None
+) -> None:
+    """Alice's second request replaced a version. Then she is taken off the list."""
+    changes = await desk.to("ready")
+    await desk.say("@helper-bot change: and the host")
+    assert await desk.claim(may_change=set()) == []
+    assert await desk.stands() == ("needs_you", "change_not_allowed", "superseded")
+    if asked_since:
+        await desk.say(asked_since, actor_id=BOB)
+        assert await desk.claim(may_change=set()) == [asked_since]
+        await desk.store.save_answer("t1", 2, "because", now_ms=40)
+        reply = {"body": "because", "url": "u", "posted_at_ms": 41}
+        await desk.store.record_reply("t1", 2, **reply, now_ms=41)
+        assert await desk.stands() == ("answered", None, "superseded")
+    assert await _refused(desk.approve()) == ("not_ready", "superseded")
+    await changes.revise("t1", 1, "go on with it", now_ms=60)
+    assert await desk.stands() == ("queued", None, "superseded")
+    assert await changes.start_point("t1") == ("c" * 40, None)
+    assert await desk.claim(may_change=set()) == ["go on with it"]
+
+
+async def test_a_run_for_a_change_knows_every_note_before_it_and_an_answer_none(
+    desk: Desk,
+) -> None:
+    changes = await desk.to("ready")
+
+    async def notes(limit: int = 20) -> list[str]:
+        ticket = await desk.store.ticket("t1")
+        return [row["text"] for row in await desk.store.owner_notes(ticket, limit=limit)]
+
+    await changes.revise("t1", 1, "use port 8080, not 80", now_ms=61)
+    assert await desk.claim() == ["use port 8080, not 80"]
+    assert await notes() == []  # it is this run's own request
+    await desk.store.fail_run("t1", 2, "timed_out", now_ms=62)
+    await changes.revise("t1", 2, "try again", now_ms=63)
+    await desk.write(3)
+    assert await notes() == ["use port 8080, not 80"]
+    await changes.revise("t1", 3, "and the host", now_ms=64)
+    await desk.write(4)
+    assert await notes() == ["use port 8080, not 80", "try again"]
+    assert await notes(limit=1) == ["try again"]
+
+    # An answer is public: the run that writes one gets none of them, by either way.
+    await changes.discard("t1", 4, now_ms=65)
+    await desk.say("@helper-bot where?")
+    assert await desk.claim() == ["@helper-bot where?"]
+    assert await notes() == []
+    ticket = await desk.store.ticket("t1")
+    earlier = await desk.store.earlier(ticket, allowed_ids={ALICE, BOB}, limit=20)
+    assert [row["text"] for row in earlier] == [FORM]
+
+
+async def test_the_owner_needs_no_list(desk: Desk) -> None:
+    changes = await desk.to("ready")
+    await changes.revise("t1", 1, "shorter", now_ms=60)
+    _ticket, events, refused = await desk.store.claim_run(
+        "t1", allowed_ids=set(), change_ids=set(), now_ms=61
+    )
+    assert ([event["text"] for event in events], refused) == (["shorter"], 0)
 
 
 async def test_a_discarded_change_is_over_and_no_starting_point(desk: Desk) -> None:
@@ -445,6 +542,8 @@ async def test_what_was_published_is_the_parent_of_the_next_version(desk: Desk) 
     assert await changes.note_pushed("t1", 1, head_repo="site", now_ms=65)
     assert await changes.published("t1", 1, **PULL, reply="link", now_ms=70)
     assert not await changes.published("t1", 1, **PULL, reply="link", now_ms=71)
+    # The moment it became public, not the one it was finished.
+    assert (await changes.get("t1"))["pushed_at_ms"] == 65
     ticket = await desk.store.ticket("t1")
     assert (ticket["stage"], ticket["answer_text"]) == ("replying", "link")
     await desk.store.record_reply("t1", 1, body="link", url="u", posted_at_ms=72, now_ms=72)
@@ -459,6 +558,55 @@ async def test_what_was_published_is_the_parent_of_the_next_version(desk: Desk) 
     assert row["approved_digest"] is None
     await changes.discard("t1", 2, now_ms=90)
     assert await changes.start_point("t1") == ("c" * 40, "c" * 40)
+
+
+async def test_the_next_version_goes_on_from_the_newest_since_the_last_discard(
+    desk: Desk,
+) -> None:
+    await desk.say()
+    await desk.write(1)
+    await desk.changes.discard("t1", 1, now_ms=60)
+    for attempt in (2, 3):
+        await desk.say()
+        commit = await desk.write(attempt)
+        assert await desk.changes.start_point("t1") == (commit, None)
+
+
+async def test_a_discard_drops_the_versions_it_had_replaced(desk: Desk) -> None:
+    """Version 1 was sent back with a note and version 2 discarded: neither is a start."""
+    await desk.say()
+    await desk.write(1)
+    await desk.changes.revise("t1", 1, "not like this", now_ms=60)
+    await desk.write(2)
+    await desk.changes.discard("t1", 2, now_ms=61)
+    assert await desk.changes.start_point("t1") == (None, None)
+
+
+async def test_after_a_discard_the_newest_published_version_is_the_start(desk: Desk) -> None:
+    for attempt in (1, 2):
+        await desk.say()
+        published = await desk.write(attempt)
+        await desk.push(attempt)
+    await desk.say()
+    replaced = await desk.write(3)
+    # The parent is the newest commit that is public, not the first.
+    assert await desk.changes.start_point("t1") == (replaced, published)
+    await desk.changes.revise("t1", 3, "not like this", now_ms=80)
+    await desk.write(4)
+    await desk.changes.discard("t1", 4, now_ms=90)
+    assert await desk.changes.start_point("t1") == (published, published)
+
+
+async def test_a_pushed_version_that_was_discarded_is_the_parent_and_not_the_start(
+    desk: Desk,
+) -> None:
+    """Its commit is public, so the next one goes on top of it, with the files of the base."""
+    await desk.say()
+    pushed = await desk.write(1)
+    await desk.push(1, refused=True)
+    assert await desk.changes.start_point("t1") == (pushed, pushed)
+    await desk.changes.discard("t1", 1, now_ms=80)
+    assert await desk.changes.start_point("t1") == (None, pushed)
 
 
 @pytest.mark.parametrize("meanwhile", [None, "@helper-bot change: and the host"])
@@ -536,6 +684,7 @@ async def test_every_statement_on_changes_uses_an_index(desk: Desk) -> None:
     await changes.revise("t1", 2, "x", now_ms=81)
     await desk.claim()
     await changes.start_point("t1")
+    await desk.store.owner_notes(await desk.store.ticket("t1"), limit=5)
     await changes.get("t1", 2)
     await changes.latest(["t1"])
     await desk.store.retire(agent_id="other", repo="acme/site", now_ms=90)

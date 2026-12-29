@@ -95,6 +95,9 @@ class WorkChange(WireModel):
     approvalDigest: str | None = None  # noqa: N815 - wire name
     #: Epoch milliseconds, as every time here.
     approvedAt: int | None = None  # noqa: N815 - wire name
+    #: The commit is public in the agent account's fork since then, whatever
+    #: became of the change afterwards. Null: nothing of it is public.
+    pushedAt: int | None = None  # noqa: N815 - wire name
     createdAt: int  # noqa: N815 - wire name
     updatedAt: int  # noqa: N815 - wire name
 

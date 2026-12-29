@@ -275,6 +275,18 @@
                 "default": null,
                 "title": "Approvedat"
               },
+              "pushedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Pushedat"
+              },
               "createdAt": {
                 "title": "Createdat",
                 "type": "integer"
@@ -980,6 +992,18 @@
                 "default": null,
                 "title": "Approvedat"
               },
+              "pushedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Pushedat"
+              },
               "createdAt": {
                 "title": "Createdat",
                 "type": "integer"
@@ -1628,6 +1652,18 @@
                 ],
                 "default": null,
                 "title": "Approvedat"
+              },
+              "pushedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Pushedat"
               },
               "createdAt": {
                 "title": "Createdat",

@@ -288,6 +288,7 @@ async def test_the_owner_reads_everything_the_approval_covers(desk: Desk) -> Non
         },
         "approvalDigest": row["digest"],
         "approvedAt": None,
+        "pushedAt": None,
         "createdAt": row["created_at_ms"],
         "updatedAt": row["updated_at_ms"],
     }
@@ -309,13 +310,21 @@ async def test_a_ticket_without_a_change_and_no_ticket_at_all(desk: Desk) -> Non
 
 
 @pytest.mark.parametrize(
-    "wrong", [{"ticketId": ""}, {"attempt": 0}, {"attempt": True}, {"attempt": "1"}, {"note": ""}]
+    "wrong",
+    [
+        {"ticketId": ""},
+        {"attempt": 0},
+        {"attempt": True},
+        {"attempt": "1"},
+        {"attempt": 2**63},
+        {"note": ""},
+    ],
 )
 async def test_params_that_make_no_sense_are_refused(desk: Desk, wrong: dict[str, Any]) -> None:
     change = await desk.ready()
     for method in ("work.change.revise", *(WRITES if "note" not in wrong else ())):
         params = {**approval(change), "note": "x", **wrong}
-        assert (await call(method, params)).error is not None, method
+        assert (await call(method, params)).error.code == "INVALID_REQUEST", method
     for note in (" \n ", "x" * 4_001):
         assert (await call("work.change.revise", desk.named(note=note))).error is not None
     assert (await call("work.change.get", desk.named())).payload["change"]["state"] == "ready"
@@ -429,6 +438,57 @@ async def test_a_discard_works_while_changes_are_held(desk: Desk) -> None:
     assert (await call("work.change.discard", desk.named())).payload["discarded"] is False
 
 
+@pytest.mark.parametrize("what", ["approve", "revise", "discard"])
+async def test_a_change_of_another_repository_can_only_be_discarded(
+    desk: Desk, tmp_path: Path, what: str
+) -> None:
+    """The owner names another repository while a change of the first one waits."""
+    change = await desk.ready()
+    storage = desk.service.store._storage
+    config = _config(tmp_path, github={"repo": "acme/other"}, work={"change": CHANGE})
+    after = Desk(config, storage, True)
+    work_wiring.set_work_service(after.service)
+    assert after.service.change_hold() is None
+    before = (await call("work.tickets")).payload
+    params = {
+        "approve": approval(change),
+        "revise": desk.named(note="shorter"),
+        "discard": desk.named(),
+    }[what]
+    answer = await call(f"work.change.{what}", params)
+    if what == "discard":
+        assert answer.payload["discarded"] is True
+        return
+    assert (answer.error.code, answer.error.details) == (
+        "work.change_held",
+        {"reason": "repository_changed"},
+    )
+    assert (await call("work.tickets")).payload == before
+    assert (await call("work.change.get", desk.named())).payload["change"] == change
+    # Capital letters do not make another repository.
+    same = _config(tmp_path, github={"repo": "Acme/Site"}, work={"change": CHANGE})
+    work_wiring.set_work_service(Desk(same, storage, True).service)
+    assert (await call(f"work.change.{what}", params)).error is None
+
+
+async def test_the_owner_learns_that_a_commit_is_public_whatever_follows(desk: Desk) -> None:
+    """It was pushed, the pull request was refused, and the owner discards the change."""
+    change = await desk.ready()
+    assert change["pushedAt"] is None
+    await call("work.change.approve", approval(change))
+    store, now = desk.service.change_store, desk.hub.now_ms()
+    assert await store.note_pushed(desk.ticket_id, 1, head_repo="site", now_ms=now)
+    await store.refuse_publish(desk.ticket_id, 1, "publish_refused", now_ms=now + 5)
+    seen = (await call("work.change.get", desk.named())).payload["change"]
+    assert (seen["state"], seen["stateReason"], seen["pushedAt"]) == (
+        "ready",
+        "publish_refused",
+        now,
+    )
+    gone = (await call("work.change.discard", desk.named())).payload["change"]
+    assert (gone["state"], gone["pushedAt"]) == ("discarded", now)
+
+
 async def test_of_an_approval_and_a_discard_at_once_one_is_refused(desk: Desk) -> None:
     change = await desk.ready()
     answers = await asyncio.gather(
@@ -469,6 +529,26 @@ async def test_the_event_names_the_parts_and_nothing_else(
     assert await told("work.stop", {"ticketId": change["ticketId"]}) == ["changes", "tickets"]
     after = (await call("work.change.get", desk.named(attempt=2))).payload["change"]
     assert after["state"] == "discarded"
+
+
+async def test_a_request_read_from_github_tells_that_a_change_moved(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(work_wiring, "DEBOUNCE_S", 0.0)
+    await desk.ready()
+
+    async def read(text: str) -> set[str]:
+        desk.service._changes.close()
+        desk.service._changes._reasons.clear()
+        desk.frames.clear()
+        desk.hub.say(7, ALICE, text)
+        await desk.service.poll_once()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return {reason for _name, said in desk.frames for reason in said["reasons"]}
+
+    assert await read("@helper-bot where?") == {"events", "tickets"}
+    assert await read(FORM) == {"changes", "events", "tickets"}
 
 
 # ── the lock ─────────────────────────────────────────────────────────────────

@@ -142,7 +142,10 @@ export const HOLD_WORDS: Record<string, Fix> = {
   safe_mode: { title: 'webGithub.holdSafeMode', fix: 'webGithub.holdSafeModeFix' },
 }
 
-/** `work.status` `change.reason`: why nobody can ask for a change of the code. */
+/**
+ * Why changes of the code are held: `work.status` `change.reason`, and the `reason`
+ * of a decision refused with `work.change_held`.
+ */
 export const CHANGE_HOLD_WORDS: Record<string, Fix> = {
   disabled: {
     title: 'webGithub.changeDisabled',
@@ -152,6 +155,11 @@ export const CHANGE_HOLD_WORDS: Record<string, Fix> = {
   not_available: {
     title: 'webGithub.changeNotAvailable',
     fix: 'webGithub.changeNotAvailableFix',
+  },
+  repository_changed: {
+    title: 'webGithub.changeRepository',
+    fix: 'webGithub.changeRepositoryFix',
+    setting: 'work.github.repo',
   },
   change_nobody_allowed: {
     title: 'webGithub.changeNobodyAllowed',
@@ -392,6 +400,14 @@ export const CHANGE_STATE_WORDS: Record<WorkChange['state'], MessageKey> = {
   discarded: 'webGithub.changeDiscarded',
   superseded: 'webGithub.changeSuperseded',
   failed: 'webGithub.changeFailed',
+}
+
+/**
+ * Whether anything of a change is public. A pushed commit stays in the agent's fork,
+ * also when no pull request came of it, so this never follows from the `state`.
+ */
+export function publicText(change: Pick<WorkChange, 'pushedAt'>): string {
+  return t(change.pushedAt == null ? 'webGithub.changeNotPublic' : 'webGithub.changePublic')
 }
 
 /** How the check of a change ended, from the gateway's record of it. */
