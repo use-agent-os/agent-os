@@ -508,7 +508,7 @@ async def test_the_commit_waits_for_a_tool_that_was_given_up_on(
 
     def _slow(path: Path, data: bytes) -> int:
         if path.name == "port.py" and "trees" in path.parts:
-            threading.Event().wait(0.8)
+            threading.Event().wait(1.5)
             ended.set()
         return real(path, data)
 

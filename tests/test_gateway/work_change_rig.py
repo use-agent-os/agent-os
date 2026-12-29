@@ -16,11 +16,13 @@ from agentos.gateway import work_checks
 from agentos.gateway.session_services import get_session_storage
 from agentos.gateway.work_checks import CheckRunner
 from agentos.gateway.work_wiring import WorkService
+from agentos.paths import state_dir
 from agentos.sandbox.backend.base import Backend
 from agentos.sandbox.types import SandboxRequest, SandboxResult
+from agentos.work.repository import Repository
 from tests.fakes.fake_github import FakeGitHub
 from tests.test_gateway.test_work_end_to_end import ALICE, Gateway
-from tests.test_work.git_rig import Place, git
+from tests.test_work.git_rig import REPO, Place, git
 
 FORM = "@helper-bot change: serve on port 8080"
 WRITE = ("write_file", {"path": "src/port.py", "content": "PORT = 8080\n"})
@@ -120,18 +122,17 @@ class ChangeGateway(Gateway):
             which=lambda name: f"/usr/bin/{name}",
             run_timeout_s=30,
             changes_available=self.available,
-            repository=self.place.repository(),
+            # Where a gateway keeps it: a folder that is protected.
+            repository=Repository(
+                state_dir("work").resolve() / "repos",
+                REPO,
+                address=f"file://{self.place.remotes}",
+                protocol="file",
+            ),
             new_checks=self.new_checks,
             change_timeout_s=self.change_timeout_s,
         )
-        # Where a gateway keeps its repository: the folder that is protected.
         self.runs = self.service.change_runs
-        if self.runs is not None:
-            root = self.runs.copies.parent
-            self.runs.repository = type(self.runs.repository)(
-                root, "acme/site", address=f"file://{self.place.remotes}", protocol="file"
-            )
-            self.service.repository = self.runs.repository
         return self
 
     def hook(self, step: str, act: Callable[[], Awaitable[None]], *, after: bool = False) -> None:

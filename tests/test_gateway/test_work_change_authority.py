@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -243,6 +244,7 @@ async def test_a_call_that_is_given_up_on_is_waited_for_in_such_a_folder_only(
 ) -> None:
     own = tool_context_from_envelope(_route(tree), workspace_dir=str(tree))
     log: list[str] = []
+    may_end = threading.Event()
 
     async def _slow(call: ToolCall) -> ToolResult:
         work = asyncio.get_running_loop().run_in_executor(None, _write)
@@ -250,13 +252,12 @@ async def test_a_call_that_is_given_up_on_is_waited_for_in_such_a_folder_only(
         return ToolResult(tool_use_id=call.tool_use_id, tool_name=call.tool_name, content="done")
 
     def _write() -> None:
-        import time
-
-        time.sleep(0.3)
+        may_end.wait(20)
         log.append("written")
 
     call = ToolCall(tool_use_id="c1", tool_name="write_file", arguments={})
-    for disposable, want in ((True, ["written"]), (False, [])):
+    for disposable in (True, False):
+        may_end.clear()
         log.clear()
         agent = _agent(replace(own, disposable_workspace=disposable), _slow)
         assert (agent._checkpointer is None) is disposable
@@ -265,10 +266,11 @@ async def test_a_call_that_is_given_up_on_is_waited_for_in_such_a_folder_only(
         for _ in range(3):  # however often somebody insists
             task.cancel()
             await asyncio.sleep(0.01)
+        assert task.done() is not disposable and log == []
+        may_end.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert log == want
-        await asyncio.sleep(0.3)
+        assert log == ["written"] or not disposable
 
 
 def test_no_file_of_it_is_published_as_an_artifact(tree: Path, tmp_path: Path) -> None:
