@@ -287,6 +287,8 @@ export interface Refusal {
   unproved?: { via?: string }
   /** What was read is not up for this decision: nothing to try again. */
   over?: boolean
+  /** Nobody said that it was not taken: it may have gone through. */
+  unsure?: boolean
   text: string
 }
 
@@ -318,5 +320,5 @@ export function refusalOf(error: unknown): Refusal {
     return { text: t('webGithub.decideNotSigned') }
   }
   const message = error instanceof Error ? error.message : String(error)
-  return { text: t('webGithub.decideFailed', { message }) }
+  return { unsure: true, text: t('webGithub.decideFailed', { message }) }
 }

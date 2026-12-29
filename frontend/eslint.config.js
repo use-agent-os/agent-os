@@ -129,7 +129,10 @@ const NO_WEB_LOAD = {
   ].join(' '),
   message: NO_WEB.message,
 }
-/** The test helpers that import the web console. No other file outside src/web does. */
+/**
+ * The test helpers that import the web console. The only other file outside src/web that
+ * does is its entry point, `src/main.tsx`, by a path the pattern does not match.
+ */
 const WEB_TEST_HELPERS = [
   'src/test/render-web.tsx',
   'src/test/web-chat.tsx',
@@ -149,6 +152,15 @@ const LIB_BOUNDARY = [
     message: 'This helper loads the web console. Use fake-rpc, github-work or github-change.',
   },
 ]
+
+/** `import('…')` and `vi.mock('…')` of the same, for everything but the web console. */
+const LIB_LOAD = LIB_BOUNDARY.filter((one) => one !== NO_WEB).map(({ regex, message }) => ({
+  selector: [
+    ':matches(ImportExpression, CallExpression[callee.object.name="vi"])',
+    `> Literal[value=/${regex.replaceAll('/', '\\x2F')}/]`,
+  ].join(' '),
+  message,
+}))
 
 export default tseslint.config(
   // Written by scripts/protocol_schema.py; tsc still checks them, and only the
@@ -190,6 +202,15 @@ export default tseslint.config(
   {
     files: ['src/lib/**/*.{ts,tsx}'],
     rules: { 'no-restricted-imports': ['error', { patterns: LIB_BOUNDARY }] },
+  },
+  {
+    files: ['src/lib/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: { 'no-restricted-syntax': ['error', NO_MODULE_SCOPE_T, NO_WEB_LOAD, ...LIB_LOAD] },
+  },
+  {
+    files: ['src/lib/**/*.test.{ts,tsx}'],
+    rules: { 'no-restricted-syntax': ['error', NO_WEB_LOAD, ...LIB_LOAD] },
   },
   {
     files: ['src/web/**/*.{ts,tsx}'],

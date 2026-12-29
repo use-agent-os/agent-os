@@ -572,7 +572,7 @@ describe('the decisions', () => {
       await userEvent.keyboard('{Escape}')
       await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
       await act(async () => refuse())
-      expect(await screen.findByText(/^Nothing was decided, as changes are held/)).toBeVisible()
+      expect(await screen.findByText(/^#7: Nothing was decided, as changes are held/)).toBeVisible()
     } finally {
       vi.useRealTimers()
     }
@@ -1152,6 +1152,26 @@ describe('a browser that has not proved it is the owner’s', () => {
       expect(work.versions[0]!.state).toBe('ready')
     },
   )
+
+  it('does not hear that nothing was decided while its approval is on the way', async () => {
+    const work = new FakeChanges(change())
+    let lose: () => void = () => {}
+    work.rpc.handle('work.change.approve', async () => {
+      await new Promise<void>((done) => (lose = done))
+      throw new Error('Connection closed')
+    })
+    await open(work)
+    const dialog = await press(APPROVE)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
+    act(() => standing(false))
+    expect(dialog).toHaveTextContent('Approving…')
+    expect(dialog).not.toHaveTextContent('Unlock this browser')
+    await act(async () => lose())
+    // It says how the request ended beside what is missing for another one.
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('did not confirm it')
+    expect(within(dialog).getByRole('button', { name: 'Unlock this browser' })).toBeVisible()
+    expect(dialog).not.toHaveTextContent('Nothing was decided')
+  })
 
   it('is told to wait when a command started since the page connected', async () => {
     const work = new FakeChanges(change())

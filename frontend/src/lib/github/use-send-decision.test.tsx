@@ -13,6 +13,8 @@ import { MAX_NOTE, useSendDecision } from './use-send-decision'
 import { changeHoldText } from './words'
 
 const CLICK = { detail: 1 }
+/** What a message of its own starts with. */
+const THREAD = '#7'
 const SEND = ['work.change.approve', 'work.change.revise', 'work.change.discard']
 
 type Given = Partial<Parameters<typeof useSendDecision>[0]>
@@ -25,9 +27,10 @@ function open(decision: Decision, given: Given = {}, { note = '', strict = false
   const view = renderHook(
     (more: Given) => {
       const [words, setWords] = useState(note)
-      const props = { decision, change: about, over: false, held: null, connected: true, onClose }
+      const props = { decision, change: about, thread: THREAD, over: false, held: null }
+      const page = { connected: true, onClose, note: words, onNote: setWords }
       return {
-        ...useSendDecision({ ...props, note: words, onNote: setWords, ...given, ...more }),
+        ...useSendDecision({ ...props, ...page, ...given, ...more }),
         words,
         setWords,
       }
@@ -233,7 +236,8 @@ describe('how it ended', () => {
     away(dialog)
     const closed = dialog.onClose.mock.calls.length
     await answer(gone())
-    await waitFor(() => expect(told).toEqual([SAID]))
+    // It says which ticket: the page may be about another one.
+    await waitFor(() => expect(told).toEqual([`${THREAD}: ${SAID}`]))
     // It does not close what is open by now.
     expect(dialog.onClose).toHaveBeenCalledTimes(closed)
   })
@@ -244,18 +248,86 @@ describe('how it ended', () => {
     act(() => void dialog.now().decide(CLICK))
     dialog.unmount()
     await answer(refused('work.operator_required', { via: 'unbound' }))
-    await waitFor(() => expect(told).toHaveLength(1))
-    expect(told[0]).not.toBe('')
+    await waitFor(() =>
+      expect(told).toEqual([
+        '#7: Nothing was decided: the gateway could not tell this connection from an agent’s.',
+      ]),
+    )
   })
 
-  it('needs no word when it went through', async () => {
+  it.each([
+    ['left', (dialog: ReturnType<typeof open>) => act(() => dialog.now().leave())],
+    ['taken off the screen', (dialog: ReturnType<typeof open>) => dialog.unmount()],
+  ])('needs no word when it went through, in a dialog that was %s', async (_name, away) => {
     const dialog = open('approve')
     const answer = dialog.hold('work.change.approve')
     act(() => void dialog.now().decide(CLICK))
-    dialog.unmount()
+    away(dialog)
+    const closed = dialog.onClose.mock.calls.length
     await answer()
+    await waitFor(() => expect(dialog.work.versions[0]!.state).toBe('approved'))
+    await act(async () => {})
     expect(told).toEqual([])
-    expect(dialog.work.versions[0]!.state).toBe('approved')
+    // Another dialog may be open by now, and stays.
+    expect(dialog.onClose).toHaveBeenCalledTimes(closed)
+  })
+
+  it('is not foretold when the proof is lost while the request is out', async () => {
+    const dialog = open('approve')
+    const answer = dialog.hold('work.change.approve')
+    act(() => void dialog.now().decide(CLICK))
+    act(() => useOperatorStanding.setState({ proved: false, via: 'window' }))
+    // It may still go through: not a word about what was not decided.
+    expect(dialog.now()).toMatchObject({ busy: true, unproved: false, commandRuns: false })
+    await answer(gone())
+    expect(dialog.now()).toMatchObject({
+      unproved: true,
+      commandRuns: true,
+      refusal: { unsure: true, text: SAID },
+    })
+  })
+
+  it('is not mixed up with how the try before it ended', async () => {
+    const dialog = open('approve')
+    let answer = dialog.hold('work.change.approve')
+    act(() => void dialog.now().decide(CLICK))
+    await answer(gone())
+    expect(dialog.now().refusal).not.toBeNull()
+    answer = dialog.hold('work.change.approve')
+    act(() => void dialog.now().decide(CLICK))
+    expect(dialog.now()).toMatchObject({ busy: true, refusal: null })
+    await answer()
+  })
+
+  it('has the page read why changes are held, when the gateway refused for it', async () => {
+    const dialog = open('approve')
+    dialog.queryClient.setQueryData(['github-work', 'status'], dialog.work.status)
+    const old = () => dialog.queryClient.getQueryState(['github-work', 'status'])!.isInvalidated
+    dialog.work.rpc.handle('work.change.approve', () => {
+      throw refused('work.change_held', { reason: 'git_not_found' })
+    })
+    expect(old()).toBe(false)
+    await act(() => dialog.now().decide(CLICK))
+    expect(old()).toBe(true)
+    expect(dialog.now().refusal!.text).toMatch(/^Nothing was decided, as changes are held/)
+  })
+
+  it('of a discard is on the page without another read', async () => {
+    const dialog = open('discard')
+    await act(() => dialog.now().decide(CLICK))
+    expect(dialog.queryClient.getQueryData(['github-work', 'changes', 't7'])).toMatchObject({
+      state: 'discarded',
+    })
+  })
+
+  it('leaves a version that did not wait as it is, when another one is asked for', async () => {
+    const failed = change({ state: 'failed', approvalDigest: null })
+    const dialog = open('revise', { change: failed }, { note: 'Name the port.' })
+    Object.assign(dialog.work.versions[0]!, failed)
+    await act(() => dialog.now().decide(CLICK))
+    expect(dialog.sent()).toHaveLength(1)
+    expect(dialog.now().refusal).toBeNull()
+    expect(dialog.queryClient.getQueryData(['github-work', 'changes', 't7'])).toBeUndefined()
   })
 
   it('asks for the proof when the gateway does, and says when to wait', async () => {

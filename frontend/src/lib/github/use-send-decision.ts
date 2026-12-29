@@ -32,6 +32,7 @@ const lengthOf = (note: string) => [...note].length
 export function useSendDecision({
   decision,
   change,
+  thread,
   over,
   held,
   connected,
@@ -42,6 +43,8 @@ export function useSendDecision({
   decision: Decision
   /** The version the dialog was opened for, as it was then. */
   change: WorkChange
+  /** Names the ticket in a message that stands on its own. */
+  thread: string
   /** It is not up for this decision any more: the page heard so while this was open. */
   over: boolean
   /** Why nothing can be started now. */
@@ -54,12 +57,15 @@ export function useSendDecision({
 }) {
   const rpc = useRpc()
   const queryClient = useQueryClient()
-  const { unproved, busy: commandRuns, refuse } = useOwnerProof()
+  const proof = useOwnerProof()
   const [busy, setBusy] = useState(false)
   const slow = useSlow(busy)
   const [refusal, setRefusal] = useState<Refusal | null>(null)
   /** Closed while its request was on the way. */
   const left = useRef(false)
+  // Without the proof nothing more is sent. What is on its way may still go through, so
+  // until its answer nobody is told that nothing was decided.
+  const unproved = proof.unproved && !busy
 
   const { ticketId, attempt } = change
   const length = lengthOf(note)
@@ -115,8 +121,9 @@ export function useSendDecision({
       if (!left.current) onClose()
     } catch (error) {
       const refused = refusalOf(error)
-      if (left.current) toast.error(refused.text || t('webGithub.unlockTitle'))
-      else if (refused.unproved) refuse(refused.unproved.via)
+      // On its own it has to say which ticket: the page may be about another one by now.
+      if (left.current) toast.error(`${thread}: ${refused.text || t('webGithub.decideUnproved')}`)
+      else if (refused.unproved) proof.refuse(refused.unproved.via)
       else setRefusal(refused)
       // Why changes are held is read with the state of GitHub work.
       void queryClient.invalidateQueries({ queryKey: WORK_KEYS.source })
@@ -130,10 +137,11 @@ export function useSendDecision({
   return {
     /** This connection may not decide; *commandRuns*: until an agent command ends. */
     unproved,
-    commandRuns,
+    commandRuns: proof.busy && !busy,
     /** The request is on the way; *slow*: for so long that the dialog can be left. */
     busy,
     slow,
+    /** What came of the last try. *unsure* in it: it may have gone through all the same. */
     refusal,
     /** Nothing of it can be sent any more. */
     ended,

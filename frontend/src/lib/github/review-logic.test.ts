@@ -392,6 +392,13 @@ describe('what is public', () => {
       ['Answer in #7', 'The README names the port now.'],
       ['Commit message', 'Say which port\n\nRequested in #7. Written by an AI agent.'],
     ])
+    // The one text that does not go out quite as it stands there.
+    expect(texts.map(({ hint }) => hint)).toEqual([
+      undefined,
+      undefined,
+      'The gateway puts the link to the pull request in front of it.',
+      undefined,
+    ])
   })
 
   it('will not be the title and the text where a pull request is there and keeps its own', () => {
