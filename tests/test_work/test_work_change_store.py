@@ -772,6 +772,22 @@ async def test_a_version_is_shown_with_the_draft_that_is_there(desk: Desk, becam
     assert await desk.approve(2)
 
 
+async def test_the_newest_one_counts_where_a_ticket_has_two(desk: Desk) -> None:
+    changes = desk.changes
+    await desk.say()
+    for attempt in (1, 2):
+        await desk.write(attempt)
+        await desk.push(attempt, refused=True)
+        await changes.revise("t1", attempt, "shorter", now_ms=75)
+    for attempt, number in ((1, 31), (2, 32)):
+        link = f"https://github.invalid/acme/site/pull/{number}"
+        assert await changes.note_pull("t1", attempt, pull_number=number, pull_url=link, now_ms=90)
+    await desk.write(3)
+    row = await changes.get("t1")
+    # The address is of the same one.
+    assert (row["pull_number"], row["pull_url"]) == (32, link)
+
+
 @pytest.mark.parametrize("ended", ["discarded", "sent back", "failed"])
 async def test_the_pull_request_stays_the_tickets_whatever_became_of_an_update(
     desk: Desk, ended: str

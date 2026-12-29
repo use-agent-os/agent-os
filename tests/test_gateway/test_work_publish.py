@@ -1056,6 +1056,7 @@ async def test_a_pause_that_begins_in_the_middle_ends_the_try(desk: Desk) -> Non
         _answers(desk, "issues/comments$", (status, long, err), "GET")
         await desk.service.poll_once()
         desk.hub.before = lambda _args: None
+        desk.hub.tick(880)  # the push took that long
         seen.append(len(desk.hub.calls))
 
     desk.cut("push", _read)
@@ -1063,8 +1064,8 @@ async def test_a_pause_that_begins_in_the_middle_ends_the_try(desk: Desk) -> Non
     assert await desk.where() == ("replying", "rate_limited", "approved", None)
     assert len(desk.hub.calls) == seen[0] and desk.sent() == ["forks"]
     assert (await desk.shown())["pushedAt"] is not None  # what was under way is on record
-    assert desk.service._pause_left_s() == 900  # and the pause is as long as GitHub said
-    desk.hub.tick(900)
+    assert desk.service._pause_left_s() == 20  # and the pause is as long as GitHub said
+    desk.hub.tick(20)
     await desk.round()
     await _one_of_each(desk, shown)
 
@@ -1169,6 +1170,18 @@ async def test_after_seven_days_it_is_the_owners_again_and_can_be_approved_again
     await desk.approve()
     await desk.settle()
     assert await desk.where() == DONE and set(desk.refs().values()) == {shown["commit"]}
+
+
+async def test_a_pause_named_in_the_last_look_counts_too(desk: Desk) -> None:
+    await desk.ask()
+    await desk.approve()
+    _answers(desk, "graphql", _says(502, "Bad Gateway"), "GRAPHQL")
+    await desk.round()
+    desk.hub.tick(REPLY_MAX_AGE_S)
+    _answers(desk, "graphql", LIMIT, "GRAPHQL")
+    await desk.round()
+    assert (await desk.where())[1] == "publish_not_done"
+    assert desk.service._pause_left_s() == 60
 
 
 async def test_an_approval_while_the_last_refusal_is_being_settled_is_not_lost(desk: Desk) -> None:
