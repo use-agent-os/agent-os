@@ -307,11 +307,13 @@ export function DecideDialog({
     title = t('webGithub.askTitle')
     body = stopped ? null : (
       <>
-        <p>{change.state === 'ready' ? t('webGithub.askBody') : t('webGithub.askBodyOver')}</p>
+        <p>
+          {change.state === 'ready' ? t('webGithub.askBody') : t('webGithub.askBodyOver')}{' '}
+          {publicText(change)}
+        </p>
         <p>
           <strong className="gr-final">{t('webGithub.askPrivate')}</strong>
         </p>
-        <p>{publicText(change)}</p>
       </>
     )
     leaving = t('webGithub.askCancel')

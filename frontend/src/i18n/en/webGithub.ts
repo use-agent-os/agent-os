@@ -505,7 +505,7 @@ export const webGithub = defineNamespace('webGithub', {
   fileModified: 'modified',
   fileDeleted: 'deleted',
   fileRenamed: 'renamed',
-  fileLabel: '{path}, {status}, {added} added and {removed} removed lines',
+  fileAbout: '{status}, {added} added and {removed} removed lines',
   fileFrom: 'Was {path}',
   fileLong: 'Closed at first, as {count} lines changed.',
   fileNoLines: 'No line changed.',
@@ -564,7 +564,7 @@ export const webGithub = defineNamespace('webGithub', {
     'Your words start another run of the agent. This version can no longer be approved then.',
   askBodyOver: 'Your words start another run of the agent.',
   askPrivate:
-    'The agent reads them and may repeat them in what becomes public, so write nothing private.',
+    'The agent reads your words and may repeat them in what becomes public, so write nothing private.',
   askField: 'What should be different?',
   askTooLong: 'At most {max} characters. These are {count}.',
   askSend: 'Send',

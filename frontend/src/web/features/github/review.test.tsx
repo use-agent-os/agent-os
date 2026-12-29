@@ -312,7 +312,7 @@ describe('the decisions', () => {
     expect(field()).toHaveFocus()
     // The agent reads them, so nobody can promise that they stay out of its texts.
     expect(dialog).toHaveTextContent(
-      'The agent reads them and may repeat them in what becomes public, so write nothing private.',
+      'The agent reads your words and may repeat them in what becomes public, so write nothing private.',
     )
     expect(dialog).not.toHaveTextContent('not post')
     expect(dialog).toHaveTextContent('Nothing of it is public.')

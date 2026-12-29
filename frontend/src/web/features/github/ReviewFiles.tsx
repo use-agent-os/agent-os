@@ -44,25 +44,25 @@ function statusText(status: WorkChangeFile['status']): string {
   }
 }
 
-const fileLabel = (file: WorkChangeFile) =>
-  t('webGithub.fileLabel', {
-    path: spelled(file.path),
-    status: statusText(file.status),
-    added: file.added,
-    removed: file.removed,
-  })
-
-/** The letter, the name and the counts: what the list and a file's own row say. */
-function FileName({ file }: { file: WorkChangeFile }) {
+/**
+ * The letter, the name and the counts: what the list and a file's own row say. Letter,
+ * mark and counts are said in words to whoever does not see them. *flags*: those too.
+ */
+function FileName({ file, flags = false }: { file: WorkChangeFile; flags?: boolean }) {
+  const { added, removed } = file
+  const about = t('webGithub.fileAbout', { status: statusText(file.status), added, removed })
   return (
     <>
       <span className="gr-letter" data-status={file.status} aria-hidden>
         {LETTERS[file.status]}
       </span>
-      <span className="gr-path" aria-hidden>
+      <span className="gr-path">
         <bdi>
           <Shown name>{file.path}</Shown>
         </bdi>
+        <span className="sr-only">
+          , {[about, ...(flags ? file.flags.map(flagText) : [])].join('. ')}
+        </span>
       </span>
       {file.flags.length ? <TriangleAlert className="gr-flagged" aria-hidden /> : null}
       <span className="gr-counts" aria-hidden>
@@ -215,7 +215,6 @@ function File({
           type="button"
           aria-expanded={open}
           aria-controls={open ? id : undefined}
-          aria-label={fileLabel(file)}
           onClick={onToggle}
           className="gr-file-name target"
         >
@@ -303,12 +302,11 @@ export function Files({
             <button
               type="button"
               tabIndex={file.path === current ? undefined : -1}
-              aria-label={[fileLabel(file), ...file.flags.map(flagText)].join('. ')}
               onFocus={() => setCurrent(file.path)}
               onClick={() => go(file, at)}
               className="gr-list-file target"
             >
-              <FileName file={file} />
+              <FileName file={file} flags />
             </button>
           </li>
         ))}
