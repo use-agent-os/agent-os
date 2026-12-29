@@ -10,7 +10,11 @@ from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from agentos.engine.usage import MAX_DAILY_RANGE_DAYS
+from agentos.engine.usage import (
+    DEFAULT_USAGE_COST_LIMIT,
+    MAX_DAILY_RANGE_DAYS,
+    MAX_USAGE_COST_LIMIT,
+)
 from agentos.gateway.access import CONTROL_AND_CHANNEL
 from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 from agentos.gateway.session_services import get_session_storage
@@ -730,6 +734,12 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
     agent token reads its own agent's usage only; any other connection the
     gateway recognizes as an agent's (an open agent shell, an agent process)
     is refused, as in ``usage.daily``.
+
+    At most ``limit`` breakdown rows come back, most recent first (default
+    ``DEFAULT_USAGE_COST_LIMIT``, at most ``MAX_USAGE_COST_LIMIT``);
+    ``truncated`` says whether more rows matched. ``totalCostUsd`` always
+    covers every matching row, truncated or not, so existing readers of the
+    total see the same figure as before the cap.
     """
     from agentos.gateway.agent_surface import recognized_agent
 
@@ -754,6 +764,16 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
         parsed = _iso_date(query_params.get(field), name)
         query_params[field] = parsed.isoformat() if parsed is not None else None
 
+    raw_limit = params.get("limit") if isinstance(params, Mapping) else None
+    if raw_limit is None:
+        limit = DEFAULT_USAGE_COST_LIMIT
+    elif isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
+        raise ValueError("params.limit is a whole number")
+    elif not 1 <= raw_limit <= MAX_USAGE_COST_LIMIT:
+        raise ValueError(f"params.limit is between 1 and {MAX_USAGE_COST_LIMIT}")
+    else:
+        limit = raw_limit
+
     binding = recognized_agent(ctx)
     if binding is not None:
         # Only a token names its agent; a shell window or process binding
@@ -775,11 +795,21 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
         query_params["agent_id"] = normalize_agent_id(own_agent)
 
     rows = []
+    truncated = False
+    total_cost: float | None = None
     recorded_since: int | None = None
     tracker = ctx.usage_tracker
     if tracker is not None:
         # A persisted tracker reads SQLite: keep that off the event loop.
-        rows = await asyncio.to_thread(tracker.query_usage, **query_params)
+        if hasattr(tracker, "query_usage_page"):
+            rows, truncated, total_cost = await asyncio.to_thread(
+                tracker.query_usage_page, limit=limit, **query_params
+            )
+        else:
+            rows = await asyncio.to_thread(tracker.query_usage, **query_params)
+            truncated = len(rows) > limit
+            total_cost = sum(float(r["costUsd"] or 0.0) for r in rows)
+            rows = rows[:limit]
         if hasattr(tracker, "recorded_since"):
             try:
                 recorded_since = await asyncio.to_thread(tracker.recorded_since)
@@ -887,6 +917,11 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
                 )
         except Exception:
             pass
+        # The lifetime-totals fallback is capped like the records answer;
+        # its total likewise covers every session that matched.
+        truncated = len(rows) > limit
+        total_cost = sum(float(r["costUsd"] or 0.0) for r in rows)
+        rows = rows[:limit]
 
     if rows or ctx.usage_tracker is not None or ctx.session_manager is not None:
         formatted_rows = []
@@ -947,12 +982,15 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
             }
             formatted_rows.append(row)
 
-        total_cost = sum(float(r["costUsd"] or 0.0) for r in formatted_rows)
+        if total_cost is None:
+            total_cost = sum(float(r["costUsd"] or 0.0) for r in formatted_rows)
         return {
             "breakdown": formatted_rows,
             "totalCostUsd": round(total_cost, 6),
             "source": source,
             "recordedSince": recorded_since,
+            "truncated": truncated,
+            "limit": limit,
         }
 
     return {
@@ -960,6 +998,8 @@ async def _handle_usage_cost(params: dict | None, ctx: RpcContext) -> dict[str, 
         "totalCostUsd": 0.0,
         "source": source,
         "recordedSince": recorded_since,
+        "truncated": False,
+        "limit": limit,
     }
 
 
