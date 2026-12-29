@@ -239,14 +239,17 @@ class ChangeStore:
         The state it is in then: ``ready``, or ``superseded`` when another
         change was asked for meanwhile, which runs next. ``None`` when this run
         is not the ticket's any more.
+
+        Shown, and approved, with the pull request its commit goes into: the one of the
+        newest earlier version that has one, whatever became of that version.
         """
         async with self._storage.transaction() as conn:
             async with conn.execute(
                 "SELECT t.repo, p.pull_number, p.pull_url FROM work_tickets AS t "
-                "LEFT JOIN work_changes AS p "
-                "ON p.ticket_id = t.ticket_id AND p.state = 'published' "
+                "LEFT JOIN work_changes AS p ON p.ticket_id = t.ticket_id "
+                "AND p.attempt < ? AND p.pull_number IS NOT NULL "
                 "WHERE t.ticket_id = ? ORDER BY p.attempt DESC LIMIT 1",
-                (ticket_id,),
+                (attempt, ticket_id),
             ) as cur:
                 known = await cur.fetchone()
             if known is None:
@@ -286,7 +289,7 @@ class ChangeStore:
     async def note_pull(
         self, ticket_id: str, attempt: int, *, pull_number: int, pull_url: str, now_ms: int
     ) -> bool:
-        """A stop overtook the publication, and its pull request is there all the same.
+        """A stop or the end of the approval overtook a pull request that is there all the same.
 
         ``False`` when nothing was written: only on a change that was approved once and
         is over. The number is among what an approval covers, so on a change that is

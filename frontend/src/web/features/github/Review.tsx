@@ -96,6 +96,23 @@ function Held({ why }: { why: FixText }) {
 const failedWhy = (reason: string | null | undefined) =>
   reason === 'timed_out' ? t('webGithub.failedTimedOut') : ticketWhy(reason).why
 
+/**
+ * What leads on then. For what any run can end with, the ticket's own text speaks of a
+ * mention, and a plain one asks for an answer.
+ */
+function failedNext(reason: string | null | undefined): string {
+  switch (reason) {
+    case 'timed_out':
+    case 'interrupted':
+      return t('webGithub.nextChangeFailed')
+    case 'run_failed':
+    case 'no_answer':
+      return t('webGithub.failedNextLog')
+    default:
+      return ticketWhy(reason).next
+  }
+}
+
 function PullLink({ change }: { change: WorkChange }) {
   if (!change.pull) return null
   const pull = String(change.pull.number)
@@ -166,7 +183,7 @@ function Standing({ change, waits, held }: { change: WorkChange; waits: boolean;
     default:
       return (
         <Notice tone="warn" icon={<CircleX />} kicker={title} title={failedWhy(reason)}>
-          <p>{ticketWhy(reason).next}</p>
+          <p>{failedNext(reason)}</p>
         </Notice>
       )
   }
@@ -229,6 +246,8 @@ function Plan({
   isPublic: string | null
 }) {
   const { head, pull, commit, baseBranch } = change
+  /** Nothing of it goes to GitHub any more. */
+  const over = change.state === 'discarded' || change.state === 'superseded'
   let title = t('webGithub.planTitleOver')
   let lead: string | null = null
   if (ahead) {
@@ -284,7 +303,11 @@ function Plan({
           </Fact>
         ) : null}
         <Fact name={t('webGithub.factPull')}>
-          {pull ? <PullLink change={change} /> : t('webGithub.pullNew')}
+          {pull ? (
+            <PullLink change={change} />
+          ) : (
+            t(over ? 'webGithub.pullNone' : 'webGithub.pullNew')
+          )}
         </Fact>
         <Fact name={t('webGithub.factWritten')}>
           {t('webGithub.writtenIn', { run: change.attempt })}{' '}

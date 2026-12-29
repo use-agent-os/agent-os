@@ -737,6 +737,65 @@ async def test_a_draft_that_a_stop_overtook_is_on_record(desk: Desk, over: str) 
     assert await changes.get("t1") == before | link
 
 
+async def test_a_first_version_is_shown_with_no_pull_request(desk: Desk) -> None:
+    changes = await desk.to("ready")
+    row = await changes.get("t1")
+    assert (row["pull_number"], row["pull_url"]) == (None, None)
+    assert row["digest"] == work_change_store.approval_digest({**row, "repo": "acme/site"})
+
+
+async def test_a_ticket_without_any_change_has_none_to_finish(desk: Desk) -> None:
+    await desk.say("@helper-bot where is the port?")
+    before = await desk.store.ticket("t1")
+    assert await desk.changes.ready("t1", 1, PREPARED, now_ms=30) is None
+    assert await desk.changes.ready("t2", 1, PREPARED, now_ms=30) is None
+    assert await desk.store.ticket("t1") == before and await desk.changes.get("t1") is None
+
+
+@pytest.mark.parametrize("became", ["discarded", "superseded"])
+async def test_a_version_is_shown_with_the_draft_that_is_there(desk: Desk, became: str) -> None:
+    """Never heard of while version 1 was published, and found before version 2 was made."""
+    changes = await desk.to("approved")
+    await changes.refuse_publish("t1", 1, "publish_not_done", now_ms=70)
+    if became == "discarded":
+        await changes.discard("t1", 1, now_ms=71)
+        await desk.say()
+    else:
+        await changes.revise("t1", 1, "shorter", now_ms=71)
+    assert await changes.note_pull("t1", 1, **LATE)
+    await desk.write(2)
+    row = await changes.get("t1")
+    assert (row["pull_number"], row["pull_url"]) == (31, LATE["pull_url"])
+    # It is among what is approved.
+    assert row["digest"] == work_change_store.approval_digest(row)
+    assert row["digest"] != work_change_store.approval_digest({**row, "pull_number": None})
+    assert await desk.approve(2)
+
+
+@pytest.mark.parametrize("ended", ["discarded", "sent back", "failed"])
+async def test_the_pull_request_stays_the_tickets_whatever_became_of_an_update(
+    desk: Desk, ended: str
+) -> None:
+    await desk.say()
+    await desk.write(1)
+    await desk.push(1)
+    await desk.say()
+    if ended == "failed":
+        await desk.claim()
+        await desk.store.fail_run("t1", 2, "timed_out", now_ms=75)
+        await desk.say()
+    else:
+        await desk.write(2)
+        if ended == "discarded":
+            await desk.changes.discard("t1", 2, now_ms=80)
+            await desk.say()
+        else:
+            await desk.changes.revise("t1", 2, "shorter", now_ms=80)
+    await desk.write(3)
+    row = await desk.changes.get("t1")
+    assert (row["attempt"], row["pull_number"], row["pull_url"]) == (3, *PULL.values())
+
+
 async def test_the_number_a_later_version_was_shown_with_stays(desk: Desk) -> None:
     changes = await desk.to("published")
     done = {"body": "link", "url": "u", "posted_at_ms": 72}

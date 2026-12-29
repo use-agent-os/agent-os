@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { replyTrouble, ticketWhy } from './words'
+import { errorText, replyTrouble, ticketWhy } from './words'
 
 describe('how a run that writes a change ended', () => {
   it('says of a version that was put back that nobody has to ask again', () => {
@@ -37,6 +37,36 @@ describe('why an approved change is not published', () => {
       expect(next).toMatch(/pushed already, it stays public/)
     }
     expect(ticketWhy('publish_not_as_approved').next).toContain('Approving it again does not help')
+  })
+
+  it.each(['publish_pull_closed', 'publish_branch_moved'])(
+    'leads on where no other version of the ticket can be published: %s',
+    (reason) => {
+      const { todo, next } = ticketWhy(reason)
+      expect(next).not.toContain('decide again')
+      expect(next).toContain('If its commit was pushed already, it stays public')
+      for (const text of [todo, next]) expect(text).toMatch(/stop the ticket.* ask again/i)
+      expect(next).toContain('opens a new ticket')
+    },
+  )
+
+  it('tells a closed pull request from a merged one', () => {
+    const { why, todo, next } = ticketWhy('publish_pull_closed')
+    // Also said of a run that never started, before anything was approved.
+    expect(why).not.toContain('Publishing failed')
+    for (const text of [todo, next]) expect(text).toMatch(/open it again/i)
+    expect(next).toContain('If it was merged, stop the ticket')
+  })
+
+  it('names the scope a refused workflow file needs, and how to get it', () => {
+    const { why, next } = ticketWhy('publish_workflow_refused')
+    expect(why).toContain('scope workflow')
+    expect(next).toContain('gh auth login --scopes workflow')
+    expect(next).toContain('one the repository changed since it was forked')
+  })
+
+  it('names the log for an error nobody expected', () => {
+    expect(errorText('publish_error').fix).toContain('under turn_outbox.delivery_failed')
   })
 
   it('has a text for a push that is tried again', () => {

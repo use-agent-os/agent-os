@@ -236,10 +236,13 @@ class Desk:
 
     def _watch(self) -> None:
         service = self.service
-        github, changes = service.engine._github, service.change_store
+        changes = service.change_store
         for owner, names in (
-            (github, ("account", "upstream", "create_fork", "pulls", "pull", "create_pull")),
-            (github, ("find_reply", "post_reply")),
+            (
+                service.publisher._github,
+                ("account", "upstream", "create_fork", "pulls", "pull", "create_pull"),
+            ),
+            (service.engine._github, ("account", "find_reply", "post_reply")),
             (self.repository, ("push",)),
             (changes, ("note_pushed", "published")),
             (service.engine, ("stage_reply",)),

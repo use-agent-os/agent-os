@@ -12,7 +12,15 @@ import { DecisionList } from './Decisions'
 import { plain, threadName } from './logic'
 import { GitHubLink, Older, ReadError, Setting, When } from './parts'
 import { useEvents } from './use-work'
-import { replyTrouble, stageGlyph, stageText, ticketWhy, type TicketNote } from './words'
+import {
+  errorText,
+  publishes,
+  replyTrouble,
+  stageGlyph,
+  stageText,
+  ticketWhy,
+  type TicketNote,
+} from './words'
 
 // Tickets as rows that open in place: the row's title is the button, the links
 // beside it stay links. An open row shows what was decided on each comment.
@@ -39,6 +47,10 @@ interface RowNote extends Partial<TicketNote> {
   stage: string | null
 }
 
+/** What the ticket does now. Where a change is published, no answer is saved yet. */
+const stageOf = (ticket: WorkTicket) =>
+  publishes(ticket) ? t('webGithub.stagePublishing') : stageText(ticket.stage)
+
 /** Why the ticket is where it is, when there is more to say than its stage. */
 function note(ticket: WorkTicket, repo: string | null): RowNote | null {
   const { stage, stageReason } = ticket
@@ -58,23 +70,29 @@ function note(ticket: WorkTicket, repo: string | null): RowNote | null {
   // that down only when the ticket would have had its turn, so go by the names.
   const waits = stage === 'queued' || stage === 'replying'
   if (waits && elsewhere) {
-    const saved = stage === 'replying'
-    return {
-      ...ticketWhy('repository_changed'),
-      stage: saved ? t('webGithub.stageReplyWaits') : stageText(stage),
-      ...(saved ? { next: t('webGithub.nextRepositoryReply') } : {}),
-      setting: 'work.github.repo',
-    }
+    const said = { ...ticketWhy('repository_changed'), setting: 'work.github.repo' }
+    if (stage === 'queued') return { ...said, stage: stageText(stage) }
+    return publishes(ticket)
+      ? {
+          ...said,
+          stage: t('webGithub.stagePublishWaits'),
+          next: t('webGithub.nextRepositoryPublish'),
+        }
+      : {
+          ...said,
+          stage: t('webGithub.stageReplyWaits'),
+          next: t('webGithub.nextRepositoryReply'),
+        }
   }
   // Its repository is read again, and the ticket had no turn since.
   if (!stageReason || (waits && stageReason === 'repository_changed')) return null
   if (stage === 'replying') {
-    const why = replyTrouble(stageReason) ?? ''
-    return {
-      stage: stageText(stage),
-      why: t('webGithub.lastTry', { why }),
-      next: t('webGithub.nextReplying'),
-    }
+    const why = t('webGithub.lastTry', { why: replyTrouble(stageReason) ?? '' })
+    if (!publishes(ticket))
+      return { stage: stageOf(ticket), why, next: t('webGithub.nextReplying') }
+    const { fix, setting } = errorText(stageReason)
+    const next = `${fix} ${t('webGithub.nextPublishing')}`
+    return { stage: stageOf(ticket), why, next, setting: setting ?? undefined }
   }
   return { stage: stageText(stage), ...ticketWhy(stageReason) }
 }
@@ -119,6 +137,7 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
   const thread = threadOf(ticket, repo)
   const rows = comments.data?.rows
   const said = note(ticket, repo)
+  const next = said?.next ?? (publishes(ticket) ? t('webGithub.nextPublishing') : null)
   return (
     <div
       id={id}
@@ -126,7 +145,7 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
       aria-label={t('webGithub.detailLabelFor', { thread })}
       className="gh-detail"
     >
-      {said?.next ? <p className="gh-next">{said.next}</p> : null}
+      {next ? <p className="gh-next">{next}</p> : null}
       {said?.setting ? <Setting name={said.setting} /> : null}
       <h4 className="gh-label">{t('webGithub.commentsTitle')}</h4>
       {comments.isError ? (
@@ -218,9 +237,7 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
             </div>
           ) : null}
           <div className="gh-meta">
-            {needsYou || said?.stage ? null : (
-              <span className="gh-stage">{stageText(ticket.stage)}</span>
-            )}
+            {needsYou || said?.stage ? null : <span className="gh-stage">{stageOf(ticket)}</span>}
             <span>
               <bdi>{asked}</bdi>
             </span>

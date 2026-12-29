@@ -6,6 +6,7 @@ import { t } from '@/i18n'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import { useSetupProposals } from '@/lib/setup-proposals-store'
 import type { WorkEvent, WorkTicket } from '@/lib/protocol/work.generated'
+import { change } from '@/test/web-change'
 import { coded, event, FakeWork, move, status, T0, ticket } from '@/test/web-github'
 import { renderShell, resetShellState } from '@/test/web-shell'
 import { useConnection } from '@/stores/connection'
@@ -222,15 +223,28 @@ describe('the source', () => {
 
 describe('whether something is public', () => {
   it('is certain once a push is noted, or nothing was ever approved', () => {
-    expect(publicText({ approvedAt: null, pushedAt: null })).toBe('Nothing of it is public.')
-    expect(publicText({})).toBe('Nothing of it is public.')
+    const pull = { number: 8, url: 'https://github.com/acme/site/pull/8' }
+    expect(publicText(change())).toBe('Nothing of it is public.')
+    // An update, which was not approved yet: the pull request is there all the same.
+    expect(publicText(change({ pull }))).toBe('Nothing of it is public.')
     for (const approvedAt of [T0, null])
-      expect(publicText({ approvedAt, pushedAt: T0 })).toMatch(
+      expect(publicText(change({ approvedAt, pushedAt: T0, pull }))).toMatch(
         /^Its commit is public .* does not take it back\.$/,
       )
-    expect(publicText({ approvedAt: T0, pushedAt: null })).toBe(
+    expect(publicText(change({ approvedAt: T0, pull }))).toBe(
       'It was approved, so its commit may be public in the agent’s fork already.',
     )
+  })
+
+  it('names the place to look for a draft nobody heard of, once a version was approved', () => {
+    const draft =
+      ' A draft pull request may be open from it too: look in acme/site on GitHub for one from helper-bot:agentos/issue-7-t7.'
+    for (const pushedAt of [T0, null])
+      for (const state of ['ready', 'discarded', 'superseded', 'approved'] as const) {
+        const text = publicText(change({ state, approvedAt: T0, pushedAt }))
+        expect(text.slice(-draft.length)).toBe(draft)
+        expect(text).toMatch(pushedAt ? /^Its commit is public/ : /^It was approved, so its commit/)
+      }
   })
 
   it('is left open where only the reason or the state is known', () => {
@@ -543,6 +557,57 @@ describe('a reason on a ticket that does not need you', () => {
     // Its repository is read again, and the ticket had no turn yet.
     expect(line(9)).toBeUndefined()
     expect(area('needs')).toHaveAttribute('data-state', 'clear')
+  })
+
+  const approved = { change: { attempt: 1, state: 'approved' }, replyUrl: null } as const
+  it.each([
+    ['nothing went wrong yet', null, undefined, null],
+    [
+      'the push fails',
+      'push_failed',
+      'The last try failed: The commit could not be pushed to GitHub. It is tried again.',
+      'that the agent’s account may push to its fork',
+    ],
+    [
+      'an error nobody expected',
+      'publish_error',
+      'The last try failed: The gateway ran into an error of its own. It is tried again.',
+      'under turn_outbox.delivery_failed',
+    ],
+    [
+      'the login is another one',
+      'account_mismatch',
+      'The last try failed: gh is signed in as a different account than the config names. It is tried again.',
+      'work.github.account_id',
+    ],
+  ])('speaks of a change, not of an answer, until it is published: %s', async (_name, ...said) => {
+    const [stageReason, why, fix] = said
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { ...approved, stage: 'replying', stageReason })]
+    await open(work, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    expect(line(7)).toBe(why && `Publishing the change. ${why}`)
+    expect(row(7).closest('li')).toHaveTextContent('Publishing the change')
+    expect(detail).toHaveTextContent('for up to 7 days after your approval')
+    if (fix) expect(detail).toHaveTextContent(fix)
+    expect(row(7).closest('li')).not.toHaveTextContent(/answer is saved|the reply/i)
+    // Published, it owes the reply like any other.
+    move(work.tickets[0]!, 'replying', { change: { attempt: 1, state: 'published' } })
+    act(() => work.change('tickets'))
+    await waitFor(() => expect(row(7).closest('li')).toHaveTextContent('Posting the reply'))
+  })
+
+  it('says that an approved change waits for its repository', async () => {
+    const work = new FakeWork()
+    const other = { ...approved, repo: 'acme/old', stage: 'replying' } as const
+    work.tickets = [ticket(7, { ...other, stageReason: 'repository_changed' }), ticket(8, other)]
+    await open(work, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of acme/old#7' })
+    expect(line(7)).toBe('The approved change waits. The config names another repository now.')
+    expect(line(8)).toBe(line(7))
+    expect(detail).toHaveTextContent('published once this setting names its repository again')
+    expect(within(detail).getByText('work.github.repo')).toBeVisible()
+    expect(row(7).closest('li')).not.toHaveTextContent(/saved|posted/)
   })
 
   it('does not say to ask again in a thread whose repository is not read', async () => {

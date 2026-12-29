@@ -23,7 +23,7 @@ from agentos.gateway import work_change, work_change_store, work_store, work_wir
 from agentos.gateway.contract.methods import work as contract
 from agentos.gateway.contract.methods import work_change as change_contract
 from agentos.session_messaging.outbox import DELIVERY_TIMEOUT_REASON
-from agentos.work import change, engine, github, model, policy, repository
+from agentos.work import change, engine, github, model, policy, publish, repository
 
 _WORDS_TS = (
     Path(__file__).resolve().parents[1]
@@ -147,7 +147,7 @@ def read_errors() -> set[str]:
         if isinstance(arg, ast.JoinedStr)
     }
     # The same table explains why a publication is tried again (``publish._word_of``).
-    publishing = {repository.PUSH_FAILED}
+    publishing = {repository.PUSH_FAILED, publish.UNEXPECTED}
     return _github_errors() | {mismatch} | {text.split(":")[0] for text in failed} | publishing
 
 

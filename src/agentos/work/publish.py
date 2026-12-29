@@ -29,7 +29,7 @@ An error, a log line and a ticket's reason hold fixed words only.
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any, Final, Protocol
 
@@ -41,13 +41,20 @@ from agentos.work.change import (
     COMMIT_GONE,
     NOT_AS_APPROVED,
     PUBLISHED,
+    PULL_CLOSED,
     REPOSITORY_CHANGED,
     approval_digest,
     with_pull_link,
 )
 from agentos.work.engine import NOT_OWED, AccountMismatchError, HeldError, Report, Settings
 from agentos.work.model import REPLYING, Row, delivery_id
-from agentos.work.repository import BRANCH_MOVED, PUSH_FAILED, PUSH_REFUSED, RepositoryError
+from agentos.work.repository import (
+    BRANCH_MOVED,
+    PUSH_FAILED,
+    PUSH_REFUSED,
+    WORKFLOW_REFUSED,
+    RepositoryError,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -59,12 +66,17 @@ LAST_LOOK_S: Final = 2 * 60.0
 FORK_PAUSES_S: Final = (1.0, 2.0, 4.0, 8.0, 15.0, 30.0)
 
 FORK_REFUSED: Final = "publish_fork_refused"
-PULL_CLOSED: Final = "publish_pull_closed"
+LOGIN_UNUSABLE: Final = "publish_login_unusable"
 NOT_DONE: Final = "publish_not_done"
+#: On the ticket while it is tried again after an error nobody expected. Its type is in
+#: the log, at ``turn_outbox.delivery_failed``.
+UNEXPECTED: Final = "publish_error"
 
 #: What GitHub answers to a write that the same write cannot mend. ``thread_locked`` is
 #: what the client calls any 403 that has "locked" in it, a blocked account among them.
 _NO: Final = frozenset({"forbidden", "not_found", "rejected", "thread_locked"})
+#: The owners ``Repository.push`` takes. No trying again makes another login one of them.
+_LOGIN: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}")
 
 
 class LaterError(Exception):
@@ -140,6 +152,7 @@ class Publisher:
 
     *kept* tells whether the gateway's repository still has a version's commit.
     *stage_reply* hands the saved answer of a ticket to the outbox of the replies.
+    *note_limit* is told every failure, as one may name a pause GitHub asks for.
     """
 
     def __init__(
@@ -154,6 +167,7 @@ class Publisher:
         outbox: Outbox,
         stage_reply: Callable[[str], Awaitable[None]],
         hold: Callable[[], str | None],
+        note_limit: Callable[[Exception], Awaitable[None]],
         clock: Callable[[], int],
         changed: Callable[[str], None] = lambda _reason: None,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
@@ -167,6 +181,7 @@ class Publisher:
         self._outbox = outbox
         self._stage_reply = stage_reply
         self._hold = hold
+        self._note_limit = note_limit
         self._clock = clock
         self._changed = changed
         self._sleep = sleep
@@ -199,9 +214,11 @@ class Publisher:
         if change is None or change["state"] != APPROVED:
             return
         # The last try may have done more than this side heard of.
-        with contextlib.suppress(Exception):
+        try:
             async with asyncio.timeout(LAST_LOOK_S):
                 await self._look_back(change)
+        except Exception as exc:  # noqa: BLE001 - it is given up either way
+            await self._note_limit(exc)
         await self._refuse(ticket_id, attempt, NOT_DONE)
 
     async def _refuse(self, ticket_id: str, attempt: int, reason: str) -> None:
@@ -218,13 +235,12 @@ class Publisher:
             async with asyncio.timeout(ATTEMPT_S):
                 over = await self._attempt(ticket_id, attempt)
         except Exception as exc:
+            await self._note_limit(exc)
             word = _word_of(exc)
             if word and await self._tickets.note_reply_error(ticket_id, attempt, word):
                 self._changed("tickets")
-            if isinstance(exc, gh.GitHubError):
-                raise  # it may name a pause
             # An error nobody expected can quote what somebody wrote.
-            known = (AccountMismatchError, HeldError, LaterError, RepositoryError)
+            known = (gh.GitHubError, AccountMismatchError, HeldError, LaterError, RepositoryError)
             raise LaterError(str(exc) if isinstance(exc, known) else type(exc).__name__) from None
         if over is None:
             await report(None)
@@ -257,8 +273,11 @@ class Publisher:
         fork = await self._fork(change, account)
 
         change, account = await self._again(ticket_id, attempt)
-        await self._known_pull(change, account, fork)  # nothing is pushed for a closed one
+        pull = await self._known_pull(change, account, fork)  # nothing is pushed for a closed one
         if fork.commit != change["commit_sha"]:
+            if pull is not None and change["pull_number"] is None:
+                # Opened for an earlier version, and this one was approved without its name.
+                raise _RefusedError(NOT_AS_APPROVED, "other_pull_request")
             await self._push(change, fork)
         await self._note_pushed(change, fork)
 
@@ -271,14 +290,24 @@ class Publisher:
             pull_number=pull.number,
             pull_url=pull.url,
             reply=with_pull_link(
-                change["reply"], pull.url, updated=change["pull_number"] is not None
+                change["reply"], pull.url, updated=await self._told(ticket_id, attempt)
             ),
             now_ms=self._clock(),
         ):
-            raise _NotOwedError  # a stop overtook it: the look back puts the draft on record
+            # A stop overtook it. GitHub may list the draft only in a moment.
+            await self._note_pull(change, pull)
+            raise _NotOwedError
         self._changed("changes")
         self._changed("tickets")
         await self._stage_reply(ticket_id)
+
+    async def _told(self, ticket_id: str, attempt: int) -> bool:
+        """Whether an earlier reply in the thread named the pull request already.
+
+        Not whether there is one: a draft that a stop or a crash overtook was never named.
+        """
+        earlier = [await self._changes.get(ticket_id, one) for one in range(1, attempt)]
+        return any(change is not None and change["state"] == PUBLISHED for change in earlier)
 
     async def _again(self, ticket_id: str, attempt: int) -> tuple[Row, gh.Account]:
         """Asked before every step and every write: may it be taken, and as whom?"""
@@ -304,20 +333,26 @@ class Publisher:
             or (ticket["stage"], ticket["attempt"]) != (REPLYING, attempt)
         ):
             raise _NotOwedError
-        if (reason := self._hold()) is not None:
-            raise HeldError(reason)
-        if change["repo"].lower() != self.settings.repo.lower():
-            raise HeldError(REPOSITORY_CHANGED)
+        self._check_hold(change)
         if not change["digest"] == change["approved_digest"] == _digest(change):
             raise _RefusedError(NOT_AS_APPROVED, "other_terms")
         if change["head_owner_id"] != self.settings.account_id:
             raise _RefusedError(NOT_AS_APPROVED, "other_account")
         return change
 
+    def _check_hold(self, change: Row) -> None:
+        """Nothing of *change* is asked or written while something holds it."""
+        if (reason := self._hold()) is not None:
+            raise HeldError(reason)
+        if change["repo"].lower() != self.settings.repo.lower():
+            raise HeldError(REPOSITORY_CHANGED)
+
     # ── 1. the fork ──────────────────────────────────────────────────────────
 
     async def _fork(self, change: Row, account: gh.Account) -> gh.Fork:
         """The account's own fork, made now if there is none."""
+        if not _LOGIN.fullmatch(account.login):
+            raise _RefusedError(LOGIN_UNUSABLE, "login")
         upstream = await self._github.upstream(account.id, change["branch"])
         if upstream.archived:
             raise _RefusedError(PUSH_REFUSED, "repository_archived")
@@ -333,16 +368,17 @@ class Publisher:
                 raise _refused(exc, FORK_REFUSED) from None
             if made.owner_id != account.id:
                 raise AccountMismatchError
-            if made.parent.lower() != self.settings.repo.lower():
+            if made.parent and made.parent.lower() != self.settings.repo.lower():
                 # An account has one fork of all repositories that come from each other.
                 raise _RefusedError(FORK_REFUSED, "fork_of_another")
+        if fork is None or not fork.filled:
             fork = await self._filled(change, account)
         if fork.archived:
             raise _RefusedError(PUSH_REFUSED, "fork_archived")
         return fork
 
     async def _filled(self, change: Row, account: gh.Account) -> gh.Fork:
-        """The fork that was just made, once its files are there."""
+        """The fork that was made a moment ago, once its files are there."""
         for pause in FORK_PAUSES_S:
             await self._sleep(pause)
             fork = (await self._github.upstream(account.id, change["branch"])).fork
@@ -365,7 +401,7 @@ class Publisher:
                 change["commit_sha"], fork.repo, change["branch"], parent=change["parent_sha"]
             )
         except RepositoryError as exc:
-            if exc.code in (BRANCH_MOVED, PUSH_REFUSED):
+            if exc.code in (BRANCH_MOVED, PUSH_REFUSED, WORKFLOW_REFUSED):
                 raise _RefusedError(exc.code, str(exc)) from None
             raise
 
@@ -436,17 +472,39 @@ class Publisher:
 
     # ── what is public already ───────────────────────────────────────────────
 
-    async def settle(self, ticket_id: str) -> None:
+    async def settle(self, ticket_id: str) -> str | None:
         """Learn what of a ticket's earlier versions is public, before the next one starts.
 
-        That one is made on top of the newest public commit. A process that died between
-        a push and its note, or gave up on a push that worked, left it unknown.
+        That one is made on top of the newest public commit, and the owner is shown the
+        pull request it goes into. A process that died between a write and its note, or
+        gave up on one that worked, left either unknown: without an answer this fails.
+
+        The answer is a reason when the pull request is closed or merged: no version of the
+        ticket can be published then, so none starts. Where GitHub does not say, one starts
+        all the same, and its publication asks again.
         """
         newest = await self._changes.get(ticket_id)
-        for attempt in range(1, newest["attempt"] if newest else 0):
-            change = await self._changes.get(ticket_id, attempt)
-            if change is not None and change["pushed_at_ms"] is None:
-                await self._look_back(change)
+        known: Row | None = None
+        try:
+            for attempt in range(1, newest["attempt"] if newest else 0):
+                if (change := await self._changes.get(ticket_id, attempt)) is not None:
+                    await self._look_back(change)
+                    change = await self._changes.get(ticket_id, attempt)
+                if change is not None and change["pull_number"] is not None:
+                    known = change
+        except gh.GitHubError as exc:
+            await self._note_limit(exc)
+            raise
+        if known is None:
+            return None
+        self._check_hold(known)
+        try:
+            await self._account()
+            pull = await self._github.pull(known["pull_number"])
+        except (gh.GitHubError, AccountMismatchError) as exc:
+            await self._note_limit(exc)
+            return None
+        return None if pull.open else PULL_CLOSED
 
     async def _look_back(self, change: Row) -> None:
         """Ask GitHub what of *change*, which is not published, is there all the same."""
@@ -455,8 +513,7 @@ class Publisher:
         pushed, known = change["pushed_at_ms"] is not None, change["pull_number"] is not None
         if pushed and known:
             return
-        if (reason := self._hold()) is not None:
-            raise HeldError(reason)
+        self._check_hold(change)
         account = await self._account()
         fork = (await self._github.upstream(account.id, change["branch"])).fork
         if fork is None:
@@ -466,14 +523,18 @@ class Publisher:
         if not known:
             for pull in await self._github.pulls(account.login, change["branch"]):
                 if pull.author_id == account.id and pull.commit == change["commit_sha"]:
-                    await self._changes.note_pull(
-                        change["ticket_id"],
-                        change["attempt"],
-                        pull_number=pull.number,
-                        pull_url=pull.url,
-                        now_ms=self._clock(),
-                    )
-                    self._changed("changes")
+                    await self._note_pull(change, pull)
+
+    async def _note_pull(self, change: Row, pull: gh.Pull) -> None:
+        """Written on a version that is over, and on no other: ``ChangeStore.note_pull``."""
+        await self._changes.note_pull(
+            change["ticket_id"],
+            change["attempt"],
+            pull_number=pull.number,
+            pull_url=pull.url,
+            now_ms=self._clock(),
+        )
+        self._changed("changes")
 
 
 def _digest(change: Row) -> str | None:
@@ -492,13 +553,15 @@ def _refused(exc: gh.GitHubError, reason: str) -> Exception:
 def _word_of(exc: Exception) -> str | None:
     """Why it is tried again, in a word the ticket shows. ``None``: nothing to say there.
 
-    What holds changes is in ``work.status``, and a pull request that GitHub has not
-    brought up to date is no trouble.
+    What holds changes is in ``work.status``, and a fork or a pull request that GitHub has
+    not brought up to date is no trouble.
     """
     if isinstance(exc, (gh.GitHubError, AccountMismatchError)):
         return str(exc)
     if isinstance(exc, HeldError):
         return REPOSITORY_CHANGED if str(exc) == REPOSITORY_CHANGED else None
+    if isinstance(exc, LaterError):
+        return None
     if isinstance(exc, TimeoutError):
         return "timed_out"
-    return PUSH_FAILED if isinstance(exc, RepositoryError) else None
+    return PUSH_FAILED if isinstance(exc, RepositoryError) else UNEXPECTED

@@ -45,7 +45,6 @@ from agentos.work.github import GitHubError
 from agentos.work.model import SOURCE, Row, cut
 from agentos.work.prompt import MAX_NOTES, change_message
 from agentos.work.repository import (
-    FETCH_FAILED,
     NO_CHANGE,
     Author,
     FileDiff,
@@ -104,7 +103,7 @@ class ChangeRuns:
         store: WorkStore,
         changes: ChangeStore,
         turn: Turn,
-        settle: Callable[[str], Awaitable[None]],
+        settle: Callable[[str], Awaitable[str | None]],
         hold: Callable[[], str | None],
         clean: Callable[[str, Path], str],
         clock: Callable[[], int],
@@ -112,9 +111,10 @@ class ChangeRuns:
     ) -> None:
         """*folder* is ``state/work``, without a link in it. *hold* includes :attr:`held`.
 
-        *private* is what no check may read. *settle* puts on record which commits of a
-        ticket are public already (``Publisher.settle``). *clean* makes a text safe to
-        publish that may name the folder it is given.
+        *private* is what no check may read. *settle* puts on record what of a ticket is
+        public already, and says why no version of it can be published any more, if so
+        (``Publisher.settle``). *clean* makes a text safe to publish that may name the
+        folder it is given.
         """
         self.trees = folder / "trees"
         #: Protected, as all of ``repos`` is. No GitHub account has a name like this.
@@ -316,12 +316,14 @@ class ChangeRuns:
         of everything there was, starts from what the repository has now.
         """
         try:
-            await self._settle(ticket_id)
+            over = await self._settle(ticket_id)
         except HeldError:
             raise _NotNowError from None
         except (GitHubError, AccountMismatchError) as exc:
             # Beside a commit that is public unknown to this run, its own could never be.
-            raise _FailedError(f"fork: {exc}", FETCH_FAILED) from None
+            raise _FailedError(f"fork: {exc}", change.PUBLIC_UNKNOWN) from None
+        if over is not None:
+            raise _FailedError(over, over)
         files, parent = await self._changes.start_point(ticket_id)
         known = parent or files
         there = await asyncio.to_thread(_commits, self.repository.git_dir, ticket_id)

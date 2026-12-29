@@ -20,7 +20,7 @@ describe('why a ticket waits', () => {
 
   it('says both when an earlier approval of the change came to nothing', () => {
     expect(waitingText(waits('publish_pull_closed', ready))).toBe(
-      'Change ready for review · Publishing failed: its pull request is closed',
+      `Change ready for review · ${ticketWhy('publish_pull_closed').why}`,
     )
   })
 

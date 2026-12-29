@@ -144,6 +144,11 @@ COMMIT_GONE: Final = "change_commit_gone"
 #: What would be published is not what was approved: the row, the account of the config or
 #: the pull request is another one. Approving the same version again cannot mend that.
 NOT_AS_APPROVED: Final = "publish_not_as_approved"
+#: The pull request of the ticket was closed or merged. Every version of a ticket belongs
+#: to the one it has, so this ends a publication, and a run before it pays for a turn.
+PULL_CLOSED: Final = "publish_pull_closed"
+#: GitHub did not say what of the ticket is public, and the next version builds on that.
+PUBLIC_UNKNOWN: Final = "change_public_unknown"
 #: On a version alone, never on its ticket: its run was cut off or put back, and the
 #: ticket gets another one by itself.
 PUT_BACK: Final = "change_put_back"
@@ -173,16 +178,20 @@ FAILURES: Final[frozenset[str]] = frozenset(
         "fetch_failed",
         COMMIT_GONE,
         NOT_CONFINED,
+        PUBLIC_UNKNOWN,
+        PULL_CLOSED,
     }
 )
 #: Why an approved change could not be published. It is ready again after that.
 PUBLISH_REFUSALS: Final[frozenset[str]] = frozenset(
     {
         "publish_branch_moved",
-        "publish_pull_closed",
         "publish_fork_refused",
+        "publish_login_unusable",
         "publish_refused",
+        "publish_workflow_refused",
         "publish_not_done",
+        PULL_CLOSED,
         NOT_AS_APPROVED,
         COMMIT_GONE,
     }

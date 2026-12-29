@@ -26,7 +26,6 @@ from agentos.gateway.work_checks import CheckRunner
 from agentos.gateway.work_store import WorkStore
 from agentos.session_messaging.outbox import (
     DELIVERY_TIMEOUT_REASON,
-    DROPPED,
     PENDING,
     Delivery,
     DropListener,
@@ -42,6 +41,7 @@ from agentos.work.change import (
     setup_reason,
 )
 from agentos.work.engine import (
+    NOT_OWED,
     AccountMismatchError,
     Engine,
     RunResult,
@@ -372,13 +372,16 @@ class _Publications:
         self.outbox = outbox
 
     async def owe(self, delivery: str, ticket: Row, payload: Row, *, since_ms: int) -> bool:
-        row = await self.outbox.get(delivery)
-        if row is not None and row["state"] == PENDING:
-            return True
-        if row is not None and row["state"] == DROPPED:
-            if row["reason"] == DELIVERY_TIMEOUT_REASON and int(row["staged_at"] or 0) >= since_ms:
+        if (row := await self.outbox.get(delivery)) is not None:
+            # Else it was left by the approval before this one, whose seven days are not these.
+            its_own = int(row["staged_at"] or 0) >= since_ms
+            if its_own and row["state"] == PENDING:
+                return True
+            if its_own and row["reason"] == DELIVERY_TIMEOUT_REASON:
                 return False
-            await self.outbox.reopen(delivery, reason=str(row["reason"]))
+            if row["state"] == PENDING:
+                await self.outbox.drop(delivery, reason=NOT_OWED)
+            await self.outbox.reopen(delivery, reason=str(row["reason"] or NOT_OWED))
         staged = Delivery(
             delivery_id=delivery,
             source_session_key=ticket["session_key"],
@@ -537,16 +540,17 @@ class WorkService:
                 settings=self.settings,
                 tickets=self.store,
                 changes=self.change_store,
-                github=github,
+                github=gh.GitHub(self._outside_pauses(runner), self.settings.repo),
                 git=self.change_runs.repository,
                 kept=self.change_runs.kept,
                 outbox=_Publications(self.publications),
                 stage_reply=self.engine.stage_reply,
                 hold=self.change_hold,
+                note_limit=self._note_limit,
                 clock=clock,
                 changed=self._on_change,
             )
-            self.publish_worker = OutboxWorker(self.publications, self._publish)
+            self.publish_worker = OutboxWorker(self.publications, self.publisher.deliver)
         self._wake = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
         self._start_failed = False
@@ -754,11 +758,26 @@ class WorkService:
     def _pause_left_s(self) -> float:
         return (self._paused_until_ms - self._clock()) / 1000
 
+    def _outside_pauses(self, run: gh.Runner) -> gh.Runner:
+        """*run*, but no call while GitHub asks to be left alone.
+
+        A publication takes minutes, and the pause can begin in the middle of it.
+        """
+
+        async def _run(args: Sequence[str], stdin: bytes | None) -> gh.GhResult:
+            if self._pause_left_s() > 0:
+                raise gh.GitHubError(gh.RATE_LIMITED)
+            return await run(args, stdin)
+
+        return _run
+
     async def _note_limit(self, exc: Exception) -> None:
-        """Leave GitHub alone for as long as it asked, in both loops and after a restart."""
+        """Leave GitHub alone for as long as it asked, in every loop and after a restart."""
         if not isinstance(exc, gh.GitHubError) or exc.code != gh.RATE_LIMITED:
             return
-        pause_s = max(exc.pause_s or 0.0, gh.MIN_LIMIT_PAUSE_S)
+        if exc.pause_s is None:
+            return  # not GitHub's own word: a pause was on already
+        pause_s = max(exc.pause_s, gh.MIN_LIMIT_PAUSE_S)
         until = self._clock() + int(pause_s * 1000)
         self._paused_until_ms = max(self._paused_until_ms, until)
         try:
@@ -1032,24 +1051,10 @@ class WorkService:
             await self._note_limit(exc)
             raise
 
-    async def _publish(self, row: Row, report: Callable[[BaseException | None], Any]) -> None:
-        assert self.publisher is not None
-        if self._pause_left_s() > 0:
-            raise gh.GitHubError(gh.RATE_LIMITED)  # an earlier one of this round was refused
-        try:
-            await self.publisher.deliver(row, report)
-        except gh.GitHubError as exc:
-            await self._note_limit(exc)
-            raise
-
-    async def _settle(self, ticket_id: str) -> None:
+    async def _settle(self, ticket_id: str) -> str | None:
         """Before another version of a change: what of the earlier ones is public?"""
         assert self.publisher is not None
-        try:
-            await self.publisher.settle(ticket_id)
-        except gh.GitHubError as exc:
-            await self._note_limit(exc)
-            raise
+        return await self.publisher.settle(ticket_id)
 
     async def _publication_expired(self, row: Row, _reason: str) -> None:
         assert self.publisher is not None

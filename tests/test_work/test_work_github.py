@@ -5,17 +5,21 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
 
 import pytest
 
+from agentos.work import github
 from agentos.work.github import (
+    Fork,
     GhProcess,
     GhResult,
     GitHub,
     GitHubError,
+    Upstream,
     child_environment,
     to_ms,
     to_stamp,
@@ -308,6 +312,49 @@ async def test_a_fork_counts_by_its_owners_id_and_its_parent(node, taken: bool) 
     assert (found is not None) is taken
     if found is not None:
         assert (found.repo, found.commit) == (node["nameWithOwner"], "c" * 40)
+
+
+def _selected(query: str) -> dict[str, object]:
+    """The fields a GraphQL query names, as nested keys. No arguments and no types."""
+    words = iter(re.findall(r"\.\.\. on \w+|\w+|[{}]", re.sub(r"\([^()]*\)", "", query)))
+
+    def _fields() -> dict[str, object]:
+        found: dict[str, object] = {}
+        last = ""
+        for word in words:
+            if word == "}":
+                break
+            if word == "{":
+                inner = _fields()
+                if last.startswith("..."):
+                    found |= inner
+                else:
+                    found[last] = inner
+            else:
+                last = word
+                if not word.startswith("..."):
+                    found[word] = {}
+        return found
+
+    return _fields()["query"]
+
+
+def _only(data: object, fields: dict[str, object]) -> object:
+    """*data* as GitHub answers it: what was asked for, and nothing else."""
+    if isinstance(data, list):
+        return [_only(item, fields) for item in data]
+    if not isinstance(data, dict):
+        return data
+    return {name: _only(data[name], inner) for name, inner in fields.items()}
+
+
+async def test_the_query_names_every_field_that_is_read() -> None:
+    """The simulation answers with all of them, whatever it was asked."""
+    whole = {"repository": _upstream(MINE)}
+    answer = _only(whole, _selected(github._FORK_QUERY))
+    assert answer == whole
+    found = await _asked(answer["repository"]).upstream(900, "agentos/x")
+    assert found == Upstream(False, Fork("helper-bot/site", False, True, "c" * 40))
 
 
 @pytest.mark.parametrize(
