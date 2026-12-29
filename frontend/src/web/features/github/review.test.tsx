@@ -212,6 +212,7 @@ describe('what is read', () => {
     for (const [stands, words] of [
       [{ approvedAt: null, pushedAt: null }, 'Nothing of it is public.'],
       [{ approvedAt: T0, pushedAt: null }, 'its commit may be public in the agent’s fork already'],
+      [{ approvedAt: T0, pushedAt: null }, 'A draft pull request may be open from it too'],
       [{ approvedAt: T0, pushedAt: T0 }, 'Its commit is public in the agent’s fork.'],
     ] as const) {
       // Ready again after publishing was refused: `approvedAt` is no approval.
@@ -397,13 +398,14 @@ describe('the decisions', () => {
     )
     await open(work)
     expect(notices()).toHaveTextContent('Publishing failed: somebody else changed its branch')
-    expect(notices()).toHaveTextContent('Your approval of the change is void: decide again.')
+    expect(notices()).toHaveTextContent('Stop the ticket and ask again in the thread')
     for (const [name, leave] of [
       ['Ask for changes', 'Cancel'],
       ['Discard', 'Keep it'],
     ] as const) {
       const dialog = await press(name)
       expect(dialog).toHaveTextContent('Its commit is public in the agent’s fork.')
+      expect(dialog).toHaveTextContent('look in acme/site on GitHub for one from helper-bot:')
       expect(dialog).not.toHaveTextContent('Nothing of it is public')
       await userEvent.click(within(dialog).getByRole('button', { name: leave }))
       await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
@@ -672,6 +674,49 @@ describe('a version that is not there to be decided on', () => {
     expect(area('decide')).toBeNull()
     expect(screen.queryByText('Waiting for you')).toBeNull()
   })
+
+  it.each([
+    ['change_put_back', 'Nobody has to ask again'],
+    ['change_commit_gone', 'Stop the ticket, then ask again in the thread'],
+    ['change_check_not_confined', 'See to that, then ask again'],
+    ['run_failed', 'The gateway log has the reason, under work.change_failed'],
+    ['no_answer', 'The gateway log has the reason, under work.change_failed'],
+    ['timed_out', 'A new request by an allowed person in the thread starts another one'],
+    ['interrupted', 'A new request by an allowed person in the thread starts another one'],
+    ['change_public_unknown', 'A new request by an allowed person in the thread starts one'],
+    ['publish_pull_closed', 'If it was merged, stop the ticket and ask again in the thread'],
+    ['change_has_binary', 'Add that file yourself, and ask again for the rest'],
+    ['no_change', 'A new request by an allowed person in the thread starts another one'],
+  ])('says what to do about a version whose run left none: %s', async (stateReason, next) => {
+    const nothing = { commit: null, files: [] }
+    const work = new FakeChanges(change({ ...closed, state: 'failed', stateReason, ...nothing }))
+    move(work.asked, 'running')
+    await open(work)
+    expect(notices()).toHaveTextContent(next)
+    // A plain mention starts an answer, and a change is no answer to post.
+    expect(notices()).not.toHaveTextContent(/mention|No reply/)
+    expect(notices()).not.toHaveTextContent('Publishing failed')
+  })
+
+  it('links to a draft that was opened while the ticket was stopped', async () => {
+    const extra = { state: 'discarded', approvedAt: T0, pushedAt: T0, pull: PULL } as const
+    await open(new FakeChanges(change({ ...closed, ...extra })))
+    expect(within(area('plan')!).getByRole('link', { name: /#12/ })).toHaveAttribute(
+      'href',
+      PULL.url,
+    )
+    expect(area('plan')).toHaveTextContent('Its commit is public in the agent’s fork.')
+  })
+
+  it.each(['discarded', 'superseded'] as const)(
+    'promises no draft for a version that is over, and says that one may be there: %s',
+    async (state) => {
+      await open(new FakeChanges(change({ ...closed, state, approvedAt: T0, pushedAt: T0 })))
+      expect(area('plan')).toHaveTextContent('Pull requestnone on record')
+      expect(area('plan')).toHaveTextContent('A draft pull request may be open from it too')
+      expect(area('plan')).not.toHaveTextContent('a new one, as a draft')
+    },
+  )
 
   it('links to the pull request it became', async () => {
     const extra = { state: 'published', approvedAt: T0, pushedAt: T0, pull: PULL } as const
@@ -1192,6 +1237,7 @@ describe('while changes are held', () => {
     work.status = status({ change: { state: 'blocked', reason: 'git_not_found' } })
     await open(work)
     expect(notices()).toHaveTextContent('Publishing waits until changes are not held any more.')
+    expect(notices()).toHaveTextContent('more than 7 days from your approval, you decide again')
     expect(notices()).not.toHaveTextContent('The gateway pushes')
   })
 

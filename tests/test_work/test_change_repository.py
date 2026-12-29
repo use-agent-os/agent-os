@@ -1047,6 +1047,10 @@ async def test_a_push_is_looked_at_again_when_it_failed(
     assert _sha(place.fork, BRANCH) == commit
 
 
+#: How GitHub ends its sentence when a login may not bring a workflow file.
+NO_SCOPE = " to create or update workflow `.github/workflows/ci.yml` without `workflow` scope"
+
+
 async def test_a_trouble_of_the_other_side_that_may_pass_is_no_refusal(place: Place) -> None:
     repository, base, commit = await _ready(place)
     lock = place.fork / "refs/heads" / f"{BRANCH}.lock"
@@ -1063,6 +1067,17 @@ async def test_a_trouble_of_the_other_side_that_may_pass_is_no_refusal(place: Pl
     ("answer", "code"),
     [
         ("[remote rejected] (pre-receive hook declined)", "publish_refused"),
+        ("[remote rejected] (refusing to allow it)", "publish_refused"),
+        (
+            f"[remote rejected] (refusing to allow an OAuth App{NO_SCOPE})",
+            "publish_workflow_refused",
+        ),
+        (
+            f"[remote rejected] (refusing to allow a GitHub App{NO_SCOPE})",
+            "publish_workflow_refused",
+        ),
+        # A name in the answer is not the reason.
+        ("[remote rejected] (hook declined workflow)", "publish_refused"),
         ("[rejected] (non-fast-forward)", "publish_branch_moved"),
         ("[remote rejected] (failed to update ref)", "push_failed"),
     ],
@@ -1132,9 +1147,11 @@ async def test_values_that_could_be_options_never_reach_git(place: Place) -> Non
     ):
         with pytest.raises(ValueError):  # noqa: PT011
             await attempt()
-    for repo in ("acme", "acme/..", "-x/y", "a/b/c", "acme/si te"):
+    for repo in ("acme", "acme/..", "-x/y", "_x/y", "a/b/c", "acme/si te"):
         with pytest.raises(ValueError, match="git may be called with"):
             Repository(place.root, repo)
+    # The login of a managed enterprise account.
+    assert Repository(place.root, "helper_corp/site").repo == "helper_corp/site"
     with pytest.raises(ValueError, match="protocol"):
         Repository(place.root, "acme/site", address="http://github.com")
 

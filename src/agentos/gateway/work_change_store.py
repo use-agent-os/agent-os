@@ -6,7 +6,8 @@ other steps follow from what happens to the ticket: a run that ended, a newer
 request, a stop. They name only the state they leave. A step and the ticket's
 own move are one transaction, so of two callers racing for a change one wins,
 and no crash leaves a change and its ticket telling different stories.
-``note_pushed`` moves nothing: it puts on record what has happened already.
+``note_pushed`` and ``note_pull`` move nothing: they put on record what has
+happened already.
 
 ====================  ==========================  =============================
 State                 Next                        Ticket
@@ -238,14 +239,17 @@ class ChangeStore:
         The state it is in then: ``ready``, or ``superseded`` when another
         change was asked for meanwhile, which runs next. ``None`` when this run
         is not the ticket's any more.
+
+        Shown, and approved, with the pull request its commit goes into: the one of the
+        newest earlier version that has one, whatever became of that version.
         """
         async with self._storage.transaction() as conn:
             async with conn.execute(
                 "SELECT t.repo, p.pull_number, p.pull_url FROM work_tickets AS t "
-                "LEFT JOIN work_changes AS p "
-                "ON p.ticket_id = t.ticket_id AND p.state = 'published' "
+                "LEFT JOIN work_changes AS p ON p.ticket_id = t.ticket_id "
+                "AND p.attempt < ? AND p.pull_number IS NOT NULL "
                 "WHERE t.ticket_id = ? ORDER BY p.attempt DESC LIMIT 1",
-                (ticket_id,),
+                (attempt, ticket_id),
             ) as cur:
                 known = await cur.fetchone()
             if known is None:
@@ -281,6 +285,24 @@ class ChangeStore:
                 (now_ms, head_repo, now_ms, ticket_id, attempt),
             )
             return bool(row["state"] == APPROVED)
+
+    async def note_pull(
+        self, ticket_id: str, attempt: int, *, pull_number: int, pull_url: str, now_ms: int
+    ) -> bool:
+        """A stop or the end of the approval overtook a pull request that is there all the same.
+
+        ``False`` when nothing was written: only on a change that was approved once and
+        is over. The number is among what an approval covers, so on a change that is
+        approved or can be, it would make another one of it.
+        """
+        async with self._storage.transaction() as conn:
+            cur = await conn.execute(
+                "UPDATE work_changes SET pull_number = ?, pull_url = ?, updated_at_ms = ? "
+                "WHERE ticket_id = ? AND attempt = ? AND state IN ('discarded', 'superseded') "
+                "AND approved_at_ms IS NOT NULL AND pull_number IS NULL",
+                (pull_number, pull_url, now_ms, ticket_id, attempt),
+            )
+            return bool(cur.rowcount)
 
     async def published(
         self,

@@ -92,6 +92,29 @@ export const failedWhy = (reason: string | null | undefined): string =>
   reason === 'timed_out' ? t('webGithub.failedTimedOut') : ticketWhy(reason).why
 
 /**
+ * What leads on then. For what any run can end with, the ticket's own text speaks of a
+ * mention, and a plain one asks for an answer.
+ */
+export function failedNext(reason: string | null | undefined): string {
+  switch (reason) {
+    case 'timed_out':
+    case 'interrupted':
+      return t('webGithub.nextChangeFailed')
+    case 'run_failed':
+    case 'no_answer':
+      return t('webGithub.failedNextLog')
+    default:
+      return ticketWhy(reason).next
+  }
+}
+
+/** Said in place of a pull request while *change* names none. None is promised once it is over. */
+export function noPullText({ state }: Pick<WorkChange, 'state'>): string {
+  const over = state === 'discarded' || state === 'superseded'
+  return t(over ? 'webGithub.pullNone' : 'webGithub.pullNew')
+}
+
+/**
  * What approving does, as a name and a sentence. *ahead*: approving is still to come.
  * *held*: nothing can be approved for now, so nothing is promised; null while that is
  * not known.

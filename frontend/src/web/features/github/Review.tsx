@@ -10,8 +10,10 @@ import { useOwnerProof } from '@/lib/github/owner-proof'
 import {
   commandLine,
   duration,
+  failedNext,
   failedWhy,
   holdOf,
+  noPullText,
   offersOf,
   planText,
   publicNow,
@@ -174,7 +176,7 @@ function Standing({ change, waits, held }: { change: WorkChange; waits: boolean;
     default:
       return (
         <Notice tone="warn" icon={<CircleX />} kicker={title} title={failedWhy(reason)}>
-          <p>{t('webGithub.nextChangeFailed')}</p>
+          <p>{failedNext(reason)}</p>
         </Notice>
       )
   }
@@ -277,7 +279,7 @@ function Plan({
           </Fact>
         ) : null}
         <Fact name={t('webGithub.factPull')}>
-          {pull ? <PullLink change={change} /> : t('webGithub.pullNew')}
+          {pull ? <PullLink change={change} /> : noPullText(change)}
         </Fact>
         <Fact name={t('webGithub.factWritten')}>
           {t('webGithub.writtenIn', { run: change.attempt })}{' '}

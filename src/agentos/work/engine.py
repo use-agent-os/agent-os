@@ -11,6 +11,7 @@ clock), so the order of the steps is all this module holds:
 3. :meth:`Engine.deliver` posts the answer once: it looks for the reply's
    marker first, and right before posting whether the ticket is still open and
    the setup still holds.
+   A change the owner approved is published before that, see ``agentos.work.publish``.
 4. :meth:`Engine.recover` continues what a previous process left behind, and
    :meth:`Engine.set_aside` ends what belongs to an agent that was replaced.
 """
@@ -427,7 +428,7 @@ class Engine:
             if body:
                 if await self._store.save_answer(ticket_id, attempt, body, now_ms=self._clock()):
                     self._changed("tickets")
-                    await self._stage(ticket_id)
+                    await self.stage_reply(ticket_id)
             elif await self._store.fail_run(
                 ticket_id, attempt, result.failed or "no_answer", now_ms=self._clock()
             ):
@@ -459,7 +460,8 @@ class Engine:
         if any(await self._store.recover_interrupted(now_ms=self._clock())):
             self._changed("tickets")
 
-    async def _stage(self, ticket_id: str) -> None:
+    async def stage_reply(self, ticket_id: str) -> None:
+        """Hand the saved answer of a ticket to the outbox. The second time does nothing."""
         ticket = await self._store.ticket(ticket_id)
         if ticket is None or not ticket["answer_text"]:
             return
@@ -592,7 +594,7 @@ class Engine:
         for ticket in await self._store.replying():
             state = await self._outbox.state(delivery_id(ticket["ticket_id"], ticket["attempt"]))
             if state is None:
-                await self._stage(ticket["ticket_id"])
+                await self.stage_reply(ticket["ticket_id"])
             elif state[0] == "dropped":
                 await self.reply_dropped(
                     ticket["ticket_id"], ticket["attempt"], state[1] or "reply_not_sent"

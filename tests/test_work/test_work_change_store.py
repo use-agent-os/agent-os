@@ -703,6 +703,127 @@ async def test_a_change_nobody_approved_is_never_marked_as_pushed(desk: Desk, st
     assert (await changes.start_point("t1"))[1] is None
 
 
+LATE = {"pull_number": 31, "pull_url": "https://github.invalid/acme/site/pull/31", "now_ms": 90}
+
+
+@pytest.mark.parametrize("state", ["ready", "approved", "published", "failed", "writing"])
+async def test_a_pull_request_is_never_written_into_what_an_approval_covers(
+    desk: Desk, state: str
+) -> None:
+    """Its number is among that: the approval would be void, or the change never approved."""
+    changes = await desk.to(state)
+    before = await changes.get("t1")
+    assert not await changes.note_pull("t1", 1, **LATE)
+    assert await changes.get("t1") == before
+    if state in ("ready", "approved"):
+        assert work_change_store.approval_digest(before) == before["digest"]
+        assert await desk.approve() is (state == "ready")
+
+
+@pytest.mark.parametrize("over", ["stopped", "replaced", "never approved"])
+async def test_a_draft_that_a_stop_overtook_is_on_record(desk: Desk, over: str) -> None:
+    changes = await desk.to("ready" if over == "never approved" else "approved")
+    if over == "replaced":
+        await desk.say("@helper-bot change: and the host")
+        await changes.refuse_publish("t1", 1, "publish_not_done", now_ms=70)
+    else:
+        await desk.store.stop("t1", by="operator", now_ms=70)
+    before = await changes.get("t1")
+    noted = over != "never approved"
+    assert await changes.note_pull("t1", 1, **LATE) is noted
+    link = {"pull_number": 31, "pull_url": LATE["pull_url"], "updated_at_ms": 90} if noted else {}
+    assert await changes.get("t1") == before | link
+    assert not await changes.note_pull("t1", 1, **{**LATE, "pull_number": 32})
+    assert await changes.get("t1") == before | link
+
+
+async def test_a_first_version_is_shown_with_no_pull_request(desk: Desk) -> None:
+    changes = await desk.to("ready")
+    row = await changes.get("t1")
+    assert (row["pull_number"], row["pull_url"]) == (None, None)
+    assert row["digest"] == work_change_store.approval_digest({**row, "repo": "acme/site"})
+
+
+async def test_a_ticket_without_any_change_has_none_to_finish(desk: Desk) -> None:
+    await desk.say("@helper-bot where is the port?")
+    before = await desk.store.ticket("t1")
+    assert await desk.changes.ready("t1", 1, PREPARED, now_ms=30) is None
+    assert await desk.changes.ready("t2", 1, PREPARED, now_ms=30) is None
+    assert await desk.store.ticket("t1") == before and await desk.changes.get("t1") is None
+
+
+@pytest.mark.parametrize("became", ["discarded", "superseded"])
+async def test_a_version_is_shown_with_the_draft_that_is_there(desk: Desk, became: str) -> None:
+    """Never heard of while version 1 was published, and found before version 2 was made."""
+    changes = await desk.to("approved")
+    await changes.refuse_publish("t1", 1, "publish_not_done", now_ms=70)
+    if became == "discarded":
+        await changes.discard("t1", 1, now_ms=71)
+        await desk.say()
+    else:
+        await changes.revise("t1", 1, "shorter", now_ms=71)
+    assert await changes.note_pull("t1", 1, **LATE)
+    await desk.write(2)
+    row = await changes.get("t1")
+    assert (row["pull_number"], row["pull_url"]) == (31, LATE["pull_url"])
+    # It is among what is approved.
+    assert row["digest"] == work_change_store.approval_digest(row)
+    assert row["digest"] != work_change_store.approval_digest({**row, "pull_number": None})
+    assert await desk.approve(2)
+
+
+async def test_the_newest_one_counts_where_a_ticket_has_two(desk: Desk) -> None:
+    changes = desk.changes
+    await desk.say()
+    for attempt in (1, 2):
+        await desk.write(attempt)
+        await desk.push(attempt, refused=True)
+        await changes.revise("t1", attempt, "shorter", now_ms=75)
+    for attempt, number in ((1, 31), (2, 32)):
+        link = f"https://github.invalid/acme/site/pull/{number}"
+        assert await changes.note_pull("t1", attempt, pull_number=number, pull_url=link, now_ms=90)
+    await desk.write(3)
+    row = await changes.get("t1")
+    # The address is of the same one.
+    assert (row["pull_number"], row["pull_url"]) == (32, link)
+
+
+@pytest.mark.parametrize("ended", ["discarded", "sent back", "failed"])
+async def test_the_pull_request_stays_the_tickets_whatever_became_of_an_update(
+    desk: Desk, ended: str
+) -> None:
+    await desk.say()
+    await desk.write(1)
+    await desk.push(1)
+    await desk.say()
+    if ended == "failed":
+        await desk.claim()
+        await desk.store.fail_run("t1", 2, "timed_out", now_ms=75)
+        await desk.say()
+    else:
+        await desk.write(2)
+        if ended == "discarded":
+            await desk.changes.discard("t1", 2, now_ms=80)
+            await desk.say()
+        else:
+            await desk.changes.revise("t1", 2, "shorter", now_ms=80)
+    await desk.write(3)
+    row = await desk.changes.get("t1")
+    assert (row["attempt"], row["pull_number"], row["pull_url"]) == (3, *PULL.values())
+
+
+async def test_the_number_a_later_version_was_shown_with_stays(desk: Desk) -> None:
+    changes = await desk.to("published")
+    done = {"body": "link", "url": "u", "posted_at_ms": 72}
+    await desk.store.record_reply("t1", 1, **done, now_ms=72)
+    await desk.say()
+    await desk.write(2)
+    assert await desk.approve(2)
+    await desk.store.stop("t1", by="operator", now_ms=80)
+    assert not await changes.note_pull("t1", 2, **LATE)
+    assert (await changes.get("t1", 2))["pull_number"] == PULL["pull_number"]
+
+
 @pytest.mark.parametrize("meanwhile", [None, "@helper-bot change: and the host"])
 async def test_a_change_that_cannot_be_published_needs_a_new_approval(
     desk: Desk, meanwhile: str | None
