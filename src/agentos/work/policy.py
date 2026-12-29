@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
+from agentos.work.change import CODE, asks_for_change
 from agentos.work.model import (
     ACCEPT_OBSERVE,
     ACCEPTED,
@@ -72,7 +73,7 @@ def _without_comments(text: str) -> str:
     return " ".join(out)
 
 
-def _without_code_tags(text: str) -> str:
+def _without_code_tags(text: str, gap: str) -> str:
     out: list[str] = []
     lowered = text.lower()
     at = 0
@@ -82,13 +83,13 @@ def _without_code_tags(text: str) -> str:
         out.append(text[at : tag.start()])
         end = lowered.find(f"</{tag[1].lower()}", tag.end())
         if end < 0:
-            return " ".join(out)
+            return gap.join(out)
         at = end
     out.append(text[at:])
-    return " ".join(out)
+    return gap.join(out)
 
 
-def _without_code_spans(text: str) -> str:
+def _without_code_spans(text: str, gap: str) -> str:
     """*text* less its inline code: from a run of backticks to the next equal run."""
     runs = [(run.start(), run.end()) for run in _BACKTICKS.finditer(text)]
     later: dict[int, list[int]] = {}
@@ -108,13 +109,16 @@ def _without_code_spans(text: str) -> str:
             at = runs[index][1]
         index += 1
     out.append(text[at:])
-    return " ".join(out)
+    return gap.join(out)
 
 
-def own_text(text: str) -> str:
-    """What the author wrote themselves and a reader sees as prose."""
+def own_text(text: str, *, gap: str = " ") -> str:
+    """What the author wrote themselves and a reader sees as prose.
+
+    *gap* stands where code was taken out of a line.
+    """
     prose = "\n".join(_own_lines(text))
-    return _without_code_spans(_without_code_tags(_without_comments(prose)))
+    return _without_code_spans(_without_code_tags(_without_comments(prose), gap), gap)
 
 
 @lru_cache(maxsize=8)
@@ -132,7 +136,12 @@ def mentions(text: str, login: str) -> bool:
 
 
 def decide(
-    comment: Comment, policy: Policy, *, ticket_open: bool, accepted_last_day: int = 0
+    comment: Comment,
+    policy: Policy,
+    *,
+    ticket_open: bool,
+    accepted_last_day: int = 0,
+    changes_last_day: int = 0,
 ) -> Decision:
     """The one decision on *comment*: by account id, never by a name in the text."""
     if comment.actor_id is not None and comment.actor_id == policy.account_id:
@@ -153,8 +162,19 @@ def decide(
             return Decision(REFUSED, "edited_by_other", mentioned)
         return Decision(IGNORED, "edited_by_other")
     if mentioned:
+        change = policy.change
+        if change and not asks_for_change(own_text(comment.text, gap=CODE), policy.account_login):
+            change = None
+        if change and comment.actor_id not in change.allowed_ids:
+            return Decision(REFUSED, "change_not_allowed", mentioned)
+        if change and comment.is_pull:
+            return Decision(REFUSED, "change_in_pull_request", mentioned)
         if accepted_last_day >= policy.max_per_day:
             return Decision(REFUSED, "daily_limit", mentioned)
+        if change and changes_last_day >= change.max_per_day:
+            return Decision(REFUSED, "change_daily_limit", mentioned)
+        if change:
+            return Decision(JOINED if ticket_open else ACCEPTED, "change_request", mentioned)
         if ticket_open:
             return Decision(JOINED, "follow_up", mentioned)
         return Decision(ACCEPTED, "direct_mention", mentioned)

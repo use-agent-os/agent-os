@@ -72,6 +72,14 @@ class Comment:
 
 
 @dataclass(frozen=True, slots=True)
+class ChangePolicy:
+    """Who may ask for a change of the code, and how often in any 24 hours."""
+
+    allowed_ids: frozenset[int] = field(default_factory=frozenset)
+    max_per_day: int = 5
+
+
+@dataclass(frozen=True, slots=True)
 class Policy:
     """Who may ask, as the owner configured it when the comment was decided."""
 
@@ -80,16 +88,20 @@ class Policy:
     accept_mode: str = ACCEPT_OBSERVE
     allowed_ids: frozenset[int] = field(default_factory=frozenset)
     max_per_day: int = 20
+    #: ``None`` while nobody can ask for a change: whoever tries asks a question then.
+    change: ChangePolicy | None = None
 
     @property
     def version(self) -> str:
         """A short name for exactly this policy, kept with every decision."""
-        parts = {
+        parts: dict[str, Any] = {
             "account": self.account_id,
             "accept_mode": self.accept_mode,
             "allowed": sorted(self.allowed_ids),
             "max_per_day": self.max_per_day,
         }
+        if self.change is not None:
+            parts["change"] = [sorted(self.change.allowed_ids), self.change.max_per_day]
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:12]
 
 

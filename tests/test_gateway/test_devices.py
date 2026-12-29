@@ -358,8 +358,8 @@ def test_every_registered_method_is_classified_for_device_connections() -> None:
     validate_device_classes(methods)
     table = DEVICE_METHOD_CLASSES["device"]
     assert set(table) == set(methods)
-    # What releases money or a key, pairs another device, or changes what
-    # reaches the owner's system context needs a signed request.
+    # What releases money or a key, pairs another device, publishes an agent's
+    # change, or changes what reaches the owner's system context needs a signed request.
     assert {m for m, c in table.items() if c == "signed"} == {
         "devices.pair.mint",
         "learning.preferences.update",
@@ -373,6 +373,7 @@ def test_every_registered_method_is_classified_for_device_connections() -> None:
         "trading.trigger.resume",
         "wallet.export",
         "wallet.exportBatch",
+        "work.change.approve",
     }
     # The safe direction never does.
     for method in (
@@ -384,6 +385,7 @@ def test_every_registered_method_is_classified_for_device_connections() -> None:
         "trading.trigger.reject",
         "trading.bracket.stop",
         "wallet.lock",
+        "work.change.discard",
     ):
         assert table[method] == "session", method
     assert {m for m, c in table.items() if c == "refused"} == {
@@ -1111,6 +1113,7 @@ _UNSIGNED_OPERATOR_METHODS: dict[str, str] = {
     "trading.trigger.reject": _SAFE,
     "trading.trigger.stop": _SAFE,
     "wallet.lock": _SAFE,
+    "work.change.discard": _SAFE,
     "work.stop": _SAFE,
     "flows.create": _WORKSPACE,
     "flows.delete": _WORKSPACE,

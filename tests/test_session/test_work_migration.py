@@ -11,6 +11,7 @@ from unittest.mock import patch
 from agentos.persistence.migrator import apply_pending
 from agentos.session import work_tables
 from agentos.session.storage import SessionStorage
+from agentos.session.work_change_tables import WORK_CHANGE_DDL
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 V031 = "V031__github_work"
@@ -77,7 +78,7 @@ async def test_a_database_from_before_v031_upgrades_with_its_rows(tmp_path: Path
     finally:
         conn.close()
 
-    assert apply_pending(str(path), MIGRATIONS) == [V031]
+    assert apply_pending(str(path), MIGRATIONS) == [V031, "V032__github_changes"]
     conn = sqlite3.connect(path)
     try:
         migrated = _schema(conn)
@@ -104,7 +105,8 @@ async def test_a_new_database_gets_the_tables_on_connect(tmp_path: Path) -> None
     await store.close()
     conn = sqlite3.connect(path)
     try:
-        assert {" ".join(s.split()) for s in work_tables.WORK_DDL} == {
+        ddl = (*work_tables.WORK_DDL, *WORK_CHANGE_DDL)
+        assert {" ".join(s.split()) for s in ddl} == {
             sql.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)
             .replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)
             .replace("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS ", 1)

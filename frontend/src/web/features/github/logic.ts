@@ -109,8 +109,8 @@ export function paceOf(status: WorkStatusResult, answered: boolean, now: number)
 }
 
 /** The parts `work.changed` names; every part when it has no list. */
-export type Part = 'source' | 'events' | 'tickets'
-export const PARTS: readonly Part[] = ['source', 'events', 'tickets']
+export type Part = 'source' | 'events' | 'tickets' | 'changes'
+export const PARTS: readonly Part[] = ['source', 'events', 'tickets', 'changes']
 
 export function changedParts(payload: unknown): readonly Part[] {
   const reasons = (payload as { reasons?: unknown } | null)?.reasons

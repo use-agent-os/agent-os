@@ -20,9 +20,17 @@ from typing import Any
 import structlog
 
 from agentos import run_kinds
+from agentos.gateway.work_change_store import ChangeStore
 from agentos.gateway.work_store import WorkStore
 from agentos.session_messaging.outbox import Delivery, DurableOutbox, OutboxWorker
 from agentos.work import github as gh
+from agentos.work.change import (
+    CHANGES_AVAILABLE,
+    DISABLED,
+    ChangeRepository,
+    change_policy,
+    setup_reason,
+)
 from agentos.work.engine import AccountMismatchError, Engine, RunResult, Settings
 from agentos.work.model import SOURCE, TICKET_TOOLS, Row, delivery_id
 from agentos.work.prompt import ticket_message
@@ -31,7 +39,7 @@ from agentos.work.reply import final_answer, public_reply
 log = structlog.get_logger(__name__)
 
 WORK_CHANGED = "work.changed"
-CHANGE_REASONS = frozenset({"source", "events", "tickets"})
+CHANGE_REASONS = frozenset({"source", "events", "tickets", "changes"})
 KIND = "work_reply"
 
 #: One run may take this long, waiting for a free turn slot included.
@@ -390,6 +398,7 @@ class WorkService:
         clock: Callable[[], int] = _now_ms,
         which: Callable[[str], str | None] = shutil.which,
         run_timeout_s: float = RUN_TIMEOUT_S,
+        changes_available: bool = CHANGES_AVAILABLE,
     ) -> None:
         self._config = config
         self._sessions = session_manager
@@ -398,7 +407,11 @@ class WorkService:
         self._clock = clock
         self._which = which
         self._run_timeout_s = run_timeout_s
+        self._changes_available = changes_available
         self.store = WorkStore(storage)
+        self.change_store = ChangeStore(storage)
+        #: Where the lines of a change are read. ``None``: nothing has opened one.
+        self.repository: ChangeRepository | None = None
         self._changes = _Changes(broadcast)
         outbox = DurableOutbox(
             storage,
@@ -419,6 +432,7 @@ class WorkService:
             allowed_ids=frozenset(user.id for user in work.github.allowed_users),
             accept_mode=work.accept_mode,
             max_per_day=work.max_runs_per_day,
+            change=change_policy(work, available=changes_available),
         )
         if runner is None:
             folder = str(Path(work.github.gh_config_dir or "").expanduser())
@@ -467,6 +481,14 @@ class WorkService:
             return "check_failed"
         self._logged.discard("work.check_failed")
         return reason or ("safe_mode" if self._safe_mode_active() else None)
+
+    def change_hold(self) -> str | None:
+        """Why no change is written or published right now, or ``None``.
+
+        Answers go on while only this holds.
+        """
+        work = self._in_use[0]
+        return setup_reason(work, available=self._changes_available) or self.hold_reason()
 
     def _gate(self) -> str | None:
         """:meth:`hold_reason`, telling clients when it is not what it was the last time."""
@@ -638,6 +660,14 @@ class WorkService:
         except Exception:  # noqa: BLE001 - the rows stay; look again later
             self._log_once("work.post_failed")
 
+    def now_ms(self) -> int:
+        return self._clock()
+
+    def changed(self, *reasons: str) -> None:
+        """Something ``work.*`` shows was written outside the engine."""
+        for reason in reasons:
+            self._on_change(reason)
+
     def _on_change(self, reason: str) -> None:
         self._changes(reason)
         if reason == "tickets":
@@ -786,6 +816,7 @@ class WorkService:
     async def status(self) -> dict[str, Any]:
         row = await self.store.source(SOURCE) or {}
         hold = self.hold_reason()
+        held = self.change_hold()
         if hold == "disabled":
             state = "off"
         elif hold == "safe_mode":
@@ -805,10 +836,17 @@ class WorkService:
             "lastError": row.get("last_error"),
             "failures": int(row.get("failures") or 0),
             "nextPollAt": self._next_poll_ms if hold is None and self._tasks else None,
+            "change": {
+                "state": "ready" if held is None else "off" if held == DISABLED else "blocked",
+                "reason": held,
+            },
         }
 
     async def stop_ticket(self, ticket_id: str) -> tuple[Row | None, bool]:
-        return await self.engine.stop(ticket_id, by="operator")
+        ticket, stopped = await self.engine.stop(ticket_id, by="operator")
+        if stopped and await self.change_store.latest([ticket_id]):
+            self._on_change("changes")
+        return ticket, stopped
 
 
 _service: WorkService | None = None

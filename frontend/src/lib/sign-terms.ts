@@ -2167,6 +2167,42 @@ function describeOther(method: string, params: Row): SignTerms | null {
       }
       break
     }
+    case 'work.change.approve': {
+      const attempt = whole(params.attempt)
+      const { commit, approvalDigest } = params
+      if (attempt === null || attempt < 1) return null
+      if (typeof commit !== 'string' || !/^[0-9a-f]{40,64}$/.test(commit)) return null
+      if (typeof approvalDigest !== 'string' || !HEX_64.test(approvalDigest)) return null
+      for (const field of ['attempt', 'commit', 'approvalDigest']) used.add(field)
+      const change = `change ${attempt} of the GitHub ticket ${id('ticketId')}`
+      terms = {
+        reason: `publish ${change}`,
+        lines: [
+          `PUBLISH ${change}: push its commit to the agent's fork, and open or update a draft pull request.`,
+          `Commit: ${commit}`,
+          `Digest: ${approvalDigest}. It covers the commit, where it goes, every text that becomes public and how the check ended.`,
+        ],
+      }
+      break
+    }
+    case 'work.change.revise': {
+      const attempt = whole(params.attempt)
+      if (attempt === null || attempt < 1) return null
+      if (typeof params.note !== 'string' || !params.note.trim()) return null
+      for (const field of ['attempt', 'note']) used.add(field)
+      const change = `change ${attempt} of the GitHub ticket ${id('ticketId')}`
+      terms = {
+        reason: `ask the agent for another version of ${change}`,
+        lines: [
+          `Ask the agent for another version of ${change}.`,
+          // The request does not say whether it was pushed: words for both cases.
+          "Nothing more of this one is published. If its commit was pushed already, it stays public in the agent's fork.",
+          // Whole: every character can take six once it is spelled out.
+          `Your words, which start its next run: "${text(params.note, 24_000)}"`,
+        ],
+      }
+      break
+    }
     case 'wallet.unlock':
       // The password is not in the signed params (it travels beside them,
       // bound by its commitment), so an unlock has no params at all: one

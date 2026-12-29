@@ -153,6 +153,31 @@ export const webGithub = defineNamespace('webGithub', {
   errInternal: 'Reading failed inside the gateway',
   errInternalFix: 'The gateway log has the error, under work.poll_failed.',
 
+  // Why nobody can ask for a change of the code
+  changeDisabled: 'Changing code on request is turned off',
+  changeDisabledFix: 'Set it to true.',
+  changeNotAvailable: 'This release cannot change code yet',
+  changeNotAvailableFix: 'The setting has no effect. Questions are answered as before.',
+  changeNobodyAllowed: 'Nobody is allowed to ask for a change',
+  changeNobodyAllowedFix: 'List the people who may ask for one.',
+  changeUserCannotAsk: 'Somebody on the list for changes may not ask questions',
+  changeUserCannotAskFix: 'Everybody on it has to be in work.github.allowed_users too.',
+  changeCheckMissing: 'No check is set up for a change',
+  changeCheckMissingFix: 'Set it to the command that checks the repository, as a list.',
+  changeCheckPath: 'The check would read a folder it must not',
+  changeCheckPathFix:
+    'Take out protected folders, and any that is or holds your home folder or the gateway’s state.',
+  changeToolsReduced: 'Your tool policy takes a tool away that writing a change needs',
+  changeToolsReducedFix:
+    'Allow read_file, list_dir, write_file, edit_file and apply_patch for this agent.',
+  changeGitNotFound: 'Git is not installed where the gateway looks',
+  changeGitNotFoundFix: 'Install git on the gateway’s machine, on the PATH the gateway runs with.',
+  changeRepository: 'The config names another repository than the one of this ticket',
+  changeRepositoryFix:
+    'Nothing more is written or published for this ticket until the setting names its repository again. A change that is ready can still be discarded, and the ticket stopped.',
+  changeCannotConfine: 'This machine cannot close the check off from the rest of it',
+  changeCannotConfineFix: 'It needs Linux with bubblewrap (bwrap) installed and allowed to run.',
+
   // Off
   offTitle: 'Let people ask an agent on GitHub',
   offBody:
@@ -249,6 +274,22 @@ export const webGithub = defineNamespace('webGithub', {
   whyReplyThreadMoved: 'GitHub refused the reply: the thread is in another repository now',
   whyPostedAsOther: 'The reply was posted by another GitHub account',
   whyAgentChanged: 'The config names another agent now, so the gateway ended the ticket',
+  whyChangeReady: 'A change is ready for you to look at',
+  whyChangerNotAllowed:
+    'Whoever asked for the change is not on the list of people who may ask for one any more',
+  whyNoChange: 'The run changed nothing',
+  whyChangeTooLarge: 'The change is larger than your limit',
+  whyChangeNotReviewable:
+    'The change has a part that cannot be shown to you, such as a link or a binary file',
+  whyRepositoryTooLarge: 'The repository is too large for the agent to change',
+  whyFetchFailed: 'The repository could not be fetched',
+  whyBranchMoved: 'Publishing failed: somebody else changed its branch',
+  whyPullClosed: 'Publishing failed: its pull request is closed',
+  whyForkRefused: 'Publishing failed: GitHub refused the agent’s account a fork',
+  whyPublishRefused: 'Publishing failed: GitHub refused it',
+  whyPublishNotDone: 'Publishing failed: it was not done within 7 days',
+  whyChangeDiscarded: 'You discarded the change',
+  whyChangeHeld: 'Changes are held, so its run waits',
   lastTry: 'The last try failed: {why}. It is tried again',
   whyUnknown: 'It stopped for a reason this console does not know: {word}',
   whyNone: 'The gateway gave no reason',
@@ -282,6 +323,18 @@ export const webGithub = defineNamespace('webGithub', {
   nextAgentChanged:
     'A new mention by an allowed person in the thread opens a new ticket for that agent.',
   nextReplying: 'The answer is saved. Posting it is tried for up to 7 days.',
+  nextChangeReady: 'It is published only after you approve it.',
+  nextChangerNotAllowed:
+    'No run was started for it. A new request by somebody who is on that list starts one.',
+  nextChangeFailed:
+    'The run left no change to look at. A new request by an allowed person in the thread starts another one.',
+  // Only the reason is known where these two stand, not whether a commit was pushed
+  // (`publicText`): so they say what holds in both cases.
+  nextNotPublished:
+    'Your approval of the change is void: decide again. If its commit was pushed already, it stays public in the agent’s fork.',
+  nextChangeDiscarded:
+    'Nothing more of it is published. If its commit was pushed already, it stays public in the agent’s fork. A new request by an allowed person in the thread starts another run.',
+  nextChangeHeld: 'It goes on by itself once changes are not held any more.',
 
   // One ticket
   detailLabelFor: 'Details of {thread}',
@@ -319,7 +372,33 @@ export const webGithub = defineNamespace('webGithub', {
   whyEditedByOther: 'Somebody else edited the comment.',
   whyDailyLimit: 'The limit of accepted mentions in 24 hours was reached.',
   whyCommentGone: 'It was deleted before it could be read.',
+  whyChangeRequest: 'An allowed person asked for a change of the code.',
+  whyOwnerNote: 'You asked for another version of a change.',
+  whyChangeNotAllowed: 'The author may ask questions, but not for a change.',
+  whyChangeDailyLimit: 'The limit of requests for a change in 24 hours was reached.',
+  whyChangeInPull: 'A change is asked for in an issue, not in a pull request.',
   whyDecisionUnknown: 'For a reason this console does not know: {word}',
+
+  // A change of the code
+  changeWriting: 'Being written',
+  changeReady: 'Waiting for you',
+  changeApproved: 'Approved, publishing is not finished',
+  changePublished: 'Published',
+  changeDiscarded: 'Discarded',
+  changeSuperseded: 'Replaced by a newer request',
+  changeFailed: 'Not finished',
+  changeNotPublic: 'Nothing of it is public.',
+  changeMayBePublic: 'It was approved, so its commit may be public in the agent’s fork already.',
+  changePublic:
+    'Its commit is public in the agent’s fork. Discarding the change or asking for another version does not take it back.',
+  checkPassed: 'Passed',
+  checkFailed: 'Failed',
+  checkTimedOut: 'Did not end in time',
+  checkNotStarted: 'Could not be started',
+  flagAutomation: 'Changes what runs by itself, or who has to review',
+  flagAgentRules: 'Changes the rules agents follow in this repository',
+  flagExecutable: 'Can be run as a program',
+  flagHiddenText: 'Has characters that do not show or change the order of the text',
 
   // Stop
   stop: 'Stop ticket',

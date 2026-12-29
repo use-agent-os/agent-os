@@ -586,13 +586,15 @@ A paired device's connection alone does not approve anything. For the calls
 that commit money or change who is trusted, the gateway wants the request
 itself signed by the device key: minting a pairing code, approving an order,
 approving, resuming or changing a DCA mandate, approving or resuming a trigger
-or a bracket, exporting a wallet key, and turning `[auth.devices] mode` back
-to `off`. Unsigned, these are refused with `device.signature_required`.
+or a bracket, exporting a wallet key, approving a change of the code
+(`work.change.approve`, for a later release), and turning `[auth.devices] mode`
+back to `off`. Unsigned, these are refused with `device.signature_required`.
 
 A paired browser is asked for more: every trading and wallet write, every
 change to settings, secrets, agents, skills, schedules, MCP servers and
-channels, every answer to a tool approval, and unlocking a chat (see
-[Chats from a browser](#chats-from-a-browser)). Reading, chatting, and the
+channels, every answer to a tool approval, unlocking a chat (see
+[Chats from a browser](#chats-from-a-browser)), and asking for another version
+of a change of the code (`work.change.revise`). Reading, chatting, and the
 safe direction (reject, pause, stop, lock the vault or a chat, revoke a
 device) need no signature.
 

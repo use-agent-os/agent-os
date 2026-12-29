@@ -251,6 +251,15 @@ its place and tries again after a pause that grows up to 30 minutes.
 | `forbidden`, `not_found` | The account may not read the repository, or it does not exist |
 | `unreachable`, `timed_out` | No answer, or none in time |
 
+## Changing code: not available yet
+
+The config takes a `[work.change]` table, for a later release in which an
+allowed person can ask for a change of the code. In this release it has no
+effect: such a comment is answered like any other question, no file is changed
+and nothing is published. With `enabled = true` in it, `work.status` says so:
+its `change` is `blocked` with the reason `not_available`. The table is part of
+`[work]`, so changing it needs your approval and a restart like the rest.
+
 ## Limits
 
 - One repository, and only comments: not the text of a new issue, and not
