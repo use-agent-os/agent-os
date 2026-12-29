@@ -453,7 +453,7 @@ describe('Home and the GitHub tickets that need the owner', () => {
     open()
     await up()
     const link = await row(/^GitHub #5 Question 5 /)
-    expect(link).toHaveTextContent('The run was not done after 10 minutes and was cancelled')
+    expect(link).toHaveTextContent('The run was not done within its time limit and was cancelled')
     expect(link).toHaveAttribute('href', '/github?ticket=t5')
     expect(within(await region()).queryByText(/change/i)).toBeNull()
   }, 15_000)
