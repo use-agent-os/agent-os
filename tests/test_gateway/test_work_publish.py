@@ -336,6 +336,8 @@ async def test_a_stop_after_a_crash_still_learns_what_is_public(desk: Desk, at: 
     assert (await another.shown())["pushedAt"] == before["pushedAt"]
     assert (await another.delivery())["state"] == "pending"
     back()
+    if at == "note_pushed":  # anybody can open one from a public branch: that one is not ours
+        another.hub.open_pull(ALICE, f"helper-bot:{before['head']['branch']}")
     await another.settle()
     dead.cancel()
     seen = await another.shown()
