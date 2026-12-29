@@ -355,7 +355,7 @@ page, in this order:
 5. **Your decision**, last. **Go to your decision** at the top leads there.
 
 Titles, names, lines, output and texts are plain text here too, each drawn inside its
-own line and set apart as a quote.
+own line. The title, the texts and your own words are set apart as quotes.
 
 If another version replaces the one you read, it waits until you press **Show the new
 version**. The page keeps what it read while the app is not connected, and does not say

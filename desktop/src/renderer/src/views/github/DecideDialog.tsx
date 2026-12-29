@@ -99,7 +99,7 @@ export function DecideDialog({
   thread: string
   /** Why nothing can be started now. */
   held: FixText | null
-  /** Connected again, and it is not known yet whether to the change's gateway. */
+  /** The change was not read over this connection yet, or not from its own gateway. */
   checking: boolean
   /** The owner's words so far. The page keeps them while this is closed. */
   note: string

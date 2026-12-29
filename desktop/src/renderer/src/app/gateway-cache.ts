@@ -17,6 +17,9 @@ export const GITHUB_WORK_KEYS = [['github-work'], ['github-work-patch']] as cons
 /** Which gateway it is, as far as GitHub work tells: the one answer that names a repository. */
 export const GITHUB_STATUS_KEY = ['github-work', 'status'] as const
 
+/** The changes of the code: what is decided on has to be read over the present connection. */
+export const GITHUB_CHANGES_KEY = ['github-work', 'changes'] as const
+
 /**
  * Drop what the last gateway reported once there is no gateway to ask. The
  * list queries are disabled while disconnected, so they would otherwise keep

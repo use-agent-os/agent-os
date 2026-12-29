@@ -11,6 +11,7 @@ export const github = {
   'github.connecting': 'Connecting to the gateway',
   'github.tryAgain': 'Try again',
   'github.notConnected': 'Not connected',
+  'github.lastKnown': 'Last known',
   'github.offline.body': 'This page comes back by itself once the gateway answers again.',
   'github.openNeedsYou': 'Open “Needs you” in the toolbar',
   'github.copyConfig': 'Copy the example config',
@@ -35,7 +36,7 @@ export const github = {
   'github.locked.console':
     'Stop the ticket in the web console. Run this on the gateway’s machine and open the link it prints:',
   'github.locked.console.decide':
-    'Decide in the web console. Run this on the gateway’s machine and open the link it prints:',
+    'Decide in the web console, if the gateway runs with one. Run this on the gateway’s machine and open the link it prints:',
   'github.locked.pair':
     'Or pair this Mac, if the gateway is on another machine and not behind an SSH tunnel.',
   'github.locked.pairGuide': 'How to pair a Mac',

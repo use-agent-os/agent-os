@@ -8,6 +8,7 @@ import {
   OctagonPause,
   type LucideIcon,
 } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { t as tShared } from '@/i18n'
@@ -30,7 +31,7 @@ import {
   type Offer,
 } from '@/lib/github/review-logic'
 import { useDeciding, type Decision } from '@/lib/github/use-deciding'
-import { useReview } from '@/lib/github/use-review'
+import { changeKey, useReview } from '@/lib/github/use-review'
 import { useSlow } from '@/lib/github/use-slow'
 import { useWorkLive, useWorkStatus } from '@/lib/github/use-work'
 import { changeStateText, checkText, ticketWhy, type FixText } from '@/lib/github/words'
@@ -38,12 +39,13 @@ import type { WorkChange, WorkChangeChecks } from '@/lib/protocol/work_change.ge
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { useNow } from '~/lib/use-now'
-import { CommandChip, LinkButton, StateScreen, Wait } from '~/views/workspace/parts'
+import { Banner, CommandChip, LinkButton, StateScreen, Wait } from '~/views/workspace/parts'
 import { DecideDialog } from './DecideDialog'
 import { Locked } from './owner'
 import { GitHubLink, ReadError, Setting, When } from './parts'
 import { Files } from './ReviewFiles'
 import { SourceTrouble, Title, unreadableState } from './states'
+import { useReadAgain } from './use-github-sync'
 import { HadKeyboard, useGoOn } from './use-hand-over'
 
 // One change of the code, for the owner to read and decide on, in the order it is read:
@@ -414,7 +416,7 @@ function Decide({
   held: FixText | null
   /** To the gateway this is about. */
   connected: boolean
-  /** To a gateway, and it is not known yet whether to that one. */
+  /** To a gateway, and it is not known yet what it says about this. */
   checking: boolean
   /** It waits for a decision; else it can only be asked for again. */
   ready: boolean
@@ -422,7 +424,11 @@ function Decide({
 }) {
   const { unproved } = useOwnerProof()
   const id = useId()
-  if (unproved) return <Locked to="decide" />
+  if (unproved) {
+    // Whether anybody could decide now: where not, no other place helps either.
+    const { revise, discard, why } = offersOf(change, { ready, held, connected: true })
+    return revise === 'on' || discard === 'on' ? <Locked to="decide" /> : <p>{why}</p>
+  }
   const { approve, revise, discard, why } = offersOf(change, { ready, held, connected })
   /** *off*: it can still be reached, and says why nothing happens. */
   const button = (what: Decision, label: string, offer: Offer) => {
@@ -483,8 +489,10 @@ export function Review({
   /** Connected again, and it is not known yet whether to the change's gateway. */
   checking: boolean
 }) {
-  // What is on the page may be another gateway's while that is being checked.
-  const current = connected && !checking
+  // What is on the page may be another gateway's while that is being checked, and is old
+  // until the change was read again over this connection.
+  const readAgain = useReadAgain(changeKey(ticketId))
+  const current = connected && !checking && readAgain
   const late = useSlow(connected && checking)
   const visible = usePageVisible()
   const now = useNow(visible ? TICK_MS : 0)
@@ -493,6 +501,8 @@ export function Review({
   useWorkLive(visible)
   const status = useWorkStatus()
   const { query, shown: change, newer, showNewest } = useReview(ticketId)
+  const unanswered = useSlow(connected && !checking && !!change && !readAgain)
+  const queryClient = useQueryClient()
   const { ready, waits, version, onSeen, deciding, openDialog, closeDialog } = useDeciding(
     ticketId,
     change,
@@ -513,7 +523,7 @@ export function Review({
   })
   const find = (selector: string) => root.current?.querySelector<HTMLElement>(selector)
   useGoOn(!!newer && newer.state !== 'writing', () => find('[data-standing]') ?? find('h1'))
-  useGoOn(query.isError, () => find('h1'))
+  useGoOn(query.isError || unanswered, () => find('h1'))
   /** To *selector*, with what stands around it in view as well. */
   const goTo = (selector: string) => {
     const target = find(selector)
@@ -559,6 +569,20 @@ export function Review({
       <>
         {query.isError ? (
           <ReadError title={tShared('webGithub.reviewError')} query={query} />
+        ) : unanswered ? (
+          <Banner
+            tone="warn"
+            text={t('github.check.late')}
+            rest={t('github.check.late.rest.change')}
+            action={{
+              label: t('github.tryAgain'),
+              // Over the request that nobody answers.
+              onClick: () =>
+                void queryClient
+                  .cancelQueries({ queryKey: changeKey(ticketId) })
+                  .then(() => query.refetch()),
+            }}
+          />
         ) : null}
         <div role="status" className="ghr-standing" data-newer-there={newer ? true : undefined}>
           {newer ? (
@@ -609,7 +633,7 @@ export function Review({
                 change={change}
                 held={hold}
                 connected={current}
-                checking={connected && checking}
+                checking={connected && !current}
                 ready={ready}
                 onDecide={openDialog}
               />
@@ -656,7 +680,11 @@ export function Review({
               {changeStateText('ready')}
             </span>
           ) : null}
-          {connected ? null : <span className="mac-chip">{t('github.notConnected')}</span>}
+          {connected && (current || !change) ? null : (
+            <span className="mac-chip">
+              {t(connected ? 'github.lastKnown' : 'github.notConnected')}
+            </span>
+          )}
         </div>
         {/* Leads there; the decision itself is made after what it is about. */}
         {ready ? (
@@ -682,7 +710,7 @@ export function Review({
           deciding={deciding}
           thread={thread}
           held={hold}
-          checking={checking}
+          checking={!current}
           note={note}
           onNote={setNote}
           onClose={closeDialog}

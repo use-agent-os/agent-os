@@ -92,7 +92,7 @@ export function resetStores(): void {
   useConnection.setState({ state: 'connected' })
   useOperatorStanding.setState(useOperatorStanding.getInitialState(), true)
   useDeviceAccess.setState({ ...NO_DEVICE_ACCESS })
-  useGitHubGateway.setState({ epoch: 0, awaited: false, checking: false })
+  useGitHubGateway.setState({ epoch: 0, awaited: false, checking: false, hellos: 0 })
   useAttentionPanel.setState({ open: false })
   useUi.setState({ settingsOpen: false, settingsSection: 'overview' })
   standing(null)

@@ -396,11 +396,12 @@ main:has(.ghr-standing[data-newer-there]) {
   margin-block: 4px;
   background: color-mix(in srgb, var(--foreground) 4%, transparent);
 }
+/* So weak that the text of a line keeps its contrast in the palest palettes. */
 .ghr-line[data-kind='add'] {
-  background: color-mix(in srgb, var(--ok) 13%, transparent);
+  background: color-mix(in srgb, var(--ok) 7%, transparent);
 }
 .ghr-line[data-kind='del'] {
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  background: color-mix(in srgb, var(--danger) 7%, transparent);
 }
 .ghr-no,
 .ghr-sign {

@@ -342,6 +342,49 @@ describe('a gateway that is away, or another one', () => {
     expect(sent(work)).toEqual([TERMS])
   })
 
+  it('that has not said again what the change is takes no decision on what it said before', async () => {
+    const { work, rpc, dialog, confirm } = await ask()
+    // It knows the state again, and never answers for the change.
+    const real = rpc.handlers.get('work.change.get')!
+    rpc.handle('work.change.get', () => new Promise(() => {}))
+    connection(rpc, 'disconnected')
+    connection(rpc, 'connected')
+    await hello(rpc)
+    await pass(100)
+    expect(dialog).toHaveTextContent('off until the gateway has answered')
+    expect(buttons(dialog)).toEqual(['Close'])
+    await userEvent.click(inside('Close'))
+    expect(screen.getByText('Last known')).toBeVisible()
+    expect(area('plan')!.querySelector('[data-public]')).toBeNull()
+    for (const [, name] of DECISIONS)
+      expect(screen.getByRole('button', { name })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByRole('alert')).toBeNull()
+    await pass(10_500)
+    rpc.handle('work.change.get', real)
+    await userEvent.click(within(screen.getByRole('alert')).getByRole('button'))
+    await waitFor(() => expect(screen.queryByText('Last known')).toBeNull())
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('heading', { level: 1 })).toHaveFocus()
+    // And now it can be decided on, as it is the same.
+    await userEvent.click(screen.getByRole('button', { name: APPROVE }))
+    await userEvent.click(confirm())
+    expect(sent(work)).toEqual([TERMS])
+  })
+
+  it('takes a change that was read before the page was opened for old as well', async () => {
+    const { rpc } = await openChange([change()])
+    await userEvent.click(screen.getByRole('link', { name: 'Back to the ticket' }))
+    await screen.findByRole('link', { name: 'Review change for #7' })
+    connection(rpc, 'disconnected')
+    connection(rpc, 'connected')
+    await hello(rpc)
+    await pass(100)
+    rpc.handle('work.change.get', () => new Promise(() => {}))
+    await userEvent.click(screen.getByRole('link', { name: 'Review change for #7' }))
+    await screen.findByText('Last known')
+    expect(screen.getByRole('button', { name: APPROVE })).toHaveAttribute('aria-disabled', 'true')
+  })
+
   it('takes the question along when it is another one', async () => {
     const { rpc, work } = await ask()
     rpc.handle('work.status', () => status({ repo: 'other/place' }))
@@ -410,6 +453,22 @@ describe('an app that cannot prove its owner', () => {
     expect(document.querySelector('[data-decide]')).toBeNull()
   })
 
+  it('is sent nowhere when nobody could decide there either', async () => {
+    standing('unbound')
+    const held = (work: FakeChanges) =>
+      void (work.status = status({ change: { state: 'blocked', reason: 'git_not_found' } }))
+    // Nothing to discard, and nothing can be asked for.
+    const { view } = await openChange([change({ state: 'failed', approvalDigest: null })], {
+      prepare: held,
+    })
+    expect(area('decide')).toHaveTextContent('Held: Git is not installed')
+    expect(area('decide')).not.toHaveTextContent('web console')
+    view.unmount()
+    // One that waits can be discarded.
+    await openChange([change()], { prepare: held })
+    expect(area('decide')).toHaveTextContent('Decide in the web console, if the gateway runs with')
+  })
+
   it.each(DECISIONS)('learns it from the gateway when only that knew: %s', async (what) => {
     const { work, dialog, confirm } = await ask(what)
     work.rpc.handle(`work.change.${what}`, () => {
@@ -420,6 +479,24 @@ describe('an app that cannot prove its owner', () => {
     expect(dialog).toHaveAccessibleName('This app cannot decide on the change')
     expect(within(dialog).queryByRole('textbox')).toBeNull()
     expect(within(dialog).queryByRole('button', { name: confirm.name })).toBeNull()
+  })
+
+  it('is not told that nothing was decided after a try without an answer', async () => {
+    const { rpc, work, dialog, confirm } = await ask()
+    rpc.handle('work.change.approve', (params: Record<string, unknown>) => {
+      work.approve(params)
+      throw new Error('Connection closed')
+    })
+    rpc.handle('work.change.get', () => new Promise(() => {}))
+    await userEvent.click(confirm())
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('did not confirm it')
+    rpc.handle('work.change.approve', () => {
+      throw refused('work.operator_required', { via: 'unbound' })
+    })
+    await userEvent.click(confirm())
+    await waitFor(() => expect(dialog).toHaveTextContent('may have gone through'))
+    expect(dialog).toHaveAccessibleName('This app cannot decide on the change')
+    expect(dialog).not.toHaveTextContent(/nothing was (decided|sent)/i)
   })
 
   it('can connect again when an agent command ran', async () => {
