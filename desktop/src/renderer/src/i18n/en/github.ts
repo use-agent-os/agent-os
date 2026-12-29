@@ -12,7 +12,7 @@ export const github = {
   'github.tryAgain': 'Try again',
   'github.notConnected': 'Not connected',
   'github.offline.body': 'This page comes back by itself once the gateway answers again.',
-  'github.openNeedsYou': 'Open “Needs you”',
+  'github.openNeedsYou': 'Open “Needs you” in the toolbar',
   'github.copyConfig': 'Copy the example config',
   'github.configCopied': 'Example config copied',
 
@@ -23,7 +23,7 @@ export const github = {
   'github.openGatewaySettings': 'Open Settings › Gateway',
   'github.busy.title': 'An agent command was running when the app connected',
   'github.busy.body':
-    'While an agent runs a command, the gateway cannot tell a new connection from the agent’s, and it treats that connection so until it ends. Wait for the command to finish, then reconnect.',
+    'The gateway took this connection for the agent’s, as it could not tell the two apart, and refuses it until the app connects again. Wait for the command to finish, then reconnect.',
   'github.reconnect': 'Reconnect',
   'github.reconnecting': 'Reconnecting…',
 

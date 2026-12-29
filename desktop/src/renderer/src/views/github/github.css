@@ -699,6 +699,9 @@
   padding-left: 2ch;
   text-indent: -2ch;
 }
+.ghv-code__option {
+  white-space: nowrap;
+}
 .ghv-code__comment {
   color: var(--muted-foreground);
   user-select: none;
@@ -812,15 +815,25 @@ html[data-transparency='reduced'] .ghv-alert__overlay {
     -webkit-line-clamp: none;
     line-clamp: none;
   }
-  .ghv-head__glyph {
+  .ghv-head__glyph,
+  .ghv-trouble__mark {
     display: none;
   }
-  .ghv-trouble {
-    flex-direction: column;
-    gap: 6px;
+  .ghv-needs {
+    padding-inline: 10px;
   }
   .ghv-detail {
-    padding-left: 12px;
+    padding-left: 10px;
+  }
+  /* The command in it fits on one line then, and does not break inside its dashes. */
+  .ghv-locked {
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  .ghv .wsp-cmd__text {
+    padding-left: 8px;
+    font-size: 11px;
   }
   .ghv-step {
     padding-left: 0;

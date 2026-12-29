@@ -39,7 +39,16 @@ function Lines({ lines }: { lines: readonly string[] }) {
           const [, command, comment] = /^(.*?)(\s+# .*)?$/.exec(line)!
           return (
             <span key={line} className="ghv-code__line">
-              {command}
+              {/* A line may break before an option, never inside its dashes. */}
+              {command!.split(/(?<=\s)(--?\w[\w-]*)/).map((part, i) =>
+                i % 2 ? (
+                  <span key={i} className="ghv-code__option">
+                    {part}
+                  </span>
+                ) : (
+                  part
+                ),
+              )}
               {comment ? <span className="ghv-code__comment">{comment}</span> : null}
               {'\n'}
             </span>

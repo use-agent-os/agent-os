@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkEvent } from '@/lib/protocol/work.generated'
+import { ADD_AGENT, SIGN_IN } from '@/lib/github/setup-example'
 import { approvalFor, ERROR_WORDS, errorText, HOLD_WORDS, holdText } from '@/lib/github/words'
 import { coded, event, move, status, T0, ticket } from '@/test/github-work'
 import { useAttentionPanel } from '~/stores/attention'
@@ -114,7 +115,9 @@ describe('the source', () => {
     await open((work) => {
       work.status = status({ state: 'held', reason: 'safe_mode', nextPollAt: null })
     })
-    await userEvent.click(within(source()!).getByRole('button', { name: 'Open “Needs you”' }))
+    await userEvent.click(
+      within(source()!).getByRole('button', { name: 'Open “Needs you” in the toolbar' }),
+    )
     expect(useAttentionPanel.getState().open).toBe(true)
   })
 
@@ -169,8 +172,8 @@ describe('while it is off', () => {
     const comments = [...document.querySelectorAll('.ghv-code__comment')].map((c) => c.textContent)
     expect(comments).toHaveLength(3)
     for (const comment of comments) expect(comment).toMatch(/^\s+# /)
-    const line = screen.getByText(/gh api user --jq/)
-    expect(line).toHaveTextContent("gh api user --jq '{id, login}' # the account id")
+    const lines = [...document.querySelectorAll('.ghv-code__line')].map((line) => line.textContent)
+    expect(lines).toEqual([...SIGN_IN, ...ADD_AGENT].map((line) => `${line}\n`))
   })
 
   it('keeps what happened readable after it was turned off again', async () => {

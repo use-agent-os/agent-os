@@ -78,12 +78,13 @@ export function GitHubView() {
       </Whole>
     )
   }
+  // So it is while the app waits for another gateway's hello: a dialog about a ticket
+  // of the last one goes with the page.
   if (!offered) {
     const known = methods && !awaited
     return <Whole>{offline ? <Lost /> : known ? <NotOffered /> : <Connecting />}</Whole>
   }
-  // Another gateway is another page: a dialog about a ticket of the last one goes too.
-  return <Work key={epoch} connected={!offline} />
+  return <Work connected={!offline} />
 }
 
 /** A state of the whole page, in the middle of it. */
