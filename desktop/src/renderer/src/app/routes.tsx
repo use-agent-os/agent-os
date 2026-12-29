@@ -1,9 +1,15 @@
+import { lazy, Suspense } from 'react'
 import { createHashRouter, Navigate } from 'react-router'
 import { FlowEditorRoute } from '~/views/flows/FlowEditor'
 import { FlowsHome } from '~/views/flows/FlowsHome'
 import { SessionRoute } from '~/views/trading/desk/SessionRoute'
 import { TradingRedirect } from '~/views/trading/desk/TradingRedirect'
 import { AppShell } from './AppShell'
+
+// The page and what it says load when it is first opened: most windows never do.
+const GitHubView = lazy(async () => ({
+  default: (await import('~/views/github/GitHubView')).GitHubView,
+}))
 
 // Hash routing: the packaged app loads index.html from disk (file://), where
 // history-based routing has no server to fall back to.
@@ -20,6 +26,9 @@ import { AppShell } from './AppShell'
 // Image Flows are pages: `flows` lists them with the templates, `flows/:id`
 // is the node editor for one.
 //
+// GitHub work is a page too, as reading it is left and taken up again:
+// `github?ticket=<id>` opens one ticket in place.
+//
 // `#/quick-ask` is not here: it is the Quick Ask panel's own window, which
 // App renders without the router, the shell or a gateway connection.
 export const router = createHashRouter([
@@ -33,6 +42,14 @@ export const router = createHashRouter([
       { path: 'sessions/:key?', Component: SessionRoute },
       { path: 'flows', Component: FlowsHome },
       { path: 'flows/:id', Component: FlowEditorRoute },
+      {
+        path: 'github',
+        element: (
+          <Suspense fallback={null}>
+            <GitHubView />
+          </Suspense>
+        ),
+      },
       // Trading is not a page: /trading forwards into the desk session.
       { path: 'trading', Component: TradingRedirect },
     ],

@@ -53,8 +53,8 @@ export const webGithub = defineNamespace('webGithub', {
   applyRestart: 'After changing this setting, approve the edit and restart the gateway:',
   applyOnly: 'After changing this setting, approve the edit:',
   detailLabel: 'Detail',
-  unknownWord: 'The gateway gave a reason this console does not know',
-  unknownFix: 'Update the console, or look the word up in the gateway log.',
+  unknownWord: 'The gateway gave a reason this version does not know',
+  unknownFix: 'Update to a newer version, or look the word up in the gateway log.',
   sourceError: 'Could not read the state of GitHub work',
 
   holdDisabled: 'GitHub work is turned off',
@@ -245,7 +245,7 @@ export const webGithub = defineNamespace('webGithub', {
   stageAnswered: 'Answered',
   stageNeedsYou: 'Needs you',
   stageStopped: 'Stopped',
-  stageUnknown: 'In a stage this console does not know: {word}',
+  stageUnknown: 'In a stage this version does not know: {word}',
 
   askedBy: 'asked by {login}',
   askedBySomeone: 'asked by an unnamed account',
@@ -291,7 +291,7 @@ export const webGithub = defineNamespace('webGithub', {
   whyChangeDiscarded: 'You discarded the change',
   whyChangeHeld: 'Changes are held, so its run waits',
   lastTry: 'The last try failed: {why}. It is tried again',
-  whyUnknown: 'It stopped for a reason this console does not know: {word}',
+  whyUnknown: 'It stopped for a reason this version does not know: {word}',
   whyNone: 'The gateway gave no reason',
   doAsk: 'Ask again in the thread to start another run.',
   doAskAllowed: 'Somebody on the list has to ask again.',
@@ -411,7 +411,7 @@ export const webGithub = defineNamespace('webGithub', {
   whyChangeNotAllowed: 'The author may ask questions, but not for a change.',
   whyChangeDailyLimit: 'The limit of requests for a change in 24 hours was reached.',
   whyChangeInPull: 'A change is asked for in an issue, not in a pull request.',
-  whyDecisionUnknown: 'For a reason this console does not know: {word}',
+  whyDecisionUnknown: 'For a reason this version does not know: {word}',
 
   // A change of the code
   changeWriting: 'Being written',
@@ -421,7 +421,7 @@ export const webGithub = defineNamespace('webGithub', {
   changeDiscarded: 'Discarded',
   changeSuperseded: 'Replaced by a newer request',
   changeFailed: 'Not finished',
-  changeUnknown: 'In a state this console does not know: {word}',
+  changeUnknown: 'In a state this version does not know: {word}',
   changeNotPublic: 'Nothing of it is public.',
   changeMayBePublic: 'It was approved, so its commit may be public in the agent’s fork already.',
   changePublic:
@@ -430,7 +430,7 @@ export const webGithub = defineNamespace('webGithub', {
   checkFailed: 'Failed',
   checkTimedOut: 'Did not end in time',
   checkNotStarted: 'Could not be started',
-  checkUnknown: 'Ended in a way this console does not know: {word}',
+  checkUnknown: 'Ended in a way this version does not know: {word}',
   flagAutomation: 'Changes what runs by itself, or who has to review',
   flagAgentRules: 'Changes the rules agents follow in this repository',
   flagExecutable: 'Can be run as a program',

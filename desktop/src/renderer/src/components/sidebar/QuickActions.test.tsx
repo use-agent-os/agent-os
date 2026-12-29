@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { FakeRpc } from '@/test/fake-rpc'
+import { providersFor } from '@/test/providers'
 import { resetWorkspacePanelForTests, useWorkspacePanel } from '~/stores/workspace-panel'
 import { QUICK_ACTIONS, QuickActions } from './QuickActions'
 
@@ -9,6 +11,7 @@ function mount() {
     <MemoryRouter>
       <QuickActions />
     </MemoryRouter>,
+    { wrapper: providersFor(new FakeRpc()).wrapper },
   )
 }
 

@@ -8,6 +8,13 @@ import { SESSIONS_QUERY_KEY } from '~/stores/sessions'
 export const GATEWAY_LIST_KEYS = [SESSIONS_QUERY_KEY] as const
 
 /**
+ * All that is read of GitHub work, by the first part of each key. Written out
+ * here, as the shared module that names them (`@/lib/github/use-work`) brings
+ * its whole catalog along, and this one loads at startup.
+ */
+export const GITHUB_WORK_KEYS = [['github-work'], ['github-work-patch']] as const
+
+/**
  * Drop what the last gateway reported once there is no gateway to ask. The
  * list queries are disabled while disconnected, so they would otherwise keep
  * drawing the old sessions until a gateway answered again.
@@ -18,5 +25,17 @@ export const GATEWAY_LIST_KEYS = [SESSIONS_QUERY_KEY] as const
 export function clearGatewayLists(queryClient: QueryClient): void {
   for (const queryKey of GATEWAY_LIST_KEYS) {
     void queryClient.resetQueries({ queryKey, exact: true })
+  }
+  clearGitHubWork(queryClient)
+}
+
+/**
+ * Drop everything that was read of GitHub work. Query by query, because
+ * `resetQueries` would read those on screen again at once: that request would
+ * wait for the next connection and be sent to a gateway that may not know it.
+ */
+export function clearGitHubWork(queryClient: QueryClient): void {
+  for (const queryKey of GITHUB_WORK_KEYS) {
+    for (const query of queryClient.getQueryCache().findAll({ queryKey })) query.reset()
   }
 }

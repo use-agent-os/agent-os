@@ -163,7 +163,7 @@ describe('the source', () => {
     work.status = status({ state: 'blocked', reason: 'moon_phase', nextPollAt: null })
     await open(work)
     expect(within(source()).getByText('moon_phase')).toBeVisible()
-    expect(source()).toHaveTextContent('a reason this console does not know')
+    expect(source()).toHaveTextContent('a reason this version does not know')
     // Not an entry of the table, though every object has it.
     expect(holdText('constructor').detail).toBe('constructor')
   })
