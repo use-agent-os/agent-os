@@ -89,6 +89,10 @@ _BATCH_MAX_STEPS = 20
 _BATCH_TIME_BUDGET_S = 90.0
 
 _MAX_DEPTH = 100
+#: The furthest one scroll goes. Far past any viewport, so the largest amount
+#: is "to the end" of an ordinary page, and still a number the engine takes.
+_MAX_SCROLL_PX = 100_000
+_SCROLL_DIRECTIONS = ("up", "down", "left", "right")
 
 #: How long an action's answer waits for a navigation it started to finish
 #: (polled every ``_SETTLE_POLL_S``). A form submit returns before the next
@@ -403,7 +407,7 @@ _STR_FIELDS = (
 _OPTIONAL_STR_FIELDS = ("prompt_text", "dialog_id")
 #: The fields whose value becomes an element of the engine's argv.
 _ARGV_FIELDS = ("url", "ref", "text", "value", "key", "condition", "expression", "selector")
-_STEP_FIELDS = frozenset({"action", *_STR_FIELDS, *_OPTIONAL_STR_FIELDS, "full", "depth"})
+_STEP_FIELDS = frozenset({"action", *_STR_FIELDS, *_OPTIONAL_STR_FIELDS, "full", "depth", "amount"})
 
 
 @dataclass(frozen=True)
@@ -426,6 +430,7 @@ class _Step:
     dialog_id: str | None = None
     full: bool = False
     depth: int = 0
+    amount: int = 0
 
     @property
     def view(self) -> _ViewKey:
@@ -465,6 +470,26 @@ def _as_depth(value: Any) -> int:
     return depth
 
 
+def _as_amount(value: Any) -> int:
+    """How many pixels a scroll goes; 0 is "not said" (the engine's own step).
+
+    The engine takes anything here and scrolls its default when it cannot read
+    it, so a value that is not a plain pixel count is refused instead.
+    """
+    if value is None or value == "":
+        return 0
+    amount: int
+    if isinstance(value, str) and value.strip().isdigit():
+        amount = int(value.strip())
+    elif isinstance(value, int) and not isinstance(value, bool):
+        amount = value
+    else:
+        raise ToolError("amount must be a whole number of pixels")
+    if not 0 <= amount <= _MAX_SCROLL_PX:
+        raise ToolError(f"amount must be between 1 and {_MAX_SCROLL_PX} pixels")
+    return amount
+
+
 def _parse_step(raw: Mapping[str, Any], allowed: frozenset[str]) -> _Step:
     """Validate one action's fields and return them typed.
 
@@ -494,8 +519,8 @@ def _parse_step(raw: Mapping[str, Any], allowed: frozenset[str]) -> _Step:
         optional[name] = value
     for name in _ARGV_FIELDS:
         _check_operand(name, values[name])
-    if values["direction"] not in ("", "up", "down"):
-        raise ToolError("direction must be up or down")
+    if values["direction"] not in ("", *_SCROLL_DIRECTIONS):
+        raise ToolError(f"direction must be one of: {', '.join(_SCROLL_DIRECTIONS)}")
     if values["dialog_action"] not in ("", "accept", "dismiss"):
         raise ToolError("dialog_action must be accept or dismiss")
     if values["tab"] and not _TAB_ID.fullmatch(values["tab"]):
@@ -517,6 +542,7 @@ def _parse_step(raw: Mapping[str, Any], allowed: frozenset[str]) -> _Step:
         dialog_id=optional["dialog_id"],
         full=_as_bool("full", raw.get("full")),
         depth=_as_depth(raw.get("depth")),
+        amount=_as_amount(raw.get("amount")),
     )
 
 
@@ -1846,6 +1872,12 @@ async def _run_step(session_key: str, step: _Step, *, view: bool = True) -> dict
             return await _do_page_action(session_key, "press", "press", [step.key], view=view)
         if action == "scroll":
             args = [step.direction or "down"]
+            if step.amount:
+                args.append(str(step.amount))
+            if step.selector:
+                # What to scroll instead of the page: a list or a pane that
+                # scrolls on its own.
+                args += ["-s", step.selector]
             return await _do_page_action(session_key, "scroll", "scroll", args, view=view)
         if action == "hover":
             return await _do_page_action(session_key, "hover", "hover", [step.ref], view=view)
@@ -2073,11 +2105,15 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
         },
         "value": {"type": "string", "description": "select: option value."},
         "key": {"type": "string", "description": "press: key, e.g. Enter."},
-        "direction": {"type": "string", "enum": ["up", "down"]},
+        "direction": {"type": "string", "enum": list(_SCROLL_DIRECTIONS)},
+        "amount": {"type": "integer", "description": "scroll: pixels (default 300)."},
         "condition": {"type": "string", "description": "wait: selector or ref to appear, or ms."},
         "expression": {"type": "string", "description": "eval: JavaScript expression."},
         "full": {"type": "boolean", "description": "snapshot: whole tree with text."},
-        "selector": {"type": "string", "description": "CSS selector or ref (get_text: body)."},
+        "selector": {
+            "type": "string",
+            "description": "CSS selector or ref (get_text: body; scroll: what scrolls).",
+        },
         "depth": {"type": "integer", "description": "snapshot: max tree depth."},
         "steps": {
             "type": "array",
@@ -2114,6 +2150,7 @@ async def browser(
     depth: int = 0,
     steps: list[Any] | None = None,
     tab: str = "",
+    amount: int = 0,
 ) -> str:
     if action not in _ACTIONS:
         return _fail(f"unknown action {action!r}; valid: {', '.join(_ACTIONS)}")
@@ -2152,6 +2189,7 @@ async def browser(
                     "selector": selector,
                     "depth": depth,
                     "tab": tab,
+                    "amount": amount,
                 },
                 frozenset(_ACTIONS) - {"batch"},
             )

@@ -109,7 +109,7 @@ confirmation.
 | `hover` | `ref` | move the pointer over an element, for menus and tooltips that open on hover |
 | `wait` | one of `condition`, `text`, `url` | wait for a selector or ref to appear or a number of milliseconds (`condition`), for text to appear on the page (`text`), or for the address to match (`url`) |
 | `press` | `key` | keyboard key (Enter, Tab, …) |
-| `scroll` | `direction` | scroll the viewport |
+| `scroll` | `direction`, `amount`, `selector` (all optional) | scroll the page, or the element `selector` names: `up`, `down`, `left` or `right` (default `down`) by `amount` pixels (default 300) |
 | `back` | — | history back |
 | `forward` | — | history forward |
 | `reload` | — | load the current page again, by opening its address (see [Reloading](#reloading)) |
@@ -187,6 +187,29 @@ A wait gives up after 25 seconds, and the error says what did not happen and
 which action shows the page as it is (`snapshot`, or `url` for the address).
 In managed mode a `text` wait is refused on a private address, like a read:
 whether the page holds some text is its content.
+
+### Scrolling
+
+`scroll` with nothing else moves the page down 300 pixels. The page view lists
+every interactive element whether or not it is on screen, so scrolling is not
+how the agent reads a long page (`snapshot` and `get_text` are); it is for
+pages that load more as they are scrolled, and for lists and panes that scroll
+on their own.
+
+- `direction`: `up`, `down`, `left` or `right`.
+- `amount`: how many pixels, from 1 to 100,000. A large amount stops at the
+  end, so it is also "to the bottom".
+- `selector`: a CSS selector (or a ref) for the element to scroll instead of
+  the page, such as a chat history or a table body.
+
+```json
+{"action": "scroll", "direction": "down", "amount": 2000, "selector": "#feed"}
+```
+
+The answer is the page view after the scroll: `page: changed` with what came
+in, or `page: unchanged` when nothing new did, which is also what scrolling at
+the end answers. The engine accepts any direction or amount and silently falls
+back to its default, so the tool refuses a value it would not honour.
 
 ### Reloading
 
