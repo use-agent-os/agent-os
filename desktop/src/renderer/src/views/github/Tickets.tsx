@@ -4,9 +4,9 @@ import { Link } from 'react-router'
 import { formatNumber, t as tShared } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { Shown } from '@/lib/github/marks'
-import { rowNote, threadOf } from '@/lib/github/tickets'
+import { nextStep, rowNote, stageOf, threadOf } from '@/lib/github/tickets'
 import { useEvents } from '@/lib/github/use-work'
-import { stageGlyph, stageText } from '@/lib/github/words'
+import { stageGlyph } from '@/lib/github/words'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { StatusGlyph } from '@/views/activity/StatusGlyph'
 import { sessionPath } from '~/components/sidebar/SessionRow'
@@ -78,6 +78,7 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
   const comments = useEvents(ticket.ticketId, COMMENTS)
   const rows = comments.data?.rows
   const said = rowNote(ticket, repo)
+  const next = nextStep(ticket, repo)
   return (
     <div
       id={id}
@@ -85,7 +86,7 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
       aria-label={tShared('webGithub.detailLabelFor', { thread: threadOf(ticket, repo) })}
       className="ghv-detail"
     >
-      {said?.next ? <p className="ghv-detail__next">{said.next}</p> : null}
+      {next ? <p className="ghv-detail__next">{next}</p> : null}
       {said?.setting ? <Setting name={said.setting} /> : null}
       <h4 className="ghv-label">{tShared('webGithub.commentsTitle')}</h4>
       {comments.isError ? (
@@ -157,9 +158,7 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
             </p>
           ) : null}
           <div className="ghv-meta">
-            {needsYou || said?.stage ? null : (
-              <span className="ghv-stage">{stageText(ticket.stage)}</span>
-            )}
+            {needsYou || said?.stage ? null : <span className="ghv-stage">{stageOf(ticket)}</span>}
             <span>
               {login ? (
                 <bdi>

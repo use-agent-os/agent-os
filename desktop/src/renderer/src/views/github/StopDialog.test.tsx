@@ -70,6 +70,16 @@ describe('an app the gateway takes for its owner’s', () => {
     await waitFor(() => expect(row(7)).toHaveFocus())
   })
 
+  it('speaks of the change, not of an answer, while one is published', async () => {
+    const change = { attempt: 1, state: 'approved' } as const
+    const { dialog } = await ask(
+      (work) => void (work.tickets = [ticket(7, { stage: 'replying', change })]),
+    )
+    expect(dialog).toHaveAccessibleDescription(/^Nothing more of the change is published\./)
+    expect(dialog).toHaveTextContent('What was pushed already')
+    expect(dialog).not.toHaveTextContent('saved answer')
+  })
+
   it('opens on "Keep it", so that Return stops nothing', async () => {
     const { rpc, dialog } = await ask()
     expect(within(dialog).getByRole('button', { name: 'Keep it' })).toHaveFocus()

@@ -3,7 +3,14 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkEvent } from '@/lib/protocol/work.generated'
 import { ADD_AGENT, SIGN_IN } from '@/lib/github/setup-example'
-import { approvalFor, ERROR_WORDS, errorText, HOLD_WORDS, holdText } from '@/lib/github/words'
+import {
+  approvalFor,
+  ERROR_WORDS,
+  errorText,
+  HOLD_WORDS,
+  holdText,
+  ticketWhy,
+} from '@/lib/github/words'
 import { coded, event, move, status, T0, ticket } from '@/test/github-work'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import { useAttentionPanel } from '~/stores/attention'
@@ -305,6 +312,103 @@ describe('tickets', () => {
     expect(document.querySelector('.ghv')).not.toHaveTextContent(
       /review change|cannot change code/i,
     )
+  })
+})
+
+describe('a ticket with an approved change', () => {
+  const approved = {
+    stage: 'replying',
+    change: { attempt: 1, state: 'approved' },
+    replyUrl: null,
+  } as const
+  const item = (number: number) => row(number)!.closest('li')!
+  const why = (number: number) => item(number).querySelector('.ghv-why')?.textContent ?? null
+
+  it.each([
+    ['nothing went wrong yet', null, null, null, null],
+    [
+      'the push fails',
+      'push_failed',
+      'The commit could not be pushed to GitHub',
+      'that the agent’s account may push to its fork',
+      null,
+    ],
+    [
+      'an error nobody expected',
+      'publish_error',
+      'The gateway ran into an error of its own',
+      'under turn_outbox.delivery_failed',
+      null,
+    ],
+    [
+      'the login is another one',
+      'account_mismatch',
+      'gh is signed in as a different account than the config names',
+      'Sign the agent’s account in',
+      'work.github.account_id',
+    ],
+  ])(
+    'speaks of the change and not of an answer until it is published: %s',
+    async (_name, stageReason, trouble, fix, setting) => {
+      const { work } = await open(
+        (it) => void (it.tickets = [ticket(7, { ...approved, stageReason })]),
+        '/github?ticket=t7',
+      )
+      const detail = await screen.findByRole('region', { name: 'Details of #7' })
+      expect(why(7)).toBe(
+        trouble && `Publishing the change. The last try failed: ${trouble}. It is tried again.`,
+      )
+      expect(item(7)).toHaveTextContent('Publishing the change')
+      expect(detail).toHaveTextContent('for up to 7 days after your approval')
+      if (fix) expect(detail).toHaveTextContent(fix)
+      if (setting) expect(within(detail).getByText(setting).tagName).toBe('CODE')
+      else expect(detail.querySelector('.ghv-setting')).toBeNull()
+      expect(item(7)).not.toHaveTextContent(/answer is saved|the reply/i)
+      // Published, it owes the reply like any other.
+      move(work.tickets[0]!, 'replying', { change: { attempt: 1, state: 'published' } })
+      act(() => work.change('tickets'))
+      await waitFor(() => expect(item(7)).toHaveTextContent('Posting the reply'))
+      expect(item(7)).not.toHaveTextContent('Publishing the change')
+    },
+  )
+
+  it('says that it waits while the config names another repository', async () => {
+    await open((work) => {
+      const other = { ...approved, repo: 'acme/old' }
+      // The second had no turn since the config was changed.
+      work.tickets = [ticket(7, { ...other, stageReason: 'repository_changed' }), ticket(8, other)]
+    }, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of acme/old#7' })
+    expect(why(7)).toBe('The approved change waits. The config names another repository now.')
+    expect(why(8)).toBe(why(7))
+    expect(detail).toHaveTextContent('published once this setting names its repository again')
+    expect(within(detail).getByText('work.github.repo').tagName).toBe('CODE')
+    expect(item(7)).not.toHaveTextContent(/saved|posted/)
+  })
+
+  // Written out, not taken from the table: one that is missing there would be missing here.
+  it.each([
+    'publish_branch_moved',
+    'publish_pull_closed',
+    'publish_fork_refused',
+    'publish_login_unusable',
+    'publish_refused',
+    'publish_workflow_refused',
+    'publish_not_done',
+    'publish_not_as_approved',
+    'change_public_unknown',
+  ])('says why it was refused and what helps: %s', async (stageReason) => {
+    const said = ticketWhy(stageReason)
+    await open((work) => {
+      const change = { attempt: 1, state: 'ready' } as const
+      work.tickets = [ticket(7, { stage: 'needs_you', stageReason, change, replyUrl: null })]
+    })
+    await waitFor(() => expect(area('needs')).toContainElement(row(7)))
+    expect(why(7)).toBe(`${said.why}.${said.todo ? ` ${said.todo}` : ''}`)
+    expect(why(7)).not.toMatch(/does not know|webGithub/)
+    act(() => row(7)!.click())
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    expect(within(detail).getByText(said.next)).toBeVisible()
   })
 })
 

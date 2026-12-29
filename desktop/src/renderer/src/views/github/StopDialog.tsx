@@ -113,7 +113,7 @@ export function StopDialog({
     body = <LockedHelp onLeave={onClose} />
   } else {
     title = tShared('webGithub.stopTitle', { thread })
-    const effect = stopEffect(ticket.stage)
+    const effect = stopEffect(ticket)
     body = (
       <>
         {effect ? <p>{effect}</p> : null}
