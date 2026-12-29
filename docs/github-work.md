@@ -164,7 +164,8 @@ gateway looks for it first, so an answer is not posted twice.
 
 Open **GitHub** in the [web console](web-ui.md#github) (`/github`). It shows
 what needs you, whether GitHub is being read and what to fix when it is not,
-every ticket and what was decided on each comment.
+every ticket and what was decided on each comment. The macOS app has
+[the same page](desktop-app.md#github-work).
 
 **Stop ticket** is in an opened ticket. Only you may stop one, and a browser on
 the gateway's own machine looks like any other local program until it proves

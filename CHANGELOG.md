@@ -56,6 +56,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   why each comment was accepted, refused or only noted. Stop a ticket there once
   the browser is unlocked. See
   [`docs/web-ui.md`](docs/web-ui.md#github).
+- **A GitHub page in the macOS app.** **GitHub** in the sidebar (⌘⇧G) shows what
+  the web console's page does: the tickets that need you, whether GitHub is being
+  read and what to fix when it is not, every ticket with its comments, and **Stop
+  ticket**. Where the app cannot prove that it is yours, it says why and what to
+  do. See [`docs/desktop-app.md`](docs/desktop-app.md#github-work).
 - **Browser tool: wait for text or for an address.** `wait` took a selector or
   a number of milliseconds, so after a click that loads a result or sends a
   form the agent guessed a delay or polled with `snapshot`. `wait` with `text`

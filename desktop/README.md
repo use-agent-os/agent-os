@@ -23,12 +23,14 @@ renderer, the session/chat pure logic, and the runtime honesty layer
 disabled-with-reason checks and `useUpdatePreflight`). One protocol implementation, one
 place to fix a gateway change.
 
-`@/lib/github` is ready to be shared the same way, but no view here uses it yet:
-reading GitHub work, its words, the marks for hidden characters and the rules for
-deciding on a change. Nothing in it listens for a new connection. A view that uses
-it has to read the query keys `github-work` and `github-work-patch` again after a
-reconnect, and drop them when the app changes to another gateway. The marks need
-styles of their own for the classes `gr-mark` and `gr-row`.
+`@/lib/github` is shared the same way: reading GitHub work, its words, the marks
+for hidden characters, the proof of the owner and the rules for deciding on a
+change (no view here uses those yet). `views/github` is the page on top of it.
+Nothing in the shared part listens for a new connection, so
+`views/github/use-github-sync.ts` does, for the whole app: it reads the query keys
+`github-work` and `github-work-patch` again after every `_hello`, and drops them
+when the app changes to another gateway. The marks (`gr-mark`, `gr-row`) are
+styled in `github.css`.
 
 What it does **not** take is the console's appearance. `frontend`'s
 stylesheets and the web console's own tree (`frontend/src/web`) are never
@@ -115,6 +117,10 @@ desktop/
             │                 #   `sessions.subscribe` (the tab never unsubscribes)
             ├── views/flows/  #   Image Flows: home (`/flows`, list + templates) and the
             │                 #   node editor (`/flows/:id`, @xyflow/react) over `flows.*`
+            ├── views/github/ #   GitHub work (`/github`, ⌘⇧G, lazy chunk) over `work.*`: the
+            │                 #   source, tickets, decisions, setup steps and Stop. The row
+            │                 #   and the key exist only while the gateway lists `work.status`;
+            │                 #   owner.tsx says why an app that proves nothing cannot stop
             ├── views/quick-ask/ # The Quick Ask panel (its own window, `#/quick-ask`)
             ├── views/setup/  #   first-run overlay: engine install, then the provider step
             ├── views/skills/ #   Skills panel (a layer over the window, ⌘⇧S): installed
