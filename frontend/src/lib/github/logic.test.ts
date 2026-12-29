@@ -12,7 +12,7 @@ import {
   statusDelay,
   until,
 } from './logic'
-import { status, ticket } from '@/test/web-github'
+import { status, ticket } from '@/test/github-work'
 import { ADD_AGENT, CONFIG_EXAMPLE, SIGN_IN } from './setup-example'
 
 describe('text and links from GitHub', () => {

@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
 import { describe, expect, it } from 'vitest'
-import { change, checks, PATCH, refused } from '@/test/web-change'
-import { status } from '@/test/web-github'
+import { change, checks, PATCH, refused } from '@/test/github-change'
+import { status } from '@/test/github-work'
 import { hasMarks, Shown, spelled } from './marks'
 import { parsePatch } from './patch'
 import {

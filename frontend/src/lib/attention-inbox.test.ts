@@ -5,7 +5,7 @@ import type { PendingQuestion } from './pending-questions'
 import type { RuntimeIssue } from './runtime-issues'
 import type { Approval } from '@/services/approval-monitor'
 import { makeProposal } from '@/test/setup-proposals'
-import { ticket } from '@/test/web-github'
+import { ticket } from '@/test/github-work'
 
 const approval = (
   id: string,
