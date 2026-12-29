@@ -45,6 +45,10 @@
   transform-origin: top right;
   overflow: hidden;
 }
+/* Only ever focused by the app, when what the keyboard was on is gone. */
+.attn__pop:focus {
+  outline: none;
+}
 @keyframes attn-in {
   from {
     opacity: 0;
@@ -292,6 +296,65 @@
 }
 .attn__confirm .attn__buttons {
   justify-content: flex-end;
+}
+
+/* A GitHub ticket: the row as a whole is the link to where it is dealt with. */
+.attn__item--link {
+  padding: 0;
+}
+.attn__open {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px 10px;
+  border-radius: inherit;
+}
+.attn__open:hover {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.attn__open:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.attn__number {
+  flex: none;
+  font-weight: 600;
+  color: var(--foreground);
+}
+/* A character that hides, spelled out (the shared `Shown`). */
+.attn .gr-mark {
+  margin-inline: 1px;
+  padding-inline: 3px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+
+/* What the list lacks, or may lack. */
+.attn__note {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--hairline);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+}
+.attn__note .attn__buttons,
+.attn__empty .attn__buttons {
+  align-items: center;
+  gap: 12px;
+}
+.attn__empty .attn__buttons {
+  justify-content: center;
+  margin-top: 8px;
 }
 
 /* Disabled-with-reason: the row's buttons stay, the reason is spelled out. */

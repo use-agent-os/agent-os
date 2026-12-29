@@ -9,10 +9,12 @@ import {
   type RuntimeTruth,
   type TruthAction,
 } from '@/lib/runtime-truth'
+import { useWaitingTickets } from '@/lib/waiting-tickets'
 import { useRuntimeTruth } from '@/lib/useRuntimeTruth'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { useRuntimeHost } from '~/lib/use-runtime-host'
+import { useTicketsRead } from '~/lib/use-tickets-read'
 import { useAttentionPanel } from '~/stores/attention'
 import { useGateway } from '~/stores/gateway'
 
@@ -84,6 +86,8 @@ function TruthPopover({
   const start = useGateway((s) => s.start)
   const busy = useGateway((s) => s.busy)
   const openAttention = useAttentionPanel((s) => s.setOpen)
+  const more = useWaitingTickets((s) => s.more)
+  const read = useTicketsRead()
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -130,8 +134,11 @@ function TruthPopover({
         <span>{truthFreshnessLabel(truth)}</span>
         <span>
           {truth.attentionCount > 0
-            ? t('truth.attention.some').replace('{count}', String(truth.attentionCount))
-            : t('truth.attention.none')}
+            ? t(more ? 'truth.attention.atLeast' : 'truth.attention.some').replace(
+                '{count}',
+                String(truth.attentionCount),
+              )
+            : t(read === 'answered' ? 'truth.attention.none' : 'attention.empty.unknown')}
         </span>
       </div>
       <div className="truth__pop-action">

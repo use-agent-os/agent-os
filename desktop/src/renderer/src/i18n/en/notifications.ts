@@ -8,6 +8,9 @@ export const notifications = {
   'notify.replyFailed.body': 'The turn ended with an error.',
   'notify.approval.title': 'Approval needed',
   'notify.approval.body': 'The agent is waiting for your decision.',
+  'notify.ticket.title': 'A GitHub ticket needs you',
+  'notify.tickets.title': '{count} GitHub tickets need you',
+  'notify.tickets.rest': '{names} and {count} more',
   'notify.job.title': 'Job finished',
   'notify.jobFailed.title': 'Job failed',
   'notify.job.unnamed': 'Scheduled job',
@@ -71,7 +74,8 @@ export const notifications = {
   'settings.notifications.replyFailed.help':
     'Errors and timeouts. Stops you asked for do not count.',
   'settings.notifications.approvals': 'The agent needs approval',
-  'settings.notifications.approvals.help': 'A tool call is waiting for your decision.',
+  'settings.notifications.approvals.help':
+    'A tool call or a trade waits for your decision, or a GitHub ticket needs you.',
   'settings.notifications.jobs': 'A scheduled job runs',
   'settings.notifications.jobs.help': 'Every run, only the failures, or none.',
   'settings.notifications.jobs.off': 'Never',

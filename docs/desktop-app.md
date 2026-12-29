@@ -328,8 +328,36 @@ machine: open it there, or through a tunnel on the same port. If an agent was ru
 connected, the gateway may refuse the page as a whole. Wait for the command to
 finish, then press **Reconnect**.
 
-The app does not list these tickets under **Needs you** in the toolbar yet, and it
-does not notify you about them.
+### Tickets that need you
+
+A ticket that waits for you is also in **Needs you** in the toolbar, with why, and in
+the count on its icon. A click opens it here, or its change when one is ready for
+review. The app reads this list on every connection and again when the gateway says that
+something changed, never on a timer. "Nothing needs you" is said only once the gateway
+has answered for the tickets on the connection there is now. If they could not be read,
+the list says so and offers **Try again**. The gateway lists at most 100 tickets at a
+time, the ones opened last. If it has more, the counts say "at least", and the GitHub
+page has the rest.
+
+The app notifies you once for each ticket and reason:
+
+- Only for a ticket that is new since the app knows the list. Neither a start of the app
+  nor a new connection announces what waited before. What the same gateway has new after
+  a reconnect is still told. Several new ones at once are one notification.
+- **The agent needs approval** in Settings › Notifications switches it on and off, and Do
+  not disturb and the choice for a window in front apply as for the others.
+- It says what it is first, then the repository, the number and why. The title comes
+  last, in quotes and cut: anybody can write one. With **Show details** off it says none
+  of that.
+
+The menu bar item has a row with their number. A click on it opens the page, or the
+ticket if only one waits.
+
+The app tells one gateway from another as described above, by its address, the
+repository and the agent's account. When another one answers, the list starts empty,
+notifications about the last one's tickets leave the bell, and what the new one has
+waiting is not announced. While the gateway does not say which repository it reads, the
+app takes it for another one after each new connection.
 
 ### Reading a change
 
@@ -561,7 +589,9 @@ The tray icon beside it opens **Needs you**: approvals of every kind, agent
 questions (`ask_user`), subagent and coding-agent runs that ended and
 scheduled runs that failed or were held back for quota (the gateway's
 `activity.inbox`, with **Mark read**, shared with every console), and
-runtime issues in one list, with a count on the icon. Rows use the same
+runtime issues in one list, with a count on the icon.
+[GitHub tickets that need you](#tickets-that-need-you) are in it too, each a link to
+the GitHub page. Rows use the same
 state glyphs as the Web UI (working, needs you, done, failed, idle), and a
 conversation with a pending approval or question shows the "needs you" hand
 in the sidebar. Approve, deny, pick an answer or type a reply right there; the same
@@ -618,7 +648,8 @@ Nothing here was run on macOS: the screenshot is the renderer in Chromium on Lin
 ## Notifications
 
 The app notifies you when a reply finishes or fails, when an approval is
-needed, when a scheduled job runs, and when the gateway stops on its own.
+needed, when a [GitHub ticket needs you](#tickets-that-need-you), when a scheduled job
+runs, and when the gateway stops on its own.
 While you are watching the session in question it only plays the sound. The
 toolbar bell keeps recent notifications, a Do not disturb switch (30 min,
 1 h, 3 h, until tomorrow 9:00) and a sound toggle. Settings › Notifications
@@ -732,7 +763,8 @@ when Settings closes.
   **Send a test**. It holds what happens while the window is in front
   (nothing, a banner in the app, or a system notification), Do not disturb,
   whether notifications show details, which events notify (a reply finishes,
-  a reply fails, the agent needs approval, a scheduled job runs, a swap
+  a reply fails, the agent needs approval (or a GitHub ticket needs you), a
+  scheduled job runs, a swap
   settles, the gateway stops on its own), the sound, the Dock badge and
   bounce, and a link to the macOS permission.
 - **Security** holds **Confirm with Touch ID**: Off, high-risk approvals, or

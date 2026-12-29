@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { useRpc } from '@/app/providers'
+import { useWaitingTickets } from '@/lib/waiting-tickets'
 import { useApprovals } from '@/services/approval-monitor'
 import { useConnection } from '@/stores/connection'
 import { sessionRunStatus } from '@/views/sessions/logic'
@@ -9,6 +10,7 @@ import type { NotifyTarget } from '@shared/notify'
 import { sessionPath } from '~/components/sidebar/SessionRow'
 import { t } from '~/i18n'
 import { desktopApi, isDesktop } from '~/lib/desktop-api'
+import { githubPath, ticketTarget } from '~/lib/github-needs'
 import { orderToastFinished } from '~/lib/order-toasts'
 import { useGateway } from '~/stores/gateway'
 import { useNotifyCenter, unseenCount } from '~/stores/notify-center'
@@ -334,6 +336,17 @@ function useActivation(): void {
             target.orderId ? `/trading?order=${encodeURIComponent(target.orderId)}` : '/trading',
           )
           break
+        case 'github': {
+          useUi.getState().closeSettings()
+          useUi.getState().closeJobs()
+          useUi.getState().closeSkills()
+          // The menu bar's row names none: where one ticket waits, it is that one.
+          const { tickets, more } = useWaitingTickets.getState()
+          const [only, another] = tickets
+          const one = only && !another && !more && !target.ticket
+          void navigate(githubPath(one ? ticketTarget(only) : target))
+          break
+        }
         case 'newChat':
           // The menu bar's "New chat": a fresh chat even from the desk, unlike
           // ⌘N there, with the composer asking for focus as ⌘N does (#3524).

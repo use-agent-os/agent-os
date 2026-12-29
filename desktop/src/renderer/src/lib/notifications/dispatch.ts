@@ -58,6 +58,8 @@ function targetTag(target: NotifyTarget): string {
       return target.jobId ?? 'all'
     case 'trading':
       return target.orderId ?? 'all'
+    case 'github':
+      return `github:${target.ticket ?? 'all'}`
     default:
       return target.type
   }
