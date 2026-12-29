@@ -36,12 +36,17 @@ _WORDS_TS = (
 )
 
 
-def _table(name: str) -> set[str]:
-    """The keys of one table in ``words.ts``."""
+def _table_body(name: str) -> str:
+    """What stands in one table in ``words.ts``."""
     source = _WORDS_TS.read_text(encoding="utf-8")
     match = re.search(rf"^export const {name}\b[^=]*= \{{\n(?P<body>.*?)^\}}", source, re.M | re.S)
     assert match, f"{name} not found in words.ts"
-    return set(re.findall(r"^  ([a-z_]+):", match["body"], re.M))
+    return match["body"]
+
+
+def _table(name: str) -> set[str]:
+    """The keys of one table in ``words.ts``."""
+    return set(re.findall(r"^  ([a-z_]+):", _table_body(name), re.M))
 
 
 def _nodes(source: typing.Any) -> Iterator[ast.AST]:
@@ -249,6 +254,32 @@ def test_every_word_has_a_text(
     has_text = _table(table)
     assert said - has_text == set(), f"give these a text in words.ts, {table}"
     assert has_text - said == set(), f"the gateway does not say these any more: {table}"
+
+
+#: A ticket with one of these is not shown as one that failed, on Home and in the Inbox.
+NOT_A_FAILURE = {
+    # It waits for a decision, or for somebody to look or to ask.
+    "change_ready",
+    "change_not_allowed",
+    "sender_not_allowed",
+    "posted_as_other_account",
+    # It never waits for the owner: it is over, or goes on by itself.
+    "change_discarded",
+    "change_held",
+    "change_put_back",
+    "agent_changed",
+    "repository_changed",
+}
+
+
+def test_every_reason_is_a_failure_or_named_as_none() -> None:
+    """A new word is marked with ``failed: true`` in ``TICKET_WORDS`` or listed above."""
+    entries = re.findall(r"^  ([a-z_]+): \{(.*?)\},?$", _table_body("TICKET_WORDS"), re.M | re.S)
+    marked = {word for word, entry in entries if "failed: true" in entry}
+    assert "run_failed" in marked, "the marks are not read from the table any more"
+    assert marked & NOT_A_FAILURE == set(), "marked as a failure, and named as none"
+    assert every_ticket_reason() - marked - NOT_A_FAILURE == set(), "decide what these are"
+    assert NOT_A_FAILURE - every_ticket_reason() == set(), "the gateway does not say these"
 
 
 def test_the_documented_reasons_are_the_ones_the_gateway_gives() -> None:

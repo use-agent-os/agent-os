@@ -3,9 +3,10 @@
  * list. Approvals of every namespace (from the approval monitor's store),
  * trades and automations the engine holds for the owner (trade-approvals.ts),
  * people asking to message a channel (pairing-requests.ts),
- * pending `ask_user` questions (pending-questions.ts), the gateway's unread
- * activity (activity-inbox.ts: ended subagent / coding-agent runs, failed or
- * held-back scheduled runs) and typed runtime issues (runtime-issues.ts).
+ * pending `ask_user` questions (pending-questions.ts), GitHub tickets that need
+ * the owner (waiting-tickets.ts), the gateway's unread activity
+ * (activity-inbox.ts: ended subagent / coding-agent runs, failed or held-back
+ * scheduled runs) and typed runtime issues (runtime-issues.ts).
  *
  * Pure. Items carry stable ids so a refresh never reshuffles what the
  * operator is reading, and duplicates are grouped: the same command waiting
@@ -17,12 +18,13 @@ import type { ActivityItem } from '@/lib/activity-inbox'
 import type { AskQuestion } from '@/lib/ask-questions'
 import type { PairingRequest } from '@/lib/pairing-requests'
 import type { PendingQuestion } from '@/lib/pending-questions'
+import type { WorkTicket } from '@/lib/protocol/work.generated'
 import type { IssueSeverity, RuntimeIssue } from '@/lib/runtime-issues'
 import type { SetupProposal } from '@/lib/setup-proposals-store'
 import { tradeApprovalKey, type TradeApproval } from '@/lib/trade-approvals'
 
 export type AttentionKind =
-  'approval' | 'trade' | 'setup' | 'pairing' | 'question' | 'child' | 'cron' | 'issue'
+  'approval' | 'trade' | 'setup' | 'pairing' | 'question' | 'github' | 'child' | 'cron' | 'issue'
 
 export interface AttentionMember {
   /** The member's own stable id (`approval:<ns>:<id>`, `question:<session>`, issue id). */
@@ -61,6 +63,8 @@ export interface AttentionItem {
   activity?: ActivityItem
   /** Pairing items: one sender asking to message a channel (never grouped). */
   pairing?: PairingRequest
+  /** GitHub items: one ticket that waits for the owner (never grouped). */
+  ticket?: WorkTicket
 }
 
 export interface AttentionInput {
@@ -77,6 +81,8 @@ export interface AttentionInput {
   activity?: readonly ActivityItem[]
   /** Pending channel pairing requests (`channels.pairing.list`), one item per sender. */
   pairings?: readonly PairingRequest[]
+  /** GitHub tickets that need the owner (`work.tickets`), one item per ticket. */
+  tickets?: readonly WorkTicket[]
 }
 
 /** FNV-1a, 32-bit, hex. Enough to keep ids short and stable. */
@@ -113,6 +119,9 @@ function questionsFingerprint(questions: readonly AskQuestion[]): string {
 function distinct(values: Array<string | null>): string[] {
   return [...new Set(values.filter((v): v is string => !!v))]
 }
+
+/** Whether a ticket has a change of the code that waits for the owner's decision. */
+export const hasReadyChange = (ticket: WorkTicket): boolean => ticket.change?.state === 'ready'
 
 export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
   const dismissed = new Set(input.dismissed ?? [])
@@ -241,6 +250,23 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
     })
   }
 
+  for (const ticket of input.tickets ?? []) {
+    const id = `github:${ticket.ticketId}`
+    add({
+      id,
+      kind: 'github',
+      severity: 'warn',
+      // The thread's title is anybody's text: the host marks what hides in it.
+      title: ticket.title,
+      detail: '',
+      // Not the session: the ticket is dealt with on the GitHub page.
+      members: [{ id, sessionKey: null, createdAt: ticket.updatedAt }],
+      sessions: [],
+      createdAt: ticket.updatedAt,
+      ticket,
+    })
+  }
+
   for (const item of input.activity ?? []) {
     if (item.needsInput || (item.kind !== 'child' && item.kind !== 'cron')) continue
     add({
@@ -276,8 +302,9 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
 
   // Approvals block a running agent, so they lead; then trades, which expire; then setup
   // proposals; then people waiting to be let into a channel (their request expires too); then
-  // questions; then finished work and scheduled runs; then issues, errors before warnings. Oldest
-  // first within approvals/trades/pairing/questions (the longest wait first); newest first within
+  // questions; then GitHub tickets, those with a change to review first; then finished work and
+  // scheduled runs; then issues, errors before warnings. Oldest first within
+  // approvals/trades/pairing/questions/tickets (the longest wait first); newest first within
   // finished work and runs.
   const RANK: Partial<Record<AttentionKind, number>> = {
     approval: 0,
@@ -285,11 +312,13 @@ export function buildAttentionItems(input: AttentionInput): AttentionItem[] {
     setup: 2,
     pairing: 3,
     question: 4,
-    child: 5,
-    cron: 6,
+    child: 7,
+    cron: 8,
   }
-  const rank = (item: AttentionItem): number =>
-    RANK[item.kind] ?? (item.severity === 'error' ? 7 : 8)
+  const rank = (item: AttentionItem): number => {
+    if (item.ticket) return hasReadyChange(item.ticket) ? 5 : 6
+    return RANK[item.kind] ?? (item.severity === 'error' ? 9 : 10)
+  }
   const newestFirst = (item: AttentionItem): boolean =>
     item.kind === 'child' || item.kind === 'cron'
   return order

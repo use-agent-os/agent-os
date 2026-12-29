@@ -6,10 +6,12 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  ChevronRight,
   ClipboardCheck,
   Clock,
   CloudOff,
   Copy,
+  GitPullRequest,
   Info,
   KeyRound,
   Loader2,
@@ -19,12 +21,13 @@ import {
   UserPlus,
   X,
 } from 'lucide-react'
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useState, type ComponentProps, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { useRpc } from '@/app/providers'
 import { formatNumber, getLocale, t, tPlural } from '@/i18n'
 import '@/i18n/en/webActivity'
+import '@/i18n/en/webGithub'
 import '@/i18n/en/webPagesOverview'
 import '@/i18n/en/webSetup'
 import { markActivityRead } from '@/lib/activity-sync'
@@ -37,6 +40,7 @@ import { loadMcpSignIn, startMcpSignIn } from '@/lib/mcp-sign-in'
 import type { PairingRequest } from '@/lib/pairing-requests'
 import { loadPairingRequests, resolvePairingRequest } from '@/lib/pairing-sync'
 import { usePendingQuestions } from '@/lib/pending-questions'
+import type { WorkTicket } from '@/lib/protocol/work.generated'
 import {
   useDismissedIssues,
   type IssueAction,
@@ -46,6 +50,7 @@ import {
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { useAttentionInbox } from '@/lib/useAttentionInbox'
 import { cn } from '@/lib/utils'
+import { loadWaitingTickets } from '@/lib/waiting-tickets-sync'
 import { approvalCommand, approvalMonitor, permissionSourceHint } from '@/services/approval-monitor'
 import {
   AlertDialog,
@@ -64,6 +69,14 @@ import { PageHeader } from '@/web/components/ui/page-header'
 import { StaleBadge } from '@/web/components/ui/states'
 import { useCountUp } from '@/web/components/ui/use-count-up'
 import { sendOnce } from '@/web/features/chat/send'
+import {
+  TicketName,
+  ticketLabel,
+  ticketLine,
+  ticketPath,
+  TO_TICKET,
+} from '@/web/features/github/waiting'
+import { waitingGlyph } from '@/web/features/github/words'
 import {
   IconTile,
   PAGE_CLASS,
@@ -90,7 +103,8 @@ import '@/web/styles/page-inbox.css'
 // by sending the composed answer as the session's next message; channel
 // pairing requests are approved or denied (after a confirmation) in place;
 // runtime issues carry their own actions (an MCP server waiting for a
-// sign-in offers Sign in). A resolved row folds away.
+// sign-in offers Sign in). GitHub tickets are dealt with on the GitHub page, so
+// their rows are links. A resolved row folds away.
 
 /** Platform names for the pairing channel types (product names: not translated). */
 const PAIRING_PLATFORMS: Record<string, string> = {
@@ -181,6 +195,13 @@ const GROUPS: readonly {
     tone: 'info',
   },
   {
+    kind: 'github',
+    title: () => t('webGithub.title'),
+    hint: () => t('webGithub.waitingGroupHint'),
+    icon: <GitPullRequest />,
+    tone: 'warn',
+  },
+  {
     kind: 'child',
     title: () => t('webActivity.childGroup'),
     hint: () => t('webActivity.childGroupHint'),
@@ -203,14 +224,10 @@ const GROUPS: readonly {
   },
 ]
 
-/**
- * One waiting item as a compact row: icon, title, a one-line preview and
- * when it started waiting. The row's head toggles its body, which holds the
- * decision. The body stays mounted while folded, so a half-written answer
- * survives folding.
- */
-function ItemRow({
+/** What a row shows of its item: icon, title, a one-line preview and since when it waits. */
+function RowHead({
   item,
+  title,
   icon,
   kind,
   tone,
@@ -218,11 +235,10 @@ function ItemRow({
   previewMono = false,
   titleMono = false,
   state,
-  open,
-  onToggle,
-  children,
 }: {
   item: AttentionItem
+  /** In place of the item's own title. */
+  title?: ReactNode
   icon: ReactNode
   kind: string
   tone: OverviewTone
@@ -231,10 +247,71 @@ function ItemRow({
   titleMono?: boolean
   /** The shared state glyph beside the title (views/activity/StatusGlyph.tsx). */
   state?: ActivityState
+}) {
+  return (
+    <>
+      <IconTile tone={tone}>{icon}</IconTile>
+      <span className="min-w-0 flex-1">
+        <span className="flex min-w-0 items-center gap-2">
+          {state ? (
+            <StatusGlyph
+              state={state}
+              label={activityStateLabel(state)}
+              title={activityStateLabel(state)}
+            />
+          ) : null}
+          <span
+            className={cn(
+              'truncate font-medium',
+              titleMono && 'font-mono text-[0.8125rem] tracking-tight',
+            )}
+          >
+            {title ?? item.title}
+          </span>
+          <Badge tone={tone} className="hidden shrink-0 sm:inline-flex">
+            {kind}
+          </Badge>
+          {item.sessions.length > 1 ? (
+            <Badge className="shrink-0">
+              {tPlural('webPagesOverview.inboxSeenIn', item.sessions.length)}
+            </Badge>
+          ) : null}
+        </span>
+        {preview ? (
+          <span
+            className={cn(
+              'ib-preview mt-0.5 block truncate text-small text-text-muted',
+              previewMono && 'font-mono',
+            )}
+          >
+            {preview}
+          </span>
+        ) : null}
+      </span>
+      <Since at={item.createdAt} />
+    </>
+  )
+}
+
+const ROW_HEAD =
+  'ib-row-head target flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left sm:px-5'
+
+/**
+ * One waiting item as a compact row. The row's head toggles its body, which
+ * holds the decision. The body stays mounted while folded, so a half-written
+ * answer survives folding.
+ */
+function ItemRow({
+  open,
+  onToggle,
+  children,
+  ...head
+}: ComponentProps<typeof RowHead> & {
   open: boolean
   onToggle: () => void
   children: ReactNode
 }) {
+  const { item, kind, tone } = head
   const bodyId = useId()
   return (
     <article
@@ -249,47 +326,9 @@ function ItemRow({
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={onToggle}
-        className="ib-row-head target flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left sm:px-5"
+        className={ROW_HEAD}
       >
-        <IconTile tone={tone}>{icon}</IconTile>
-        <span className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-center gap-2">
-            {state ? (
-              <StatusGlyph
-                state={state}
-                label={activityStateLabel(state)}
-                title={activityStateLabel(state)}
-              />
-            ) : null}
-            <span
-              className={cn(
-                'truncate font-medium',
-                titleMono && 'font-mono text-[0.8125rem] tracking-tight',
-              )}
-            >
-              {item.title}
-            </span>
-            <Badge tone={tone} className="hidden shrink-0 sm:inline-flex">
-              {kind}
-            </Badge>
-            {item.sessions.length > 1 ? (
-              <Badge className="shrink-0">
-                {tPlural('webPagesOverview.inboxSeenIn', item.sessions.length)}
-              </Badge>
-            ) : null}
-          </span>
-          {preview ? (
-            <span
-              className={cn(
-                'ib-preview mt-0.5 block truncate text-small text-text-muted',
-                previewMono && 'font-mono',
-              )}
-            >
-              {preview}
-            </span>
-          ) : null}
-        </span>
-        <Since at={item.createdAt} />
+        <RowHead {...head} />
         <ChevronDown aria-hidden className="ib-chevron size-4 shrink-0 text-text-muted" />
       </button>
       <div id={bodyId} className="collapsible" data-open={open}>
@@ -299,6 +338,34 @@ function ItemRow({
           </div>
         </div>
       </div>
+    </article>
+  )
+}
+
+/** A GitHub ticket: the row itself leads to where the owner deals with it. */
+function TicketItem({ item, ticket }: { item: AttentionItem; ticket: WorkTicket }) {
+  const kind = t('webGithub.title')
+  const state = waitingGlyph(ticket)
+  const tone = state === 'failed' ? 'danger' : 'warn'
+  return (
+    <article
+      aria-label={t('webPagesOverview.inboxItemLabel', { kind, title: ticketLabel(ticket) })}
+      data-kind={item.kind}
+      data-ov-tone={tone}
+      className="ib-row"
+    >
+      <Link to={ticketPath(ticket)} state={TO_TICKET} viewTransition className={ROW_HEAD}>
+        <RowHead
+          item={item}
+          title={<TicketName ticket={ticket} />}
+          icon={<GitPullRequest />}
+          kind={kind}
+          tone={tone}
+          state={state}
+          preview={ticketLine(ticket)}
+        />
+        <ChevronRight aria-hidden className="size-4 shrink-0 text-text-muted" />
+      </Link>
     </article>
   )
 }
@@ -1007,7 +1074,7 @@ function ZeroState({
 }
 
 export function InboxPage() {
-  const { items, issues } = useAttentionInbox()
+  const { items, issues, more } = useAttentionInbox()
   const rpc = useRpc()
   // A push notification opens /inbox?approval=<id>: that request is brought into view.
   const [params] = useSearchParams()
@@ -1029,7 +1096,12 @@ export function InboxPage() {
     setRechecking(true)
     try {
       refresh()
-      await Promise.all([approvalMonitor.pollNow(), loadPairingRequests(rpc), loadMcpSignIn(rpc)])
+      await Promise.all([
+        approvalMonitor.pollNow(),
+        loadPairingRequests(rpc),
+        loadMcpSignIn(rpc),
+        loadWaitingTickets(rpc),
+      ])
     } finally {
       setRechecking(false)
     }
@@ -1076,6 +1148,7 @@ export function InboxPage() {
       )
     if (item.kind === 'question')
       return <QuestionItem item={item} answer={answer} open={open} onToggle={onToggle} />
+    if (item.ticket) return <TicketItem item={item} ticket={item.ticket} />
     if (item.activity) return <ActivityRowItem item={item} open={open} onToggle={onToggle} />
     if (item.issue)
       return (
@@ -1093,7 +1166,9 @@ export function InboxPage() {
             <StaleBadge />
           ) : waiting > 0 ? (
             <Badge tone="warn" dot className="anim-fade-in">
-              {tPlural('webPagesOverview.inboxWaiting', waiting)}
+              {more
+                ? t('webPagesOverview.inboxWaitingAtLeast', { count: waiting })
+                : tPlural('webPagesOverview.inboxWaiting', waiting)}
             </Badge>
           ) : null
         }
@@ -1149,7 +1224,18 @@ export function InboxPage() {
                     >
                       {group.title()}
                       <span className="ib-count tabular-nums">
-                        <Counted value={count} />
+                        {more && group.kind === 'github' ? (
+                          <>
+                            <span className="sr-only">
+                              {t('webPagesOverview.countAtLeast', { count })}
+                            </span>
+                            <span aria-hidden>
+                              <Counted value={count} />+
+                            </span>
+                          </>
+                        ) : (
+                          <Counted value={count} />
+                        )}
                       </span>
                     </h2>
                     <p className="ml-auto hidden truncate text-small text-text-muted sm:block">
