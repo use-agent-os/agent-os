@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Groundwork for changes asked for on GitHub.** Nothing you can use yet: the
+  config takes a `[work.change]` table that has no effect in this release, and
+  `work.status` says `not_available` when it is switched on. Mentions are
+  answered as before. See
+  [`docs/github-work.md`](docs/github-work.md#changing-code-not-available-yet).
 - **Browser tool: scroll by an amount, sideways, and inside an element.**
   `scroll` moved the page 300 pixels up or down and nothing else. It now takes
   an `amount` in pixels (a large one reaches the end, for pages that load more

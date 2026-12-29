@@ -25,6 +25,7 @@ export const WORK_KEYS: Record<Part, readonly string[]> = {
   source: ['github-work', 'status'],
   events: ['github-work', 'events'],
   tickets: ['github-work', 'tickets'],
+  changes: ['github-work', 'changes'],
 }
 
 /** A coded answer (refused, not available) does not change by asking again. */
@@ -155,6 +156,7 @@ export function useWorkLive(visible: boolean): void {
       source: createEventInvalidator(queryClient, WORK_KEYS.source),
       events: createEventInvalidator(queryClient, WORK_KEYS.events),
       tickets: createEventInvalidator(queryClient, WORK_KEYS.tickets),
+      changes: createEventInvalidator(queryClient, WORK_KEYS.changes),
     }
     const off = rpc.on('work.changed', (payload: unknown) => {
       for (const part of changedParts(payload)) parts[part].notify()

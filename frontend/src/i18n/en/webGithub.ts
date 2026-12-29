@@ -153,6 +153,28 @@ export const webGithub = defineNamespace('webGithub', {
   errInternal: 'Reading failed inside the gateway',
   errInternalFix: 'The gateway log has the error, under work.poll_failed.',
 
+  // Why nobody can ask for a change of the code
+  changeDisabled: 'Changing code on request is turned off',
+  changeDisabledFix: 'Set it to true.',
+  changeNotAvailable: 'This release cannot change code yet',
+  changeNotAvailableFix: 'The setting has no effect. Questions are answered as before.',
+  changeNobodyAllowed: 'Nobody is allowed to ask for a change',
+  changeNobodyAllowedFix: 'List the people who may ask for one.',
+  changeUserCannotAsk: 'Somebody on the list for changes may not ask questions',
+  changeUserCannotAskFix: 'Everybody on it has to be in work.github.allowed_users too.',
+  changeCheckMissing: 'No check is set up for a change',
+  changeCheckMissingFix: 'Set it to the command that checks the repository, as a list.',
+  changeCheckPath: 'The check would read a folder it must not',
+  changeCheckPathFix:
+    'Take out protected folders, and any that is or holds your home folder or the gateway’s state.',
+  changeToolsReduced: 'Your tool policy takes a tool away that writing a change needs',
+  changeToolsReducedFix:
+    'Allow read_file, list_dir, write_file, edit_file and apply_patch for this agent.',
+  changeGitNotFound: 'Git is not installed where the gateway looks',
+  changeGitNotFoundFix: 'Install git on the gateway’s machine, on the PATH the gateway runs with.',
+  changeCannotConfine: 'This machine cannot close the check off from the rest of it',
+  changeCannotConfineFix: 'It needs Linux with bubblewrap (bwrap) installed and allowed to run.',
+
   // Off
   offTitle: 'Let people ask an agent on GitHub',
   offBody:
@@ -249,6 +271,22 @@ export const webGithub = defineNamespace('webGithub', {
   whyReplyThreadMoved: 'GitHub refused the reply: the thread is in another repository now',
   whyPostedAsOther: 'The reply was posted by another GitHub account',
   whyAgentChanged: 'The config names another agent now, so the gateway ended the ticket',
+  whyChangeReady: 'A change is ready for you to look at',
+  whyChangerNotAllowed:
+    'Whoever asked for the change is not on the list of people who may ask for one any more',
+  whyNoChange: 'The run changed nothing',
+  whyChangeTooLarge: 'The change is larger than your limit',
+  whyChangeNotReviewable:
+    'The change has a part that cannot be shown to you, such as a link or a binary file',
+  whyRepositoryTooLarge: 'The repository is too large for the agent to change',
+  whyFetchFailed: 'The repository could not be fetched',
+  whyBranchMoved: 'Not published: somebody else changed its branch',
+  whyPullClosed: 'Not published: its pull request is closed',
+  whyForkRefused: 'Not published: GitHub refused the agent’s account a fork',
+  whyPublishRefused: 'Not published: GitHub refused it',
+  whyPublishNotDone: 'Not published: it could not be done for 7 days',
+  whyChangeDiscarded: 'You discarded the change',
+  whyChangeHeld: 'Changes are held, so its run waits',
   lastTry: 'The last try failed: {why}. It is tried again',
   whyUnknown: 'It stopped for a reason this console does not know: {word}',
   whyNone: 'The gateway gave no reason',
@@ -282,6 +320,15 @@ export const webGithub = defineNamespace('webGithub', {
   nextAgentChanged:
     'A new mention by an allowed person in the thread opens a new ticket for that agent.',
   nextReplying: 'The answer is saved. Posting it is tried for up to 7 days.',
+  nextChangeReady: 'Nothing is published before you approve it.',
+  nextChangerNotAllowed:
+    'No run was started for it. A new request by somebody who is on that list starts one.',
+  nextChangeFailed:
+    'Nothing was published. A new request by an allowed person in the thread starts another run.',
+  nextNotPublished: 'The change is still there and your approval of it is void: decide again.',
+  nextChangeDiscarded:
+    'Nothing of it was published. A new request by an allowed person in the thread starts another run.',
+  nextChangeHeld: 'It goes on by itself once changes are not held any more.',
 
   // One ticket
   detailLabelFor: 'Details of {thread}',
@@ -319,7 +366,29 @@ export const webGithub = defineNamespace('webGithub', {
   whyEditedByOther: 'Somebody else edited the comment.',
   whyDailyLimit: 'The limit of accepted mentions in 24 hours was reached.',
   whyCommentGone: 'It was deleted before it could be read.',
+  whyChangeRequest: 'An allowed person asked for a change of the code.',
+  whyOwnerNote: 'You asked for another version of a change.',
+  whyChangeNotAllowed: 'The author may ask questions, but not for a change.',
+  whyChangeDailyLimit: 'The limit of requests for a change in 24 hours was reached.',
+  whyChangeInPull: 'A change is asked for in an issue, not in a pull request.',
   whyDecisionUnknown: 'For a reason this console does not know: {word}',
+
+  // A change of the code
+  changeWriting: 'Being written',
+  changeReady: 'Waiting for you',
+  changeApproved: 'Approved, not published yet',
+  changePublished: 'Published',
+  changeDiscarded: 'Discarded',
+  changeSuperseded: 'Replaced by a newer request',
+  changeFailed: 'Not finished',
+  checkPassed: 'Passed',
+  checkFailed: 'Failed',
+  checkTimedOut: 'Did not end in time',
+  checkNotStarted: 'Could not be started',
+  flagAutomation: 'Changes what runs by itself, or who has to review',
+  flagAgentRules: 'Changes the rules agents follow in this repository',
+  flagExecutable: 'Can be run as a program',
+  flagHiddenText: 'Has characters that do not show or change the order of the text',
 
   // Stop
   stop: 'Stop ticket',

@@ -2,6 +2,7 @@ import '@/test/web'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { t } from '@/i18n'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import { useSetupProposals } from '@/lib/setup-proposals-store'
 import type { WorkEvent, WorkTicket } from '@/lib/protocol/work.generated'
@@ -10,10 +11,14 @@ import { renderShell, resetShellState } from '@/test/web-shell'
 import { useConnection } from '@/stores/connection'
 import {
   approvalFor,
+  CHANGE_HOLD_WORDS,
+  CHANGE_STATE_WORDS,
+  CHECK_WORDS,
   DECISION_WORDS,
   decisionText,
   ERROR_WORDS,
   errorText,
+  FLAG_WORDS,
   HOLD_WORDS,
   holdText,
   REASON_WORDS,
@@ -223,6 +228,10 @@ describe('every word has a text', () => {
       ...Object.keys(TICKET_WORDS).flatMap((w) => [ticketWhy(w).why, ticketWhy(w).next]),
       ...Object.keys(DECISION_WORDS).map(decisionText),
       ...Object.keys(REASON_WORDS).map(reasonText),
+      ...Object.values(CHANGE_HOLD_WORDS).flatMap((w) => [t(w.title), t(w.fix)]),
+      ...[CHANGE_STATE_WORDS, CHECK_WORDS, FLAG_WORDS].flatMap((words) =>
+        Object.values(words).map((key) => t(key)),
+      ),
     ]
     for (const text of texts) {
       expect(text).toMatch(/^[A-Z]|^gh /)

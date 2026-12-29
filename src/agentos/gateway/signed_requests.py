@@ -758,6 +758,7 @@ _SUBJECT_KEYS = (
     ("bracket", "bracketId"),
     ("wallet", "address"),
     ("device", "deviceId"),
+    ("ticket", "ticketId"),
 )
 
 
