@@ -653,6 +653,8 @@ export const webGithub = defineNamespace('webGithub', {
   decideTooLate: 'Nothing was decided: this version does not wait for it any more. It is: {state}.',
   decideGone: 'Nothing was decided: the gateway has no such change any more.',
   decideNotSigned: 'Nothing was signed, so nothing was sent.',
+  decideUnproved:
+    'Nothing was decided: the gateway could not tell this connection from an agent’s.',
   decideSlow: 'Not confirmed yet. You can leave: the page shows where the change stands.',
   decideFailed:
     'The gateway did not confirm it: {message}. Look at the change before you try again.',

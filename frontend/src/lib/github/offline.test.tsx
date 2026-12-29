@@ -1,10 +1,10 @@
 // The browser has no network, and the gateway answers all the same: it runs on this machine.
 import { onlineManager } from '@tanstack/react-query'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
 import { change, FakeChanges } from '@/test/github-change'
-import { event, ticket } from '@/test/github-work'
+import { event, status, ticket } from '@/test/github-work'
 import { providersFor } from '@/test/providers'
 import { usePatch, useReview, useTicketWaits } from './use-review'
 import { useAllTickets } from './use-tickets'
@@ -28,4 +28,30 @@ it.each<[string, () => unknown, unknown]>([
   work.events = [event(1)]
   const { result } = renderHook(read, { wrapper: providersFor(rpc).wrapper })
   await waitFor(() => expect(result.current).toBe(expected))
+})
+
+it('a second try after a read that failed', async () => {
+  const rpc = new FakeRpc()
+  let asked = 0
+  rpc.handle('work.status', () => {
+    if (++asked === 1) throw new Error('Connection closed')
+    return status()
+  })
+  const { result } = renderHook(() => useWorkStatus(), { wrapper: providersFor(rpc).wrapper })
+  await waitFor(() => expect(result.current.data?.repo).toBe('acme/site'), { timeout: 4_000 })
+  expect(asked).toBe(2)
+})
+
+it('sends nothing for a page that was left before there was a connection', async () => {
+  const rpc = new FakeRpc()
+  rpc.handle('work.status', () => status())
+  let connect!: () => void
+  const up = new Promise<void>((done) => (connect = done))
+  rpc.waitForConnection = () => up
+  const { wrapper } = providersFor(rpc)
+  for (let i = 0; i < 5; i++) renderHook(() => useWorkStatus(), { wrapper }).unmount()
+  const last = renderHook(() => useWorkStatus(), { wrapper })
+  await act(async () => connect())
+  await waitFor(() => expect(last.result.current.data).toBeTruthy())
+  expect(rpc.callsTo('work.status')).toHaveLength(1)
 })

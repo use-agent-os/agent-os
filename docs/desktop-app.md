@@ -331,9 +331,38 @@ finish, then press **Reconnect**.
 The app does not list these tickets under **Needs you** in the toolbar yet, and it
 does not notify you about them.
 
-Changes of the code are [not available yet](github-work.md#changing-code-not-available-yet).
-A gateway on a Mac will not write any, as the check of a change needs Linux. It
-answers questions.
+### Reading a change
+
+**Not available yet:** this release makes no change of the code (see
+[GitHub work](github-work.md#changing-code-not-available-yet)), so no ticket has one
+and nothing leads to this page. A gateway on a Mac will not write any later either, as
+the check of a change needs Linux. It answers questions.
+
+A ticket with a change has **Review change**. It opens the change in place of the
+page, in this order:
+
+1. **What approving does**: the repository, the branch it goes into and the one it
+   comes from, the commit, the pull request, whether anything of it is public, and what
+   you asked for if it is your own request.
+2. **Check**: how it ended, by the gateway's own record and not by what it printed,
+   with the command and the output.
+3. **Files**: a list (one tab stop, arrow keys inside) and the changed lines of each
+   file, beside each other where the window has room. A file with more than 400 changed
+   lines starts closed. The gateway points out files that change what runs by itself or
+   the rules agents follow. If fewer or more lines came than it counted, the file says
+   so.
+4. **Texts for GitHub**: every text that would become public, word for word.
+
+Titles, names, lines, output and texts are plain text here too, each drawn inside its
+own line and set apart as a quote.
+
+If another version replaces the one you read, it waits until you press **Show the new
+version**. The page keeps what it read while the app is not connected, and does not say
+then what is public. A change belongs to one gateway: when the app goes to another one,
+the page goes back to that gateway's tickets.
+
+The app only shows a change. To decide on it, open its ticket on the
+[GitHub page of the web console](web-ui.md#reviewing-a-change).
 
 ## Workspace panel
 

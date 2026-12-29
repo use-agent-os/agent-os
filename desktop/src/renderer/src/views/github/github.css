@@ -124,6 +124,12 @@
 .ghv-link > svg {
   flex-shrink: 0;
 }
+/* What the ticket waits for, before the links that only lead away. */
+.ghv-link--strong {
+  font-weight: 500;
+  color: var(--foreground);
+  text-decoration-color: var(--border);
+}
 .ghv-older {
   align-self: flex-start;
   margin-left: -12px;
@@ -269,12 +275,13 @@
 }
 
 .ghv-trouble {
+  --tone: var(--warn);
   display: flex;
   gap: 12px;
   padding: 14px 16px;
-  border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tone) 28%, transparent);
   border-radius: var(--radius-surface);
-  background: color-mix(in srgb, var(--warn) 6%, var(--background));
+  background: color-mix(in srgb, var(--tone) 6%, var(--background));
 }
 .ghv-trouble__mark {
   display: grid;
@@ -283,8 +290,8 @@
   flex-shrink: 0;
   place-items: center;
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--warn) 13%, transparent);
-  color: var(--warn);
+  background: color-mix(in srgb, var(--tone) 13%, transparent);
+  color: var(--tone);
 }
 .ghv-trouble__body {
   display: flex;
@@ -299,7 +306,7 @@
 .ghv-trouble__kicker {
   font-size: 12px;
   font-weight: 500;
-  color: var(--warn);
+  color: var(--tone);
 }
 .ghv-trouble__title {
   font-size: 15px;

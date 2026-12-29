@@ -12,6 +12,8 @@ import { noteOperatorHello, useOperatorStanding } from '@/lib/operator-standing'
 import type { RpcState } from '@/lib/ws-rpc'
 import { useConnection } from '@/stores/connection'
 import { FakeRpc } from '@/test/fake-rpc'
+import type { WorkChange } from '@/lib/protocol/work_change.generated'
+import { FakeChanges } from '@/test/github-change'
 import { FakeWork } from '@/test/github-work'
 import { providersFor } from '@/test/providers'
 import { useAttentionPanel } from '~/stores/attention'
@@ -23,6 +25,7 @@ import { GitHubView } from './GitHubView'
 import { useGitHubGateway, useGitHubSync } from './use-github-sync'
 
 export const METHODS = ['work.status', 'work.tickets', 'work.events', 'work.stop']
+export const CHANGE_METHODS = [...METHODS, 'work.change.get', 'work.change.diff']
 
 export class GatewayRpc extends FakeRpc {
   override methods: string[] | null = METHODS
@@ -106,14 +109,20 @@ function Shell() {
   }, [pathname, search, navigate])
   return (
     <>
-      <Outlet />
+      <main>
+        <Outlet />
+      </main>
       <Toaster />
     </>
   )
 }
 
-export function mount(path = '/github', rpc = new GatewayRpc()) {
-  const work = new FakeWork(rpc)
+export function mount<W extends FakeWork = FakeWork>(
+  path = '/github',
+  rpc = new GatewayRpc(),
+  gateway = (rpc: GatewayRpc) => new FakeWork(rpc) as W,
+) {
+  const work = gateway(rpc)
   const { wrapper, queryClient } = providersFor(rpc)
   const show = () =>
     render(
@@ -128,6 +137,28 @@ export function mount(path = '/github', rpc = new GatewayRpc()) {
       { wrapper },
     )
   return { work, rpc, queryClient, show }
+}
+
+/** Mount the change of ticket 7, as *prepare* leaves it, and wait until it was read. */
+export async function openChange(
+  versions: WorkChange[],
+  {
+    path = '/github?review=t7',
+    prepare,
+  }: { path?: string; prepare?: (work: FakeChanges) => void } = {},
+) {
+  const rpc = new GatewayRpc()
+  rpc.methods = CHANGE_METHODS
+  const page = mount(path, rpc, (it) => new FakeChanges(it, ...versions))
+  prepare?.(page.work)
+  const view = page.show()
+  await screen.findByRole('heading', { level: 1 })
+  // What the change says can lead to one more read, such as whether its ticket waits.
+  for (let round = 0; round < 2; round++) {
+    await waitFor(() => expect(page.queryClient.isFetching()).toBe(0))
+    await act(async () => {})
+  }
+  return { ...page, view }
 }
 
 /** Mount, let *prepare* fill the gateway, and wait until every list answered. */

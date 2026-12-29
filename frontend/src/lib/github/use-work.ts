@@ -45,8 +45,11 @@ export function useWorkStatus() {
   return useQuery({
     ...GATEWAY_QUERY,
     queryKey: WORK_KEYS.source,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       await rpc.waitForConnection()
+      // Asked for while there was no connection, and not wanted any more: a page that
+      // comes and goes meanwhile would send one for each time.
+      signal.throwIfAborted()
       return rpc.call<WorkStatusResult>('work.status')
     },
     refetchInterval: (query) => statusDelay(query.state.data, query.state.dataUpdatedAt),

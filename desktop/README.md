@@ -25,7 +25,8 @@ place to fix a gateway change.
 
 `@/lib/github` is shared the same way: reading GitHub work, its words, the marks
 for hidden characters, the proof of the owner and the rules for deciding on a
-change (no view here uses those yet). `views/github` is the page on top of it.
+change (which this app only reads so far). `views/github` is the page on top of it, and
+`Review.tsx` there the change of one ticket (`/github?review=<ticket>`).
 Nothing in the shared part listens for a new connection, so
 `views/github/use-github-sync.ts` does, for the whole app: it reads the query keys
 `github-work` and `github-work-patch` again after every `_hello`, and drops them
@@ -33,7 +34,7 @@ when the app changes to another gateway. An address does not say which gateway i
 behind it (an SSH tunnel), so after a hello it compares the repository and the
 account of `work.status` before anything read earlier counts as current. While the
 page is closed nobody reads that, so everything is dropped then instead. The marks (`gr-mark`, `gr-row`) are
-styled in `github.css`.
+styled in `github.css`, and what a change adds to them in `review.css`.
 
 What it does **not** take is the console's appearance. `frontend`'s
 stylesheets and the web console's own tree (`frontend/src/web`) are never
@@ -121,7 +122,8 @@ desktop/
             ├── views/flows/  #   Image Flows: home (`/flows`, list + templates) and the
             │                 #   node editor (`/flows/:id`, @xyflow/react) over `flows.*`
             ├── views/github/ #   GitHub work (`/github`, ⌘⇧G, lazy chunk) over `work.*`: the
-            │                 #   source, tickets, decisions, setup steps and Stop. The row
+            │                 #   source, tickets, decisions, setup steps and Stop, and the
+            │                 #   change of a ticket (Review.tsx), to read. The row
             │                 #   and the key exist only while the gateway lists `work.status`;
             │                 #   owner.tsx says why an app that proves nothing cannot stop
             ├── views/quick-ask/ # The Quick Ask panel (its own window, `#/quick-ask`)

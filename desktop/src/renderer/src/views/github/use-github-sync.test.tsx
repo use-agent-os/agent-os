@@ -303,6 +303,50 @@ describe('another gateway at the same address, as at the end of an SSH tunnel', 
     expect(locked()).not.toHaveAttribute('aria-disabled')
   })
 
+  it('asks once more also where there was no answer yet, and keeps the keyboard', async () => {
+    const { rpc } = await open((it) => void (it.tickets = [ticket(7)]))
+    rpc.handle('work.status', () => {
+      throw coded('INTERNAL', 'the database is locked')
+    })
+    await back(rpc)
+    // The page is closed for longer than answers are kept, and the next read hangs.
+    act(() => at.go('/elsewhere'))
+    await pass(6 * 60_000)
+    rpc.handle('work.status', () => new Promise(() => {}))
+    act(() => at.go('/github'))
+    await pass(10_500)
+    const strip = screen.getByRole('alert')
+    // Nothing is shown, so nothing is said about it.
+    expect(strip).not.toHaveTextContent('What is shown')
+    rpc.handle('work.status', () => status())
+    const again = within(strip).getByRole('button', { name: 'Try again' })
+    act(() => again.focus())
+    act(() => again.click())
+    await pass()
+    expect(source()).toHaveTextContent('Reading acme/site')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'GitHub', level: 1 })).toHaveFocus()
+  })
+
+  it('takes no other answer for the one it waits for', async () => {
+    const { rpc, work } = await open((it) => void (it.tickets = [ticket(7)]), '/github?ticket=t7')
+    rpc.handle('work.status', () => new Promise(() => {}))
+    await back(rpc)
+    act(() => work.change('tickets', 'events'))
+    await pass(500)
+    expect(source()).toHaveTextContent('Last known: acme/site')
+    expect(screen.getByRole('button', { name: 'Stop ticket #7' })).toHaveAttribute('aria-disabled')
+  })
+
+  it('counts the ten seconds from the connection, not from the loss of it', async () => {
+    const { rpc } = await open((it) => void (it.tickets = [ticket(7)]))
+    rpc.handle('work.status', () => new Promise(() => {}))
+    await back(rpc)
+    connection(rpc, 'disconnected')
+    await pass(15_000)
+    expect(screen.queryByText(/has not answered since/)).toBeNull()
+  })
+
   it('keeps asking who it is when the first answer fails', async () => {
     const { rpc } = await open((it) => void (it.tickets = [ticket(7)]), '/github?ticket=t7')
     await swap(rpc, (second) => {

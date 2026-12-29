@@ -1,0 +1,499 @@
+/* One change of the code: `#/github?review=<ticket>`. Loaded with github.css, whose page
+   (.ghv), notices (.ghv-trouble), links, notes and sheet (.ghv-alert) it uses.
+
+   Laid out by the width of its own column, as the page is: the list of files stands
+   beside the lines from 860 px on, above them below that. Lines wrap; nothing scrolls
+   sideways.
+
+   Vocabulary
+     .ghr             the page
+     .ghr-standing    where the change stands, when there is more to say than "it waits"
+     .ghr-section     plan, check, files, texts, where to decide
+     .ghr-facts       names and values
+     .ghr-quote       somebody else's words: a bar and a tint over their whole length
+     .ghr-split       list of files | their lines
+     .ghr-line        one line: numbers, sign, text
+     .ghr-warning     what to look at twice */
+
+.ghr {
+  max-width: 1280px;
+}
+/* Every character as it is: `!=` is not one sign when somebody decides on it. */
+.ghr :is(code, pre),
+.ghr-lines,
+.ghr-path {
+  font-variant-ligatures: none;
+}
+/* A letter can carry a tower of accents, and a font may draw all of it. Whatever somebody
+   else wrote is drawn inside its own line and name, and nowhere else. */
+.ghr-line,
+.ghr-path,
+.ghr-title,
+.ghr-file__notes > li,
+:is(.ghr-facts, .ghr-warning, .ghr-command) code {
+  overflow: clip;
+}
+.ghr-back {
+  align-self: flex-start;
+  gap: 5px;
+  font-size: 12px;
+}
+.ghr-prose,
+.ghr-section > p {
+  max-width: 680px;
+  text-wrap: pretty;
+}
+
+/* ── Where it stands ──────────────────────────────────────────────────────── */
+
+.ghr-standing {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ghr-standing:empty {
+  display: none;
+}
+.ghv-trouble[data-tone='info'] {
+  --tone: var(--info);
+}
+.ghv-trouble[data-tone='ok'] {
+  --tone: var(--ok);
+}
+.ghv-trouble[data-tone='neutral'] {
+  --tone: var(--muted-foreground);
+}
+.ghv-trouble__title:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+/* Another version is there: said wherever the page is read, but in a column so narrow
+   that it would cover what is read. */
+@container ghv (min-width: 460px) {
+  .ghr-standing[data-newer-there] {
+    position: sticky;
+    z-index: 2;
+    top: 8px;
+  }
+  .ghr-standing[data-newer-there] > .ghv-trouble {
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--foreground) 12%, transparent);
+  }
+}
+/* What the keyboard moves to comes to a stop below it, not under it. */
+main:has(.ghr-standing[data-newer-there]) {
+  scroll-padding-top: 150px;
+}
+
+/* ── The parts ────────────────────────────────────────────────────────────── */
+
+.ghr-section {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 20px;
+  border-top: 1px solid var(--hairline);
+}
+.ghr-section__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+}
+.ghr-facts > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 12px;
+  padding-block: 2px;
+}
+.ghr-facts dt {
+  flex: 0 0 92px;
+  color: var(--muted-foreground);
+}
+.ghr-facts dd {
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+.ghr-facts .ghv-link {
+  color: var(--foreground);
+  text-decoration-color: var(--border);
+}
+:is(.ghr-facts, .ghr-warning) code {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ghr-warning {
+  display: flex;
+  gap: 8px;
+  color: var(--warn);
+}
+.ghr-warning > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.ghr-warning > :last-child {
+  min-width: 0;
+}
+
+/* Somebody else's words. Nothing in them passes for a part of the page, whatever it says:
+   the bar and the tint go along all of them, and their name stays on top. */
+.ghr-text-block {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+.ghr-text-block__name {
+  padding-block: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+[data-area='texts'] .ghr-text-block__name {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  background: var(--background);
+}
+.ghr-quote {
+  padding: 8px 14px;
+  border-left: 3px solid color-mix(in srgb, var(--foreground) 24%, transparent);
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ghr-quote > .gr-row {
+  max-width: 680px;
+}
+.ghr-title {
+  padding-block: 5px;
+}
+
+/* ── The check ────────────────────────────────────────────────────────────── */
+
+.ghr-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ghr-check > svg {
+  flex-shrink: 0;
+  color: var(--danger);
+}
+.ghr-check[data-tone='ok'] > svg {
+  color: var(--ok);
+}
+.ghr-command > code {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: bottom;
+}
+.ghr-output > summary {
+  width: fit-content;
+  border-radius: var(--radius-compact);
+  font-weight: 500;
+  cursor: default;
+}
+.ghr-output > summary:focus-visible,
+.ghr-output > pre:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.ghr-output > pre {
+  max-height: 360px;
+  margin-top: 6px;
+  padding: 9px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--foreground) 5%, var(--background));
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ── The files ────────────────────────────────────────────────────────────── */
+
+.ghr-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.ghr-list {
+  max-height: 232px;
+  margin-inline: -8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* On the first line of a name that wraps: every part is one line high. */
+.ghr-name {
+  display: flex;
+  width: 100%;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  line-height: 18px;
+  text-align: start;
+}
+.ghr-name > svg {
+  flex-shrink: 0;
+  height: 18px;
+}
+.ghr-name:hover {
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+.ghr-name:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.ghr-letter {
+  width: 10px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.ghr-letter[data-status='added'],
+.ghr-counts > [data-kind='add'] {
+  color: var(--ok);
+}
+.ghr-letter[data-status='deleted'],
+.ghr-counts > [data-kind='del'] {
+  color: var(--danger);
+}
+.ghr-letter[data-status='renamed'] {
+  color: var(--info);
+}
+.ghr-path {
+  min-width: 0;
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ghr-counts {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.ghr-flagged {
+  color: var(--warn);
+}
+
+.ghr-files {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+.ghr-file {
+  scroll-margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+.ghr-file__head {
+  border-radius: inherit;
+  background: var(--surface);
+}
+.ghr-file[data-open] > .ghr-file__head {
+  border-bottom: 1px solid var(--hairline);
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+.ghr-file__head > .ghr-name {
+  padding: 7px 12px 7px 10px;
+}
+.ghr-file__head .ghr-path {
+  font-weight: 500;
+}
+.ghr-chevron {
+  color: var(--muted-foreground);
+  transform: rotate(-90deg);
+  transition: transform 120ms ease;
+}
+.ghr-file[data-open] .ghr-chevron {
+  transform: none;
+}
+.ghr-file__notes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 12px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.ghr-file[data-open] > .ghr-file__notes {
+  border-bottom: 1px solid var(--hairline);
+}
+.ghr-file__notes > li[data-flag] {
+  display: flex;
+  gap: 6px;
+  color: var(--warn);
+}
+.ghr-file__notes svg {
+  flex-shrink: 0;
+  height: 18px;
+}
+.ghr-pad {
+  padding: 6px 12px;
+}
+.ghr-file .wsp-banner {
+  border-width: 0;
+  border-radius: 0 0 var(--radius-control) var(--radius-control);
+}
+
+/* ── The lines ────────────────────────────────────────────────────────────── */
+
+.ghr-lines {
+  padding-block: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 19px;
+}
+/* What the page says about them is no line of the file. */
+.ghr-lines > .ghr-pad {
+  font-family: var(--font-sans);
+}
+/* A line that wraps goes on further in, along a rule, so that its rest is not read as a
+   line of its own. A tab is as wide as that: it is measured from there. */
+.ghr-text,
+.ghr-output .gr-row {
+  --ghr-hang: 2;
+  padding-left: calc(var(--ghr-hang) * 1ch);
+  text-indent: calc(var(--ghr-hang) * -1ch);
+  tab-size: var(--ghr-hang);
+  background: linear-gradient(var(--border), var(--border)) no-repeat 0.5ch calc(1lh + 1px) / 1px
+    100%;
+}
+/* The numbers keep their width, the line wraps beside them. */
+.ghr-line {
+  --ghr-number: calc(max(2, var(--ghr-digits, 2)) * 1ch + 12px);
+  display: grid;
+  grid-template-columns: var(--ghr-number) 16px minmax(0, 1fr);
+  direction: ltr;
+}
+.ghr-line:is([data-kind='part'], [data-kind='about']) {
+  grid-template-columns: minmax(0, 1fr);
+  padding-inline: 12px;
+  color: var(--muted-foreground);
+}
+.ghr-line[data-kind='part'] {
+  margin-block: 4px;
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.ghr-line[data-kind='add'] {
+  background: color-mix(in srgb, var(--ok) 13%, transparent);
+}
+.ghr-line[data-kind='del'] {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.ghr-no,
+.ghr-sign {
+  user-select: none;
+  color: var(--muted-foreground);
+}
+.ghr-no {
+  padding-right: 6px;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.ghr-sign {
+  text-align: center;
+}
+[data-kind='add'] > .ghr-sign {
+  color: var(--ok);
+}
+[data-kind='del'] > .ghr-sign {
+  color: var(--danger);
+}
+.ghr-text {
+  padding-right: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+.ghr-text > .sr-only {
+  user-select: none;
+  /* Inherited, it makes a page of long files take much longer. */
+  text-indent: 0;
+}
+/* One number: the line's place in the file as it is after, or was before. */
+.ghr-no:empty,
+[data-kind='same'] > .ghr-no[data-side='old'] {
+  display: none;
+}
+
+@container ghv (min-width: 860px) {
+  .ghr-split[data-many] {
+    grid-template-columns: 288px minmax(0, 1fr);
+    gap: 20px;
+  }
+  /* The list and the name of the file that is read stay in view. */
+  .ghr-list {
+    position: sticky;
+    top: 8px;
+    max-height: calc(100vh - var(--toolbar-height) - 32px);
+    align-self: start;
+  }
+  .ghr-file__head {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+  }
+  .ghr-line {
+    grid-template-columns: var(--ghr-number) var(--ghr-number) 20px minmax(0, 1fr);
+  }
+  .ghr-no:empty,
+  [data-kind='same'] > .ghr-no[data-side='old'] {
+    display: block;
+  }
+  .ghr-text,
+  .ghr-output .gr-row {
+    --ghr-hang: 4;
+  }
+}
+/* Only one thing stands on top of the column at a time. */
+.ghr-standing[data-newer-there]
+  ~ .ghr-section
+  :is(.ghr-file__head, .ghr-list, .ghr-text-block__name) {
+  position: static;
+}
+
+/* ── The decision ─────────────────────────────────────────────────────────── */
+
+/* What needs you is the raised surface here, as on the page. */
+.ghr-section[data-area='decide'] {
+  padding: 14px 16px 16px;
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--hairline));
+  border-radius: var(--radius-surface);
+  background: var(--surface);
+}
+/* ── A narrow column, last: it overrides what stands above ────────────────── */
+
+@container ghv (max-width: 460px) {
+  .ghr-facts dt {
+    flex-basis: 100%;
+  }
+  .ghr-section[data-area='decide'] {
+    padding-inline: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ghr-chevron {
+    transition: none;
+  }
+}

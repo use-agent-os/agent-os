@@ -46,8 +46,14 @@ export const github = {
   'github.check.late': 'The gateway has not answered since the app connected again.',
   'github.check.late.rest': 'What is shown is from before, and no ticket can be stopped yet.',
 
+  'github.check.late.rest.change': 'What is shown is from before.',
+
   'github.stop.offline':
     'The app is not connected to the gateway. The ticket can be stopped once it is.',
   'github.stop.checking':
     'The app has connected again. The ticket can be stopped once the gateway has answered.',
+
+  // In place of the decision on a change
+  'github.decide.console':
+    'The app only shows a change. To decide on it, open this ticket on the GitHub page of the web console.',
 } as const
