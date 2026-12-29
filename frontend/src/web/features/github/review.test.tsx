@@ -1,7 +1,8 @@
 import '@/test/web'
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import type { WorkChange } from '@/lib/protocol/work_change.generated'
 import { useSetupProposals } from '@/lib/setup-proposals-store'
@@ -9,7 +10,7 @@ import { SignCancelled } from '@/lib/passkey-request'
 import { useSignPrompt } from '@/lib/sign-prompt'
 import { useConnection } from '@/stores/connection'
 import { change, checks, COMMIT, FakeChanges, PATCH, refused } from '@/test/web-change'
-import { event, move, status, T0 } from '@/test/web-github'
+import { event, move, status, T0, ticket } from '@/test/web-github'
 import { renderShell, resetShellState } from '@/test/web-shell'
 
 function standing(proved: boolean | null, via: string | null = 'unbound'): void {
@@ -21,6 +22,29 @@ function standing(proved: boolean | null, via: string | null = 'unbound'): void 
     linkInvalid: false,
     linkUnusable: false,
   })
+}
+
+/** The lines the window is far from: those of the files with these names. */
+let outOfView: string[] = []
+
+/** As a browser reports what comes into view, which jsdom does not lay out. */
+class Window {
+  constructor(private readonly report: (entries: { isIntersecting: boolean }[]) => void) {}
+  observe(lines: Element) {
+    const away = outOfView.some((name) => lines.getAttribute('aria-label')?.endsWith(name))
+    this.report([{ isIntersecting: !away }])
+  }
+  disconnect() {}
+}
+
+/** The styles of the page, for what only they decide. */
+const css = readFileSync('src/web/styles/page-github-review.css', 'utf8')
+/** The selectors of the rule that has *declaration*. */
+function rule(declaration: string): string {
+  const end = css.indexOf(declaration)
+  expect(end, declaration).toBeGreaterThan(0)
+  const start = Math.max(css.lastIndexOf('}', end), css.lastIndexOf('*/', end))
+  return css.slice(start + (css[start] === '}' ? 1 : 2), css.lastIndexOf('{', end)).trim()
 }
 
 const PULL = { number: 12, url: 'https://github.com/acme/site/pull/12' }
@@ -53,7 +77,10 @@ beforeEach(() => {
   resetShellState()
   standing(true)
   useSetupProposals.setState({ unlockWanted: 0 })
+  outOfView = []
+  vi.stubGlobal('IntersectionObserver', Window)
 })
+afterEach(() => void vi.unstubAllGlobals())
 
 describe('the way to the page and back', () => {
   it('leads from the ticket that has a change, and back to it', async () => {
@@ -101,12 +128,12 @@ describe('the way to the page and back', () => {
 })
 
 describe('what is read', () => {
-  it('comes in order: what happens, the texts, the check, the files, the decision', async () => {
+  it('comes in order: what happens, the check, the files, the texts, the decision', async () => {
     const work = new FakeChanges(change({ note: 'Name the port, please.' }))
     await open(work)
     expect(
       [...document.querySelectorAll('[data-area]')].map((el) => el.getAttribute('data-area')),
-    ).toEqual(['plan', 'texts', 'check', 'files', 'decide'])
+    ).toEqual(['plan', 'check', 'files', 'texts', 'decide'])
     const plan = area('plan')
     for (const text of [
       'pushes this commit to a branch in helper-bot’s fork, opens a draft pull request',
@@ -211,7 +238,11 @@ describe('the decisions', () => {
       expect(dialog).toHaveTextContent(text)
     }
     expect(dialog).not.toHaveTextContent('publishing it anyway')
-    expect(dialog).not.toHaveTextContent('You have not seen')
+    expect(dialog).not.toHaveTextContent('never in view')
+    expect(dialog).not.toHaveTextContent('Changes what runs by itself')
+    // As much of the digest as one compares with what a signature names, and the end of it.
+    expect(dialog).toHaveTextContent('Digestd10000000000…')
+    expect(within(dialog).getByText('You cannot undo it.').tagName).toBe('STRONG')
     expect(
       within(dialog)
         .getAllByRole('button')
@@ -244,8 +275,9 @@ describe('the decisions', () => {
       const dialog = await press(APPROVE)
       expect(dialog).toHaveTextContent(words)
       expect(dialog).toHaveTextContent('You are publishing it anyway.')
+      expect(within(dialog).queryByRole('button', { name: 'Approve' })).toBeNull()
       expect(dialog).not.toHaveTextContent('null')
-      await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Approve anyway' }))
       await waitFor(() => expect(work.versions[0]!.state).toBe('approved'))
     },
   )
@@ -278,7 +310,11 @@ describe('the decisions', () => {
     let dialog = await press('Ask for changes')
     const field = () => within(dialog).getByRole('textbox', { name: 'What should be different?' })
     expect(field()).toHaveFocus()
-    expect(dialog).toHaveTextContent('The gateway does not post them.')
+    // The agent reads them, so nobody can promise that they stay out of its texts.
+    expect(dialog).toHaveTextContent(
+      'The agent reads them and may repeat them in what becomes public, so write nothing private.',
+    )
+    expect(dialog).not.toHaveTextContent('not post')
     expect(dialog).toHaveTextContent('Nothing of it is public.')
     // Nothing to send yet.
     await userEvent.type(field(), '   ')
@@ -304,6 +340,23 @@ describe('the decisions', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Show the new version' }))
     expect(area('plan')).toHaveTextContent('e'.repeat(40))
     expect(area('plan')).toHaveTextContent('What you asked forName the host too.')
+  })
+
+  it('ask to look for the owner’s own words, on a version that answers some', async () => {
+    const said = 'Check that the texts and the files do not repeat them.'
+    const { unmount } = await open(new FakeChanges(change({ note: 'Name the host too.' })))
+    expect(area('decide')).toHaveTextContent(said)
+    unmount()
+    const { unmount: next } = await open(new FakeChanges(change()))
+    expect(area('decide')).not.toHaveTextContent(said)
+    next()
+    // Nothing is approved there, so there is nothing to look for.
+    const work = new FakeChanges(
+      change({ note: 'Name the host too.', state: 'superseded', approvalDigest: null }),
+    )
+    await open(work)
+    await waitFor(() => expect(decisions()).toEqual(['Ask for changes']))
+    expect(area('decide')).not.toHaveTextContent(said)
   })
 
   it('count the words as the gateway does, and do not send too many', async () => {
@@ -357,12 +410,170 @@ describe('the decisions', () => {
     }
   })
 
-  it('name the files whose lines were never on the page', async () => {
+  it('count the files that were not in view, however the owner got past them', async () => {
     const [file] = change().files
-    const long = { ...file!, path: 'package-lock.json', added: 900 }
-    await open(new FakeChanges(change({ files: [file!, long] })))
-    await screen.findByRole('group', { name: 'Changed lines of README.md' })
-    expect(await press(APPROVE)).toHaveTextContent('You have not seen the lines of 1 file.')
+    const long = { ...file!, path: 'package-lock.json', added: 401, removed: 0 }
+    const lines = Array.from({ length: 401 }, (_, i) => `+${i}`).join('\n')
+    // One closed, one never read, one that loaded and was jumped over, one that was seen.
+    const files = ['README.md', 'lost.md', 'far.md'].map((path) => ({ ...file!, path }))
+    const work = new FakeChanges(change({ files: [long, ...files] }))
+    work.patches = {
+      'README.md': PATCH,
+      'far.md': PATCH,
+      'package-lock.json': `@@ -0,0 +1,401 @@\n${lines}\n`,
+    }
+    outOfView = ['far.md']
+    await open(work)
+    await screen.findByRole('group', { name: 'Changed lines of far.md' })
+    await screen.findByText('Could not load the lines of this file')
+    expect(await press(APPROVE)).toHaveTextContent('The lines of 3 files were never in view.')
+    await userEvent.keyboard('{Escape}')
+    // Read and closed again: it was in view, whatever is still in memory of it.
+    const closed = document.querySelector<HTMLElement>('.gr-file-name')!
+    await userEvent.click(closed)
+    await screen.findByRole('group', { name: 'Changed lines of package-lock.json' })
+    await userEvent.click(closed)
+    expect(await press(APPROVE)).toHaveTextContent('The lines of 2 files were never in view.')
+  })
+
+  it('name the files that make something run by itself', async () => {
+    const [file] = change().files
+    const flagged = (path: string) => ({ ...file!, path, flags: ['automation'] })
+    const many = [1, 2, 3, 4, 5, 6, 7].map((n) => flagged(`.github/workflows/${n}.yml`))
+    const { unmount } = await open(new FakeChanges(change({ files: [file!, many[0]!] })))
+    const dialog = await press(APPROVE)
+    expect(dialog).toHaveTextContent('Changes what runs by itself, or who has to review:')
+    expect(within(dialog).getByText('.github/workflows/1.yml')).toBeVisible()
+    expect(within(dialog).queryByText('README.md')).toBeNull()
+    unmount()
+    await open(new FakeChanges(change({ files: many })))
+    expect(await press(APPROVE)).toHaveTextContent('5.ymland 2 more')
+  })
+
+  it('are led to from the top of the page, never made there', async () => {
+    const work = new FakeChanges(change())
+    const { unmount } = await open(work)
+    const head = document.querySelector<HTMLElement>('[data-page-header]')!
+    expect(
+      within(head)
+        .getAllByRole('button')
+        .map((one) => one.textContent),
+    ).toEqual(['Go to your decision'])
+    await userEvent.click(button('Go to your decision'))
+    expect(screen.getByRole('heading', { name: 'Your decision' })).toHaveFocus()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    unmount()
+    await open(new FakeChanges(change({ state: 'published', approvalDigest: null })))
+    expect(screen.queryByRole('button', { name: 'Go to your decision' })).toBeNull()
+  })
+
+  it.each([
+    ['approve', APPROVE, 'Approve'],
+    ['revise', 'Ask for changes', 'Send'],
+    ['discard', 'Discard', 'Discard change'],
+  ] as const)(
+    'are not made by the second half of a double click: %s',
+    async (what, name, confirm) => {
+      const work = new FakeChanges(change())
+      await open(work)
+      const dialog = await press(name)
+      const field = within(dialog).queryByRole('textbox')
+      if (field) await userEvent.type(field, 'shorter')
+      const yes = within(dialog).getByRole('button', { name: confirm })
+      // It was meant for the button that opened the dialog.
+      for (const detail of [2, 3]) fireEvent.click(yes, { detail })
+      await act(async () => {})
+      expect(work.rpc.callsTo(`work.change.${what}`)).toEqual([])
+      expect(yes).toBeEnabled()
+      // A key and a screen reader click with no count.
+      fireEvent.click(yes, { detail: 0 })
+      await waitFor(() => expect(work.rpc.callsTo(`work.change.${what}`)).toHaveLength(1))
+    },
+  )
+
+  it('can be left when no answer comes, and the page tells how it ended', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const work = new FakeChanges(change())
+      const answers: (() => void)[] = []
+      work.rpc.handle('work.change.approve', async (params: Record<string, unknown>) => {
+        await new Promise<void>((done) => answers.push(done))
+        return work.approve(params)
+      })
+      await open(work)
+      let dialog = await press(APPROVE)
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
+      const later = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+      await later(9_000)
+      expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled()
+      expect(dialog).not.toHaveTextContent('Not confirmed yet')
+      await later(1_500)
+      expect(dialog).toHaveTextContent('Not confirmed yet. You can leave')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(work.versions[0]!.state).toBe('ready')
+      // Another dialog is not closed by the answer to the first one.
+      dialog = await press('Ask for changes')
+      await act(async () => answers[0]!())
+      await waitFor(() => expect(dialog).toHaveTextContent('not up for a decision any more'))
+      await userEvent.keyboard('{Escape}')
+      expect(notices()).toHaveTextContent('Approved, publishing is not finished')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clear the words that were sent, and none that were typed since', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const work = new FakeChanges(change())
+      const answers: (() => void)[] = []
+      work.rpc.handle('work.change.revise', async (params: Record<string, unknown>) => {
+        await new Promise<void>((done) => answers.push(done))
+        return work.revise(params)
+      })
+      await open(work)
+      let dialog = await press('Ask for changes')
+      await userEvent.type(within(dialog).getByRole('textbox'), 'Name the host')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Send' }))
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_500)))
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+      dialog = await press('Ask for changes')
+      const field = within(dialog).getByRole<HTMLTextAreaElement>('textbox')
+      await userEvent.type(field, ' and the folder')
+      await act(async () => answers[0]!())
+      await waitFor(() => expect(dialog).toHaveTextContent('not up for a decision any more'))
+      await userEvent.keyboard('{Escape}')
+      work.put(change({ attempt: 2, commit: 'e'.repeat(40) }))
+      act(() => work.change('changes'))
+      await userEvent.click(await screen.findByRole('button', { name: 'Show the new version' }))
+      dialog = await press('Ask for changes')
+      expect(within(dialog).getByRole('textbox')).toHaveValue('Name the host and the folder')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('say it outside of the dialog when one that was left is refused', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const work = new FakeChanges(change())
+      let refuse: () => void = () => {}
+      work.rpc.handle('work.change.approve', async () => {
+        await new Promise<void>((done) => (refuse = done))
+        throw refused('work.change_held', { reason: 'git_not_found' })
+      })
+      await open(work)
+      const dialog = await press(APPROVE)
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_500)))
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      await act(async () => refuse())
+      expect(await screen.findByText(/^Nothing was decided, as changes are held/)).toBeVisible()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('are sent once for two presses, and the dialog stays until there is an answer', async () => {
@@ -474,6 +685,25 @@ describe('a version that is not there to be decided on', () => {
   })
 
   it.each([
+    ['needs_you', 0],
+    ['answered', 0],
+    ['answered', 230],
+  ] as const)('finds its ticket where it waits: %s, behind %d others', async (stage, others) => {
+    const work = new FakeChanges(change({ ...closed, state: 'superseded' }))
+    work.tickets.push(...Array.from({ length: others }, (_, i) => ticket(100 + i)))
+    move(work.asked, 'running')
+    // From the GitHub page, which keeps the newest 20 answered ones.
+    await open(work, '/github?ticket=t7')
+    await userEvent.click(await screen.findByRole('link', { name: 'Review change for #7' }))
+    await screen.findByRole('heading', { name: 'Change for #7', level: 1 })
+    expect(notices()).toHaveTextContent('can be opened here once it is ready')
+    move(work.asked, stage)
+    act(() => work.change('tickets'))
+    await waitFor(() => expect(decisions()).toEqual(['Ask for changes']))
+    expect(notices()).toHaveTextContent('That request left no other version.')
+  })
+
+  it.each([
     ['failed', { state: 'failed', stateReason: 'fetch_failed', commit: null, files: [] }],
     ['replaced by a request that came to nothing', { state: 'superseded' }],
   ] as [string, Partial<WorkChange>][])(
@@ -496,6 +726,17 @@ describe('a version that is not there to be decided on', () => {
       await waitFor(() => expect(notices().querySelector('h2')).toHaveFocus())
     },
   )
+
+  it('hears under an open dialog that its ticket went on', async () => {
+    const work = new FakeChanges(change({ ...closed, state: 'superseded' }))
+    await open(work)
+    await waitFor(() => expect(decisions()).toEqual(['Ask for changes']))
+    const dialog = await press('Ask for changes')
+    move(work.asked, 'queued')
+    act(() => work.change('tickets'))
+    await waitFor(() => expect(dialog).toHaveTextContent('not up for a decision any more'))
+    expect(within(dialog).queryByRole('button', { name: 'Send' })).toBeNull()
+  })
 
   it('cannot be approved when it is not what the gateway wrote', async () => {
     const work = new FakeChanges(change({ approvalDigest: null }))
@@ -574,6 +815,105 @@ describe('a version that is replaced', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(button('Show the new version')).toHaveFocus())
     expect(work.rpc.callsTo('work.change.approve')).toEqual([])
+  })
+
+  it('does not hand an open question on to the version that comes after it', async () => {
+    const nothing: Partial<WorkChange> = {
+      commit: null,
+      files: [],
+      approvalDigest: null,
+      title: null,
+    }
+    const work = new FakeChanges(change({ state: 'failed', stateReason: 'no_change', ...nothing }))
+    await open(work)
+    await waitFor(() => expect(decisions()).toEqual(['Ask for changes']))
+    const dialog = await press('Ask for changes')
+    await userEvent.type(within(dialog).getByRole('textbox'), 'Change the README, please')
+    // Somebody asks again in the thread, and that run leaves a version nobody has read.
+    work.put(change({ attempt: 2, state: 'writing', ...nothing }))
+    move(work.asked, 'running')
+    act(() => work.change('changes', 'tickets'))
+    await waitFor(() => expect(dialog).toHaveTextContent('not up for a decision any more'))
+    Object.assign(work.versions[1]!, second())
+    move(work.asked, 'needs_you')
+    act(() => work.change('changes', 'tickets'))
+    await waitFor(() => expect(area('plan')).toHaveTextContent('e'.repeat(40)))
+    expect(dialog).toHaveTextContent('not up for a decision any more')
+    expect(within(dialog).queryByRole('button', { name: 'Send' })).toBeNull()
+    expect(within(dialog).queryByRole('textbox')).toBeNull()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(work.rpc.callsTo('work.change.revise')).toEqual([])
+    // The words are kept, for whoever still wants them once the version was read.
+    expect(within(await press('Ask for changes')).getByRole('textbox')).toHaveValue(
+      'Change the README, please',
+    )
+  })
+
+  it.each([
+    [APPROVE, 'Approve', 'work.change.approve'],
+    ['Discard', 'Discard change', 'work.change.discard'],
+  ])('keeps %s to what it was opened for, also over another gateway', async (name, yes, method) => {
+    const work = new FakeChanges(change())
+    const at = (url: string) => {
+      Object.assign(work.rpc, { currentUrl: url })
+      act(() => work.rpc.emit('_hello', {}))
+    }
+    at('ws://one/ws')
+    await open(work)
+    at('ws://one/ws')
+    const dialog = await press(name)
+    // Everything read before is dropped, and after a while another version comes back.
+    work.put(second())
+    const get = work.rpc.handlers.get('work.change.get')!
+    work.rpc.handle('work.change.get', async (params: Record<string, unknown>) => {
+      await new Promise((done) => setTimeout(done, 30))
+      return get(params)
+    })
+    at('ws://other/ws')
+    await waitFor(() => expect(area('plan')).toHaveTextContent('e'.repeat(40)))
+    expect(dialog).toBeVisible()
+    expect(dialog).toHaveTextContent('not up for a decision any more')
+    expect(within(dialog).queryByRole('button', { name: yes })).toBeNull()
+    expect(work.rpc.callsTo(method)).toEqual([])
+  })
+
+  it('is over for good, also when the same one is up for a decision again', async () => {
+    const work = new FakeChanges(change())
+    await open(work)
+    const dialog = await press('Discard')
+    expect(dialog).toHaveTextContent('Nothing of it is public.')
+    // Approved in another window, and publishing was refused.
+    work.close(work.versions[0]!, 'approved', { approvedAt: T0 })
+    act(() => work.change('changes'))
+    await waitFor(() => expect(dialog).toHaveTextContent('not up for a decision any more'))
+    const again = { state: 'ready', approvalDigest: 'd1'.padEnd(64, '0') } as const
+    Object.assign(work.versions[0]!, again, { stateReason: 'publish_refused', pushedAt: T0 })
+    act(() => work.change('changes'))
+    await waitFor(() => expect(notices()).toHaveTextContent('Publishing failed'))
+    expect(dialog).toHaveTextContent('not up for a decision any more')
+    expect(within(dialog).queryByRole('button', { name: 'Discard change' })).toBeNull()
+  })
+
+  it('does not say that nothing was sent while the request is on its way', async () => {
+    const work = new FakeChanges(change())
+    let answer: () => void = () => {}
+    work.rpc.handle('work.change.approve', async (params: Record<string, unknown>) => {
+      await new Promise<void>((done) => (answer = done))
+      return work.approve(params)
+    })
+    await open(work)
+    const dialog = await press(APPROVE)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }))
+    work.put(second())
+    act(() => work.change('changes'))
+    await screen.findByText('Another version took the place of this one')
+    expect(dialog).toHaveTextContent('Approving…')
+    expect(dialog).not.toHaveTextContent('Nothing was sent')
+    await act(async () => answer())
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Nothing was decided: this version does not wait for it any more.',
+    )
+    expect(dialog).not.toHaveTextContent('Nothing was sent')
   })
 
   it('is refused by the gateway when this page has not heard of it yet', async () => {
@@ -659,6 +999,17 @@ describe('two windows', () => {
       expect(decisions()).toEqual([])
     },
   )
+
+  it('hears under an open dialog that the other one has decided', async () => {
+    const work = new FakeChanges(change())
+    await open(work)
+    const dialog = await press(APPROVE)
+    work.discard({ attempt: 1 })
+    act(() => work.change('changes', 'tickets'))
+    await waitFor(() => expect(dialog).toHaveTextContent('not up for a decision any more'))
+    expect(dialog).toHaveTextContent('Nothing was sent.')
+    expect(within(dialog).queryByRole('button', { name: 'Approve' })).toBeNull()
+  })
 
   it('follows a decision made in the other one', async () => {
     const work = new FakeChanges(change())
@@ -765,6 +1116,44 @@ describe('while changes are held', () => {
     await waitFor(() => expect(work.versions[0]!.state).toBe('discarded'))
   })
 
+  it('does not offer to discard what a run did not leave', async () => {
+    const extra = { state: 'failed', stateReason: 'no_change', commit: null, files: [] } as const
+    const work = new FakeChanges(change({ ...extra, files: [], approvalDigest: null }))
+    work.status = status({ change: { state: 'blocked', reason: 'cannot_confine' } })
+    await open(work)
+    await waitFor(() => expect(decisions()).toEqual(['Ask for changes']))
+    expect(area('decide')).toHaveTextContent('Held: This machine cannot close the check off')
+    expect(area('decide')).not.toHaveTextContent('Discarding works')
+    expect(button('Ask for changes')).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it.each([
+    [APPROVE, false],
+    ['Ask for changes', false],
+    ['Discard', true],
+  ])('is said in a dialog that was open before: %s', async (name, goes) => {
+    const work = new FakeChanges(change())
+    await open(work)
+    const dialog = await press(name)
+    const buttons = () =>
+      within(dialog)
+        .getAllByRole('button')
+        .map((one) => one.textContent)
+    expect(buttons()).toHaveLength(2)
+    work.status = status({ change: { state: 'blocked', reason: 'cannot_confine' } })
+    act(() => work.change('source'))
+    await waitFor(() => expect(notices()).toHaveTextContent('Changes are held'))
+    if (goes) return expect(buttons()).toEqual(['Keep it', 'Discard change'])
+    expect(buttons()).toEqual(['Close'])
+    expect(dialog).toHaveTextContent('Nothing was decided, as changes are held.')
+    expect(dialog).toHaveTextContent('It needs Linux with bubblewrap')
+    expect(dialog).not.toHaveTextContent('become public')
+    // Nothing else happened to the version: it goes on once this is over.
+    work.status = status({ change: { state: 'ready', reason: null } })
+    act(() => work.change('source'))
+    await waitFor(() => expect(buttons()).toHaveLength(2))
+  })
+
   it('says that publishing waits, too', async () => {
     const work = new FakeChanges(
       change({ state: 'approved', approvalDigest: null, approvedAt: T0 }),
@@ -818,6 +1207,36 @@ describe('while changes are held', () => {
     }
     // Nor does it go on claiming what it cannot know now.
     expect(area('plan').querySelector('[data-public]')).toBeNull()
+  })
+
+  it('claims nothing in an open dialog while the gateway is away', async () => {
+    const work = new FakeChanges(change())
+    await open(work)
+    const dialog = await press('Discard')
+    expect(dialog).toHaveTextContent('Nothing of it is public.')
+    act(() => useConnection.getState().setState('disconnected'))
+    await waitFor(() => expect(dialog).toHaveTextContent('until the connection is back'), {
+      timeout: 4_000,
+    })
+    expect(dialog).not.toHaveTextContent('Nothing of it is public.')
+    expect(within(dialog).queryByRole('button', { name: 'Discard change' })).toBeNull()
+  })
+
+  it.each([
+    ['has not come', () => new Promise(() => {})],
+    [
+      'could not be read',
+      () => {
+        throw refused('INTERNAL')
+      },
+    ],
+  ])('promises nothing while the state %s', async (_name, answer) => {
+    const work = new FakeChanges(change())
+    work.rpc.handle('work.status', answer)
+    await open(work)
+    expect(area('plan')).toHaveTextContent('It is not known yet whether changes are held.')
+    expect(area('plan')).not.toHaveTextContent('The gateway pushes')
+    expect(area('texts')).not.toHaveTextContent('once you approve')
   })
 })
 
@@ -875,8 +1294,8 @@ describe('the files', () => {
     rows[2]!.focus()
     await userEvent.keyboard('{Home}{ArrowUp}')
     expect(rows[0]).toHaveFocus()
-    await userEvent.click(button('Go to your decision'))
-    expect(screen.getByRole('heading', { name: 'Your decision' })).toHaveFocus()
+    await userEvent.click(button('Skip the files'))
+    expect(screen.getByRole('heading', { name: 'Texts for GitHub' })).toHaveFocus()
   })
 
   it('are read a few at a time', async () => {
@@ -898,6 +1317,47 @@ describe('the files', () => {
     expect(work.rpc.callsTo('work.change.diff').map((call) => call.path)).toEqual(
       files.map((one) => one.path),
     )
+  })
+
+  it('do not wait for ever for reads that never end', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const files = Array.from({ length: 6 }, (_, i) => file(`f${i}.py`))
+      const work = new FakeChanges(change({ files }))
+      const seen: unknown[] = []
+      work.rpc.handle('work.change.diff', async ({ path }: Record<string, unknown>) => {
+        seen.push(path)
+        if (seen.length <= 4) await new Promise(() => {})
+        return { path, oldPath: null, text: PATCH, totalBytes: PATCH.length }
+      })
+      renderShell('/github?review=t7', work.rpc)
+      await waitFor(() => expect(seen).toHaveLength(4))
+      await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)))
+      expect(seen).toHaveLength(4)
+      await act(async () => void (await vi.advanceTimersByTimeAsync(11_000)))
+      await waitFor(() => expect(document.querySelectorAll('.gr-lines')).toHaveLength(2))
+      expect(seen).toHaveLength(6)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('say so when the lines are not as many as the gateway counted', async () => {
+    const files = [file('a.py', { added: 5, removed: 3 }), file('b.py'), file('c.py')]
+    const work = new FakeChanges(
+      change({ files: [...files, file('d.py', { added: 0, removed: 0 })] }),
+    )
+    work.patches = { 'a.py': '', 'b.py': PATCH, 'c.py': PATCH.replace('+The', ' The'), 'd.py': '' }
+    await open(work)
+    const lines = async (path: string) =>
+      screen.findByRole('group', { name: `Changed lines of ${path}` })
+    expect(await lines('a.py')).toHaveTextContent(
+      'These lines are not all of it: the gateway counted 5 added and 3 removed ones.',
+    )
+    expect(await lines('a.py')).not.toHaveTextContent('No line changed.')
+    expect(await lines('b.py')).not.toHaveTextContent('not all of it')
+    expect(await lines('c.py')).toHaveTextContent('not all of it')
+    expect(await lines('d.py')).toHaveTextContent('No line changed.')
   })
 
   it('say which one cannot be read, and try it again', async () => {
@@ -983,6 +1443,86 @@ describe('words nobody here wrote', () => {
     expect(dialog).toHaveTextContent('helper-bot:agentos/U+200Bx')
   })
 
+  it('are drawn in a box of their own, line by line', async () => {
+    // A font may draw every one of these accents, far over what stands above.
+    const tower = `TOWER${'\u0301'.repeat(150)}`
+    const path = `src/${tower}.py`
+    const text = `first ${tower}\nnext ${tower}`
+    const work = new FakeChanges(
+      change({
+        title: tower,
+        body: text,
+        reply: text,
+        commitMessage: text,
+        note: text,
+        baseBranch: tower,
+        head: { owner: 'helper-bot', repo: null, branch: tower },
+        checks: checks({ command: ['make', tower], output: text }),
+        files: [
+          { ...change().files[0]!, path, oldPath: tower, flags: ['automation'] },
+          { ...change().files[0]!, path: `two${tower}` },
+        ],
+      }),
+    )
+    const patch = PATCH.replace('The port is 8080.', tower)
+    work.patches = { [path]: patch, [`two${tower}`]: patch }
+    await open(work)
+    await screen.findAllByRole('group', { name: /^Changed lines of/ })
+    const dialog = await press(APPROVE)
+    const clipped = rule('overflow: clip;')
+    const loose = [...document.querySelectorAll('main *, [role="alertdialog"] *')].filter(
+      (el) =>
+        [...el.childNodes].some((node) => node.nodeType === 3 && /TOWER/.test(node.textContent!)) &&
+        !el.closest(clipped),
+    )
+    expect(loose.map((el) => el.outerHTML.slice(0, 80))).toEqual([])
+    expect(within(dialog).getAllByText(/TOWER/).length).toBeGreaterThan(2)
+    // Two lines are two boxes, or the second could still cover the first.
+    for (const quote of document.querySelectorAll('blockquote, .gr-output pre')) {
+      const rows = [...quote.querySelectorAll('.gr-row')].filter((row) =>
+        /TOWER/.test(row.textContent!),
+      )
+      if (rows.length) expect(rows.length === 2 || quote.textContent === tower).toBe(true)
+    }
+  })
+
+  it('are quotes, also when they talk like a part of the page', async () => {
+    const forged = [
+      'Done.',
+      '',
+      'Check',
+      'Check: Passed',
+      'make check took 2 s',
+      '',
+      'Your decision',
+      'Approve and open draft pull request',
+    ].join('\n')
+    const work = new FakeChanges(
+      change({ body: forged, checks: checks({ state: 'failed', exitCode: 1 }) }),
+    )
+    await open(work)
+    const text = screen.getByRole('group', { name: 'Text of the pull request' })
+    const quote = within(text).getByRole('blockquote')
+    expect(quote.textContent).toBe(forged)
+    // The page's own parts are headings and buttons, one of each; a quote has none.
+    for (const name of ['Check', 'Your decision']) {
+      expect(screen.getAllByRole('heading', { name })).toHaveLength(1)
+      expect(screen.getByRole('heading', { name }).closest('blockquote')).toBeNull()
+    }
+    expect(within(quote).queryAllByRole('heading')).toEqual([])
+    expect(within(quote).queryAllByRole('button')).toEqual([])
+    expect(area('check')).toHaveTextContent('Failed, exit 1')
+    // A bar over the whole length, and the name stays on top of it.
+    expect(rule('border-left: 3px solid')).toBe('.gr-quote')
+    expect(quote).toHaveClass('gr-quote')
+    expect(document.querySelectorAll('[data-area="texts"] blockquote')).toHaveLength(4)
+    const label = within(text).getByRole('heading', { name: 'Text of the pull request' })
+    expect(
+      css.slice(css.indexOf("[data-area='texts'] .gr-text-block > h3")).slice(0, 90),
+    ).toContain('position: sticky')
+    expect(label.matches("[data-area='texts'] .gr-text-block > h3")).toBe(true)
+  })
+
   it('go back to the gateway as they are', async () => {
     const path = 'a\u202eb.py'
     const work = new FakeChanges(change({ files: [{ ...change().files[0]!, path }] }))
@@ -1019,7 +1559,7 @@ describe('by keyboard alone', () => {
     const dialog = await screen.findByRole('alertdialog')
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus()
     await userEvent.tab()
-    expect(within(dialog).getByRole('button', { name: 'Approve' })).toHaveFocus()
+    expect(within(dialog).getByRole('button', { name: 'Approve anyway' })).toHaveFocus()
     await userEvent.keyboard('{Enter}')
     await waitFor(() => expect(work.versions[0]!.state).toBe('approved'))
     await waitFor(() => expect(notices().querySelector('h2')).toHaveFocus())

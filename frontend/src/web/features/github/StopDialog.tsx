@@ -16,7 +16,7 @@ import {
   AlertDialogTitle,
 } from '@/web/components/ui/alert-dialog'
 import { Button } from '@/web/components/ui/button'
-import { errorCode } from './logic'
+import { errorCode, isSecondClick } from './logic'
 import { UNLOCK_COMMAND, useOwnerProof } from './use-unlock'
 import { WORK_KEYS } from './use-work'
 
@@ -64,8 +64,8 @@ export function StopDialog({
 
   const ended = ticket.endedAt != null && !busy
 
-  const stop = async () => {
-    if (busy) return
+  const stop = async (event: { detail: number }) => {
+    if (busy || isSecondClick(event)) return
     setBusy(true)
     setFailure(null)
     try {
@@ -142,7 +142,11 @@ export function StopDialog({
               {t('webGithub.stopUnlock')}
             </Button>
           ) : (
-            <Button variant="danger" aria-disabled={busy || undefined} onClick={() => void stop()}>
+            <Button
+              variant="danger"
+              aria-disabled={busy || undefined}
+              onClick={(event) => void stop(event)}
+            >
               {busy ? t('webGithub.stopWorking') : t('webGithub.stopConfirm')}
             </Button>
           )}

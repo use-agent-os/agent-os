@@ -855,16 +855,17 @@ A ticket with a change has **Review change**, which opens it full width at
 1. **What approving does**: the repository, the branch it goes into, the branch it
    comes from, the commit, whether it opens a draft pull request or updates one,
    whether anything of it is public, and what you asked for if it is your own
-   request.
-2. **Texts for GitHub**: the title and the text of the pull request, the answer in
-   the issue and the commit message, word for word. A pull request that is there
-   keeps its title and text.
-3. **Check**: how it ended, from the gateway's own record and not from what it
+   request. **Go to your decision**, beside the title, leads past the rest.
+2. **Check**: how it ended, from the gateway's own record and not from what it
    printed, with the command and the output.
-4. **Files**: a list (one tab stop, arrow keys inside) and the changed lines of
-   each file. Lines wrap beside their numbers. A file with more than 400 changed
-   lines starts closed. The gateway points out files that change what runs by
-   itself, the rules agents follow, or that hold characters which do not show.
+3. **Files**: a list (one tab stop, arrow keys inside) and the changed lines of
+   each file. A line that wraps goes on further in, along a rule. A file with more
+   than 400 changed lines starts closed. The gateway points out files that change
+   what runs by itself, the rules agents follow, or that hold characters which do
+   not show. If fewer or more lines came than the gateway counted, the file says so.
+4. **Texts for GitHub**: the title and the text of the pull request, the answer in
+   the issue and the commit message, word for word and as quotes. A pull request
+   that is there keeps its title and text.
 5. **Your decision**, last.
 
 | The change | What you can do |
@@ -874,19 +875,31 @@ A ticket with a change has **Review change**, which opens it full width at
 | Is being published, is published or was discarded | Nothing; the page says where it stands, with the link to the pull request. |
 | Its run left none, or the request that replaced it came to nothing | **Ask for changes**, once the ticket waits. |
 
-An approval names the commit and the digest that are on the page, so it can never
-fit another version; the gateway refuses it then. If the checks did not pass, the
-confirmation says so first, also when they were stopped for time, memory or disk.
-You can still approve. The confirmation also counts the files whose lines you have
-not opened.
+An approval names the commit and the digest of the version on the page, so it can
+never fit another one; the gateway refuses it then. The confirmation shows the
+commit and the first 12 characters of the digest, which are the ones a signing
+sheet begins with. An open confirmation belongs to the version it was opened for:
+once that moved on, it can only be closed.
+
+Before you confirm, it says so if the checks did not pass, also when they were
+stopped for time, memory or disk (the button then says **Approve anyway**), which
+files change what runs by itself, and how many files had no line in view. A double
+click never confirms. If no answer comes for ten seconds you can leave: the page
+shows where the change stands.
+
+What you write in **Ask for changes** starts another run. The agent reads it and may
+repeat it in what becomes public, so write nothing private there. Beside the
+approval of such a version the page asks you to check for it; it does not look for
+your words itself.
 
 Reading needs no unlock; deciding does, as for **Stop ticket**. While changes are
 held the page gives the reason and what to do about it, and only **Discard** works.
 It says that nothing of a version is public only when that version was never
 approved.
 
-File names, lines, output and texts are shown as plain text. A character that
-shows nothing or turns the text around gets a visible mark, such as `U+202E`.
+File names, lines, output and texts are shown as plain text, each drawn inside its
+own line. A character that shows nothing or turns the text around gets a visible
+mark, such as `U+202E`, once for a whole row of the same.
 
 ### Text and updates
 

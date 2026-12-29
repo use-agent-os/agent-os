@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 
 // Text nobody here wrote (file names, lines, output, what the agent says), shown
 // as it is: what shows nothing or turns the direction around gets a visible mark
@@ -21,20 +21,35 @@ function label(character: string): string {
   return NAMES[code] ?? `U+${code.toString(16).toUpperCase().padStart(4, '0')}`
 }
 
-/** *text* cut at its hidden characters: text, marks, text, marks, … */
-function pieces(text: string, name: boolean): { text: string; marks: string[] }[] {
+/** Text and, after it, one hidden character with how often it stands there in a row. */
+interface Piece {
+  text: string
+  mark: string
+  times: number
+}
+
+/** *text* cut at its hidden characters: a line may hold hundreds of thousands of one. */
+function pieces(text: string, name: boolean): Piece[] {
   const found = [...text.matchAll(HIDDEN), ...(name ? text.matchAll(BREAKS) : [])].sort(
     (a, b) => a.index - b.index,
   )
-  const cut: { text: string; marks: string[] }[] = []
+  const cut: Piece[] = []
   let at = 0
   for (const match of found) {
-    cut.push({ text: text.slice(at, match.index), marks: [...match[0]].map(label) })
+    const before = text.slice(at, match.index)
+    for (const [i, character] of [...match[0]].entries()) {
+      const mark = label(character)
+      const last = cut.at(-1)
+      if (last?.mark === mark && (i > 0 || !before)) last.times++
+      else cut.push({ text: i ? '' : before, mark, times: 1 })
+    }
     at = match.index + match[0].length
   }
-  cut.push({ text: text.slice(at), marks: [] })
+  cut.push({ text: text.slice(at), mark: '', times: 0 })
   return cut
 }
+
+const said = ({ mark, times }: Piece) => (times > 1 ? `${mark} ×${times}` : mark)
 
 /** Whether *text* has a character that gets a mark. */
 export function hasMarks(text: string): boolean {
@@ -44,7 +59,7 @@ export function hasMarks(text: string): boolean {
 /** *text* with its hidden characters spelled out, for a label: `safe[U+202E]gnp.exe`. */
 export function spelled(text: string): string {
   return pieces(text, true)
-    .map((piece) => piece.text + piece.marks.map((mark) => `[${mark}]`).join(''))
+    .map((piece) => (piece.mark ? `${piece.text}[${said(piece)}]` : piece.text))
     .join('')
 }
 
@@ -56,13 +71,24 @@ export function Shown({ children, name = false }: { children: string; name?: boo
   const cut = pieces(children, name)
   if (cut.length === 1) return children
   return cut.map((piece, i) => (
-    <span key={i}>
+    <Fragment key={i}>
       {piece.text}
-      {piece.marks.map((mark, j) => (
-        <span key={j} className="gr-mark">
-          {mark}
-        </span>
-      ))}
+      {piece.mark ? <span className="gr-mark">{said(piece)}</span> : null}
+    </Fragment>
+  ))
+}
+
+/**
+ * *children*, a text of several lines, with a box for each of them: whatever a line
+ * holds, it cannot be drawn over the next one.
+ */
+export function ShownLines({ children }: { children: string }): ReactNode {
+  // The end of the last line is no line of its own.
+  const lines = children.replace(/\n$/, '').split('\n')
+  return lines.map((line, i) => (
+    <span key={i} className="gr-row">
+      <Shown>{line}</Shown>
+      {i < lines.length - 1 ? '\n' : null}
     </span>
   ))
 }

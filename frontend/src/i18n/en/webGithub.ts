@@ -445,6 +445,7 @@ export const webGithub = defineNamespace('webGithub', {
   planTitle: 'What approving does',
   planTitleHeld: 'What approving would do',
   planTitleOver: 'Where it goes',
+  planUnknown: 'It is not known yet whether changes are held.',
   planNew:
     'The gateway pushes this commit to a branch in {owner}’s fork, opens a draft pull request from it, and answers in {thread}.',
   planUpdate:
@@ -460,6 +461,7 @@ export const webGithub = defineNamespace('webGithub', {
   factCommit: 'Commit',
   factPull: 'Pull request',
   factWritten: 'Written',
+  factDigest: 'Digest',
   pullNew: 'a new one, as a draft',
   pullLabel: 'Pull request #{pull} on GitHub',
   writtenIn: 'in run {run},',
@@ -498,7 +500,7 @@ export const webGithub = defineNamespace('webGithub', {
   filesSum_one: '{count} file, +{added} −{removed}',
   filesSum_other: '{count} files, +{added} −{removed}',
   filesList: 'Changed files',
-  filesSkip: 'Go to your decision',
+  filesSkip: 'Skip the files',
   fileAdded: 'added',
   fileModified: 'modified',
   fileDeleted: 'deleted',
@@ -507,6 +509,8 @@ export const webGithub = defineNamespace('webGithub', {
   fileFrom: 'Was {path}',
   fileLong: 'Closed at first, as {count} lines changed.',
   fileNoLines: 'No line changed.',
+  fileDiffers:
+    'These lines are not all of it: the gateway counted {added} added and {removed} removed ones.',
   linesOf: 'Changed lines of {path}',
   linesLoading: 'Loading the lines…',
   linesError: 'Could not load the lines of this file',
@@ -516,10 +520,14 @@ export const webGithub = defineNamespace('webGithub', {
 
   // Deciding
   decideTitle: 'Your decision',
+  decideJump: 'Go to your decision',
   decideOff: 'The decisions are off, as another version took the place of this one.',
   decideOffline: 'The decisions are off until the connection is back.',
   decideTampered: 'This version cannot be approved.',
-  decideHeldShort: 'Held: {why}. Discarding works.',
+  decideNote:
+    'You asked for this version in your own words. Check that the texts and the files do not repeat them.',
+  decideHeldShort: 'Held: {why}.',
+  decideHeldDiscard: 'Discarding works.',
   approveNew: 'Approve and open draft pull request',
   approveUpdate: 'Approve and update pull request',
   ask: 'Ask for changes',
@@ -534,7 +542,8 @@ export const webGithub = defineNamespace('webGithub', {
   approveTitleNew: 'Open a draft pull request?',
   approveTitleUpdate: 'Update pull request #{pull}?',
   approveBody: 'The commit and the texts for GitHub on this page become public.',
-  approveFinal: 'You cannot undo it: a commit that was pushed stays in the fork.',
+  approveFinal: 'You cannot undo it.',
+  approveFinalWhy: 'A commit that was pushed stays in the agent’s fork.',
   confirmFailed: 'The checks failed (exit {code}). You are publishing it anyway.',
   confirmStopped:
     'The checks were stopped before they ended, as happens when they need too much memory or disk. You are publishing it anyway.',
@@ -542,16 +551,20 @@ export const webGithub = defineNamespace('webGithub', {
   confirmNotStarted:
     'The checks could not be started, so nothing was checked. You are publishing it anyway.',
   confirmNoCheck: 'No check ran for this version. You are publishing it anyway.',
-  confirmUnopened_one: 'You have not seen the lines of {count} file.',
-  confirmUnopened_other: 'You have not seen the lines of {count} files.',
+  confirmUnseen_one: 'The lines of {count} file were never in view.',
+  confirmUnseen_other: 'The lines of {count} files were never in view.',
+  confirmMore: 'and {count} more',
   approveConfirm: 'Approve',
+  approveAnyway: 'Approve anyway',
   approveCancel: 'Cancel',
   approveWorking: 'Approving…',
 
   askTitle: 'Ask for changes',
   askBody:
-    'Your words start another run of the agent. The gateway does not post them. This version can no longer be approved then.',
-  askBodyOver: 'Your words start another run of the agent. The gateway does not post them.',
+    'Your words start another run of the agent. This version can no longer be approved then.',
+  askBodyOver: 'Your words start another run of the agent.',
+  askPrivate:
+    'The agent reads them and may repeat them in what becomes public, so write nothing private.',
   askField: 'What should be different?',
   askTooLong: 'At most {max} characters. These are {count}.',
   askSend: 'Send',
@@ -573,6 +586,7 @@ export const webGithub = defineNamespace('webGithub', {
   decideTooLate: 'Nothing was decided: this version does not wait for it any more. It is: {state}.',
   decideGone: 'Nothing was decided: the gateway has no such change any more.',
   decideNotSigned: 'Nothing was signed, so nothing was sent.',
+  decideSlow: 'Not confirmed yet. You can leave: the page shows where the change stands.',
   decideFailed:
     'The gateway did not confirm it: {message}. Look at the change before you try again.',
 

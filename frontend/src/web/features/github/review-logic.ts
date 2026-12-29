@@ -7,6 +7,7 @@ import type {
   WorkChangeFile,
 } from '@/lib/protocol/work_change.generated'
 import { errorCode } from './logic'
+import type { PatchLine } from './patch'
 import { changeHoldText, changeStateText, holdText, type FixText } from './words'
 
 // ── which version is on the page ────────────────────────────────────────────
@@ -46,6 +47,17 @@ export function sameVersion({ change, digest }: ShownChange, now: WorkChange): b
  */
 export function follows(shown: ShownChange | null, now: WorkChange): boolean {
   return !shown || shown.change.commit == null || sameVersion(shown, now)
+}
+
+/**
+ * Whether *now* is not the version, or does not stand where it stood, when *about* was
+ * put up for a decision. Then that decision is over, whatever comes after it.
+ */
+export function movedOn(about: WorkChange, now: WorkChange | null): boolean {
+  if (!now) return true
+  const terms = ({ attempt, commit, approvalDigest, state, approvedAt, pushedAt }: WorkChange) =>
+    JSON.stringify([attempt, commit, approvalDigest, state, approvedAt, pushedAt])
+  return terms(about) !== terms(now)
 }
 
 export function show(now: WorkChange, before: ShownChange | null = null): ShownChange {
@@ -104,6 +116,12 @@ export const LONG_FILE = 400
 
 export const changedLines = (file: WorkChangeFile) => file.added + file.removed
 export const startsOpen = (file: WorkChangeFile) => changedLines(file) <= LONG_FILE
+
+/** Whether the lines that came are as many as the gateway counted for *file*. */
+export function complete(file: WorkChangeFile, lines: readonly PatchLine[]): boolean {
+  const count = (kind: PatchLine['kind']) => lines.filter((line) => line.kind === kind).length
+  return count('add') === file.added && count('del') === file.removed
+}
 
 // ── a decision the gateway did not take ─────────────────────────────────────
 

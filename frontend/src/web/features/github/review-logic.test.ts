@@ -8,9 +8,11 @@ import { parsePatch } from './patch'
 import {
   checkWarning,
   commandLine,
+  complete,
   duration,
   follows,
   holdOf,
+  movedOn,
   refusalOf,
   sameVersion,
   show,
@@ -86,6 +88,27 @@ describe('the lines of a file', () => {
     expect(parsePatch('')).toEqual([])
   })
 
+  it('are one where a part names no count, on either side', () => {
+    // A file of one line that is deleted, and one that is added.
+    expect(kinds('@@ -1 +0,0 @@\n-gone\n')).toEqual([
+      ['part', '@@ -1 +0,0 @@', null, null],
+      ['del', 'gone', 1, null],
+    ])
+    expect(kinds('@@ -0,0 +1 @@\n+new\n')).toEqual([
+      ['part', '@@ -0,0 +1 @@', null, null],
+      ['add', 'new', null, 1],
+    ])
+  })
+
+  it('are as many as the gateway counted, or something is missing', () => {
+    const file = change().files[0]!
+    expect(complete(file, parsePatch(PATCH))).toBe(true)
+    expect(complete({ ...file, added: 2 }, parsePatch(PATCH))).toBe(false)
+    expect(complete({ ...file, removed: 0 }, parsePatch(PATCH))).toBe(false)
+    expect(complete(file, [])).toBe(false)
+    expect(complete({ ...file, added: 0, removed: 0 }, [])).toBe(true)
+  })
+
   it('never leave out a line a part does not account for', () => {
     // git never prints this; if something does, the owner sees it.
     const text = '@@ -1 +1 @@\n-a\n+b\n--- hidden\n+++ hidden too\n'
@@ -106,6 +129,15 @@ describe('characters that would hide something', () => {
     expect(shown('pass\rfail\r')).toBe('passCRfailCR')
     expect(shown('x\u{e0041}y')).toBe('xU+E0041y')
     expect(spelled('safe\u202egnp.exe')).toBe('safe[U+202E]gnp.exe')
+  })
+
+  it('are one mark when one of them stands there many times in a row', () => {
+    const many = '\u0001'.repeat(250_000)
+    const html = renderToStaticMarkup(createElement(Shown, { children: `a${many}b` }))
+    expect(html).toBe('a<span class="gr-mark">U+0001 ×250000</span>b')
+    expect(shown('\u0001\u0001\u0002x\u0002y')).toBe('U+0001 ×2U+0002xU+0002y')
+    expect(spelled('a\u200b\u200bb')).toBe('a[U+200B ×2]b')
+    expect(shown('a\ufe0f\ufe0f\ufe0fb')).toBe('aU+FE0F ×3b')
   })
 
   it('leaves text and emoji alone, and a tab and a line break where they belong', () => {
@@ -150,6 +182,10 @@ describe('the version on the page', () => {
     ['another title', change({ title: 'Other' })],
     ['another answer', change({ reply: 'Other' })],
     ['another base', change({ baseBranch: 'release' })],
+    ['another commit it starts from', change({ baseSha: 'b'.repeat(40) })],
+    ['another commit it goes on top of', change({ parentSha: 'b'.repeat(40) })],
+    ['another branch', change({ head: { owner: 'helper-bot', repo: null, branch: 'agentos/x' } })],
+    ['another request', change({ note: 'Name the host' })],
     ['another fork', change({ head: { owner: 'mallory', repo: null, branch: 'agentos/x' } })],
     ['another file', change({ files: [] })],
     ['another end of the check', change({ checks: checks({ exitCode: 1, state: 'failed' }) })],
@@ -167,8 +203,27 @@ describe('the version on the page', () => {
     expect(follows(later, again(read.digest))).toBe(true)
     expect(follows(later, again('e'.repeat(64)))).toBe(false)
     expect(follows(later, again(null))).toBe(false)
+    // One the gateway did not stand for, and now does again.
+    expect(follows(show(change({ approvalDigest: null })), change())).toBe(false)
     // Opened while it had none: there is nothing to compare, and nothing was decided on.
     expect(follows(show(change(approved)), again(read.digest))).toBe(true)
+  })
+
+  it('has moved on for an open dialog as soon as anything about it is not as it was', () => {
+    const about = change()
+    expect(movedOn(about, change())).toBe(false)
+    expect(movedOn(about, change({ updatedAt: 1, latestAttempt: 1 }))).toBe(false)
+    for (const now of [
+      null,
+      change({ attempt: 2 }),
+      change({ commit: 'e'.repeat(40) }),
+      change({ approvalDigest: 'e'.repeat(64) }),
+      change({ state: 'approved' }),
+      change({ approvedAt: 1 }),
+      change({ pushedAt: 1 }),
+    ]) {
+      expect(movedOn(about, now)).toBe(true)
+    }
   })
 
   it('gives way unasked only while there was nothing to read', () => {

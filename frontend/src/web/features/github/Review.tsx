@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, CircleCheck, CircleX, GitPullRequest, Info, OctagonPause } from 'lucide-react'
 import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
@@ -18,19 +17,19 @@ import '@/web/styles/page-github-review.css'
 import { useDocumentVisible } from '@/web/shell/session-data'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import { errorCode, githubUrl, plain, threadName } from './logic'
-import { hasMarks, Shown, spelled } from './marks'
+import { hasMarks, Shown, ShownLines, spelled } from './marks'
 import { GitHubLink, ReadError, Setting, When } from './parts'
-import { commandLine, duration, holdOf } from './review-logic'
+import { commandLine, duration, holdOf, movedOn } from './review-logic'
 import { DecideDialog, type Decision } from './ReviewDialog'
 import { Files } from './ReviewFiles'
 import { Section } from './ReviewSection'
-import { patchKey, useReview, useTicketWaits } from './use-review'
+import { useReview, useTicketWaits } from './use-review'
 import { UNLOCK_COMMAND, useOwnerProof, useUnlockBar } from './use-unlock'
 import { useWorkLive, useWorkStatus } from './use-work'
 import { changeStateText, checkText, publicText, ticketWhy, type FixText } from './words'
 
 // One change of the code, for the owner to read and decide on: what approving it
-// does, the texts that become public, how the check ended, the files, and last the
+// does, how the check ended, the files, the texts that become public, and last the
 // decisions. Reading needs no unlock. What was read is what is decided on: another
 // version waits until the owner asks for it, and the decisions are off till then.
 //
@@ -224,8 +223,8 @@ function Plan({
   now: number
   /** Approving is still to come. */
   ahead: boolean
-  /** Nothing can be approved for now, so nothing is promised. */
-  held: boolean
+  /** Nothing can be approved for now, so nothing is promised; null while that is not known. */
+  held: boolean | null
   /** Whether something of it is public; null while that is not known. */
   isPublic: string | null
 }) {
@@ -234,15 +233,17 @@ function Plan({
   let lead: string | null = null
   if (ahead) {
     title = held ? t('webGithub.planTitleHeld') : t('webGithub.planTitle')
-    lead = pull
-      ? t(held ? 'webGithub.planUpdateHeld' : 'webGithub.planUpdate', {
-          pull: String(pull.number),
-          thread,
-        })
-      : t(held ? 'webGithub.planNewHeld' : 'webGithub.planNew', {
-          owner: spelled(head?.owner ?? ''),
-          thread,
-        })
+    if (held === null) lead = t('webGithub.planUnknown')
+    else
+      lead = pull
+        ? t(held ? 'webGithub.planUpdateHeld' : 'webGithub.planUpdate', {
+            pull: String(pull.number),
+            thread,
+          })
+        : t(held ? 'webGithub.planNewHeld' : 'webGithub.planNew', {
+            owner: spelled(head?.owner ?? ''),
+            thread,
+          })
   }
   return (
     <Section area="plan" title={title}>
@@ -294,15 +295,16 @@ function Plan({
       {change.note ? (
         <div className="gr-text-block">
           <h3 className="gh-label">{t('webGithub.youAsked')}</h3>
-          <p className="gr-prose">
-            <Shown>{change.note}</Shown>
-          </p>
+          <blockquote className="gr-quote">
+            <ShownLines>{change.note}</ShownLines>
+          </blockquote>
         </div>
       ) : null}
     </Section>
   )
 }
 
+/** A text for GitHub, quoted: its name stays in view as long as the text does. */
 function PublicText({ name, hint, children }: { name: string; hint?: string; children: string }) {
   const id = useId()
   return (
@@ -310,7 +312,9 @@ function PublicText({ name, hint, children }: { name: string; hint?: string; chi
       <h3 id={id} className="gh-label">
         {name}
       </h3>
-      <p className="gr-prose">{children ? <Shown>{children}</Shown> : t('webGithub.textNone')}</p>
+      <blockquote className="gr-quote">
+        {children ? <ShownLines>{children}</ShownLines> : t('webGithub.textNone')}
+      </blockquote>
       {hint ? <p className="gh-note">{hint}</p> : null}
     </div>
   )
@@ -362,7 +366,7 @@ function Output({ checks }: { checks: WorkChangeChecks }) {
       {checks.output.trim() ? (
         // Can be reached and scrolled with the keyboard.
         <pre role="group" aria-labelledby={id} tabIndex={0} className="gh-code scroll-contained">
-          <Shown>{checks.output}</Shown>
+          <ShownLines>{checks.output}</ShownLines>
         </pre>
       ) : (
         <p className="gh-note">{t('webGithub.outputEmpty')}</p>
@@ -458,11 +462,12 @@ function Decide({
   const button = (
     decision: Decision,
     label: string,
-    variant: 'primary' | 'outline' | 'ghost',
+    variant: 'primary' | 'outline',
     off: boolean,
   ) => (
     <Button
       variant={variant}
+      data-decide={decision}
       aria-disabled={off || undefined}
       aria-describedby={off ? why : undefined}
       onClick={() => (off ? undefined : onDecide(decision))}
@@ -471,16 +476,17 @@ function Decide({
     </Button>
   )
   const stopped = !connected || !!held
-  const reason = !connected
-    ? t('webGithub.decideOffline')
-    : held
-      ? t('webGithub.decideHeldShort', { why: held.title })
-      : ready && !change.approvalDigest
-        ? t('webGithub.decideTampered')
-        : null
+  let reason: string | null = null
+  if (!connected) reason = t('webGithub.decideOffline')
+  else if (held) {
+    reason = t('webGithub.decideHeldShort', { why: held.title })
+    // Of a run that left nothing there is nothing to discard.
+    if (ready) reason += ` ${t('webGithub.decideHeldDiscard')}`
+  } else if (ready && !change.approvalDigest) reason = t('webGithub.decideTampered')
   return (
     <>
       {reason ? <p id={why}>{reason}</p> : null}
+      {ready && change.note ? <p>{t('webGithub.decideNote')}</p> : null}
       <div className="gr-actions">
         {ready
           ? button(
@@ -491,7 +497,7 @@ function Decide({
             )
           : null}
         {button('revise', t('webGithub.ask'), 'outline', stopped)}
-        {ready ? button('discard', t('webGithub.discard'), 'ghost', !connected) : null}
+        {ready ? button('discard', t('webGithub.discard'), 'outline', !connected) : null}
       </div>
     </>
   )
@@ -517,7 +523,6 @@ export function Review({ ticketId }: { ticketId: string }) {
   const visible = useDocumentVisible()
   const connected = useDisplayedConnection() === 'connected'
   const methods = useGatewayMethods()
-  const queryClient = useQueryClient()
   const now = useNow(TICK_MS, visible)
   useWorkLive(visible)
   const status = useWorkStatus()
@@ -529,27 +534,43 @@ export function Review({ ticketId }: { ticketId: string }) {
   const waits = useTicketWaits(ticketId, closed)
   const ready = !!change && !newer && change.state === 'ready'
 
-  const [deciding, setDeciding] = useState<{ what: Decision; unopened: number } | null>(null)
+  const version = `${change?.attempt}:${change?.commit}`
+  /** A dialog belongs to the version it was opened for. Once that moved on, it is over. */
+  const [deciding, setDeciding] = useState<{
+    what: Decision
+    about: WorkChange
+    unseen: number
+    over: boolean
+  } | null>(null)
+  if (deciding && !deciding.over) {
+    const waiting = ready || (deciding.what === 'revise' && closed && waits)
+    if (!waiting || movedOn(deciding.about, change)) setDeciding({ ...deciding, over: true })
+  }
+  /** The files of which lines were in view, each with its version. */
+  const seen = useRef(new Set<string>())
+  const onSeen = useCallback(
+    (path: string) => void seen.current.add(`${version}:${path}`),
+    [version],
+  )
   const [note, setNote] = useState('')
   const unlocking = useRef(false)
 
   // ── the keyboard's place ──
   const root = useRef<HTMLDivElement>(null)
-  const focusOn = useCallback((...selectors: string[]) => {
-    for (const selector of selectors) {
-      const target = root.current?.querySelector<HTMLElement>(selector)
-      if (!target) continue
-      target.focus({ preventScroll: true })
-      // With what belongs to it: the buttons under the name of the decision.
-      target.scrollIntoView({ block: 'center' })
-      return
-    }
+  /** To the first of *selectors* that is there. */
+  const focusOn = useCallback((selectors: string[], block: 'start' | 'center' = 'center') => {
+    const found = selectors.map((one) => root.current?.querySelector<HTMLElement>(one))
+    const target = found.find((one) => one)
+    target?.focus({ preventScroll: true })
+    target?.scrollIntoView({ block })
   }, [])
   const focusStanding = useCallback(
-    () => focusOn('[data-newer]', '[data-standing]', '[data-area="decide"] h2', 'h2'),
+    () => focusOn(['[data-newer]', '[data-standing]', '[data-area="decide"] h2', 'h2']),
     [focusOn],
   )
-  const focusDecide = useCallback(() => focusOn('[data-area="decide"] h2'), [focusOn])
+  // In the middle, so that the buttons under its name are in view too.
+  const focusDecide = useCallback(() => focusOn(['[data-area="decide"] h2']), [focusOn])
+  const focusTexts = useCallback(() => focusOn(['[data-area="texts"] h2'], 'start'), [focusOn])
   const askUnlock = useUnlockBar(focusDecide)
   /** It is on something that can go away with what the gateway says next. */
   const passing = useRef(false)
@@ -567,6 +588,31 @@ export function Review({ ticketId }: { ticketId: string }) {
   const thread = change
     ? threadName(plain(change.repo), change.number, status.data?.repo ?? change.repo)
     : ''
+  const dialog = deciding ? (
+    <DecideDialog
+      decision={deciding.what}
+      change={deciding.about}
+      over={deciding.over}
+      held={hold}
+      connected={connected}
+      unseen={deciding.unseen}
+      note={note}
+      onNote={setNote}
+      onClose={() => setDeciding(null)}
+      onUnlock={() => {
+        unlocking.current = true
+        setDeciding(null)
+        askUnlock()
+      }}
+      onCloseAutoFocus={(event) => {
+        if (unlocking.current) return event.preventDefault()
+        // Back to the button it was opened from, or to what took its place.
+        if (openedFrom.current?.isConnected) return
+        event.preventDefault()
+        focusStanding()
+      }}
+    />
+  ) : null
   const page = (header: ReactNode, children: ReactNode) => (
     <div
       ref={root}
@@ -585,6 +631,7 @@ export function Review({ ticketId }: { ticketId: string }) {
       <BackLink ticketId={ticketId} />
       {header}
       {children}
+      {dialog}
     </div>
   )
   const plainHeader = <PageHeader title={t('webGithub.review')} />
@@ -631,10 +678,8 @@ export function Review({ ticketId }: { ticketId: string }) {
   const open = (what: Decision) => {
     unlocking.current = false
     openedFrom.current = document.activeElement
-    const unseen = change.files.filter(
-      (file) => queryClient.getQueryData(patchKey(change, file)) === undefined,
-    )
-    setDeciding({ what, unopened: unseen.length })
+    const unseen = change.files.filter((file) => !seen.current.has(`${version}:${file.path}`))
+    setDeciding({ what, about: change, unseen: unseen.length, over: false })
   }
 
   return page(
@@ -650,9 +695,15 @@ export function Review({ ticketId }: { ticketId: string }) {
       badge={
         <>
           {ready ? (
-            <Badge tone="warn" dot>
-              {changeStateText(state)}
-            </Badge>
+            <>
+              <Badge tone="warn" dot>
+                {changeStateText(state)}
+              </Badge>
+              {/* Leads there; the decision itself is made after what it is about. */}
+              <button type="button" onClick={focusDecide} className="gr-skip target">
+                {t('webGithub.decideJump')}
+              </button>
+            </>
           ) : null}
           {!connected ? <StaleBadge /> : null}
         </>
@@ -669,7 +720,7 @@ export function Review({ ticketId }: { ticketId: string }) {
               showNewest()
               document.getElementById('main-content')?.scrollTo?.({ top: 0 })
               // Once it is on the page.
-              window.setTimeout(() => focusOn('[data-standing]', 'h2'), 0)
+              window.setTimeout(() => focusOn(['[data-standing]', 'h2']), 0)
             }}
           />
         ) : (
@@ -686,16 +737,12 @@ export function Review({ ticketId }: { ticketId: string }) {
             thread={thread}
             now={now}
             ahead={ready}
-            held={hold !== null}
+            held={status.data ? hold !== null : null}
             isPublic={current && !newer ? publicText(change) : null}
           />
-          <Texts change={change} thread={thread} ahead={ready && !hold} />
           <Check checks={change.checks} now={now} />
-          <Files
-            key={`${change.attempt}:${change.commit}`}
-            change={change}
-            onSkip={ready && change.files.length > 1 ? focusDecide : undefined}
-          />
+          <Files key={version} change={change} onSeen={onSeen} onSkip={focusTexts} />
+          <Texts change={change} thread={thread} ahead={ready && !!status.data && !hold} />
         </>
       ) : null}
       {newer ? (
@@ -713,29 +760,6 @@ export function Review({ ticketId }: { ticketId: string }) {
             onUnlock={askUnlock}
           />
         </Section>
-      ) : null}
-      {deciding ? (
-        <DecideDialog
-          decision={deciding.what}
-          change={change}
-          over={!ready && !(deciding.what === 'revise' && closed && waits)}
-          unopened={deciding.unopened}
-          note={note}
-          onNote={setNote}
-          onClose={() => setDeciding(null)}
-          onUnlock={() => {
-            unlocking.current = true
-            setDeciding(null)
-            askUnlock()
-          }}
-          onCloseAutoFocus={(event) => {
-            if (unlocking.current) return event.preventDefault()
-            // Back to the button it was opened from, or to what took its place.
-            if (openedFrom.current?.isConnected) return
-            event.preventDefault()
-            focusStanding()
-          }}
-        />
       ) : null}
     </>,
   )

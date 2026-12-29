@@ -21,8 +21,22 @@
     }
   }
   /* Every character as it is: `!=` is not one sign when somebody decides on it. */
-  :is(.gr-page, .gr-target) :is(code, pre, .gr-lines, .gr-path) {
+  :is(.gr-page, .gr-target, .gr-warning) :is(code, pre, .gr-lines, .gr-path) {
     font-variant-ligatures: none;
+  }
+  /* A letter can carry a tower of accents, and a font may draw all of it. Whatever
+     somebody else wrote is drawn inside its own line and name, and nowhere else. */
+  .gr-line,
+  .gr-path,
+  .gr-row,
+  .gr-page .page-description,
+  .gr-file-notes > li,
+  :is(.gr-facts, .gr-target, .gr-warning, .gr-command) code {
+    overflow: clip;
+  }
+  .gr-row {
+    display: block;
+    min-height: 1lh;
   }
   .gr-back {
     display: inline-flex;
@@ -62,6 +76,15 @@
   .gr-notice > button {
     align-self: center;
     margin-left: auto;
+  }
+  /* What the keyboard moves to comes to a stop below the notice, not under it. */
+  #main-content:has(.gr-standing[data-newer-there]) {
+    scroll-padding-top: 7rem;
+  }
+  @media (max-width: 639.98px) {
+    #main-content:has(.gr-standing[data-newer-there]) {
+      scroll-padding-top: 12rem;
+    }
   }
   /* Another version is there: said wherever the page is read, but for text so large
      that it would cover what is read. */
@@ -110,8 +133,7 @@
     }
   }
   .gr-lead,
-  .gr-main > p,
-  .gr-text-block {
+  .gr-main > p {
     max-width: 46rem;
     text-wrap: pretty;
   }
@@ -140,6 +162,14 @@
     font-size: 0.8125rem;
     overflow-wrap: anywhere;
   }
+  :is(.gr-facts, .gr-target, .gr-warning) code {
+    display: block;
+  }
+  .gr-command > code {
+    display: inline-block;
+    max-width: 100%;
+    vertical-align: bottom;
+  }
   .gr-facts .gh-link {
     color: var(--text);
     text-decoration-color: var(--border-control);
@@ -158,24 +188,39 @@
     flex-basis: 5.5rem;
   }
   /* A whole commit fits on one line of the dialog. */
-  .gr-target code {
+  :is(.gr-target, .gr-warning) code {
     font-family: var(--font-mono);
     font-size: 0.75rem;
+    overflow-wrap: anywhere;
   }
 
-  /* Somebody else's words, as they are: set apart from the page's own. */
+  /* Somebody else's words, quoted: a bar and a tint over the whole length, and their
+     name on top for as long as they are in view. So no line in them passes for a part
+     of the page, whatever it says. */
   .gr-text-block {
     display: flex;
     flex-direction: column;
-    gap: 0.375rem;
+    gap: 0.25rem;
   }
-  .gr-prose {
-    padding: 0.625rem 0.875rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
+  [data-area='texts'] .gr-text-block > h3 {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    padding-block: 0.25rem;
+    background: var(--surface-0);
+  }
+  .gr-standing[data-newer-there] ~ .gr-section .gr-text-block > h3 {
+    position: static;
+  }
+  .gr-quote {
+    padding: 0.5rem 1rem;
+    border-left: 3px solid var(--border-control);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    background: var(--surface-1);
+    background: color-mix(in oklab, var(--text) 4%, transparent);
+  }
+  .gr-quote > .gr-row {
+    max-width: 46rem;
   }
   .gr-mark {
     margin-inline: 1px;
@@ -204,8 +249,12 @@
     color: var(--ov-tone, currentColor);
   }
   .gr-warning {
-    color: var(--danger);
+    color: var(--ov-tone, var(--danger));
     font-weight: 500;
+  }
+  .gr-final {
+    color: var(--text);
+    font-weight: 600;
   }
   .gr-output > summary {
     width: fit-content;
@@ -223,12 +272,17 @@
   /* ---- The files --------------------------------------------------------- */
 
   .gr-skip {
+    display: inline-flex;
+    align-items: center;
     align-self: flex-start;
     border-radius: 0.25rem;
     font-size: var(--text-small);
     text-decoration: underline;
     text-decoration-color: var(--border-control);
     text-underline-offset: 3px;
+  }
+  .page-header .gr-skip {
+    align-self: center;
   }
   .gr-list {
     max-height: 16rem;
@@ -375,7 +429,17 @@
     font-family: var(--font-mono);
     font-size: 0.8125rem;
     line-height: 1.25rem;
-    tab-size: 4;
+  }
+  /* A line that wraps goes on further in, along a rule, so that its rest is not read as
+     a line of its own. A tab is as wide as that: it is measured from there. */
+  .gr-text,
+  .gr-output .gr-row {
+    --gr-hang: 2;
+    padding-left: calc(var(--gr-hang) * 1ch);
+    text-indent: calc(var(--gr-hang) * -1ch);
+    tab-size: var(--gr-hang);
+    background: linear-gradient(var(--border-control), var(--border-control)) no-repeat 0.5ch
+      calc(1lh + 1px) / 1px 100%;
   }
   /* The numbers keep their width, the line wraps beside them. */
   .gr-line {
@@ -426,6 +490,8 @@
   }
   .gr-text > .sr-only {
     user-select: none;
+    /* Inherited, it made a page of long files take half as long again. */
+    text-indent: 0;
   }
   /* One number: the line's place in the file as it is after, or was before. */
   .gr-no:empty,
@@ -439,6 +505,10 @@
     .gr-no:empty,
     [data-kind='same'] > .gr-no[data-side='old'] {
       display: block;
+    }
+    .gr-text,
+    .gr-output .gr-row {
+      --gr-hang: 4;
     }
     /* The list and the name of the file that is read stay in view. */
     [data-area='files'] > .gr-side {
@@ -467,9 +537,16 @@
     flex-wrap: wrap;
     gap: 0.5rem;
   }
+  /* What throws the work away stands away from what publishes it. */
+  .gr-actions > [data-decide='discard'] {
+    margin-left: auto;
+  }
   @container gr-page (max-width: 30rem) {
     .gr-actions {
       flex-direction: column;
+    }
+    .gr-actions > [data-decide='discard'] {
+      margin: 1.25rem 0 0;
     }
   }
 }

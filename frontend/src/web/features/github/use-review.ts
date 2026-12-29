@@ -1,6 +1,7 @@
 import { useQuery, type QueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useRpc } from '@/app/providers'
+import type { WorkTicketsResult } from '@/lib/protocol/work.generated'
 import type {
   WorkChange,
   WorkChangeDiffResult,
@@ -8,10 +9,12 @@ import type {
   WorkChangeGetResult,
 } from '@/lib/protocol/work_change.generated'
 import { follows, show, type ShownChange } from './review-logic'
-import { retry, useTickets, WORK_KEYS } from './use-work'
+import { retry, WORK_KEYS } from './use-work'
+import { MAX_PAGE } from './window'
 
 // What the review page reads. The change is read again with every `changes` of
-// `work.changed`; its lines belong to two commits, so they are read once.
+// `work.changed`. Its lines belong to two commits and do not change, so they are read
+// again only on a new connection, as everything is.
 
 const changeKey = (ticketId: string) => [...WORK_KEYS.changes, ticketId]
 
@@ -53,18 +56,28 @@ export function noteDecided(queryClient: QueryClient, change: WorkChange): void 
 
 /** The gateway reads a diff with a few runs of git, so only a few are asked for at once. */
 const AT_ONCE = 4
+/** A read that takes longer goes on, but holds back no other one. */
+const PLACE_MS = 30_000
 let reading = 0
 const waiting: (() => void)[] = []
 
 async function inTurn<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
   while (reading >= AT_ONCE) await new Promise<void>((next) => waiting.push(next))
   reading++
+  let left = false
+  const leave = () => {
+    if (left) return
+    left = true
+    reading--
+    waiting.shift()?.()
+  }
+  const late = setTimeout(leave, PLACE_MS)
   try {
     signal.throwIfAborted()
     return await read()
   } finally {
-    reading--
-    waiting.shift()?.()
+    clearTimeout(late)
+    leave()
   }
 }
 
@@ -96,16 +109,36 @@ export function usePatch(change: WorkChange, file: WorkChangeFile, open: boolean
   })
 }
 
-const WAITING_SIZE = 100
-
 /**
- * Whether the ticket waits, so that another version of its change can be asked
- * for. Looked up only where the change does not say it itself.
+ * Whether the ticket waits, so that another version of its change can be asked for.
+ * Looked up only where the change does not say it itself, in the two stages it can wait
+ * in and through all of their pages: there is no read of one ticket.
  */
 export function useTicketWaits(ticketId: string, wanted: boolean): boolean {
-  const lists = [
-    useTickets('needs_you', WAITING_SIZE, wanted),
-    useTickets('answered', WAITING_SIZE, wanted),
-  ]
-  return wanted && lists.some((list) => list.data?.rows.some((row) => row.ticketId === ticketId))
+  const rpc = useRpc()
+  const query = useQuery({
+    queryKey: [...WORK_KEYS.tickets, 'waits', ticketId],
+    queryFn: async ({ signal }) => {
+      await rpc.waitForConnection()
+      for (const stage of ['needs_you', 'answered'] as const) {
+        let cursor: string | null = null
+        do {
+          signal.throwIfAborted()
+          const page: WorkTicketsResult = await rpc.call('work.tickets', {
+            stage,
+            limit: MAX_PAGE,
+            ...(cursor ? { cursor } : {}),
+          })
+          if (page.tickets.some((ticket) => ticket.ticketId === ticketId)) return true
+          cursor = page.nextCursor ?? null
+        } while (cursor)
+      }
+      return false
+    },
+    enabled: wanted,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    retry,
+  })
+  return wanted && query.data === true
 }

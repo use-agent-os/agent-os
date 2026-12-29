@@ -1,5 +1,13 @@
 import { ChevronDown, TriangleAlert } from 'lucide-react'
-import { memo, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import {
+  memo,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from 'react'
 import { formatNumber, t, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
 import type { WorkChange, WorkChangeFile } from '@/lib/protocol/work_change.generated'
@@ -7,7 +15,7 @@ import { ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { errorCode, readErrorText } from './logic'
 import { Shown, spelled } from './marks'
 import { parsePatch, type PatchLine } from './patch'
-import { changedLines, startsOpen } from './review-logic'
+import { changedLines, complete, startsOpen } from './review-logic'
 import { Section } from './ReviewSection'
 import { usePatch } from './use-review'
 import { flagText } from './words'
@@ -101,28 +109,69 @@ function Line({ line }: { line: PatchLine }) {
   )
 }
 
-/** Ten thousand lines at most: not drawn again for the clock, or for a letter typed elsewhere. */
-const Lines = memo(function Lines({ text, path }: { text: string; path: string }) {
+/**
+ * A file can have a hundred thousand lines: not drawn again for the clock, or for a
+ * letter typed elsewhere. *onSeen*: some of them were in view.
+ */
+const Lines = memo(function Lines({
+  text,
+  file,
+  onSeen,
+}: {
+  text: string
+  file: WorkChangeFile
+  onSeen: (path: string) => void
+}) {
+  const root = useRef<HTMLDivElement>(null)
+  const { path } = file
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return
+    const watch = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return
+      watch.disconnect()
+      onSeen(path)
+    })
+    watch.observe(root.current!)
+    return () => watch.disconnect()
+  }, [path, onSeen])
   const lines = parsePatch(text)
   const highest = lines.reduce((most, line) => Math.max(most, line.old ?? 0, line.new ?? 0), 0)
   return (
     <div
+      ref={root}
       role="group"
       aria-label={t('webGithub.linesOf', { path: spelled(path) })}
       className="gr-lines"
       style={{ '--gr-digits': String(highest).length } as CSSProperties}
     >
+      {complete(file, lines) ? (
+        highest ? null : (
+          <p className="gh-note gr-pad">{t('webGithub.fileNoLines')}</p>
+        )
+      ) : (
+        <p role="alert" className="gr-warning gr-pad">
+          <TriangleAlert aria-hidden />
+          <span>{t('webGithub.fileDiffers', { added: file.added, removed: file.removed })}</span>
+        </p>
+      )}
       {lines.map((line, i) => (
         <Line key={i} line={line} />
       ))}
-      {highest ? null : <p className="gh-note gr-pad">{t('webGithub.fileNoLines')}</p>}
     </div>
   )
 })
 
-function Patch({ change, file }: { change: WorkChange; file: WorkChangeFile }) {
+function Patch({
+  change,
+  file,
+  onSeen,
+}: {
+  change: WorkChange
+  file: WorkChangeFile
+  onSeen: (path: string) => void
+}) {
   const query = usePatch(change, file, true)
-  if (query.data !== undefined) return <Lines text={query.data} path={file.path} />
+  if (query.data !== undefined) return <Lines text={query.data} file={file} onSeen={onSeen} />
   if (query.isError) {
     const unavailable = errorCode(query.error) === 'UNAVAILABLE'
     return (
@@ -150,11 +199,13 @@ function File({
   file,
   open,
   onToggle,
+  onSeen,
 }: {
   change: WorkChange
   file: WorkChangeFile
   open: boolean
   onToggle: () => void
+  onSeen: (path: string) => void
 }) {
   const id = useId()
   return (
@@ -192,7 +243,7 @@ function File({
       ) : null}
       {open ? (
         <div id={id} className="gr-file-body">
-          <Patch change={change} file={file} />
+          <Patch change={change} file={file} onSeen={onSeen} />
         </div>
       ) : null}
     </li>
@@ -211,11 +262,14 @@ function onListKeyDown(event: KeyboardEvent<HTMLUListElement>) {
 
 export function Files({
   change,
+  onSeen,
   onSkip,
 }: {
   change: WorkChange
-  /** Past the files to the decision, for a keyboard that would go through all of them. */
-  onSkip?: () => void
+  /** Lines of the file at this path were in view. */
+  onSeen: (path: string) => void
+  /** Past the files, for a keyboard that would go through all of them. */
+  onSkip: () => void
 }) {
   const { files } = change
   const [turned, setTurned] = useState<ReadonlySet<string>>(new Set())
@@ -268,7 +322,7 @@ export function Files({
           removed: change.linesRemoved,
         })}
       </p>
-      {onSkip ? (
+      {files.length > 1 ? (
         <button type="button" onClick={onSkip} className="gr-skip">
           {t('webGithub.filesSkip')}
         </button>
@@ -285,6 +339,7 @@ export function Files({
             change={change}
             file={file}
             open={isOpen(file)}
+            onSeen={onSeen}
             onToggle={() => {
               setCurrent(file.path)
               turn(file.path)
