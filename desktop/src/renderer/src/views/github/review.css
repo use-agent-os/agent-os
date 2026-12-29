@@ -396,12 +396,16 @@ main:has(.ghr-standing[data-newer-there]) {
   margin-block: 4px;
   background: color-mix(in srgb, var(--foreground) 4%, transparent);
 }
-/* So weak that the text of a line keeps its contrast in the palest palettes. */
+/* The tint takes contrast from the text of a line, which the palest palettes have none to
+   spare of: a weak one, under ink a step further from the ground. */
+.ghr-line:is([data-kind='add'], [data-kind='del']) {
+  color: color-mix(in srgb, var(--foreground) 88%, light-dark(black, white));
+}
 .ghr-line[data-kind='add'] {
-  background: color-mix(in srgb, var(--ok) 7%, transparent);
+  background: color-mix(in srgb, var(--ok) 9%, transparent);
 }
 .ghr-line[data-kind='del'] {
-  background: color-mix(in srgb, var(--danger) 7%, transparent);
+  background: color-mix(in srgb, var(--danger) 9%, transparent);
 }
 .ghr-no,
 .ghr-sign {

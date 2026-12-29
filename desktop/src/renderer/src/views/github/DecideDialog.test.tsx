@@ -371,6 +371,18 @@ describe('a gateway that is away, or another one', () => {
     expect(sent(work)).toEqual([TERMS])
   })
 
+  it('that may be another one takes none either, though it knows a change like it', async () => {
+    const { work, rpc, dialog } = await ask()
+    rpc.handle('work.status', () => new Promise(() => {}))
+    await hello(rpc)
+    const before = rpc.callsTo('work.change.get').length
+    act(() => work.change('changes'))
+    await pass(500)
+    expect(rpc.callsTo('work.change.get').length).toBeGreaterThan(before)
+    expect(dialog).toHaveTextContent('off until the gateway has answered')
+    expect(buttons(dialog)).toEqual(['Close'])
+  })
+
   it('takes a change that was read before the page was opened for old as well', async () => {
     const { rpc } = await openChange([change()])
     await userEvent.click(screen.getByRole('link', { name: 'Back to the ticket' }))

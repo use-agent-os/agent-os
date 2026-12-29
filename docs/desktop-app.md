@@ -381,6 +381,10 @@ be closed. A double click never confirms.
   changed, or you left the page, while this Mac was asking.
 - If the gateway gives no answer for ten seconds, you can leave. A failure is then told
   in a message with the number of the thread.
+- After a new connection the page says **Last known**, and the decisions are off, until
+  the change was read again.
+- If a try had no answer, it may have gone through. The confirmation keeps saying so, also
+  when a later try is refused.
 
 Deciding needs the same proof as **Stop ticket**: the table above holds for both. Where
 the app cannot give it, you can still read the change, and in place of the decision the

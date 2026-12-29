@@ -245,12 +245,12 @@ describe('where it stands', () => {
   })
 
   it('promises nothing either while it is not known whether changes are held', async () => {
-    await openChange([change()], {
-      prepare: ({ rpc }) =>
-        void rpc.handle('work.status', () => {
-          throw new Error('the database is locked')
-        }),
-    })
+    const rpc = new GatewayRpc()
+    rpc.methods = CHANGE_METHODS
+    const { show } = mount('/github?review=t7', rpc, (it) => new FakeChanges(it, change()))
+    rpc.handle('work.status', () => new Promise(() => {}))
+    show()
+    await waitFor(() => expect(area('plan')).toBeTruthy())
     expect(area('plan')).toHaveTextContent('It is not known yet whether changes are held.')
     expect(area('plan')).not.toHaveTextContent('pushes this commit')
     expect(area('texts')).not.toHaveTextContent('Published word for word')

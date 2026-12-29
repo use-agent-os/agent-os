@@ -8,7 +8,6 @@ import {
   OctagonPause,
   type LucideIcon,
 } from 'lucide-react'
-import { useQueryClient } from '@tanstack/react-query'
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { t as tShared } from '@/i18n'
@@ -502,7 +501,6 @@ export function Review({
   const status = useWorkStatus()
   const { query, shown: change, newer, showNewest } = useReview(ticketId)
   const unanswered = useSlow(connected && !checking && !!change && !readAgain)
-  const queryClient = useQueryClient()
   const { ready, waits, version, onSeen, deciding, openDialog, closeDialog } = useDeciding(
     ticketId,
     change,
@@ -576,11 +574,8 @@ export function Review({
             rest={t('github.check.late.rest.change')}
             action={{
               label: t('github.tryAgain'),
-              // Over the request that nobody answers.
-              onClick: () =>
-                void queryClient
-                  .cancelQueries({ queryKey: changeKey(ticketId) })
-                  .then(() => query.refetch()),
+              // In place of the request that nobody answers.
+              onClick: () => void query.refetch(),
             }}
           />
         ) : null}
