@@ -4,6 +4,17 @@ import { useLocation, useSearchParams } from 'react-router'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { useGatewayMethods } from '@/lib/gateway-methods'
+import {
+  errorCode,
+  freshest,
+  paceOf,
+  plain,
+  readErrorText,
+  showFrom,
+  type Group,
+  type Show,
+} from '@/lib/github/logic'
+import { useEvents, useTickets, useWorkLive, useWorkStatus } from '@/lib/github/use-work'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { useNow } from '@/lib/useNow'
 import { Badge } from '@/web/components/ui/badge'
@@ -22,23 +33,12 @@ import { useDocumentVisible } from '@/web/shell/session-data'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import '@/web/styles/page-github.css'
 import { Decisions, RECENT } from './Decisions'
-import {
-  errorCode,
-  freshest,
-  paceOf,
-  plain,
-  readErrorText,
-  showFrom,
-  type Group,
-  type Show,
-} from './logic'
 import { Older, ReadError } from './parts'
 import { Setup } from './Setup'
 import { Source } from './Source'
 import { StopDialog } from './StopDialog'
 import { threadOf, TicketGroup, TicketRow, type RowContext } from './Tickets'
 import { useUnlockBar } from './use-unlock'
-import { useEvents, useTickets, useWorkLive, useWorkStatus } from './use-work'
 
 // GitHub work: does something need me, is GitHub being read, what happened and
 // why. Reads `work.status`, `work.tickets` (a list per stage, so "nothing needs

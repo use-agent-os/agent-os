@@ -14,6 +14,11 @@ import { useRpc } from '@/app/providers'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
 import '@/i18n/en/webSetup'
+import { isSecondClick } from '@/lib/github/logic'
+import { checkWarning, refusalOf, type Refusal } from '@/lib/github/review-logic'
+import { noteDecided } from '@/lib/github/use-review'
+import { WORK_KEYS } from '@/lib/github/use-work'
+import { flagText, publicText, type FixText } from '@/lib/github/words'
 import type {
   WorkChange,
   WorkChangeApproveResult,
@@ -31,13 +36,8 @@ import {
 } from '@/web/components/ui/alert-dialog'
 import { Button } from '@/web/components/ui/button'
 import { Textarea } from '@/web/components/ui/input'
-import { isSecondClick } from './logic'
 import { Shown, spelled } from './marks'
-import { checkWarning, refusalOf, type Refusal } from './review-logic'
-import { noteDecided } from './use-review'
 import { UNLOCK_COMMAND, useOwnerProof } from './use-unlock'
-import { WORK_KEYS } from './use-work'
-import { flagText, publicText, type FixText } from './words'
 
 // The three decisions on a change, each asked once more before it is sent. A dialog
 // belongs to the version it was opened for and to no other: what is sent names that

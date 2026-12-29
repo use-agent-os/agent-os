@@ -10,15 +10,15 @@ import {
 } from 'react'
 import { formatNumber, t, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
+import { errorCode, readErrorText } from '@/lib/github/logic'
+import { parsePatch, type PatchLine } from '@/lib/github/patch'
+import { changedLines, complete, startsOpen } from '@/lib/github/review-logic'
+import { usePatch } from '@/lib/github/use-review'
+import { flagText } from '@/lib/github/words'
 import type { WorkChange, WorkChangeFile } from '@/lib/protocol/work_change.generated'
 import { ErrorState, LoadingRegion, Skeleton } from '@/web/components/ui/states'
-import { errorCode, readErrorText } from './logic'
 import { Shown, spelled } from './marks'
-import { parsePatch, type PatchLine } from './patch'
-import { changedLines, complete, startsOpen } from './review-logic'
 import { Section } from './ReviewSection'
-import { usePatch } from './use-review'
-import { flagText } from './words'
 
 // The files of a change and their lines. The list is one tab stop with the arrow
 // keys inside; every file under it opens and closes in place. Nothing here needs

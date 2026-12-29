@@ -36,6 +36,7 @@ import type { AttentionItem, AttentionKind } from '@/lib/attention-inbox'
 import { copyWithFallback } from '@/lib/clipboard'
 import { controlPath } from '@/lib/control-base'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
+import { waitingGlyph } from '@/lib/github/words'
 import { loadMcpSignIn, startMcpSignIn } from '@/lib/mcp-sign-in'
 import type { PairingRequest } from '@/lib/pairing-requests'
 import { loadPairingRequests, resolvePairingRequest } from '@/lib/pairing-sync'
@@ -76,7 +77,6 @@ import {
   ticketPath,
   TO_TICKET,
 } from '@/web/features/github/waiting'
-import { waitingGlyph } from '@/web/features/github/words'
 import {
   IconTile,
   PAGE_CLASS,

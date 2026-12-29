@@ -3,11 +3,11 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
+import { ago, plain, until, type Pace } from '@/lib/github/logic'
+import { errorText, holdText } from '@/lib/github/words'
 import type { WorkStatusResult } from '@/lib/protocol/work.generated'
 import { StatusDot } from '@/web/components/ui/badge'
-import { ago, plain, until, type Pace } from './logic'
 import { GitHubLink, Setting } from './parts'
-import { errorText, holdText } from './words'
 
 // Whether GitHub is being read. One quiet line while it is; when it is not, the
 // reason in plain words, what to do about it and the setting that decides it.

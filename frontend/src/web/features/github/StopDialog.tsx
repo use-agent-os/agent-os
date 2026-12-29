@@ -5,6 +5,8 @@ import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import '@/i18n/en/webSetup'
+import { errorCode, isSecondClick } from '@/lib/github/logic'
+import { WORK_KEYS } from '@/lib/github/use-work'
 import type { WorkStopResult, WorkTicket } from '@/lib/protocol/work.generated'
 import {
   AlertDialog,
@@ -16,9 +18,7 @@ import {
   AlertDialogTitle,
 } from '@/web/components/ui/alert-dialog'
 import { Button } from '@/web/components/ui/button'
-import { errorCode, isSecondClick } from './logic'
 import { UNLOCK_COMMAND, useOwnerProof } from './use-unlock'
-import { WORK_KEYS } from './use-work'
 
 // Stopping a ticket: what it does is said first, by the stage the ticket is in
 // now. The gateway takes it only from a connection that proved it is the

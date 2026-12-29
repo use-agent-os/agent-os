@@ -2,10 +2,10 @@ import { GitPullRequest } from 'lucide-react'
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { hasReadyChange } from '@/lib/attention-inbox'
+import { threadName } from '@/lib/github/logic'
+import { waitingText } from '@/lib/github/words'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
-import { threadName } from './logic'
 import { Shown, spelled } from './marks'
-import { waitingText } from './words'
 import '@/web/styles/waiting.css'
 
 // A ticket that waits for the owner, as Home and the Inbox list it.

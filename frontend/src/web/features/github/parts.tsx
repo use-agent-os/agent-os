@@ -2,11 +2,11 @@ import { ArrowUpRight } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
+import { ago, githubUrl, readErrorText } from '@/lib/github/logic'
+import { approvalFor } from '@/lib/github/words'
 import { cn } from '@/lib/utils'
 import { Button } from '@/web/components/ui/button'
 import { ErrorState } from '@/web/components/ui/states'
-import { ago, githubUrl, readErrorText } from './logic'
-import { approvalFor } from './words'
 
 // Small pieces the page's sections share.
 

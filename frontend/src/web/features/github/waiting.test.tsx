@@ -3,10 +3,10 @@
 import '@/test/web'
 import { render } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { ticketWhy, waitingGlyph, waitingText } from '@/lib/github/words'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { ticket } from '@/test/web-github'
 import { TicketName, ticketLabel, ticketLine, ticketPath } from './waiting'
-import { ticketWhy, waitingGlyph, waitingText } from './words'
 
 const waits = (stageReason: string | null, change: WorkTicket['change'] = null) =>
   ticket(7, { stage: 'needs_you', stageReason, change })
