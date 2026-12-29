@@ -225,6 +225,9 @@ def runtime_sensitive_prefixes() -> tuple[str, ...]:
             ledger,
             *(ledger + suffix for suffix in TRADING_LEDGER_SIDECARS),
             str(home / "state" / "snapshots"),
+            # The gateway's own git repositories for GitHub work: what the owner
+            # approves is read from them and pushed from them (work.repository).
+            str(home / "state" / "work" / "repos"),
         ]
         # What makes a skill's hot-wallet key reachable (tools/skill_signing.py):
         # the operator's approval rows -- one rewritten to "approved" releases
