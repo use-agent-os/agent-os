@@ -4,6 +4,19 @@ import { useLocation, useSearchParams } from 'react-router'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { useGatewayMethods } from '@/lib/gateway-methods'
+import {
+  errorCode,
+  freshest,
+  paceOf,
+  plain,
+  readErrorText,
+  showFrom,
+  type Group,
+  type Show,
+} from '@/lib/github/logic'
+import { threadOf } from '@/lib/github/tickets'
+import { olderOf, rowsOf, useAllTickets, type TicketQuery } from '@/lib/github/use-tickets'
+import { useEvents, useWorkLive, useWorkStatus } from '@/lib/github/use-work'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { useNow } from '@/lib/useNow'
 import { Badge } from '@/web/components/ui/badge'
@@ -22,23 +35,12 @@ import { useDocumentVisible } from '@/web/shell/session-data'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
 import '@/web/styles/page-github.css'
 import { Decisions, RECENT } from './Decisions'
-import {
-  errorCode,
-  freshest,
-  paceOf,
-  plain,
-  readErrorText,
-  showFrom,
-  type Group,
-  type Show,
-} from './logic'
 import { Older, ReadError } from './parts'
 import { Setup } from './Setup'
 import { Source } from './Source'
 import { StopDialog } from './StopDialog'
-import { threadOf, TicketGroup, TicketRow, type RowContext } from './Tickets'
+import { TicketGroup, TicketRow, type RowContext } from './Tickets'
 import { useUnlockBar } from './use-unlock'
-import { useEvents, useTickets, useWorkLive, useWorkStatus } from './use-work'
 
 // GitHub work: does something need me, is GitHub being read, what happened and
 // why. Reads `work.status`, `work.tickets` (a list per stage, so "nothing needs
@@ -48,32 +50,8 @@ import { useEvents, useTickets, useWorkLive, useWorkStatus } from './use-work'
 // Everything from GitHub is text: shown as one plain line, never as markup, and
 // linked only when it leads to https://github.com/.
 
-/** Tickets per page. What needs you is read a whole gateway page at a time. */
-const NEEDS_SIZE = 100
-const WORKING_SIZE = 50
-const ANSWERED_SIZE = 20
-const STOPPED_SIZE = 10
 /** Times on the page are relative: how often they move. */
 const TICK_MS = 5_000
-
-type TicketQuery = ReturnType<typeof useTickets>
-
-const rowsOf = (queries: readonly TicketQuery[]) =>
-  queries.flatMap((query) => query.data?.rows ?? [])
-const olderOf = (queries: readonly TicketQuery[]) => queries.filter((query) => query.data?.next)
-
-/** *all*: read every list, also those the filter leaves out. */
-function useAllTickets(show: Show, all: boolean) {
-  const shown = (group: Group) => all || show === 'all' || show === group
-  return {
-    needs: useTickets('needs_you', NEEDS_SIZE),
-    running: useTickets('running', WORKING_SIZE, shown('working')),
-    replying: useTickets('replying', WORKING_SIZE, shown('working')),
-    queued: useTickets('queued', WORKING_SIZE, shown('working')),
-    answered: useTickets('answered', ANSWERED_SIZE, shown('answered')),
-    stopped: useTickets('stopped', STOPPED_SIZE, shown('stopped')),
-  }
-}
 
 /** What needs you: the page's one raised surface, or one line saying nothing does. */
 function NeedsYou({

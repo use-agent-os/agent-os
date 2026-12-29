@@ -10,7 +10,18 @@ import reactRefresh from 'eslint-plugin-react-refresh'
  */
 const CONSOLE_BOUNDARY = [
   {
-    group: ['@/web', '@/web/**', '**/frontend/src/web', '**/frontend/src/web/**'],
+    group: [
+      '@/web',
+      '@/web/**',
+      '**/frontend/src/web',
+      '**/frontend/src/web/**',
+      // The test helpers that load it.
+      '@/test/render-web',
+      '@/test/web-chat',
+      '@/test/web-change',
+      '@/test/web-github',
+      '@/test/web-shell',
+    ],
     message:
       'frontend/src/web is the web console: the desktop shares logic, never UI. Use the shared module under @/lib, @/views or @/stores, or build the component in the desktop.',
   },

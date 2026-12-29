@@ -5,6 +5,23 @@ import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import '@/i18n/en/webSetup'
 import { useGatewayMethods } from '@/lib/gateway-methods'
+import { errorCode, githubUrl, plain, threadName } from '@/lib/github/logic'
+import { useOwnerProof } from '@/lib/github/owner-proof'
+import {
+  commandLine,
+  duration,
+  failedWhy,
+  holdOf,
+  offersOf,
+  planText,
+  publicNow,
+  publicTexts,
+  type Offer,
+} from '@/lib/github/review-logic'
+import { useDeciding, type Decision } from '@/lib/github/use-deciding'
+import { useReview } from '@/lib/github/use-review'
+import { useWorkLive, useWorkStatus } from '@/lib/github/use-work'
+import { changeStateText, checkText, ticketWhy, type FixText } from '@/lib/github/words'
 import type { WorkChange, WorkChangeChecks } from '@/lib/protocol/work_change.generated'
 import { useNow } from '@/lib/useNow'
 import { Badge } from '@/web/components/ui/badge'
@@ -16,17 +33,12 @@ import '@/web/styles/page-github.css'
 import '@/web/styles/page-github-review.css'
 import { useDocumentVisible } from '@/web/shell/session-data'
 import { useDisplayedConnection } from '@/web/shell/use-displayed-connection'
-import { errorCode, githubUrl, plain, threadName } from './logic'
 import { hasMarks, Shown, ShownLines, spelled } from './marks'
 import { GitHubLink, ReadError, Setting, When } from './parts'
-import { commandLine, duration, holdOf, movedOn } from './review-logic'
-import { DecideDialog, type Decision } from './ReviewDialog'
+import { DecideDialog } from './ReviewDialog'
 import { Files } from './ReviewFiles'
 import { Section } from './ReviewSection'
-import { useReview, useTicketWaits } from './use-review'
-import { UNLOCK_COMMAND, useOwnerProof, useUnlockBar } from './use-unlock'
-import { useWorkLive, useWorkStatus } from './use-work'
-import { changeStateText, checkText, publicText, ticketWhy, type FixText } from './words'
+import { UNLOCK_COMMAND, useUnlockBar } from './use-unlock'
 
 // One change of the code, for the owner to read and decide on: what approving it
 // does, how the check ended, the files, the texts that become public, and last the
@@ -91,10 +103,6 @@ function Held({ why }: { why: FixText }) {
     </Notice>
   )
 }
-
-/** Why a run left no change. The time limit of a question is not that of a change. */
-const failedWhy = (reason: string | null | undefined) =>
-  reason === 'timed_out' ? t('webGithub.failedTimedOut') : ticketWhy(reason).why
 
 function PullLink({ change }: { change: WorkChange }) {
   if (!change.pull) return null
@@ -229,22 +237,7 @@ function Plan({
   isPublic: string | null
 }) {
   const { head, pull, commit, baseBranch } = change
-  let title = t('webGithub.planTitleOver')
-  let lead: string | null = null
-  if (ahead) {
-    title = held ? t('webGithub.planTitleHeld') : t('webGithub.planTitle')
-    if (held === null) lead = t('webGithub.planUnknown')
-    else
-      lead = pull
-        ? t(held ? 'webGithub.planUpdateHeld' : 'webGithub.planUpdate', {
-            pull: String(pull.number),
-            thread,
-          })
-        : t(held ? 'webGithub.planNewHeld' : 'webGithub.planNew', {
-            owner: spelled(head?.owner ?? ''),
-            thread,
-          })
-  }
+  const { title, lead } = planText(change, thread, { ahead, held })
   return (
     <Section area="plan" title={title}>
       {lead ? <p className="gr-lead">{lead}</p> : null}
@@ -322,33 +315,20 @@ function PublicText({ name, hint, children }: { name: string; hint?: string; chi
 
 /** The texts an approval makes public. A pull request that is there keeps its own. */
 function Texts({ change, thread, ahead }: { change: WorkChange; thread: string; ahead: boolean }) {
-  const { pull } = change
-  const texts: { name: string; text: string; hint?: string }[] = [
-    { name: t('webGithub.textTitle'), text: change.title ?? '' },
-    { name: t('webGithub.textBody'), text: change.body ?? '' },
-    {
-      name: t('webGithub.textReply', { thread }),
-      text: change.reply ?? '',
-      hint: t('webGithub.textReplyHint'),
-    },
-    { name: t('webGithub.textCommit'), text: (change.commitMessage ?? '').trimEnd() },
-  ]
-  // An update pushes the commit and answers; it does not write these two again.
-  const updates = !!pull && change.state !== 'published'
-  const shown = updates ? texts.slice(2) : texts
+  const { kept, texts } = publicTexts(change, thread)
   return (
     <Section
       area="texts"
       title={t('webGithub.textsTitle')}
       side={ahead ? <p className="gh-note">{t('webGithub.textsHint')}</p> : null}
     >
-      {updates ? <p>{t('webGithub.textsKept', { pull: String(pull.number) })}</p> : null}
-      {shown.map(({ name, text, hint }) => (
+      {kept ? <p>{kept}</p> : null}
+      {texts.map(({ name, text, hint }) => (
         <PublicText key={name} name={name} hint={hint}>
           {text}
         </PublicText>
       ))}
-      {shown.some(({ text }) => hasMarks(text)) ? (
+      {texts.some(({ text }) => hasMarks(text)) ? (
         <p className="gh-note">{t('webGithub.marksHint', { mark: 'U+200B' })}</p>
       ) : null}
     </Section>
@@ -434,7 +414,7 @@ function Decide({
   onUnlock: () => void
 }) {
   const { unproved, busy: commandRuns } = useOwnerProof()
-  const why = useId()
+  const id = useId()
   if (commandRuns) {
     return (
       <div>
@@ -463,41 +443,36 @@ function Decide({
     decision: Decision,
     label: string,
     variant: 'primary' | 'outline',
-    off: boolean,
-  ) => (
-    <Button
-      variant={variant}
-      data-decide={decision}
-      aria-disabled={off || undefined}
-      aria-describedby={off ? why : undefined}
-      onClick={() => (off ? undefined : onDecide(decision))}
-    >
-      {label}
-    </Button>
-  )
-  const stopped = !connected || !!held
-  let reason: string | null = null
-  if (!connected) reason = t('webGithub.decideOffline')
-  else if (held) {
-    reason = t('webGithub.decideHeldShort', { why: held.title })
-    // Of a run that left nothing there is nothing to discard.
-    if (ready) reason += ` ${t('webGithub.decideHeldDiscard')}`
-  } else if (ready && !change.approvalDigest) reason = t('webGithub.decideTampered')
+    offer: Offer,
+  ) => {
+    if (!offer) return null
+    const off = offer === 'off'
+    return (
+      <Button
+        variant={variant}
+        data-decide={decision}
+        aria-disabled={off || undefined}
+        aria-describedby={off ? id : undefined}
+        onClick={() => (off ? undefined : onDecide(decision))}
+      >
+        {label}
+      </Button>
+    )
+  }
+  const { approve, revise, discard, why } = offersOf(change, { ready, held, connected })
   return (
     <>
-      {reason ? <p id={why}>{reason}</p> : null}
+      {why ? <p id={id}>{why}</p> : null}
       {ready && change.note ? <p>{t('webGithub.decideNote')}</p> : null}
       <div className="gr-actions">
-        {ready
-          ? button(
-              'approve',
-              change.pull ? t('webGithub.approveUpdate') : t('webGithub.approveNew'),
-              'primary',
-              stopped || !change.approvalDigest,
-            )
-          : null}
-        {button('revise', t('webGithub.ask'), 'outline', stopped)}
-        {ready ? button('discard', t('webGithub.discard'), 'outline', !connected) : null}
+        {button(
+          'approve',
+          change.pull ? t('webGithub.approveUpdate') : t('webGithub.approveNew'),
+          'primary',
+          approve,
+        )}
+        {button('revise', t('webGithub.ask'), 'outline', revise)}
+        {button('discard', t('webGithub.discard'), 'outline', discard)}
       </div>
     </>
   )
@@ -528,29 +503,10 @@ export function Review({ ticketId }: { ticketId: string }) {
   const status = useWorkStatus()
   const { query, shown: change, newer, showNewest } = useReview(ticketId)
 
-  // The last version of the ticket, and nothing of it waits: what replaced it, or its
-  // own run, may have come to nothing. Then the ticket waits and it can be asked again.
-  const closed = !!change && !newer && ['failed', 'superseded'].includes(change.state)
-  const waits = useTicketWaits(ticketId, closed)
-  const ready = !!change && !newer && change.state === 'ready'
-
-  const version = `${change?.attempt}:${change?.commit}`
-  /** A dialog belongs to the version it was opened for. Once that moved on, it is over. */
-  const [deciding, setDeciding] = useState<{
-    what: Decision
-    about: WorkChange
-    unseen: number
-    over: boolean
-  } | null>(null)
-  if (deciding && !deciding.over) {
-    const waiting = ready || (deciding.what === 'revise' && closed && waits)
-    if (!waiting || movedOn(deciding.about, change)) setDeciding({ ...deciding, over: true })
-  }
-  /** The files of which lines were in view, each with its version. */
-  const seen = useRef(new Set<string>())
-  const onSeen = useCallback(
-    (path: string) => void seen.current.add(`${version}:${path}`),
-    [version],
+  const { ready, waits, version, onSeen, deciding, openDialog, closeDialog } = useDeciding(
+    ticketId,
+    change,
+    newer,
   )
   const [note, setNote] = useState('')
   const unlocking = useRef(false)
@@ -598,10 +554,10 @@ export function Review({ ticketId }: { ticketId: string }) {
       unseen={deciding.unseen}
       note={note}
       onNote={setNote}
-      onClose={() => setDeciding(null)}
+      onClose={closeDialog}
       onUnlock={() => {
         unlocking.current = true
-        setDeciding(null)
+        closeDialog()
         askUnlock()
       }}
       onCloseAutoFocus={(event) => {
@@ -678,8 +634,7 @@ export function Review({ ticketId }: { ticketId: string }) {
   const open = (what: Decision) => {
     unlocking.current = false
     openedFrom.current = document.activeElement
-    const unseen = change.files.filter((file) => !seen.current.has(`${version}:${file.path}`))
-    setDeciding({ what, about: change, unseen: unseen.length, over: false })
+    openDialog(what)
   }
 
   return page(
@@ -738,7 +693,7 @@ export function Review({ ticketId }: { ticketId: string }) {
             now={now}
             ahead={ready}
             held={status.data ? hold !== null : null}
-            isPublic={current && !newer ? publicText(change) : null}
+            isPublic={publicNow(change, { current, newer })}
           />
           <Check checks={change.checks} now={now} />
           <Files key={version} change={change} onSeen={onSeen} onSkip={focusTexts} />
@@ -749,7 +704,7 @@ export function Review({ ticketId }: { ticketId: string }) {
         <Section area="decide" title={t('webGithub.decideTitle')}>
           <p>{t('webGithub.decideOff')}</p>
         </Section>
-      ) : ready || (closed && waits) ? (
+      ) : ready || waits ? (
         <Section area="decide" title={t('webGithub.decideTitle')}>
           <Decide
             change={change}

@@ -1,5 +1,4 @@
 import { Fragment, type ReactNode } from 'react'
-import '@/web/styles/marks.css'
 
 // Text nobody here wrote (file names, lines, output, what the agent says), shown
 // as it is: what shows nothing or turns the direction around gets a visible mark

@@ -1,5 +1,5 @@
 /* The mark in place of a character that shows nothing or turns the text around
- * (features/github/marks.tsx): on the review page, on Home and in the Inbox. */
+ * (src/lib/github/marks.tsx): on the review page, on Home and in the Inbox. */
 
 @layer components {
   .gr-mark {

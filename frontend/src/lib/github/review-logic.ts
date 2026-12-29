@@ -7,8 +7,16 @@ import type {
   WorkChangeFile,
 } from '@/lib/protocol/work_change.generated'
 import { errorCode } from './logic'
+import { spelled } from './marks'
 import type { PatchLine } from './patch'
-import { changeHoldText, changeStateText, holdText, type FixText } from './words'
+import {
+  changeHoldText,
+  changeStateText,
+  holdText,
+  publicText,
+  ticketWhy,
+  type FixText,
+} from './words'
 
 // ── which version is on the page ────────────────────────────────────────────
 
@@ -77,6 +85,111 @@ export function holdOf(change: WorkChange, status: WorkStatusResult | undefined)
   return here ? null : changeHoldText('repository_changed')
 }
 
+// ── what is said and offered ────────────────────────────────────────────────
+
+/** Why a run left no change. The time limit of a question is not that of a change. */
+export const failedWhy = (reason: string | null | undefined): string =>
+  reason === 'timed_out' ? t('webGithub.failedTimedOut') : ticketWhy(reason).why
+
+/**
+ * What approving does, as a name and a sentence. *ahead*: approving is still to come.
+ * *held*: nothing can be approved for now, so nothing is promised; null while that is
+ * not known.
+ */
+export function planText(
+  { head, pull }: WorkChange,
+  thread: string,
+  { ahead, held }: { ahead: boolean; held: boolean | null },
+): { title: string; lead: string | null } {
+  if (!ahead) return { title: t('webGithub.planTitleOver'), lead: null }
+  const title = held ? t('webGithub.planTitleHeld') : t('webGithub.planTitle')
+  if (held === null) return { title, lead: t('webGithub.planUnknown') }
+  const lead = pull
+    ? t(held ? 'webGithub.planUpdateHeld' : 'webGithub.planUpdate', {
+        pull: String(pull.number),
+        thread,
+      })
+    : t(held ? 'webGithub.planNewHeld' : 'webGithub.planNew', {
+        owner: spelled(head?.owner ?? ''),
+        thread,
+      })
+  return { title, lead }
+}
+
+/**
+ * Whether something of *change* is public, or null while that is not known. *current*:
+ * the page shows what the gateway says now, and not what it said before it was gone.
+ * *newer*: another version is there, and this one is not read any more.
+ */
+export function publicNow(
+  change: WorkChange,
+  { current, newer }: { current: boolean; newer: WorkChange | null },
+): string | null {
+  return current && !newer ? publicText(change) : null
+}
+
+export interface TextForGitHub {
+  name: string
+  text: string
+  hint?: string
+}
+
+/**
+ * The texts an approval makes public. A pull request that is there keeps its own:
+ * *kept* says so.
+ */
+export function publicTexts(
+  change: WorkChange,
+  thread: string,
+): { kept: string | null; texts: TextForGitHub[] } {
+  const { pull } = change
+  const answer: TextForGitHub[] = [
+    {
+      name: t('webGithub.textReply', { thread }),
+      text: change.reply ?? '',
+      hint: t('webGithub.textReplyHint'),
+    },
+    { name: t('webGithub.textCommit'), text: (change.commitMessage ?? '').trimEnd() },
+  ]
+  // An update pushes the commit and answers; it does not write these two again.
+  if (pull && change.state !== 'published') {
+    return { kept: t('webGithub.textsKept', { pull: String(pull.number) }), texts: answer }
+  }
+  const request = [
+    { name: t('webGithub.textTitle'), text: change.title ?? '' },
+    { name: t('webGithub.textBody'), text: change.body ?? '' },
+  ]
+  return { kept: null, texts: [...request, ...answer] }
+}
+
+/** Off: it is there, and *why* says why nothing happens. Null: it is not offered at all. */
+export type Offer = 'on' | 'off' | null
+
+/**
+ * The decisions on *change* now. *ready*: it waits for one; else it can only be asked for
+ * again. Without a digest it is not what the gateway wrote, and cannot be approved.
+ */
+export function offersOf(
+  change: WorkChange,
+  { ready, held, connected }: { ready: boolean; held: FixText | null; connected: boolean },
+): { approve: Offer; revise: Offer; discard: Offer; why: string | null } {
+  const stopped = !connected || !!held
+  let why: string | null = null
+  if (!connected) why = t('webGithub.decideOffline')
+  else if (held) {
+    why = t('webGithub.decideHeldShort', { why: held.title })
+    // Of a run that left nothing there is nothing to discard.
+    if (ready) why += ` ${t('webGithub.decideHeldDiscard')}`
+  } else if (ready && !change.approvalDigest) why = t('webGithub.decideTampered')
+  const offer = (off: boolean): Offer => (off ? 'off' : 'on')
+  return {
+    approve: ready ? offer(stopped || !change.approvalDigest) : null,
+    revise: offer(stopped),
+    discard: ready ? offer(!connected) : null,
+    why,
+  }
+}
+
 // ── the check ───────────────────────────────────────────────────────────────
 
 /** Why the owner has to look twice, for the confirmation; null when the checks passed. */
@@ -116,6 +229,27 @@ export const LONG_FILE = 400
 
 export const changedLines = (file: WorkChangeFile) => file.added + file.removed
 export const startsOpen = (file: WorkChangeFile) => changedLines(file) <= LONG_FILE
+
+/** One letter for what became of a file, as git has it. */
+export const FILE_LETTERS: Record<WorkChangeFile['status'], string> = {
+  added: 'A',
+  modified: 'M',
+  deleted: 'D',
+  renamed: 'R',
+}
+
+export function fileStatusText(status: WorkChangeFile['status']): string {
+  switch (status) {
+    case 'added':
+      return t('webGithub.fileAdded')
+    case 'deleted':
+      return t('webGithub.fileDeleted')
+    case 'renamed':
+      return t('webGithub.fileRenamed')
+    default:
+      return t('webGithub.fileModified')
+  }
+}
 
 /** Whether the lines that came are as many as the gateway counted for *file*. */
 export function complete(file: WorkChangeFile, lines: readonly PatchLine[]): boolean {

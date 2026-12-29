@@ -28,7 +28,7 @@ import {
   stageText,
   TICKET_WORDS,
   ticketWhy,
-} from './words'
+} from '@/lib/github/words'
 
 function standing(proved: boolean | null, via: string | null = 'unbound'): void {
   useOperatorStanding.setState({

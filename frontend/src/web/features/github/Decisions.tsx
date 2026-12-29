@@ -1,12 +1,12 @@
 import { useId } from 'react'
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
+import { eventThread, githubUrl, plain } from '@/lib/github/logic'
+import type { useEvents } from '@/lib/github/use-work'
+import { decisionText, reasonText } from '@/lib/github/words'
 import type { WorkEvent } from '@/lib/protocol/work.generated'
 import { LoadingRegion, Skeleton } from '@/web/components/ui/states'
-import { eventThread, githubUrl, plain } from './logic'
 import { GitHubLink, Older, ReadError, When } from './parts'
-import type { useEvents } from './use-work'
-import { decisionText, reasonText } from './words'
 
 // What was decided on each comment, and why. "Would accept" is drawn apart from
 // the rest and says "not run": nothing happened for such a comment.

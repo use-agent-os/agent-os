@@ -5,6 +5,10 @@ import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import '@/i18n/en/webSetup'
+import { errorCode, isSecondClick } from '@/lib/github/logic'
+import { useOwnerProof } from '@/lib/github/owner-proof'
+import { stopEffect } from '@/lib/github/tickets'
+import { WORK_KEYS } from '@/lib/github/use-work'
 import type { WorkStopResult, WorkTicket } from '@/lib/protocol/work.generated'
 import {
   AlertDialog,
@@ -16,31 +20,11 @@ import {
   AlertDialogTitle,
 } from '@/web/components/ui/alert-dialog'
 import { Button } from '@/web/components/ui/button'
-import { errorCode, isSecondClick } from './logic'
-import { UNLOCK_COMMAND, useOwnerProof } from './use-unlock'
-import { WORK_KEYS } from './use-work'
+import { UNLOCK_COMMAND } from './use-unlock'
 
 // Stopping a ticket: what it does is said first, by the stage the ticket is in
 // now. The gateway takes it only from a connection that proved it is the
 // owner's, and says in its hello whether this one did.
-
-/** What the gateway does with a ticket in this stage. */
-function effect(stage: string): string | null {
-  switch (stage) {
-    case 'queued':
-      return t('webGithub.stopQueued')
-    case 'running':
-      return t('webGithub.stopRunning')
-    case 'replying':
-      return t('webGithub.stopReplying')
-    case 'answered':
-      return t('webGithub.stopAnswered')
-    case 'needs_you':
-      return t('webGithub.stopNeedsYou')
-    default:
-      return null
-  }
-}
 
 export function StopDialog({
   ticket,
@@ -101,7 +85,7 @@ export function StopDialog({
     body = [t('webGithub.stopRefusedBody'), t('webGithub.stopRefusedHow')]
   } else {
     title = t('webGithub.stopTitle', { thread })
-    body = [effect(ticket.stage), t('webGithub.stopFinal'), t('webGithub.stopForget')].filter(
+    body = [stopEffect(ticket.stage), t('webGithub.stopFinal'), t('webGithub.stopForget')].filter(
       (line) => line !== null,
     )
   }

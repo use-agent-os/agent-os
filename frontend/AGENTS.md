@@ -16,6 +16,13 @@ Layout:
   legacy chat components only the desktop still renders. Changing any of them
   requires both desktop checks in the [quality gate](../docs/development/quality-gates.md).
   Put new web UI under `web/`. Keep legacy desktop code in `views/`.
+- `frontend/src/lib/github/` holds the logic of GitHub work for the web console and
+  the desktop: what is read, the words, the marks for hidden characters and the
+  rules for deciding on a change. Each app draws it itself.
+- eslint keeps `@/web/**` out of everything beside `src/web`; three test helpers
+  are named exceptions. `src/lib` also takes no router and no stylesheet. Tests of
+  shared code use `@/test/fake-rpc`, `github-work` and `github-change`, which load
+  nothing of the web console.
 - `node frontend/scripts/ui-closure.mjs` lists files neither the web console
   nor the desktop reaches; when removing unreachable code, remove its tests in the same change.
 - `docs/web-ui.md` is pinned by `*-doc.test.ts` files under `frontend/src/web`
