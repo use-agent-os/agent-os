@@ -9,7 +9,7 @@ import type {
   WorkChangeGetResult,
 } from '@/lib/protocol/work_change.generated'
 import { follows, show, type ShownChange } from './review-logic'
-import { retry, WORK_KEYS } from './use-work'
+import { GATEWAY_QUERY, retry, WORK_KEYS } from './use-work'
 import { MAX_PAGE } from './window'
 
 // What the review page reads. The change is read again with every `changes` of
@@ -25,6 +25,7 @@ const changeKey = (ticketId: string) => [...WORK_KEYS.changes, ticketId]
 export function useReview(ticketId: string) {
   const rpc = useRpc()
   const query = useQuery({
+    ...GATEWAY_QUERY,
     queryKey: changeKey(ticketId),
     queryFn: async () => {
       await rpc.waitForConnection()
@@ -94,6 +95,7 @@ export function usePatch(change: WorkChange, file: WorkChangeFile, open: boolean
   const rpc = useRpc()
   const { ticketId, attempt } = change
   return useQuery({
+    ...GATEWAY_QUERY,
     queryKey: patchKey(change, file),
     queryFn: async ({ signal }) => {
       await rpc.waitForConnection()
@@ -117,6 +119,7 @@ export function usePatch(change: WorkChange, file: WorkChangeFile, open: boolean
 export function useTicketWaits(ticketId: string, wanted: boolean): boolean {
   const rpc = useRpc()
   const query = useQuery({
+    ...GATEWAY_QUERY,
     queryKey: [...WORK_KEYS.tickets, 'waits', ticketId],
     queryFn: async ({ signal }) => {
       await rpc.waitForConnection()

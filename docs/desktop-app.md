@@ -273,6 +273,68 @@ as the Web UI and `agentos cron`, with a natural-language schedule builder.
 See [Scheduling](scheduling.md). **Skills** (⌘⇧S) browses and installs
 skills; see [Skills](features/skills.md).
 
+## GitHub work
+
+An agent can answer mentions in GitHub issues and pull requests: see
+[GitHub work](github-work.md) for what it does and how to set it up. **GitHub**
+in the sidebar (⌘⇧G) shows that work in the app. The row and the key are there
+while the gateway has it, switched on or off; an older gateway has neither.
+
+- **The source**: whether GitHub is being read. When it is not, the page gives
+  the reason, what to do about it, the setting and the commands to copy.
+- **Needs you**: the tickets that wait for you, with why and the next step.
+- **Tickets**: all others, working, answered and stopped, with a filter. Open one
+  to see its comments, what was decided on each and why. Its links lead to the
+  thread and the reply on GitHub, and to the session of the latest run.
+- **Decisions**: every comment that was decided, the latest first.
+- While GitHub work is off, the page shows the steps that set it up. It cannot
+  save them.
+
+Titles, names and comments are shown as plain text. A character that shows
+nothing or turns the text around gets a visible mark, such as `U+202E`.
+
+After a new connection the page reads everything again. While the app is not
+connected it keeps what it read last and says so. When you change to another
+address in Settings › Gateway, nothing of the last gateway stays. Behind an SSH
+tunnel the address is the same for every machine, so there the page goes by the
+repository and the agent's GitHub account: until the gateway has named them after a
+new connection, what is shown counts as old and nothing can be stopped, and if one
+of them differs, all of it is dropped. If no answer comes for ten seconds, the page
+says so and offers **Try again**. Two gateways with the same repository and the same
+account look like one, and so do two with the same repository when the first has
+never read GitHub and so knows no account.
+
+**Stop ticket** is in an opened ticket. It says what it does and asks first. If the
+gateway has not answered after ten seconds, you can close the question; the app
+still tells you how it ended. Only the gateway's owner may stop one, so the app has
+to prove that it is yours. A gateway the app started knows it, a gateway on another
+machine goes by the token or by the key of a paired Mac. Everywhere else it cannot
+tell the app from an agent's connection:
+
+| The app's gateway | Can the app stop a ticket? |
+| --- | --- |
+| Started by the app | Yes |
+| On another machine, at its own address, with the token | Yes, unless the gateway asks for paired devices |
+| On another machine, and this Mac is [paired](remote-access.md#paired-devices) with it | Yes |
+| On this Mac, Run mode **Managed**, and it was running before the app (started in a terminal) | No. Stop the gateway there and press **Restart** in Settings › Gateway |
+| On this Mac, Run mode **External** | No, and this Mac cannot be paired with it. Stop the gateway where it was started, then set Run mode to **Managed**: the app starts its own |
+| On another machine, through an SSH tunnel | No, and pairing does not work through a tunnel |
+| On another machine, through a proxy or Tailscale Serve there, and this Mac is not paired | No. [Pair this Mac](remote-access.md#paired-devices); the gateway has to ask for paired devices (`auth.devices`) |
+
+Where it cannot, there is no button; the page says why. The ticket can then be
+stopped in the web console: run `agentos console --unlock` on the gateway's machine and
+open the link it prints. It works once, for two minutes, and names an address of that
+machine: open it there, or through a tunnel on the same port. If an agent was running a command at the moment the app
+connected, the gateway may refuse the page as a whole. Wait for the command to
+finish, then press **Reconnect**.
+
+The app does not list these tickets under **Needs you** in the toolbar yet, and it
+does not notify you about them.
+
+Changes of the code are [not available yet](github-work.md#changing-code-not-available-yet).
+A gateway on a Mac will not write any, as the check of a change needs Linux. It
+answers questions.
+
 ## Workspace panel
 
 The **workspace panel** shows the agent's work while the conversation stays
@@ -730,7 +792,8 @@ The app and the engine update together from one release.
 
 The full list is in Settings › Shortcuts (⌘/). Wherever AgentOS and the
 Claude desktop app share an action they use the same keys; AgentOS's own
-sheets (Skills, Scheduled jobs, the trading desk) keep keys of their own.
+sheets and pages (Skills, Scheduled jobs, the trading desk, GitHub work) keep
+keys of their own.
 
 | Keys | Action |
 | --- | --- |
@@ -749,6 +812,7 @@ sheets (Skills, Scheduled jobs, the trading desk) keep keys of their own.
 | ⌘⇧S | Open skills |
 | ⌘⇧J | Open scheduled jobs |
 | ⌘⇧T | Switch Chat / Trade |
+| ⌘⇧G | Open GitHub work (while the gateway has it) |
 | ⌘+ / ⌘− / ⌘0 | Larger UI / smaller UI / actual size |
 | Escape | Stop the current reply, or close a sheet (beside the chat, the workspace panel hands focus back to the composer) |
 | Return (or ⌘Return) | Send; the other key adds a new line (Settings › Behaviour) |

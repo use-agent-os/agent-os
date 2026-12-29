@@ -1,0 +1,866 @@
+/* GitHub work: the page `#/github`.
+
+   Laid out by the width of its own column (the container `ghv`), never by the
+   window: the sidebar can be up to 420 px wide, and the UI scale makes the
+   smallest window as narrow as 514 px. Lines wrap; nothing scrolls sideways.
+
+   Unlayered, like every other view stylesheet here. Colour comes only from the
+   palette tokens. One raised surface, what needs you; the rest sits on the pane,
+   parted by hairlines.
+
+   Vocabulary
+     .ghv             the page
+     .ghv-source      one quiet line: GitHub is being read
+     .ghv-trouble     why it is not, and what to do
+     .ghv-columns     lists | decisions; one column while there is no room
+     .ghv-needs       the tickets that need you
+     .ghv-ticket      one ticket: .ghv-row, and .ghv-detail while it is open
+     .ghv-decision    one comment and what was decided on it
+     .ghv-setup       the steps while GitHub work is off
+     .ghv-alert       the confirmation of a stop
+     .gr-mark .gr-row  marks and lines of the shared `@/lib/github/marks`
+   The strips, chips and segments are the app's own (views/workspace/parts.tsx). */
+
+.ghv,
+.ghv-whole,
+.ghv-alert {
+  /* What the shared parts expect from the panel they were made for. */
+  --wsp-bg: var(--background);
+  --wsp-faint: var(--muted-foreground);
+}
+.ghv {
+  container: ghv / inline-size;
+  display: flex;
+  max-width: 1120px;
+  flex-direction: column;
+  gap: 20px;
+  margin: 0 auto;
+  /* A share of the column, so a narrow one keeps its width for the text. */
+  padding: 12px min(32px, 5%) 48px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--foreground);
+}
+/* A state of the whole page. */
+.ghv-whole {
+  display: flex;
+  min-height: 100%;
+  flex-direction: column;
+  outline: none;
+}
+.ghv-whole .wsp-state__title,
+.ghv-whole .wsp-state__body {
+  max-width: 380px;
+}
+
+/* ── Type ─────────────────────────────────────────────────────────────────── */
+
+.ghv strong {
+  font-weight: 500;
+}
+.ghv-heading {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 22px;
+  border-radius: var(--radius-compact);
+}
+.ghv-heading:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.ghv-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.ghv-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+.ghv-muted,
+.ghv-note,
+.ghv-empty,
+.ghv-when {
+  color: var(--muted-foreground);
+}
+.ghv-note,
+.ghv-when {
+  font-size: 12px;
+}
+.ghv-when {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ghv-empty__title {
+  font-weight: 500;
+  color: var(--foreground);
+}
+.ghv code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ghv-link {
+  display: inline-flex;
+  max-width: 100%;
+  min-height: 20px;
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--radius-compact);
+  color: var(--muted-foreground);
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+}
+.ghv-link:hover {
+  color: var(--foreground);
+  text-decoration-color: currentColor;
+}
+.ghv-link:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.ghv-link > svg {
+  flex-shrink: 0;
+}
+.ghv-older {
+  align-self: flex-start;
+  margin-left: -12px;
+  color: var(--muted-foreground);
+}
+/* A control that is off for a reason stays focusable: aria-disabled, never the
+   disabled attribute, which drops focus on the page's body. */
+:is(.ghv, .ghv-whole, .ghv-alert) .mac-button[aria-disabled='true'] {
+  opacity: 0.45;
+}
+
+/* What the shared marks draw: a character that shows nothing or turns the text
+   around, and one line of a text of several, which nothing can leave. */
+.gr-mark {
+  margin-inline: 1px;
+  padding-inline: 3px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  white-space: nowrap;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 34%, transparent);
+  user-select: none;
+}
+.gr-row {
+  display: block;
+  min-height: 1lh;
+  overflow: clip;
+}
+
+/* A strip of the shared parts, as a box of its own on this page. */
+.ghv .wsp-banner {
+  border: 1px solid color-mix(in srgb, var(--danger) 26%, transparent);
+  border-radius: var(--radius-control);
+  font-size: 12px;
+}
+.ghv .wsp-banner[data-tone='warn'] {
+  border-color: color-mix(in srgb, var(--warn) 26%, transparent);
+}
+.ghv .wsp-wait {
+  flex: 0 0 auto;
+  justify-content: flex-start;
+  padding: 6px 0;
+}
+/* Four filters beside the heading; in a narrow column they break onto a second line. */
+.ghv .wsp-seg {
+  flex-wrap: wrap;
+  flex-shrink: 1;
+}
+
+/* ── Head ─────────────────────────────────────────────────────────────────── */
+
+.ghv-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.ghv-head__glyph {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--primary) 12%, var(--elevated));
+  color: var(--primary);
+}
+.ghv-head__text {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.ghv-head h1 {
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 28px;
+  border-radius: var(--radius-compact);
+}
+.ghv-head h1:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.ghv-head__text p {
+  color: var(--muted-foreground);
+}
+.ghv-head__state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ── The source ───────────────────────────────────────────────────────────── */
+
+/* Facts on one line, parted by dots; they wrap whole. Each fact brings the dot
+   before it, and the dot of the first one on a line is clipped away. */
+.ghv-facts {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.ghv-facts__list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-left: -17px;
+  clip-path: inset(-4px -4px -4px 14px);
+}
+.ghv-facts__list > * {
+  position: relative;
+  padding-left: 17px;
+  overflow-wrap: anywhere;
+}
+.ghv-facts__list > *::before {
+  content: '·';
+  position: absolute;
+  left: 7px;
+}
+.ghv-source {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr);
+  align-items: start;
+  gap: 4px 10px;
+}
+.ghv-source > .mac-light {
+  margin-top: 7px;
+  color: var(--dim);
+}
+.ghv-source[data-pace='reading'] > .mac-light {
+  color: var(--ok);
+}
+.ghv-source > .ghv-note {
+  grid-column: 2;
+}
+.ghv-source__lead,
+.ghv-repo {
+  color: var(--foreground);
+}
+.ghv-repo {
+  font-weight: 500;
+}
+
+.ghv-trouble {
+  display: flex;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+  border-radius: var(--radius-surface);
+  background: color-mix(in srgb, var(--warn) 6%, var(--background));
+}
+.ghv-trouble__mark {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--warn) 13%, transparent);
+  color: var(--warn);
+}
+.ghv-trouble__body {
+  display: flex;
+  min-width: 0;
+  max-width: 680px;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  text-wrap: pretty;
+}
+.ghv-trouble__kicker {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--warn);
+}
+.ghv-trouble__title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+.ghv-trouble > .ghv-trouble__body > .wsp-link {
+  margin-left: -6px;
+}
+.ghv-setting {
+  display: flex;
+  max-width: 100%;
+  flex-direction: column;
+  gap: 4px;
+}
+.ghv-commands {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.ghv-commands > li {
+  max-width: 100%;
+}
+
+/* ── Layout ───────────────────────────────────────────────────────────────── */
+
+.ghv-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 36px;
+}
+.ghv-main,
+.ghv-tickets,
+.ghv-group,
+.ghv-rail {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+.ghv-main {
+  gap: 28px;
+}
+.ghv-tickets {
+  gap: 16px;
+}
+.ghv-group {
+  gap: 2px;
+}
+.ghv-rail {
+  gap: 4px;
+}
+.ghv-tickets__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+@container ghv (min-width: 860px) {
+  .ghv-columns {
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 28px;
+  }
+  .ghv-rail {
+    padding-left: 28px;
+    border-left: 1px solid var(--hairline);
+  }
+}
+
+/* ── Needs you ────────────────────────────────────────────────────────────── */
+
+.ghv-clear {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.ghv-clear > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--muted-foreground);
+}
+.ghv-clear[data-reading] > svg {
+  color: var(--ok);
+}
+.ghv-needs {
+  padding: 14px 16px 6px;
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--hairline));
+  border-radius: var(--radius-surface);
+  background: var(--surface);
+}
+.ghv-needs__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  padding-bottom: 2px;
+}
+
+/* ── A ticket ─────────────────────────────────────────────────────────────── */
+
+.ghv-list > * + * {
+  border-top: 1px solid var(--hairline);
+}
+.ghv-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding-block: 10px;
+}
+/* The row lights up a little past its text on both sides. */
+.ghv-row::before {
+  content: '';
+  position: absolute;
+  inset: 0 -8px;
+  border-radius: var(--radius-control);
+}
+.ghv-row:hover::before {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.ghv-row__glyph {
+  position: relative;
+  display: grid;
+  width: 16px;
+  height: 20px;
+  flex-shrink: 0;
+  place-items: center;
+}
+/* A ticket that waits: a ring that stands still. */
+.ghv-queued {
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--muted-foreground);
+  border-radius: var(--radius-pill);
+}
+.ghv-row__text {
+  min-width: 0;
+  flex: 1;
+  padding-right: 68px;
+}
+.ghv-row__title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.ghv-row__title > button {
+  display: -webkit-box;
+  max-width: 100%;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+/* The whole row opens the ticket; its links lie above. */
+.ghv-row__title > button::after {
+  content: '';
+  position: absolute;
+  inset: 0 -8px;
+  border-radius: var(--radius-control);
+}
+.ghv-row__title > button:focus-visible {
+  outline: none;
+}
+.ghv-row__title > button:focus-visible::after {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+/* An opened ticket shows its whole title. */
+.ghv-ticket[data-open] .ghv-row__title > button {
+  display: block;
+  -webkit-line-clamp: none;
+  line-clamp: none;
+}
+.ghv-thread {
+  font-weight: 400;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.ghv-why {
+  text-wrap: pretty;
+}
+/* Why it waits stands apart from its title, in the ink of the raised hand beside it. */
+[data-stage='needs_you'] .ghv-why__reason {
+  color: var(--warn);
+}
+.ghv-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+:is([data-stage='queued'], [data-stage='running'], [data-stage='replying']) .ghv-stage {
+  color: var(--foreground);
+}
+.ghv-links {
+  position: relative;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+/* Beside the title where there is room; without, in the line below. */
+.ghv-row__age {
+  position: absolute;
+  top: 10px;
+  right: 22px;
+}
+.ghv-row__chevron {
+  flex-shrink: 0;
+  height: 20px;
+  color: var(--muted-foreground);
+  transition: transform 120ms ease;
+}
+.ghv-ticket[data-open] .ghv-row__chevron {
+  transform: rotate(180deg);
+}
+
+/* An open ticket: under its title, held together by a rule. */
+.ghv-detail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 14px 7px;
+  padding: 4px 0 4px 18px;
+  border-left: 1px solid var(--border);
+}
+.ghv-detail > :is(.wsp-banner, .ghv-decisions) {
+  align-self: stretch;
+}
+.ghv-detail__next,
+.ghv-detail > .ghv-note {
+  max-width: 620px;
+  text-wrap: pretty;
+}
+.ghv-facts-table {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+  font-size: 12px;
+}
+.ghv-facts-table > div {
+  display: flex;
+  gap: 6px;
+}
+.ghv-facts-table dt {
+  color: var(--muted-foreground);
+}
+.ghv-facts-table dd {
+  overflow-wrap: anywhere;
+}
+.ghv-stop {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+/* Why there is no Stop, and the ways out. */
+.ghv-locked {
+  display: flex;
+  max-width: 620px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+  text-wrap: pretty;
+}
+.ghv-locked__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+.ghv-locked .ghv-link {
+  color: var(--foreground);
+  text-decoration-color: var(--border);
+}
+
+/* ── Decisions ────────────────────────────────────────────────────────────── */
+
+.ghv-decision {
+  padding-block: 10px;
+}
+.ghv-decision + .ghv-decision {
+  border-top: 1px solid var(--hairline);
+}
+.ghv-decisions[data-in-thread] > .ghv-decision:first-child {
+  padding-top: 0;
+}
+.ghv-decision__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+.ghv-decision__who {
+  min-width: 0;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.ghv-decision__reason {
+  text-wrap: pretty;
+}
+.ghv-decision__reason > strong[data-decision='refused'] {
+  color: var(--danger);
+}
+.ghv-not-run {
+  margin-inline: 6px 2px;
+  padding: 1px 6px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.ghv-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  margin-top: 2px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.ghv-decisions[data-in-thread] .ghv-excerpt {
+  -webkit-line-clamp: 8;
+  line-clamp: 8;
+}
+
+/* ── Off: how to set it up ────────────────────────────────────────────────── */
+
+.ghv-setup {
+  display: flex;
+  max-width: 680px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  text-wrap: pretty;
+}
+.ghv-setup__title {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 24px;
+}
+.ghv-steps {
+  align-self: stretch;
+  margin-top: 14px;
+  counter-reset: ghv-step;
+}
+.ghv-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 0 20px 34px;
+  counter-increment: ghv-step;
+}
+.ghv-step::before {
+  content: counter(ghv-step);
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ghv-step:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 28px;
+  bottom: 6px;
+  left: 11px;
+  width: 1px;
+  background: var(--border);
+}
+.ghv-step__title {
+  font-weight: 600;
+  line-height: 22px;
+}
+.ghv-code {
+  padding: 9px 12px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--foreground) 5%, var(--background));
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+/* A line that wraps goes on further in, so it is not read as another command. */
+.ghv-code__line {
+  display: block;
+  padding-left: 2ch;
+  text-indent: -2ch;
+}
+.ghv-code__option {
+  white-space: nowrap;
+}
+.ghv-code__comment {
+  color: var(--muted-foreground);
+  user-select: none;
+}
+.ghv-config {
+  position: relative;
+}
+.ghv-config > .ghv-code {
+  padding-right: 40px;
+}
+.ghv-config > .mac-button {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+}
+.ghv-setup__warning {
+  padding-left: 12px;
+  border-left: 2px solid var(--warn);
+}
+.ghv-setup__guide {
+  margin-top: 6px;
+  color: var(--primary);
+}
+
+/* ── The confirmation of a stop ───────────────────────────────────────────── */
+
+.ghv-alert__overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 64px 16px 16px;
+  background: color-mix(in srgb, var(--background) 55%, transparent);
+  backdrop-filter: blur(2px);
+}
+/* Settings › Appearance › Reduce transparency. */
+html[data-transparency='reduced'] .ghv-alert__overlay {
+  background: color-mix(in srgb, var(--background) 82%, transparent);
+  backdrop-filter: none;
+}
+/* Scrolls in a low window: which ticket it is and what the stop does has to be
+   readable before it is confirmed. */
+.ghv-alert {
+  display: flex;
+  width: 420px;
+  max-width: 100%;
+  max-height: 100%;
+  flex-direction: column;
+  gap: 8px;
+  padding: 20px 20px 16px;
+  overflow-y: auto;
+  border-radius: var(--radius-dialog);
+  background: var(--popover);
+  box-shadow:
+    0 0 0 0.5px var(--border),
+    0 24px 60px rgba(0, 0, 0, 0.38);
+  outline: none;
+}
+@media (max-height: 460px) {
+  .ghv-alert__overlay {
+    padding-top: 16px;
+  }
+}
+.ghv-alert__title {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ghv-alert__body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+  text-wrap: pretty;
+}
+.ghv-alert__body .ghv-link {
+  color: var(--foreground);
+}
+.ghv-alert__failure {
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ghv-alert__failure[role='alert'] {
+  color: var(--danger);
+}
+.ghv-alert__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* ── A narrow column, last: it overrides what stands above ────────────────── */
+
+@container ghv (max-width: 460px) {
+  .ghv-row__text {
+    padding-right: 0;
+  }
+  .ghv-row__age {
+    position: static;
+  }
+  .ghv-row__title > button {
+    display: block;
+    -webkit-line-clamp: none;
+    line-clamp: none;
+  }
+  .ghv-head__glyph,
+  .ghv-trouble__mark {
+    display: none;
+  }
+  .ghv-needs {
+    padding-inline: 10px;
+  }
+  .ghv-detail {
+    padding-left: 10px;
+  }
+  /* The command in it fits on one line then, and does not break inside its dashes. */
+  .ghv-locked {
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  .ghv .wsp-cmd__text {
+    padding-left: 8px;
+    font-size: 11px;
+  }
+  .ghv-step {
+    padding-left: 0;
+  }
+  .ghv-step__title {
+    padding-left: 32px;
+  }
+  .ghv-step::after {
+    content: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ghv-row__chevron {
+    transition: none;
+  }
+}

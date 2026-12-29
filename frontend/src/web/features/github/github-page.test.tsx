@@ -164,7 +164,7 @@ describe('the source', () => {
     work.status = status({ state: 'blocked', reason: 'moon_phase', nextPollAt: null })
     await open(work)
     expect(within(source()).getByText('moon_phase')).toBeVisible()
-    expect(source()).toHaveTextContent('a reason this console does not know')
+    expect(source()).toHaveTextContent('a reason this version does not know')
     // Not an entry of the table, though every object has it.
     expect(holdText('constructor').detail).toBe('constructor')
   })
@@ -865,6 +865,57 @@ describe('stopping a ticket', () => {
     expect(await screen.findByText('The ticket for #7 is stopped.')).toBeVisible()
     expect(work.rpc.callsTo('work.stop')).toHaveLength(1)
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  })
+
+  describe('without an answer', () => {
+    /** The dialog closed after ten seconds, with the stop still on its way. */
+    async function leave(work: FakeWork) {
+      let settle: (error?: Error) => void = () => {}
+      const stop = work.rpc.handlers.get('work.stop')!
+      work.rpc.handle('work.stop', async (params: Record<string, unknown>) => {
+        await new Promise<void>((done, fail) => (settle = (e) => (e ? fail(e) : done())))
+        return stop(params)
+      })
+      const { dialog } = await ask(work)
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Stop ticket' }), { detail: 1 })
+      await act(async () => void (await vi.advanceTimersByTimeAsync(9_000)))
+      expect(within(dialog).getByRole('button', { name: 'Keep it' })).toBeDisabled()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1_500)))
+      expect(within(dialog).getByRole('status')).toHaveTextContent('Not confirmed yet.')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+      vi.useRealTimers()
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      return (error?: Error) => act(async () => settle(error))
+    }
+
+    it.each([
+      ['lost', new Error('Connection closed'), /^#7: .* did not confirm the stop: Connection/],
+      [
+        'refused',
+        coded('work.operator_required', 'raw'),
+        '#7: Unlock this browser to stop a ticket',
+      ],
+    ])('it can be closed after ten seconds, and is told then: %s', async (_name, error, words) => {
+      const work = new FakeWork()
+      work.tickets = [ticket(7, { stage: 'running' })]
+      const answer = await leave(work)
+      await answer(error)
+      expect(await screen.findByText(words)).toBeVisible()
+      expect(work.rpc.callsTo('work.stop')).toHaveLength(1)
+    })
+
+    it('the answer leaves the dialog about another ticket open', async () => {
+      const work = new FakeWork()
+      work.tickets = [ticket(7, { stage: 'running' }), ticket(8, { stage: 'running' })]
+      const answer = await leave(work)
+      await userEvent.click(row(8))
+      await userEvent.click(await screen.findByRole('button', { name: 'Stop ticket #8' }))
+      await screen.findByRole('alertdialog')
+      await answer()
+      expect(await screen.findByText('The ticket for #7 is stopped.')).toBeVisible()
+      expect(screen.getByRole('alertdialog')).toHaveTextContent('Stop the ticket for #8?')
+    })
   })
 
   it('does not take the second half of a double click for a yes', async () => {

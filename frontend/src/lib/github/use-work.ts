@@ -30,12 +30,20 @@ export const WORK_KEYS: Record<Part, readonly string[]> = {
   changes: ['github-work', 'changes'],
 }
 
+/**
+ * The gateway is not the internet: often it runs on this machine, and the connection to it
+ * is up while the browser says that it is offline. By default a query would wait then for
+ * a network it does not need, and with it whatever waits for its answer, a stop included.
+ */
+export const GATEWAY_QUERY = { networkMode: 'always' } as const
+
 /** A coded answer (refused, not available) does not change by asking again. */
 export const retry = (count: number, error: unknown) => !errorCode(error) && count < 1
 
 export function useWorkStatus() {
   const rpc = useRpc()
   return useQuery({
+    ...GATEWAY_QUERY,
     queryKey: WORK_KEYS.source,
     queryFn: async () => {
       await rpc.waitForConnection()
@@ -61,6 +69,7 @@ function useWindow<T>(
   const wanted = useRef(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const query = useQuery({
+    ...GATEWAY_QUERY,
     queryKey,
     queryFn: async ({ signal }): Promise<Page<T>> => {
       await rpc.waitForConnection()
