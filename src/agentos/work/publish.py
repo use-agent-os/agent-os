@@ -453,8 +453,8 @@ class Publisher:
         if change["approved_at_ms"] is None or change["state"] == PUBLISHED:
             return
         pushed, known = change["pushed_at_ms"] is not None, change["pull_number"] is not None
-        if (pushed and known) or change["head_owner_id"] != self.settings.account_id:
-            return  # nothing to ask, or nobody who can: it was another account's fork
+        if pushed and known:
+            return
         if (reason := self._hold()) is not None:
             raise HeldError(reason)
         account = await self._account()
