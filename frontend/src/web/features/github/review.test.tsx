@@ -2,7 +2,7 @@ import '@/test/web'
 import { readFileSync } from 'node:fs'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import type { WorkChange } from '@/lib/protocol/work_change.generated'
 import { useSetupProposals } from '@/lib/setup-proposals-store'
@@ -73,6 +73,12 @@ async function press(name: string | RegExp) {
   return screen.findByRole('alertdialog')
 }
 
+// Else the first test waits for them, and a busy machine takes longer than a test may.
+beforeAll(async () => {
+  await import('@/web/features/github/route')
+  await import('@/web/features/github/GitHubPage')
+  await import('@/web/features/github/Review')
+})
 beforeEach(() => {
   resetShellState()
   standing(true)
