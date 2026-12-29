@@ -703,6 +703,52 @@ async def test_a_change_nobody_approved_is_never_marked_as_pushed(desk: Desk, st
     assert (await changes.start_point("t1"))[1] is None
 
 
+LATE = {"pull_number": 31, "pull_url": "https://github.invalid/acme/site/pull/31", "now_ms": 90}
+
+
+@pytest.mark.parametrize("state", ["ready", "approved", "published", "failed", "writing"])
+async def test_a_pull_request_is_never_written_into_what_an_approval_covers(
+    desk: Desk, state: str
+) -> None:
+    """Its number is among that: the approval would be void, or the change never approved."""
+    changes = await desk.to(state)
+    before = await changes.get("t1")
+    assert not await changes.note_pull("t1", 1, **LATE)
+    assert await changes.get("t1") == before
+    if state in ("ready", "approved"):
+        assert work_change_store.approval_digest(before) == before["digest"]
+        assert await desk.approve() is (state == "ready")
+
+
+@pytest.mark.parametrize("over", ["stopped", "replaced", "never approved"])
+async def test_a_draft_that_a_stop_overtook_is_on_record(desk: Desk, over: str) -> None:
+    changes = await desk.to("ready" if over == "never approved" else "approved")
+    if over == "replaced":
+        await desk.say("@helper-bot change: and the host")
+        await changes.refuse_publish("t1", 1, "publish_not_done", now_ms=70)
+    else:
+        await desk.store.stop("t1", by="operator", now_ms=70)
+    before = await changes.get("t1")
+    noted = over != "never approved"
+    assert await changes.note_pull("t1", 1, **LATE) is noted
+    link = {"pull_number": 31, "pull_url": LATE["pull_url"], "updated_at_ms": 90} if noted else {}
+    assert await changes.get("t1") == before | link
+    assert not await changes.note_pull("t1", 1, **{**LATE, "pull_number": 32})
+    assert await changes.get("t1") == before | link
+
+
+async def test_the_number_a_later_version_was_shown_with_stays(desk: Desk) -> None:
+    changes = await desk.to("published")
+    done = {"body": "link", "url": "u", "posted_at_ms": 72}
+    await desk.store.record_reply("t1", 1, **done, now_ms=72)
+    await desk.say()
+    await desk.write(2)
+    assert await desk.approve(2)
+    await desk.store.stop("t1", by="operator", now_ms=80)
+    assert not await changes.note_pull("t1", 2, **LATE)
+    assert (await changes.get("t1", 2))["pull_number"] == PULL["pull_number"]
+
+
 @pytest.mark.parametrize("meanwhile", [None, "@helper-bot change: and the host"])
 async def test_a_change_that_cannot_be_published_needs_a_new_approval(
     desk: Desk, meanwhile: str | None

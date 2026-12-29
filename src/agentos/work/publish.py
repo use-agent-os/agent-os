@@ -14,9 +14,9 @@ Step  Looks for                                       Acts
 5     ``Engine.deliver``                              the reply with the link
 ====  ==============================================  ==============================
 
-Before every step it asks again: which account ``gh`` uses, whether changes are held, and
-whether the ticket still waits for exactly what was approved. Right before every write it
-asks the last two once more.
+Before every step, and once more right before every write, it asks again: which account
+``gh`` uses, whether changes are held, and whether the ticket still waits for exactly what
+was approved.
 
 A try ends in one of four ways. It is done. It failed, and the outbox tries it again. It
 was refused for good: the approval is void and the change is the owner's again, with a
@@ -285,7 +285,7 @@ class Publisher:
         await self._stage_reply(ticket_id)
 
     async def _again(self, ticket_id: str, attempt: int) -> tuple[Row, gh.Account]:
-        """Asked before every step: may it still be taken, and as whom?"""
+        """Asked before every step and every write: may it be taken, and as whom?"""
         await self._still(ticket_id, attempt)
         account = await self._github.account()
         if account.id != self.settings.account_id or not account.login:
@@ -322,8 +322,10 @@ class Publisher:
             raise _RefusedError(PUSH_REFUSED, "repository_archived")
         fork = upstream.fork
         if fork is None:
+            # Not for something that could not go there anyway.
             await self._known_pull(change, account, None)
-            await self._still(change["ticket_id"], change["attempt"])
+            await self._has_commit(change)
+            await self._again(change["ticket_id"], change["attempt"])
             try:
                 made = await self._github.create_fork()
             except gh.GitHubError as exc:
@@ -349,14 +351,18 @@ class Publisher:
 
     # ── 2. the branch ────────────────────────────────────────────────────────
 
+    async def _has_commit(self, change: Row) -> None:
+        if not await self._kept(change["ticket_id"], change["commit_sha"]):
+            raise _RefusedError(COMMIT_GONE, COMMIT_GONE)
+
     async def _push(self, change: Row, fork: gh.Fork) -> None:
         """Put the approved commit on the branch, on top of the parent it was shown with."""
-        ticket_id, commit = change["ticket_id"], change["commit_sha"]
-        if not await self._kept(ticket_id, commit):
-            raise _RefusedError(COMMIT_GONE, COMMIT_GONE)
-        await self._still(ticket_id, change["attempt"])
+        await self._has_commit(change)
+        await self._again(change["ticket_id"], change["attempt"])
         try:
-            await self._git.push(commit, fork.repo, change["branch"], parent=change["parent_sha"])
+            await self._git.push(
+                change["commit_sha"], fork.repo, change["branch"], parent=change["parent_sha"]
+            )
         except RepositoryError as exc:
             if exc.code in (BRANCH_MOVED, PUSH_REFUSED):
                 raise _RefusedError(exc.code, str(exc)) from None
@@ -383,7 +389,7 @@ class Publisher:
         """The one open pull request of the branch, opened now if there is none."""
         pull = await self._known_pull(change, account, fork)
         if pull is None:
-            await self._still(change["ticket_id"], change["attempt"])
+            await self._again(change["ticket_id"], change["attempt"])
             try:
                 pull = await self._github.create_pull(
                     login=account.login,
@@ -483,7 +489,7 @@ def _digest(change: Row) -> str | None:
     """The name of what is on record, or ``None`` when it is not even whole."""
     try:
         return approval_digest(change)
-    except (KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, TypeError, ValueError):
         return None
 
 

@@ -32,21 +32,22 @@ SAID = "I added src/port.py, which sets the port to 8080, as the issue asks."
 FORK = "helper-bot/site"
 LINK = "https://github.invalid/acme/site/pull/8"
 
-#: Every call a publication makes, in the order it makes them, and whose it is.
-CALLS = {
-    "account": "github",
-    "upstream": "github",
-    "create_fork": "github",
-    "pulls": "github",
-    "push": "git",
-    "note_pushed": "changes",
-    "create_pull": "github",
-    "published": "changes",
-    "stage_reply": "engine",
-    "find_reply": "github",
-    "post_reply": "github",
-    "record_reply": "store",
-}
+#: What the first publication of a ticket calls, one after another, from the approval to
+#: the reply. A test cuts in before or after each of them, by its place in here.
+FIRST = (
+    *("account", "upstream", "pulls", "account", "create_fork", "upstream"),
+    *("account", "pulls", "account", "push", "note_pushed"),
+    *("account", "pulls", "account", "create_pull", "published", "stage_reply"),
+    *("account", "find_reply", "post_reply", "record_reply"),
+)
+#: The same for a later version, whose fork and pull request are known.
+NEXT = (
+    *("account", "upstream", "account", "pull", "account", "push", "note_pushed"),
+    *("account", "pull", "published", "stage_reply"),
+    *("account", "find_reply", "post_reply", "record_reply"),
+)
+#: Those that write to GitHub, and what they leave there.
+WRITES = {"create_fork": "forks", "create_pull": "pulls", "post_reply": "issues"}
 
 #: Every :class:`Desk` that was opened and not closed yet.
 OPEN: list[Desk] = []
@@ -79,6 +80,9 @@ class Desk:
             ({"src/port.py": "PORT = 8080\n"}, SAID),
         ]
         self.naps: list[float] = []
+        #: The calls since the last approval, and what to do at one of them.
+        self.trace: list[str] = []
+        self._cuts: list[tuple[int | str, bool, Callable[[], Awaitable[None]]]] = []
         self.reasons: list[str] = []
         self.how: dict[str, Any] = {}
 
@@ -111,6 +115,7 @@ class Desk:
         service.outbox._owner = service.publications._owner = uuid.uuid4().hex
         told = service._on_change
         service.publisher._changed = lambda reason: (self.reasons.append(reason), told(reason))
+        self._watch()
         await service.start()
         for task in service._tasks:
             task.cancel()  # the tests take the turns of the loops
@@ -143,16 +148,18 @@ class Desk:
         """Alice asks in the thread, and a run answers; the newest change."""
         if files is not None:
             self.turns = [(files, SAID)]
-        self.hub.say(7, ALICE, text)
+        login = self.hub.state["users"][str(self.hub.state["signed_in"])]["login"]
+        self.hub.say(7, ALICE, text.replace("@helper-bot", f"@{login}"))
         await self.service.poll_once()
         await self.service.run_waiting()
         return await self.change()
 
     async def approve(self) -> dict[str, Any]:
         """The owner approves what the page shows, by the real call."""
-        shown = (await call("work.change.get", {"ticketId": self.ticket_id})).payload["change"]
+        shown = await self.shown()
         answer = await call("work.change.approve", approval(shown))
         assert answer.error is None and answer.payload["approved"], answer
+        self.trace.clear()
         return shown
 
     async def owner(self, method: str, **params: Any) -> dict[str, Any]:
@@ -225,44 +232,57 @@ class Desk:
 
     # ── cutting in ───────────────────────────────────────────────────────────
 
-    def hook(self, name: str, act: Callable[[], Awaitable[None]], *, after: bool = False) -> None:
-        """Do *act* once, right before the next call of *name* or right after it."""
+    def _watch(self) -> None:
         service = self.service
-        owner = {
-            "github": service.engine._github,
-            "git": self.repository,
-            "changes": service.change_store,
-            "engine": service.engine,
-            "store": service.store,
-        }[CALLS[name]]
-        real, done = getattr(owner, name), False
+        github, changes = service.engine._github, service.change_store
+        for owner, names in (
+            (github, ("account", "upstream", "create_fork", "pulls", "pull", "create_pull")),
+            (github, ("find_reply", "post_reply")),
+            (self.repository, ("push",)),
+            (changes, ("note_pushed", "published")),
+            (service.engine, ("stage_reply",)),
+            (service.store, ("record_reply",)),
+        ):
+            for name in names:
+                setattr(owner, name, self._watched(name, getattr(owner, name)))
+        service.publisher._stage_reply = service.engine.stage_reply
 
-        async def _hooked(*args: Any, **how: Any) -> Any:
-            nonlocal done
-            first, done = not done, True
-            if first and not after:
-                await act()
+    def _watched(self, name: str, real: Callable[..., Awaitable[Any]]) -> Any:
+        async def _call(*args: Any, **how: Any) -> Any:
+            place = len(self.trace)
+            self.trace.append(name)
+            due = [cut for cut in self._cuts if cut[0] in (place, name)]
+            self._cuts = [cut for cut in self._cuts if cut not in due]
+            for _at, after, act in due:
+                if not after:
+                    await act()
             answer = await real(*args, **how)
-            if first and after:
-                await act()
+            for _at, after, act in due:
+                if after:
+                    await act()
             return answer
 
-        setattr(owner, name, _hooked)
-        if name == "stage_reply":
-            service.publisher._stage_reply = _hooked
+        return _call
 
-    async def cut_off(self, name: str, *, after: bool = False) -> asyncio.Task[None]:
-        """Publish and post until *name* is called, and stop there for good."""
+    def cut(
+        self, at: int | str, act: Callable[[], Awaitable[None]], *, after: bool = False
+    ) -> None:
+        """Do *act* once: right before the call at that place since the approval, or the
+        next one of that name, or right after it."""
+        self._cuts.append((at, after, act))
+
+    async def reach(self, at: int | str, *, after: bool = False) -> asyncio.Task[None]:
+        """Publish and post up to that call, and hang there for good."""
         reached = asyncio.Event()
 
         async def _hang() -> None:
             reached.set()
             await asyncio.Event().wait()
 
-        self.hook(name, _hang, after=after)
+        self.cut(at, _hang, after=after)
         running = asyncio.create_task(self.round())
         waiting = asyncio.create_task(reached.wait())
         await asyncio.wait({running, waiting}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
         waiting.cancel()
-        assert reached.is_set(), f"it never got to {name}"
+        assert reached.is_set(), f"it never got to {at}: {self.trace}"
         return running
