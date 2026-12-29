@@ -137,8 +137,11 @@ beforeEach(() => {
   useGateway.setState({ status: { ...STOPPED_GATEWAY, state: 'running', url: HERE } })
   useAttentionPanel.setState({ open: true })
 })
-afterEach(() => {
+afterEach(async () => {
   cleanup()
+  // The reader outlives a test: whatever it still waits for ends here.
+  rpc.drop()
+  await Promise.resolve()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   delete (window as { agentos?: unknown }).agentos
