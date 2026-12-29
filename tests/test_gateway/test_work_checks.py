@@ -51,9 +51,22 @@ def folder(tmp_path: Path) -> Path:
     return folder
 
 
+def _machine_can_confine() -> bool:
+    """Asked without the code under test: if it says no here, that is a failure."""
+    scope = ("systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", "MemoryMax=100M")
+    bwrap = ("bwrap", "--ro-bind", "/", "/", "--unshare-net", "--unshare-pid", "true")
+    try:
+        done = subprocess.run([*scope, "--", *bwrap], capture_output=True, timeout=30)
+    except OSError:
+        return False
+    return done.returncode == 0 and Path("/sys/fs/cgroup/cgroup.controllers").exists()
+
+
 @pytest.fixture
 async def confined() -> None:
-    if await CheckRunner(["true"], timeout_s=10).hold_reason():
+    if _machine_can_confine():
+        assert await CheckRunner(["true"], timeout_s=10).hold_reason() is None
+    else:
         reason = "no bubblewrap that may create namespaces, or no systemd user session"
         warnings.warn(f"confined checks were not tested: {reason}", stacklevel=1)
         pytest.skip(reason)
@@ -693,21 +706,16 @@ async def test_a_check_that_fills_the_disk_is_stopped_and_cleaned_up(
 ) -> None:
     """The disk seems to have room for 60 MB and 6,000 files. The check wants ten times that."""
     monkeypatch.setattr(work_checks, "WATCH_INTERVAL_S", 0.1)
-    free = work_checks._free
-    at_first = free(folder)
-    seems = (60_000_000, 6_000)
 
     def small(of: Path) -> tuple[int, int]:
-        taken = [before - now for before, now in zip(at_first, free(of), strict=True)]
-        return seems[0] - taken[0], seems[1] - taken[1]
+        sizes = [path.lstat().st_size for path in of.rglob("*") if path.is_file()]
+        return 60_000_000 - sum(sizes), 6_000 - len(sizes)
 
     monkeypatch.setattr(work_checks, "_free", small)
     script = {
         "bytes": "for i in {1..60}; do head -c 10000000 /dev/zero > big$i; sleep 0.05; done",
         "files": "for i in {1..60}; do mkdir d$i; touch d$i/{1..1000}; done",
     }[what]
-    if what == "files" and not os.statvfs(folder).f_files:
-        pytest.skip("this file system does not count files")
     result = await _bash(f"echo started; {script}; sleep 9; echo end").run(folder)
     assert (result.state, result.exit_code) == ("failed", None)
     assert result.output.startswith("started\n") and "end" not in result.output.split("\n")
@@ -722,6 +730,18 @@ def test_a_disk_that_is_almost_full_leaves_a_check_half_of_it() -> None:
     assert work_checks.KEEP_FREE[0] >= 1024**3
     assert work_checks._reserve((100, 10)) == [50, 5]
     assert work_checks._reserve((10**15, 10**9)) == list(work_checks.KEEP_FREE)
+
+
+@LINUX
+def test_the_free_space_is_the_one_of_the_folders_disk(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    about = [16, 0, 1, 7, 5, 100, 0, 9, 0, 255]  # as statvfs answers, blocks of 1 KiB
+    about[0] = about[1] = 1024
+    monkeypatch.setattr(os, "statvfs", lambda of: os.statvfs_result(about) if of == folder else 0)
+    assert work_checks._free(folder) == (5 * 1024, 9)
+    about[5] = 0  # a file system that does not count its files
+    assert work_checks._free(folder) == (5 * 1024, sys.maxsize)
 
 
 @LINUX

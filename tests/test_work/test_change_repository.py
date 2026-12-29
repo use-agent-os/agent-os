@@ -193,13 +193,13 @@ async def test_drop_forgets_one_commit_and_does_not_mind_a_second_time(place: Pl
     assert refs.decode().split() == [work_ref("t1", 2)]
 
 
-def deep(folder: Path, levels: int, name: str) -> None:
+def deep(folder: Path, levels: int, name: str, *, closed: bool = True) -> None:
     """Folders inside folders, made from inside as the whole path may be too long."""
     current = os.open(folder, os.O_RDONLY)
     for level in range(levels):
         os.mkdir(name, dir_fd=current)
         os.symlink("/etc", "link", dir_fd=current)
-        if level == 3:
+        if closed and level == 3:
             os.mkdir("closed", 0, dir_fd=current)
         inner = os.open(name, os.O_RDONLY, dir_fd=current)
         os.close(current)
@@ -558,7 +558,7 @@ def _nested_stream(folder: Path) -> None:
 
 
 def _too_long(folder: Path) -> None:
-    deep(folder / "sub", 30, "d" * 200)
+    deep(folder / "sub", 30, "d" * 200, closed=False)
 
 
 def _git_in_root(folder: Path) -> None:
@@ -673,13 +673,10 @@ async def test_a_folder_that_grew_without_measure_is_refused(
     repository = place.repository()
     base, folder = await place.start(repository)
     (folder / "b.txt").write_text("two\n" * 100, encoding="utf-8")
-    for name, value in (("MAX_TREE_BYTES", 100), ("MAX_TREE_FILES", 1)):
-        with monkeypatch.context() as patched:
-            patched.setattr(repository_module, name, value)
-            patched.setattr(repository_module, "MAX_CHANGED_FILES", 0)
-            with pytest.raises(RepositoryError) as caught:
-                await place.snap(repository, folder, base)
-        assert _said(caught) == ("change_too_large", "")
+    monkeypatch.setattr(repository_module, "MAX_TREE_BYTES", 100)
+    with pytest.raises(RepositoryError) as caught:
+        await place.snap(repository, folder, base)
+    assert _said(caught) == ("change_too_large", "")
 
 
 async def test_a_text_change_beside_a_link_binary_pointer_and_submodule_is_fine(

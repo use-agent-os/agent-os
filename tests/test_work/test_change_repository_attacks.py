@@ -467,6 +467,7 @@ async def test_git_gets_an_environment_built_from_nothing(
         # Every call names its repository, its work tree and an index outside it.
         named = re.match(r"--git-dir=(\S+) --work-tree=(\S+) ", command)
         assert named and named[1] == str(repository.git_dir)
+        assert " --literal-pathspecs " in command
         assert environment["GIT_INDEX_FILE"].startswith(f"{repository.git_dir}/tmp/")
 
 

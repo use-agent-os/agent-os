@@ -210,7 +210,7 @@ class BoundedBubblewrap(BubblewrapBackend):
         finally:
             watching.cancel()
             await asyncio.wait({watching})
-            # bubblewrap ends with its parent, but not in the first moments of its start.
+            # Whatever the signal did not reach is in this scope.
             await asyncio.shield(_end_scope(unit, environment))
         code = proc.returncode if proc.returncode is not None else -1
         ended = code < 0 and not collected.timed_out
