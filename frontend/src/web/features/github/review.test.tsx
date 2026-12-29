@@ -676,11 +676,11 @@ describe('a version that is not there to be decided on', () => {
   })
 
   it.each([
-    ['change_put_back', 'Nobody has to ask again'],
+    ['change_put_back', 'Nobody has to ask again, unless the ticket was stopped'],
     ['change_commit_gone', 'Stop the ticket, then ask again in the thread'],
     ['change_check_not_confined', 'See to that, then ask again'],
-    ['run_failed', 'The gateway log has the reason, under work.change_failed'],
-    ['no_answer', 'The gateway log has the reason, under work.change_failed'],
+    ['run_failed', 'the end of its session when the turn itself failed, and else in the gateway'],
+    ['no_answer', 'the end of its session when the turn itself failed, and else in the gateway'],
     ['timed_out', 'A new request by an allowed person in the thread starts another one'],
     ['interrupted', 'A new request by an allowed person in the thread starts another one'],
     ['change_public_unknown', 'A new request by an allowed person in the thread starts one'],
@@ -696,6 +696,27 @@ describe('a version that is not there to be decided on', () => {
     // A plain mention starts an answer, and a change is no answer to post.
     expect(notices()).not.toHaveTextContent(/mention|No reply/)
     expect(notices()).not.toHaveTextContent('Publishing failed')
+  })
+
+  it('says that lines are not kept, and offers no other try', async () => {
+    const work = new FakeChanges(change({ ...closed, state: 'discarded' }))
+    work.rpc.handle('work.change.diff', () => {
+      throw refused('UNAVAILABLE', { reason: 'not_kept' })
+    })
+    await open(work)
+    expect(notices()).toHaveTextContent('The gateway keeps its lines for at least 30 days.')
+    await waitFor(() =>
+      expect(area('files')).toHaveTextContent('The gateway does not keep these lines any more.'),
+    )
+    expect(area('files')).toHaveTextContent('deleted after 30 days')
+    expect(within(area('files')).queryByRole('button', { name: /try again|retry/i })).toBeNull()
+    // The rest of the version stays: what it was, and what was said about it.
+    expect(within(area('files')).getByRole('button', { name: /README\.md/ })).toBeVisible()
+  })
+
+  it('says before a discard how long the lines stay', async () => {
+    await open(new FakeChanges(change()))
+    expect(await press('Discard')).toHaveTextContent('for at least 30 more days')
   })
 
   it('links to a draft that was opened while the ticket was stopped', async () => {

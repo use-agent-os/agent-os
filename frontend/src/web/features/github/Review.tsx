@@ -13,6 +13,7 @@ import {
   failedNext,
   failedWhy,
   holdOf,
+  KEEP_LINES_DAYS,
   noPullText,
   offersOf,
   planText,
@@ -164,7 +165,7 @@ function Standing({ change, waits, held }: { change: WorkChange; waits: boolean;
     case 'discarded':
       return (
         <Notice tone="neutral" icon={<CircleX />} title={title}>
-          <p>{t('webGithub.standDiscarded')}</p>
+          <p>{t('webGithub.standDiscarded', { days: KEEP_LINES_DAYS })}</p>
         </Notice>
       )
     case 'superseded':

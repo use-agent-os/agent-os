@@ -6,7 +6,7 @@ import type {
   WorkChangeChecks,
   WorkChangeFile,
 } from '@/lib/protocol/work_change.generated'
-import { errorCode } from './logic'
+import { errorCode, readErrorText } from './logic'
 import { spelled } from './marks'
 import type { PatchLine } from './patch'
 import {
@@ -272,6 +272,23 @@ export function fileStatusText(status: WorkChangeFile['status']): string {
     default:
       return t('webGithub.fileModified')
   }
+}
+
+/**
+ * How long the gateway keeps the lines of a version that was discarded or replaced:
+ * `KEEP_LINES_DAYS` in `src/agentos/work/change.py`, which a test there compares.
+ */
+export const KEEP_LINES_DAYS = 30
+
+/** Why the lines of a file did not come. *gone*: they never will, so nothing to try again. */
+export function noLinesText(error: unknown): { gone: boolean; text: string } {
+  const { reason } = ((error as { details?: unknown } | null)?.details ?? {}) as { reason?: string }
+  if (errorCode(error) !== 'UNAVAILABLE') {
+    return { gone: false, text: spelled(readErrorText(error)) }
+  }
+  return reason === 'not_kept'
+    ? { gone: true, text: t('webGithub.linesNotKept', { days: KEEP_LINES_DAYS }) }
+    : { gone: false, text: t('webGithub.linesUnavailable') }
 }
 
 /** Whether the lines that came are as many as the gateway counted for *file*. */

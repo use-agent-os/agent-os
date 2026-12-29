@@ -276,6 +276,13 @@ def test_every_reason_is_a_failure_or_named_as_none() -> None:
     assert NOT_A_FAILURE - every_ticket_reason() == set(), "the gateway does not say these"
 
 
+def test_the_console_says_how_long_lines_are_really_kept() -> None:
+    logic = (_WORDS_TS.parent / "review-logic.ts").read_text(encoding="utf-8")
+    assert re.findall(r"^export const KEEP_LINES_DAYS = (\d+)$", logic, re.M) == [
+        str(change.KEEP_LINES_DAYS)
+    ]
+
+
 def test_the_documented_reasons_are_the_ones_the_gateway_gives() -> None:
     """The guide's list is what the texts were written from."""
     guide = (_WORDS_TS.parents[4] / "docs" / "github-work.md").read_text(encoding="utf-8")

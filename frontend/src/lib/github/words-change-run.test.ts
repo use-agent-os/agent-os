@@ -4,16 +4,17 @@ import { errorText, replyTrouble, ticketWhy } from './words'
 describe('how a run that writes a change ended', () => {
   it('says of a version that was put back that nobody has to ask again', () => {
     const { why, todo, next } = ticketWhy('change_put_back')
-    expect(why).toContain('starts again by itself')
-    expect(next).toContain('Nobody has to ask again')
+    // A stop may have come since: only the ticket knows, and this is said of the version.
+    expect(why).not.toContain('again')
+    expect(next).toContain('unless the ticket was stopped: it starts again by itself')
     expect(todo).toBeNull()
     // What is said after three times is said of nothing else.
     expect(why).not.toContain('three times')
   })
 
-  it('points to the log for a change that failed, and to the session for an answer', () => {
+  it('points to where the reason is, for a change and for an answer', () => {
     const { next } = ticketWhy('run_failed')
-    expect(next).toContain('If it was to change code, the gateway log has the reason')
+    expect(next).toContain('at the end of its session when the turn itself failed, and else in')
     expect(next).toContain('work.change_failed')
     expect(next).toContain('If it was to answer, its session shows how far it got')
   })

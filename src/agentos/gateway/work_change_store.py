@@ -35,6 +35,7 @@ from agentos.work.change import (
     CHANGE_DISCARDED,
     CHANGE_READY,
     DISCARDED,
+    KEEP_LINES_DAYS,
     PUBLISH_REFUSALS,
     PUBLISHED,
     READY,
@@ -60,6 +61,23 @@ _WAITING_QUESTION = f"{_WAITING} AND NOT {ASKS_FOR_CHANGE}"
 #: The same for the ticket a statement on ``work_tickets`` is at.
 CHANGE_WAITS = f"EXISTS ({_WAITING_CHANGE.replace('?', 'work_tickets.ticket_id')})"
 QUESTION_WAITS = f"EXISTS ({_WAITING_QUESTION.replace('?', 'work_tickets.ticket_id')})"
+
+#: Whether the commit of a version has to stay, and with it its changed lines, at ``?``
+#: less the time they are kept. The one that is being written has a commit before its row
+#: names it. ``updated_at_ms`` of one that was discarded or replaced is when it was: only
+#: an approval lets anything be written there afterwards.
+_KEPT = (
+    "(c.state = 'writing' OR (c.commit_sha IS NOT NULL AND ("
+    "c.state NOT IN ('discarded', 'superseded') "
+    "OR c.approved_at_ms IS NOT NULL OR c.pushed_at_ms IS NOT NULL OR c.updated_at_ms > ? "
+    # The start of the next version, as start_point() has it, or of the one that is live.
+    "OR (c.state = 'superseded' AND EXISTS (SELECT 1 FROM work_tickets AS t "
+    "WHERE t.ticket_id = c.ticket_id AND t.ended_at_ms IS NULL) "
+    "AND NOT EXISTS (SELECT 1 FROM work_changes AS n WHERE n.ticket_id = c.ticket_id "
+    "AND n.attempt > c.attempt AND (n.state = 'discarded' OR (n.commit_sha IS NOT NULL "
+    "AND n.state NOT IN ('ready', 'approved'))))))))"
+)
+_KEEP_LINES_MS = KEEP_LINES_DAYS * 24 * 60 * 60 * 1000
 
 
 class ChangeRefusedError(Exception):
@@ -223,20 +241,28 @@ class ChangeStore:
         )
         return row["base_branch"], row["base_sha"]
 
-    async def kept(self) -> set[tuple[str, int]]:
+    async def kept(self, *, now_ms: int) -> set[tuple[str, int]]:
         """The versions whose commit has to stay: ``(ticket, attempt)``.
 
-        All that were finished, but for those discarded without an approval: no
-        later version starts from one of them, and nothing of them is public.
-        With them the one that is being written.
+        All that were finished, but for those that were discarded or replaced
+        :data:`KEEP_LINES_DAYS` ago. Of these stays what was approved once, as it may
+        be public, and what a version starts from that is live or still to come.
         """
         rows = await self._rows(
-            "SELECT ticket_id, attempt FROM work_changes WHERE state = 'writing' "
-            "OR (commit_sha IS NOT NULL AND (state != 'discarded' "
-            "OR approved_at_ms IS NOT NULL OR pushed_at_ms IS NOT NULL))",
-            (),
+            f"SELECT c.ticket_id, c.attempt FROM work_changes AS c WHERE {_KEPT}",
+            (now_ms - _KEEP_LINES_MS,),
         )
         return {(row["ticket_id"], row["attempt"]) for row in rows}
+
+    async def lines_kept(self, ticket_id: str, attempt: int, *, now_ms: int) -> bool:
+        """Whether the changed lines of a version can still be read. The rule of :meth:`kept`."""
+        return bool(
+            await self._rows(
+                "SELECT 1 FROM work_changes AS c WHERE c.ticket_id = ? AND c.attempt = ? "
+                f"AND {_KEPT}",
+                (ticket_id, attempt, now_ms - _KEEP_LINES_MS),
+            )
+        )
 
     # ── the gateway's steps ──────────────────────────────────────────────────
 

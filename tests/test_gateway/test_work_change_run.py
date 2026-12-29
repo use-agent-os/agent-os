@@ -389,6 +389,33 @@ async def test_questions_hold_a_change_back_only_up_to_the_daily_limit(
     assert [event["reason"] for event in events].count("daily_limit") == 3
 
 
+async def test_the_owners_note_waits_for_questions_like_any_request_for_a_change(
+    gateway: ChangeGateway,
+) -> None:
+    await gateway.ask()
+    await gateway.settle()
+    named = {"ticketId": (await gateway.change())["ticket_id"], "attempt": 1}
+    await _owner("work.change.revise", {**named, "note": NOTE})
+    gateway.hub.tick(5)
+    await gateway.ask("@helper-bot where?", number=8)
+    gateway.model.tools.clear()
+    gateway.model.script = [ANSWER, READ, RENAMED, SAID]
+    await gateway.service.run_waiting()
+    assert gateway.model.tools == [QUESTIONS, *[CHANGES] * 3]
+
+
+async def test_a_question_during_the_fetch_puts_nothing_back(gateway: ChangeGateway) -> None:
+    async def _asks() -> None:
+        await gateway.ask(WHERE)
+
+    gateway.hook("export", _asks)
+    await gateway.ask()
+    await gateway.settle()
+    assert await gateway.states() == [(1, "ready", None)]
+    # It waits for the owner's decision, as any question in the thread of a change does.
+    assert await gateway.where() == ("needs_you", "change_ready") and gateway.replies() == []
+
+
 async def test_a_request_during_the_fetch_is_taken_before_a_turn_is_paid_for(
     gateway: ChangeGateway,
 ) -> None:
@@ -404,18 +431,49 @@ async def test_a_request_during_the_fetch_is_taken_before_a_turn_is_paid_for(
     assert "serve on port 8080" in asked and "no, on port 9090" in asked
 
 
-async def test_after_a_discard_nothing_is_left_but_the_lines_the_owner_can_read(
+async def test_after_a_discard_only_its_lines_are_left_and_those_for_thirty_days(
     gateway: ChangeGateway,
 ) -> None:
+    await gateway.ask(number=8)
+    await gateway.settle()
+    (other,) = await gateway.tickets()  # one that goes on waiting
+    base = _objects(gateway)
+    gateway.model.script = [RENAMED, SAID]
     await gateway.ask()
     await gateway.settle()
-    await _discard(gateway, 1)
-    assert await gateway.where() == ("answered", "change_discarded")
-    assert gateway.refs() == [] and gateway.left() == []
-    assert gateway.nothing_public() and gateway.replies() == []
-    named = {"ticketId": (await gateway.change())["ticket_id"], "attempt": 1}
-    lines = await _owner("work.change.diff", {**named, "path": "src/port.py"})
-    assert "+PORT = 8080" in lines["text"]
+    ticket = (await gateway.tickets())[-1]
+    named = {"ticketId": ticket["ticket_id"], "attempt": 1}
+    await _owner("work.change.discard", named)
+    await gateway.settle()
+    ticket = await gateway.service.store.ticket(ticket["ticket_id"])
+    assert (ticket["stage"], ticket["stage_reason"]) == ("answered", "change_discarded")
+    assert gateway.left() == [] and gateway.nothing_public() and gateway.replies() == []
+
+    lines = {**named, "path": "src/port.py"}
+    gateway.hub.tick(change.KEEP_LINES_DAYS * DAY_S - 3601)  # settle() took an hour
+    await gateway.service.run_waiting()
+    assert "+LISTEN_PORT = 8080" in (await _owner("work.change.diff", lines))["text"]
+    gateway.hub.tick(1)
+    # From now on it says so, whether anything was deleted yet or not.
+    assert len(gateway.refs()) == 2
+    for _ in range(2):
+        gone = (await call("work.change.diff", lines)).error
+        assert (gone.code, gone.details) == ("UNAVAILABLE", {"reason": "not_kept"})
+        gateway.hub.tick(DAY_S)
+        await gateway.settle()
+    assert gateway.refs() == [f"{other['ticket_id']}/1"] and _objects(gateway) == base
+    # What was said about it stays, and so do the lines of the other one.
+    assert (await _owner("work.change.get", named))["change"]["summary"] == SAID
+    named["ticketId"] = other["ticket_id"]
+    assert (await _owner("work.change.diff", {**named, "path": "src/port.py"}))["text"]
+
+
+DAY_S = 24 * 60 * 60
+
+
+def _objects(gateway: ChangeGateway) -> set[str]:
+    """Every object there is besides those that came with the repository itself."""
+    return {path.name for path in (_bare(gateway) / "objects").glob("??/*")}
 
 
 # ── ended at any step ────────────────────────────────────────────────────────
@@ -544,10 +602,16 @@ async def test_a_tool_policy_that_changes_during_the_turn_ends_the_run(
     async def _edit() -> None:
         gateway.config.tools.deny = ["apply_patch"]
 
+    committed: list[int] = []
+
+    async def _commits() -> None:
+        committed.append(1)
+
     gateway.hook("turn", _edit)
+    gateway.hook("snapshot", _commits)
     await gateway.ask()
     await gateway.settle()
-    assert gateway.service.hold_reason() is None
+    assert gateway.service.hold_reason() is None and committed == []
     assert await gateway.where() == ("queued", "change_held") and gateway.refs() == []
     assert await gateway.states() == [(1, "failed", "change_put_back")]
 
@@ -1018,6 +1082,41 @@ async def test_a_version_whose_commit_is_gone_says_what_to_do(gateway: ChangeGat
     assert (newest["stage"], newest["stage_reason"]) == ("needs_you", "change_ready")
 
 
+async def test_a_parent_that_is_gone_is_noticed_before_a_turn_is_paid_for(
+    gateway: ChangeGateway,
+) -> None:
+    """The version it goes on from is there, and the public commit below that is not."""
+    await gateway.ask()
+    await gateway.settle()
+    one = await gateway.change(1)
+    store, now = gateway.service.change_store, gateway.hub.now_ms()
+    terms = {"commit": one["commit_sha"], "digest": one["digest"]}
+    await store.approve(one["ticket_id"], 1, **terms, by="owner", now_ms=now)
+    await store.note_pushed(one["ticket_id"], 1, head_repo="site", now_ms=now)
+    await store.refuse_publish(one["ticket_id"], 1, "publish_refused", now_ms=now)
+    gateway.model.script = [READ, RENAMED, SAID]
+    await _revise(gateway, 1)
+    assert (await gateway.states())[-1] == (2, "ready", None)
+    asked, public = len(gateway.model.requests), one["commit_sha"]
+    (_bare(gateway) / "objects" / public[:2] / public[2:]).unlink()
+    await _revise(gateway, 2)
+    assert (await gateway.states())[-1] == (3, "failed", "change_commit_gone")
+    assert len(gateway.model.requests) == asked
+
+
+async def test_a_repository_that_somebody_packed_goes_on(gateway: ChangeGateway) -> None:
+    await gateway.ask()
+    await gateway.settle()
+    git("gc", "--quiet", "--prune=now", cwd=_bare(gateway))
+    assert gateway.refs() == []  # as files, that is
+    gateway.model.script = [READ, RENAMED, SAID]
+    await _revise(gateway, 1)
+    assert await gateway.states() == [(1, "superseded", None), (2, "ready", None)]
+    named = {"ticketId": (await gateway.change())["ticket_id"], "path": "src/port.py"}
+    for attempt in (1, 2):
+        assert (await _owner("work.change.diff", {**named, "attempt": attempt}))["text"]
+
+
 async def test_an_error_nobody_expected_keeps_its_text_and_the_request(
     gateway: ChangeGateway,
 ) -> None:
@@ -1224,9 +1323,10 @@ async def test_a_decision_while_it_is_cleared_up_is_not_lost(gateway: ChangeGate
     store = gateway.runs._changes
     real = store.kept
 
-    async def _discarded_meanwhile() -> Any:
-        kept, store.kept = await real(), real
+    async def _discarded_meanwhile(**when: Any) -> Any:
+        kept, store.kept = await real(**when), real
         await _owner("work.change.discard", {"ticketId": ticket["ticket_id"], "attempt": 1})
+        gateway.hub.tick(change.KEEP_LINES_DAYS * DAY_S)
         return kept
 
     store.kept = _discarded_meanwhile
@@ -1252,6 +1352,70 @@ async def test_clearing_up_that_fails_is_tried_again_and_told_once(
     assert told == ["storage_failed (EACCES)"] and gateway.runs.untidy
     await gateway.service.run_waiting()
     assert not gateway.runs.untidy
+    # It went away, so the same again is news.
+    gateway.runs.untidy = True
+    with monkeypatch.context() as patch, capture_logs() as logs:
+        patch.setattr(work_change, "remove_folder", _fails)
+        await gateway.service.run_waiting()
+    assert [line["event"] for line in logs].count("work.change_not_tidied") == 1
+
+
+async def test_objects_are_deleted_once_a_day_and_a_failure_holds_nobody_up(
+    gateway: ChangeGateway,
+) -> None:
+    await gateway.ask()
+    await gateway.settle()
+    calls: list[int] = []
+
+    async def _slow() -> None:
+        calls.append(1)
+        raise RepositoryError("timed_out")
+
+    gateway.runs.repository.prune = _slow
+    with capture_logs() as logs:
+        for day in (1, 2):
+            gateway.hub.tick(DAY_S)
+            for number in (10 * day, 10 * day + 1):
+                gateway.model.script = [ANSWER]
+                await gateway.ask("@helper-bot where?", number=number)
+                await gateway.service.run_waiting()
+            assert len(calls) == day and not gateway.runs.untidy
+    assert [line["error"] for line in logs if line["event"] == "work.change_not_tidied"] == [
+        "timed_out"
+    ] * 2
+    assert [row["stage"] for row in await gateway.tickets()][1:] == ["replying"] * 4
+    # A clock that was ahead does not put the next one off for as long.
+    gateway.hub.tick(-30 * DAY_S)
+    await gateway.service.run_waiting()
+    assert len(calls) == 3
+
+
+async def test_a_gateway_that_was_cut_off_before_the_deletion_makes_up_for_it(
+    tmp_path: Path, hub: FakeGitHub, gateway: ChangeGateway
+) -> None:
+    """Its commit has no ref any more, so nothing tells but the objects themselves."""
+    await gateway.ask()
+    await gateway.settle()
+    before = _objects(gateway)
+    await _discard(gateway, 1)
+    hub.tick(change.KEEP_LINES_DAYS * DAY_S)
+
+    async def _dies() -> None:
+        raise asyncio.CancelledError
+
+    gateway.runs.repository.prune = _dies
+    with pytest.raises(asyncio.CancelledError):
+        await gateway.runs.tidy()
+    assert gateway.refs() == [] and _objects(gateway) == before != set()
+    await gateway.close()
+    after = await _open(tmp_path, hub, new=False)
+    try:
+        assert _objects(after) == set()
+        await after.ask("@helper-bot change: serve on port 8080 after all")
+        await after.settle()
+        assert (await after.states())[-1] == (2, "ready", None)
+    finally:
+        await after.close()
 
 
 async def test_a_decision_wakes_the_loop_that_clears_up(gateway: ChangeGateway) -> None:

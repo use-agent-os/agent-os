@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +15,7 @@ from agentos.gateway import work_change_store
 from agentos.gateway.work_change_store import ChangeRefusedError, ChangeStore
 from agentos.gateway.work_store import DAY_MS, WorkStore
 from agentos.session.storage import SessionStorage
-from agentos.work.change import ChangedFile, CheckResult, Prepared
+from agentos.work.change import KEEP_LINES_DAYS, ChangedFile, CheckResult, Prepared
 from agentos.work.model import MAX_TRIES, ChangePolicy, Policy
 
 ALICE, BOB = 1, 2
@@ -937,6 +938,116 @@ async def test_a_change_that_cannot_be_published_needs_a_new_approval(
         assert await desk.stands() == ("needs_you", "publish_branch_moved", "ready")
         assert row["state_reason"] == "publish_branch_moved"
         assert await desk.approve() is True
+
+
+# ── what is kept of a version that is over ───────────────────────────────────
+
+KEEP = KEEP_LINES_DAYS * DAY_MS
+
+
+async def _kept(desk: Desk, now: int) -> list[int]:
+    """The versions kept at *now*, of the one ticket there is, by both of its questions."""
+    versions = sorted(attempt for _ticket, attempt in await desk.changes.kept(now_ms=now))
+    for attempt in range(1, 9):
+        kept = await desk.changes.lines_kept("t1", attempt, now_ms=now)
+        assert kept is (attempt in versions)
+    return versions
+
+
+@pytest.mark.parametrize("state", ["writing", "ready", "approved", "published"])
+async def test_a_version_that_is_not_over_is_kept(desk: Desk, state: str) -> None:
+    await desk.to(state)
+    assert await _kept(desk, 99 * KEEP) == [1]
+
+
+async def test_a_discarded_version_is_kept_for_thirty_days(desk: Desk) -> None:
+    await desk.to("discarded")  # at 60
+    assert KEEP_LINES_DAYS == 30
+    assert await _kept(desk, 60 + KEEP - 1) == [1]
+    assert await _kept(desk, 60 + KEEP) == []
+
+
+async def test_a_version_that_may_be_public_is_kept_after_a_discard(desk: Desk) -> None:
+    """It was approved, and nobody heard whether it was pushed."""
+    await desk.to("approved")
+    assert await desk.store.stop("t1", by="owner", now_ms=70)
+    assert (await desk.stands())[-1] == "discarded"
+    assert await _kept(desk, 99 * KEEP) == [1]
+
+
+async def test_a_run_that_left_nothing_keeps_nothing(desk: Desk) -> None:
+    await desk.to("failed")
+    assert await _kept(desk, 60) == []
+
+
+async def test_what_a_version_starts_from_is_kept_as_long_as_it_is_needed(desk: Desk) -> None:
+    late = 99 * KEEP
+    await desk.to("superseded")
+    assert await _kept(desk, late) == [1]  # the next one starts from it
+    await desk.claim()
+    assert await _kept(desk, late) == [1, 2]  # and is being written
+    await desk.store.fail_run("t1", 2, "no_change", now_ms=70)
+    assert await _kept(desk, late) == [1]
+    await desk.say()
+    await desk.write(3)
+    assert await _kept(desk, late) == [1, 3]  # and waits for the owner
+    await desk.approve(3)
+    assert await _kept(desk, late) == [1, 3]
+    await desk.changes.refuse_publish("t1", 3, "publish_refused", now_ms=80)
+    await desk.changes.revise("t1", 3, "again", now_ms=81)
+    await desk.write(4)
+    # The third was approved once. The first is no start any more: its own days count.
+    assert await _kept(desk, late) == [3, 4]
+    assert await _kept(desk, 60 + KEEP - 1) == [1, 3, 4]
+    await desk.changes.discard("t1", 4, now_ms=90)
+    assert await _kept(desk, late) == [3]
+
+
+async def test_nothing_starts_from_a_version_of_a_ticket_that_is_over(desk: Desk) -> None:
+    await desk.to("superseded")
+    assert await desk.store.stop("t1", by="owner", now_ms=70)
+    assert await _kept(desk, 60 + KEEP - 1) == [1]
+    assert await _kept(desk, 60 + KEEP) == []
+
+
+@pytest.mark.parametrize("seed", range(25))
+async def test_no_version_that_is_needed_is_ever_let_go(desk: Desk, seed: int) -> None:
+    """Whatever became of a ticket, long after: compared with where the next one starts."""
+    draw = random.Random(seed)
+    changes, attempt = desk.changes, 0
+    for day in range(1, 40):
+        stage = (await desk.stands())[0] if attempt or day > 1 else "none"
+        states = (await desk.stands())[2:] if attempt else ()
+        if stage in ("none", "answered") or (stage == "needs_you" and states[-1:] != ("ready",)):
+            await desk.say(now=day * DAY_MS)
+        elif stage == "queued":
+            attempt += 1
+            if attempt > 8:
+                break
+            if draw.random() < 0.3:
+                await desk.claim()
+                await desk.store.fail_run("t1", attempt, "no_change", now_ms=30)
+            else:
+                await desk.write(attempt)
+        else:
+            step = draw.choice(["publish", "refuse", "discard", "revise", "ask"])
+            if step in ("publish", "refuse"):
+                await desk.push(attempt, refused=step == "refuse")
+            elif step == "discard":
+                await changes.discard("t1", attempt, now_ms=60)
+            elif step == "revise":
+                await changes.revise("t1", attempt, "shorter", now_ms=60)
+            else:
+                await desk.say(now=day * DAY_MS)
+        rows = await changes._rows("SELECT * FROM work_changes", ())
+        kept = await _kept(desk, 99 * KEEP)
+        commits = {row["commit_sha"] for row in rows if row["attempt"] in kept}
+        assert {commit for commit in await changes.start_point("t1") if commit} <= commits
+        for row in rows:
+            public = row["approved_at_ms"] is not None or row["pushed_at_ms"] is not None
+            if row["commit_sha"] and (public or row["state"] in ("ready", "approved")):
+                assert row["attempt"] in kept
+    assert attempt > 3
 
 
 # ── stop ─────────────────────────────────────────────────────────────────────

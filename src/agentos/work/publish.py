@@ -131,6 +131,7 @@ class Changes(Protocol):
 class Git(Protocol):
     """``agentos.work.repository.Repository``, likewise."""
 
+    async def holds(self, *commits: str) -> bool: ...
     async def push(self, commit: str, repo: str, branch: str, *, parent: str) -> bool: ...
 
 
@@ -150,7 +151,6 @@ def publication_id(ticket_id: str, attempt: int) -> str:
 class Publisher:
     """Publishes the approved changes of one repository, one after another.
 
-    *kept* tells whether the gateway's repository still has a version's commit.
     *stage_reply* hands the saved answer of a ticket to the outbox of the replies.
     *note_limit* is told every failure, as one may name a pause GitHub asks for.
     """
@@ -163,7 +163,6 @@ class Publisher:
         changes: Changes,
         github: gh.GitHub,
         git: Git,
-        kept: Callable[[str, str], Awaitable[bool]],
         outbox: Outbox,
         stage_reply: Callable[[str], Awaitable[None]],
         hold: Callable[[], str | None],
@@ -177,7 +176,6 @@ class Publisher:
         self._changes = changes
         self._github = github
         self._git = git
-        self._kept = kept
         self._outbox = outbox
         self._stage_reply = stage_reply
         self._hold = hold
@@ -389,7 +387,7 @@ class Publisher:
     # ── 2. the branch ────────────────────────────────────────────────────────
 
     async def _has_commit(self, change: Row) -> None:
-        if not await self._kept(change["ticket_id"], change["commit_sha"]):
+        if not await self._git.holds(change["commit_sha"]):
             raise _RefusedError(COMMIT_GONE, COMMIT_GONE)
 
     async def _push(self, change: Row, fork: gh.Fork) -> None:

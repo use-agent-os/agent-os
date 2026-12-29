@@ -542,7 +542,6 @@ class WorkService:
                 changes=self.change_store,
                 github=gh.GitHub(self._outside_pauses(runner), self.settings.repo),
                 git=self.change_runs.repository,
-                kept=self.change_runs.kept,
                 outbox=_Publications(self.publications),
                 stage_reply=self.engine.stage_reply,
                 hold=self.change_hold,

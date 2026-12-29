@@ -17,6 +17,7 @@ import {
   follows,
   holdOf,
   movedOn,
+  noLinesText,
   noPullText,
   offersOf,
   planText,
@@ -469,10 +470,25 @@ describe('words that differ for a change', () => {
       expect(failedNext(reason)).not.toMatch(/mention|No reply/)
     }
     for (const reason of ['run_failed', 'no_answer'])
-      expect(failedNext(reason)).toContain('under work.change_failed')
+      expect(failedNext(reason)).toMatch(/its session.*under work\.change_failed/)
     // What only a change can end with has a next step of its own.
     const own = Object.keys(TICKET_WORDS).filter((word) => /^(change|publish)_/.test(word))
     for (const reason of own) expect(failedNext(reason)).toBe(ticketWhy(reason).next)
+  })
+
+  it('tell lines that are gone from lines that did not come this time', () => {
+    const gone = noLinesText(refused('UNAVAILABLE', { reason: 'not_kept' }))
+    expect(gone).toMatchObject({ gone: true, text: expect.stringContaining('not keep these') })
+    for (const error of [
+      refused('UNAVAILABLE'),
+      refused('work.operator_required', { reason: 'not_kept' }),
+      new Error('lost\u202e'),
+    ])
+      expect(noLinesText(error)).toMatchObject({
+        gone: false,
+        text: expect.not.stringContaining('not keep'),
+      })
+    expect(noLinesText(new Error('lost\u202e')).text).toBe('lost[U+202E]')
   })
 
   it('promise a draft only while one can still be opened', () => {
