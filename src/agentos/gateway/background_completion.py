@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
@@ -127,38 +128,113 @@ def _id_str(value: Any) -> str | None:
     return None
 
 
+def _chat_id_kind(value: str) -> str | None:
+    """The namespace an id's shape unambiguously belongs to, if any.
+
+    Only shapes that name one kind of thing across the adapters: a Slack
+    conversation (``C``/``G``/``D`` ids) is not a Slack user (``U``/``W``
+    ids, which address that user's DM), a numeric id is a Telegram chat or
+    topic or a Discord channel, a ``<seconds>.<microseconds>`` value is a
+    Slack ``thread_ts``, and a Teams conversation id carries ``@thread.``.
+    Everything else -- a mailbox address, an email ``Message-ID`` thread
+    key (the same ``local@domain`` shape as a mailbox, so the two can
+    never be told apart by shape), a Telegram ``@username``, a channel
+    name -- has no kind here: it cannot be compared with the asking
+    chat's id, so it never proves a send went elsewhere.
+    """
+    if re.fullmatch(r"[CGD](?=[A-Z0-9]*\d)[A-Z0-9]+", value):
+        return "slack-conversation"
+    if re.fullmatch(r"[UW](?=[A-Z0-9]*\d)[A-Z0-9]+", value):
+        return "slack-user"
+    if re.fullmatch(r"-?\d+", value):
+        return "numeric"
+    if re.fullmatch(r"\d+\.\d+", value):
+        return "timestamp"
+    if "@thread." in value:
+        return "teams-conversation"
+    return None
+
+
+def _normalized_chat_id(value: str) -> str:
+    """*value* without the part that names a message inside the chat.
+
+    A Teams channel-thread conversation id appends ``;messageid=<id>`` to
+    the conversation id; the conversation is the same with or without it.
+    """
+    if "@thread." in value:
+        return value.split(";", 1)[0]
+    return value
+
+
+def _same_chat_id(left: str | None, right: str | None) -> bool:
+    return (
+        left is not None
+        and right is not None
+        and _normalized_chat_id(left) == _normalized_chat_id(right)
+    )
+
+
+def _same_kind_differs(left: str | None, right: str | None) -> bool:
+    """Whether two ids are the same kind of id naming different chats.
+
+    Different text is not a different chat: an email send is addressed to
+    a mailbox while the asking route is keyed by the thread's
+    ``Message-ID``, and a Slack DM send may name the user (``U...``)
+    while the route names the DM conversation (``D...``). Only ids of
+    one kind that differ prove the send went to another chat.
+    """
+    if left is None or right is None or _same_chat_id(left, right):
+        return False
+    kind = _chat_id_kind(left)
+    return kind is not None and kind == _chat_id_kind(right)
+
+
 def _message_send_reaches(
     target: str | None, thread_id: str | None, delivery_target: _DeliveryTarget | None
 ) -> bool:
     """Whether a ``message`` send can be the answer of the chat that asked.
 
-    Conservative: a send counts unless it names a different chat, or a
-    different thread of that chat. The channel name is never compared --
-    it is a configured name with aliases (``tg`` for ``telegram``, or a
-    personal name for either), so comparing it would call a correct answer
-    lost. A send that names no target, and any send when there is no
-    delivery target (the console), counts as before.
+    Conservative: a send counts unless it provably went to another chat,
+    or to a different thread of that chat. Proof needs ids of the same
+    kind that differ (see :func:`_same_kind_differs`); ids that cannot be
+    compared -- an email mailbox against a ``Message-ID`` thread key, a
+    Slack user id or channel name against a conversation id, a Telegram
+    ``@username`` against a numeric chat id -- count as before this
+    check existed, so an answer that reached the asking chat is never
+    followed by the failure notice. The channel name is never compared
+    either: it is a configured name with aliases (``tg`` for
+    ``telegram``, or a personal name for either). A send that names no
+    target, and any send when there is no delivery target (the console),
+    counts as before.
     """
     if delivery_target is None:
         return True
-    if target is not None and delivery_target.channel_id is not None:
-        if target != delivery_target.channel_id:
-            # Some adapters are addressed by the thread itself.
-            return target == delivery_target.thread_id or (
-                thread_id is not None and thread_id == delivery_target.thread_id
-            )
-    elif target is not None and delivery_target.thread_id is not None:
-        # Only the thread is known: a send naming neither it nor its
-        # thread went somewhere else.
-        if target != delivery_target.thread_id and thread_id != delivery_target.thread_id:
-            return False
-    if (
-        thread_id is not None
-        and delivery_target.thread_id is not None
-        and thread_id != delivery_target.thread_id
-    ):
+    channel_id = delivery_target.channel_id
+    delivery_thread = delivery_target.thread_id
+    if _same_chat_id(thread_id, channel_id):
+        # Discord, MS Teams and email are addressed by ``thread_id`` when
+        # one is given (the message tool puts it in ``reply_to``), so a
+        # send whose thread is the asking chat reached it whatever its
+        # target names (a parent channel, a mailbox).
+        return True
+    if _same_chat_id(target, channel_id) or _same_chat_id(target, delivery_thread):
+        # The asking chat (or its thread, addressed as the target): only
+        # a provably different thread is not its answer.
+        return not _same_kind_differs(thread_id, delivery_thread)
+    if _same_kind_differs(target, channel_id):
+        # Another chat. A matching thread does not rescue it: on the
+        # adapters where the target selects the chat (Telegram, Slack)
+        # the thread is inside the target chat, so the same topic or
+        # ``thread_ts`` in another chat is still another chat.
         return False
-    return True
+    if (
+        channel_id is None
+        and _same_kind_differs(target, delivery_thread)
+        and not _same_chat_id(thread_id, delivery_thread)
+    ):
+        # Only the thread is known, and the send names a different one.
+        return False
+    return not _same_kind_differs(thread_id, delivery_thread)
 
 
 #: Sent to the chat when the turn that was to answer with the subagents'

@@ -735,6 +735,118 @@ async def _collector_after_message(arguments: dict[str, Any]) -> _SynthesisStrea
             _DeliveryTarget(channel_name="tg", channel_id="4242"),
             True,
         ),
+        # Email: the route is keyed by the thread's Message-ID and carries
+        # no thread_id, while the message tool addresses the mailbox.
+        # Different text, same chat: the answer reached it, so no notice.
+        (
+            {"channel": "mail", "target": "person@example.com"},
+            _DeliveryTarget(channel_name="mail", channel_id="abc123@mail.example.com"),
+            True,
+        ),
+        # Email with the thread named: thread_id is the Message-ID itself.
+        (
+            {
+                "channel": "mail",
+                "target": "person@example.com",
+                "thread_id": "abc123@mail.example.com",
+            },
+            _DeliveryTarget(channel_name="mail", channel_id="abc123@mail.example.com"),
+            True,
+        ),
+        # Slack DM addressed by user id: the route names the DM
+        # conversation (D...), the send names the user (U.../W...).
+        (
+            {"channel": "slack", "target": "U0123ABC456"},
+            _DeliveryTarget(channel_name="slack", channel_id="D0123ABC456"),
+            True,
+        ),
+        (
+            {"channel": "slack", "target": "W0123ABC456"},
+            _DeliveryTarget(channel_name="slack", channel_id="D0123ABC456"),
+            True,
+        ),
+        # Slack addressed by channel name against a conversation id.
+        (
+            {"channel": "slack", "target": "#general"},
+            _DeliveryTarget(channel_name="slack", channel_id="C0123ABC456"),
+            True,
+        ),
+        # Another Slack conversation is another chat, even in a thread
+        # with the same thread_ts: the target selects the conversation.
+        (
+            {"channel": "slack", "target": "C9999XYZ888", "thread_id": "1700000000.000100"},
+            _DeliveryTarget(
+                channel_name="slack",
+                channel_id="C0123ABC456",
+                thread_id="1700000000.000100",
+            ),
+            False,
+        ),
+        # Slack DM by user id, but in a different thread than the one
+        # that asked: the thread_ts ids are comparable and differ.
+        (
+            {"channel": "slack", "target": "U0123ABC456", "thread_id": "1700000000.000200"},
+            _DeliveryTarget(
+                channel_name="slack",
+                channel_id="D0123ABC456",
+                thread_id="1700000000.000100",
+            ),
+            False,
+        ),
+        # Telegram addressed by @username against a numeric chat id.
+        (
+            {"channel": "tg", "target": "@some_group"},
+            _DeliveryTarget(channel_name="tg", channel_id="-100111222333"),
+            True,
+        ),
+        # Another Telegram group with the same topic is another chat:
+        # the thread match does not override the different target.
+        (
+            {"channel": "tg", "target": "-100222333444", "thread_id": "3"},
+            _DeliveryTarget(channel_name="tg", channel_id="-100111222333", thread_id="3"),
+            False,
+        ),
+        # Discord: thread_id is the destination (reply_to), so a send to
+        # the asking thread channel reaches it whatever target names.
+        (
+            {"channel": "discord", "target": "444444444444444444", "thread_id": "555"},
+            _DeliveryTarget(channel_name="discord", channel_id="555"),
+            True,
+        ),
+        # Another Discord channel is another chat.
+        (
+            {"channel": "discord", "target": "444444444444444444"},
+            _DeliveryTarget(channel_name="discord", channel_id="555555555555555555"),
+            False,
+        ),
+        # MS Teams: thread_id is the destination conversation.
+        (
+            {
+                "channel": "teams",
+                "target": "444",
+                "thread_id": "19:abc123@thread.tacv2",
+            },
+            _DeliveryTarget(channel_name="teams", channel_id="19:abc123@thread.tacv2"),
+            True,
+        ),
+        # Another Teams conversation is another chat; the ;messageid=
+        # suffix names a message inside it, not another conversation.
+        (
+            {"channel": "teams", "target": "19:other456@thread.tacv2"},
+            _DeliveryTarget(
+                channel_name="teams",
+                channel_id="19:abc123@thread.tacv2;messageid=1700000000000",
+            ),
+            False,
+        ),
+        (
+            {"channel": "teams", "target": "19:abc123@thread.tacv2"},
+            _DeliveryTarget(
+                channel_name="teams",
+                channel_id="19:abc123@thread.tacv2;messageid=1700000000000",
+            ),
+            True,
+        ),
         # No delivery target (the console): any send counts, as before.
         ({"channel": "tg", "target": "9999"}, None, True),
     ],

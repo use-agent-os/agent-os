@@ -358,12 +358,15 @@ started it once:
   quotes a subagent's or an error's words. A wake turn with no text is not a
   failure when it delegated again (started more subagents, whose results come
   later), sent its answer with the `message` tool, or answered `NO_REPLY`:
-  then no notice is sent. A `message` send counts only when it went to this
-  chat (the same target, and the same thread when both name one; the channel
-  name is not compared, since it has aliases): a wake turn that posts its
-  answer to another chat is told here, in the fixed words, that the answer
-  could not be written. Blank text counts as no text, and yielding with no
-  subagent started is not delegating.
+  then no notice is sent. A `message` send does not count when it provably
+  went to another chat (ids of the same kind that differ, and the same
+  thread when both name one; the channel name is not compared, since it has
+  aliases, and ids that cannot be compared -- a mailbox against an email
+  thread's Message-ID, a Slack user id against a DM conversation -- still
+  count): a wake turn that posts its answer to another chat is told here,
+  in the fixed words, that the answer could not be written. Blank text
+  counts as no text, and yielding with no subagent started is not
+  delegating.
 - A stopped subagent's report that arrives after its parent's chat was reset
   (`/reset`, `/new`) is not written into the new conversation.
 
