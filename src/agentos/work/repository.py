@@ -57,6 +57,8 @@ CHANGE_TOO_LARGE: Final = "change_too_large"
 NOT_REVIEWABLE: Final = "change_not_reviewable"
 BRANCH_MOVED: Final = "publish_branch_moved"
 PUSH_REFUSED: Final = "publish_refused"
+#: The push brings a workflow file, and the login has no leave to write one.
+WORKFLOW_REFUSED: Final = "publish_workflow_refused"
 # Failures that say nothing about the change; trying again may work.
 PUSH_FAILED: Final = "push_failed"
 GIT_NOT_FOUND: Final = "git_not_found"
@@ -151,7 +153,8 @@ _NETWORK_NAMES: tuple[str, ...] = (
 )
 
 _BASE_REF = "refs/agentos/base"
-_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.{1,2}\Z)[A-Za-z0-9._-]{1,100}")
+#: The login of a managed enterprise account has an underscore.
+_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}/(?!\.{1,2}\Z)[A-Za-z0-9._-]{1,100}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _WORK_REF = re.compile(r"refs/work/[A-Za-z0-9_-]{1,64}/[0-9]{1,9}")
 #: The only branches that are ever written: never a repository's own.
@@ -169,6 +172,9 @@ _BYTE_IN_TEXT = re.compile("⟦(?=[0-9A-F]{2}⟧)")
 #: What the other side says when it does not want the commit. Anything else, such
 #: as a lock or a full disk, may be gone the next time.
 _NOT_WANTED = re.compile(rb"\[remote rejected\] \([^\n]*(?:declined|refusing to allow)")
+#: One of those. GitHub looks at every workflow file that no other branch there has yet,
+#: so also at those the repository changed since it was forked.
+_NO_WORKFLOWS = re.compile(rb"\[remote rejected\] \(refusing to allow [^\n]* workflow")
 
 
 class RepositoryError(Exception):
@@ -376,6 +382,8 @@ class Repository:
                     raise
                 why = exc.code
             final = PUSH_REFUSED if _NOT_WANTED.search(answer) else None
+            if _NO_WORKFLOWS.search(answer):
+                final = WORKFLOW_REFUSED
             if b"[rejected]" in answer:
                 final = BRANCH_MOVED
             # The other side may have finished what this side gave up on.

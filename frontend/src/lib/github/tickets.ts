@@ -2,7 +2,7 @@ import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { plain, threadName } from './logic'
-import { replyTrouble, stageText, ticketWhy, type TicketNote } from './words'
+import { errorText, publishes, replyTrouble, stageText, ticketWhy, type TicketNote } from './words'
 
 // What a list of tickets says about each of them.
 
@@ -14,6 +14,11 @@ export interface RowNote extends Partial<TicketNote> {
   why: string
   /** What the ticket does now, said before what went wrong. */
   stage: string | null
+}
+
+/** What the ticket does now. Where a change is published, no answer is saved yet. */
+export function stageOf(ticket: WorkTicket): string {
+  return publishes(ticket) ? t('webGithub.stagePublishing') : stageText(ticket.stage)
 }
 
 /** Why the ticket is where it is, when there is more to say than its stage. */
@@ -35,30 +40,39 @@ export function rowNote(ticket: WorkTicket, repo: string | null): RowNote | null
   // that down only when the ticket would have had its turn, so go by the names.
   const waits = stage === 'queued' || stage === 'replying'
   if (waits && elsewhere) {
-    const saved = stage === 'replying'
-    return {
-      ...ticketWhy('repository_changed'),
-      stage: saved ? t('webGithub.stageReplyWaits') : stageText(stage),
-      ...(saved ? { next: t('webGithub.nextRepositoryReply') } : {}),
-      setting: 'work.github.repo',
-    }
+    const said = { ...ticketWhy('repository_changed'), setting: 'work.github.repo' }
+    if (stage === 'queued') return { ...said, stage: stageText(stage) }
+    const [now, next] = publishes(ticket)
+      ? [t('webGithub.stagePublishWaits'), t('webGithub.nextRepositoryPublish')]
+      : [t('webGithub.stageReplyWaits'), t('webGithub.nextRepositoryReply')]
+    return { ...said, stage: now, next }
   }
   // Its repository is read again, and the ticket had no turn since.
   if (!stageReason || (waits && stageReason === 'repository_changed')) return null
   if (stage === 'replying') {
-    const why = replyTrouble(stageReason) ?? ''
-    return {
-      stage: stageText(stage),
-      why: t('webGithub.lastTry', { why }),
-      next: t('webGithub.nextReplying'),
-    }
+    const why = t('webGithub.lastTry', { why: replyTrouble(stageReason) ?? '' })
+    const now = stageOf(ticket)
+    if (!publishes(ticket)) return { stage: now, why, next: t('webGithub.nextReplying') }
+    const { fix, setting } = errorText(stageReason)
+    const next = `${fix} ${t('webGithub.nextPublishing')}`
+    return { stage: now, why, next, setting: setting ?? undefined }
   }
   return { stage: stageText(stage), ...ticketWhy(stageReason) }
 }
 
-/** What a stop does to a ticket in this stage. */
-export function stopEffect(stage: string): string | null {
-  switch (stage) {
+/** The next step in full, for a ticket that is opened; null where there is none to say. */
+export function nextStep(ticket: WorkTicket, repo: string | null): string | null {
+  const found = rowNote(ticket, repo)?.next
+  return found ?? (publishes(ticket) ? t('webGithub.nextPublishing') : null)
+}
+
+/** What a stop does to a ticket, by the stage it is in. */
+export function stopEffect(ticket: {
+  stage: string
+  change?: WorkTicket['change']
+}): string | null {
+  if (publishes(ticket)) return t('webGithub.stopPublishing')
+  switch (ticket.stage) {
     case 'queued':
       return t('webGithub.stopQueued')
     case 'running':

@@ -1,7 +1,7 @@
 """The run that writes a change of the code, and what this machine needs for one.
 
-Nothing here publishes anything. A run takes these steps. Before each it asks whether
-changes are still not held and the ticket is still open:
+Nothing here publishes anything, that is ``agentos.work.publish``. A run takes these
+steps. Before each it asks whether changes are still not held and the ticket is still open:
 
 1. Fetch the repository, or go on from an earlier version, and write that out as plain
    files in ``state/work/trees``.
@@ -40,7 +40,8 @@ from agentos.gateway.work_checks import (
 from agentos.gateway.work_store import WorkStore
 from agentos.work import change
 from agentos.work.config import WorkConfig
-from agentos.work.engine import RunResult, RunSpoiledError
+from agentos.work.engine import AccountMismatchError, HeldError, RunResult, RunSpoiledError
+from agentos.work.github import GitHubError
 from agentos.work.model import SOURCE, Row, cut
 from agentos.work.prompt import MAX_NOTES, change_message
 from agentos.work.repository import (
@@ -102,6 +103,7 @@ class ChangeRuns:
         store: WorkStore,
         changes: ChangeStore,
         turn: Turn,
+        settle: Callable[[str], Awaitable[str | None]],
         hold: Callable[[], str | None],
         clean: Callable[[str, Path], str],
         clock: Callable[[], int],
@@ -109,8 +111,10 @@ class ChangeRuns:
     ) -> None:
         """*folder* is ``state/work``, without a link in it. *hold* includes :attr:`held`.
 
-        *private* is what no check may read. *clean* makes a text safe to publish that may
-        name the folder it is given.
+        *private* is what no check may read. *settle* puts on record what of a ticket is
+        public already, and says why no version of it can be published any more, if so
+        (``Publisher.settle``). *clean* makes a text safe to publish that may name the
+        folder it is given.
         """
         self.trees = folder / "trees"
         #: Protected, as all of ``repos`` is. No GitHub account has a name like this.
@@ -123,6 +127,7 @@ class ChangeRuns:
         self._store = store
         self._changes = changes
         self._turn = turn
+        self._settle = settle
         self._hold = hold
         self._clean = clean
         self._clock = clock
@@ -310,6 +315,15 @@ class ChangeRuns:
         repository did meanwhile, backwards. Only a first version, or one after a discard
         of everything there was, starts from what the repository has now.
         """
+        try:
+            over = await self._settle(ticket_id)
+        except HeldError:
+            raise _NotNowError from None
+        except (GitHubError, AccountMismatchError) as exc:
+            # Beside a commit that is public unknown to this run, its own could never be.
+            raise _FailedError(f"fork: {exc}", change.PUBLIC_UNKNOWN) from None
+        if over is not None:
+            raise _FailedError(over, over)
         files, parent = await self._changes.start_point(ticket_id)
         known = parent or files
         there = await asyncio.to_thread(_commits, self.repository.git_dir, ticket_id)
@@ -343,6 +357,10 @@ class ChangeRuns:
             if not await self.repository.diff(start.files, snapshot.commit):
                 raise RepositoryError(NO_CHANGE)
         return snapshot
+
+    async def kept(self, ticket_id: str, commit: str) -> bool:
+        """Whether the repository still has this commit of the ticket."""
+        return commit in await asyncio.to_thread(_commits, self.repository.git_dir, ticket_id)
 
     # ── what is left behind ──────────────────────────────────────────────────
 

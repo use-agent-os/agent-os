@@ -4,6 +4,7 @@ import { hasReadyChange } from '@/lib/attention-inbox'
 import type { ActivityState } from '@/views/activity/StatusGlyph'
 import type { WorkEvent, WorkTicket } from '@/lib/protocol/work.generated'
 import type { WorkChange, WorkChangeChecks } from '@/lib/protocol/work_change.generated'
+import { plain } from './logic'
 
 // Every fixed word the gateway answers `work.*` with, and its text.
 //
@@ -241,6 +242,9 @@ export const ERROR_WORDS: Record<string, Fix> = {
   thread_locked: { title: 'webGithub.errThreadLocked', fix: 'webGithub.errThreadLockedFix' },
   thread_moved: { title: 'webGithub.errThreadMoved', fix: 'webGithub.errThreadMovedFix' },
   thread_too_long: { title: 'webGithub.errThreadTooLong', fix: 'webGithub.errThreadTooLongFix' },
+  // Never of a read: of a change that was approved, on its ticket.
+  push_failed: { title: 'webGithub.errPushFailed', fix: 'webGithub.errPushFailedFix' },
+  publish_error: { title: 'webGithub.errPublish', fix: 'webGithub.errPublishFix' },
   internal: { title: 'webGithub.errInternal', fix: 'webGithub.errInternalFix' },
 }
 
@@ -436,30 +440,53 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
     do: 'webGithub.doStartOver',
     next: 'webGithub.nextCommitGone',
   },
+  change_public_unknown: {
+    why: 'webGithub.whyPublicUnknown',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextPublicUnknown',
+  },
   publish_branch_moved: {
     why: 'webGithub.whyBranchMoved',
     failed: true,
-    next: 'webGithub.nextNotPublished',
+    do: 'webGithub.doStartOver',
+    next: 'webGithub.nextBranchMoved',
   },
   publish_pull_closed: {
     why: 'webGithub.whyPullClosed',
     failed: true,
-    next: 'webGithub.nextNotPublished',
+    do: 'webGithub.doPullClosed',
+    next: 'webGithub.nextPullClosed',
   },
   publish_fork_refused: {
     why: 'webGithub.whyForkRefused',
     failed: true,
     next: 'webGithub.nextNotPublished',
   },
+  publish_login_unusable: {
+    why: 'webGithub.whyLoginUnusable',
+    failed: true,
+    next: 'webGithub.nextLoginUnusable',
+  },
   publish_refused: {
     why: 'webGithub.whyPublishRefused',
     failed: true,
     next: 'webGithub.nextNotPublished',
   },
+  publish_workflow_refused: {
+    why: 'webGithub.whyWorkflowRefused',
+    failed: true,
+    next: 'webGithub.nextWorkflowRefused',
+  },
   publish_not_done: {
     why: 'webGithub.whyPublishNotDone',
     failed: true,
     next: 'webGithub.nextNotPublished',
+  },
+  publish_not_as_approved: {
+    why: 'webGithub.whyNotAsApproved',
+    failed: true,
+    next: 'webGithub.nextNotAsApproved',
   },
   // These never wait for the owner: two are over, two go on by themselves.
   change_discarded: {
@@ -513,11 +540,18 @@ export const CHANGE_STATE_WORDS: Record<WorkChange['state'], MessageKey> = {
 /**
  * Whether anything of a change is public. A pushed commit stays in the agent's fork,
  * also when no pull request came of it, so this never follows from the `state`. Once a
- * change was approved, only the note of a push is certain: none may just be missing.
+ * change was approved, only what is noted is certain: a push or a draft that is not may
+ * just be missing.
  */
-export function publicText(change: Pick<WorkChange, 'approvedAt' | 'pushedAt'>): string {
-  if (change.pushedAt != null) return t('webGithub.changePublic')
-  return t(change.approvedAt == null ? 'webGithub.changeNotPublic' : 'webGithub.changeMayBePublic')
+export function publicText(
+  change: Pick<WorkChange, 'approvedAt' | 'pushedAt' | 'pull' | 'head' | 'repo'>,
+): string {
+  const { approvedAt, pushedAt, pull, head, repo } = change
+  if (approvedAt == null && pushedAt == null) return t('webGithub.changeNotPublic')
+  const commit = t(pushedAt == null ? 'webGithub.changeMayBePublic' : 'webGithub.changePublic')
+  if (pull || !head) return commit
+  const branch = plain(`${head.owner}:${head.branch}`)
+  return `${commit} ${t('webGithub.draftMayBeOpen', { repo: plain(repo), branch })}`
 }
 
 /** How the check of a change ended, from the gateway's record of it. */
@@ -593,7 +627,12 @@ export function errorText(lastError: string | null | undefined): FixText {
   return fixText(entry(ERROR_WORDS, word), said, said === word ? null : said)
 }
 
-/** Why the last try to post a reply failed, while it is still tried; null before one did. */
+/** Whether an approved change of the ticket is on its way to GitHub: it owes no reply yet. */
+export function publishes(ticket: { stage: string; change?: WorkTicket['change'] }): boolean {
+  return ticket.stage === 'replying' && ticket.change?.state === 'approved'
+}
+
+/** Why the last try to post or to publish failed, while it is still tried; null before one did. */
 export function replyTrouble(reason: string | null | undefined): string | null {
   if (!reason) return null
   const said = entry(HOLD_WORDS, reason) ? holdText(reason) : errorText(reason)

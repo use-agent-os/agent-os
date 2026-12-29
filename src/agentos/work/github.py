@@ -2,7 +2,8 @@
 
 Every call is an argument list, never a shell line, and bodies go on standard
 input. No text from a comment is ever an argument: arguments hold the
-configured repository, numbers, times and fixed words.
+configured repository, numbers, times, fixed words, and the agent's own login
+and branch.
 """
 
 from __future__ import annotations
@@ -53,6 +54,27 @@ query($ids: [ID!]!) {
       issue { number title url }
       pullRequest { number title url }
       repository { nameWithOwner }
+    }
+  }
+}
+"""
+#: The account's own fork, whatever its name is, and where one branch of it is. A
+#: look by name would miss a renamed fork, and one GitHub named ``site-1`` because
+#: the account had a ``site`` of its own.
+_FORK_QUERY = """
+query($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    isArchived
+    forks(first: 100, affiliations: [OWNER]) {
+      nodes {
+        nameWithOwner
+        isArchived
+        owner { ... on User { databaseId } ... on Organization { databaseId } }
+        parent { nameWithOwner }
+        defaultBranchRef { name }
+        ref(qualifiedName: $branch) { target { oid } }
+      }
     }
   }
 }
@@ -136,6 +158,49 @@ class Posted:
     url: str
     author_id: int | None
     created_at_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class Fork:
+    """The agent account's fork of the configured repository."""
+
+    #: ``owner/name`` as it is called now.
+    repo: str
+    archived: bool
+    #: Its files are there. GitHub makes a fork first and fills it afterwards.
+    filled: bool
+    #: Where the branch that was asked about is, or ``None`` when there is none.
+    commit: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Upstream:
+    """The configured repository, as far as a publication depends on it."""
+
+    archived: bool
+    fork: Fork | None
+
+
+@dataclass(frozen=True, slots=True)
+class Forked:
+    """What GitHub answered when it was asked for a fork."""
+
+    owner_id: int | None
+    parent: str
+
+
+@dataclass(frozen=True, slots=True)
+class Pull:
+    """A pull request of the configured repository."""
+
+    number: int
+    url: str
+    open: bool
+    author_id: int | None
+    #: ``owner/name`` its commits come from; ``None`` when that is gone.
+    head_repo: str | None
+    branch: str
+    commit: str
 
 
 def child_environment(config_dir: str, base: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -242,7 +307,7 @@ class GhProcess:
 
 
 class GitHub:
-    """The five calls GitHub work needs, for one configured repository."""
+    """The calls GitHub work needs, for one configured repository."""
 
     def __init__(self, run: Runner, repo: str) -> None:
         self._run = run
@@ -280,11 +345,7 @@ class GitHub:
                 raise
             half = len(wanted) // 2
             return {**await self.verify(wanted[:half]), **await self.verify(wanted[half:])}
-        data = answer.data
-        errors = data.get("errors") if isinstance(data, dict) else None
-        kinds = {error.get("type") for error in _objects(errors or [])}
-        if "RATE_LIMITED" in kinds:
-            raise GitHubError(RATE_LIMITED, pause_s=answer.pause_s())
+        data, kinds = answer.data, answer.kinds()
         nodes = data.get("data") if isinstance(data, dict) else None
         listed = nodes.get("nodes") if isinstance(nodes, dict) else None
         if not isinstance(listed, list) or len(listed) != len(wanted):
@@ -346,6 +407,88 @@ class GitHub:
             raise GitHubError("unexpected_answer")
         return _posted(answer.data)
 
+    # ── publishing a change ──────────────────────────────────────────────────
+
+    async def upstream(self, account_id: int, branch: str) -> Upstream:
+        """The repository, the fork of it that *account_id* owns, and *branch* there.
+
+        One read. Anything but a whole answer is a failure, never "there is no fork":
+        another one would be made then.
+        """
+        owner, name = self.repo.split("/", 1)
+        variables = {"owner": owner, "name": name, "branch": f"refs/heads/{branch}"}
+        body = json.dumps({"query": _FORK_QUERY, "variables": variables}).encode()
+        answer = await self._call(["graphql", "--input", "-"], body)
+        if kinds := answer.kinds():
+            no = "not_found" if kinds == {"NOT_FOUND"} else "forbidden"
+            raise GitHubError(no if kinds <= {"NOT_FOUND", "FORBIDDEN"} else "unexpected_answer")
+        if answer.code:
+            raise answer.failure()
+        try:
+            found = answer.data["data"]["repository"]
+            now, archived = str(found["nameWithOwner"]), bool(found["isArchived"])
+            forks = [
+                _fork(node)
+                for node in found["forks"]["nodes"]
+                if node["owner"]["databaseId"] == account_id
+                and node["parent"]["nameWithOwner"].lower() == now.lower()
+            ]
+        except (AttributeError, KeyError, TypeError) as exc:
+            raise GitHubError("unexpected_answer") from exc
+        if now.lower() != self.repo.lower():
+            raise GitHubError("repository_moved")
+        return Upstream(archived, forks[0] if forks else None)
+
+    async def create_fork(self) -> Forked:
+        """Ask for a fork with the default branch alone. An existing one is the answer too."""
+        data = await self._post(f"repos/{self.repo}/forks", {"default_branch_only": True})
+        owner, parent = data.get("owner"), data.get("parent")
+        return Forked(
+            owner_id=owner.get("id") if isinstance(owner, dict) else None,
+            parent=str(parent.get("full_name") or "") if isinstance(parent, dict) else "",
+        )
+
+    async def pulls(self, login: str, branch: str) -> list[Pull]:
+        """The pull requests from *branch* of *login*, open and closed ones."""
+        data = await self._get(
+            f"repos/{self.repo}/pulls", head=f"{login}:{branch}", state="all", per_page="100"
+        )
+        # GitHub answers with every pull request when it cannot read ``head``.
+        return [pull for pull in map(_pull, _objects(data)) if pull.branch == branch]
+
+    async def pull(self, number: int) -> Pull:
+        return _pull(await self._get(f"repos/{self.repo}/pulls/{int(number)}"))
+
+    async def create_pull(
+        self, *, login: str, branch: str, base: str, title: str, body: str
+    ) -> Pull:
+        """Open a draft that only the fork's owner can push to."""
+        fields = {
+            "head": f"{login}:{branch}",
+            "base": base,
+            "title": title,
+            "body": body,
+            "draft": True,
+            "maintainer_can_modify": False,
+        }
+        return _pull(await self._post(f"repos/{self.repo}/pulls", fields))
+
+    async def _post(self, path: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """A write whose answer names what is there now."""
+        answer = await self._call(
+            ["--method", "POST", path, "--input", "-"], json.dumps(fields).encode()
+        )
+        if answer.code:
+            if b"submitted too quickly" in answer.said:
+                raise GitHubError(RATE_LIMITED, status=answer.status, pause_s=answer.pause_s())
+            raise answer.failure()
+        if isinstance(answer.data, list):
+            # A redirect that ``gh`` followed as a GET (``post_reply``). Nothing was written.
+            raise GitHubError("repository_moved")
+        if not isinstance(answer.data, dict):
+            raise GitHubError("unexpected_answer")
+        return answer.data
+
     async def _get(self, path: str, **query: str) -> Any:
         args = ["--method", "GET", path]
         for name, value in query.items():
@@ -378,6 +521,14 @@ class _Answer:
                 reset = float(self.headers["x-ratelimit-reset"])
                 wait = reset - datetime.now(UTC).timestamp()
         return min(max(wait, MIN_LIMIT_PAUSE_S), MAX_LIMIT_PAUSE_S)
+
+    def kinds(self) -> set[Any]:
+        """The types of the errors in a GraphQL answer, which can come with data as well."""
+        errors = self.data.get("errors") if isinstance(self.data, dict) else None
+        kinds = {error.get("type") for error in _objects(errors or [])}
+        if "RATE_LIMITED" in kinds:
+            raise GitHubError(RATE_LIMITED, pause_s=self.pause_s())
+        return kinds
 
     def failure(self) -> GitHubError:
         status = self.status
@@ -441,6 +592,32 @@ def _posted(item: dict[str, Any]) -> Posted:
         author_id=_user(item)[0],
         created_at_ms=to_ms(str(item.get("created_at") or "")),
     )
+
+
+def _fork(node: dict[str, Any]) -> Fork:
+    ref = node["ref"]
+    return Fork(
+        repo=str(node["nameWithOwner"]),
+        archived=bool(node["isArchived"]),
+        filled=node["defaultBranchRef"] is not None,
+        commit=None if ref is None else str(ref["target"]["oid"]),
+    )
+
+
+def _pull(item: Any) -> Pull:
+    try:
+        head = item["head"]
+        return Pull(
+            number=int(item["number"]),
+            url=str(item["html_url"]),
+            open=item["state"] == "open",
+            author_id=_user(item)[0],
+            head_repo=str(head["repo"]["full_name"]) if head["repo"] else None,
+            branch=str(head["ref"]),
+            commit=str(head["sha"]),
+        )
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise GitHubError("unexpected_answer") from exc
 
 
 def _listed(item: dict[str, Any]) -> Listed:

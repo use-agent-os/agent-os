@@ -85,7 +85,7 @@ export function StopDialog({
     body = [t('webGithub.stopRefusedBody'), t('webGithub.stopRefusedHow')]
   } else {
     title = t('webGithub.stopTitle', { thread })
-    body = [stopEffect(ticket.stage), t('webGithub.stopFinal'), t('webGithub.stopForget')].filter(
+    body = [stopEffect(ticket), t('webGithub.stopFinal'), t('webGithub.stopForget')].filter(
       (line) => line !== null,
     )
   }

@@ -150,6 +150,11 @@ export const webGithub = defineNamespace('webGithub', {
   errThreadMovedFix: 'Nothing is posted there.',
   errThreadTooLong: 'The thread is too long to look for an earlier reply',
   errThreadTooLongFix: 'Nothing is posted, so an answer is not posted twice.',
+  errPushFailed: 'The commit could not be pushed to GitHub',
+  errPushFailedFix:
+    'Check the network of the gateway’s machine, and that the agent’s account may push to its fork.',
+  errPublish: 'The gateway ran into an error of its own',
+  errPublishFix: 'The gateway log has the kind of error, under turn_outbox.delivery_failed.',
   errInternal: 'Reading failed inside the gateway',
   errInternalFix: 'The gateway log has the error, under work.poll_failed.',
 
@@ -242,6 +247,8 @@ export const webGithub = defineNamespace('webGithub', {
   stageRunning: 'The agent is working',
   stageReplying: 'Posting the reply',
   stageReplyWaits: 'The reply is saved and waits',
+  stagePublishing: 'Publishing the change',
+  stagePublishWaits: 'The approved change waits',
   stageAnswered: 'Answered',
   stageNeedsYou: 'Needs you',
   stageStopped: 'Stopped',
@@ -284,9 +291,12 @@ export const webGithub = defineNamespace('webGithub', {
   whyRepositoryTooLarge: 'The repository is too large for the agent to change',
   whyFetchFailed: 'The repository could not be fetched',
   whyBranchMoved: 'Publishing failed: somebody else changed its branch',
-  whyPullClosed: 'Publishing failed: its pull request is closed',
+  whyPullClosed: 'The ticket’s pull request is closed or merged, so no change can go into it',
   whyForkRefused: 'Publishing failed: GitHub refused the agent’s account a fork',
   whyPublishRefused: 'Publishing failed: GitHub refused it',
+  whyWorkflowRefused: 'Publishing failed: the agent’s GitHub login lacks the scope workflow',
+  whyLoginUnusable: 'Publishing failed: the gateway cannot use the name of the agent’s account',
+  whyPublicUnknown: 'GitHub did not say what of this ticket is public already',
   whyPublishNotDone: 'Publishing failed: it was not done within 7 days',
   whyChangeDiscarded: 'You discarded the change',
   whyChangeHeld: 'Changes are held, so its run waits',
@@ -298,6 +308,7 @@ export const webGithub = defineNamespace('webGithub', {
   doUnlockThread: 'Unlock the thread on GitHub, then ask again.',
   doStopGone: 'If the thread is gone, stop the ticket.',
   doStopMoved: 'Stop the ticket: the other repository is not read.',
+  doPullClosed: 'Open it again, or stop the ticket and ask again.',
   doNotRead: 'Its repository is not read now.',
   doLookReply: 'Look at the reply, and delete it if it should not stand.',
   nextAsk:
@@ -323,6 +334,10 @@ export const webGithub = defineNamespace('webGithub', {
   nextAgentChanged:
     'A new mention by an allowed person in the thread opens a new ticket for that agent.',
   nextReplying: 'The answer is saved. Posting it is tried for up to 7 days.',
+  nextPublishing:
+    'It is tried for up to 7 days after your approval. Then the change waits for your decision again.',
+  nextRepositoryPublish:
+    'The approved change is published once this setting names its repository again. If that takes more than 7 days from your approval, you decide again. Stop the ticket if it should not be published.',
   nextChangeReady: 'It is published only after you approve it.',
   nextChangerNotAllowed:
     'No run was started for it. A new request by somebody who is on that list starts one.',
@@ -332,6 +347,16 @@ export const webGithub = defineNamespace('webGithub', {
   // (`publicText`): so they say what holds in both cases.
   nextNotPublished:
     'Your approval of the change is void: decide again. If its commit was pushed already, it stays public in the agent’s fork.',
+  nextPullClosed:
+    'Approving a version does not help while it is closed. If it was only closed, open it again on GitHub, then approve the change or ask for it again. If it was merged, stop the ticket and ask again in the thread: that opens a new ticket with a pull request of its own. If its commit was pushed already, it stays public in the agent’s fork.',
+  nextBranchMoved:
+    'Every version of this ticket goes to that branch, so neither approving again nor another version helps. Stop the ticket and ask again in the thread: that opens a new ticket with a branch of its own. If its commit was pushed already, it stays public in the agent’s fork.',
+  nextWorkflowRefused:
+    'The commit brings a workflow file to the agent’s fork that is not there yet: one of this change, or one the repository changed since it was forked. Sign the agent’s account in again with that scope: gh auth login --scopes workflow, with GH_CONFIG_DIR set to the folder work.github.gh_config_dir names. Your approval of the change is void: decide again after that.',
+  nextLoginUnusable:
+    'It takes letters, digits, hyphens and underscores, 39 at most. Nothing was sent to GitHub. Rename the account there, then approve the change again.',
+  nextPublicUnknown:
+    'Another version goes on from there, so no run was started. The gateway log has the reason, under work.change_failed. A new request by an allowed person in the thread starts one.',
   nextChangeDiscarded:
     'Nothing more of it is published. If its commit was pushed already, it stays public in the agent’s fork. A new request by an allowed person in the thread starts another run.',
   nextChangeHeld: 'It goes on by itself once changes are not held any more.',
@@ -364,9 +389,12 @@ export const webGithub = defineNamespace('webGithub', {
   whyPutBack: 'It was cut off before it was done, and its ticket starts again by itself',
   nextPutBack:
     'Nobody has to ask again. While changes are held, the ticket waits until they are not.',
-  whyCommitGone: 'The version it was to go on from is not in the gateway’s repository any more',
+  whyCommitGone: 'A commit of this change is not in the gateway’s repository any more',
   nextCommitGone:
-    'That happens when the folder state/work/repos was deleted. No run can go on from there. Stop the ticket, then ask again in the thread: that opens a new ticket and starts from what the repository has now.',
+    'That happens when the folder state/work/repos was deleted. No run can go on from there, and nothing of it can be published. Stop the ticket, then ask again in the thread: that opens a new ticket and starts from what the repository has now. If a commit was pushed already, it stays public in the agent’s fork.',
+  whyNotAsApproved: 'Publishing stopped: it would not have been what you approved',
+  nextNotAsApproved:
+    'What is stored for this version was changed, the config names another account than you approved it for, or the ticket has an open pull request that this version did not name. Approving it again does not help. Ask for changes to get another version, or discard it. If the ticket has a pull request of the former account, or one whose fork is gone, stop the ticket and ask again in the thread. If its commit was pushed already, it stays public in the agent’s fork.',
   doStartOver: 'Stop the ticket, then ask again in the thread.',
 
   // One ticket
@@ -424,6 +452,8 @@ export const webGithub = defineNamespace('webGithub', {
   changeUnknown: 'In a state this console does not know: {word}',
   changeNotPublic: 'Nothing of it is public.',
   changeMayBePublic: 'It was approved, so its commit may be public in the agent’s fork already.',
+  draftMayBeOpen:
+    'A draft pull request may be open from it too: look in {repo} on GitHub for one from {branch}.',
   changePublic:
     'Its commit is public in the agent’s fork. Discarding the change or asking for another version does not take it back.',
   checkPassed: 'Passed',
@@ -464,7 +494,8 @@ export const webGithub = defineNamespace('webGithub', {
   standWriting: 'There is nothing to read yet. The change shows up here once its run is done.',
   standApproved:
     'The gateway pushes the commit and opens or updates the draft pull request. How it ended shows up here.',
-  standApprovedHeld: 'Publishing waits until changes are not held any more.',
+  standApprovedHeld:
+    'Publishing waits until changes are not held any more. If that takes more than 7 days from your approval, you decide again.',
   standPublished: 'It is in pull request',
   standDiscarded: 'Nothing more of it is published.',
   standSuperseded: 'The version for that request can be opened here once it is ready.',
@@ -473,6 +504,8 @@ export const webGithub = defineNamespace('webGithub', {
   standTampered:
     'This version cannot be approved: what is stored is not what the gateway wrote. Ask for changes to get another one, or discard it.',
   failedTimedOut: 'The run took too long and was cancelled',
+  failedNextLog:
+    'The run left no change to look at. The gateway log has the reason, under work.change_failed. A new request by an allowed person in the thread starts another one.',
 
   // What approving does
   planTitle: 'What approving does',
@@ -496,6 +529,7 @@ export const webGithub = defineNamespace('webGithub', {
   factWritten: 'Written',
   factDigest: 'Digest',
   pullNew: 'a new one, as a draft',
+  pullNone: 'none on record',
   pullLabel: 'Pull request #{pull} on GitHub',
   writtenIn: 'in run {run},',
   youAsked: 'What you asked for',
@@ -631,6 +665,8 @@ export const webGithub = defineNamespace('webGithub', {
   stopRunning: 'The run in progress is cancelled and its answer is not posted.',
   stopReplying:
     'The saved answer is not posted. A reply that is already on its way to GitHub at that moment can still appear.',
+  stopPublishing:
+    'Nothing more of the change is published. What was pushed already, or is on its way to GitHub at that moment, stays there.',
   stopAnswered: 'What was posted stays on GitHub.',
   stopNeedsYou: 'No run is going. The ticket leaves this list.',
   stopFinal:

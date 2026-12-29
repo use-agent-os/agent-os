@@ -4,9 +4,9 @@ import { Link, useSearchParams } from 'react-router'
 import { formatNumber, t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { plain } from '@/lib/github/logic'
-import { rowNote, threadOf } from '@/lib/github/tickets'
+import { nextStep, rowNote, stageOf, threadOf } from '@/lib/github/tickets'
 import { useEvents } from '@/lib/github/use-work'
-import { stageGlyph, stageText } from '@/lib/github/words'
+import { stageGlyph } from '@/lib/github/words'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { StatusGlyph } from '@/views/activity/StatusGlyph'
 import { Button } from '@/web/components/ui/button'
@@ -70,6 +70,7 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
   const thread = threadOf(ticket, repo)
   const rows = comments.data?.rows
   const said = rowNote(ticket, repo)
+  const next = nextStep(ticket, repo)
   return (
     <div
       id={id}
@@ -77,7 +78,7 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
       aria-label={t('webGithub.detailLabelFor', { thread })}
       className="gh-detail"
     >
-      {said?.next ? <p className="gh-next">{said.next}</p> : null}
+      {next ? <p className="gh-next">{next}</p> : null}
       {said?.setting ? <Setting name={said.setting} /> : null}
       <h4 className="gh-label">{t('webGithub.commentsTitle')}</h4>
       {comments.isError ? (
@@ -169,9 +170,7 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
             </div>
           ) : null}
           <div className="gh-meta">
-            {needsYou || said?.stage ? null : (
-              <span className="gh-stage">{stageText(ticket.stage)}</span>
-            )}
+            {needsYou || said?.stage ? null : <span className="gh-stage">{stageOf(ticket)}</span>}
             <span>
               <bdi>{asked}</bdi>
             </span>

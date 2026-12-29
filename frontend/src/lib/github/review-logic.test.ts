@@ -10,12 +10,14 @@ import {
   commandLine,
   complete,
   duration,
+  failedNext,
   failedWhy,
   FILE_LETTERS,
   fileStatusText,
   follows,
   holdOf,
   movedOn,
+  noPullText,
   offersOf,
   planText,
   publicNow,
@@ -25,7 +27,7 @@ import {
   show,
   startsOpen,
 } from './review-logic'
-import { changeHoldText, ticketWhy } from './words'
+import { changeHoldText, TICKET_WORDS, ticketWhy } from './words'
 
 const kinds = (text: string) =>
   parsePatch(text).map(({ kind, text, old, new: now }) => [kind, text, old, now])
@@ -458,6 +460,26 @@ describe('words that differ for a change', () => {
     expect(failedWhy('timed_out')).toBe('The run took too long and was cancelled')
     expect(failedWhy('timed_out')).not.toBe(ticketWhy('timed_out').why)
     expect(failedWhy('no_change')).toBe(ticketWhy('no_change').why)
+  })
+
+  it('ask for a request after any failed run, as a plain mention asks for an answer', () => {
+    for (const reason of ['timed_out', 'interrupted', 'run_failed', 'no_answer']) {
+      expect(ticketWhy(reason).next).toContain('mention')
+      expect(failedNext(reason)).toContain('A new request by an allowed person in the thread')
+      expect(failedNext(reason)).not.toMatch(/mention|No reply/)
+    }
+    for (const reason of ['run_failed', 'no_answer'])
+      expect(failedNext(reason)).toContain('under work.change_failed')
+    // What only a change can end with has a next step of its own.
+    const own = Object.keys(TICKET_WORDS).filter((word) => /^(change|publish)_/.test(word))
+    for (const reason of own) expect(failedNext(reason)).toBe(ticketWhy(reason).next)
+  })
+
+  it('promise a draft only while one can still be opened', () => {
+    for (const state of ['ready', 'approved'] as const)
+      expect(noPullText({ state })).toBe('a new one, as a draft')
+    for (const state of ['discarded', 'superseded'] as const)
+      expect(noPullText({ state })).toBe('none on record')
   })
 
   it('name what became of a file, each in its own way', () => {
