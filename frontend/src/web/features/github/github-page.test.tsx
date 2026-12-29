@@ -752,6 +752,16 @@ describe('stopping a ticket', () => {
     await waitFor(() => expect(row(7)).toHaveFocus())
   })
 
+  it('speaks of the change, not of an answer, while one is published', async () => {
+    const work = new FakeWork()
+    const change = { attempt: 1, state: 'approved' } as const
+    work.tickets = [ticket(7, { stage: 'replying', change })]
+    const { dialog } = await ask(work)
+    expect(dialog).toHaveTextContent('Nothing more of the change is published.')
+    expect(dialog).toHaveTextContent('What was pushed already')
+    expect(dialog).not.toHaveTextContent('saved answer')
+  })
+
   it('stops nothing when it is called off', async () => {
     const work = new FakeWork()
     work.tickets = [ticket(7, { stage: 'running' })]

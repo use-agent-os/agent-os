@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
 import { FakeWork, ticket } from '@/test/github-work'
 import { providersFor } from '@/test/providers'
-import { rowNote, stopEffect, threadOf } from './tickets'
+import { nextStep, rowNote, stageOf, stopEffect, threadOf } from './tickets'
 import { olderOf, rowsOf, useAllTickets } from './use-tickets'
 import { ticketWhy } from './words'
 
@@ -57,13 +57,54 @@ describe('what is said beside the stage', () => {
   })
 })
 
+describe('a ticket whose approved change is published', () => {
+  const change = { attempt: 1, state: 'approved' } as const
+  const one = (extra = {}) => ticket(7, { stage: 'replying', change, ...extra })
+
+  it('says so, and until when it is tried, without any trouble', () => {
+    expect(stageOf(one())).toBe('Publishing the change')
+    expect(rowNote(one(), HERE)).toBeNull()
+    expect(nextStep(one(), HERE)).toContain('for up to 7 days after your approval')
+  })
+
+  it('says what to do about the last trouble, and which setting it is about', () => {
+    const said = rowNote(one({ stageReason: 'not_signed_in (HTTP 401)' }), HERE)!
+    expect(said.stage).toBe('Publishing the change')
+    expect(said.why).toBe('The last try failed: gh is not signed in. It is tried again')
+    expect(said.next).toMatch(/^Run gh auth login .* for up to 7 days after your approval/)
+    expect(said.setting).toBe('work.github.gh_config_dir')
+    expect(nextStep(one({ stageReason: 'publish_error' }), HERE)).toContain(
+      'under turn_outbox.delivery_failed',
+    )
+  })
+
+  it('waits for its repository, and is no saved answer there or in the stop', () => {
+    const said = rowNote(one(), 'acme/other')!
+    expect(said.stage).toBe('The approved change waits')
+    expect(said.next).toContain('more than 7 days from your approval, you decide again')
+    expect(said.setting).toBe('work.github.repo')
+    expect(stopEffect(one())).toContain('Nothing more of the change is published')
+    for (const text of [said.next, stopEffect(one())]) expect(text).not.toMatch(/answer|reply/i)
+  })
+
+  it('owes the reply like any other once it is published', () => {
+    const after = one({ change: { attempt: 1, state: 'published' } })
+    const answer = ticket(7, { stage: 'replying' })
+    expect(stageOf(after)).toBe(stageOf(answer))
+    expect(nextStep(after, HERE)).toBeNull()
+    expect(rowNote(after, 'acme/other')).toEqual(rowNote(answer, 'acme/other'))
+    expect(stopEffect(after)).toBe(stopEffect(answer))
+  })
+})
+
 describe('what a stop does', () => {
   it('is said for every stage a ticket can be stopped in, and not made up for another', () => {
-    const said = ['queued', 'running', 'replying', 'answered', 'needs_you'].map(stopEffect)
+    const stages = ['queued', 'running', 'replying', 'answered', 'needs_you']
+    const said = stages.map((stage) => stopEffect({ stage }))
     expect(said.every(Boolean)).toBe(true)
     expect(new Set(said).size).toBe(said.length)
-    expect(stopEffect('stopped')).toBeNull()
-    expect(stopEffect('moon_phase')).toBeNull()
+    expect(stopEffect({ stage: 'stopped' })).toBeNull()
+    expect(stopEffect({ stage: 'moon_phase' })).toBeNull()
   })
 })
 

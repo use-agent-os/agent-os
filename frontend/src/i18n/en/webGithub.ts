@@ -665,6 +665,8 @@ export const webGithub = defineNamespace('webGithub', {
   stopRunning: 'The run in progress is cancelled and its answer is not posted.',
   stopReplying:
     'The saved answer is not posted. A reply that is already on its way to GitHub at that moment can still appear.',
+  stopPublishing:
+    'Nothing more of the change is published. What was pushed already, or is on its way to GitHub at that moment, stays there.',
   stopAnswered: 'What was posted stays on GitHub.',
   stopNeedsYou: 'No run is going. The ticket leaves this list.',
   stopFinal:

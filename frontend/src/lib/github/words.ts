@@ -628,7 +628,7 @@ export function errorText(lastError: string | null | undefined): FixText {
 }
 
 /** Whether an approved change of the ticket is on its way to GitHub: it owes no reply yet. */
-export function publishes(ticket: Pick<WorkTicket, 'stage' | 'change'>): boolean {
+export function publishes(ticket: { stage: string; change?: WorkTicket['change'] }): boolean {
   return ticket.stage === 'replying' && ticket.change?.state === 'approved'
 }
 

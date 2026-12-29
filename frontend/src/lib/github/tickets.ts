@@ -66,9 +66,13 @@ export function nextStep(ticket: WorkTicket, repo: string | null): string | null
   return found ?? (publishes(ticket) ? t('webGithub.nextPublishing') : null)
 }
 
-/** What a stop does to a ticket in this stage. */
-export function stopEffect(stage: string): string | null {
-  switch (stage) {
+/** What a stop does to a ticket, by the stage it is in. */
+export function stopEffect(ticket: {
+  stage: string
+  change?: WorkTicket['change']
+}): string | null {
+  if (publishes(ticket)) return t('webGithub.stopPublishing')
+  switch (ticket.stage) {
     case 'queued':
       return t('webGithub.stopQueued')
     case 'running':
