@@ -78,7 +78,7 @@ gets a minor cap even where we only touch it indirectly.
 Exemptions are for `>=1.0` packages only, listed in `INTENTIONALLY_UNCAPPED` in
 `tests/test_packaging/test_pyproject_invariants.py`:
 
-- **CalVer projects** (`structlog`, `html2text`) — the version tracks the year,
+- **CalVer projects** (`structlog`, `html2text`, `tzdata`) — the version tracks the year,
   so a cap expires by the calendar rather than by an actual break.
 - **Long-stable narrow surfaces** (`pyyaml`, `jinja2`, `cachetools`, and
   similar) — we call `safe_load`, `Template.render`, a `TTLCache`. A cap buys
