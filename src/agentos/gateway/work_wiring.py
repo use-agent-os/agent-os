@@ -810,9 +810,7 @@ class WorkService:
         from agentos.session.models import AgentTaskStatus
 
         ticket_id, session_key = ticket["ticket_id"], ticket["session_key"]
-        hold, timeout_s = self.hold_reason, self._run_timeout_s
-        if work_tree is not None:
-            hold, timeout_s = self.change_hold, self._change_timeout_s
+        timeout_s = self._run_timeout_s if work_tree is None else self._change_timeout_s
         envelope = build_work_route_envelope(
             ticket_id=ticket_id,
             session_key=session_key,
@@ -832,7 +830,7 @@ class WorkService:
 
         async def _check() -> str | None:
             """What the turn has read by now that it must not have."""
-            if reason := hold():
+            if reason := self.hold_reason():
                 return reason
             if self._workspace() != workspace:
                 return "workspace_changed"
@@ -875,14 +873,14 @@ class WorkService:
             # There is no answer to protect, and a turn that fails writes a row about it.
             spoiled = None
         if work_tree is not None:
-            if hold() is not None:
+            if self.hold_reason() is not None:
                 return RunResult(put_back=True)
             if record.status == AgentTaskStatus.SUCCEEDED:
                 # Once more, for all of it: somebody may have written later than that.
                 rows = await self._sessions.read_transcript(session_key)
                 if any(_a_message(row, entry.message_id) for row in rows):
                     spoiled = spoiled or WRITTEN_INTO
-        if spoiled := spoiled or hold():
+        if spoiled := spoiled or self.hold_reason():
             raise RunSpoiledError(spoiled)
         if record.status != AgentTaskStatus.SUCCEEDED:
             return RunResult(failed="run_failed")

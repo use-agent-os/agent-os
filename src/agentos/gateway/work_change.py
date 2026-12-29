@@ -369,9 +369,9 @@ def _fenced(text: str, source: str) -> str:
 
 
 def _changed_file(file: FileDiff) -> change.ChangedFile:
-    # The lines before the first hunk are git's own, ``+++ b/name`` among them.
-    _head, _, hunks = file.text.partition("\n@@")
-    added = "".join(f"{line[1:]}\n" for line in hunks.split("\n") if line.startswith("+"))
+    # git's own ``+++`` line is among them. It has the name, which is looked at anyway.
+    lines = file.text.split("\n")
+    added = "".join(f"{line[1:]}\n" for line in lines if line.startswith("+"))
     return change.ChangedFile(
         path=file.path,
         status=file.status,

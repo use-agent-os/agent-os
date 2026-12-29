@@ -157,6 +157,7 @@ async def test_a_question_keeps_its_two_tools_and_makes_no_change(gateway: Chang
     await gateway.ask("@helper-bot where is the port set?")
     await gateway.settle()
     assert gateway.replies() == [ANSWER]
+    assert not gateway.nothing_public()  # so a write to GitHub is noticed where none may be
     assert gateway.model.tools == [QUESTIONS]
     assert await gateway.states() == [] and gateway.left() == [] and gateway.refs() == []
     assert not (_bare(gateway)).exists()
@@ -185,6 +186,20 @@ async def test_nothing_is_kept_of_the_folder_but_the_commit(
     ]
     assert [path.name for path in copies if not path.name.startswith("sessions.db")] == []
     assert not (state / "state" / "checkpoints").exists()
+
+
+async def test_a_state_folder_behind_a_link_works_and_stays_protected(
+    tmp_path: Path, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "disk").mkdir()
+    (tmp_path / "linked").symlink_to(tmp_path / "disk", target_is_directory=True)
+    monkeypatch.setenv("AGENTOS_STATE_DIR", str(tmp_path / "linked"))
+    gateway = await _open(tmp_path, hub)
+    await gateway.ask()
+    await gateway.settle()
+    assert await gateway.states() == [(1, "ready", None)]
+    (folder,) = gateway.stand.folders
+    assert folder.is_relative_to(tmp_path / "disk") and sensitive_path_marker(str(folder))
 
 
 # ── the owner's note, and what the next version is made of ───────────────────
@@ -476,7 +491,8 @@ async def test_a_turn_over_its_time_limit_leaves_no_change(tmp_path: Path, hub: 
     gateway.service._change_timeout_s = 0.5
     gateway.model.script = [WRITE, freeze]
     await gateway.ask()
-    await gateway.settle()
+    async with asyncio.timeout(15):  # not the limit of a question, which is 30 here
+        await gateway.settle()
     assert await gateway.where() == ("needs_you", "timed_out")
     assert await gateway.states() == [(1, "failed", "timed_out")]
     assert gateway.left() == [] and gateway.refs() == []
@@ -613,6 +629,19 @@ async def test_a_check_that_cannot_be_confined_is_tried_three_times(
     await gateway.service.run_waiting()
     await _revise(gateway, 3, "try again")
     assert (await gateway.states())[-1] == (4, "ready", None)
+
+
+@pytest.mark.parametrize("folder", ["agentos/tools", "state/tools", "home"])
+async def test_no_check_reads_the_gateways_own_folders(
+    tmp_path: Path, hub: FakeGitHub, folder: str
+) -> None:
+    (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    gateway = await _open(tmp_path, hub, check_read_paths=[str(tmp_path / folder)])
+    assert await gateway.runs.look() == "check_path_refused"
+    fine = tmp_path / "venv"
+    fine.mkdir()
+    gateway.service._in_use[0].change.check_read_paths = [str(fine)]
+    assert await gateway.runs.look() is None
 
 
 @pytest.mark.parametrize("lacks", ["change_tools_reduced", "check_path_refused", "git_not_found"])

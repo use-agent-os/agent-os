@@ -35,7 +35,7 @@ from agentos.tool_boundary import ToolCall
 from agentos.tools.authority import context_elevated
 from agentos.tools.registry import get_default_registry
 from agentos.tools.types import ToolContext
-from agentos.work.model import CHANGE_TOOLS
+from agentos.work.model import CHANGE_TOOLS, TICKET_TOOLS
 from tests.test_gateway.test_work_ticket_authority import (  # noqa: F401
     AGENT,
     HOSTILE,
@@ -110,6 +110,9 @@ async def _call(handler: Any, name: str, arguments: dict[str, Any]) -> ToolResul
 
 def test_the_list_has_the_file_tools_and_nothing_that_starts_a_program() -> None:
     assert CHANGE_TOOLS == FIVE
+    for work_tree, tools in ((None, TICKET_TOOLS), (Path("/x"), CHANGE_TOOLS)):
+        ceiling = tool_context_from_envelope(_route(work_tree)).authority_ceiling
+        assert ceiling is not None and ceiling.allowed_tools == tools
 
 
 @pytest.mark.parametrize("case", list(WIDENING), ids=list(WIDENING))
