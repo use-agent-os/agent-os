@@ -117,7 +117,7 @@ confirmation.
 | `title` | — | the page title |
 | `url` | — | the page URL |
 | `batch` | `steps` | run up to 20 of the actions above in order, in one call |
-| `screenshot` | — | capture the page |
+| `screenshot` | — | capture the page as an image, saved in the workspace |
 | `tabs` | — | list the open tabs: id (`t1`, `t2`, …), which one is active, title and URL |
 | `tab_new` | `url` (optional) | open a new tab and work in it; with a `url`, navigate it |
 | `tab_switch` | `tab` | work in tab `t<N>` |
@@ -265,6 +265,38 @@ A view over `snapshot_max_chars` is cut on a line break, and the answer's
 `selector` (such as `main` or `#content`) or a `depth`, or `get_text` with a
 selector for prose. On link-heavy pages (a long article, a repository page) the
 interactive view is still large; scoping it, or reading text, is the way in.
+
+### Screenshots
+
+`screenshot` captures what the page shows and saves it in the session's
+workspace, under `screenshots/`:
+
+```json
+{"success": true, "action": "screenshot",
+ "path": "screenshots/browser-20261229-071530-3fa2c1.png", "size_bytes": 66423,
+ "note": "Saved in the workspace: the image tool can read it and publish_artifact can send it to the user."}
+```
+
+The path is relative to the workspace, so the agent's other tools take it as it
+is. The browser tool does not look at the image itself:
+
+- the `image` tool reads it with a vision model, for what the page view cannot
+  say (layout, a chart, a rendered canvas, whether something is visibly broken);
+- `publish_artifact` sends it to the user.
+
+The engine first writes the image into a directory of its own on the host.
+`publish_artifact` cannot send a file from there, and in a strict workspace the
+`image` tool cannot read it, so the tool moves the image into the workspace and
+leaves nothing behind. A context that may not write
+to its workspace (workspace lockdown, a write-deny rule that covers
+`screenshots/`) is refused before the page is captured. A screenshot of a
+private or internal page is refused in managed mode, as before, and the frame
+that marks the agent's tab is hidden while the image is taken. Screenshots are
+ordinary workspace files: nothing deletes them.
+
+With no workspace (a caller outside a session) the image stays where the engine
+wrote it and the answer carries the engine's own path, inside the untrusted
+envelope.
 
 ### Tabs
 
@@ -480,7 +512,8 @@ Every field can also be set via `AGENTOS_BROWSER_*` environment variables.
   need a real signed-in identity, attach mode (your own Chrome) is the intended
   path, not fingerprint evasion.
 - Cloud CDP providers (Browserbase, Browser Use) are not supported.
-- File upload/download, raw CDP passthrough, and vision-model screenshot analysis
-  are out of scope.
+- File upload/download and raw CDP passthrough are out of scope. The browser
+  tool does not analyze a screenshot itself; the `image` tool does, on the file
+  `screenshot` saves (see [Screenshots](#screenshots)).
 - In-page sub-resource requests are not intercepted for SSRF in managed mode
   (only top-level navigation is).
