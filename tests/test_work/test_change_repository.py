@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 import pytest
@@ -42,8 +42,10 @@ BRANCH = "agentos/issue-7-0123abcd"
 
 
 @pytest.fixture
-def place(tmp_path: Path) -> Place:
-    return Place(tmp_path / "place")
+async def place(tmp_path: Path) -> AsyncIterator[Place]:
+    place = Place(tmp_path / "place")
+    yield place
+    await remove_folder(place.trees)  # some tests close a folder in there
 
 
 def _said(caught: pytest.ExceptionInfo[RepositoryError]) -> tuple[str, str]:
@@ -130,16 +132,19 @@ async def test_an_export_replaces_whatever_was_there(place: Place) -> None:
     base, folder = await place.start(repository)
     (folder / "left/over").mkdir(parents=True)
     (folder / "left/over/b.txt").write_text("old run\n", encoding="utf-8")
-    outside = place.base / "outside.txt"
-    outside.write_text("stays\n", encoding="utf-8")
+    outside = place.base / "outside"
+    outside.mkdir(mode=0o755)
+    (outside / "file.txt").write_text("stays\n", encoding="utf-8")
     (folder / "link").symlink_to(outside)
+    (folder / "file-link").symlink_to(outside / "file.txt")
     (folder / "left").chmod(0)
 
     await repository.export(base, folder)
 
     assert tree_bytes(folder) == {b"a.txt": ("-", b"one\n")}
     assert folder.stat().st_mode & 0o777 == 0o700
-    assert outside.read_text(encoding="utf-8") == "stays\n"
+    assert (outside / "file.txt").read_text(encoding="utf-8") == "stays\n"
+    assert outside.stat().st_mode & 0o777 == 0o755
 
 
 async def test_a_file_an_ignore_rule_names_is_part_of_the_change(place: Place) -> None:
@@ -394,6 +399,11 @@ def _nested_other_case(folder: Path) -> None:
     (folder / "sub/.GIT").mkdir()
 
 
+def _nested_invisible(folder: Path) -> None:
+    (folder / "sub/.g\u200cit").mkdir()  # macOS ignores the character in between
+    (folder / "sub/.g\u200cit/config").write_text("x\n", encoding="utf-8")
+
+
 def _git_in_root(folder: Path) -> None:
     (folder / ".git").mkdir()
 
@@ -446,6 +456,7 @@ REFUSALS: list[tuple[Callable[[Path], None], str, str]] = [
     (_nested_folder, "change_not_reviewable", "nested_repository"),
     (_nested_file, "change_not_reviewable", "nested_repository"),
     (_nested_other_case, "change_not_reviewable", "nested_repository"),
+    (_nested_invisible, "git_failed", ""),  # git itself says no
     (_git_in_root, "change_not_reviewable", "nested_repository"),
     (_new_binary, "change_not_reviewable", "binary"),
     (_changed_binary, "change_not_reviewable", "binary"),
@@ -824,6 +835,9 @@ print("done", count)
 """
 
 
+_MOMENTS = ("before", "after")
+
+
 async def whole_way(place: Place) -> str:
     """Everything one approved change does with the repository, in its order."""
     repository = place.repository()
@@ -852,7 +866,7 @@ def _crash_at(place: Place, step: int, when: str) -> subprocess.CompletedProcess
 
 
 async def test_a_killed_gateway_leaves_nothing_that_breaks_the_next_run(tmp_path: Path) -> None:
-    """The process is killed after each git call in turn, then the work is done again."""
+    """The process is killed before and after each git call, then the work is done again."""
     clean = Place(tmp_path / "clean")
     clean.commit({"a.txt": "one\n"})
     whole = _crash_at(clean, 0, "never")
@@ -860,25 +874,23 @@ async def test_a_killed_gateway_leaves_nothing_that_breaks_the_next_run(tmp_path
     steps = int(whole.stdout.split()[1])
     assert steps > 15
 
-    places = [Place(tmp_path / f"step-{step}") for step in range(1, steps + 1)]
-    for place in places:
-        git("fetch", "--quiet", str(clean.upstream), "+main:main", cwd=place.upstream)
     slots = asyncio.Semaphore(4)
 
-    async def crash_and_repeat(step: int, place: Place) -> str:
+    async def crash_and_repeat(step: int, when: str) -> tuple[Place, str]:
         async with slots:
-            killed = await asyncio.to_thread(_crash_at, place, step, "after")
-            assert killed.returncode == -signal.SIGKILL, (step, killed.stderr.decode())
-            return await whole_way(place)
+            place = Place(tmp_path / f"{when}-{step}")
+            git("fetch", "--quiet", str(clean.upstream), "+main:main", cwd=place.upstream)
+            killed = await asyncio.to_thread(_crash_at, place, step, when)
+            assert killed.returncode == -signal.SIGKILL, (step, when, killed.stderr.decode())
+            return place, await whole_way(place)
 
-    commits = await asyncio.gather(
-        *(crash_and_repeat(step, place) for step, place in enumerate(places, start=1))
+    done = await asyncio.gather(
+        *(crash_and_repeat(step, when) for step in range(1, steps + 1) for when in _MOMENTS)
     )
 
-    # The same commit every time: the one a run without a crash makes.
-    assert set(commits) == {_sha(clean.fork, BRANCH)}
-    for place in places:
-        assert _sha(place.fork, BRANCH) == commits[0]
+    for place, commit in done:
+        # The same commit every time: the one a run without a crash makes.
+        assert commit == _sha(clean.fork, BRANCH) == _sha(place.fork, BRANCH)
         assert list(place.trees.iterdir()) == []
         assert git("for-each-ref", "refs/work", cwd=place.repository().git_dir) == b""
 
@@ -897,7 +909,6 @@ async def test_leftovers_of_a_killed_git_are_cleared_away(place: Place) -> None:
     ]
     for path in left:
         path.touch()
-    (repository.git_dir / "shallow").write_text(f"{commit}\n", encoding="ascii")
     (repository.git_dir / "config").write_text("half a", encoding="ascii")
     old = repository.git_dir / "tmp/old"
     old.mkdir()

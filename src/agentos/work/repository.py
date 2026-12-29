@@ -17,9 +17,10 @@ change what git does:
 * Links, submodules, nested repositories, binary files and Git LFS pointers are
   refused when they are new or changed: the owner could not review them.
 
-Every process has a time limit and an output limit, and is killed together with
-the processes it started. Files are touched in worker threads. An error carries
-fixed words only, never git's own text or a path.
+Every process has a time limit and an output limit. One that passes a limit, or
+whose caller is cancelled, is killed with its whole process group. Files are
+touched in worker threads. An error carries fixed words only, never git's own
+text or a path.
 
 Standard library only. One :class:`Repository` per repository and process: it
 clears away what a killed git left behind before it writes.
@@ -846,7 +847,7 @@ async def _run(
     timeout_s: float,
     watch: Callable[[], Awaitable[None]] | None,
 ) -> _Done:
-    """Run *argv* in a process group of its own, which never outlives this call."""
+    """Run *argv* in a process group of its own, which is killed if this ends early."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv,

@@ -5,15 +5,16 @@ The files are untrusted and the command runs what is in them, so it runs in
 never chosen: the sandbox the tools use may be switched off, this one cannot.
 Where it does not work the answer is :class:`CannotConfineError`.
 
-Inside there are the system's program folders read-only, the exported files at
-``/workspace``, the folders the owner listed, and an empty ``/tmp``. There is no
-network, no other process, and nothing of the gateway's environment.
+Inside there are the exported files at ``/workspace``, an empty ``/tmp``, and
+read-only the system's program folders, ``/etc`` and the folders the owner
+listed. There is no network, no process from outside, and no value of the
+gateway's environment.
 
 bubblewrap ends with 1 both when its setup failed and when the command did. So
 a probe runs first, set up exactly like the check, and has to end with 37.
 
-Memory is limited for each process, not for all together, and what the check
-writes to ``/tmp`` is held in memory until it ends.
+Not limited: the memory of all its processes together, what it writes to ``/tmp``
+(which is memory until it ends), and how many files it writes.
 """
 
 from __future__ import annotations

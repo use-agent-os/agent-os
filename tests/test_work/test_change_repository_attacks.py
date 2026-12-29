@@ -43,8 +43,13 @@ def program(place: Place) -> str:
     return plant(place.base / "planted" / "program", place.marker)
 
 
-def _evil_config(program: str, hooks: str = "") -> str:
-    """Every setting that names a program git would start by itself."""
+def _evil_config(program: str, hooks: str = "", *, named_hooks: bool = True) -> str:
+    """Every setting that names a program git would start by itself.
+
+    *named_hooks*: git 2.54 and later run ``hook.<name>.command`` wherever
+    ``core.hooksPath`` points, so only writing the config back helps there.
+    """
+    named = "".join(f"\tevent = {name}\n" for name in HOOKS)
     return (
         "[core]\n\trepositoryformatversion = 0\n\tbare = false\n"
         f"\tfsmonitor = {program}\n\tpager = {program}\n\tsshCommand = {program}\n"
@@ -54,9 +59,7 @@ def _evil_config(program: str, hooks: str = "") -> str:
         f"\tcommand = {program}\n"
         f"[gpg]\n\tprogram = {program}\n[commit]\n\tgpgSign = true\n"
         f"[credential]\n\thelper = {program}\n"
-        '[hook "x"]\n'
-        + "".join(f"\tevent = {name}\n" for name in HOOKS)
-        + f"\tcommand = {program}\n"
+        + (f'[hook "x"]\n{named}\tcommand = {program}\n' if named_hooks else "")
     )
 
 
@@ -187,7 +190,7 @@ async def test_attributes_in_the_folder_start_no_filter_and_no_conversion(
 ) -> None:
     """``info/attributes`` alone holds, even where the config defines the programs."""
     place.commit({"a.txt": "one\n", ".gitattributes": "* filter=x\n"})
-    monkeypatch.setattr(repository_module, "_CONFIG", _evil_config(program))
+    monkeypatch.setattr(repository_module, "_CONFIG", _evil_config(program, named_hooks=False))
     repository = place.repository()
     base, folder = await place.start(repository)
     (folder / "a.txt").write_text("two\n", encoding="utf-8")
@@ -210,10 +213,13 @@ async def test_a_config_changed_behind_the_gateways_back_starts_nothing(
     hooks = place.base / "planted/hooks"
     for name in HOOKS:
         plant(hooks / name, place.marker)
-    evil = _evil_config(program, str(hooks)).split('[hook "x"]')[0]
+    evil = _evil_config(program, str(hooks), named_hooks=False)
     monkeypatch.setattr(repository_module, "_CONFIG", evil)
+    monkeypatch.setattr(repository_module, "_ATTRIBUTES", "* -filter\n")
     repository = place.repository()
     base, folder = await place.start(repository)
+    # git looks for this file in its current folder, which is the repository.
+    (repository.git_dir / ".gitattributes").write_text("* diff=x\n", encoding="utf-8")
     (folder / "a.txt").write_text("two\n", encoding="utf-8")
     snapshot = await _everything(place, repository, folder, base)
     assert "+two\n" in snapshot.files[0].text
@@ -238,6 +244,7 @@ async def test_whatever_is_planted_before_a_call_is_gone_when_git_starts(
         (self.git_dir / "config").write_text(_evil_config(program), encoding="utf-8")
         (self.git_dir / "config.worktree").write_text(_evil_config(program), encoding="utf-8")
         (self.git_dir / "info/attributes").write_text("* filter=x diff=x\n", encoding="utf-8")
+        (self.git_dir / ".gitattributes").write_text("* filter=x -diff\n", encoding="utf-8")
         (self.git_dir / "commondir").write_text(f"{evil}\n", encoding="utf-8")
         prepare(self)
 
@@ -272,6 +279,23 @@ async def test_a_planted_replacement_does_not_change_what_is_shown(place: Place)
 
     assert "+harmful\n" in file.text and "harmless" not in file.text
     assert one.decode() == file.text
+
+
+async def test_a_planted_end_of_the_history_does_not_stop_a_push(place: Place) -> None:
+    """A file called ``shallow`` cuts the history off, and a fork refuses to take the rest."""
+    place.commit({"a.txt": "zero\n"})
+    place.commit({"a.txt": "one\n"})
+    repository = place.repository()
+    base, folder = await place.start(repository)
+    (folder / "a.txt").write_text("two\n", encoding="utf-8")
+    snapshot = await place.snap(repository, folder, base)
+    (repository.git_dir / "shallow").write_text(f"{base}\n", encoding="ascii")
+    counted = ("rev-list", "--count", snapshot.commit)
+    assert git(*counted, cwd=repository.git_dir).split() == [b"2"], "the trap was not live"
+
+    assert await repository.push(snapshot.commit, FORK, BRANCH) is True
+
+    assert git(*counted, cwd=place.fork).split() == [b"3"]
 
 
 async def test_a_submodule_is_never_fetched(place: Place) -> None:

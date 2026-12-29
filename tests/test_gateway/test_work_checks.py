@@ -24,6 +24,7 @@ from agentos.gateway.work_checks import (
     CheckRunner,
     read_path_allowed,
 )
+from agentos.sandbox import sensitive_paths
 from agentos.sandbox.backend.base import Backend
 from agentos.sandbox.backend.bubblewrap import NETWORK_ENV_NAMES, BubblewrapBackend
 from agentos.sandbox.types import SandboxBackendError, SandboxRequest, SandboxResult
@@ -295,6 +296,20 @@ def test_only_folders_without_anything_private_can_be_read(
         *(tmp_path / "to-home", tmp_path / "to-state", tmp_path / "to-ssh"),
     ]
     assert [path for path in refused if allowed(path)] == []
+
+
+@LINUX
+def test_a_home_with_nothing_protected_in_it_is_still_the_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "users/alice"
+    (home / "deps").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    # Not for what the list of protected files says about these folders.
+    monkeypatch.setattr(sensitive_paths, "recursive_read_ancestor_marker", lambda _path: None)
+    assert read_path_allowed(str(home / "deps"), [])
+    for path in (home, home.parent, "/", "/tmp"):
+        assert not read_path_allowed(str(path), []), path
 
 
 @LINUX

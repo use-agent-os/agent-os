@@ -8,6 +8,7 @@ folder beside it must stay writable.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -43,6 +44,7 @@ def test_what_lies_beside_them_is_not(work: Path) -> None:
         assert is_sensitive_path(str(work / name)) is None, name
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX shell semantics")
 def test_a_command_that_names_them_is_caught(work: Path, tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()
