@@ -134,7 +134,11 @@ class ChangeRuns:
         Proving that a check can be confined takes a moment, so that answer is kept for
         ten minutes. A run asks again before it pays for a turn, and before its check.
         """
-        self.held = await self._lacks()
+        try:
+            self.held = await self._lacks()
+        except Exception:
+            self.held = CANNOT_CONFINE  # nothing was proved
+            raise
         return self.held
 
     async def _lacks(self) -> str | None:
@@ -196,7 +200,7 @@ class ChangeRuns:
             log.warning(
                 "work.change_failed", ticket_id=ticket["ticket_id"], error=type(exc).__name__
             )
-            return RunResult(failed="run_failed")
+            return RunResult(lost="run_failed")
         finally:
             await self._remove(tree)
             await self._remove(copy)
@@ -229,13 +233,14 @@ class ChangeRuns:
         await self.look()
         await self._go_on(ticket)
 
+        def clean(text: str) -> str:
+            return self._clean(text, tree)
+
         ended = await self._turn(ticket, message, tree)
         if ended.failed or ended.put_back:
             return ended
         await self._go_on(ticket)
-        title = change.pull_title(
-            ticket["title"], number, clean=lambda text: self._clean(text, tree)
-        )
+        title = change.pull_title(ticket["title"], number, clean=clean)
         snapshot = await self._snapshot(ticket, start, tree, login, title)
         await self._remove(tree)
         await self._go_on(ticket)
@@ -253,10 +258,6 @@ class ChangeRuns:
             output=done.output,
             output_cut=done.output_cut,
         )
-
-        def clean(text: str) -> str:
-            # Half a character of two cannot be stored, and a model can write one.
-            return self._clean(text.encode("utf-8", "replace").decode(), tree)
 
         prepared = change.Prepared(
             base_branch=start.branch,

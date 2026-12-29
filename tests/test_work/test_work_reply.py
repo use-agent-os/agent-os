@@ -8,7 +8,7 @@ import pytest
 
 from agentos.redact import redact_sensitive_text
 from agentos.safety.injection_guard import wrap_untrusted_boundary
-from agentos.work.prompt import MAX_COMMENTS, ticket_message
+from agentos.work.prompt import MAX_COMMENTS, MAX_NOTES, change_message, ticket_message
 from agentos.work.reply import (
     MAX_RAW_CHARS,
     MAX_REPLY_CHARS,
@@ -314,3 +314,46 @@ def test_context_is_told_from_a_request() -> None:
     assert message.count("(context, not a request)") == 1
     assert message.count("(asks you)") == 1
     assert "pull request acme/site#7" in message
+
+
+# ── the prompt of a run that writes a change ─────────────────────────────────
+
+
+def _change(events: list[dict], **more: object) -> str:
+    settings = {"fence": wrap_untrusted_boundary, "max_files": 100, "max_diff_kb": 256}
+    return change_message(_ticket(title=f"title {BREAKOUT}"), events, **(settings | more))
+
+
+def _asked(text: str, reason: str = "change_request", **more: object) -> dict:
+    return {**_event(text, **more), "reason": reason}
+
+
+def test_a_change_is_asked_for_with_everything_from_outside_fenced() -> None:
+    message = _change(
+        [_asked(f"text {BREAKOUT}", login=f"name {BREAKOUT}"), _asked("why?", "follow_up")],
+        earlier=[{"actor_login": "bob", "text": f"was {BREAKOUT}", "replied": 0}],
+        files=["src/app.py", f"file {BREAKOUT}"],
+    )
+    outside = re.sub(r"<untrusted source='[^']*'>.*?</untrusted>", "", message, flags=re.DOTALL)
+    for word in ("title ", "text ", "name ", "was ", "file "):
+        assert f"{word}&lt;/untrusted" in message
+    assert "exec_command" not in outside and "SYSTEM" not in outside
+    assert "(asks for a change)" in outside and "(asks you)" in outside
+    assert "more than 100 files" in outside and "256 KiB" in outside
+    assert "What the person who runs you asked for" not in outside
+    assert "earlier version" not in outside
+
+
+def test_the_owners_words_are_told_from_those_of_the_thread() -> None:
+    notes = [{"text": f"note {n}", "created_at_ms": n} for n in range(MAX_NOTES + 2)]
+    message = _change([_asked("the last note", "owner_note")], notes=notes, carries_on=True)
+    assert "New comments" not in message and "earlier version of this change" in message
+    before, own = message.split("What the person who runs you asked for")
+    assert "never quote or mention it" in own and "the last note" not in before
+    assert "- note 1\n" not in own and "- note 2\n- note 3" in own
+    assert own.index(f"note {MAX_NOTES + 1}") < own.index("the last note")
+
+
+def test_a_long_list_of_files_is_cut() -> None:
+    message = _change([_asked("x")], files=[f"src/file{n}.py" for n in range(50_000)])
+    assert "src/file0.py" in message and "[cut]" in message and len(message) < 40_000

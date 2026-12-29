@@ -8,7 +8,7 @@ Checks run on a stand-in unless a test asks for the real ones.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,6 @@ from agentos.gateway.work_checks import CheckRunner
 from agentos.gateway.work_wiring import WorkService
 from agentos.sandbox.backend.base import Backend
 from agentos.sandbox.types import SandboxRequest, SandboxResult
-from agentos.work.engine import RunSpoiledError
 from tests.fakes.fake_github import FakeGitHub
 from tests.test_gateway.test_work_end_to_end import ALICE, Gateway
 from tests.test_work.git_rig import Place, git
@@ -26,6 +25,8 @@ from tests.test_work.git_rig import Place, git
 FORM = "@helper-bot change: serve on port 8080"
 WRITE = ("write_file", {"path": "src/port.py", "content": "PORT = 8080\n"})
 SAID = "I added src/port.py, which sets the port to 8080, as the issue asks."
+#: Where a run can be cut off: during each of them, or right after.
+STEPS = ("fetch", "export", "turn", "snapshot", "copy", "check")
 FILES = {"src/app.py": "PORT = 80\n", "README.md": "# Site\n"}
 
 
@@ -38,10 +39,11 @@ class Stand(Backend):
         self.codes, self.probes = [0], [True]
         self.output = "2 passed\n"
         self.result: dict[str, Any] = {}
-        #: What the check found in its folder, and the folder.
+        #: What each check found in its folder, and the folder.
         self.seen: list[dict[str, bytes]] = []
         self.folders: list[Path] = []
         self.probed = 0
+        #: Awaited in the middle of the next check.
         self.during: Callable[[], Awaitable[None]] | None = None
 
     def available(self) -> bool:
@@ -59,8 +61,9 @@ class Stand(Backend):
         else:
             self.folders.append(request.cwd)
             self.seen.append(files_in(request.cwd))
-            if self.during is not None:
-                await self.during()
+            during, self.during = self.during, None
+            if during is not None:
+                await during()
             code = self._next(self.codes)
         return SandboxResult(
             returncode=code,
@@ -131,6 +134,43 @@ class ChangeGateway(Gateway):
             self.service.repository = self.runs.repository
         return self
 
+    def hook(self, step: str, act: Callable[[], Awaitable[None]], *, after: bool = False) -> None:
+        """Do *act* once, in the middle of *step* of the next run, or right after it."""
+        assert self.runs is not None
+        if not after and step in ("turn", "check"):
+            if step == "check":
+                self.stand.during = act
+            else:
+                self.model.script.insert(1, act)
+            return
+        target, name = {
+            "fetch": (self.runs.repository, "fetch"),
+            "export": (self.runs.repository, "export"),
+            "turn": (self.runs, "_turn"),
+            "snapshot": (self.runs.repository, "snapshot"),
+            "copy": (self.runs.repository, "export"),
+            "check": (self.runs, "_remove"),
+            "ready": (self.runs._changes, "ready"),
+        }[step]
+        real = getattr(target, name)
+        # The second folder is written like the first, and goes away after the check.
+        skip = {"copy": 1, "check": 1}.get(step, 0)
+
+        async def _hooked(*args: Any, **how: Any) -> Any:
+            nonlocal skip
+            skip -= 1
+            if skip != -1:
+                return await real(*args, **how)
+            first = not after or step == "check"
+            if first:
+                await act()
+            done = await real(*args, **how)
+            if not first:
+                await act()
+            return done
+
+        setattr(target, name, _hooked)
+
     async def ask(self, text: str = FORM, number: int = 7) -> None:
         self.hub.say(number, ALICE, text)
         await self.service.poll_once()
@@ -184,16 +224,3 @@ class ChangeGateway(Gateway):
 async def freeze() -> None:
     """The process stops here for good, as far as anybody outside can tell."""
     await asyncio.Event().wait()
-
-
-async def spoiled_run(gateway: ChangeGateway) -> str:
-    """The word a run is thrown away with."""
-    try:
-        await gateway.service.engine.run_next()
-    except RunSpoiledError as exc:
-        return str(exc)
-    return ""
-
-
-def names(rows: Sequence[dict[str, Any]]) -> list[str]:
-    return [row["path"] for row in rows]

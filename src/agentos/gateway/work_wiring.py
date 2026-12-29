@@ -534,7 +534,7 @@ class WorkService:
             private=private,
             store=self.store,
             changes=self.change_store,
-            turn=self._run_turn,
+            turn=self._write_turn,
             hold=self.change_hold,
             clean=self._clean,
             clock=self._clock,
@@ -712,13 +712,17 @@ class WorkService:
         """Before every run, and with none under way: clear up, and look at the machine."""
         if self.change_runs is None:
             return
-        await self.change_runs.tidy()
-        before = self.change_hold()
-        # Not while something else holds: a look may start a process.
-        if before in (None, self.change_runs.held):
-            await self.change_runs.look()
-            if self.change_hold() != before:
-                self._changes("source")
+        try:
+            await self.change_runs.tidy()
+            before = self.change_hold()
+            # Not while something else holds: a look may start a process.
+            if before in (None, self.change_runs.held):
+                await self.change_runs.look()
+                if self.change_hold() != before:
+                    self._changes("source")
+            self._logged.discard("work.changes_not_ready")
+        except Exception:  # noqa: BLE001 - questions are answered all the same
+            self._log_once("work.changes_not_ready")
 
     async def run_waiting(self) -> float:
         """Run every waiting ticket, one after another; the seconds to wait before looking again."""
@@ -770,6 +774,7 @@ class WorkService:
             self._wake.set()
         if reason == "changes" and self.change_runs is not None:
             self.change_runs.untidy = True
+            self._wake.set()
 
     # ── one turn ─────────────────────────────────────────────────────────────
 
@@ -784,21 +789,27 @@ class WorkService:
         """The turn that answers, on a message built from the work tables alone."""
         from agentos.safety.injection_guard import wrap_untrusted_boundary
 
-        listing = await asyncio.to_thread(clone_listing, self._workspace())
+        workspace = self._workspace()
+        listing = await asyncio.to_thread(clone_listing, workspace)
         message = ticket_message(
             ticket, events, earlier=earlier, fence=wrap_untrusted_boundary, listing=listing
         )
-        return await self._run_turn(ticket, message)
+        return await self._run_turn(ticket, message, workspace)
+
+    async def _write_turn(self, ticket: Row, message: str, work_tree: Path) -> RunResult:
+        """The turn that writes a change, in *work_tree*."""
+        if not self._runtime.admitting:
+            return RunResult(put_back=True)  # the gateway is about to stop
+        return await self._run_turn(ticket, message, self._workspace(), work_tree)
 
     async def _run_turn(
-        self, ticket: Row, message: str, work_tree: Path | None = None
+        self, ticket: Row, message: str, workspace: Path, work_tree: Path | None = None
     ) -> RunResult:
-        """One turn in a session of its own. With a *work_tree* it writes a change there."""
+        """One turn in a session of its own. *workspace* is the agent's."""
         from agentos.gateway.routing import build_work_route_envelope
         from agentos.session.models import AgentTaskStatus
 
         ticket_id, session_key = ticket["ticket_id"], ticket["session_key"]
-        workspace = self._workspace()
         hold, timeout_s = self.hold_reason, self._run_timeout_s
         if work_tree is not None:
             hold, timeout_s = self.change_hold, self._change_timeout_s
@@ -867,7 +878,7 @@ class WorkService:
             if hold() is not None:
                 return RunResult(put_back=True)
             if record.status == AgentTaskStatus.SUCCEEDED:
-                # A long turn reads its session again, so once more, for all of it.
+                # Once more, for all of it: somebody may have written later than that.
                 rows = await self._sessions.read_transcript(session_key)
                 if any(_a_message(row, entry.message_id) for row in rows):
                     spoiled = spoiled or WRITTEN_INTO
