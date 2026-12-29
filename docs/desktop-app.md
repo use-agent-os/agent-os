@@ -295,22 +295,34 @@ nothing or turns the text around gets a visible mark, such as `U+202E`.
 
 After a new connection the page reads everything again. While the app is not
 connected it keeps what it read last and says so. When you change to another
-gateway, nothing of the last one stays.
+address in Settings › Gateway, nothing of the last gateway stays. Behind an SSH
+tunnel the address is the same for every machine, so there the page goes by the
+repository and the agent's GitHub account: until the gateway has named them after a
+new connection, what is shown counts as old and nothing can be stopped, and if one
+of them differs, all of it is dropped. Two gateways with the same repository and
+the same account look like one.
 
-**Stop ticket** is in an opened ticket. It says what it does and asks first. Only
-the gateway's owner may stop one, so the app has to prove that it is yours:
+**Stop ticket** is in an opened ticket. It says what it does and asks first. If the
+gateway has not answered after ten seconds, you can close the question; the app
+still tells you how it ended. Only the gateway's owner may stop one, so the app has
+to prove that it is yours. A gateway the app started knows it, a gateway on another
+machine goes by the token or by the key of a paired Mac. Everywhere else it cannot
+tell the app from an agent's connection:
 
 | The app's gateway | Can the app stop a ticket? |
 | --- | --- |
 | Started by the app | Yes |
 | On another machine, at its own address, with the token | Yes, unless the gateway asks for paired devices |
 | On another machine, and this Mac is [paired](remote-access.md#paired-devices) with it | Yes |
-| Was running before the app (started in a terminal) | No. Stop it there and press **Restart** in Settings › Gateway |
-| Reached through an SSH tunnel, or through a proxy on the gateway's machine without pairing | No |
+| On this Mac, Run mode **Managed**, and it was running before the app (started in a terminal) | No. Stop the gateway there and press **Restart** in Settings › Gateway |
+| On this Mac, Run mode **External** | No, and this Mac cannot be paired with it. Stop the gateway where it was started, then set Run mode to **Managed**: the app starts its own |
+| On another machine, through an SSH tunnel | No, and pairing does not work through a tunnel |
+| On another machine, through a proxy or Tailscale Serve there, and this Mac is not paired | No. [Pair this Mac](remote-access.md#paired-devices); the gateway has to ask for paired devices (`auth.devices`) |
 
 Where it cannot, there is no button; the page says why. The ticket can then be
 stopped in the web console: run `agentos console --unlock` on the gateway's machine and
-open the link it prints. If an agent was running a command at the moment the app
+open the link it prints. It works once, for two minutes, and names an address of that
+machine: open it there, or through a tunnel on the same port. If an agent was running a command at the moment the app
 connected, the gateway may refuse the page as a whole. Wait for the command to
 finish, then press **Reconnect**.
 

@@ -29,7 +29,9 @@ change (no view here uses those yet). `views/github` is the page on top of it.
 Nothing in the shared part listens for a new connection, so
 `views/github/use-github-sync.ts` does, for the whole app: it reads the query keys
 `github-work` and `github-work-patch` again after every `_hello`, and drops them
-when the app changes to another gateway. The marks (`gr-mark`, `gr-row`) are
+when the app changes to another gateway. An address does not say which gateway is
+behind it (an SSH tunnel), so after a hello it compares the repository and the
+account of `work.status` before anything read earlier counts as current. The marks (`gr-mark`, `gr-row`) are
 styled in `github.css`.
 
 What it does **not** take is the console's appearance. `frontend`'s
