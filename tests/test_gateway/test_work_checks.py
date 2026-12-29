@@ -185,7 +185,7 @@ async def test_without_a_scope_that_has_the_bounds_the_command_never_starts(
 async def test_a_probe_comes_right_before_every_check_and_is_set_up_the_same(
     folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(work_checks, "_memory_mib", lambda: 1234)
+    monkeypatch.setattr(work_checks, "_bounds", lambda: (1234, 77))
     stand = Stand(0, 0)
     runner = CheckRunner(["make", "test"], timeout_s=90, backend=stand)
     await runner.run(folder)
@@ -201,7 +201,7 @@ async def test_a_probe_comes_right_before_every_check_and_is_set_up_the_same(
     )
     assert check.policy.limits.wall_timeout_s == 90
     for request in (probe, check):
-        assert (request.policy.limits.memory_mb, request.policy.limits.pids) == (1234, 512)
+        assert (request.policy.limits.memory_mb, request.policy.limits.pids) == (1234, 77)
 
 
 @LINUX
@@ -324,6 +324,29 @@ async def test_nothing_of_the_gateways_environment_is_passed_on(
 
 
 @LINUX
+@pytest.mark.parametrize("lost", ["MemoryMax", "MemorySwapMax", "TasksMax"])
+async def test_each_bound_is_read_back_on_its_own(
+    confined: None, tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    """A real scope that has the other two."""
+    found = tmp_path / "bin"
+    found.mkdir()
+    real = shutil.which("systemd-run")
+    (found / "systemd-run").write_text(
+        f'#!/bin/bash\nfor one; do [[ $one == --property={lost}=* ]] || kept+=("$one"); done\n'
+        f'exec {real} "${{kept[@]}}"\n',
+        encoding="utf-8",
+    )
+    (found / "systemd-run").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{found}{os.pathsep}{os.environ['PATH']}")
+    runner = CheckRunner(["touch", "touched"], timeout_s=5)
+    assert await runner.hold_reason() == "cannot_confine"
+    with pytest.raises(CannotConfineError):
+        await runner.run(folder)
+    assert not (folder / "touched").exists()
+
+
+@LINUX
 def test_bounds_never_ask_for_more_than_there_is(monkeypatch: pytest.MonkeyPatch) -> None:
     import resource
 
@@ -336,12 +359,95 @@ def test_bounds_never_ask_for_more_than_there_is(monkeypatch: pytest.MonkeyPatch
     found.clear()
     assert work_checks._file_limit() == ()
 
-    def machine(available_kib: int) -> int:
-        text = f"MemTotal:  99999999 kB\nMemAvailable:  {available_kib} kB\n"
-        monkeypatch.setattr("builtins.open", lambda *_args, **_how: io.StringIO(text))
-        return work_checks._memory_mib()
 
-    assert [machine(gib * 1024**2) for gib in (64, 8, 2)] == [4096, 4096, 1024]
+@LINUX
+def test_a_check_gets_half_of_what_is_left_wherever_a_bound_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mib, user = 1024**2, os.getuid()
+    session = tmp_path / f"user.slice/user-{user}.slice/user@{user}.service"
+    (session / "app.slice").mkdir(parents=True)
+    groups = (session / "app.slice", session, session.parent, session.parent.parent)
+    monkeypatch.setattr(work_checks, "_CGROUPS", tmp_path)
+
+    def bounds(available: int, memory: dict[int, int], tasks: dict[int, int]) -> tuple[int, int]:
+        """With so many MiB available, and bounds on some of the four cgroups."""
+        text = f"MemTotal:  99999999 kB\nMemAvailable:  {available * 1024} kB\n"
+        for number, group in enumerate(groups):
+            most = memory.get(number)
+            (group / "memory.max").write_text(f"{most * mib if most else 'max'}\n")
+            (group / "memory.current").write_text(f"{300 * mib}\n")
+            # 100 of the 300 MiB are files the kernel can drop.
+            (group / "memory.stat").write_text(
+                f"anon {200 * mib}\nactive_file {60 * mib}\ninactive_file {40 * mib}\n"
+            )
+            (group / "pids.max").write_text(f"{tasks.get(number, 'max')}\n")
+            (group / "pids.current").write_text("100\n")
+        with monkeypatch.context() as patched:
+            patched.setattr("builtins.open", lambda *_args, **_how: io.StringIO(text))
+            return work_checks._bounds()
+
+    assert [bounds(gib * 1024, {}, {}) for gib in (64, 8, 2)] == [
+        *((4096, 512), (4096, 512), (1024, 512)),
+    ]
+    for number in range(4):
+        assert bounds(65_536, {number: 1000}, {number: 600}) == (400, 250)
+    assert bounds(65_536, {0: 5000, 3: 1000}, {1: 300, 2: 9000}) == (400, 100)
+    assert bounds(65_536, {1: 150}, {1: 50}) == (0, 0)  # and then nothing can be started
+    # What systemd gives the slice of a user by default (33 %) on a machine of 1 GiB.
+    assert bounds(600, {}, {2: 2703}) == (300, 512)
+    assert work_checks._left(tmp_path / "not-there", "memory") == sys.maxsize
+
+
+@pytest.fixture
+def capped_slice(confined: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[subprocess.Popen]:
+    """A slice of 300 MB and 100 tasks. In it, a process of 120 MB in place of the gateway."""
+    name = f"agentostest{os.getpid()}.slice"
+    bounds = ("MemoryMax=300M", "MemorySwapMax=0", "TasksMax=100")
+    subprocess.run(["systemctl", "--user", "set-property", "--runtime", name, *bounds], check=True)
+    hold = "import time; held = b'x' * 120_000_000; print('held', flush=True); time.sleep(120)"
+    scope = ("systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={name}")
+    gateway = subprocess.Popen([*scope, sys.executable, "-c", hold], stdout=subprocess.PIPE)
+    assert gateway.stdout is not None
+    monkeypatch.setattr(work_checks, "_SLICE", name)
+    try:
+        assert gateway.stdout.readline() == b"held\n"
+        yield gateway
+    finally:
+        gateway.kill()
+        gateway.wait()
+        gateway.stdout.close()
+        for command in ("stop", "revert"):
+            subprocess.run(["systemctl", "--user", command, name], capture_output=True)
+
+
+@LINUX
+async def test_the_gateway_outlives_a_check_under_a_bound_they_share(
+    capped_slice: subprocess.Popen, folder: Path
+) -> None:
+    filled = await _bash(_files("/tmp")).run(folder)
+    assert filled.output.count("got") <= 2
+    assert capped_slice.poll() is None, "the kernel ended the gateway"
+    many = "for i in {1..90}; do sleep 1 & done; jobs -p | wc -l; wait"
+    counted = await _bash(many).run(folder)
+    assert "Resource temporarily unavailable" in counted.output
+    assert capped_slice.poll() is None
+
+
+@LINUX
+async def test_a_bound_above_that_nobody_knew_of_is_found_in_the_scope(
+    capped_slice: subprocess.Popen, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert await _bash("true").hold_reason() is None
+    for one in ("memory", "pids"):
+        left = work_checks._left
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                work_checks,
+                "_left",
+                lambda of, what: sys.maxsize if what == one else left(of, what),
+            )
+            assert await _bash("true").hold_reason() == "cannot_confine"
 
 
 # ── which folders of the machine a check may read ────────────────────────────
@@ -458,6 +564,26 @@ async def test_the_command_arrives_as_it_was_written(confined: None, folder: Pat
     ]
     result = await CheckRunner(["printf", "%s|", *odd], timeout_s=10).run(folder)
     assert result.output == "|".join(odd) + "|"
+
+
+@LINUX
+@pytest.mark.parametrize(
+    "command", [["echo", "\ud800"], ["echo", "a\0b"]], ids=["surrogate", "nul"]
+)
+async def test_a_command_nothing_can_be_started_with_is_not_run_as_another_one(
+    confined: None, folder: Path, command: list[str]
+) -> None:
+    with pytest.raises(CannotConfineError):
+        await CheckRunner(command, timeout_s=10).run(folder)
+
+
+@LINUX
+async def test_a_command_that_is_too_long_says_so_and_nothing_of_the_machine(
+    confined: None, folder: Path
+) -> None:
+    result = await CheckRunner(["true", "x" * 200_000], timeout_s=10).run(folder)
+    assert (result.state, result.exit_code) == ("not_started", 126)
+    assert result.output == "[the command could not be started; it may be too long]"
 
 
 @LINUX
@@ -704,7 +830,7 @@ async def test_all_processes_of_a_check_are_counted_together(
 async def test_a_check_that_fills_the_disk_is_stopped_and_cleaned_up(
     confined: None, folder: Path, monkeypatch: pytest.MonkeyPatch, what: str
 ) -> None:
-    """The disk seems to have room for 60 MB and 6,000 files. The check wants ten times that."""
+    """The disk seems to have room for 60 MB and 6,000 files. Half of that has to stay free."""
     monkeypatch.setattr(work_checks, "WATCH_INTERVAL_S", 0.1)
 
     def small(of: Path) -> tuple[int, int]:
@@ -713,8 +839,9 @@ async def test_a_check_that_fills_the_disk_is_stopped_and_cleaned_up(
 
     monkeypatch.setattr(work_checks, "_free", small)
     script = {
-        "bytes": "for i in {1..60}; do head -c 10000000 /dev/zero > big$i; sleep 0.05; done",
-        "files": "for i in {1..60}; do mkdir d$i; touch d$i/{1..1000}; done",
+        # 45 MB and 4,500 files: over the half, and never all of it.
+        "bytes": "for i in {1..9}; do head -c 5000000 /dev/zero > big$i; done",
+        "files": "for i in {1..9}; do mkdir d$i; touch d$i/{1..500}; done",
     }[what]
     result = await _bash(f"echo started; {script}; sleep 9; echo end").run(folder)
     assert (result.state, result.exit_code) == ("failed", None)

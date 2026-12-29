@@ -37,7 +37,6 @@ import contextlib
 import errno
 import os
 import re
-import secrets
 import shlex
 import shutil
 import signal
@@ -376,14 +375,17 @@ class Repository:
                 if exc.code != TIMED_OUT:
                     raise
                 why = exc.code
+            final = PUSH_REFUSED if _NOT_WANTED.search(answer) else None
+            if b"[rejected]" in answer:
+                final = BRANCH_MOVED
             # The other side may have finished what this side gave up on.
-            if await self._remote_commit(url, target) == commit:
-                return True
-        if b"[rejected]" in answer:
-            raise RepositoryError(BRANCH_MOVED)
-        if _NOT_WANTED.search(answer):
-            raise RepositoryError(PUSH_REFUSED)
-        raise RepositoryError(PUSH_FAILED, why)
+            try:
+                if await self._remote_commit(url, target) == commit:
+                    return True
+            except RepositoryError:
+                if final is None:
+                    raise
+        raise RepositoryError(final or PUSH_FAILED, why)
 
     async def _remote_commit(self, url: str, target: str) -> str | None:
         """Where the branch *target* is at *url*, or ``None`` when there is none."""
@@ -416,9 +418,11 @@ class Repository:
 
         Whatever was there before is deleted. A submodule becomes an empty folder.
         """
-        await self._tree(commit)
+        _matching(_COMMIT, commit)
         await self._outside(folder)
+        # First, as git needs some room itself and this folder may be what took it.
         await remove_folder(folder)
+        await self._tree(commit)
         await _apart(_new_folder, folder)
         async with self._index() as index:
             await self._git("read-tree", commit, index=index)
@@ -446,38 +450,40 @@ class Repository:
         _matching(_WORK_REF, ref)
         await self._outside(folder)
         submodules = [path for mode, _, path in await self._tree(parent) if mode == _SUBMODULE_MODE]
-        async with self._writing(), self._all_or_nothing():
-            async with self._index() as index:
-                await self._git("read-tree", parent, index=index)
-                await self._stage(folder, index, submodules)
-                tree = _line(await self._git("write-tree", index=index))
-            entries = await self._entries(parent, tree)
-            if not entries:
-                raise RepositoryError(NO_CHANGE)
-            if len(entries) > MAX_CHANGED_FILES:
-                raise RepositoryError(CHANGE_TOO_LARGE)
-            await self._refuse_unreadable(entries)
-            patches = await self._patches(parent, tree, entries, max_diff_bytes)
-            for entry, patch in zip(entries, patches, strict=True):
-                # git calls a file binary for its first 8,000 bytes only.
-                if entry.status != "D" and b"\0" in patch:
-                    raise RepositoryError(NOT_REVIEWABLE, BINARY)
-            when = f"@{at} +0000"
-            commit = _line(
-                await self._git(
-                    *("commit-tree", tree, "-p", parent),
-                    stdin=message.encode("utf-8", "replace"),
-                    extra={
-                        f"GIT_{who}_{what}": value
-                        for who in ("AUTHOR", "COMMITTER")
-                        for what, value in (
-                            ("NAME", author.name),
-                            ("EMAIL", author.email),
-                            ("DATE", when),
-                        )
-                    },
+        async with self._writing():
+            async with self._all_or_nothing():
+                async with self._index() as index:
+                    await self._git("read-tree", parent, index=index)
+                    await self._stage(folder, index, submodules)
+                    tree = _line(await self._git("write-tree", index=index))
+                entries = await self._entries(parent, tree)
+                if not entries:
+                    raise RepositoryError(NO_CHANGE)
+                if len(entries) > MAX_CHANGED_FILES:
+                    raise RepositoryError(CHANGE_TOO_LARGE)
+                await self._refuse_unreadable(entries)
+                patches = await self._patches(parent, tree, entries, max_diff_bytes)
+                for entry, patch in zip(entries, patches, strict=True):
+                    # git calls a file binary for its first 8,000 bytes only.
+                    if entry.status != "D" and b"\0" in patch:
+                        raise RepositoryError(NOT_REVIEWABLE, BINARY)
+                when = f"@{at} +0000"
+                commit = _line(
+                    await self._git(
+                        *("commit-tree", tree, "-p", parent),
+                        stdin=message.encode("utf-8", "replace"),
+                        extra={
+                            f"GIT_{who}_{what}": value
+                            for who in ("AUTHOR", "COMMITTER")
+                            for what, value in (
+                                ("NAME", author.name),
+                                ("EMAIL", author.email),
+                                ("DATE", when),
+                            )
+                        },
+                    )
                 )
-            )
+            # Last, as nothing deletes the commit from here on: no ref, or a whole one.
             await self._git("update-ref", ref, commit)
         return Snapshot(commit, await _apart(_file_diffs, entries, patches))
 
@@ -695,12 +701,12 @@ class Repository:
     async def _writing(self) -> AsyncIterator[None]:
         """Alone with the refs and objects, without the leftovers of a killed git."""
         async with self._write_lock:
-            await _apart(_clear_leftovers, self.git_dir)
+            await _to_its_end(_clear_leftovers, self.git_dir)
             try:
                 yield
             except BaseException:
                 # What a stopped fetch had so far can be gigabytes.
-                await _apart(_clear_leftovers, self.git_dir)
+                await _to_its_end(_clear_leftovers, self.git_dir)
                 raise
 
     @contextlib.asynccontextmanager
@@ -710,7 +716,7 @@ class Repository:
         try:
             yield
         except BaseException:
-            await _apart(_delete_objects_but, self.git_dir, known)
+            await _to_its_end(_delete_objects_but, self.git_dir, known)
             raise
 
     @contextlib.asynccontextmanager
@@ -758,6 +764,24 @@ async def _apart[**P, T](work: Callable[P, T], *args: P.args, **kwargs: P.kwargs
         raise RepositoryError(STORAGE_FAILED, errno.errorcode.get(exc.errno or 0, "")) from None
 
 
+async def _to_its_end(work: Callable[..., object], *args: object) -> None:
+    """Do blocking *work* in a thread and wait for it, also when cancelled meanwhile.
+
+    For deleting under the write lock: whoever gets it next may write the same files.
+    """
+    doing, cancelled = asyncio.ensure_future(_apart(work, *args)), False
+    while not doing.done():
+        try:
+            await asyncio.wait({doing})
+        except asyncio.CancelledError:
+            cancelled = True
+    failed = doing.exception()
+    if cancelled:
+        raise asyncio.CancelledError
+    if failed is not None:
+        raise failed
+
+
 @contextlib.contextmanager
 def _said_as(
     code: str, *causes: str, default: tuple[str, ...] = (GIT_FAILED, TIMED_OUT, OUTPUT_TOO_LARGE)
@@ -778,9 +802,10 @@ def _new_folder(folder: Path) -> None:
 def _remove(folder: Path) -> None:
     """Delete *folder* by descriptor, never by a path into it, which may be too long.
 
-    Folders are moved to the top before the one around them is deleted, so depth
-    does not matter and at most three files are open. Their modes do not matter
-    either: a check may have taken the rights to them away.
+    It goes down into one folder at a time and back up through ``..``, so depth does
+    not matter and at most three files are open. Nothing is moved or written, so it
+    works on a full disk too. The modes of the folders do not matter either: a check
+    may have taken the rights to them away.
     """
     if not os.path.lexists(folder):
         return
@@ -788,23 +813,39 @@ def _remove(folder: Path) -> None:
         folder.unlink()
         return
     os.chmod(folder, 0o700)
-    name, number = secrets.token_hex(8), 0
     how = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    top = os.open(folder, how)
+    current = os.open(folder, how)
     try:
-        while folders := _delete_files(top):
-            for item in folders:
-                inner = os.open(item, how, dir_fd=top)
-                try:
-                    for below in _delete_files(inner):
-                        number += 1
-                        os.rename(below, f"{name}-{number}", src_dir_fd=inner, dst_dir_fd=top)
-                finally:
-                    os.close(inner)
-                os.rmdir(item, dir_fd=top)
+        # For each folder above: which one it is, what is left in it, and the name
+        # of the one below that is being emptied.
+        above: list[tuple[tuple[int, int], list[str], str]] = []
+        left = _delete_files(current)
+        while left or above:
+            if left:
+                name = left.pop()
+                inner = os.open(name, how, dir_fd=current)
+                above.append((_identity(current), left, name))
+                current = _instead_of(current, inner)
+                left = _delete_files(current)
+            else:
+                expected, left, name = above.pop()
+                current = _instead_of(current, os.open("..", how, dir_fd=current))
+                if _identity(current) != expected:  # somebody moved the folder away
+                    raise OSError(errno.ESTALE, os.strerror(errno.ESTALE))
+                os.rmdir(name, dir_fd=current)
     finally:
-        os.close(top)
+        os.close(current)
     os.rmdir(folder)
+
+
+def _identity(folder: int) -> tuple[int, int]:
+    about = os.fstat(folder)
+    return about.st_dev, about.st_ino
+
+
+def _instead_of(old: int, new: int) -> int:
+    os.close(old)
+    return new
 
 
 def _delete_files(folder: int) -> list[str]:

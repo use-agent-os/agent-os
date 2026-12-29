@@ -6,6 +6,7 @@ Real git throughout, on ``file://`` repositories in a temporary folder.
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import shutil
 import signal
@@ -14,7 +15,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -207,27 +208,102 @@ def deep(folder: Path, levels: int, name: str, *, closed: bool = True) -> None:
     os.close(current)
 
 
-@pytest.mark.parametrize(("levels", "name"), [(30, "d" * 200), (400, "d")], ids=["long", "deep"])
-async def test_a_folder_of_any_shape_can_be_deleted_and_used_again(
-    place: Place, levels: int, name: str
-) -> None:
+SHAPES = pytest.mark.parametrize(
+    ("levels", "name"), [(30, "d" * 200), (400, "d")], ids=["long", "deep"]
+)
+
+
+@pytest.fixture
+def few_files() -> Iterator[None]:
+    """Room for 100 more open files, fewer than the deep folder has levels."""
     import resource
 
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (len(os.listdir("/proc/self/fd")) + 100, hard))
+    yield
+    resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+@SHAPES
+async def test_a_folder_of_any_shape_can_be_deleted_and_used_again(
+    place: Place, few_files: None, levels: int, name: str
+) -> None:
     place.commit({"a.txt": "one\n"})
     repository = place.repository()
     base, folder = await place.start(repository)
     deep(folder, levels, name)
-    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    resource.setrlimit(resource.RLIMIT_NOFILE, (len(os.listdir("/proc/self/fd")) + 100, hard))
-    try:
-        await repository.export(base, folder)
-        assert tree_bytes(folder) == {b"a.txt": ("-", b"one\n")}
-        deep(folder, levels, name)
-        await remove_folder(folder)
-    finally:
-        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    await repository.export(base, folder)
+    assert tree_bytes(folder) == {b"a.txt": ("-", b"one\n")}
+    deep(folder, levels, name)
+    await remove_folder(folder)
     assert not folder.exists()
     assert os.path.isdir("/etc")
+
+
+def _disk_full(*_args: object, **_how: object) -> None:
+    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+
+@SHAPES
+async def test_a_folder_can_be_deleted_on_a_full_disk(
+    place: Place, few_files: None, monkeypatch: pytest.MonkeyPatch, levels: int, name: str
+) -> None:
+    """Whatever may need a new block fails there. A name that goes away never does."""
+    outside = place.base / "outside"
+    outside.mkdir(mode=0o755)
+    (outside / "file.txt").write_text("stays\n", encoding="utf-8")
+    folder = place.trees / "t1-1"
+    (folder / "sub/empty").mkdir(parents=True)
+    (folder / "sub/link").symlink_to(outside)
+    deep(folder, levels, name)
+    for needs_room in ("rename", "replace", "link", "symlink", "mkdir"):
+        monkeypatch.setattr(os, needs_room, _disk_full)
+    await remove_folder(folder)
+    assert not folder.exists()
+    assert (outside / "file.txt").read_text(encoding="utf-8") == "stays\n"
+    assert outside.stat().st_mode & 0o777 == 0o755
+
+
+async def test_an_export_makes_room_before_it_needs_some(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place.commit({"a.txt": "one\n"})
+    repository = place.repository()
+    base, folder = await place.start(repository)
+    (folder / "took-all-there-was").write_text("x", encoding="utf-8")
+    prepare = Repository._prepare
+
+    def tight(self: Repository) -> None:
+        if (folder / "took-all-there-was").exists():
+            _disk_full()
+        prepare(self)
+
+    monkeypatch.setattr(Repository, "_prepare", tight)
+    await repository.export(base, folder)
+    assert tree_bytes(folder) == {b"a.txt": ("-", b"one\n")}
+
+
+async def test_deleting_stops_when_a_folder_is_moved_away_meanwhile(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The way back up would lead to where it is now."""
+    folder, elsewhere = place.trees / "t1-1", place.base / "elsewhere"
+    (folder / "a/b/c").mkdir(parents=True)
+    (elsewhere / "a").mkdir(parents=True)
+    (elsewhere / "b.txt").write_text("stays\n", encoding="utf-8")
+    delete = repository_module._delete_files
+
+    def moved(current: int) -> list[str]:
+        found = delete(current)
+        if found == ["c"]:
+            (folder / "a/b").rename(elsewhere / "moved")
+        return found
+
+    monkeypatch.setattr(repository_module, "_delete_files", moved)
+    with pytest.raises(RepositoryError) as caught:
+        await remove_folder(folder)
+    assert _said(caught) == ("storage_failed", "ESTALE")
+    assert sorted(path.name for path in elsewhere.iterdir()) == ["a", "b.txt", "moved"]
 
 
 async def test_a_link_on_the_way_never_leads_to_the_owners_files(place: Place) -> None:
@@ -253,6 +329,79 @@ async def test_a_link_on_the_way_never_leads_to_the_owners_files(place: Place) -
     await remove_folder(place.trees)  # the folder itself: the link goes
     assert not os.path.lexists(place.trees)
     assert tree_bytes(owner) == before
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+async def test_a_cancelled_snapshot_leaves_no_ref_or_a_whole_one(
+    place: Place, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    """Cancelled right before the ref is written, and right after."""
+    place.commit({"a.txt": "one\n"})
+    repository = place.repository()
+    base, folder = await place.start(repository)
+    (folder / "a.txt").write_text("two\n", encoding="utf-8")
+    call = Repository._call
+
+    async def cancelled(self: Repository, *args: str, **how: Any) -> repository_module._Done:
+        def stop() -> None:
+            task = asyncio.current_task()
+            assert task is not None
+            task.cancel()
+
+        if args[0] == "update-ref" and moment == "before":
+            stop()
+        done = await call(self, *args, **how)
+        if args[0] == "update-ref":
+            stop()
+            await asyncio.sleep(0)
+        return done
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Repository, "_call", cancelled)
+        waiting = asyncio.ensure_future(place.snap(repository, folder, base))
+        await asyncio.wait({waiting})
+    assert waiting.cancelled()
+
+    kept = git("for-each-ref", "--format=%(refname)", "refs/work", cwd=repository.git_dir)
+    assert kept.decode().split() == ([work_ref("t1", 1)] if moment == "after" else [])
+    git("fsck", "--connectivity-only", "--no-dangling", cwd=repository.git_dir)
+    again = place.commit({"a.txt": "three\n"})
+    assert await repository.fetch("main") == again
+    if moment == "after":
+        [file] = await repository.diff(base, _sha(repository.git_dir, work_ref("t1", 1)))
+        assert "+two\n" in file.text
+
+
+async def test_nobody_writes_before_the_objects_of_a_refused_change_are_gone(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when it is cancelled while they are being deleted: the next may write the same."""
+    place.commit({"a.txt": "one\n"})
+    repository = place.repository()
+    base, folder = await place.start(repository)
+    (folder / "x.bin").write_bytes(b"\0\1")
+    delete, begun, go_on = (
+        repository_module._delete_objects_but,
+        threading.Event(),
+        threading.Event(),
+    )
+
+    def slow(git_dir: Path, known: set[Path]) -> None:
+        begun.set()
+        go_on.wait(10)
+        delete(git_dir, known)
+
+    monkeypatch.setattr(repository_module, "_delete_objects_but", slow)
+    waiting = asyncio.ensure_future(place.snap(repository, folder, base))
+    await asyncio.to_thread(begun.wait, 10)
+    for _ in range(3):
+        waiting.cancel()
+        await asyncio.sleep(0.01)
+    assert repository._write_lock.locked() and not waiting.done()
+    go_on.set()
+    await asyncio.wait({waiting})
+    assert waiting.cancelled()
+    assert not repository._write_lock.locked()
 
 
 async def test_a_snapshot_waits_for_whoever_writes(place: Place) -> None:
@@ -908,6 +1057,34 @@ async def test_a_trouble_of_the_other_side_that_may_pass_is_no_refusal(place: Pl
     assert _said(caught) == ("push_failed", "")
     lock.unlink()
     assert await repository.push(commit, FORK, BRANCH, parent=base) is True
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [
+        ("[remote rejected] (pre-receive hook declined)", "publish_refused"),
+        ("[rejected] (non-fast-forward)", "publish_branch_moved"),
+        ("[remote rejected] (failed to update ref)", "push_failed"),
+    ],
+)
+async def test_a_final_no_stays_one_when_the_second_look_fails(
+    place: Place, monkeypatch: pytest.MonkeyPatch, answer: str, code: str
+) -> None:
+    repository, base, commit = await _ready(place)
+    call, pushed = Repository._call, []
+
+    async def unreachable(self: Repository, *args: str, **how: Any) -> repository_module._Done:
+        if args[0] == "push":
+            pushed.append(True)
+            return repository_module._Done(1, f"!\ta:b\t{answer}\nDone\n".encode(), b"")
+        if args[0] == "ls-remote" and pushed:
+            raise RepositoryError("timed_out")
+        return await call(self, *args, **how)
+
+    monkeypatch.setattr(Repository, "_call", unreachable)
+    with pytest.raises(RepositoryError) as caught:
+        await repository.push(commit, FORK, BRANCH, parent=base)
+    assert caught.value.code == code
 
 
 async def test_a_push_the_other_side_declines_is_refused_and_one_that_fails_is_not(

@@ -92,7 +92,8 @@ _MIB = 1024 * 1024
 #: suite of a large project. Never more than half of what is available when it
 #: starts, so that the gateway and the rest of a small machine keep the other half.
 MEMORY_MIB = 4096
-#: Processes and threads of a check together.
+#: Processes and threads of a check together. Half of what is left at most as well,
+#: where the user's session has a bound (:func:`_bounds`).
 TASKS = 512
 #: A single file, where ``prlimit`` is installed.
 FILE_BYTES = 1024 * _MIB
@@ -107,13 +108,24 @@ _DISK_NOTE = "[the check was stopped: it left too little of the disk free]"
 #: Over the memory bound the kernel kills one process. systemd may then end the rest
 #: of the scope; if not, the check goes on without it and ends with a code of its own.
 _ENDED_NOTE = "[the check was ended from outside, as one is that needs too much memory]"
+#: What went wrong before it is only on the error output, with paths of this machine.
+_SETUP_NOTE = "[the command could not be started; it may be too long]"
 
+_CGROUPS = Path("/sys/fs/cgroup")
+#: Where the scopes are made, so that the bounds above them are known.
+_SLICE = "app.slice"
 #: Runs inside the scope, before bubblewrap: no bound, no check. The kernel is
-#: asked and not systemd, which ignores what it cannot do.
+#: asked and not systemd, which ignores what it cannot do. A cgroup above may have a
+#: bound too. The gateway can be in there, and over that bound the kernel ends the
+#: largest process in it, so it has to have room for twice the check.
 _PROVE = """\
 own=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)
 [ "$(cat "$own/memory.max")" -le "$1" ] && [ "$(cat "$own/memory.swap.max")" -eq 0 ] &&
 [ "$(cat "$own/pids.max")" -le "$2" ] || exit 1
+twice() { [ "$1" = max ] || [ "$1" -ge $(($2 * 2)) ]; }
+while own=${own%/*}; [ "$own" != /sys/fs/cgroup ]; do
+twice "$(cat "$own/memory.max")" "$1" && twice "$(cat "$own/pids.max")" "$2" || exit 1
+done
 """
 _OUTPUT_BYTES = _MIB
 
@@ -135,7 +147,9 @@ class CannotConfineError(Exception):
 class CheckResult:
     """The gateway's own record of one check."""
 
-    #: ``passed``, ``failed``, ``timed_out`` or ``not_started``.
+    #: ``passed``, ``failed``, ``timed_out`` or ``not_started``. ``passed`` means that
+    #: the command itself ended with 0, and no more: one that ignores what became of the
+    #: programs it started, killed for their memory for instance, passes as well.
     state: str
     #: ``None`` when it was stopped as a whole: at the time limit, or (``failed``) for
     #: the disk or the memory it took. The last line of ``output`` says so then.
@@ -166,8 +180,8 @@ class BoundedBubblewrap(BubblewrapBackend):
         unit = f"agentos-check-{secrets.token_hex(8)}.scope"
         scope = [
             shutil.which("systemd-run") or "systemd-run",
-            *("--user", "--scope", "--quiet", "--collect", f"--unit={unit}"),
-            "--description=AgentOS check",
+            *("--user", "--scope", "--quiet", "--collect", f"--slice={_SLICE}"),
+            *(f"--unit={unit}", "--description=AgentOS check"),
             *(f"--property={bound}" for bound in bounds),
             # What systemd-run has to know about the session goes no further.
             *("--", "env", "-i", f"PATH={_PATH}", "sh", "-s", memory, tasks),
@@ -176,6 +190,8 @@ class BoundedBubblewrap(BubblewrapBackend):
         binary = shutil.which(self._binary) or self._binary
         command = shlex.join(build_bwrap_argv(request, binary=binary))
         script = os.fsencode(f"{_PROVE}exec {command} </dev/null\n")
+        if b"\0" in script:
+            raise ValueError("no argument can hold a NUL")
         session = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
         environment = {name: os.environ[name] for name in session if name in os.environ}
         environment["PATH"] = _PATH
@@ -219,11 +235,10 @@ class BoundedBubblewrap(BubblewrapBackend):
         return SandboxResult(
             returncode=code,
             stdout=collected.stdout.text_with_marker(),
-            stderr=collected.stderr_with_notes(),
+            stderr=collected.stderr.text(),
             wall_time_s=time.monotonic() - started,
             backend_used=self.name,
-            truncated_stdout=collected.stdout.truncated,
-            truncated_stderr=collected.stderr.truncated,
+            truncated_stdout=collected.stdout.truncated or collected.incomplete,
             timed_out=collected.timed_out,
             backend_notes=(note,) if note else (),
         )
@@ -254,12 +269,37 @@ def _reserve(free: Sequence[int]) -> list[int]:
     return [min(most, left // 2) for most, left in zip(KEEP_FREE, free, strict=True)]
 
 
-def _memory_mib() -> int:
-    """The memory bound of a check that starts now."""
+def _bounds() -> tuple[int, int]:
+    """MiB of memory and number of tasks for a check that starts now.
+
+    At most half of what is left, on the machine and in every cgroup above its scope.
+    """
     with open("/proc/meminfo", encoding="ascii") as file:
         lines = dict(line.split(":", 1) for line in file)
-    available = int(lines["MemAvailable"].split()[0]) // 1024
-    return min(MEMORY_MIB, available // 2)
+    memory, tasks = [int(lines["MemAvailable"].split()[0]) * 1024], [sys.maxsize]
+    user = os.getuid()
+    # Where systemd has them. A bound that is somewhere else is found by _PROVE.
+    session = _CGROUPS / "user.slice" / f"user-{user}.slice" / f"user@{user}.service"
+    for group in (session / _SLICE, *(session / _SLICE).parents[:3]):
+        memory.append(_left(group, "memory"))
+        tasks.append(_left(group, "pids"))
+    return min(MEMORY_MIB, max(0, min(memory)) // 2 // _MIB), min(TASKS, max(0, min(tasks)) // 2)
+
+
+def _left(group: Path, what: str) -> int:
+    """How much of *what* the cgroup *group* and all in it may still take."""
+    try:
+        most = (group / f"{what}.max").read_text(encoding="ascii").strip()
+        if most == "max":
+            return sys.maxsize
+        used = int((group / f"{what}.current").read_text(encoding="ascii"))
+        if what == "memory":  # the kernel gives up cached files before it ends anything
+            about = (group / "memory.stat").read_text(encoding="ascii").splitlines()
+            kinds = dict(line.split() for line in about)
+            used -= int(kinds["active_file"]) + int(kinds["inactive_file"])
+        return int(most) - used
+    except OSError:  # no such cgroup, or no bounds in it
+        return sys.maxsize
 
 
 def read_path_allowed(path: str, private: Sequence[Path], *, home: Path | None = None) -> bool:
@@ -357,7 +397,10 @@ class CheckRunner:
         if not await self._probe(folder):
             raise CannotConfineError
         result = await self._confined(folder, (*_WRAPPER, *self._command), self._timeout_s)
-        output, cut = _kept("\n".join((result.stdout + result.stderr, *result.backend_notes)))
+        # The command's own error output is in ``stdout``; the rest is about the setup.
+        broken = bool(result.stderr) and result.returncode > 0
+        said = result.stdout or (_SETUP_NOTE if broken else "")
+        output, cut = _kept("\n".join((said, *result.backend_notes)))
         code = result.returncode
         if result.backend_notes:
             state = FAILED
@@ -372,7 +415,7 @@ class CheckRunner:
             exit_code=None if result.timed_out or result.backend_notes else code,
             duration_ms=round(result.wall_time_s * 1000),
             output=output,
-            output_cut=cut or result.truncated_stdout or result.truncated_stderr,
+            output_cut=cut or result.truncated_stdout,
         )
 
     async def _probe(self, folder: Path) -> bool:
@@ -391,7 +434,7 @@ class CheckRunner:
         try:
             request = await asyncio.to_thread(self._request, folder, tuple(argv), wall_s)
             return await self._backend.run(request)
-        except (SandboxBackendError, OSError):
+        except (SandboxBackendError, OSError, ValueError):
             raise CannotConfineError from None
 
     def _request(self, folder: Path, argv: tuple[str, ...], wall_s: float) -> SandboxRequest:
@@ -410,6 +453,7 @@ class CheckRunner:
             if target is None:
                 raise CannotConfineError
             mounts.append(MountSpec(host_path=target, sandbox_path=Path(path), mode="ro"))
+        memory, tasks = _bounds()
         return SandboxRequest(
             argv=(*_file_limit(), *argv),
             cwd=folder,
@@ -420,7 +464,7 @@ class CheckRunner:
                 mounts=tuple(mounts),
                 workspace_rw=True,
                 tmp_writable=True,
-                limits=ResourceLimits(memory_mb=_memory_mib(), pids=TASKS, wall_timeout_s=wall_s),
+                limits=ResourceLimits(memory_mb=memory, pids=tasks, wall_timeout_s=wall_s),
                 env_allowlist=("PATH", "HOME", "LANG", "TERM"),
                 require_approval=False,
                 description="check of a change",
