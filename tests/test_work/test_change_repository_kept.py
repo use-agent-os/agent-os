@@ -67,7 +67,8 @@ async def test_git_is_asked_what_is_there_and_not_its_files(
     assert await repository.kept() == [work_ref("t1", 2)]
     assert not await repository.holds(two, "9" * 40)
     tree = git("rev-parse", f"{two}^{{tree}}", cwd=repository.git_dir).decode().strip()
-    for no_commit in (tree, "main", "", f"{two}\n"):
+    # The last one leads to a commit. It is a name, and those can be moved.
+    for no_commit in (tree, "main", "", f"{two}\n", work_ref("t1", 2)):
         assert not await repository.holds(no_commit)
 
 
