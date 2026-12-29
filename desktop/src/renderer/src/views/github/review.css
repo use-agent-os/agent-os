@@ -3,23 +3,25 @@
 
    Laid out by the width of its own column, as the page is: the list of files stands
    beside the lines from 860 px on, above them below that. Lines wrap; nothing scrolls
-   sideways.
+   sideways. The confirmation is drawn outside of the page, so what it shares with it
+   (.ghr-facts, .ghr-warning) is not scoped to .ghr.
 
    Vocabulary
      .ghr             the page
      .ghr-standing    where the change stands, when there is more to say than "it waits"
-     .ghr-section     plan, check, files, texts, where to decide
+     .ghr-section     plan, check, files, texts, decision
      .ghr-facts       names and values
      .ghr-quote       somebody else's words: a bar and a tint over their whole length
      .ghr-split       list of files | their lines
      .ghr-line        one line: numbers, sign, text
-     .ghr-warning     what to look at twice */
+     .ghr-warning     what to look at twice
+     .ghr-actions     the decisions */
 
 .ghr {
   max-width: 1280px;
 }
 /* Every character as it is: `!=` is not one sign when somebody decides on it. */
-.ghr :is(code, pre),
+:is(.ghr, .ghv-alert) :is(code, pre),
 .ghr-lines,
 .ghr-path {
   font-variant-ligatures: none;
@@ -481,11 +483,74 @@ main:has(.ghr-standing[data-newer-there]) {
   border-radius: var(--radius-surface);
   background: var(--surface);
 }
+.ghr-section[data-area='decide'] > .ghv-locked {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.ghr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+/* What throws the work away stands away from what publishes it. */
+.ghr-actions > [data-decide='discard'] {
+  margin-left: auto;
+}
+
+/* ── The confirmation ─────────────────────────────────────────────────────── */
+
+/* A whole commit fits on one line. */
+.ghv-alert:has(.ghr-facts) {
+  width: 520px;
+}
+.ghv-alert .ghr-facts {
+  align-self: stretch;
+  color: var(--foreground);
+}
+.ghv-alert .ghr-facts dt {
+  flex-basis: 84px;
+}
+.ghv-alert .ghr-facts code {
+  font-size: 11.5px;
+}
+.ghv-alert__body strong {
+  font-weight: 600;
+  color: var(--foreground);
+}
+.ghr-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.ghr-ask > label {
+  font-weight: 500;
+}
+.ghr-ask > .mac-textarea {
+  height: auto;
+  min-height: 96px;
+  padding: 6px 8px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
 /* ── A narrow column, last: it overrides what stands above ────────────────── */
 
 @container ghv (max-width: 460px) {
   .ghr-facts dt {
     flex-basis: 100%;
+  }
+  .ghr-actions {
+    flex-direction: column;
+  }
+  .ghr-actions > .mac-button {
+    height: auto;
+    min-height: 28px;
+    white-space: normal;
+  }
+  .ghr-actions > [data-decide='discard'] {
+    margin: 16px 0 0;
   }
   .ghr-section[data-area='decide'] {
     padding-inline: 12px;

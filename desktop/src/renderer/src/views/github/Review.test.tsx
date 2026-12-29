@@ -203,23 +203,21 @@ describe('where it stands', () => {
     expect(page()!.textContent).not.toMatch(/undefined|null/)
   })
 
-  it('offers no decision, and names the place for one', async () => {
+  it('has a place for a decision only on a version that waits', async () => {
     const decide = async (version: WorkChange, stage?: 'queued') => {
       const { view } = await openChange([version], {
         prepare: (work) => stage && move(work.asked, stage),
       })
-      const text = area('decide')?.textContent ?? null
-      expect(screen.queryByRole('button', { name: /approve|discard|ask for|decision/i })).toBeNull()
+      const there = !!area('decide')
       view.unmount()
-      return text
+      return there
     }
-    const where = expect.stringContaining('the GitHub page of the web console')
-    expect(await decide(change())).toEqual(where)
+    expect(await decide(change())).toBe(true)
     // The ticket waits, so another version can be asked for.
-    expect(await decide(over('failed', none))).toEqual(where)
-    expect(await decide(over('failed', none), 'queued')).toBeNull()
+    expect(await decide(over('failed', none))).toBe(true)
+    expect(await decide(over('failed', none), 'queued')).toBe(false)
     for (const state of ['writing', 'approved', 'published', 'discarded'] as const)
-      expect(await decide(over(state)), state).toBeNull()
+      expect(await decide(over(state)), state).toBe(false)
   })
 
   it('promises nothing while changes are held, and says what to do', async () => {
@@ -252,7 +250,7 @@ describe('another version', () => {
     // Nobody knows by now whether something of it is public, and it is not up for a decision.
     expect(area('plan')!.querySelector('[data-public]')).toBeNull()
     expect(area('plan')).toHaveTextContent('Where it goes')
-    expect(area('decide')).toBeNull()
+    expect(area('decide')).toHaveTextContent('off, as another version took the place')
     const scrolled = vi.fn()
     document.querySelector('main')!.scrollTo = scrolled
     await userEvent.click(show)
@@ -339,7 +337,7 @@ describe('the gateway', () => {
     await hello(rpc)
     await act(async () => void (await vi.advanceTimersByTimeAsync(10_500)))
     const strip = screen.getByRole('alert')
-    expect(strip).toHaveTextContent('What is shown is from before.')
+    expect(strip).toHaveTextContent('nothing can be decided yet.')
     expect(strip).not.toHaveTextContent('ticket')
     rpc.handle('work.status', real)
     await act(async () => within(strip).getByRole('button', { name: 'Try again' }).click())
@@ -527,10 +525,14 @@ it('is read from top to bottom with the keyboard alone', async () => {
   }
   expect(seen).toEqual([
     'Back to the ticket',
+    'Go to your decision',
     'acme/site',
     'Thread #7 on GitHub',
     'Output',
     expect.stringContaining('README.md'),
+    'Approve and open draft pull request',
+    'Ask for changes',
+    'Discard',
   ])
   // A press on a head that is not a link changes nothing.
   fireEvent.click(heading())

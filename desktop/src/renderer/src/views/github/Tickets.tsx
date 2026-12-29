@@ -70,7 +70,7 @@ function ReviewLink({ ticket, thread }: { ticket: WorkTicket; thread: string }) 
 function Stop({ ticket, context }: { ticket: WorkTicket; context: RowContext }) {
   const reason = useId()
   if (ticket.endedAt != null) return null
-  if (context.unproved) return <Locked />
+  if (context.unproved) return <Locked to="stop" />
   const { stale, checking } = context
   return (
     <div className="ghv-stop">

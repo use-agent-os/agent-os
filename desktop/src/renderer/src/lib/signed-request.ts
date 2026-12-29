@@ -114,6 +114,7 @@ function promptKey(method: string, params: Record<string, unknown>): string | nu
   if (str(params.mandateId)) return `mandate:${str(params.mandateId)}`
   if (str(params.triggerId)) return `trigger:${str(params.triggerId)}`
   if (str(params.bracketId)) return `bracket:${str(params.bracketId)}`
+  if (str(params.ticketId)) return `ticket:${str(params.ticketId)}`
   if (method === 'wallet.exportBatch') return 'wallet:batch'
   if (str(params.address)) return `wallet:${str(params.address).toLowerCase()}`
   return null

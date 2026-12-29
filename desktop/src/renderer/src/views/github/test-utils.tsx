@@ -25,7 +25,10 @@ import { GitHubView } from './GitHubView'
 import { useGitHubGateway, useGitHubSync } from './use-github-sync'
 
 export const METHODS = ['work.status', 'work.tickets', 'work.events', 'work.stop']
-export const CHANGE_METHODS = [...METHODS, 'work.change.get', 'work.change.diff']
+export const CHANGE_METHODS = [
+  ...METHODS,
+  ...['get', 'diff', 'approve', 'revise', 'discard'].map((name) => `work.change.${name}`),
+]
 
 export class GatewayRpc extends FakeRpc {
   override methods: string[] | null = METHODS

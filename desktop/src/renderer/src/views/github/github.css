@@ -17,7 +17,7 @@
      .ghv-ticket      one ticket: .ghv-row, and .ghv-detail while it is open
      .ghv-decision    one comment and what was decided on it
      .ghv-setup       the steps while GitHub work is off
-     .ghv-alert       the confirmation of a stop
+     .ghv-alert       a confirmation (`Alert.tsx`)
      .gr-mark .gr-row  marks and lines of the shared `@/lib/github/marks`
    The strips, chips and segments are the app's own (views/workspace/parts.tsx). */
 
@@ -746,7 +746,7 @@
   color: var(--primary);
 }
 
-/* ── The confirmation of a stop ───────────────────────────────────────────── */
+/* ── A confirmation ───────────────────────────────────────────────────────── */
 
 .ghv-alert__overlay {
   position: fixed;

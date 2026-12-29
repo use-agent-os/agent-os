@@ -331,7 +331,7 @@ finish, then press **Reconnect**.
 The app does not list these tickets under **Needs you** in the toolbar yet, and it
 does not notify you about them.
 
-### Reading a change
+### Reviewing a change
 
 **Not available yet:** this release makes no change of the code (see
 [GitHub work](github-work.md#changing-code-not-available-yet)), so no ticket has one
@@ -352,6 +352,7 @@ page, in this order:
    the rules agents follow. If fewer or more lines came than it counted, the file says
    so.
 4. **Texts for GitHub**: every text that would become public, word for word.
+5. **Your decision**, last. **Go to your decision** at the top leads there.
 
 Titles, names, lines, output and texts are plain text here too, each drawn inside its
 own line and set apart as a quote.
@@ -361,8 +362,29 @@ version**. The page keeps what it read while the app is not connected, and does 
 then what is public. A change belongs to one gateway: when the app goes to another one,
 the page goes back to that gateway's tickets.
 
-The app only shows a change. To decide on it, open its ticket on the
-[GitHub page of the web console](web-ui.md#reviewing-a-change).
+**Approve and open draft pull request** (or **Approve and update pull request**),
+**Ask for changes** and **Discard** each ask once more. What can be done in which state,
+and what the confirmation warns of, is the same as
+[in the web console](web-ui.md#reviewing-a-change). An approval names the commit and the
+digest of the version on the page, and the confirmation shows both in full. An open
+confirmation belongs to the version it was opened for: once that moved on, it can only
+be closed. A double click never confirms.
+
+- **On a Mac that is paired** with the gateway, an approval is signed. The app then shows
+  a dialog of its own with the change, the commit and the digest, and asks for Touch ID
+  if this Mac has it. **Settings › Security** has no say in that.
+- **On any other gateway** that takes the app for yours, Touch ID is asked for when
+  **Confirm with Touch ID** is on. Publishing cannot be undone, so it counts as
+  high-risk.
+- If that is cancelled, takes too long or fails, nothing is sent, and the confirmation
+  says so. Neither is anything sent if the version, the connection or the gateway
+  changed, or you left the page, while this Mac was asking.
+- If the gateway gives no answer for ten seconds, you can leave. A failure is then told
+  in a message with the number of the thread.
+
+Deciding needs the same proof as **Stop ticket**: the table above holds for both. Where
+the app cannot give it, you can still read the change, and in place of the decision the
+page says why and what to do.
 
 ## Workspace panel
 

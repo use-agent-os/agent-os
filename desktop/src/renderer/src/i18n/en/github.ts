@@ -29,10 +29,13 @@ export const github = {
 
   // A ticket can be read, but this app cannot prove that it is the owner's.
   'github.locked.title': 'This app cannot stop the ticket',
+  'github.locked.title.decide': 'This app cannot decide on the change',
   'github.locked.nothing': 'Nothing was stopped.',
   'github.locked.why': 'The gateway cannot tell this app from an agent’s connection.',
   'github.locked.console':
     'Stop the ticket in the web console. Run this on the gateway’s machine and open the link it prints:',
+  'github.locked.console.decide':
+    'Decide in the web console. Run this on the gateway’s machine and open the link it prints:',
   'github.locked.pair':
     'Or pair this Mac, if the gateway is on another machine and not behind an SSH tunnel.',
   'github.locked.pairGuide': 'How to pair a Mac',
@@ -46,14 +49,18 @@ export const github = {
   'github.check.late': 'The gateway has not answered since the app connected again.',
   'github.check.late.rest': 'What is shown is from before, and no ticket can be stopped yet.',
 
-  'github.check.late.rest.change': 'What is shown is from before.',
+  'github.check.late.rest.change': 'What is shown is from before, and nothing can be decided yet.',
 
   'github.stop.offline':
     'The app is not connected to the gateway. The ticket can be stopped once it is.',
   'github.stop.checking':
     'The app has connected again. The ticket can be stopped once the gateway has answered.',
 
-  // In place of the decision on a change
-  'github.decide.console':
-    'The app only shows a change. To decide on it, open this ticket on the GitHub page of the web console.',
+  // Deciding on a change of the code
+  'github.decide.checking':
+    'The app has connected again. The decisions are off until the gateway has answered.',
+  // What the Touch ID sheet says: "AgentOS is trying to …"
+  'github.approve.reason': 'publish change {attempt} of the GitHub ticket {ticket}',
+  'github.approve.declined': 'It was not confirmed on this Mac, so nothing was sent.',
+  'github.approve.notSent': 'The approval was not sent. {message}',
 } as const
