@@ -81,6 +81,9 @@ export function useSendDecision({
   // Patience is for an answer of the gateway, not for one of the owner.
   const slow = useSlow(busy && !asking)
   const [refusal, setRefusal] = useState<Refusal | null>(null)
+  // A try that ended without an answer may have gone through. No later one takes that
+  // back, so from then on nothing here says that nothing was decided or sent.
+  const [unsure, setUnsure] = useState(false)
   /** Closed while its request was on the way, by hand or with the page around it. */
   const left = useRef<false | 'by hand' | 'taken away'>(false)
   // Without the proof nothing more is sent. What is on its way may still go through, so
@@ -95,7 +98,9 @@ export function useSendDecision({
   let hindrance: string | null = null
   if (!connected) hindrance = t('webGithub.decideOffline')
   else if (held && decision !== 'discard') {
-    hindrance = t('webGithub.decideHeld', { why: held.title, fix: held.fix })
+    hindrance = unsure
+      ? `${t('webGithub.decideHeldShort', { why: held.title })} ${held.fix}`
+      : t('webGithub.decideHeld', { why: held.title, fix: held.fix })
   }
   const stopped = busy ? null : hindrance
 
@@ -165,16 +170,20 @@ export function useSendDecision({
     } catch (error) {
       // On its own it has to say which ticket: the page may be about another one by now.
       const tell = (message: string) => toast.error(`${thread}: ${message}`)
-      if (error instanceof NotSent) {
-        if (!left.current) setRefusal({ text: error.message })
+      const notSent = error instanceof NotSent
+      const said: Refusal = notSent ? { text: error.message } : refusalOf(error)
+      // This one was not taken, which says nothing about the one before it.
+      const refused = unsure && !said.unsure ? { ...said, text: t('webGithub.decideUnsure') } : said
+      if (refused.unsure) setUnsure(true)
+      if (left.current) {
         // Closed by hand before anything was sent, that is what was wanted.
-        else if (left.current === 'taken away') tell(error.message)
-        return
+        if (!notSent || left.current === 'taken away')
+          tell(refused.text || t('webGithub.decideUnproved'))
+      } else {
+        if (refused.unproved) proof.refuse(refused.unproved.via)
+        if (refused.text) setRefusal(refused)
       }
-      const refused = refusalOf(error)
-      if (left.current) tell(refused.text || t('webGithub.decideUnproved'))
-      else if (refused.unproved) proof.refuse(refused.unproved.via)
-      else setRefusal(refused)
+      if (notSent) return
       // Why changes are held is read with the state of GitHub work.
       void queryClient.invalidateQueries({ queryKey: WORK_KEYS.source })
     } finally {
@@ -195,8 +204,10 @@ export function useSendDecision({
     busy,
     asking,
     slow,
-    /** What came of the last try. *unsure* in it: it may have gone through all the same. */
+    /** What came of the last try. */
     refusal,
+    /** One of the tries may have gone through all the same. */
+    unsure,
     /** Nothing of it can be sent any more. */
     ended,
     /** Why it cannot be sent now, though the version is still the one. */

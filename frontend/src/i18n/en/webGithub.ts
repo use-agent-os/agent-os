@@ -655,6 +655,8 @@ export const webGithub = defineNamespace('webGithub', {
   decideNotSigned: 'Nothing was signed, so nothing was sent.',
   decideNotSent:
     'Nothing was sent: the question was closed, replaced or cut off before it was confirmed.',
+  decideUnsure:
+    'This try was not taken. An earlier one was never confirmed and may have gone through: look at the change before you go on.',
   decideUnproved:
     'Nothing was decided: the gateway could not tell this connection from an agent’s.',
   decideSlow: 'Not confirmed yet. You can leave: the page shows where the change stands.',

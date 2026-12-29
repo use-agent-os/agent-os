@@ -117,6 +117,7 @@ export function DecideDialog({
     asking,
     slow,
     refusal,
+    unsure,
     ended,
     stopped,
     length,
@@ -138,10 +139,10 @@ export function DecideDialog({
   /** The button that sends it: its words, now and while it is on the way. */
   let send: { label: string; working: string; danger?: boolean; off?: boolean } | null = null
   let leaving = tShared('webGithub.stopClose')
-  const nothing = refusal?.unsure ? null : <p>{tShared('webGithub.unlockNothing')}</p>
+  const nothing = unsure ? null : <p>{tShared('webGithub.unlockNothing')}</p>
   if (ended) {
     title = tShared('webGithub.overTitle')
-    body = refusal ? null : <p>{tShared('webGithub.overBody')}</p>
+    body = refusal || unsure ? null : <p>{tShared('webGithub.overBody')}</p>
   } else if (commandRuns) {
     title = t('github.busy.title')
     body = (
