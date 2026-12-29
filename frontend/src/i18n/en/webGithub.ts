@@ -661,6 +661,10 @@ export const webGithub = defineNamespace('webGithub', {
     'Run this in your terminal and open the link it prints, or paste the owner secret here. Then press Stop ticket again.',
   stopUnlock: 'Unlock this browser',
 
+  // On Home and in the Inbox
+  waitingChange: 'Change ready for review',
+  waitingGroupHint: 'Each opens where you deal with it.',
+
   // Whole-page states
   unsupportedTitle: 'Not available on this gateway',
   unsupportedBody: 'Update the gateway to answer mentions on GitHub.',

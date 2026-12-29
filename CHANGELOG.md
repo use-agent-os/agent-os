@@ -47,6 +47,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   files in the agent's workspace; search, history and diffs are not covered
   yet, and nothing on GitHub can change a setting or approve anything. See
   [`docs/github-work.md`](docs/github-work.md).
+- **GitHub tickets that need you, on Home and in the Inbox.** A ticket whose run or
+  reply failed was only listed on the GitHub page, while Home could say "All clear".
+  See [`docs/web-ui.md`](docs/web-ui.md#attention-inbox).
 - **A GitHub page in the web console.** It shows the tickets that need you
   first, with the next step; whether GitHub is being read, and when it is not,
   what to fix and how the fix takes effect; every ticket with its comments; and

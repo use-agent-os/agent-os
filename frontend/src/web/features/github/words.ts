@@ -1,5 +1,6 @@
 import { t, type MessageKey } from '@/i18n'
 import '@/i18n/en/webGithub'
+import { hasReadyChange } from '@/lib/attention-inbox'
 import type { ActivityState } from '@/views/activity/StatusGlyph'
 import type { WorkEvent, WorkTicket } from '@/lib/protocol/work.generated'
 import type { WorkChange, WorkChangeChecks } from '@/lib/protocol/work_change.generated'
@@ -258,6 +259,8 @@ export const STAGE_WORDS: Record<WorkTicket['stage'], MessageKey> = {
 /** Why a ticket is where it is, the next step in a few words, and in full. */
 interface TicketWord {
   why: MessageKey
+  /** The run, its change or its reply came to nothing: a failure, not a question to the owner. */
+  failed?: true
   do?: MessageKey
   next: MessageKey
 }
@@ -268,15 +271,27 @@ interface TicketWord {
  * error or a hold word instead: `replyTrouble`.
  */
 export const TICKET_WORDS: Record<string, TicketWord> = {
-  timed_out: { why: 'webGithub.whyTimedOut', do: 'webGithub.doAsk', next: 'webGithub.nextSession' },
+  timed_out: {
+    why: 'webGithub.whyTimedOut',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextSession',
+  },
   run_failed: {
     why: 'webGithub.whyRunFailed',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextRunFailed',
   },
-  no_answer: { why: 'webGithub.whyNoAnswer', do: 'webGithub.doAsk', next: 'webGithub.nextSession' },
+  no_answer: {
+    why: 'webGithub.whyNoAnswer',
+    failed: true,
+    do: 'webGithub.doAsk',
+    next: 'webGithub.nextSession',
+  },
   interrupted: {
     why: 'webGithub.whyInterrupted',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextInterrupted',
   },
@@ -287,32 +302,38 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
   },
   reply_not_sent: {
     why: 'webGithub.whyReplyNotSent',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextSession',
   },
   // The same end, when the gateway stopped before it could note it.
   delivery_timeout: {
     why: 'webGithub.whyReplyNotSent',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextSession',
   },
   reply_thread_locked: {
     why: 'webGithub.whyReplyThreadLocked',
+    failed: true,
     do: 'webGithub.doUnlockThread',
     next: 'webGithub.nextLocked',
   },
   reply_not_found: {
     why: 'webGithub.whyReplyNotFound',
+    failed: true,
     do: 'webGithub.doStopGone',
     next: 'webGithub.nextAsk',
   },
   reply_rejected: {
     why: 'webGithub.whyReplyRejected',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextSession',
   },
   reply_thread_moved: {
     why: 'webGithub.whyReplyThreadMoved',
+    failed: true,
     do: 'webGithub.doStopMoved',
     next: 'webGithub.nextMoved',
   },
@@ -329,86 +350,122 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
   },
   no_change: {
     why: 'webGithub.whyNoChange',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextChangeFailed',
   },
   change_too_large: {
     why: 'webGithub.whyChangeTooLarge',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextChangeFailed',
   },
   change_not_reviewable: {
     why: 'webGithub.whyChangeNotReviewable',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextChangeFailed',
   },
   repository_too_large: {
     why: 'webGithub.whyRepositoryTooLarge',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextChangeFailed',
   },
   fetch_failed: {
     why: 'webGithub.whyFetchFailed',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextChangeFailed',
   },
   change_has_link: {
     why: 'webGithub.whyHasLink',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextHasLink',
   },
   change_has_submodule: {
     why: 'webGithub.whyHasSubmodule',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextHasSubmodule',
   },
   change_has_repository: {
     why: 'webGithub.whyHasRepository',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextHasRepository',
   },
   change_has_special_file: {
     why: 'webGithub.whyHasSpecialFile',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextHasSpecialFile',
   },
   change_has_binary: {
     why: 'webGithub.whyHasBinary',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextHasBinary',
   },
   change_has_lfs_pointer: {
     why: 'webGithub.whyHasLfsPointer',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextHasLfsPointer',
   },
   change_has_forbidden_name: {
     why: 'webGithub.whyHasForbiddenName',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextHasForbiddenName',
   },
   change_path_too_long: {
     why: 'webGithub.whyPathTooLong',
+    failed: true,
     do: 'webGithub.doAsk',
     next: 'webGithub.nextPathTooLong',
   },
   change_check_not_confined: {
     why: 'webGithub.whyNotConfined',
+    failed: true,
     do: 'webGithub.doCheckConfined',
     next: 'webGithub.nextNotConfined',
   },
   change_commit_gone: {
     why: 'webGithub.whyCommitGone',
+    failed: true,
     do: 'webGithub.doStartOver',
     next: 'webGithub.nextCommitGone',
   },
-  publish_branch_moved: { why: 'webGithub.whyBranchMoved', next: 'webGithub.nextNotPublished' },
-  publish_pull_closed: { why: 'webGithub.whyPullClosed', next: 'webGithub.nextNotPublished' },
-  publish_fork_refused: { why: 'webGithub.whyForkRefused', next: 'webGithub.nextNotPublished' },
-  publish_refused: { why: 'webGithub.whyPublishRefused', next: 'webGithub.nextNotPublished' },
-  publish_not_done: { why: 'webGithub.whyPublishNotDone', next: 'webGithub.nextNotPublished' },
+  publish_branch_moved: {
+    why: 'webGithub.whyBranchMoved',
+    failed: true,
+    next: 'webGithub.nextNotPublished',
+  },
+  publish_pull_closed: {
+    why: 'webGithub.whyPullClosed',
+    failed: true,
+    next: 'webGithub.nextNotPublished',
+  },
+  publish_fork_refused: {
+    why: 'webGithub.whyForkRefused',
+    failed: true,
+    next: 'webGithub.nextNotPublished',
+  },
+  publish_refused: {
+    why: 'webGithub.whyPublishRefused',
+    failed: true,
+    next: 'webGithub.nextNotPublished',
+  },
+  publish_not_done: {
+    why: 'webGithub.whyPublishNotDone',
+    failed: true,
+    next: 'webGithub.nextNotPublished',
+  },
   publish_not_as_approved: {
     why: 'webGithub.whyNotAsApproved',
+    failed: true,
     next: 'webGithub.nextNotAsApproved',
   },
   // These never wait for the owner: two are over, two go on by themselves.
@@ -574,6 +631,24 @@ export function ticketWhy(reason: string | null | undefined): TicketNote {
     todo: null,
     next: t('webGithub.nextSession'),
   }
+}
+
+/**
+ * Why a ticket waits for the owner, in one line of a list with other things that wait. A
+ * change that is ready comes first, also when an earlier approval of it came to nothing.
+ */
+export function waitingText(ticket: WorkTicket): string {
+  const { stageReason } = ticket
+  const { why } = ticketWhy(stageReason)
+  if (!hasReadyChange(ticket)) return why
+  const ready = t('webGithub.waitingChange')
+  return stageReason && stageReason !== 'change_ready' ? `${ready} · ${why}` : ready
+}
+
+/** The glyph for it: a change to review waits for the owner also where publishing it failed. */
+export function waitingGlyph(ticket: WorkTicket): 'needs_you' | 'failed' {
+  if (hasReadyChange(ticket)) return 'needs_you'
+  return entry(TICKET_WORDS, ticket.stageReason)?.failed ? 'failed' : 'needs_you'
 }
 
 export function decisionText(decision: string): string {
