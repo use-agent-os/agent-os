@@ -486,7 +486,7 @@ describe('Home and the GitHub tickets that need the owner', () => {
     expect(reads()).toBe(3)
   }, 15_000)
 
-  it('reads only when tickets or changes are named, or nothing is, and never on a clock', async () => {
+  it('reads only when tickets or changes are named, or nothing is', async () => {
     gateway(READY)
     open()
     await up()
@@ -498,14 +498,25 @@ describe('Home and the GitHub tickets that need the owner', () => {
     await changed('tickets')
     await changed()
     await waitFor(() => expect(reads()).toBe(4))
-    vi.useFakeTimers()
+  }, 15_000)
+
+  it('never reads on a clock', async () => {
+    // From before the page opens, so that every timer it starts is on this clock.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
+      gateway(READY)
+      open()
+      await up()
+      await row(/^#7 /)
+      const polled = rpc.callsTo('status').length
       await act(async () => vi.advanceTimersByTimeAsync(10 * 60_000))
+      // The clock did run: Home reads its figures again on it.
+      expect(rpc.callsTo('status').length).toBeGreaterThan(polled + 5)
+      expect(reads()).toBe(1)
     } finally {
       vi.useRealTimers()
     }
-    expect(reads()).toBe(4)
-  }, 15_000)
+  }, 20_000)
 
   it('reads once more for what changed while a read was on its way', async () => {
     const read = later()
