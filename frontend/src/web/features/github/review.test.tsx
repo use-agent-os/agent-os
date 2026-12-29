@@ -710,8 +710,11 @@ describe('a version that is not there to be decided on', () => {
     )
     expect(area('files')).toHaveTextContent('deleted after 30 days')
     expect(within(area('files')).queryByRole('button', { name: /try again|retry/i })).toBeNull()
-    // The rest of the version stays: what it was, and what was said about it.
+    // Nothing else goes with the lines: the files, the summary's text, the check, the note.
     expect(within(area('files')).getByRole('button', { name: /README\.md/ })).toBeVisible()
+    expect(area('check')).toHaveTextContent('Passed')
+    expect(area('texts')).toHaveTextContent('Requested in #7. The README names the port now.')
+    expect(area('plan')).toHaveTextContent(COMMIT)
   })
 
   it('says before a discard how long the lines stay', async () => {

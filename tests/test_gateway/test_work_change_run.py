@@ -453,7 +453,10 @@ async def test_after_a_discard_only_its_lines_are_left_and_those_for_thirty_days
     gateway.hub.tick(change.KEEP_LINES_DAYS * DAY_S - 3601)  # settle() took an hour
     await gateway.service.run_waiting()
     assert "+LISTEN_PORT = 8080" in (await _owner("work.change.diff", lines))["text"]
-    gateway.hub.tick(1)
+    gateway.hub.tick(DAY_S)
+    await gateway.service.run_waiting()
+    assert (await _owner("work.change.diff", lines))["text"]  # our clock alone says so
+    await _somebody_writes(gateway)
     # From now on it says so, whether anything was deleted yet or not.
     assert len(gateway.refs()) == 2
     for _ in range(2):
@@ -469,6 +472,50 @@ async def test_after_a_discard_only_its_lines_are_left_and_those_for_thirty_days
 
 
 DAY_S = 24 * 60 * 60
+
+
+async def _somebody_writes(gateway: ChangeGateway) -> None:
+    """Something no run is needed for. It has GitHub's date."""
+    gateway.hub.say(90, ALICE, "thanks")
+    await gateway.service.poll_once()
+
+
+@pytest.mark.parametrize("deletes", [True, False], ids=["deleted", "nothing deleted"])
+@pytest.mark.parametrize("before", ["superseded", "discarded"])
+async def test_a_request_after_a_long_time_starts_where_it_would_have(
+    gateway: ChangeGateway, before: str, deletes: bool
+) -> None:
+    """A month after the last version was over, and with its objects deleted or not."""
+    await gateway.ask()
+    await gateway.settle()
+    if before == "superseded":
+        gateway.model.script = ["I looked at it again and it is good as it is, so I left it."]
+        await _revise(gateway, 1)
+    else:
+        await _discard(gateway, 1)
+    if not deletes:
+
+        async def _nothing(*_ref: str) -> None:
+            return None
+
+        gateway.runs.repository.drop = gateway.runs.repository.prune = _nothing
+    base = git("rev-parse", "main", cwd=gateway.place.upstream).decode().strip()
+    newer = gateway.place.commit({"src/other.py": "MOVED = True\n"}, "somebody else's work")
+    gateway.hub.tick((change.KEEP_LINES_DAYS + 1) * DAY_S)
+    await _somebody_writes(gateway)
+    await gateway.service.run_waiting()
+    assert (gateway.refs() == []) is (deletes and before == "discarded")
+
+    more = ("write_file", {"path": "src/more.py", "content": "MORE = 1\n"})
+    gateway.model.script = [more, "I added src/more.py, which the issue asks for now."]
+    await gateway.ask("@helper-bot change: and one more")
+    await gateway.settle()
+    row = await gateway.change()
+    assert (row["state"], row["state_reason"]) == ("ready", None)
+    files = {file["path"] for file in json.loads(row["files_json"])}
+    carried = {"src/port.py"} if before == "superseded" else set()
+    assert files == {"src/more.py"} | carried
+    assert row["base_sha"] == (base if before == "superseded" else newer)
 
 
 def _objects(gateway: ChangeGateway) -> set[str]:
@@ -1327,6 +1374,7 @@ async def test_a_decision_while_it_is_cleared_up_is_not_lost(gateway: ChangeGate
         kept, store.kept = await real(**when), real
         await _owner("work.change.discard", {"ticketId": ticket["ticket_id"], "attempt": 1})
         gateway.hub.tick(change.KEEP_LINES_DAYS * DAY_S)
+        await _somebody_writes(gateway)
         return kept
 
     store.kept = _discarded_meanwhile
@@ -1399,6 +1447,7 @@ async def test_a_gateway_that_was_cut_off_before_the_deletion_makes_up_for_it(
     before = _objects(gateway)
     await _discard(gateway, 1)
     hub.tick(change.KEEP_LINES_DAYS * DAY_S)
+    await _somebody_writes(gateway)
 
     async def _dies() -> None:
         raise asyncio.CancelledError

@@ -264,6 +264,15 @@ async def test_questions_have_their_turn_in_order_while_changes_are_held(desk: D
     assert turns == ["t1", "t2"]
 
 
+async def test_a_change_with_a_question_beside_it_waits_like_any_change(desk: Desk) -> None:
+    """Changes are not held, so its run is one for the change, which takes long."""
+    await desk.say()
+    await desk.say(WHERE)
+    await desk.say(WHERE, number=8, now=11)
+    waiting = await desk.store.next_queued("acme/site", changes_held=False)
+    assert waiting["ticket_id"] == "t2"
+
+
 @pytest.mark.parametrize("fails", ["the run", "the reply"])
 async def test_an_answer_that_failed_is_told_although_a_change_waits(
     desk: Desk, fails: str
@@ -945,8 +954,12 @@ async def test_a_change_that_cannot_be_published_needs_a_new_approval(
 KEEP = KEEP_LINES_DAYS * DAY_MS
 
 
-async def _kept(desk: Desk, now: int) -> list[int]:
-    """The versions kept at *now*, of the one ticket there is, by both of its questions."""
+async def _kept(desk: Desk, now: int, *, github: int | None = None) -> list[int]:
+    """The versions kept at *now*, of the one ticket there is, by both of its questions.
+
+    By GitHub's clock it is the same time, or *github*.
+    """
+    await desk.say("thanks", number=99, created_at_ms=now if github is None else github)
     versions = sorted(attempt for _ticket, attempt in await desk.changes.kept(now_ms=now))
     for attempt in range(1, 9):
         kept = await desk.changes.lines_kept("t1", attempt, now_ms=now)
@@ -967,11 +980,26 @@ async def test_a_discarded_version_is_kept_for_thirty_days(desk: Desk) -> None:
     assert await _kept(desk, 60 + KEEP) == []
 
 
-async def test_a_version_that_may_be_public_is_kept_after_a_discard(desk: Desk) -> None:
-    """It was approved, and nobody heard whether it was pushed."""
-    await desk.to("approved")
-    assert await desk.store.stop("t1", by="owner", now_ms=70)
-    assert (await desk.stands())[-1] == "discarded"
+async def test_a_clock_that_is_ahead_lets_nothing_go_by_itself(desk: Desk) -> None:
+    """GitHub's date on what somebody wrote has to say so too, whoever wrote it."""
+    await desk.to("discarded")
+    assert await _kept(desk, 99 * KEEP, github=60 + KEEP - 1) == [1]
+    async with desk.storage.transaction() as conn:
+        note = "UPDATE work_events SET source = 'owner', created_at_ms = ?"
+        await conn.execute(note, (99 * KEEP,))
+    assert await _kept(desk, 99 * KEEP, github=70) == [1]  # the owner's notes have our date
+    assert await _kept(desk, 99 * KEEP, github=60 + KEEP) == []
+    # An old comment that comes in late does not turn that back, nor does a clock set right.
+    assert await _kept(desk, 99 * KEEP, github=80) == []
+    assert await _kept(desk, 61) == [1]
+
+
+@pytest.mark.parametrize("known", ["approved_at_ms", "pushed_at_ms"])
+async def test_a_version_that_may_be_public_is_kept_after_a_discard(desk: Desk, known: str) -> None:
+    """Either is enough: a push nobody heard of leaves the approval alone on record."""
+    await desk.to("discarded")
+    async with desk.storage.transaction() as conn:
+        await conn.execute(f"UPDATE work_changes SET {known} = 50")
     assert await _kept(desk, 99 * KEEP) == [1]
 
 

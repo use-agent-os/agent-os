@@ -62,22 +62,29 @@ _WAITING_QUESTION = f"{_WAITING} AND NOT {ASKS_FOR_CHANGE}"
 CHANGE_WAITS = f"EXISTS ({_WAITING_CHANGE.replace('?', 'work_tickets.ticket_id')})"
 QUESTION_WAITS = f"EXISTS ({_WAITING_QUESTION.replace('?', 'work_tickets.ticket_id')})"
 
-#: Whether the commit of a version has to stay, and with it its changed lines, at ``?``
-#: less the time they are kept. The one that is being written has a commit before its row
-#: names it. ``updated_at_ms`` of one that was discarded or replaced is when it was: only
-#: an approval lets anything be written there afterwards.
+#: ``?``, but no later than GitHub's own clock was seen to be, by the comments that came in
+#: last. A gateway whose clock is ahead would else delete everything at once. Nothing piles
+#: up for it either: a version is written because somebody commented.
+_SURELY = (
+    "MIN(?, COALESCE((SELECT MAX(created_at_ms) FROM (SELECT created_at_ms FROM work_events "
+    "WHERE source = 'github' ORDER BY rowid DESC LIMIT 100)), 0))"
+)
+#: Whether the commit of a version has to stay at ``?``, and with it its changed lines. The
+#: one that is being written has a commit before its row names it. ``updated_at_ms`` of one
+#: that was discarded or replaced is when it was: only an approval lets anything be written
+#: there afterwards.
 _KEPT = (
     "(c.state = 'writing' OR (c.commit_sha IS NOT NULL AND ("
     "c.state NOT IN ('discarded', 'superseded') "
-    "OR c.approved_at_ms IS NOT NULL OR c.pushed_at_ms IS NOT NULL OR c.updated_at_ms > ? "
+    "OR c.approved_at_ms IS NOT NULL OR c.pushed_at_ms IS NOT NULL "
+    f"OR c.updated_at_ms + {KEEP_LINES_DAYS * 24 * 60 * 60 * 1000} > {_SURELY} "
     # The start of the next version, as start_point() has it, or of the one that is live.
     "OR (c.state = 'superseded' AND EXISTS (SELECT 1 FROM work_tickets AS t "
     "WHERE t.ticket_id = c.ticket_id AND t.ended_at_ms IS NULL) "
     "AND NOT EXISTS (SELECT 1 FROM work_changes AS n WHERE n.ticket_id = c.ticket_id "
-    "AND n.attempt > c.attempt AND (n.state = 'discarded' OR (n.commit_sha IS NOT NULL "
-    "AND n.state NOT IN ('ready', 'approved'))))))))"
+    "AND n.attempt > c.attempt AND n.commit_sha IS NOT NULL "
+    "AND n.state NOT IN ('ready', 'approved'))))))"
 )
-_KEEP_LINES_MS = KEEP_LINES_DAYS * 24 * 60 * 60 * 1000
 
 
 class ChangeRefusedError(Exception):
@@ -246,11 +253,12 @@ class ChangeStore:
 
         All that were finished, but for those that were discarded or replaced
         :data:`KEEP_LINES_DAYS` ago. Of these stays what was approved once, as it may
-        be public, and what a version starts from that is live or still to come.
+        be public although no push is on record, and what a version starts from that is
+        live or still to come: :meth:`start_point`, for as long as the ticket is open.
         """
         rows = await self._rows(
             f"SELECT c.ticket_id, c.attempt FROM work_changes AS c WHERE {_KEPT}",
-            (now_ms - _KEEP_LINES_MS,),
+            (now_ms,),
         )
         return {(row["ticket_id"], row["attempt"]) for row in rows}
 
@@ -260,7 +268,7 @@ class ChangeStore:
             await self._rows(
                 "SELECT 1 FROM work_changes AS c WHERE c.ticket_id = ? AND c.attempt = ? "
                 f"AND {_KEPT}",
-                (ticket_id, attempt, now_ms - _KEEP_LINES_MS),
+                (ticket_id, attempt, now_ms),
             )
         )
 
