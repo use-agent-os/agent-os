@@ -263,7 +263,8 @@ class Publisher:
         await self._known_pull(change, account, fork)  # nothing is pushed for a closed one
         if fork.commit != change["commit_sha"]:
             await self._push(change, fork)
-        await self._pushed(change, fork)
+        if not await self._note_pushed(change, fork):
+            raise _NotOwedError
 
         change, account = await self._again(ticket_id, attempt)
         pull = await self._pull(change, account, fork)
@@ -368,12 +369,8 @@ class Publisher:
                 raise _RefusedError(exc.code, str(exc)) from None
             raise
 
-    async def _pushed(self, change: Row, fork: gh.Fork) -> None:
-        """The commit is public, whatever became of the change meanwhile."""
-        if not await self._note_pushed(change, fork):
-            raise _NotOwedError
-
     async def _note_pushed(self, change: Row, fork: gh.Fork) -> bool:
+        """The commit is public. Whether the change is still approved, which it may not be."""
         go_on = await self._changes.note_pushed(
             change["ticket_id"],
             change["attempt"],

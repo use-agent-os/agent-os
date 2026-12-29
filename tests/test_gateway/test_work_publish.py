@@ -1026,15 +1026,36 @@ async def test_the_next_version_goes_into_a_draft_nobody_heard_of(desk: Desk) ->
     assert desk.replies() == [with_pull_link(shown["reply"], LINK, updated=False)]
 
 
-async def test_without_an_answer_about_it_no_version_starts(desk: Desk) -> None:
+@pytest.mark.parametrize("limited", [False, True])
+async def test_without_an_answer_about_it_no_version_starts(desk: Desk, limited: bool) -> None:
     desk, _first = await _given_up_after_a_push(desk)
+    if limited:
+        _answers(desk, "graphql", LIMIT, "GRAPHQL")
     await desk.owner("work.change.revise", attempt=1, note="shorter")
     written = len(desk.stand.seen)
     with capture_logs() as logs:
         await desk.service.run_waiting()
     assert (await desk.where())[:2] == ("needs_you", "fetch_failed")
     assert len(desk.stand.seen) == written
-    assert "fork: unreachable (HTTP 502)" in [line.get("error") for line in logs]
+    said = "rate_limited (HTTP 403)" if limited else "unreachable (HTTP 502)"
+    assert f"fork: {said}" in [line.get("error") for line in logs]
+    assert (desk.service._pause_left_s() > 0) is limited
+
+
+async def test_a_hold_while_it_is_asked_puts_the_run_back(desk: Desk) -> None:
+    desk, _first = await _given_up_after_a_push(desk)
+    desk.hub.before = lambda _args: None
+    await desk.owner("work.change.revise", attempt=1, note="shorter")
+    settle = desk.service.publisher.settle
+
+    async def _held(ticket_id: str) -> None:
+        _safe_mode(desk)
+        await settle(ticket_id)
+
+    desk.service.change_runs._settle = _held
+    calls = len(desk.hub.calls)
+    await desk.service.run_waiting()
+    assert (await desk.ticket())["stage"] == "queued" and len(desk.hub.calls) == calls
 
 
 # ── which fork ───────────────────────────────────────────────────────────────
@@ -1059,6 +1080,19 @@ async def test_the_accounts_own_fork_is_used_as_it_is(desk: Desk, fork: str) -> 
     assert await desk.where() == DONE and "forks" not in desk.sent()
     assert desk.refs(name) == {shown["head"]["branch"]: shown["commit"]}
     assert (await desk.shown())["head"]["repo"] == name.split("/")[1]
+
+
+async def test_the_account_counts_and_not_the_login_that_was_shown(desk: Desk) -> None:
+    """It got a new login after the approval, and somebody else took the old one."""
+    await desk.ask()
+    shown = await desk.approve()
+    desk.hub.state["users"]["900"]["login"] = "helper-new"
+    desk.hub.state["users"]["2"]["login"] = "helper-bot"
+    await desk.settle()
+    assert await desk.where() == DONE and shown["head"]["owner"] == "helper-bot"
+    assert desk.refs() == {} and list(desk.hub.state["forks"]) == ["helper-new/site"]
+    (path, draft) = desk.hub.writes()[1]
+    assert path.endswith("/pulls") and draft["head"].startswith("helper-new:")
 
 
 async def test_a_repository_of_the_same_name_is_never_taken_for_the_fork(desk: Desk) -> None:
@@ -1233,6 +1267,17 @@ async def test_the_loops_publish_by_themselves_and_a_slow_push_holds_no_reply(
         slow.set()
         await desk.service.close()
     assert set(desk.refs().values()) == {shown["commit"]} and len(desk.replies()) == 1
+    # What is finished is cleared away like the replies.
+    row = f"work:{ticket_id}:1:publish"
+    assert (await desk.service.publications.get(row))["state"] == "delivered"
+    desk.hub.tick(8 * 24 * 60 * 60)
+    await desk.service.start()
+
+    async def _cleared() -> bool:
+        return await desk.service.publications.get(row) is None
+
+    await _until(_cleared)
+    await desk.service.close()
 
 
 async def test_with_the_lock_on_there_is_no_publisher(desk: Desk) -> None:
