@@ -40,6 +40,7 @@ from tests.test_gateway.test_work_service import (  # noqa: F401
     home,
     nothing_left_open,
 )
+from tests.test_work.git_rig import nowhere
 from tests.test_work.test_work_change_store import PREPARED
 
 FORM = "@helper-bot change: say which port"
@@ -80,6 +81,7 @@ class Desk:
             clock=self.hub.now_ms,
             which=_which,
             changes_available=available,
+            repository=nowhere(Path(config.state_dir)),
         )
 
     async def _broadcast(self, name: str, payload: dict[str, Any]) -> None:

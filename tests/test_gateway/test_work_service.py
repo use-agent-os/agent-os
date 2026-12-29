@@ -42,6 +42,7 @@ from agentos.session.storage import SessionStorage
 from agentos.work.github import RATE_LIMITED, GitHubError
 from agentos.work.model import TICKET_TOOLS
 from tests.fakes.fake_github import FakeGitHub
+from tests.test_work.git_rig import nowhere
 
 ALICE, MALLORY, AGENT = 1, 2, 900
 AGENT_BINDINGS = ["token", "process", "window"]
@@ -293,6 +294,7 @@ class Gateway:
             clock=self.hub.now_ms,
             which=_which,
             run_timeout_s=self.run_timeout_s,
+            repository=nowhere(self.path.parent),
         )
         work_wiring.set_work_service(self.service)
         if self.starts:
