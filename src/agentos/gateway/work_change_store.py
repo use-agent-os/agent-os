@@ -53,9 +53,13 @@ _ITS_TICKET = (
     "AND t.attempt = work_changes.attempt AND t.stage = ? AND t.ended_at_ms IS NULL)"
 )
 _WAITING = "SELECT 1 FROM work_events WHERE ticket_id = ? AND attempt IS NULL AND mentioned = 1"
-_WAITING_CHANGE = f"{_WAITING} AND reason IN ('change_request', 'owner_note')"
+#: Whether a comment asks for a change. Any other request is a question.
+ASKS_FOR_CHANGE = "reason IN ('change_request', 'owner_note')"
+_WAITING_CHANGE = f"{_WAITING} AND {ASKS_FOR_CHANGE}"
+_WAITING_QUESTION = f"{_WAITING} AND NOT {ASKS_FOR_CHANGE}"
 #: The same for the ticket a statement on ``work_tickets`` is at.
 CHANGE_WAITS = f"EXISTS ({_WAITING_CHANGE.replace('?', 'work_tickets.ticket_id')})"
+QUESTION_WAITS = f"EXISTS ({_WAITING_QUESTION.replace('?', 'work_tickets.ticket_id')})"
 
 
 class ChangeRefusedError(Exception):
@@ -75,8 +79,13 @@ class ChangeRefusedError(Exception):
 
 
 async def change_waits(conn: Any, ticket_id: str) -> bool:
-    """Whether a request for a change waits for a run: then the next run is for a change."""
+    """Whether a request for a change waits: the next run is for that, unless changes are held."""
     return await _found(conn, _WAITING_CHANGE, ticket_id)
+
+
+async def question_waits(conn: Any, ticket_id: str) -> bool:
+    """Whether a request for an answer waits for a run."""
+    return await _found(conn, _WAITING_QUESTION, ticket_id)
 
 
 async def is_ready(conn: Any, ticket_id: str) -> bool:

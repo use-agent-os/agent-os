@@ -12,7 +12,7 @@ import asyncio
 import json
 import shutil
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -798,6 +798,87 @@ async def test_what_a_change_lacks_does_not_hold_the_answers(
     assert gateway.model.tools == [QUESTIONS] and gateway.stand.probed == probed
     held = next(row for row in await gateway.tickets() if row["number"] == 7)
     assert (held["stage"], held["stage_reason"]) == ("queued", "change_held")
+
+
+WHERE = "@helper-bot where is the port set?"
+
+
+async def _hold(gateway: ChangeGateway, why: str) -> Callable[[], None]:
+    """Hold changes, and only them. What it answers ends that."""
+    if why == "change_tools_reduced":
+        gateway.config.tools.deny = ["apply_patch"]
+    else:
+        gateway.stand.probes = [False]
+        gateway.runs._checks = None
+
+    def _over() -> None:
+        gateway.config.tools.deny = []
+        gateway.stand.probes = [True]
+        gateway.runs._checks = None  # what ten minutes do
+
+    return _over
+
+
+@pytest.mark.parametrize("why", ["change_tools_reduced", "cannot_confine"])
+async def test_a_question_in_the_thread_of_a_held_change_gets_its_answer(
+    gateway: ChangeGateway, why: str
+) -> None:
+    over = await _hold(gateway, why)
+    await gateway.ask()
+    await gateway.service.run_waiting()
+    assert await gateway.where() == ("queued", "change_held") and gateway.model.requests == []
+
+    gateway.model.script = [ANSWER]
+    await gateway.ask(WHERE)
+    await gateway.settle()
+    assert gateway.replies() == [ANSWER] and gateway.model.tools == [QUESTIONS]
+    assert WHERE in gateway.model.requests[0]
+    assert await gateway.states() == [] and not _bare(gateway).exists()
+    await gateway.service.run_waiting()
+    assert await gateway.where() == ("queued", "change_held")
+    assert len(gateway.model.requests) == 1
+
+    over()
+    gateway.model.script = [WRITE, SAID]
+    await gateway.settle()
+    assert await gateway.where() == ("needs_you", "change_ready")
+    assert await gateway.states() == [(2, "ready", None)]
+    assert FORM in gateway.model.requests[1] and gateway.model.tools[1:] == [CHANGES] * 2
+    assert gateway.replies() == [ANSWER]
+
+
+async def test_an_answer_that_fails_beside_a_held_change_is_the_owners_to_see(
+    gateway: ChangeGateway,
+) -> None:
+    async def _down() -> None:
+        raise RuntimeError("no model")
+
+    over = await _hold(gateway, "change_tools_reduced")
+    gateway.model.script = [_down]
+    await gateway.ask()
+    await gateway.ask(WHERE)
+    await gateway.settle()
+    await gateway.settle()
+    assert await gateway.where() == ("needs_you", "run_failed") and gateway.replies() == []
+
+    over()
+    gateway.model.script = [WRITE, SAID]
+    await gateway.settle()
+    assert await gateway.states() == [(2, "ready", None)]
+
+
+async def test_a_reply_that_is_refused_beside_a_held_change_is_told_too(
+    gateway: ChangeGateway,
+) -> None:
+    await _hold(gateway, "change_tools_reduced")
+    gateway.model.script = [ANSWER]
+    await gateway.ask()
+    await gateway.ask(WHERE)
+    await gateway.service.run_waiting()
+    gateway.hub.state["threads"]["7"]["locked"] = True
+    await gateway.settle()
+    await gateway.settle()
+    assert await gateway.where() == ("needs_you", "reply_thread_locked")
 
 
 async def test_a_look_that_fails_holds_changes_and_not_the_answers(
