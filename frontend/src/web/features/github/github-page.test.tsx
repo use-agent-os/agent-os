@@ -281,7 +281,7 @@ describe('what needs you', () => {
     await waitFor(() => expect(listed()).toEqual(['t7', 't2', 't5', 't6', 't4', 't3', 't1']))
     const needs = area('needs')
     expect(within(needs).getByRole('heading', { name: 'Needs you' })).toBeVisible()
-    expect(needs).toHaveTextContent('The run was not done after 10 minutes and was cancelled')
+    expect(needs).toHaveTextContent('The run was not done within its time limit and was cancelled')
     expect(screen.getByText('2 need you')).toBeVisible()
     // It comes before every other list, and reads before the decisions.
     expect(

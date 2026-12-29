@@ -93,10 +93,11 @@ def auto_publish_omitted_workspace_artifacts(
 
     This is intentionally conservative: a file must be written through a tracked
     workspace file tool during the current turn, have a deliverable suffix, and
-    be named in the assistant's final text.
+    be named in the assistant's final text. Nothing is published from a folder
+    that was made for the turn (``ToolContext.disposable_workspace``).
     """
 
-    if ctx is None:
+    if ctx is None or ctx.disposable_workspace:
         return OmittedArtifactPublishResult()
     if not (
         ctx.workspace_dir

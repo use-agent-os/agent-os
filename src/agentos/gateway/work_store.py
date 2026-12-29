@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from agentos.gateway import work_change_store as changes
-from agentos.work.change import CHANGE_REQUEST
+from agentos.work.change import CHANGE_REQUEST, PUT_BACK
 from agentos.work.model import (
     ACCEPTED,
     ANSWERED,
@@ -208,19 +208,28 @@ class WorkStore:
         return rows[::-1]
 
     async def next_queued(self, repo: str, *, changes_held: bool = True) -> Row | None:
-        """The ticket of *repo* that has waited longest for a run.
+        """The ticket of *repo* whose turn it is.
+
+        The one that has waited longest, those nobody asked for a change in first:
+        a change takes much longer than an answer, so a question waits for the one
+        under way and for no other. What keeps questions from holding changes back
+        for good is ``[work] max_runs_per_day``: 20 of both together by default, and
+        an answer takes ten minutes at most.
 
         While runs for a change are held, a ticket :meth:`claim_run` put aside
         for that is passed over, so the answers behind it go on.
         """
-        rows = await self._rows(
-            f"SELECT {_TICKET_COLUMNS} FROM work_tickets WHERE stage = 'queued' "
-            "AND ended_at_ms IS NULL AND lower(repo) = ? "
-            "AND (stage_reason IS NOT 'change_held' OR NOT ?) "
-            "ORDER BY updated_at_ms ASC LIMIT 1",
-            (repo.lower(), changes_held),
-        )
-        return rows[0] if rows else None
+        for only in (f"AND NOT {changes.CHANGE_WAITS} ", ""):
+            rows = await self._rows(
+                f"SELECT {_TICKET_COLUMNS} FROM work_tickets WHERE stage = 'queued' "
+                "AND ended_at_ms IS NULL AND lower(repo) = ? "
+                f"AND (stage_reason IS NOT 'change_held' OR NOT ?) {only}"
+                "ORDER BY updated_at_ms ASC LIMIT 1",
+                (repo.lower(), changes_held),
+            )
+            if rows:
+                return rows[0]
+        return None
 
     async def replying(self, limit: int = 200) -> list[Row]:
         """Tickets whose answer is saved and whose reply is not recorded."""
@@ -483,7 +492,7 @@ class WorkStore:
             )
             if cur.rowcount:
                 await _unclaim(conn, ticket_id, attempt)
-                await changes.end_writing(conn, ticket_id, attempt, "interrupted", now_ms)
+                await changes.end_writing(conn, ticket_id, attempt, PUT_BACK, now_ms)
             return bool(cur.rowcount)
 
     async def save_answer(self, ticket_id: str, attempt: int, text: str, *, now_ms: int) -> bool:
@@ -601,9 +610,6 @@ class WorkStore:
             async with conn.execute(_RUNNING) as cur:
                 rows = await cur.fetchall()
             for row in rows:
-                await changes.end_writing(
-                    conn, row["ticket_id"], row["attempt"], "interrupted", now_ms
-                )
                 if int(row["tries"]) >= MAX_TRIES:
                     given_up += 1
                     stage, reason = NEEDS_YOU, "interrupted"
@@ -611,6 +617,9 @@ class WorkStore:
                     again += 1
                     stage, reason = QUEUED, None
                     await _unclaim(conn, row["ticket_id"], row["attempt"])
+                await changes.end_writing(
+                    conn, row["ticket_id"], row["attempt"], reason or PUT_BACK, now_ms
+                )
                 await conn.execute(
                     "UPDATE work_tickets SET stage = ?, stage_reason = ?, updated_at_ms = ? "
                     "WHERE ticket_id = ?",

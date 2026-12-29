@@ -946,6 +946,13 @@ async def dispatch_task_runtime_turn(
     if not isinstance(workspace_strict, bool):
         # Unset: the route decides (the owner reads anywhere, others stay in).
         workspace_strict = None
+    work_tree = run.envelope.runtime_state.work_tree
+    if work_tree is not None:
+        # A run that writes a change: its own folder, whatever the config says of the
+        # agent's, and nothing outside it. Without it there is nowhere to write.
+        if not work_tree.is_dir():
+            raise FileNotFoundError("the folder of this run is gone")
+        workspace_dir, workspace_strict = work_tree, True
     tool_context = tool_context_from_envelope(
         run.envelope,
         workspace_dir=str(workspace_dir),
