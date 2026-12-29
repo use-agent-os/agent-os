@@ -138,6 +138,7 @@ DIGEST_REQUIRED: frozenset[str] = frozenset(
         "trading.dca.approve",
         "trading.trigger.approve",
         "trading.bracket.approve",
+        "work.change.approve",
     }
 )
 

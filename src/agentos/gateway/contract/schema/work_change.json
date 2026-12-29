@@ -1,0 +1,2051 @@
+{
+  "module": "work_change",
+  "methods": {
+    "work.change.approve": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "ticketId": {
+            "title": "Ticketid",
+            "type": "string"
+          },
+          "attempt": {
+            "minimum": 1,
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
+          "approvalDigest": {
+            "title": "Approvaldigest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticketId",
+          "attempt",
+          "commit",
+          "approvalDigest"
+        ],
+        "title": "WorkChangeApproveParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "WorkChange": {
+            "additionalProperties": true,
+            "description": "One change of the code. What it is made of is null until its run has finished it.",
+            "properties": {
+              "ticketId": {
+                "title": "Ticketid",
+                "type": "string"
+              },
+              "attempt": {
+                "title": "Attempt",
+                "type": "integer"
+              },
+              "latestAttempt": {
+                "title": "Latestattempt",
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "writing",
+                  "ready",
+                  "approved",
+                  "published",
+                  "discarded",
+                  "superseded",
+                  "failed"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "stateReason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Statereason"
+              },
+              "repo": {
+                "title": "Repo",
+                "type": "string"
+              },
+              "number": {
+                "title": "Number",
+                "type": "integer"
+              },
+              "baseBranch": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Basebranch"
+              },
+              "baseSha": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Basesha"
+              },
+              "parentSha": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parentsha"
+              },
+              "commit": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Commit"
+              },
+              "head": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WorkChangeHead"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "pull": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WorkChangePull"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Title"
+              },
+              "body": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Body"
+              },
+              "reply": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Reply"
+              },
+              "commitMessage": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Commitmessage"
+              },
+              "summary": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Summary"
+              },
+              "note": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Note"
+              },
+              "files": {
+                "items": {
+                  "$ref": "#/$defs/WorkChangeFile"
+                },
+                "title": "Files",
+                "type": "array"
+              },
+              "linesAdded": {
+                "title": "Linesadded",
+                "type": "integer"
+              },
+              "linesRemoved": {
+                "title": "Linesremoved",
+                "type": "integer"
+              },
+              "checks": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WorkChangeChecks"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "approvalDigest": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Approvaldigest"
+              },
+              "approvedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Approvedat"
+              },
+              "createdAt": {
+                "title": "Createdat",
+                "type": "integer"
+              },
+              "updatedAt": {
+                "title": "Updatedat",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ticketId",
+              "attempt",
+              "latestAttempt",
+              "state",
+              "repo",
+              "number",
+              "files",
+              "linesAdded",
+              "linesRemoved",
+              "createdAt",
+              "updatedAt"
+            ],
+            "title": "WorkChange",
+            "type": "object"
+          },
+          "WorkChangeChecks": {
+            "additionalProperties": true,
+            "properties": {
+              "state": {
+                "enum": [
+                  "passed",
+                  "failed",
+                  "timed_out",
+                  "not_started"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "command": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Command",
+                "type": "array"
+              },
+              "exitCode": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exitcode"
+              },
+              "durationMs": {
+                "title": "Durationms",
+                "type": "integer"
+              },
+              "output": {
+                "title": "Output",
+                "type": "string"
+              },
+              "outputCut": {
+                "title": "Outputcut",
+                "type": "boolean"
+              },
+              "startedAt": {
+                "title": "Startedat",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state",
+              "command",
+              "durationMs",
+              "output",
+              "outputCut",
+              "startedAt"
+            ],
+            "title": "WorkChangeChecks",
+            "type": "object"
+          },
+          "WorkChangeFile": {
+            "additionalProperties": true,
+            "properties": {
+              "path": {
+                "title": "Path",
+                "type": "string"
+              },
+              "oldPath": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Oldpath"
+              },
+              "status": {
+                "enum": [
+                  "added",
+                  "modified",
+                  "deleted",
+                  "renamed"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "added": {
+                "title": "Added",
+                "type": "integer"
+              },
+              "removed": {
+                "title": "Removed",
+                "type": "integer"
+              },
+              "flags": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Flags",
+                "type": "array"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "added",
+              "removed",
+              "flags"
+            ],
+            "title": "WorkChangeFile",
+            "type": "object"
+          },
+          "WorkChangeHead": {
+            "additionalProperties": true,
+            "description": "Where the change is pushed to: a branch in the agent account's fork.",
+            "properties": {
+              "owner": {
+                "title": "Owner",
+                "type": "string"
+              },
+              "repo": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Repo"
+              },
+              "branch": {
+                "title": "Branch",
+                "type": "string"
+              }
+            },
+            "required": [
+              "owner",
+              "branch"
+            ],
+            "title": "WorkChangeHead",
+            "type": "object"
+          },
+          "WorkChangePull": {
+            "additionalProperties": true,
+            "properties": {
+              "number": {
+                "title": "Number",
+                "type": "integer"
+              },
+              "url": {
+                "title": "Url",
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url"
+            ],
+            "title": "WorkChangePull",
+            "type": "object"
+          },
+          "WorkTicket": {
+            "additionalProperties": true,
+            "properties": {
+              "ticketId": {
+                "title": "Ticketid",
+                "type": "string"
+              },
+              "repo": {
+                "title": "Repo",
+                "type": "string"
+              },
+              "number": {
+                "title": "Number",
+                "type": "integer"
+              },
+              "isPull": {
+                "title": "Ispull",
+                "type": "boolean"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "url": {
+                "title": "Url",
+                "type": "string"
+              },
+              "stage": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "replying",
+                  "answered",
+                  "needs_you",
+                  "stopped"
+                ],
+                "title": "Stage",
+                "type": "string"
+              },
+              "stageReason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Stagereason"
+              },
+              "openedBy": {
+                "title": "Openedby",
+                "type": "string"
+              },
+              "agentId": {
+                "title": "Agentid",
+                "type": "string"
+              },
+              "sessionKey": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sessionkey"
+              },
+              "attempt": {
+                "title": "Attempt",
+                "type": "integer"
+              },
+              "replyUrl": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Replyurl"
+              },
+              "change": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WorkTicketChange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "createdAt": {
+                "title": "Createdat",
+                "type": "integer"
+              },
+              "updatedAt": {
+                "title": "Updatedat",
+                "type": "integer"
+              },
+              "endedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Endedat"
+              }
+            },
+            "required": [
+              "ticketId",
+              "repo",
+              "number",
+              "isPull",
+              "title",
+              "url",
+              "stage",
+              "openedBy",
+              "agentId",
+              "attempt",
+              "createdAt",
+              "updatedAt"
+            ],
+            "title": "WorkTicket",
+            "type": "object"
+          },
+          "WorkTicketChange": {
+            "additionalProperties": true,
+            "properties": {
+              "attempt": {
+                "title": "Attempt",
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "writing",
+                  "ready",
+                  "approved",
+                  "published",
+                  "discarded",
+                  "superseded",
+                  "failed"
+                ],
+                "title": "State",
+                "type": "string"
+              }
+            },
+            "required": [
+              "attempt",
+              "state"
+            ],
+            "title": "WorkTicketChange",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "change": {
+            "$ref": "#/$defs/WorkChange"
+          },
+          "ticket": {
+            "$ref": "#/$defs/WorkTicket"
+          },
+          "approved": {
+            "title": "Approved",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "change",
+          "ticket",
+          "approved"
+        ],
+        "title": "WorkChangeApproveResult",
+        "type": "object"
+      }
+    },
+    "work.change.diff": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "ticketId": {
+            "title": "Ticketid",
+            "type": "string"
+          },
+          "attempt": {
+            "minimum": 1,
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticketId",
+          "attempt",
+          "path"
+        ],
+        "title": "WorkChangeDiffParams",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "oldPath": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Oldpath"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "totalBytes": {
+            "title": "Totalbytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "text",
+          "totalBytes"
+        ],
+        "title": "WorkChangeDiffResult",
+        "type": "object"
+      }
+    },
+    "work.change.discard": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "ticketId": {
+            "title": "Ticketid",
+            "type": "string"
+          },
+          "attempt": {
+            "minimum": 1,
+            "title": "Attempt",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ticketId",
+          "attempt"
+        ],
+        "title": "WorkChangeDiscardParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "WorkChange": {
+            "additionalProperties": true,
+            "description": "One change of the code. What it is made of is null until its run has finished it.",
+            "properties": {
+              "ticketId": {
+                "title": "Ticketid",
+                "type": "string"
+              },
+              "attempt": {
+                "title": "Attempt",
+                "type": "integer"
+              },
+              "latestAttempt": {
+                "title": "Latestattempt",
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "writing",
+                  "ready",
+                  "approved",
+                  "published",
+                  "discarded",
+                  "superseded",
+                  "failed"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "stateReason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Statereason"
+              },
+              "repo": {
+                "title": "Repo",
+                "type": "string"
+              },
+              "number": {
+                "title": "Number",
+                "type": "integer"
+              },
+              "baseBranch": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Basebranch"
+              },
+              "baseSha": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Basesha"
+              },
+              "parentSha": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parentsha"
+              },
+              "commit": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Commit"
+              },
+              "head": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WorkChangeHead"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "pull": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WorkChangePull"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Title"
+              },
+              "body": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Body"
+              },
+              "reply": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Reply"
+              },
+              "commitMessage": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Commitmessage"
+              },
+              "summary": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Summary"
+              },
+              "note": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Note"
+              },
+              "files": {
+                "items": {
+                  "$ref": "#/$defs/WorkChangeFile"
+                },
+                "title": "Files",
+                "type": "array"
+              },
+              "linesAdded": {
+                "title": "Linesadded",
+                "type": "integer"
+              },
+              "linesRemoved": {
+                "title": "Linesremoved",
+                "type": "integer"
+              },
+              "checks": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WorkChangeChecks"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "approvalDigest": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Approvaldigest"
+              },
+              "approvedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Approvedat"
+              },
+              "createdAt": {
+                "title": "Createdat",
+                "type": "integer"
+              },
+              "updatedAt": {
+                "title": "Updatedat",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ticketId",
+              "attempt",
+              "latestAttempt",
+              "state",
+              "repo",
+              "number",
+              "files",
+              "linesAdded",
+              "linesRemoved",
+              "createdAt",
+              "updatedAt"
+            ],
+            "title": "WorkChange",
+            "type": "object"
+          },
+          "WorkChangeChecks": {
+            "additionalProperties": true,
+            "properties": {
+              "state": {
+                "enum": [
+                  "passed",
+                  "failed",
+                  "timed_out",
+                  "not_started"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "command": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Command",
+                "type": "array"
+              },
+              "exitCode": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exitcode"
+              },
+              "durationMs": {
+                "title": "Durationms",
+                "type": "integer"
+              },
+              "output": {
+                "title": "Output",
+                "type": "string"
+              },
+              "outputCut": {
+                "title": "Outputcut",
+                "type": "boolean"
+              },
+              "startedAt": {
+                "title": "Startedat",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state",
+              "command",
+              "durationMs",
+              "output",
+              "outputCut",
+              "startedAt"
+            ],
+            "title": "WorkChangeChecks",
+            "type": "object"
+          },
+          "WorkChangeFile": {
+            "additionalProperties": true,
+            "properties": {
+              "path": {
+                "title": "Path",
+                "type": "string"
+              },
+              "oldPath": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Oldpath"
+              },
+              "status": {
+                "enum": [
+                  "added",
+                  "modified",
+                  "deleted",
+                  "renamed"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "added": {
+                "title": "Added",
+                "type": "integer"
+              },
+              "removed": {
+                "title": "Removed",
+                "type": "integer"
+              },
+              "flags": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Flags",
+                "type": "array"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "added",
+              "removed",
+              "flags"
+            ],
+            "title": "WorkChangeFile",
+            "type": "object"
+          },
+          "WorkChangeHead": {
+            "additionalProperties": true,
+            "description": "Where the change is pushed to: a branch in the agent account's fork.",
+            "properties": {
+              "owner": {
+                "title": "Owner",
+                "type": "string"
+              },
+              "repo": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Repo"
+              },
+              "branch": {
+                "title": "Branch",
+                "type": "string"
+              }
+            },
+            "required": [
+              "owner",
+              "branch"
+            ],
+            "title": "WorkChangeHead",
+            "type": "object"
+          },
+          "WorkChangePull": {
+            "additionalProperties": true,
+            "properties": {
+              "number": {
+                "title": "Number",
+                "type": "integer"
+              },
+              "url": {
+                "title": "Url",
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url"
+            ],
+            "title": "WorkChangePull",
+            "type": "object"
+          },
+          "WorkTicket": {
+            "additionalProperties": true,
+            "properties": {
+              "ticketId": {
+                "title": "Ticketid",
+                "type": "string"
+              },
+              "repo": {
+                "title": "Repo",
+                "type": "string"
+              },
+              "number": {
+                "title": "Number",
+                "type": "integer"
+              },
+              "isPull": {
+                "title": "Ispull",
+                "type": "boolean"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "url": {
+                "title": "Url",
+                "type": "string"
+              },
+              "stage": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "replying",
+                  "answered",
+                  "needs_you",
+                  "stopped"
+                ],
+                "title": "Stage",
+                "type": "string"
+              },
+              "stageReason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Stagereason"
+              },
+              "openedBy": {
+                "title": "Openedby",
+                "type": "string"
+              },
+              "agentId": {
+                "title": "Agentid",
+                "type": "string"
+              },
+              "sessionKey": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sessionkey"
+              },
+              "attempt": {
+                "title": "Attempt",
+                "type": "integer"
+              },
+              "replyUrl": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Replyurl"
+              },
+              "change": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WorkTicketChange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "createdAt": {
+                "title": "Createdat",
+                "type": "integer"
+              },
+              "updatedAt": {
+                "title": "Updatedat",
+                "type": "integer"
+              },
+              "endedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Endedat"
+              }
+            },
+            "required": [
+              "ticketId",
+              "repo",
+              "number",
+              "isPull",
+              "title",
+              "url",
+              "stage",
+              "openedBy",
+              "agentId",
+              "attempt",
+              "createdAt",
+              "updatedAt"
+            ],
+            "title": "WorkTicket",
+            "type": "object"
+          },
+          "WorkTicketChange": {
+            "additionalProperties": true,
+            "properties": {
+              "attempt": {
+                "title": "Attempt",
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "writing",
+                  "ready",
+                  "approved",
+                  "published",
+                  "discarded",
+                  "superseded",
+                  "failed"
+                ],
+                "title": "State",
+                "type": "string"
+              }
+            },
+            "required": [
+              "attempt",
+              "state"
+            ],
+            "title": "WorkTicketChange",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "change": {
+            "$ref": "#/$defs/WorkChange"
+          },
+          "ticket": {
+            "$ref": "#/$defs/WorkTicket"
+          },
+          "discarded": {
+            "title": "Discarded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "change",
+          "ticket",
+          "discarded"
+        ],
+        "title": "WorkChangeDiscardResult",
+        "type": "object"
+      }
+    },
+    "work.change.get": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "ticketId": {
+            "title": "Ticketid",
+            "type": "string"
+          },
+          "attempt": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attempt"
+          }
+        },
+        "required": [
+          "ticketId"
+        ],
+        "title": "WorkChangeGetParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "WorkChange": {
+            "additionalProperties": true,
+            "description": "One change of the code. What it is made of is null until its run has finished it.",
+            "properties": {
+              "ticketId": {
+                "title": "Ticketid",
+                "type": "string"
+              },
+              "attempt": {
+                "title": "Attempt",
+                "type": "integer"
+              },
+              "latestAttempt": {
+                "title": "Latestattempt",
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "writing",
+                  "ready",
+                  "approved",
+                  "published",
+                  "discarded",
+                  "superseded",
+                  "failed"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "stateReason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Statereason"
+              },
+              "repo": {
+                "title": "Repo",
+                "type": "string"
+              },
+              "number": {
+                "title": "Number",
+                "type": "integer"
+              },
+              "baseBranch": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Basebranch"
+              },
+              "baseSha": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Basesha"
+              },
+              "parentSha": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parentsha"
+              },
+              "commit": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Commit"
+              },
+              "head": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WorkChangeHead"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "pull": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WorkChangePull"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Title"
+              },
+              "body": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Body"
+              },
+              "reply": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Reply"
+              },
+              "commitMessage": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Commitmessage"
+              },
+              "summary": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Summary"
+              },
+              "note": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Note"
+              },
+              "files": {
+                "items": {
+                  "$ref": "#/$defs/WorkChangeFile"
+                },
+                "title": "Files",
+                "type": "array"
+              },
+              "linesAdded": {
+                "title": "Linesadded",
+                "type": "integer"
+              },
+              "linesRemoved": {
+                "title": "Linesremoved",
+                "type": "integer"
+              },
+              "checks": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WorkChangeChecks"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "approvalDigest": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Approvaldigest"
+              },
+              "approvedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Approvedat"
+              },
+              "createdAt": {
+                "title": "Createdat",
+                "type": "integer"
+              },
+              "updatedAt": {
+                "title": "Updatedat",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ticketId",
+              "attempt",
+              "latestAttempt",
+              "state",
+              "repo",
+              "number",
+              "files",
+              "linesAdded",
+              "linesRemoved",
+              "createdAt",
+              "updatedAt"
+            ],
+            "title": "WorkChange",
+            "type": "object"
+          },
+          "WorkChangeChecks": {
+            "additionalProperties": true,
+            "properties": {
+              "state": {
+                "enum": [
+                  "passed",
+                  "failed",
+                  "timed_out",
+                  "not_started"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "command": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Command",
+                "type": "array"
+              },
+              "exitCode": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exitcode"
+              },
+              "durationMs": {
+                "title": "Durationms",
+                "type": "integer"
+              },
+              "output": {
+                "title": "Output",
+                "type": "string"
+              },
+              "outputCut": {
+                "title": "Outputcut",
+                "type": "boolean"
+              },
+              "startedAt": {
+                "title": "Startedat",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "state",
+              "command",
+              "durationMs",
+              "output",
+              "outputCut",
+              "startedAt"
+            ],
+            "title": "WorkChangeChecks",
+            "type": "object"
+          },
+          "WorkChangeFile": {
+            "additionalProperties": true,
+            "properties": {
+              "path": {
+                "title": "Path",
+                "type": "string"
+              },
+              "oldPath": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Oldpath"
+              },
+              "status": {
+                "enum": [
+                  "added",
+                  "modified",
+                  "deleted",
+                  "renamed"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "added": {
+                "title": "Added",
+                "type": "integer"
+              },
+              "removed": {
+                "title": "Removed",
+                "type": "integer"
+              },
+              "flags": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Flags",
+                "type": "array"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "added",
+              "removed",
+              "flags"
+            ],
+            "title": "WorkChangeFile",
+            "type": "object"
+          },
+          "WorkChangeHead": {
+            "additionalProperties": true,
+            "description": "Where the change is pushed to: a branch in the agent account's fork.",
+            "properties": {
+              "owner": {
+                "title": "Owner",
+                "type": "string"
+              },
+              "repo": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Repo"
+              },
+              "branch": {
+                "title": "Branch",
+                "type": "string"
+              }
+            },
+            "required": [
+              "owner",
+              "branch"
+            ],
+            "title": "WorkChangeHead",
+            "type": "object"
+          },
+          "WorkChangePull": {
+            "additionalProperties": true,
+            "properties": {
+              "number": {
+                "title": "Number",
+                "type": "integer"
+              },
+              "url": {
+                "title": "Url",
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url"
+            ],
+            "title": "WorkChangePull",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "change": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkChange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "WorkChangeGetResult",
+        "type": "object"
+      }
+    },
+    "work.change.revise": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "ticketId": {
+            "title": "Ticketid",
+            "type": "string"
+          },
+          "attempt": {
+            "minimum": 1,
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "note": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticketId",
+          "attempt",
+          "note"
+        ],
+        "title": "WorkChangeReviseParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "WorkTicket": {
+            "additionalProperties": true,
+            "properties": {
+              "ticketId": {
+                "title": "Ticketid",
+                "type": "string"
+              },
+              "repo": {
+                "title": "Repo",
+                "type": "string"
+              },
+              "number": {
+                "title": "Number",
+                "type": "integer"
+              },
+              "isPull": {
+                "title": "Ispull",
+                "type": "boolean"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "url": {
+                "title": "Url",
+                "type": "string"
+              },
+              "stage": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "replying",
+                  "answered",
+                  "needs_you",
+                  "stopped"
+                ],
+                "title": "Stage",
+                "type": "string"
+              },
+              "stageReason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Stagereason"
+              },
+              "openedBy": {
+                "title": "Openedby",
+                "type": "string"
+              },
+              "agentId": {
+                "title": "Agentid",
+                "type": "string"
+              },
+              "sessionKey": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Sessionkey"
+              },
+              "attempt": {
+                "title": "Attempt",
+                "type": "integer"
+              },
+              "replyUrl": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Replyurl"
+              },
+              "change": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WorkTicketChange"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "createdAt": {
+                "title": "Createdat",
+                "type": "integer"
+              },
+              "updatedAt": {
+                "title": "Updatedat",
+                "type": "integer"
+              },
+              "endedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Endedat"
+              }
+            },
+            "required": [
+              "ticketId",
+              "repo",
+              "number",
+              "isPull",
+              "title",
+              "url",
+              "stage",
+              "openedBy",
+              "agentId",
+              "attempt",
+              "createdAt",
+              "updatedAt"
+            ],
+            "title": "WorkTicket",
+            "type": "object"
+          },
+          "WorkTicketChange": {
+            "additionalProperties": true,
+            "properties": {
+              "attempt": {
+                "title": "Attempt",
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "writing",
+                  "ready",
+                  "approved",
+                  "published",
+                  "discarded",
+                  "superseded",
+                  "failed"
+                ],
+                "title": "State",
+                "type": "string"
+              }
+            },
+            "required": [
+              "attempt",
+              "state"
+            ],
+            "title": "WorkTicketChange",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "properties": {
+          "ticket": {
+            "$ref": "#/$defs/WorkTicket"
+          }
+        },
+        "required": [
+          "ticket"
+        ],
+        "title": "WorkChangeReviseResult",
+        "type": "object"
+      }
+    }
+  }
+}

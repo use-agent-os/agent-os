@@ -13,6 +13,8 @@ import uuid
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
+from agentos.gateway import work_change_store as changes
+from agentos.work.change import CHANGE_REQUEST
 from agentos.work.model import (
     ACCEPTED,
     ANSWERED,
@@ -190,12 +192,18 @@ class WorkStore:
         merged = sorted(comments + replies, key=lambda row: row["created_at_ms"])
         return merged[-limit:]
 
-    async def next_queued(self, repo: str) -> Row | None:
-        """The ticket of *repo* that has waited longest for a run."""
+    async def next_queued(self, repo: str, *, changes_held: bool = True) -> Row | None:
+        """The ticket of *repo* that has waited longest for a run.
+
+        While runs for a change are held, a ticket :meth:`claim_run` put aside
+        for that is passed over, so the answers behind it go on.
+        """
         rows = await self._rows(
             f"SELECT {_TICKET_COLUMNS} FROM work_tickets WHERE stage = 'queued' "
-            "AND ended_at_ms IS NULL AND lower(repo) = ? ORDER BY updated_at_ms ASC LIMIT 1",
-            (repo.lower(),),
+            "AND ended_at_ms IS NULL AND lower(repo) = ? "
+            "AND (stage_reason IS NOT 'change_held' OR NOT ?) "
+            "ORDER BY updated_at_ms ASC LIMIT 1",
+            (repo.lower(), changes_held),
         )
         return rows[0] if rows else None
 
@@ -265,7 +273,11 @@ class WorkStore:
                 ) as cur:
                     accepted = int((await cur.fetchone())[0])
                 decision = decide(
-                    comment, policy, ticket_open=ticket is not None, accepted_last_day=accepted
+                    comment,
+                    policy,
+                    ticket_open=ticket is not None,
+                    accepted_last_day=accepted,
+                    changes_last_day=await _changes_last_day(conn, source, policy, now_ms),
                 )
                 if not decision.stored:
                     continue
@@ -281,7 +293,14 @@ class WorkStore:
                         "UPDATE work_tickets SET title = ? WHERE ticket_id = ?",
                         (cut(comment.title, 300), ticket_id),
                     )
-                    if decision.starts_run and ticket["stage"] in (ANSWERED, NEEDS_YOU):
+                    if decision.reason == CHANGE_REQUEST:
+                        await changes.supersede_ready(conn, ticket_id, now_ms)
+                    if (
+                        decision.starts_run
+                        and ticket["stage"] in (ANSWERED, NEEDS_YOU)
+                        # A question waits as long as the owner has a change to decide on.
+                        and not await changes.is_ready(conn, ticket_id)
+                    ):
                         await conn.execute(
                             "UPDATE work_tickets SET stage = ?, stage_reason = NULL, tries = 0, "
                             "updated_at_ms = ? WHERE ticket_id = ?",
@@ -359,7 +378,12 @@ class WorkStore:
     # ── one run ──────────────────────────────────────────────────────────────
 
     async def claim_run(
-        self, ticket_id: str, *, allowed_ids: Iterable[int], now_ms: int
+        self,
+        ticket_id: str,
+        *,
+        allowed_ids: Iterable[int],
+        change_ids: Iterable[int] | None = None,
+        now_ms: int,
     ) -> tuple[Row | None, list[Row], int]:
         """Start the next attempt of a queued ticket, with every comment waiting for one.
 
@@ -367,6 +391,12 @@ class WorkStore:
         first; a ticket left without a request waits for the owner. The try is
         counted here, before anything runs. ``(the ticket, its comments, how
         many were refused)``; no ticket when nothing was claimed.
+
+        A run is for a change when a comment it takes asks for one, or the
+        owner's note does: its row in ``work_changes`` starts here. *change_ids*
+        are the people who may ask for one now, looked at as *allowed_ids* are.
+        ``None``: such runs are held, and the ticket stays queued with
+        ``change_held``.
         """
         async with self._storage.transaction() as conn:
             async with conn.execute(
@@ -384,11 +414,30 @@ class WorkStore:
                 (REFUSED, NEVER_RUN, ticket_id, json.dumps(sorted(allowed_ids))),
             )
             refused = int(cur.rowcount)
+            no_change = 0
+            if change_ids is not None:
+                cur = await conn.execute(
+                    "UPDATE work_events SET decision = ?, reason = 'change_not_allowed', "
+                    "attempt = ? WHERE ticket_id = ? AND attempt IS NULL "
+                    "AND reason = 'change_request' "
+                    "AND actor_id NOT IN (SELECT value FROM json_each(?))",
+                    (REFUSED, NEVER_RUN, ticket_id, json.dumps(sorted(change_ids))),
+                )
+                no_change = int(cur.rowcount)
+                refused += no_change
             if not await _exists(conn, _WAITING_REQUEST, ticket_id):
+                why = "change_not_allowed" if no_change else "sender_not_allowed"
                 await conn.execute(
-                    "UPDATE work_tickets SET stage = ?, stage_reason = 'sender_not_allowed', "
+                    "UPDATE work_tickets SET stage = ?, stage_reason = ?, "
                     "updated_at_ms = ? WHERE ticket_id = ?",
-                    (NEEDS_YOU, now_ms, ticket_id),
+                    (NEEDS_YOU, why, now_ms, ticket_id),
+                )
+                return None, [], refused
+            for_change = await changes.change_waits(conn, ticket_id)
+            if for_change and change_ids is None:
+                await conn.execute(
+                    "UPDATE work_tickets SET stage_reason = 'change_held' WHERE ticket_id = ?",
+                    (ticket_id,),
                 )
                 return None, [], refused
             attempt = int(row["attempt"]) + 1
@@ -405,6 +454,8 @@ class WorkStore:
                 "UPDATE work_events SET attempt = ? WHERE ticket_id = ? AND attempt IS NULL",
                 (attempt, ticket_id),
             )
+            if for_change:
+                await changes.begin(conn, ticket_id, attempt, now_ms)
         return await self.ticket(ticket_id), await self.run_events(ticket_id, attempt), refused
 
     async def release_run(self, ticket_id: str, attempt: int, *, now_ms: int) -> bool:
@@ -417,15 +468,21 @@ class WorkStore:
             )
             if cur.rowcount:
                 await _unclaim(conn, ticket_id, attempt)
+                await changes.end_writing(conn, ticket_id, attempt, "interrupted", now_ms)
             return bool(cur.rowcount)
 
     async def save_answer(self, ticket_id: str, attempt: int, text: str, *, now_ms: int) -> bool:
-        """Keep the answer of the run that just ended; ``False`` once the ticket was stopped."""
+        """Keep the answer of the run that just ended; ``False`` once the ticket was stopped.
+
+        Never of a run for a change: what that one writes, the owner sees first.
+        """
         async with self._storage.transaction() as conn:
             cur = await conn.execute(
                 "UPDATE work_tickets SET stage = ?, answer_text = ?, tries = 0, "
                 "updated_at_ms = ? "
-                "WHERE ticket_id = ? AND attempt = ? AND stage = ? AND ended_at_ms IS NULL",
+                "WHERE ticket_id = ? AND attempt = ? AND stage = ? AND ended_at_ms IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM work_changes AS c "
+                "WHERE c.ticket_id = work_tickets.ticket_id AND c.attempt = work_tickets.attempt)",
                 (REPLYING, text, now_ms, ticket_id, attempt, RUNNING),
             )
             return bool(cur.rowcount)
@@ -433,6 +490,7 @@ class WorkStore:
     async def fail_run(self, ticket_id: str, attempt: int, reason: str, *, now_ms: int) -> bool:
         """The run gave no answer: the ticket waits for the owner, or for a waiting request."""
         async with self._storage.transaction() as conn:
+            await changes.end_writing(conn, ticket_id, attempt, reason, now_ms)
             return await _settle(conn, ticket_id, attempt, RUNNING, NEEDS_YOU, reason, now_ms)
 
     async def reply_failed(
@@ -480,13 +538,15 @@ class WorkStore:
     # ── stop and restart ─────────────────────────────────────────────────────
 
     async def stop(self, ticket_id: str, *, by: str, now_ms: int) -> bool:
-        """End a ticket. ``False`` when it was not open."""
+        """End a ticket, and with it a change that is not published. ``False``: it was not open."""
         async with self._storage.transaction() as conn:
             cur = await conn.execute(
                 "UPDATE work_tickets SET stage = ?, stage_reason = NULL, ended_at_ms = ?, "
                 "ended_by = ?, updated_at_ms = ? WHERE ticket_id = ? AND ended_at_ms IS NULL",
                 (STOPPED, now_ms, by, now_ms, ticket_id),
             )
+            if cur.rowcount:
+                await changes.discard_live(conn, ticket_id, now_ms)
             return bool(cur.rowcount)
 
     async def retire(self, *, agent_id: str, repo: str, now_ms: int) -> int:
@@ -503,6 +563,8 @@ class WorkStore:
                 "WHERE ended_at_ms IS NULL AND agent_id != ?",
                 (STOPPED, now_ms, now_ms, agent_id),
             )
+            if ended.rowcount:
+                await changes.discard_of_ended(conn, now_ms)
             waiting = await conn.execute(
                 "UPDATE work_tickets SET stage_reason = 'repository_changed' "
                 "WHERE ended_at_ms IS NULL AND stage = 'queued' AND lower(repo) != ? "
@@ -524,6 +586,9 @@ class WorkStore:
             async with conn.execute(_RUNNING) as cur:
                 rows = await cur.fetchall()
             for row in rows:
+                await changes.end_writing(
+                    conn, row["ticket_id"], row["attempt"], "interrupted", now_ms
+                )
                 if int(row["tries"]) >= MAX_TRIES:
                     given_up += 1
                     stage, reason = NEEDS_YOU, "interrupted"
@@ -543,6 +608,19 @@ def _page(column: str, before: tuple[int, int] | None) -> tuple[str, tuple[Any, 
     if before is None:
         return "", ()
     return f" WHERE ({column}, rowid) < (?, ?)", before
+
+
+async def _changes_last_day(conn: Any, source: str, policy: Policy, now_ms: int) -> int:
+    """How many requests for a change were accepted, no further than the limit counts."""
+    if policy.change is None:
+        return 0
+    async with conn.execute(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM work_events WHERE source = ? "
+        "AND received_at_ms > ? AND mentioned = 1 AND ticket_id IS NOT NULL "
+        "AND reason = 'change_request' LIMIT ?)",
+        (source, now_ms - DAY_MS, policy.change.max_per_day),
+    ) as cur:
+        return int((await cur.fetchone())[0])
 
 
 async def _exists(conn: Any, sql: str, value: str) -> bool:

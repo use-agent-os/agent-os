@@ -31,6 +31,7 @@ export const DEVICE_SIGNED_METHODS: ReadonlySet<string> = new Set([
   'trading.bracket.resume',
   'wallet.export',
   'wallet.exportBatch',
+  'work.change.approve',
 ])
 
 /** Sent beside the signed params, never inside them. */

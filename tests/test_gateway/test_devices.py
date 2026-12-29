@@ -1111,6 +1111,7 @@ _UNSIGNED_OPERATOR_METHODS: dict[str, str] = {
     "trading.trigger.reject": _SAFE,
     "trading.trigger.stop": _SAFE,
     "wallet.lock": _SAFE,
+    "work.change.discard": _SAFE,
     "work.stop": _SAFE,
     "flows.create": _WORKSPACE,
     "flows.delete": _WORKSPACE,

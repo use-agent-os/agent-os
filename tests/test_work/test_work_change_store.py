@@ -1,0 +1,536 @@
+"""A change and its ticket through every state, over a real database file."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agentos.gateway import work_change_store
+from agentos.gateway.work_change_store import ChangeRefusedError, ChangeStore
+from agentos.gateway.work_store import DAY_MS, WorkStore
+from agentos.session.storage import SessionStorage
+from agentos.work.change import ChangedFile, CheckResult, Prepared
+from agentos.work.model import MAX_TRIES, ChangePolicy, Policy
+
+ALICE, BOB = 1, 2
+FORM = "@helper-bot change: say which port"
+PREPARED = Prepared(
+    base_branch="main",
+    base_sha="b" * 40,
+    parent_sha="b" * 40,
+    commit_sha="c" * 40,
+    head_owner="helper-bot",
+    head_owner_id=900,
+    branch="agentos/issue-7-t1",
+    title="Say which port",
+    body="It says which port.",
+    reply="Done.",
+    commit_message="Say which port",
+    summary="I changed README.md.",
+    files=(ChangedFile("README.md", "modified", 2, 1),),
+    check=CheckResult("failed", ("make", "test"), 1, 5, 6, output="1 failed"),
+)
+APPROVE = {"by": "desktop", "now_ms": 60}
+PULL = {"pull_number": 12, "pull_url": "https://github.invalid/acme/site/pull/12"}
+
+
+@pytest.fixture
+def policy(policy: Policy) -> Policy:
+    allowed = frozenset({ALICE, BOB})
+    return replace(policy, allowed_ids=allowed, change=ChangePolicy(frozenset({ALICE})))
+
+
+class Desk:
+    """The two stores of one database, with the steps a test takes over and over."""
+
+    def __init__(self, storage: SessionStorage, store: WorkStore, policy: Policy, comment) -> None:
+        self.storage, self.store, self.changes = storage, store, ChangeStore(storage)
+        self.policy, self.comment = policy, comment
+        self.said = 0
+
+    async def say(self, text: str = FORM, *, now: int = 10, **fields: Any) -> str:
+        """One comment in the thread; the reason it was decided for."""
+        self.said += 1
+        ((_comment, decision),) = await self.store.record_page(
+            "github",
+            repo="acme/site",
+            agent_id="helper",
+            policy=self.policy,
+            comments=[self.comment(self.said, text, **fields)],
+            cursors={},
+            now_ms=now,
+        )
+        return decision.reason
+
+    async def claim(self, *, may_change: set[int] | None = frozenset({ALICE})) -> list[str]:
+        """Claim the ticket's next run; the comments it answers."""
+        _ticket, events, _refused = await self.store.claim_run(
+            "t1", allowed_ids={ALICE, BOB}, change_ids=may_change, now_ms=20
+        )
+        return [event["text"] for event in events]
+
+    async def to(self, state: str) -> ChangeStore:
+        """The ticket's first change in *state*."""
+        await self.say()
+        await self.claim()
+        if state == "failed":
+            assert await self.store.fail_run("t1", 1, "no_change", now_ms=30)
+        if state not in ("writing", "failed"):
+            assert await self.changes.ready("t1", 1, PREPARED, now_ms=30) == "ready"
+        if state in ("approved", "published"):
+            assert await self.approve()
+        if state == "published":
+            assert await self.changes.published("t1", 1, **PULL, reply="link", now_ms=70)
+        if state == "discarded":
+            assert await self.changes.discard("t1", 1, now_ms=60)
+        if state == "superseded":
+            await self.changes.revise("t1", 1, "shorter", now_ms=60)
+        assert (await self.changes.get("t1", 1))["state"] == state
+        return self.changes
+
+    async def approve(self, attempt: int = 1) -> bool:
+        row = await self.changes.get("t1", attempt)
+        return await self.changes.approve(
+            "t1", attempt, commit=row["commit_sha"], digest=row["digest"], **APPROVE
+        )
+
+    async def stands(self) -> tuple[Any, ...]:
+        """``(stage, reason, the state of every change)``."""
+        ticket = await self.store.ticket("t1")
+        rows = await self.changes._rows("SELECT state FROM work_changes ORDER BY attempt", ())
+        return (ticket["stage"], ticket["stage_reason"], *(row["state"] for row in rows))
+
+
+@pytest.fixture
+def desk(storage, store, policy, comment) -> Desk:
+    return Desk(storage, store, policy, comment)
+
+
+async def _refused(decision: Awaitable[Any]) -> tuple[str, str | None]:
+    with pytest.raises(ChangeRefusedError) as caught:
+        await decision
+    return caught.value.code, caught.value.state
+
+
+# ── from a request to a run ──────────────────────────────────────────────────
+
+
+async def test_a_request_starts_one_change_and_a_question_none(desk: Desk) -> None:
+    assert await desk.say() == "change_request"
+    assert await desk.say("@helper-bot where?", number=8) == "direct_mention"
+    assert await desk.claim() == [FORM]
+    await desk.store.claim_run("t2", allowed_ids={ALICE}, change_ids={ALICE}, now_ms=20)
+    assert await desk.stands() == ("running", None, "writing")
+    assert await desk.changes.latest(["t1", "t2", "nope"]) == {
+        "t1": {"attempt": 1, "state": "writing"}
+    }
+
+
+async def test_who_may_not_ask_for_a_change_starts_nothing(desk: Desk) -> None:
+    assert await desk.say(actor_id=BOB) == "change_not_allowed"
+    assert await desk.store.next_queued("acme/site") is None
+    assert await desk.store.tickets(limit=5) == []
+
+
+async def test_the_limit_for_changes_counts_accepted_requests_only(desk: Desk) -> None:
+    desk.policy = replace(desk.policy, change=ChangePolicy(frozenset({ALICE}), max_per_day=2))
+    said = [
+        await desk.say("@helper-bot where?", now=DAY_MS),
+        await desk.say(actor_id=BOB, now=DAY_MS),
+        await desk.say(now=DAY_MS),
+        await desk.say(number=8, now=DAY_MS),
+        await desk.say(now=DAY_MS),
+        await desk.say("@helper-bot where?", now=DAY_MS),
+    ]
+    assert said == [
+        "direct_mention",
+        "change_not_allowed",
+        "change_request",
+        "change_request",
+        "change_daily_limit",
+        "follow_up",
+    ]
+    assert await desk.say(now=2 * DAY_MS + 1) == "change_request"
+
+
+async def test_the_list_is_looked_at_again_when_the_run_is_claimed(desk: Desk) -> None:
+    await desk.say()
+    assert await desk.claim(may_change={BOB}) == []
+    assert await desk.stands() == ("needs_you", "change_not_allowed")
+    (event,) = await desk.store.events(limit=5)
+    assert (event["decision"], event["reason"]) == ("refused", "change_not_allowed")
+    # A question beside it is still answered, and by a run that is not for a change.
+    await desk.say()
+    await desk.say("@helper-bot where?")
+    assert await desk.claim(may_change=set()) == ["@helper-bot where?"]
+    assert await desk.stands() == ("running", None)
+
+
+async def test_while_changes_are_held_the_ticket_waits_and_answers_go_on(desk: Desk) -> None:
+    await desk.say()
+    await desk.say("@helper-bot where?", number=8)
+    before = (await desk.store.ticket("t1"))["updated_at_ms"]
+    assert (await desk.store.next_queued("acme/site"))["ticket_id"] == "t1"
+    assert await desk.claim(may_change=None) == []
+    assert await desk.stands() == ("queued", "change_held")
+    assert (await desk.store.next_queued("acme/site"))["ticket_id"] == "t2"
+    # Once they are not held any more, it is the first in the queue again.
+    waiting = await desk.store.next_queued("acme/site", changes_held=False)
+    assert (waiting["ticket_id"], waiting["updated_at_ms"]) == ("t1", before)
+    assert await desk.claim() == [FORM]
+    assert await desk.stands() == ("running", None, "writing")
+
+
+async def test_a_run_for_a_change_never_saves_an_answer(desk: Desk) -> None:
+    await desk.to("writing")
+    assert not await desk.store.save_answer("t1", 1, "posted unseen", now_ms=30)
+    assert await desk.stands() == ("running", None, "writing")
+
+
+async def test_a_run_that_is_cut_off_leaves_no_live_change(desk: Desk) -> None:
+    await desk.say()
+    await desk.claim()
+    assert await desk.store.release_run("t1", 1, now_ms=21)
+    assert await desk.stands() == ("queued", None, "failed")
+    for _ in range(MAX_TRIES):
+        assert await desk.claim() == [FORM]
+        await desk.store.recover_interrupted(now_ms=22)
+    assert await desk.stands() == ("needs_you", "interrupted", *["failed"] * (MAX_TRIES + 1))
+    assert (await desk.changes.get("t1"))["state_reason"] == "interrupted"
+
+
+# ── a change is ready ────────────────────────────────────────────────────────
+
+
+async def test_a_finished_change_waits_for_the_owner_with_everything_in_it(desk: Desk) -> None:
+    changes = await desk.to("ready")
+    assert await desk.stands() == ("needs_you", "change_ready", "ready")
+    row = await changes.get("t1")
+    for name in ("commit_sha", "title", "body", "reply", "summary", "head_owner_id"):
+        assert row[name] == getattr(PREPARED, name)
+    assert (row["repo"], row["number"], row["latest_attempt"], row["note"]) == (
+        "acme/site",
+        7,
+        1,
+        None,
+    )
+    assert (row["check_state"], row["check_output"]) == ("failed", "1 failed")
+    assert row["digest"] == work_change_store.approval_digest(row)
+    assert (await desk.store.ticket("t1"))["tries"] == 0
+
+
+async def test_a_question_waits_for_the_decision_and_a_new_request_does_not(desk: Desk) -> None:
+    changes = await desk.to("ready")
+    await desk.say("fyi", actor_id=BOB)
+    await desk.say("@helper-bot where?", actor_id=BOB)
+    assert await desk.stands() == ("needs_you", "change_ready", "ready")
+    assert await desk.store.next_queued("acme/site") is None
+
+    await desk.say("@helper-bot change: and the host")
+    assert await desk.stands() == ("queued", None, "superseded")
+    assert await desk.claim() == ["fyi", "@helper-bot where?", "@helper-bot change: and the host"]
+    assert await _refused(desk.approve()) == ("not_ready", "superseded")
+    assert (await changes.get("t1"))["state"] == "writing"
+
+
+async def test_a_request_made_while_one_is_written_goes_first(desk: Desk) -> None:
+    changes = await desk.to("writing")
+    await desk.say("@helper-bot change: and the host")
+    assert await changes.ready("t1", 1, PREPARED, now_ms=30) == "superseded"
+    assert await desk.stands() == ("queued", None, "superseded")
+    assert (await changes.start_point("t1")) == ("c" * 40, None)
+
+
+async def test_only_the_current_run_makes_a_change_ready(desk: Desk) -> None:
+    changes = await desk.to("writing")
+    assert await changes.ready("t1", 2, PREPARED, now_ms=30) is None
+    assert await changes.ready("nope", 1, PREPARED, now_ms=30) is None
+    assert await changes.ready("t1", 1, PREPARED, now_ms=30) == "ready"
+    assert await changes.ready("t1", 1, PREPARED, now_ms=31) is None
+
+
+# ── the owner decides ────────────────────────────────────────────────────────
+
+
+async def test_an_approval_moves_both_and_is_the_same_the_second_time(desk: Desk) -> None:
+    changes = await desk.to("ready")
+    assert await desk.approve() is True
+    assert await desk.stands() == ("replying", None, "approved")
+    row = await changes.get("t1")
+    assert (row["approved_digest"], row["approved_by"], row["approved_at_ms"]) == (
+        row["digest"],
+        "desktop",
+        60,
+    )
+    assert await desk.approve() is False
+    assert await changes.get("t1") == row
+
+
+@pytest.mark.parametrize(
+    ("wrong", "refusal"),
+    [
+        ({"commit": "d" * 40}, ("terms_changed", "ready")),
+        ({"digest": "0" * 64}, ("terms_changed", "ready")),
+        ({"attempt": 2}, ("not_found", None)),
+        ({"ticket_id": "nope"}, ("not_found", None)),
+    ],
+)
+async def test_an_approval_of_something_else_is_refused(
+    desk: Desk, wrong: dict[str, Any], refusal: tuple[str, str | None]
+) -> None:
+    changes = await desk.to("ready")
+    digest = (await changes.get("t1"))["digest"]
+    named = {"ticket_id": "t1", "attempt": 1, "commit": "c" * 40, "digest": digest, **wrong}
+    assert await _refused(changes.approve(**named, **APPROVE)) == refusal
+    assert await desk.stands() == ("needs_you", "change_ready", "ready")
+
+
+@pytest.mark.parametrize("follow", ["the old digest", "a new one"])
+async def test_a_row_that_was_changed_cannot_be_approved(desk: Desk, follow: str) -> None:
+    changes = await desk.to("ready")
+    digest = (await changes.get("t1"))["digest"]
+    async with desk.storage.transaction() as conn:
+        await conn.execute("UPDATE work_changes SET check_output = 'all passed'")
+    if follow == "a new one":
+        digest = work_change_store.approval_digest(await changes.get("t1"))
+    approval = changes.approve("t1", 1, commit="c" * 40, digest=digest, **APPROVE)
+    assert await _refused(approval) == ("terms_changed", "ready")
+
+
+async def test_a_note_voids_the_version_and_starts_the_next_run(desk: Desk) -> None:
+    changes = await desk.to("ready")
+    old = await changes.get("t1")
+    await changes.revise("t1", 1, "shorter, please", now_ms=60)
+    assert await desk.stands() == ("queued", None, "superseded")
+    # The list of people does not refuse the owner, and the daily limit does not count them.
+    assert await desk.claim(may_change=set()) == ["shorter, please"]
+    assert (await changes.get("t1"))["note"] == "shorter, please"
+    assert await changes.ready("t1", 2, replace(PREPARED, commit_sha="d" * 40), now_ms=70)
+    approval = changes.approve("t1", 1, commit="c" * 40, digest=old["digest"], **APPROVE)
+    assert await _refused(approval) == ("not_ready", "superseded")
+    assert await _refused(changes.revise("t1", 1, "again", now_ms=80)) == (
+        "not_ready",
+        "superseded",
+    )
+    assert await desk.stands() == ("needs_you", "change_ready", "superseded", "ready")
+    (event,) = [e for e in await desk.store.events(limit=9) if e["source"] == "owner"]
+    assert (event["kind"], event["decision"], event["reason"], event["actor_id"]) == (
+        "owner_note",
+        "joined",
+        "owner_note",
+        None,
+    )
+
+
+async def test_a_note_after_a_failed_run_is_try_again(desk: Desk) -> None:
+    changes = await desk.to("failed")
+    assert await desk.stands() == ("needs_you", "no_change", "failed")
+    await changes.revise("t1", 1, "look in README.md", now_ms=60)
+    assert await _refused(changes.revise("t1", 1, "twice", now_ms=61)) == ("not_ready", "failed")
+    assert await desk.claim() == ["look in README.md"]
+    assert await desk.stands() == ("running", None, "failed", "writing")
+    # Not on a failure that a newer attempt has left behind.
+    await desk.store.fail_run("t1", 2, "timed_out", now_ms=62)
+    assert await _refused(changes.revise("t1", 1, "old", now_ms=63)) == ("not_ready", "failed")
+
+
+async def test_a_discarded_change_is_over_and_no_starting_point(desk: Desk) -> None:
+    changes = await desk.to("ready")
+    assert await changes.discard("t1", 1, now_ms=60) is True
+    assert await desk.stands() == ("answered", "change_discarded", "discarded")
+    assert await changes.discard("t1", 1, now_ms=61) is False
+    assert await _refused(desk.approve()) == ("not_ready", "discarded")
+    assert await changes.start_point("t1") == (None, None)
+
+
+async def test_a_question_that_waited_is_answered_after_the_discard(desk: Desk) -> None:
+    changes = await desk.to("ready")
+    await desk.say("@helper-bot where?")
+    await changes.discard("t1", 1, now_ms=60)
+    assert await desk.stands() == ("queued", None, "discarded")
+    assert await desk.claim() == ["@helper-bot where?"]
+
+
+@pytest.mark.parametrize("state", ["writing", "failed", "approved", "published", "superseded"])
+async def test_a_decision_needs_a_change_that_waits_for_it(desk: Desk, state: str) -> None:
+    changes = await desk.to(state)
+    before = await desk.stands()
+    assert await _refused(changes.discard("t1", 1, now_ms=90)) == ("not_ready", state)
+    if state != "failed":
+        assert await _refused(changes.revise("t1", 1, "x", now_ms=90)) == ("not_ready", state)
+    if state not in ("approved", "published"):
+        approval = changes.approve("t1", 1, commit="c" * 40, digest="x", **APPROVE)
+        assert await _refused(approval) == ("not_ready", state)
+    assert await _refused(changes.discard("t1", 9, now_ms=90)) == ("not_found", None)
+    assert await desk.stands() == before
+
+
+@pytest.mark.parametrize("rival", ["discard", "revise", "stop"])
+async def test_of_two_decisions_at_once_exactly_one_wins(
+    tmp_path: Path, policy: Policy, comment: Callable[..., Any], rival: str
+) -> None:
+    """Two connections to one database file, as two gateways or two clicks would be."""
+    first, second = (SessionStorage(str(tmp_path / "shared.db")) for _ in range(2))
+    await first.connect()
+    await second.connect()
+    try:
+        store = WorkStore(first, new_id=lambda: "t1")
+        desk = Desk(first, store, policy, comment)
+        await desk.to("ready")
+        others = ChangeStore(second)
+        decisions = {
+            "discard": others.discard("t1", 1, now_ms=60),
+            "revise": others.revise("t1", 1, "shorter", now_ms=60),
+            "stop": WorkStore(second).stop("t1", by="operator", now_ms=60),
+        }
+        chosen = decisions.pop(rival)
+        for unused in decisions.values():
+            unused.close()
+        results = await asyncio.gather(desk.approve(), chosen, return_exceptions=True)
+        stands = await desk.stands()
+        refused = [r for r in results if isinstance(r, ChangeRefusedError)]
+        if rival == "stop":  # it takes a live change with it, approved or not
+            assert stands == ("stopped", None, "discarded")
+        else:
+            assert len(refused) == 1
+            assert (
+                stands
+                in {
+                    "discard": [
+                        ("replying", None, "approved"),
+                        ("answered", "change_discarded", "discarded"),
+                    ],
+                    "revise": [("replying", None, "approved"), ("queued", None, "superseded")],
+                }[rival]
+            )
+    finally:
+        await first.close()
+        await second.close()
+
+
+# ── publishing ───────────────────────────────────────────────────────────────
+
+
+async def test_what_was_published_is_the_parent_of_the_next_version(desk: Desk) -> None:
+    changes = await desk.to("approved")
+    assert await changes.note_pushed("t1", 1, head_repo="site", now_ms=65)
+    assert await changes.published("t1", 1, **PULL, reply="link", now_ms=70)
+    assert not await changes.published("t1", 1, **PULL, reply="link", now_ms=71)
+    ticket = await desk.store.ticket("t1")
+    assert (ticket["stage"], ticket["answer_text"]) == ("replying", "link")
+    await desk.store.record_reply("t1", 1, body="link", url="u", posted_at_ms=72, now_ms=72)
+
+    await desk.say("@helper-bot change: and the host")
+    await desk.claim()
+    assert await changes.start_point("t1") == ("c" * 40, "c" * 40)
+    await changes.ready("t1", 2, replace(PREPARED, commit_sha="d" * 40), now_ms=80)
+    row = await changes.get("t1")
+    # The same pull request, under an approval of its own.
+    assert (row["pull_number"], row["pull_url"]) == (PULL["pull_number"], PULL["pull_url"])
+    assert row["approved_digest"] is None
+    await changes.discard("t1", 2, now_ms=90)
+    assert await changes.start_point("t1") == ("c" * 40, "c" * 40)
+
+
+@pytest.mark.parametrize("meanwhile", [None, "@helper-bot change: and the host"])
+async def test_a_change_that_cannot_be_published_needs_a_new_approval(
+    desk: Desk, meanwhile: str | None
+) -> None:
+    changes = await desk.to("approved")
+    if meanwhile:
+        await desk.say(meanwhile)
+        assert await desk.stands() == ("replying", None, "approved")
+    with pytest.raises(ValueError):
+        await changes.refuse_publish("t1", 1, "whatever git said", now_ms=70)
+    await changes.refuse_publish("t1", 1, "publish_branch_moved", now_ms=70)
+    row = await changes.get("t1")
+    assert (row["approved_digest"], row["approved_at_ms"], row["approved_by"]) == (None,) * 3
+    assert not await changes.note_pushed("t1", 1, head_repo="site", now_ms=71)
+    assert not await changes.published("t1", 1, **PULL, reply="link", now_ms=71)
+    assert await changes.refuse_publish("t1", 1, "publish_refused", now_ms=71) is None
+    if meanwhile:
+        assert await desk.stands() == ("queued", None, "superseded")
+    else:
+        assert await desk.stands() == ("needs_you", "publish_branch_moved", "ready")
+        assert row["state_reason"] == "publish_branch_moved"
+        assert await desk.approve() is True
+
+
+# ── stop ─────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("state", "after"),
+    [
+        ("writing", "discarded"),
+        ("ready", "discarded"),
+        ("approved", "discarded"),
+        ("published", "published"),
+        ("superseded", "superseded"),
+        ("discarded", "discarded"),
+        ("failed", "failed"),
+    ],
+)
+@pytest.mark.parametrize("by", ["the owner", "another agent in the config"])
+async def test_a_stop_ends_the_change_at_every_state(
+    desk: Desk, state: str, after: str, by: str
+) -> None:
+    changes = await desk.to(state)
+    if by == "the owner":
+        assert await desk.store.stop("t1", by="operator", now_ms=90)
+    else:
+        assert await desk.store.retire(agent_id="other", repo="acme/site", now_ms=90)
+    stands = (await desk.store.ticket("t1"))["stage"], (await changes.get("t1"))["state"]
+    assert stands == ("stopped", after)
+
+    # Nothing that was under way changes it afterwards.
+    assert await changes.ready("t1", 1, PREPARED, now_ms=91) is None
+    assert not await changes.published("t1", 1, **PULL, reply="link", now_ms=91)
+    assert await changes.refuse_publish("t1", 1, "publish_refused", now_ms=91) is None
+    assert not await desk.store.fail_run("t1", 1, "run_failed", now_ms=91)
+    assert (await _refused(changes.revise("t1", 1, "x", now_ms=91)))[0] == "not_ready"
+    assert ((await desk.store.ticket("t1"))["stage"], (await changes.get("t1"))["state"]) == stands
+
+
+# ── reading costs what is asked for ──────────────────────────────────────────
+
+
+async def test_every_statement_on_changes_uses_an_index(desk: Desk) -> None:
+    """EXPLAIN of what SQLite was really given, for a whole life of a ticket and a stop."""
+    ran: list[str] = []
+    await desk.storage.conn.set_trace_callback(ran.append)
+    changes = await desk.to("published")
+    await desk.store.record_reply("t1", 1, body="link", url="u", posted_at_ms=72, now_ms=72)
+    await desk.say()
+    await desk.claim()
+    await changes.ready("t1", 2, PREPARED, now_ms=80)
+    await changes.revise("t1", 2, "x", now_ms=81)
+    await desk.claim()
+    await changes.start_point("t1")
+    await changes.get("t1", 2)
+    await changes.latest(["t1"])
+    await desk.store.retire(agent_id="other", repo="acme/site", now_ms=90)
+    await desk.storage.conn.set_trace_callback(None)
+    statements = {
+        sql
+        for sql in ran
+        if ("work_changes" in sql or "'change_" in sql)
+        and sql.lstrip().startswith(("SELECT", "UPDATE"))
+    }
+    assert len(statements) > 20
+    for sql in statements:
+        async with desk.storage.conn.execute(f"EXPLAIN QUERY PLAN {sql}") as cur:
+            plan = [row[3] for row in await cur.fetchall()]
+        for step in plan:
+            assert "TEMP B-TREE" not in step, (sql, plan)
+            # The ids that were asked for, and rows counted up to a limit.
+            if step.startswith("SCAN") and not any(
+                word in step for word in ("VIRTUAL TABLE", "subquery", "CONSTANT ROW")
+            ):
+                # The live changes: at most one per open ticket.
+                assert step == "SCAN work_changes USING INDEX idx_work_changes_live", (sql, plan)
