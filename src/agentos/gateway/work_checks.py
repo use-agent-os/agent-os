@@ -104,7 +104,8 @@ WATCH_INTERVAL_S = 1.0
 #: How much longer than its time limit a scope lives at most.
 _OVERTIME_S = 30
 _DISK_NOTE = "[the check was stopped: it left too little of the disk free]"
-#: systemd ends the whole scope when the kernel had to kill something in it.
+#: Over the memory bound the kernel kills one process. systemd may then end the rest
+#: of the scope; if not, the check goes on without it and ends with a code of its own.
 _ENDED_NOTE = "[the check was ended from outside, as one is that needs too much memory]"
 
 #: Runs inside the scope, before bubblewrap: no bound, no check. The kernel is
@@ -136,8 +137,8 @@ class CheckResult:
 
     #: ``passed``, ``failed``, ``timed_out`` or ``not_started``.
     state: str
-    #: ``None`` when it was stopped: at the time limit, or (``failed``) for the disk
-    #: or the memory it took. The last line of ``output`` says so then.
+    #: ``None`` when it was stopped as a whole: at the time limit, or (``failed``) for
+    #: the disk or the memory it took. The last line of ``output`` says so then.
     exit_code: int | None
     duration_ms: int
     #: What it printed, as untrusted as the files it ran on.
