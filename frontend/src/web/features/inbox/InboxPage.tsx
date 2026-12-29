@@ -69,8 +69,13 @@ import { PageHeader } from '@/web/components/ui/page-header'
 import { StaleBadge } from '@/web/components/ui/states'
 import { useCountUp } from '@/web/components/ui/use-count-up'
 import { sendOnce } from '@/web/features/chat/send'
-import { TicketName, ticketLabel, ticketPath, TO_TICKET } from '@/web/features/github/waiting'
-import { waitingText } from '@/web/features/github/words'
+import {
+  TicketName,
+  ticketLabel,
+  ticketLine,
+  ticketPath,
+  TO_TICKET,
+} from '@/web/features/github/waiting'
 import {
   IconTile,
   PAGE_CLASS,
@@ -354,7 +359,7 @@ function TicketItem({ item, ticket }: { item: AttentionItem; ticket: WorkTicket 
           kind={kind}
           tone="warn"
           state="needs_you"
-          preview={waitingText(ticket)}
+          preview={ticketLine(ticket)}
         />
         <ChevronRight aria-hidden className="size-4 shrink-0 text-text-muted" />
       </Link>

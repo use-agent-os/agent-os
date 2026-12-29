@@ -15,8 +15,7 @@ import type { IssueKind, RuntimeIssue } from '@/lib/runtime-issues'
 import type { RpcState } from '@/lib/ws-rpc'
 import type { ActivityState } from '@/views/activity/StatusGlyph'
 import { findingGroupKind, type Finding } from '@/views/health/logic'
-import { ticketLabel, ticketPath } from '@/web/features/github/waiting'
-import { waitingText } from '@/web/features/github/words'
+import { ticketLabel, ticketLine, ticketPath } from '@/web/features/github/waiting'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 
 // What Home's "Needs you" says, from the attention inbox and the doctor
@@ -269,7 +268,7 @@ export function needsRow(item: AttentionItem): NeedsRow {
         ...waiting,
         to: ticketPath(ticket),
         title: ticketLabel(ticket),
-        meta: waitingText(ticket),
+        meta: ticketLine(ticket),
         ticket,
       }
     }

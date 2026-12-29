@@ -5,7 +5,7 @@ import { render } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { ticket } from '@/test/web-github'
-import { TicketName, ticketLabel, ticketPath } from './waiting'
+import { TicketName, ticketLabel, ticketLine, ticketPath } from './waiting'
 import { ticketWhy, waitingText } from './words'
 
 const waits = (stageReason: string | null, change: WorkTicket['change'] = null) =>
@@ -53,9 +53,11 @@ describe('what a ticket that waits is called', () => {
   it('names the repository and says so when there is no title', () => {
     const one = { ...waits('run_failed'), title: ' ' }
     expect(ticketLabel(one)).toBe('acme/site#7 (no title)')
-    expect(render(<TicketName ticket={one} />).container).toHaveTextContent(
-      'acme/site#7 (no title)',
-    )
+    expect(render(<TicketName ticket={one} />).container).toHaveTextContent('#7 (no title)')
+  })
+
+  it('says why it waits before the repository, which a narrow screen may cut', () => {
+    expect(ticketLine(waits('change_ready', ready))).toBe('Change ready for review · acme/site')
   })
 
   it('keeps a title that runs from right to left apart from the thread', () => {

@@ -437,8 +437,8 @@ describe('Home and the GitHub tickets that need the owner', () => {
     gateway(READY)
     open()
     await up()
-    const link = await row(/acme\/site#7 Question 7/)
-    expect(link).toHaveTextContent('Change ready for review')
+    const link = await row(/^#7 Question 7 /)
+    expect(link).toHaveTextContent('Change ready for review · acme/site')
     expect(link).toHaveAttribute('href', '/github?review=t7')
     expect(screen.getByText('1 waiting')).toBeInTheDocument()
     expect(rpc.callsTo('work.tickets')).toEqual([{ stage: 'needs_you', limit: 100 }])
@@ -452,7 +452,7 @@ describe('Home and the GitHub tickets that need the owner', () => {
     gateway(ticket(5, { stage: 'needs_you', stageReason: 'timed_out', change: null }))
     open()
     await up()
-    const link = await row(/acme\/site#5 Question 5/)
+    const link = await row(/^#5 Question 5 /)
     expect(link).toHaveTextContent('The run was not done after 10 minutes and was cancelled')
     expect(link).toHaveAttribute('href', '/github?ticket=t5')
     expect(within(await region()).queryByText(/change/i)).toBeNull()
@@ -476,7 +476,7 @@ describe('Home and the GitHub tickets that need the owner', () => {
     expect(await says('All clear')).toBeInTheDocument()
     Object.assign(asked, { ...READY, updatedAt: asked.updatedAt + 1000 })
     await changed('changes', 'tickets')
-    expect(await row(/acme\/site#7/)).toHaveAttribute('href', '/github?review=t7')
+    expect(await row(/^#7 /)).toHaveAttribute('href', '/github?review=t7')
     expect(screen.queryByText(CLEAR)).toBeNull()
 
     // Decided, here or anywhere else.

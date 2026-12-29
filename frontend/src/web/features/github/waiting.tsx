@@ -4,9 +4,9 @@ import { hasReadyChange } from '@/lib/attention-inbox'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { threadName } from './logic'
 import { Shown, spelled } from './marks'
+import { waitingText } from './words'
 
-// A ticket that waits for the owner, as Home and the Inbox list it. Why it waits
-// is said by `waitingText` (words.ts).
+// A ticket that waits for the owner, as Home and the Inbox list it.
 
 /** Where the owner deals with it: the change when one is ready, else the ticket. */
 export function ticketPath(ticket: WorkTicket): string {
@@ -20,13 +20,11 @@ export function ticketPath(ticket: WorkTicket): string {
  */
 export const TO_TICKET = { from: 'review' }
 
-const thread = (ticket: WorkTicket) => threadName(ticket.repo, ticket.number)
-
-/** Its thread and title. The title is anybody's text: what hides in it gets a mark. */
+/** Its number and title. The title is anybody's text: what hides in it gets a mark. */
 export function TicketName({ ticket }: { ticket: WorkTicket }) {
   return (
     <>
-      <Shown name>{thread(ticket)}</Shown>{' '}
+      <span className="font-normal text-text-muted">#{ticket.number}</span>{' '}
       <bdi>
         {ticket.title.trim() ? <Shown name>{ticket.title}</Shown> : t('webGithub.untitled')}
       </bdi>
@@ -34,7 +32,11 @@ export function TicketName({ ticket }: { ticket: WorkTicket }) {
   )
 }
 
-/** The same as one text, for a label. */
+/** The line below its name: why it waits, then where, which a narrow screen may cut. */
+export const ticketLine = (ticket: WorkTicket): string =>
+  `${waitingText(ticket)} · ${spelled(ticket.repo)}`
+
+/** Its whole name as one text, for a label. */
 export function ticketLabel(ticket: WorkTicket): string {
-  return `${spelled(thread(ticket))} ${spelled(ticket.title).trim() || t('webGithub.untitled')}`
+  return `${spelled(threadName(ticket.repo, ticket.number))} ${spelled(ticket.title).trim() || t('webGithub.untitled')}`
 }
