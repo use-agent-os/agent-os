@@ -1,5 +1,5 @@
 import '@/test/web'
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
@@ -790,6 +790,19 @@ describe('stopping a ticket', () => {
     expect(await screen.findByText('The ticket for #7 is stopped.')).toBeVisible()
     expect(work.rpc.callsTo('work.stop')).toHaveLength(1)
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  })
+
+  it('does not take the second half of a double click for a yes', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'running' })]
+    const { dialog } = await ask(work)
+    const yes = within(dialog).getByRole('button', { name: 'Stop ticket' })
+    fireEvent.click(yes, { detail: 2 })
+    await act(async () => {})
+    expect(work.rpc.callsTo('work.stop')).toEqual([])
+    // A key and a screen reader click with no count.
+    fireEvent.click(yes, { detail: 0 })
+    await waitFor(() => expect(work.rpc.callsTo('work.stop')).toHaveLength(1))
   })
 
   it('says to wait while an agent command runs, not to unlock', async () => {

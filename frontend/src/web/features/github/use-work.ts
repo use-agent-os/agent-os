@@ -29,7 +29,7 @@ export const WORK_KEYS: Record<Part, readonly string[]> = {
 }
 
 /** A coded answer (refused, not available) does not change by asking again. */
-const retry = (count: number, error: unknown) => !errorCode(error) && count < 1
+export const retry = (count: number, error: unknown) => !errorCode(error) && count < 1
 
 export function useWorkStatus() {
   const rpc = useRpc()

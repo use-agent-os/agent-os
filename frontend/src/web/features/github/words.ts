@@ -521,6 +521,15 @@ export function holdText(reason: string | null | undefined): FixText {
   return fixText(entry(HOLD_WORDS, reason), reason ?? '', null)
 }
 
+/**
+ * Why changes of the code are held, from `change.reason` or a refused decision. What
+ * holds all of GitHub work holds them too.
+ */
+export function changeHoldText(reason: string | null | undefined): FixText {
+  const found = entry(CHANGE_HOLD_WORDS, reason) ?? entry(HOLD_WORDS, reason)
+  return fixText(found, reason ?? '', null)
+}
+
 /** Why the last read failed, from `lastError`: `word`, `word (HTTP n)` or `internal: Name`. */
 export function errorText(lastError: string | null | undefined): FixText {
   const said = (lastError ?? '').trim()
@@ -569,6 +578,21 @@ export function decisionText(decision: string): string {
 export function reasonText(reason: string): string {
   const key = entry(REASON_WORDS, reason)
   return key ? t(key) : t('webGithub.whyDecisionUnknown', { word: reason })
+}
+
+export function changeStateText(state: string): string {
+  const key = entry(CHANGE_STATE_WORDS, state)
+  return key ? t(key) : t('webGithub.changeUnknown', { word: state })
+}
+
+export function checkText(state: string): string {
+  const key = entry(CHECK_WORDS, state)
+  return key ? t(key) : t('webGithub.checkUnknown', { word: state })
+}
+
+export function flagText(flag: string): string {
+  const key = entry(FLAG_WORDS, flag)
+  return key ? t(key) : t('webGithub.flagUnknown', { word: flag })
 }
 
 /** A ticket's stage as one of the shared state glyphs. */

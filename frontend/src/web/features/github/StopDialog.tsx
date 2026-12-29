@@ -5,7 +5,6 @@ import { useRpc } from '@/app/providers'
 import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import '@/i18n/en/webSetup'
-import { unlockState, useOperatorStanding } from '@/lib/operator-standing'
 import type { WorkStopResult, WorkTicket } from '@/lib/protocol/work.generated'
 import {
   AlertDialog,
@@ -17,14 +16,13 @@ import {
   AlertDialogTitle,
 } from '@/web/components/ui/alert-dialog'
 import { Button } from '@/web/components/ui/button'
-import { errorCode } from './logic'
+import { errorCode, isSecondClick } from './logic'
+import { UNLOCK_COMMAND, useOwnerProof } from './use-unlock'
 import { WORK_KEYS } from './use-work'
 
 // Stopping a ticket: what it does is said first, by the stage the ticket is in
 // now. The gateway takes it only from a connection that proved it is the
 // owner's, and says in its hello whether this one did.
-
-const UNLOCK_COMMAND = 'agentos console --unlock'
 
 /** What the gateway does with a ticket in this stage. */
 function effect(stage: string): string | null {
@@ -60,16 +58,14 @@ export function StopDialog({
 }) {
   const rpc = useRpc()
   const queryClient = useQueryClient()
-  const standing = unlockState(useOperatorStanding())
+  const { unproved, busy: commandRuns, refuse } = useOwnerProof()
   const [busy, setBusy] = useState(false)
-  const [refused, setRefused] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
 
-  const unproved = refused || (standing !== 'proved' && standing !== 'unknown')
   const ended = ticket.endedAt != null && !busy
 
-  const stop = async () => {
-    if (busy) return
+  const stop = async (event: { detail: number }) => {
+    if (busy || isSecondClick(event)) return
     setBusy(true)
     setFailure(null)
     try {
@@ -79,7 +75,7 @@ export function StopDialog({
       onClose()
     } catch (error) {
       const code = errorCode(error)
-      if (code === 'work.operator_required') setRefused(true)
+      if (code === 'work.operator_required') refuse()
       else if (code === 'work.not_found') setFailure(t('webGithub.stopGone'))
       else {
         const message = error instanceof Error ? error.message : String(error)
@@ -96,7 +92,7 @@ export function StopDialog({
   if (ended) {
     title = t('webGithub.stopEndedTitle')
     body = [t('webGithub.stopEndedBody')]
-  } else if (unproved && standing === 'busy') {
+  } else if (commandRuns) {
     // Unlocked or not, the gateway trusts no browser until the command ends.
     title = t('webSetup.unlockBusyTitle')
     body = [t('webSetup.unlockBusyBody')]
@@ -126,7 +122,7 @@ export function StopDialog({
               {body.map((line) => (
                 <p key={line}>{line}</p>
               ))}
-              {unproved && standing !== 'busy' && !ended ? (
+              {unproved && !commandRuns && !ended ? (
                 <code className="gh-command">{UNLOCK_COMMAND}</code>
               ) : null}
             </div>
@@ -141,12 +137,16 @@ export function StopDialog({
           <AlertDialogCancel disabled={busy}>
             {ended || unproved ? t('webGithub.stopClose') : t('webGithub.stopCancel')}
           </AlertDialogCancel>
-          {ended || (unproved && standing === 'busy') ? null : unproved ? (
+          {ended || commandRuns ? null : unproved ? (
             <Button variant="primary" onClick={onUnlock}>
               {t('webGithub.stopUnlock')}
             </Button>
           ) : (
-            <Button variant="danger" aria-disabled={busy || undefined} onClick={() => void stop()}>
+            <Button
+              variant="danger"
+              aria-disabled={busy || undefined}
+              onClick={(event) => void stop(event)}
+            >
               {busy ? t('webGithub.stopWorking') : t('webGithub.stopConfirm')}
             </Button>
           )}
