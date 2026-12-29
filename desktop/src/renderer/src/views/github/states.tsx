@@ -1,15 +1,16 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { GitPullRequest, TriangleAlert, Unplug } from 'lucide-react'
 import { useRef, type ReactNode } from 'react'
 import { t as tShared } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { errorCode, readErrorText } from '@/lib/github/logic'
-import type { useWorkStatus } from '@/lib/github/use-work'
+import { WORK_KEYS, type useWorkStatus } from '@/lib/github/use-work'
 import { Button } from '~/components/ui/button'
 import { t } from '~/i18n'
 import { Banner, StateScreen, Wait } from '~/views/workspace/parts'
 import { CommandWasRunning } from './owner'
 import { ReadError } from './parts'
-import { useHandOver } from './use-hand-over'
+import { useGoOn, useHandOver } from './use-hand-over'
 
 // What stands in place of a page of GitHub work while it cannot be read, its heading, and
 // the strip that says why its state is not known.
@@ -133,13 +134,21 @@ export function SourceTrouble({
   late: boolean
   rest: string
 }) {
-  return checking && (status.isError || late) ? (
+  const queryClient = useQueryClient()
+  const strip = status.isError || (checking && late)
+  useGoOn(strip, () => document.querySelector<HTMLElement>('.ghv h1'))
+  // Over a request that is on its way as well: it may never be answered, and without an
+  // earlier answer a second one would only wait for the first.
+  const askAgain = async () => {
+    await queryClient.cancelQueries({ queryKey: WORK_KEYS.source })
+    void status.refetch()
+  }
+  return checking && strip ? (
     <Banner
       tone="warn"
       text={status.isError ? `${tShared('webGithub.sourceError')}.` : t('github.check.late')}
-      rest={status.isError ? readErrorText(status.error) : rest}
-      // Also over a request that is on its way: it may never be answered.
-      action={{ label: t('github.tryAgain'), onClick: () => void status.refetch() }}
+      rest={status.isError ? readErrorText(status.error) : status.data ? rest : undefined}
+      action={{ label: t('github.tryAgain'), onClick: () => void askAgain() }}
     />
   ) : status.isError ? (
     <ReadError title={tShared('webGithub.sourceError')} query={status} />
