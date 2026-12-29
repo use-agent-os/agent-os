@@ -186,6 +186,7 @@ class _ViewKey(NamedTuple):
     full: bool = False
     selector: str = ""
     depth: int = 0
+    urls: bool = False
 
 
 _DEFAULT_VIEW = _ViewKey()
@@ -407,7 +408,9 @@ _STR_FIELDS = (
 _OPTIONAL_STR_FIELDS = ("prompt_text", "dialog_id")
 #: The fields whose value becomes an element of the engine's argv.
 _ARGV_FIELDS = ("url", "ref", "text", "value", "key", "condition", "expression", "selector")
-_STEP_FIELDS = frozenset({"action", *_STR_FIELDS, *_OPTIONAL_STR_FIELDS, "full", "depth", "amount"})
+_STEP_FIELDS = frozenset(
+    {"action", *_STR_FIELDS, *_OPTIONAL_STR_FIELDS, "full", "depth", "amount", "urls"}
+)
 
 
 @dataclass(frozen=True)
@@ -431,10 +434,11 @@ class _Step:
     full: bool = False
     depth: int = 0
     amount: int = 0
+    urls: bool = False
 
     @property
     def view(self) -> _ViewKey:
-        return _ViewKey(self.full, self.selector, self.depth)
+        return _ViewKey(self.full, self.selector, self.depth, self.urls)
 
 
 def _check_operand(name: str, value: str) -> None:
@@ -543,6 +547,7 @@ def _parse_step(raw: Mapping[str, Any], allowed: frozenset[str]) -> _Step:
         full=_as_bool("full", raw.get("full")),
         depth=_as_depth(raw.get("depth")),
         amount=_as_amount(raw.get("amount")),
+        urls=_as_bool("urls", raw.get("urls")),
     )
 
 
@@ -993,6 +998,10 @@ def _view_args(key: _ViewKey) -> list[str]:
         args += ["-s", key.selector]
     if key.depth:
         args += ["-d", str(key.depth)]
+    if key.urls:
+        # Each link's line also says where it goes. Only when asked: an
+        # address is often longer than the rest of its line.
+        args.append("-u")
     return args
 
 
@@ -2080,10 +2089,11 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
         "Drive a real browser. navigate opens a URL and lists its interactive elements "
         "with refs (e1, e2, …); click/type/fill/select/hover/press/scroll/back/forward/wait "
         "act on refs and return what changed (page: unchanged|changed|new, plus the delta or new "
-        "elements when short). snapshot re-reads (full: with text; selector/depth: "
-        "narrower); get_text reads text; title/url are cheap checks; batch runs steps in "
-        "one call. tabs lists the open tabs; tab_new/tab_switch/tab_close open, change and "
-        "close them (an action that lands in another tab says so). Use it whenever the "
+        "elements when short). snapshot re-reads (full: with text; urls: with link "
+        "addresses; selector/depth: narrower); get_text reads text; title/url are cheap "
+        "checks; batch runs steps in one call. tabs lists the open tabs; "
+        "tab_new/tab_switch/tab_close open, change and close them (an action that lands "
+        "in another tab says so). Use it whenever the "
         "user asks to open, browse, or look at a page; "
         'names a site or a search engine ("search Google for…", "check it on x.com"); '
         "wants to watch the browser work; or the task needs clicks, forms, or a signed-in "
@@ -2115,6 +2125,7 @@ async def _do_batch(session_key: str, raw_steps: Any) -> dict[str, Any]:
             "description": "CSS selector or ref (get_text: body; scroll: what scrolls).",
         },
         "depth": {"type": "integer", "description": "snapshot: max tree depth."},
+        "urls": {"type": "boolean", "description": "snapshot: show where each link goes."},
         "steps": {
             "type": "array",
             "items": {"type": "object"},
@@ -2151,6 +2162,7 @@ async def browser(
     steps: list[Any] | None = None,
     tab: str = "",
     amount: int = 0,
+    urls: bool = False,
 ) -> str:
     if action not in _ACTIONS:
         return _fail(f"unknown action {action!r}; valid: {', '.join(_ACTIONS)}")
@@ -2190,6 +2202,7 @@ async def browser(
                     "depth": depth,
                     "tab": tab,
                     "amount": amount,
+                    "urls": urls,
                 },
                 frozenset(_ACTIONS) - {"batch"},
             )
