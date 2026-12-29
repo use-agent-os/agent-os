@@ -289,6 +289,9 @@ def create_gateway_app(
             payload = result.payload or {}
             if cost_result.ok and cost_result.payload:
                 payload["breakdown"] = cost_result.payload.get("breakdown", [])
+                # The breakdown is capped; say so here too, not just on the RPC.
+                payload["truncated"] = cost_result.payload.get("truncated", False)
+                payload["limit"] = cost_result.payload.get("limit")
                 payload["totalSessions"] = payload.get("totalSessions", 0)
             return JSONResponse(payload)
         msg = result.error.message if result.error else "error"

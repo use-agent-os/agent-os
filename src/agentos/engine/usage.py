@@ -13,7 +13,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
-from typing import Any
+from typing import Any, NamedTuple
 
 import structlog
 
@@ -445,6 +445,21 @@ summing."""
 
 MAX_DAILY_RANGE_DAYS = 400
 """Longest date range :py:meth:`UsageTracker.daily_usage` answers for."""
+
+DEFAULT_USAGE_COST_LIMIT = 500
+"""Rows ``usage.cost`` returns when the caller names no ``limit``."""
+
+MAX_USAGE_COST_LIMIT = 5000
+"""Largest ``limit`` ``usage.cost`` accepts."""
+
+
+class UsageCostPage(NamedTuple):
+    """One capped page of grouped usage rows (see ``query_usage_page``)."""
+
+    rows: list[dict[str, Any]]
+    truncated: bool
+    total_cost_usd: float
+
 
 _EFFECTIVE_COST_SQL = "CASE WHEN billed_cost_usd > 0 THEN billed_cost_usd ELSE cost_usd END"
 
@@ -1606,9 +1621,67 @@ class UsageTracker:
         tool_name: str | None = None,
         skill: str | None = None,
         session_key: str | None = None,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
+        """Grouped usage rows, most recent first; every row when no *limit*."""
+        rows, _truncated, _total = self._query_usage_page(
+            start_date=start_date,
+            end_date=end_date,
+            agent_id=agent_id,
+            channel_type=channel_type,
+            tool_name=tool_name,
+            skill=skill,
+            session_key=session_key,
+            limit=limit,
+        )
+        return rows
+
+    def query_usage_page(
+        self,
+        *,
+        limit: int,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        agent_id: str | None = None,
+        channel_type: str | None = None,
+        tool_name: str | None = None,
+        skill: str | None = None,
+        session_key: str | None = None,
+    ) -> UsageCostPage:
+        """At most *limit* grouped rows, whether more matched, and their total cost.
+
+        The total covers every matching row, not just the ones returned, so a
+        capped answer never understates the spend.
+        """
+        return self._query_usage_page(
+            start_date=start_date,
+            end_date=end_date,
+            agent_id=agent_id,
+            channel_type=channel_type,
+            tool_name=tool_name,
+            skill=skill,
+            session_key=session_key,
+            limit=limit,
+        )
+
+    def _query_usage_page(
+        self,
+        *,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        agent_id: str | None = None,
+        channel_type: str | None = None,
+        tool_name: str | None = None,
+        skill: str | None = None,
+        session_key: str | None = None,
+        limit: int | None = None,
+    ) -> UsageCostPage:
+        if limit is not None and (
+            isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
+        ):
+            raise ValueError("limit must be a positive integer")
         if not self._db_path:
-            return self._query_in_memory(
+            rows = self._query_in_memory(
                 start_date=start_date,
                 end_date=end_date,
                 agent_id=agent_id,
@@ -1617,6 +1690,10 @@ class UsageTracker:
                 skill=skill,
                 session_key=session_key,
             )
+            total = sum(float(row["costUsd"] or 0.0) for row in rows)
+            if limit is None:
+                return UsageCostPage(rows, False, total)
+            return UsageCostPage(rows[:limit], len(rows) > limit, total)
 
         clauses = []
         params: list[Any] = []
@@ -1663,43 +1740,63 @@ class UsageTracker:
         # One row per session, model and attribution, like the in-memory
         # path: the table holds a row per model call, and a long-lived
         # gateway would otherwise answer with every call it ever made.
-        sql = f"""
+        # The window sums ride along so a capped page still knows the total
+        # cost and row count of every group that matched, in one query.
+        grouped = f"""
             SELECT session_key, agent_id, channel_type, tool_name, skill,
-                   model, provider, SUM(input_tokens), SUM(output_tokens),
-                   SUM(cache_read_tokens), SUM(cache_write_tokens), SUM({_EFFECTIVE_COST_SQL}),
-                   SUM(billed_cost_usd), MAX(created_at) AS last_at, SUM(cost_usd)
+                   model, provider, SUM(input_tokens) AS input_tokens,
+                   SUM(output_tokens) AS output_tokens,
+                   SUM(cache_read_tokens) AS cache_read_tokens,
+                   SUM(cache_write_tokens) AS cache_write_tokens,
+                   SUM({_EFFECTIVE_COST_SQL}) AS cost_usd,
+                   SUM(billed_cost_usd) AS billed_cost_usd,
+                   MAX(created_at) AS last_at, SUM(cost_usd) AS estimated_cost_usd
             FROM usage_records
             {where}
             GROUP BY session_key, agent_id, channel_type, tool_name, skill, model, provider
-            ORDER BY last_at DESC
         """
+        if limit is None:
+            sql = f"SELECT * FROM ({grouped}) ORDER BY last_at DESC"
+        else:
+            sql = f"""
+                SELECT *, SUM(cost_usd) OVER () AS total_cost,
+                       COUNT(*) OVER () AS row_count
+                FROM ({grouped})
+                ORDER BY last_at DESC
+                LIMIT ?
+            """
+            params = [*params, limit]
 
         self.flush_records(timeout=1.0)
         try:
-            rows = self._read_records(lambda conn: conn.execute(sql, params).fetchall())
-            return [
-                {
-                    "sessionKey": r[0],
-                    "agentId": r[1],
-                    "channelType": r[2],
-                    "toolName": r[3],
-                    "skill": r[4],
-                    "model": r[5],
-                    "provider": r[6],
-                    "inputTokens": r[7],
-                    "outputTokens": r[8],
-                    "cacheReadTokens": r[9],
-                    "cacheWriteTokens": r[10],
-                    "costUsd": r[11],
-                    "billedCostUsd": r[12],
-                    "createdAt": r[13],
-                    "estimatedCostUsd": r[14],
-                }
-                for r in rows
-            ]
+            raw = self._read_records(lambda conn: conn.execute(sql, params).fetchall())
         except Exception as e:
             log.warning("usage_tracker.query_failed", error=str(e))
-            return []
+            return UsageCostPage([], False, 0.0)
+        rows = [
+            {
+                "sessionKey": r[0],
+                "agentId": r[1],
+                "channelType": r[2],
+                "toolName": r[3],
+                "skill": r[4],
+                "model": r[5],
+                "provider": r[6],
+                "inputTokens": r[7],
+                "outputTokens": r[8],
+                "cacheReadTokens": r[9],
+                "cacheWriteTokens": r[10],
+                "costUsd": r[11],
+                "billedCostUsd": r[12],
+                "createdAt": r[13],
+                "estimatedCostUsd": r[14],
+            }
+            for r in raw
+        ]
+        if limit is None or not raw:
+            total = sum(float(row["costUsd"] or 0.0) for row in rows)
+            return UsageCostPage(rows, False, total)
+        return UsageCostPage(rows, int(raw[0][16]) > limit, float(raw[0][15] or 0.0))
 
     def recorded_since(self) -> int | None:
         """When the first ``usage_records`` row was written (epoch ms); None while empty.
