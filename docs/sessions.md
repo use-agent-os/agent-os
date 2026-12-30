@@ -430,6 +430,12 @@ session:
   the group of the turn that spawned it, and the replaced attempt leaves its
   own group. When a later turn retried it, its first group wakes the parent
   (once) as soon as the rest of that group is done, without waiting for it.
+  While the retry is still starting, the attempt it retries counts as not
+  finished in its group: a sibling that ends meanwhile does not wake the
+  parent without it. Once the retry has started, or its spawn failed and the
+  attempt is current again, the group is looked at again, and a complete one
+  wakes the parent when the turn that asked for the retry has ended. If you
+  stopped that turn (`/abort`), that wake is not sent.
   A completion of the previous attempt that arrives while the retry is
   still starting is held: dropped once the retry has started, and reported
   to the parent once (like any report) when the retry's spawn fails and the

@@ -249,6 +249,20 @@ def stale_attempt(origin: Mapping[str, Any] | None, attempt_id: str | None) -> b
     return bool(attempt_id) and attempt_id != record.get("id")
 
 
+def counts_in_group(origin: Mapping[str, Any] | None) -> bool:
+    """Whether the spawn group this child was started in still counts its attempt.
+
+    A replaced attempt does not. One whose retry is still starting does (it is
+    current again should that spawn fail), and so does one whose retry this
+    process saw fail, also when its row still carries the mark (the release's
+    clearing write failed).
+    """
+    if not stale_attempt(origin, None):
+        return True
+    attempt_id = str((attempt_of(origin) or {}).get("id") or "")
+    return retry_starting_here(attempt_id) or retry_released_here(attempt_id)
+
+
 def completion_outcome(payload: Mapping[str, Any] | str | None) -> str:
     """``succeeded`` or ``failed`` for a completion payload (or a bare status).
 

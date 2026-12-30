@@ -48,6 +48,8 @@ class RetryPlan:
     previous_record: dict[str, Any] = field(default_factory=dict)
     previous_requester: Any = None
     worktree: dict[str, Any] | None = None
+    #: The parent's turn that asked for the retry.
+    turn_id: str | None = None
 
     @property
     def previous_task(self) -> str:
@@ -139,6 +141,7 @@ async def claim_retry(
     """
     previous_key = canonicalize_session_key(retry_of.strip())
     parent = canonicalize_session_key(parent_session_key)
+    turn_id = ctx.task_id if ctx is not None else None
     lock = _retry_locks.setdefault(parent, asyncio.Lock())
     async with lock:
         row = await mgr.get_session(previous_key) if previous_key else None
@@ -230,7 +233,9 @@ async def claim_retry(
             try:
                 await asyncio.shield(clear)
             finally:
-                _deliver_held(held, previous_key)
+                _recheck_group(
+                    mgr, parent, origin, turn_id, after=_deliver_held(held, previous_key)
+                )
             raise
     worktree = origin.get("worktree") if previous_runtime == "acp" else None
     log.info(
@@ -248,6 +253,7 @@ async def claim_retry(
         previous_record=previous_record,
         previous_requester=previous_requester,
         worktree=dict(worktree) if isinstance(worktree, dict) else None,
+        turn_id=turn_id,
     )
 
 
@@ -292,7 +298,8 @@ async def release_retry(mgr: Any, plan: RetryPlan) -> None:
         # The previous attempt is current again: what it reported meanwhile is
         # delivered (a delivery that reads the row before its write lands sees
         # the released retry: ``attempts.RELEASED``).
-        _deliver_held(held, plan.previous_key)
+        delivered = _deliver_held(held, plan.previous_key)
+        _recheck_group(mgr, plan.parent_key, plan.previous_origin, plan.turn_id, after=delivered)
 
 
 #: Row writes of released retries still running (a strong reference each).
@@ -371,22 +378,65 @@ async def _release_rows(mgr: Any, plan: RetryPlan) -> None:
         _resume_attempt(plan)
 
 
-#: Deliveries of held completions still running (a strong reference each).
+#: Deliveries of held completions and group rechecks still running (a strong reference each).
 _deliveries: set[asyncio.Task[None]] = set()
 
 
-def _deliver_held(held: list[Any], previous_key: str) -> None:
+def _deliver_held(held: list[Any], previous_key: str) -> list[asyncio.Task[None]]:
     """Deliver the completions held while a retry of *previous_key* was starting.
 
     Each goes through the completion announce as if it arrived now, so its
     report to the parent is claimed once like any other. It runs on its own,
     as a child's report does, not inside the parent's failed tool call.
     """
+    tasks = []
     for item in held:
         log.info("subagent.retry.held_completion_delivered", previous=previous_key)
         task = asyncio.get_running_loop().create_task(_run_held(item.deliver, previous_key))
         _deliveries.add(task)
         task.add_done_callback(_deliveries.discard)
+        tasks.append(task)
+    return tasks
+
+
+def _recheck_group(
+    mgr: Any,
+    parent_key: str,
+    previous_origin: dict[str, Any],
+    turn_id: str | None,
+    *,
+    after: list[asyncio.Task[None]] | None = None,
+) -> None:
+    """A retry started or did not: look again at the group of the attempt it retried.
+
+    The group waited for that outcome. This look runs on its own, once the
+    completions handed back (*after*) were announced: it can wait for the end
+    of the turn this very call belongs to (``wake_group_after_retry``).
+    """
+    group = previous_origin.get("parent_task_id")
+    if not isinstance(group, str) or not group:
+        return
+
+    async def _look() -> None:
+        from agentos.gateway.subagent_announce import wake_group_after_retry
+        from agentos.tools.builtin.sessions import _get_task_runtime
+
+        if after:
+            await asyncio.wait(after)
+        try:
+            await wake_group_after_retry(
+                parent_key,
+                group,
+                retry_task_id=turn_id,
+                session_manager=mgr,
+                task_runtime=_get_task_runtime(),
+            )
+        except Exception:  # noqa: BLE001 - the boot reconcile still finds an awaiting group
+            log.warning("subagent.retry.group_recheck_failed", parent=parent_key, exc_info=True)
+
+    task = asyncio.get_running_loop().create_task(_look())
+    _deliveries.add(task)
+    task.add_done_callback(_deliveries.discard)
 
 
 async def _run_held(step: Any, previous_key: str) -> None:
@@ -540,6 +590,7 @@ async def _finish_rows(mgr: Any, plan: RetryPlan, new_session_key: str) -> None:
         # The retry runs: a completion of the previous attempt held meanwhile is stale.
         log.info("subagent.retry.held_completion_dropped", previous=plan.previous_key)
         await _run_held(item.drop, plan.previous_key)
+    _recheck_group(mgr, plan.parent_key, plan.previous_origin, plan.turn_id)
     previous_record = dict(plan.previous_record)
     previous_record["superseded_by_session"] = new_session_key
     try:
