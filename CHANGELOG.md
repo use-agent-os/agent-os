@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.30] - 2026-12-30
+
 ### Added
 - **Desktop trading: make a swap recurring.** The receipt of a swap you just
   made on Base now has a "Make it recurring" button when you have no
@@ -104,14 +106,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   transcription logs one `audio.transcribed` event with the provider, the
   upload size in bytes and `upload_ms`, `provider_ms` and `total_ms`. It
   holds no audio, transcript or key.
+- **Trading: `trading.status` shows a refused-key pause.** When an endpoint
+  refuses your key twice in a row, the background sync leaves that chain alone
+  for a while. Each chain row now has `authPausedUntil` and `authPauseReason`;
+  both are `null` when no pause is running.
 
 ### Changed
 - **Trading sync re-reads the last 200 blocks instead of 10.** Ten blocks
   covered only a second or two on Base and Robinhood Chain, so a transfer an
   RPC node reported late could be missed. Blocks read twice are not booked
   twice.
+- **Home leads with what needs you.** The web console's Home opens with the
+  approvals, questions and other requests waiting on you, then finished work
+  to review, each row a link to where it is dealt with; health and activity
+  follow. It used to say "Nothing needs you" whenever the doctor report was
+  clean, even with an approval waiting. It now reads "All clear" only once
+  the doctor report and every list behind the Inbox have been read on the
+  current connection and nothing waits. When one of those reads fails it says
+  that it cannot confirm, and Refresh tries again.
+- **`usage.cost` returns at most 500 rows unless you ask for more.** Pass
+  `limit` (1 to 5000), or `agentos cost --limit <n>`. The most recent groups
+  come first, `truncated` says whether more matched, and the total still covers
+  every matching row.
 
 ### Security
+- **Managed ACP worktrees: fewer ways for a repository to run a program.** The
+  gateway's git calls no longer run hooks named in the repository's config or
+  fetch missing objects from its remote, and removing a worktree no longer runs
+  a clean filter planted there. A worktree with changes is still refused without
+  `force`.
 - **Trading: an RPC key no longer shows in a chain's error text.** When a
   provider's error repeated your key without the rest of the URL, a key in the
   URL's query (`?apikey=<key>`) could show in `authPauseReason`, and a key in
@@ -185,16 +208,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   alert.** `trading.integrity.alert` for a changed paired-devices file went
   out once, so with no console connected nobody got it. A console that
   connects while the file still fails the check is now sent it once.
-
-### Changed
-- **Home leads with what needs you.** The web console's Home opens with the
-  approvals, questions and other requests waiting on you, then finished work
-  to review, each row a link to where it is dealt with; health and activity
-  follow. It used to say "Nothing needs you" whenever the doctor report was
-  clean, even with an approval waiting. It now reads "All clear" only once
-  the doctor report and every list behind the Inbox have been read on the
-  current connection and nothing waits. When one of those reads fails it says
-  that it cannot confirm, and Refresh tries again.
+- **Trading: a failed sync no longer uses up the hourly hidden-token read.** A
+  wallet and chain whose sync failed waited another hour for its hidden tokens.
+  It is now retried on the next regular pass.
+- **A helper result sent to another chat no longer counts as your answer.** When
+  the agent used the `message` tool to write to a different chat, the chat that
+  asked got neither the answer nor a notice. It now gets the notice.
+- **`/abort` and `/reset` in a channel send one message.** The extra "The task
+  was cancelled before it finished." no longer follows the command's reply.
+- **A turn recovery that fails no longer holds helper results until a restart.**
+  The results are released, and `/ready` and the doctor stop reporting a resume
+  in progress.
+- **A helper can be retried after an interrupted retry.** A failed write or a
+  restart in the middle of a retry could leave the earlier attempt refusing
+  messages and further retries, and lose its result.
+- **Daily usage uses the right timezone on hosts without a timezone database.**
+  `usage.daily` could be an hour off across a daylight saving change. `tzdata`
+  is now installed with AgentOS.
+- **Web console: a failed Start no longer leaves an empty session in the list.**
+  The New session page removes it when you change the agent or leave. A session
+  whose first message may have arrived before the connection dropped is kept.
 
 ## [2026.12.27] - 2026-12-27
 
