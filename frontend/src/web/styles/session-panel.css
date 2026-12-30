@@ -39,7 +39,7 @@
     gap: 8px;
     padding-inline: 8px;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 500;
     letter-spacing: 0.01em;
   }
@@ -49,9 +49,9 @@
     border-radius: 9999px;
     background: var(--surface-3);
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: 0.6875rem;
     font-variant-numeric: tabular-nums;
-    line-height: 18px;
+    line-height: 1.125rem;
     text-align: center;
   }
   .ws-session-count[data-live] {
@@ -70,7 +70,7 @@
     padding: 6px 8px;
     border-radius: 10px;
     color: var(--text);
-    font-size: 13px;
+    font-size: 0.8125rem;
     text-align: start;
     transition: background-color var(--duration-fast) var(--ease-out);
   }
@@ -105,7 +105,7 @@
   }
   .ws-session-row-note {
     color: var(--text-muted);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
   }
   .ws-session-chevron {
     flex-shrink: 0;
@@ -121,7 +121,7 @@
     flex-shrink: 0;
     gap: 6px;
     font-family: var(--font-mono);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-variant-numeric: tabular-nums;
   }
   .ws-count-added {
@@ -252,7 +252,7 @@
   .ws-subagent-note {
     overflow: hidden;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 0.75rem;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -270,7 +270,7 @@
   .ws-subagent-time {
     flex-shrink: 0;
     color: var(--text-muted);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-variant-numeric: tabular-nums;
   }
   .ws-subagent-time[data-status='running'] {
@@ -282,7 +282,7 @@
     padding: 6px 8px;
     border-radius: 10px;
     color: var(--accent);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 500;
   }
   .ws-session-more:disabled {
@@ -296,7 +296,7 @@
   .ws-session-note {
     padding: 6px 8px 0;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 0.75rem;
   }
   .ws-session-empty {
     padding-block: 20px;
@@ -325,7 +325,7 @@
     padding: 5px 10px 5px 8px;
     border-radius: 9999px;
     color: var(--text-muted);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 500;
   }
   .ws-back > svg {
@@ -375,7 +375,7 @@
     overflow: hidden;
     padding-inline: 8px;
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 0.75rem;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -393,7 +393,7 @@
     background: var(--surface-3);
     color: var(--text-muted);
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     font-weight: 600;
   }
   .ws-change-status[data-status='added'] {
@@ -414,7 +414,7 @@
     min-width: 0;
     overflow: hidden;
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 0.75rem;
     white-space: nowrap;
   }
   /* The folder gives way first; the file name stays readable. */
@@ -434,7 +434,7 @@
   .ws-change-binary {
     color: var(--text-muted);
     font-family: var(--font-sans, inherit);
-    font-size: 11.5px;
+    font-size: 0.71875rem;
   }
   .ws-changes-note {
     margin: 0;

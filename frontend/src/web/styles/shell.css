@@ -273,7 +273,7 @@
   height: 24px;
   padding-inline: 10px;
   margin-bottom: 2px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   letter-spacing: 0.01em;
   color: var(--text-muted);
@@ -362,7 +362,7 @@
   height: 20px;
   justify-content: flex-end;
   padding-inline: 2px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
@@ -416,8 +416,8 @@
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 28%, transparent);
 }
 .session-title {
-  font-size: 13.5px;
-  line-height: 18px;
+  font-size: 0.84375rem;
+  line-height: 1.125rem;
   letter-spacing: -0.006em;
 }
 
@@ -751,9 +751,9 @@
   background: var(--danger);
   color: var(--danger-fg);
   box-shadow: 0 0 0 2px var(--surface-1);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
-  line-height: 16px;
+  line-height: 1rem;
   text-align: center;
   font-variant-numeric: tabular-nums;
   pointer-events: none;

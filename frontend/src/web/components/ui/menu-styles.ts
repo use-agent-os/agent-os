@@ -7,7 +7,7 @@ export const menuContentClass = [
 ].join(' ')
 
 export const menuItemClass = [
-  'target relative flex min-h-8 cursor-default items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-[13.5px] outline-none select-none',
+  'target relative flex min-h-8 cursor-default items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-[0.84375rem] outline-none select-none',
   'transition-colors duration-[var(--duration-fast)]',
   'focus:bg-surface-3 data-[highlighted]:bg-surface-3',
   // surface-3 alone is ~1.1:1 against the menu: keyboard focus also gets the ring.
