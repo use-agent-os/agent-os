@@ -295,6 +295,21 @@ async def test_an_answer_that_failed_is_told_although_a_change_waits(
     assert await desk.claim() == [FORM]
 
 
+async def test_a_request_that_waits_for_its_turn_does_not_blame_a_hold_that_is_over(
+    desk: Desk,
+) -> None:
+    await desk.say()
+    assert await desk.claim(may_change=None) == []
+    before = await desk.store.ticket("t1")
+    assert before["stage_reason"] == "change_held"
+    assert not await desk.store.resume_changes("acme/other", now_ms=40)
+    assert await desk.store.ticket("t1") == before
+    assert await desk.store.resume_changes("Acme/Site", now_ms=40)
+    # It keeps its place in the queue, and its tries.
+    assert await desk.store.ticket("t1") == {**before, "stage_reason": None}
+    assert not await desk.store.resume_changes("acme/site", now_ms=41)
+
+
 async def test_a_question_that_came_in_meanwhile_is_answered_after_a_failure(desk: Desk) -> None:
     await desk.say()
     await desk.say(WHERE)

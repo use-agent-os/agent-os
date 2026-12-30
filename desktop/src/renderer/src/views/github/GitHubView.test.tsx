@@ -5,6 +5,7 @@ import type { WorkEvent } from '@/lib/protocol/work.generated'
 import { ADD_AGENT, SIGN_IN } from '@/lib/github/setup-example'
 import {
   approvalFor,
+  changeHoldText,
   ERROR_WORDS,
   errorText,
   HOLD_WORDS,
@@ -236,6 +237,22 @@ describe('tickets', () => {
     expect(await screen.findByText('No run is waiting or going')).toBeVisible()
   })
 
+  it('say of a change that waits why changes are held, and what to do', async () => {
+    await open((work) => {
+      work.tickets = [ticket(7, { stage: 'queued', stageReason: 'change_held' })]
+      work.status = status({ change: { state: 'blocked', reason: 'check_command_missing' } })
+    }, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    const { title, fix } = changeHoldText('check_command_missing')
+    expect(within(detail).getByText(`${title}. ${fix}`)).toBeVisible()
+    expect(detail).toHaveTextContent('It goes on by itself once changes are not held any more.')
+    expect(within(detail).getByText('work.change.check_command').tagName).toBe('CODE')
+    expect([...detail.querySelectorAll('.wsp-cmd__text')].map((c) => c.textContent)).toEqual([
+      'agentos config reload',
+      'agentos gateway restart',
+    ])
+  })
+
   it('say of a failed answer that a change of its thread goes on by itself', async () => {
     await open((work) => {
       work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })]
@@ -414,10 +431,10 @@ describe('a ticket with an approved change', () => {
   ])(
     'speaks of the change and not of an answer until it is published: %s',
     async (_name, stageReason, trouble, fix, setting) => {
-      const { work } = await open(
-        (it) => void (it.tickets = [ticket(7, { ...approved, stageReason })]),
-        '/github?ticket=t7',
-      )
+      const { work } = await open((it) => {
+        it.status = status({ change: { state: 'ready', reason: null } })
+        it.tickets = [ticket(7, { ...approved, stageReason })]
+      }, '/github?ticket=t7')
       const detail = await screen.findByRole('region', { name: 'Details of #7' })
       expect(why(7)).toBe(
         trouble && `Publishing the change. The last try failed: ${trouble}. It is tried again.`,
@@ -435,6 +452,36 @@ describe('a ticket with an approved change', () => {
       expect(item(7)).not.toHaveTextContent('Publishing the change')
     },
   )
+
+  it.each([null, 'unreachable', 'not_signed_in (HTTP 401)'])(
+    'says that it waits while changes are held, and why, not what the last try met: %s',
+    async (stageReason) => {
+      await open((work) => {
+        work.status = status({ change: { state: 'off', reason: 'disabled' } })
+        work.tickets = [ticket(7, { ...approved, stageReason })]
+      }, '/github?ticket=t7')
+      const detail = await screen.findByRole('region', { name: 'Details of #7' })
+      expect(why(7)).toBeNull()
+      expect(item(7)).toHaveTextContent('The approved change waits')
+      expect(item(7)).not.toHaveTextContent(/Publishing the change|tried|gh auth login|the network/)
+      expect(detail).toHaveTextContent('Changing code on request is turned off. Set it to true.')
+      expect(detail).toHaveTextContent('more than 7 days from your approval, you decide again')
+      const settings = [...detail.querySelectorAll('.ghv-setting p code')]
+      expect(settings.map((code) => code.textContent)).toEqual(['work.change.enabled'])
+    },
+  )
+
+  it('says so too while all of GitHub work is held, and why only once', async () => {
+    const all = { state: 'blocked', reason: 'tools_reduced' } as const
+    await open((work) => {
+      work.status = status({ ...all, nextPollAt: null, change: all })
+      work.tickets = [ticket(7, { ...approved, stageReason: 'not_signed_in' })]
+    }, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    expect(item(7)).toHaveTextContent('The approved change waits')
+    expect(item(7)).not.toHaveTextContent(/Publishing the change|is tried/)
+    expect(detail.querySelector('.ghv-setting')).toBeNull()
+  })
 
   it('says that it waits while the config names another repository', async () => {
     await open((work) => {

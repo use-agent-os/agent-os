@@ -81,8 +81,8 @@ async def maybe_handle_approval(
     With a gateway client, the prompt is the gateway's row for the id, and
     only one raised in *session_key* (or a session under it) is asked. A row
     that names no session is asked only as the approval this turn's own
-    *tool_name* call is waiting on (the row's tool is that tool); it is never
-    called another session's.
+    *tool_name* call is waiting on (the row's tool is that tool, and its gate
+    raised the row); it is never called another session's.
     """
     payload: dict[str, Any]
     if isinstance(result, str):
@@ -126,9 +126,12 @@ async def maybe_handle_approval(
         # No row to check the tool result's words against: ask nothing on them.
         _notice(GATEWAY_ROW_UNREADABLE, live)
         return
+    # Only a tool's own gate words a warning; a requester's text is not one.
+    gate = shown is not None and shown.get("warningSource") == "gate"
     if shown is not None and session_key and _names_no_session(shown):
-        # Whose it is is unknown: only this turn's own call to the row's tool asks it.
-        if not tool_name or shown.get("toolName") != tool_name:
+        # Whose it is is unknown: only this turn's own call to the row's tool asks
+        # it, and only when that tool's gate raised it, not a caller of the RPC.
+        if not gate or not tool_name or shown.get("toolName") != tool_name:
             _notice(NOT_ANSWERABLE_HERE, live)
             return
     elif shown is not None and session_key and not _belongs_to(shown, session_key):
@@ -136,10 +139,8 @@ async def maybe_handle_approval(
         _notice(OTHER_SESSIONS_APPROVAL, live)
         return
     if shown is not None:
-        # The gateway's row decides: only a tool's own gate words a warning
-        # (``warningSource``); a requester's text is not shown as one. Its
+        # The gateway's row decides: its warning only from a gate, and its
         # command is what an approval runs, whatever the tool result says.
-        gate = shown.get("warningSource") == "gate"
         warning = str(shown.get("warning") or "").strip() if gate else ""
         command = str(shown.get("command") or "").strip()
 

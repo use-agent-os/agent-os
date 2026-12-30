@@ -589,8 +589,8 @@ that commit money or change who is trusted, the gateway wants the request
 itself signed by the device key: minting a pairing code, approving an order,
 approving, resuming or changing a DCA mandate, approving or resuming a trigger
 or a bracket, exporting a wallet key, approving a change of the code
-(`work.change.approve`, for a later release), and turning `[auth.devices] mode`
-back to `off`. Unsigned, these are refused with `device.signature_required`.
+(`work.change.approve`), and turning `[auth.devices] mode` back to `off`.
+Unsigned, these are refused with `device.signature_required`.
 
 A paired browser is asked for more: every trading and wallet write, every
 change to settings, secrets, agents, skills, schedules, MCP servers and
@@ -705,7 +705,8 @@ the ones to check. Every trading request that spends from a wallet names
 it by its address, in the parameter the gateway reads: `wallets` for a
 swap (a list of addresses, each once, or `"all"`), `wallet` for everything
 else, never both (a liquidity collect or remove names the position, whose
-owner pays); and a
+owner pays, and so may a deposit into a position that exists: with no wallet
+named the sheet says that the position's owner pays); and a
 term spelled two ways (`chainId` and `chain`, `to` and `recipients`) is
 refused, so the gateway never picks a wallet or reads a value the sheet did
 not show. A liquidity

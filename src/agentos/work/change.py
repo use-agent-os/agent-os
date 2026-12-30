@@ -3,8 +3,6 @@
 What counts as a request, which states a change goes through, what the owner's
 approval covers, and the texts that become public. Pure: no clock, no network,
 no database and no file.
-
-Nothing uses it for real yet, see :data:`CHANGES_AVAILABLE`.
 """
 
 from __future__ import annotations
@@ -20,10 +18,11 @@ from typing import Any, Final, Protocol
 from agentos.work.config import WorkConfig
 from agentos.work.model import ChangePolicy, Row, cut
 
-#: Whether a change can be asked for at all. False until every part is there:
-#: writing one, checking it and publishing it. Until then comments are decided
-#: as if ``[work.change]`` did not exist, and no run for a change starts.
-CHANGES_AVAILABLE: Final = False
+#: Whether this release can make a change at all. The owner's own switch, off by
+#: default, is ``[work.change] enabled``. With ``False`` here comments are decided as if
+#: that table did not exist, and nothing writes, publishes or gives back a change: one
+#: that is approved by then stays so until its ticket is stopped.
+CHANGES_AVAILABLE: Final = True
 
 # ── a request ────────────────────────────────────────────────────────────────
 
@@ -70,7 +69,7 @@ def change_policy(work: WorkConfig, *, available: bool) -> ChangePolicy | None:
 # ── why no change is made ────────────────────────────────────────────────────
 
 DISABLED: Final = "disabled"
-#: Switched on by the owner, but not a part of this release.
+#: Switched on by the owner, but :data:`CHANGES_AVAILABLE` is false.
 NOT_AVAILABLE: Final = "not_available"
 
 #: The ticket's repository is not the configured one: only its own change is held.

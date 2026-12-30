@@ -8,7 +8,7 @@ import { useGatewayMethods, usePageVisible } from '@/lib/gateway-methods'
 import { freshest, paceOf, showFrom, type Group, type Show } from '@/lib/github/logic'
 import { spelled } from '@/lib/github/marks'
 import { useOwnerProof } from '@/lib/github/owner-proof'
-import { changesWait, threadOf } from '@/lib/github/tickets'
+import { threadOf } from '@/lib/github/tickets'
 import { useKeepFocus } from '@/lib/github/use-keep-focus'
 import { olderOf, rowsOf, useAllTickets, type TicketQuery } from '@/lib/github/use-tickets'
 import { useSlow } from '@/lib/github/use-slow'
@@ -273,7 +273,7 @@ function Work({
   const repo = status.data?.repo ?? null
   const context: RowContext = {
     now,
-    changesWait: changesWait(status.data),
+    status: status.data,
     repo,
     open,
     noChanges: status.data?.change.reason === 'not_available',
