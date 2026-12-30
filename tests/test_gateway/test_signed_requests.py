@@ -630,15 +630,6 @@ def test_wallets_does_not_name_the_wallet_where_it_is_not_read(method: str) -> N
             check_unambiguous(method, {"token": USDC, "wallet": WALLET, "wallets": wallets})
 
 
-def test_a_signed_bracket_fire_names_its_leg() -> None:
-    # Without one the engine fires the leg nearest the price at that moment.
-    for leg in ({}, {"leg": None}):
-        with pytest.raises(SignedRequestError) as err:
-            check_unambiguous("trading.bracket.fire", {"bracketId": "brk_1", **leg})
-        assert err.value.code == "trading.signed_params_ambiguous"
-        assert "params.leg" in str(err.value)
-
-
 def test_a_signed_unwrap_names_its_wallet() -> None:
     with pytest.raises(SignedRequestError) as err:
         check_unambiguous("trading.unwrap", {"chainId": 8453, "amount": "0.1"})
@@ -1300,3 +1291,12 @@ def test_the_desktop_app_signs_up_front_exactly_what_a_device_must_sign() -> Non
     secrets = re.search(r"SECRET_PARAMS = \[(.*?)\]", source, re.S)
     assert secrets is not None
     assert set(re.findall(r"'([^']+)'", secrets.group(1))) == set(signing.SECRET_PARAMS)
+
+
+def test_a_signed_bracket_fire_names_its_leg() -> None:
+    # Without one the engine fires the leg nearest the price at that moment.
+    for leg in ({}, {"leg": None}):
+        with pytest.raises(SignedRequestError) as err:
+            check_unambiguous("trading.bracket.fire", {"bracketId": "brk_1", **leg})
+        assert err.value.code == "trading.signed_params_ambiguous"
+        assert "params.leg" in str(err.value)
