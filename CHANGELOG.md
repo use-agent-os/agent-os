@@ -6,7 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.30.post1] - 2026-12-30
+
+### Added
+- **`agentos cost` by day and by agent.** `agentos cost --daily` prints one row
+  per day and `--by-agent` one per agent, for the last 7 days or the range you
+  give with `--start-date` and `--end-date`, as a table, `--json`, `--csv` or
+  `--export`. Days start in this machine's time zone unless you pass `--tz`.
+  Every recorded call counts, so the row limit does not apply, and a day from
+  before the first record reads "not recorded" instead of $0. See
+  [`docs/usage-and-cost.md`](docs/usage-and-cost.md#group-by-day-or-agent).
+- **Web console: set how many subagents an agent runs at once.** The form of
+  an agent in Settings › Agents has a **Subagents at once** field. Leave it
+  blank for the gateway's default. Until now this was only in Settings ›
+  Advanced, as JSON.
+
 ### Changed
+- **The OpenAI-compatible API refuses more parameters it cannot honour.** On
+  `POST /v1/chat/completions` a parameter of the wrong type is now a `400` that
+  names it, also when the parameter is otherwise ignored: a client that sends
+  `"temperature": "0.7"` or `"max_tokens": 64.0` has to send a number and an
+  integer. `audio`, `modalities` other than `["text"]` and `web_search_options`
+  are refused instead of dropped. `"stream": null` now counts as left out, and
+  names the API does not know are still ignored. See
+  [`docs/http-api.md`](docs/http-api.md).
 - **`git_commit` refuses where it would have to leave something out.** This is
   about turns confined to their workspace (see Security below). Where a commit
   hook would run, or where only the repository names a filter or how to sign,
@@ -50,6 +73,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   gateway's whole environment, provider keys included. It now gets what a
   command in the foreground gets. The package managers that install what a skill
   needs no longer see AgentOS's own keys either; your `PATH` is unchanged.
+- **Download links of a paired device end with the device.** A link it was
+  given could keep working for up to five minutes after you revoked the device.
+  It now stops at once, also when the device is paired again, its token is rotated
+  or the device file fails its integrity check. See
+  [`docs/remote-access.md`](docs/remote-access.md).
 
 ### Fixed
 - **A search pattern can no longer hold up the gateway.** `grep_search` and
@@ -69,6 +97,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   wallet's balances stayed marked `partial` for good. It is now hidden by the
   usual rule: unlisted, no real pool, never used by the wallet. A node or price
   source that fails does not get a token hidden.
+- **Trading: a new liquidity position names its pool.** On a paired browser the
+  **New position** form did not say which pool the deposit goes into, and the
+  signing sheet read "NOT NAMED". The form now shows the pool with its fee
+  tier, what is in it, the paired token's address and a warning when the pool
+  runs a hook, and the deposit goes into that pool or is refused. With the pair
+  or fee tier left open it takes the pool with the most in it, which can be
+  another one than before. Until the pool is found nothing can be signed.
+- **No second message about a helper whose result you already have.** When a
+  turn waited for its subagent and answered you with the result, the chat still
+  got a "Subagent X completed" line. It is now left out. When it cannot be told
+  whether the answer reached that chat, the line is still sent.
+- **A helper that is being retried is waited for.** When another helper of the
+  same group finished while the retry was starting, the parent was told the
+  group was done without it. The group now waits until the retry has started or
+  failed.
+- **A turn of a coding harness runs with the rights of whoever queued it.** A
+  later follow-up to the same harness session could change the permission mode
+  of a turn that was already waiting, and the other way round. Each queued turn
+  now keeps its own sender's, also after a restart. An unattended API turn sent
+  straight to a harness session follows `non_interactive_permissions`.
+- **A retry cancelled while it starts no longer locks its helper.** The attempt
+  could stay marked as replaced with no retry behind it, and refused messages
+  until a new retry or a restart.
 
 ## [2026.12.30] - 2026-12-30
 
