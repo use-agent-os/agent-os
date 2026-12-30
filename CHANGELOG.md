@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **The gateway says when a messaging channel changes state.** A new
+  `channel.status` event (`{name, state}`) goes to Control connections when a
+  channel starts, stops, fails, retries or recovers, so Settings › Channels in
+  the web console and the desktop app updates without waiting for its next
+  poll. Both already listened for the event; nothing sent it. See
+  [`docs/http-api.md`](docs/http-api.md).
+
 ## [2026.12.30.post1] - 2026-12-30
 
 ### Added

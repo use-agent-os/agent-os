@@ -22,6 +22,18 @@ _d = get_dispatcher()
 log = structlog.get_logger(__name__)
 
 
+async def broadcast_channel_status(name: str, state: str) -> None:
+    """Send ``channel.status`` to the admitted Control connections.
+
+    Reading the list (``channels.status``) is Control-only too. The payload is
+    the name and the state, never an error text: a client reads the list for
+    the rest.
+    """
+    from agentos.gateway.websocket import get_registry
+
+    await get_registry().broadcast_control("channel.status", {"name": name, "state": state})
+
+
 def _channel_status(connected: bool) -> str:
     return "connected" if connected else "stopped"
 
