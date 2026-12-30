@@ -28,6 +28,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   after folder names were taken out of it, and a turn is also cancelled when its
   ticket cannot be looked up. See
   [`docs/github-work.md`](docs/github-work.md#see-it-and-stop-it).
+- **Web console: the approvals panel no longer covers the page on a wide
+  window.** From 1440 px the expanded panel stands beside the page, which makes
+  room for it. In a smaller window it floats as before. See
+  [`docs/web-ui.md`](docs/web-ui.md).
 
 ## [2026.12.30.post1] - 2026-12-30
 
