@@ -127,6 +127,7 @@ async def test_elsewhere_nothing_is_run(
     runner = CheckRunner(["true"], timeout_s=5, backend=stand)
     monkeypatch.setattr(work_checks.sys, "platform", platform)
     assert await runner.hold_reason() == "cannot_confine"
+    assert runner.said == "this is not Linux"
     with pytest.raises(CannotConfineError) as caught:
         await runner.run(folder)
     assert (caught.value.code, str(caught.value)) == ("cannot_confine", "cannot_confine")
@@ -164,6 +165,38 @@ async def test_without_a_working_bubblewrap_the_command_never_starts(
     elif how != "missing":
         assert log.read_text(encoding="utf-8") == "call\n"  # the probe, and nothing after it
     assert await runner.hold_reason() == "cannot_confine"
+
+
+LOOPBACK = "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted"
+
+
+@LINUX
+@pytest.mark.parametrize(
+    ("script", "said"),
+    [
+        (None, "bwrap or systemd-run is not there, or could not be started"),
+        (f"echo '{LOOPBACK}' >&2; exit 1", LOOPBACK),
+        ("exit 5", "exit 5"),
+        # Another name each time would make another line in the log each time.
+        ("echo 'no /tmp/agentos-probe-x1y2 in agentos-check-0f.scope' >&2; exit 1", None),
+        ("yes agent | head -200 >&2; exit 1", "\n".join(["agent"] * 50)),
+    ],
+    ids=["missing", "refused", "silent", "names of its own", "long"],
+)
+async def test_what_stands_in_the_way_of_a_probe_is_kept_for_the_log(
+    confined: None, tmp_path: Path, folder: Path, script: str | None, said: str | None
+) -> None:
+    """As on a system that lets ``bwrap`` have no namespace: its own words say so."""
+    if script is not None:
+        (tmp_path / "bwrap").write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        (tmp_path / "bwrap").chmod(0o755)
+    runner = _bash("true", backend=BoundedBubblewrap(binary=str(tmp_path / "bwrap")))
+    assert await runner.hold_reason() == "cannot_confine"
+    assert runner.said.strip() == (said or "no /tmp/agentos-probe-* in agentos-check-*.scope")
+    assert len(runner.said) <= 300
+    # One that works leaves nothing of the one before it.
+    runner._backend = BoundedBubblewrap()
+    assert await runner._probe(folder) and runner.said == ""
 
 
 @LINUX

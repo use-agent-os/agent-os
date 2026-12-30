@@ -2,7 +2,16 @@ import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import type { WorkStatusResult, WorkTicket } from '@/lib/protocol/work.generated'
 import { plain, threadName } from './logic'
-import { errorText, publishes, replyTrouble, stageText, ticketWhy, type TicketNote } from './words'
+import {
+  changeHoldText,
+  errorText,
+  publishes,
+  replyTrouble,
+  stageText,
+  ticketWhy,
+  type FixText,
+  type TicketNote,
+} from './words'
 
 // What a list of tickets says about each of them.
 
@@ -16,13 +25,20 @@ export interface RowNote extends Partial<TicketNote> {
   stage: string | null
 }
 
-/** What the ticket does now. Where a change is published, no answer is saved yet. */
-export function stageOf(ticket: WorkTicket): string {
-  return publishes(ticket) ? t('webGithub.stagePublishing') : stageText(ticket.stage)
+/**
+ * What the ticket does now. Where a change is published, no answer is saved yet. *held*:
+ * nothing is published for now.
+ */
+export function stageOf(ticket: WorkTicket, held = false): string {
+  if (!publishes(ticket)) return stageText(ticket.stage)
+  return t(held ? 'webGithub.stagePublishWaits' : 'webGithub.stagePublishing')
 }
 
-/** Why the ticket is where it is, when there is more to say than its stage. */
-export function rowNote(ticket: WorkTicket, repo: string | null): RowNote | null {
+/**
+ * Why the ticket is where it is, when there is more to say than its stage. *held*: nothing
+ * is published for now, so what the last try met is neither tried again nor in the way.
+ */
+export function rowNote(ticket: WorkTicket, repo: string | null, held = false): RowNote | null {
   const { stage, stageReason } = ticket
   const elsewhere = !!repo && ticket.repo.toLowerCase() !== repo.toLowerCase()
   if (stage === 'needs_you') {
@@ -49,6 +65,7 @@ export function rowNote(ticket: WorkTicket, repo: string | null): RowNote | null
   }
   // Its repository is read again, and the ticket had no turn since.
   if (!stageReason || (waits && stageReason === 'repository_changed')) return null
+  if (held && publishes(ticket)) return null
   if (stage === 'replying') {
     const why = t('webGithub.lastTry', { why: replyTrouble(stageReason) ?? '' })
     const now = stageOf(ticket)
@@ -64,6 +81,26 @@ export function rowNote(ticket: WorkTicket, repo: string | null): RowNote | null
 export const changesWait = (status: WorkStatusResult | undefined): boolean =>
   status?.change.state === 'blocked' && status.change.reason !== 'not_available'
 
+/**
+ * Whether changes are held, alone or with all of GitHub work, and one of this ticket waits
+ * for that: to be written, or to be published.
+ */
+export function isHeld(ticket: WorkTicket, status: WorkStatusResult | undefined): boolean {
+  const here = ticket.repo.toLowerCase() === status?.repo?.toLowerCase()
+  const waits = ticket.stageReason === 'change_held' || publishes(ticket)
+  return here && waits && status?.change.state !== 'ready'
+}
+
+/**
+ * Why, and what to do about it. Null while all of GitHub work is held, as the page says that
+ * once, above the tickets.
+ */
+export const heldWhy = (
+  ticket: WorkTicket,
+  status: WorkStatusResult | undefined,
+): FixText | null =>
+  status && !status.reason && isHeld(ticket, status) ? changeHoldText(status.change.reason) : null
+
 /** What a run can fail with, one for an answer and one for a change alike. */
 const RUN_FAILED = /^(timed_out|run_failed|no_answer|interrupted)$/
 /** What a reply can fail with. */
@@ -72,10 +109,19 @@ const REPLY_FAILED = /^(delivery_timeout|reply_.*)$/
 /**
  * The next step in full, for a ticket that is opened; null where there is none to say.
  * *waits*: {@link changesWait}. The gateway does not say of a ticket whether one waits there.
+ * *held*: {@link isHeld}.
  */
-export function nextStep(ticket: WorkTicket, repo: string | null, waits = false): string | null {
-  const found = rowNote(ticket, repo)?.next
-  if (found == null) return publishes(ticket) ? t('webGithub.nextPublishing') : null
+export function nextStep(
+  ticket: WorkTicket,
+  repo: string | null,
+  waits = false,
+  held = false,
+): string | null {
+  const found = rowNote(ticket, repo, held)?.next
+  if (found == null) {
+    if (!publishes(ticket)) return null
+    return t(held ? 'webGithub.standApprovedHeld' : 'webGithub.nextPublishing')
+  }
   const here = ticket.repo.toLowerCase() === repo?.toLowerCase() && !ticket.isPull
   const why = ticket.stage === 'needs_you' ? (ticket.stageReason ?? '') : ''
   // The latest run was the change's own: that request is used up, and nothing goes on.

@@ -1024,7 +1024,10 @@ cron_default_mode = "bypass"            # off | bypass | full
 # [work]
 # Answer mentions in one GitHub repository's issues and pull requests. The agent
 # can only browse and read files in its own workspace. Owner-only; restart to
-# apply. See docs/github-work.md.
+# apply. See docs/github-work.md. With [work.change] an allowed person can also ask
+# for a change of the code, which becomes a draft pull request once you approve it.
+# It needs Linux with bubblewrap, and was tested with a simulated GitHub: read the
+# guide first.
 # enabled = false
 # accept_mode = "observe"                # observe | off: a comment that does not mention the agent
 # agent_id = "helper"                    # an agent of its own with skills = [], never main
@@ -1035,10 +1038,10 @@ cron_default_mode = "bypass"            # off | bypass | full
 # account_id = 1234567                   # numeric id of the agent's GitHub account
 # poll_seconds = 60                      # 15 to 3600
 # allowed_users = [{ id = 7654321, login = "alice" }]   # who may ask; only the id counts
-# [work.change]                          # for a later release: no effect yet
+# [work.change]                          # changes of the code on request
 # enabled = false
-# allowed_users = []                     # who may ask for a change of the code
-# check_command = []                     # e.g. ["make", "test"]
+# allowed_users = []                     # who may ask for one; also in [work.github]
+# check_command = []                     # required, e.g. ["make", "test"]
 # check_read_paths = []                  # absolute folders the check may read
 # check_timeout_minutes = 10             # 1 to 60
 # run_timeout_minutes = 20               # 5 to 60

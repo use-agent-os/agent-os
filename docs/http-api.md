@@ -1312,7 +1312,7 @@ passkey session. Times are epoch milliseconds.
 
 | Method | Params | Answer |
 | --- | --- | --- |
-| `work.status` | none | `{state, reason, repo, agentId, acceptMode, accountLogin, lastOkAt, lastError, failures, nextPollAt, change}`. `state` is `off`, `blocked` (see `reason`), `held` (safe mode), `failing` or `ready`. `change` is `{state, reason}` for changes of the code: `off`, `blocked` or `ready`. In this release never `ready`: with `[work.change] enabled = true` it is `blocked`, `not_available`. |
+| `work.status` | none | `{state, reason, repo, agentId, acceptMode, accountLogin, lastOkAt, lastError, failures, nextPollAt, change}`. `state` is `off`, `blocked` (see `reason`), `held` (safe mode), `failing` or `ready`. `change` is `{state, reason}` for changes of the code: `off` (`disabled`, the default), `blocked` (see [the reasons](github-work.md#when-no-change-is-made)) or `ready`. |
 | `work.tickets` | `limit` (1 to 100, default 50), `cursor`, `stage` | `{tickets, nextCursor}`, newest first. `stage` keeps one stage (`queued`, `running`, `replying`, `answered`, `needs_you`, `stopped`; anything else is `INVALID_PARAMS`), and a cursor belongs to the `stage` it was read with. A ticket is `{ticketId, repo, number, isPull, title, url, stage, stageReason, openedBy, agentId, sessionKey, attempt, replyUrl, change, createdAt, updatedAt, endedAt}`. `sessionKey` is the session of the latest run, `null` before the first. `change` is `{attempt, state}` of the latest change of the code, `null` without one. |
 | `work.events` | `limit`, `cursor`, `ticketId` | `{events, nextCursor}`: comments that were decided, newest first, each with its `decision` and `reason`. |
 | `work.stop` | `ticketId` | `{ticket, stopped}`. `stopped` is `false` when the ticket had ended before. |
@@ -1331,9 +1331,11 @@ nothing of it runs before the restart. `lastOkAt` is the last read of `repo`:
 
 #### Changes of the code (`work.change.*`)
 
-For a later release: **nothing makes a change yet**, so in this one there is
-none to read, and the two methods that would start something answer
-`work.change_held`. They are Control connections' only, like the others.
+What the agent wrote when somebody asked for
+[a change of the code](github-work.md#changing-code), and your decision on it. While
+changes are held or switched off, the two methods that would start something answer
+`work.change_held`. The others work: a change that is there can be read and
+discarded. They are Control connections' only, like those above.
 
 | Method | Params | Answer |
 | --- | --- | --- |

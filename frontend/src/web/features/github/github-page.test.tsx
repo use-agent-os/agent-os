@@ -14,6 +14,7 @@ import {
   approvalFor,
   CHANGE_HOLD_WORDS,
   CHANGE_STATE_WORDS,
+  changeHoldText,
   CHECK_WORDS,
   DECISION_WORDS,
   decisionText,
@@ -519,6 +520,22 @@ describe('a ticket', () => {
     expect(within(area('tickets')).getAllByRole('link')).toHaveLength(1)
   })
 
+  it('says of a change that waits why changes are held, and what to do', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'queued', stageReason: 'change_held' })]
+    work.status = status({ change: { state: 'blocked', reason: 'check_command_missing' } })
+    await open(work, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    const { title, fix } = changeHoldText('check_command_missing')
+    expect(within(detail).getByText(`${title}. ${fix}`)).toBeVisible()
+    expect(detail).toHaveTextContent('It goes on by itself once changes are not held any more.')
+    expect(within(detail).getByText('work.change.check_command').tagName).toBe('CODE')
+    expect([...detail.querySelectorAll('.gh-setting li')].map((li) => li.textContent)).toEqual([
+      'agentos config reload',
+      'agentos gateway restart',
+    ])
+  })
+
   it('says of a failed answer that a change of its thread goes on by itself', async () => {
     const work = new FakeWork()
     work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })]
@@ -643,6 +660,7 @@ describe('a reason on a ticket that does not need you', () => {
   ])('speaks of a change, not of an answer, until it is published: %s', async (_name, ...said) => {
     const [stageReason, why, fix] = said
     const work = new FakeWork()
+    work.status = status({ change: { state: 'ready', reason: null } })
     work.tickets = [ticket(7, { ...approved, stage: 'replying', stageReason })]
     await open(work, '/github?ticket=t7')
     const detail = await screen.findByRole('region', { name: 'Details of #7' })
@@ -655,6 +673,42 @@ describe('a reason on a ticket that does not need you', () => {
     move(work.tickets[0]!, 'replying', { change: { attempt: 1, state: 'published' } })
     act(() => work.change('tickets'))
     await waitFor(() => expect(row(7).closest('li')).toHaveTextContent('Posting the reply'))
+  })
+
+  it.each([null, 'unreachable', 'not_signed_in (HTTP 401)'])(
+    'says that an approved change waits while changes are held, and why, not what the last try met: %s',
+    async (stageReason) => {
+      const work = new FakeWork()
+      work.status = status({ change: { state: 'off', reason: 'disabled' } })
+      work.tickets = [ticket(7, { ...approved, stage: 'replying', stageReason })]
+      await open(work, '/github?ticket=t7')
+      const detail = await screen.findByRole('region', { name: 'Details of #7' })
+      const shown = row(7).closest('li')!
+      expect(line(7)).toBeUndefined()
+      expect(shown).toHaveTextContent('The approved change waits')
+      expect(shown).not.toHaveTextContent(/Publishing the change|tried|gh auth login|the network/)
+      expect(detail).toHaveTextContent('Changing code on request is turned off. Set it to true.')
+      expect(detail).toHaveTextContent('more than 7 days from your approval, you decide again')
+      const [setting, ...others] = detail.querySelectorAll('.gh-setting code')
+      expect(setting).toHaveTextContent('work.change.enabled')
+      expect(others.map((code) => code.textContent)).toEqual([
+        'agentos config reload',
+        'agentos gateway restart',
+      ])
+    },
+  )
+
+  it('says so too while all of GitHub work is held, and why only once', async () => {
+    const work = new FakeWork()
+    const all = { state: 'blocked', reason: 'tools_reduced' } as const
+    work.status = status({ ...all, nextPollAt: null, change: all })
+    work.tickets = [ticket(7, { ...approved, stage: 'replying', stageReason: 'not_signed_in' })]
+    await open(work, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    expect(row(7).closest('li')).toHaveTextContent('The approved change waits')
+    expect(row(7).closest('li')).not.toHaveTextContent(/Publishing the change|is tried/)
+    expect(detail.querySelector('.gh-setting')).toBeNull()
+    expect(within(source()).getByText('tools').tagName).toBe('CODE')
   })
 
   it('says that an approved change waits for its repository', async () => {

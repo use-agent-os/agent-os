@@ -43,6 +43,7 @@ pytestmark = NEEDS_GIT
 MORE = "@helper-bot change: and one more"
 WAITS = ("replying", None, "approved", None)
 DONE = ("answered", None, "published", None)
+OVER = ("needs_you", "publish_not_done", "ready", "publish_not_done")
 
 
 @pytest.fixture(autouse=True)
@@ -274,8 +275,10 @@ async def test_a_draft_that_github_lists_late_is_not_given_back(desk: Desk) -> N
 
 
 async def test_an_approval_right_before_the_process_ends_is_not_lost(desk: Desk) -> None:
+    """Nor is it for almost seven days without a gateway."""
     await desk.ask()
     shown = await desk.approve()
+    desk.hub.tick(REPLY_MAX_AGE_S - 60)
     another = await _next(desk)
     await another.settle()
     await _one_of_each(another, shown)
@@ -1182,6 +1185,51 @@ async def test_after_seven_days_it_is_the_owners_again_and_can_be_approved_again
     assert await desk.where() == DONE and set(desk.refs().values()) == {shown["commit"]}
 
 
+@pytest.mark.parametrize("looked", [False, True])
+async def test_the_seven_days_count_from_the_approval_also_without_a_gateway(
+    desk: Desk, looked: bool
+) -> None:
+    """*looked*: a gateway saw it for the first time on the third day, and GitHub was away."""
+    await desk.ask()
+    await desk.approve()
+    await desk.close()
+    if looked:
+        desk.hub.tick(3 * 24 * 60 * 60)
+        desk = await _next(desk)
+        _answers(desk, "graphql", _says(502, "Bad Gateway"), "GRAPHQL")
+        await desk.round()
+        assert (await desk.where())[2] == "approved"
+        await desk.close()
+        desk.hub.before = lambda _args: None
+        desk.hub.tick(4 * 24 * 60 * 60)
+    else:
+        desk.hub.tick(REPLY_MAX_AGE_S)
+    desk = await _next(desk)
+    await desk.round()
+    assert await desk.where() == OVER and desk.hub.writes() == []
+    if looked:  # nothing is left to be tried
+        row = await desk.delivery()
+        assert (row["state"], row["reason"]) == ("dropped", "delivery_timeout")
+    # A new approval has seven days of its own.
+    shown = await desk.approve()
+    desk.hub.tick(REPLY_MAX_AGE_S - 60)
+    await desk.round()
+    await _one_of_each(desk, shown)
+
+
+async def test_no_approval_ends_while_all_of_github_work_is_held(desk: Desk) -> None:
+    """Its days count on, and the owner is told as soon as the hold is over."""
+    await desk.ask()
+    await desk.approve()
+    back = _safe_mode(desk)
+    desk.hub.tick(REPLY_MAX_AGE_S)
+    await desk.settle()
+    assert await desk.where() == WAITS
+    back()
+    await desk.round()
+    assert await desk.where() == OVER and desk.hub.writes() == []
+
+
 async def test_a_pause_named_in_the_last_look_counts_too(desk: Desk) -> None:
     await desk.ask()
     await desk.approve()
@@ -1837,7 +1885,7 @@ async def test_the_token_is_in_no_argument_file_log_or_row(
     assert "TOKEN-WORDS" not in repr(seen) + repr(logs) + repr(hub.calls)
 
 
-# ── the loop, and the lock ───────────────────────────────────────────────────
+# ── the loop, and a release without changes ──────────────────────────────────
 
 
 async def _until(condition: Callable[[], Awaitable[bool]]) -> None:
@@ -1895,7 +1943,103 @@ async def test_the_loops_publish_by_themselves_and_a_slow_push_holds_no_reply(
     await desk.service.close()
 
 
-async def test_with_the_lock_on_there_is_no_publisher(desk: Desk) -> None:
+@pytest.mark.parametrize("answer", ["it can", "it cannot", "none, for good"])
+async def test_nothing_goes_out_before_this_machine_was_looked_at(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """The process after an approval. Its look at whether a check can be confined takes long."""
+    monkeypatch.setattr(work_wiring, "POST_CHECK_S", 0.001)
+    await desk.ask()
+    shown = await desk.approve()
+    await desk.close()
+    desk = Desk(desk.base, desk.hub, new=False)
+    looking, looked = asyncio.Event(), asyncio.Event()
+
+    async def _long() -> None:
+        looking.set()
+        await looked.wait()
+
+    desk.stand.while_probing = _long
+    desk.stand.probes = [answer != "it cannot"]
+    await desk.open(looks=False)
+    rounds, real = 0, desk.service.publish_waiting
+
+    async def _counted() -> None:
+        nonlocal rounds
+        await real()
+        rounds += 1
+
+    async def _more_rounds() -> None:
+        there = rounds
+
+        async def _enough() -> bool:
+            return rounds > there + 5
+
+        await _until(_enough)
+
+    async def _over() -> bool:
+        return await desk.where() == OVER
+
+    async def _done() -> bool:
+        return await desk.where() == DONE
+
+    desk.service.publish_waiting = _counted
+    await desk.service.start()
+    try:
+        await asyncio.wait_for(looking.wait(), 20)
+        await _more_rounds()
+        assert await desk.where() == WAITS and desk.hub.writes() == []
+        if answer == "none, for good":
+            desk.hub.tick(REPLY_MAX_AGE_S)
+            await _until(_over)
+        else:
+            looked.set()
+        if answer == "it can":
+            await _until(_done)
+            return await _one_of_each(desk, shown)
+        await _more_rounds()
+        assert desk.hub.writes() == [] and desk.refs() == {}
+        assert await desk.where() == (WAITS if answer == "it cannot" else OVER)
+        held = "cannot_confine" if answer == "it cannot" else None
+        assert desk.service.change_hold() == held
+    finally:
+        looked.set()
+        await desk.service.close()
+
+
+@pytest.mark.parametrize("held", [False, True])
+async def test_an_error_does_not_end_the_publish_loop(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    monkeypatch.setattr(work_wiring, "POST_CHECK_S", 0.001)
+    await desk.ask()
+    await desk.approve()
+    if held:
+        _tools_reduced(desk)
+        desk.hub.tick(REPLY_MAX_AGE_S)
+    real, failures = desk.service.publisher.stage, iter(range(3))
+
+    async def _locked() -> None:
+        if next(failures, None) is not None:
+            raise OSError("database is locked")
+        await real()
+
+    desk.service.publisher.stage = _locked
+
+    async def _through() -> bool:
+        return await desk.where() == (OVER if held else DONE)
+
+    with capture_logs() as logs:
+        await desk.service.start()
+        try:
+            await _until(_through)
+        finally:
+            await desk.service.close()
+    # Once, and not every two seconds.
+    assert [line["event"] for line in logs].count("work.publish_failed") == 1
+
+
+async def test_a_release_without_changes_has_no_publisher(desk: Desk) -> None:
     """An approved change on record, as another release would leave it, stays as it is."""
     await desk.ask()
     await desk.approve()
@@ -1909,6 +2053,7 @@ async def test_with_the_lock_on_there_is_no_publisher(desk: Desk) -> None:
         runner=desk.hub.run,
         clock=desk.hub.now_ms,
         which=lambda name: f"/usr/bin/{name}",
+        changes_available=False,
     )
     assert service.publisher is None and not hasattr(service, "publications")
     calls = len(desk.hub.calls)
