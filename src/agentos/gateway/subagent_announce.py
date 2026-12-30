@@ -1382,9 +1382,9 @@ _held_notices: dict[tuple[str, str], list[_HeldNotice]] = {}
 _notice_watchers: set[asyncio.Task[None]] = set()
 
 #: Child runs whose end the turn that spawned them took in itself, oldest
-#: first: ``(parent session, parent task, child run)`` to the child session.
-#: By run, not by child session: a later run of the same child is news again.
-_heard_runs: dict[tuple[str, str, str], str] = {}
+#: first: ``(parent session, parent task, child run)``. By run, not by child
+#: session: a later run of the same child is news again.
+_heard_runs: dict[tuple[str, str, str], None] = {}
 _HEARD_RUNS_MAX = 4096
 
 
@@ -1392,22 +1392,21 @@ def note_child_heard(
     parent_session_key: str | None,
     parent_task_id: str | None,
     *,
-    child_session_key: str,
     child_task_id: str,
     status: Any,
 ) -> None:
     """The parent's turn *parent_task_id* was told, inside itself, how a child run ended.
 
-    That turn's own answer covers it, so the chat gets no completion notice
-    for the run (:func:`_heard_by_its_turn`). A run that has not ended yet
-    is not heard.
+    That turn's own answer covers it: the chat gets no completion notice
+    for the run if it gave one (:func:`_heard_by_its_turn`). A run that has
+    not ended yet is not heard.
     """
     if not parent_session_key or not parent_task_id or status not in _TERMINAL_TASK_STATUSES:
         return
     while len(_heard_runs) >= _HEARD_RUNS_MAX:
         del _heard_runs[next(iter(_heard_runs))]
     key = (canonicalize_session_key(parent_session_key), parent_task_id, child_task_id)
-    _heard_runs[key] = canonicalize_session_key(child_session_key)
+    _heard_runs[key] = None
 
 
 def _run_heard(parent_session_key: Any, parent_task_id: Any, child_task_id: Any) -> bool:
@@ -1429,17 +1428,20 @@ async def answered_child_run(child_session_key: str, *, session_manager: Any) ->
     return str(_row_value(run, "task_id"))
 
 
-def _heard_by_its_turn(payload: dict[str, Any], turn: Any) -> bool:
+def _heard_by_its_turn(payload: dict[str, Any], route: _NoticeRoute, *, task_runtime: Any) -> bool:
     """Whether the turn that spawned this child took its result in and answered with it.
 
-    *turn* is that turn's ledger row. One that failed, or was cut off or
-    replaced, gave no answer: the notice is still the chat's only word.
+    The answer must have reached the chat the notice would go to (*route*).
+    A turn that failed, was cut off or replaced, or ended with nothing said
+    gave none: the notice is still that chat's only word. So it is when what
+    the turn said cannot be known.
     """
-    if turn is None or str(_row_value(turn, "status") or "") in _UNSUCCESSFUL_TASK_STATUSES:
+    parent_task_id = payload.get("parent_task_id")
+    if not _run_heard(payload.get("parent_session_key"), parent_task_id, payload.get("task_id")):
         return False
-    return _run_heard(
-        payload.get("parent_session_key"), payload.get("parent_task_id"), payload.get("task_id")
-    )
+    answered_chat = getattr(task_runtime, "answered_chat", None)
+    answered = answered_chat(parent_task_id) if callable(answered_chat) else None
+    return answered is not None and answered == tuple(part or None for part in route)
 
 
 async def drain_held_notices(*, timeout: float | None = 30.0) -> bool:
@@ -1492,7 +1494,7 @@ async def _notify_parent_chat(
     that ends in between (it failed at once, or the parent's model is slow)
     would otherwise tell the chat, and then the wake turn answers too. The
     notice waits for that turn's end and goes only if the turn did not yield
-    to the group, nor took this child's result in itself
+    to the group, nor answered with this child's result itself
     (:func:`_send_held_notices`).
     """
     parent_task_id = payload.get("parent_task_id")
@@ -1524,16 +1526,8 @@ async def _notify_parent_chat(
                 parent_task_id=parent_task_id,
             )
             return
-        if task_runtime is not None and _run_heard(
-            payload["parent_session_key"], parent_task_id, payload.get("task_id")
-        ):
-            # It waited for this child, and ended before this report got here.
-            try:
-                turn = await task_runtime.status(parent_task_id)
-            except Exception:  # noqa: BLE001 - its end is unknown: the notice goes
-                turn = None
-            if _heard_by_its_turn(payload, turn):
-                return
+        if _heard_by_its_turn(payload, _notice_route(parent), task_runtime=task_runtime):
+            return  # it waited for this child, and ended before this report got here
     await _announce_to_parent_channel(
         payload, parent=parent, channel_manager=channel_manager, session_manager=session_manager
     )
@@ -1585,7 +1579,7 @@ async def _send_held_notices(
         for notice in held:
             if _session_id_changed(notice.parent_session_id, parent):
                 continue  # the chat was reset since: not into the new conversation
-            if _heard_by_its_turn(notice.payload, record):
+            if _heard_by_its_turn(notice.payload, notice.route, task_runtime=task_runtime):
                 log.info(
                     "subagent_announce.notice_dropped_heard",
                     parent_session_key=parent_session_key,
@@ -3399,27 +3393,20 @@ async def spawned_more_work(
     is held until the turn ended, or it spawned any, by whatever tool
     (``sessions_spawn``, an ACP run): the children's rows say so after they
     ended and their notices went out, and after a restart. A group it yielded
-    to with no children is no work: no wake ever comes for it. Nor is a child
-    it waited for itself (:func:`note_child_heard`): no notice follows.
+    to with no children is no work: no wake ever comes for it.
     """
     has_active_child = getattr(task_runtime, "has_active_child_of_task", None)
-    if callable(has_active_child) and has_active_child(task_id) is True:
-        return True
-    heard: set[str] = set()
-    if not _group_closed(parent_session_key, task_id):
-        turn = (canonicalize_session_key(parent_session_key), task_id)
-        heard = {child for key, child in _heard_runs.items() if key[:2] == turn}
-    if any(
-        notice.payload.get("child_session_key") not in heard
-        for notice in _held_notices.get((parent_session_key, task_id), [])
-    ):
+    if (callable(has_active_child) and has_active_child(task_id) is True) or (
+        parent_session_key,
+        task_id,
+    ) in _held_notices:
         return True
     children = await _list_spawn_group_sessions(
         parent_session_key=parent_session_key,
         parent_task_id=task_id,
         session_manager=session_manager,
     )
-    return any(_session_key(row) not in heard for row in children)
+    return bool(children)
 
 
 async def _group_closed_or_awaiting(

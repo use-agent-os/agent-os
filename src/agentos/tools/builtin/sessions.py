@@ -2041,7 +2041,7 @@ async def sessions_history(
             page = await _answer_page(mgr, session_key, answer_offset, acp=row_is_acp(session))
             read = json.loads(page)
             if ended_run and read["answer"] and read["next_offset"] is None:
-                _note_answer_read(ctx, session_key, ended_run)
+                _note_answer_read(ctx, ended_run)
             return page
         messages = await mgr.read_recent_transcript(session_key, limit)
         if row_is_acp(session):
@@ -2059,7 +2059,7 @@ async def sessions_history(
         )
         result = json.dumps(history)
         if ended_run and _shows_final_answer(messages, result):
-            _note_answer_read(ctx, session_key, ended_run)
+            _note_answer_read(ctx, ended_run)
         return result
     except ToolError:
         raise
@@ -2092,7 +2092,7 @@ def _shows_final_answer(messages: Any, result: str) -> bool:
     return last.get("role") == "assistant" and bool(last.get("content"))
 
 
-def _note_answer_read(ctx: ToolContext | None, session_key: str, child_task_id: str) -> None:
+def _note_answer_read(ctx: ToolContext | None, child_task_id: str) -> None:
     """The calling turn has the child's answer: the chat needs no notice of it."""
     if ctx is None:
         return
@@ -2101,7 +2101,6 @@ def _note_answer_read(ctx: ToolContext | None, session_key: str, child_task_id: 
     note_child_heard(
         ctx.session_key,
         ctx.task_id,
-        child_session_key=session_key,
         child_task_id=child_task_id,
         status=AgentTaskStatus.SUCCEEDED,
     )
@@ -2337,7 +2336,6 @@ async def sessions_yield(
             note_child_heard(
                 ctx.session_key,
                 ctx.task_id,
-                child_session_key=session_key,
                 child_task_id=result.task_id,
                 status=result.status,
             )
