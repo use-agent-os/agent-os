@@ -14,8 +14,9 @@ Images every harness takes inline. Any other file is written out under
 ``<media_root>/acp-attachments/<session_id>/<sha256>/<name>`` -- its own name
 and extension, so the harness's file tools know what it is (a material ref is
 stored under its hash alone) -- and linked. The copies belong to the harness
-session: ``sessions.delete`` removes them with it
-(:func:`remove_session_copies`). An item already in the ACP vocabulary passes
+session: whatever removes the session removes them with it
+(:func:`remove_session_copies`); a reset does not, because the harness goes on
+with a conversation that links to them. An item already in the ACP vocabulary passes
 through. An image named only by ``path`` is never read here: the bytes a
 harness gets inline are the ones checked and read when the item was made
 (``acp_spawn._attachment_from_path``), so such an item goes as a file link the
@@ -145,10 +146,25 @@ def session_copy_dir(media_root: Path, session_id: str | None) -> Path:
 
 
 def remove_session_copies(media_root: Path, session_id: str | None) -> None:
-    """Delete the named copies made for *session_id* (with its session)."""
+    """Delete the files kept for *session_id* (with its session).
+
+    A snapshot a queued spawn still waits to read stays: the end of that spawn's
+    turn deletes it (:func:`discard_snapshots`). What cannot be deleted is
+    logged and left. Blocking file IO: call it off the event loop.
+    """
     if not isinstance(session_id, str) or not _SAFE_SESSION_ID.match(session_id):
         return
-    shutil.rmtree(session_copy_dir(media_root, session_id), ignore_errors=True)
+    folder = session_copy_dir(media_root, session_id)
+    snapshots = folder / _SNAPSHOT_DIR
+    if _held.any_in(snapshots):
+        with contextlib.suppress(OSError):
+            for entry in list(folder.iterdir()):
+                if entry != snapshots:
+                    shutil.rmtree(entry, ignore_errors=True)
+        return
+    shutil.rmtree(folder, ignore_errors=True)
+    if os.path.lexists(folder):
+        _log.warning("acp.attachments.copies_not_removed", session_id=session_id)
 
 
 class SnapshotsFullError(Exception):
@@ -177,6 +193,10 @@ class _HeldSnapshots:
     def add(self, name: str, path: Path, size: int) -> None:
         with self._lock:
             self._files[name] = (path, size)
+
+    def any_in(self, folder: Path) -> bool:
+        with self._lock:
+            return any(path.parent == folder for path, _size in self._files.values())
 
     def pop(self, name: str, path: Path | None = None) -> Path | None:
         """Forget *name* (only if it is the file at *path*, when given)."""

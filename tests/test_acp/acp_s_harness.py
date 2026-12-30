@@ -71,6 +71,7 @@ class Rig:
 async def acp_rig(
     tmp: Path, runtime: FakeRuntime | None = None, *, drain_turns: bool = False, **acp: Any
 ):
+    from agentos.gateway.acp_wiring import remove_copies_with_sessions
     from agentos.gateway.boot import (
         _make_task_session_lifecycle_listener,
         dispatch_task_runtime_turn,
@@ -90,6 +91,7 @@ async def acp_rig(
     rig = Rig(tmp, runtime or FakeRuntime(), **acp)
     store = SessionStorage(":memory:")
     await store.connect()
+    remove_copies_with_sessions(rig.config, store)  # as build_services wires it
     rig.sessions = SessionManager(store, inject_time_prefix=False)
     rig.manager = AcpSessionManager(
         rig.runtime, config=rig.config.acp, session_manager=rig.sessions

@@ -271,6 +271,32 @@ async def start_acp(config: Any, *, session_manager: Any) -> AcpSessionManager |
     return manager
 
 
+def remove_copies_with_sessions(config: Any, storage: Any) -> None:
+    """Delete the files copied out for a harness session when the session is removed.
+
+    Wired once to the session storage, where every removal ends
+    (``SessionStorage.attach_removal_listener``), whether ACP is available now
+    or not: the files may be from an earlier run.
+    """
+    attach = getattr(storage, "attach_removal_listener", None)
+    if not callable(attach):
+        return
+    from agentos.acp.attachments import remove_session_copies
+    from agentos.paths import media_root_from_config
+    from agentos.session.models import EARLIER_SESSION_IDS_ORIGIN_KEY
+
+    def remove(session_ids: list[Any]) -> None:
+        media_root = media_root_from_config(config)
+        for session_id in session_ids:
+            remove_session_copies(media_root, session_id)
+
+    async def removed(node: Any) -> None:
+        earlier = (node.origin or {}).get(EARLIER_SESSION_IDS_ORIGIN_KEY) or []
+        await asyncio.to_thread(remove, [node.session_id, *earlier])
+
+    attach(removed)
+
+
 async def _sweep_spawn_snapshots(config: Any) -> None:
     """Delete the image copies of spawns a crashed gateway had queued.
 
