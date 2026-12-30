@@ -2050,6 +2050,18 @@ Only you can change it: agents are refused, and so is an unbound connection.
 See
 [Usage and Cost](usage-and-cost.md#subscription-quota-windows).
 
+## Usage History Retention
+
+```toml
+[usage]
+retention_days = 0   # 0 = keep for good (default)
+```
+
+How many days of the per-call usage history (`usage.db`) the gateway keeps.
+Older rows are deleted for good, in the background. Restart the gateway after
+changing it; only you can. See
+[Usage and Cost](usage-and-cost.md#usage-per-day).
+
 ## Update Notifications
 
 On commands that connect to the gateway, the CLI checks PyPI at most once every

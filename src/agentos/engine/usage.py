@@ -486,6 +486,12 @@ _CREATE_USAGE_RECORDS = """
 """
 
 
+_PRUNE_USAGE_RECORDS = (
+    "DELETE FROM usage_records WHERE id IN "
+    "(SELECT id FROM usage_records WHERE created_at < ? ORDER BY created_at LIMIT ?)"
+)
+
+
 def _ensure_usage_records(conn: sqlite3.Connection) -> None:
     """Create the ``usage_records`` table and its index if missing."""
     with conn:
@@ -642,15 +648,29 @@ class _UsageRecordWriter:
     a minute) so a stuck disk cannot grow memory without limit. A batch that
     finds the file corrupt has it moved aside (:py:class:`_CorruptDbRecovery`)
     and is then written to the new file.
+
+    With ``retention_days`` set, rows older than that are deleted on the same
+    thread, after a batch and at most every ``_PRUNE_INTERVAL_S``: a few
+    thousand per transaction, so a reader or a budget write is never held up.
     """
 
     _BATCH = 500
+    _PRUNE_BATCH = 5_000
+    _PRUNE_INTERVAL_S = 6 * 3600.0
     _IDLE_EXIT_S = 30.0
     _MAX_QUEUED = 10_000
     _DROP_LOG_INTERVAL_S = 60.0
 
-    def __init__(self, path: str, recovery: _CorruptDbRecovery | None = None) -> None:
+    def __init__(
+        self,
+        path: str,
+        recovery: _CorruptDbRecovery | None = None,
+        *,
+        retention_days: int = 0,
+    ) -> None:
         self._path = path
+        self._retention_days = retention_days
+        self._pruned_at: float | None = None
         self._recovery = recovery if recovery is not None else _CorruptDbRecovery(path)
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
@@ -745,6 +765,34 @@ class _UsageRecordWriter:
                 with self._changed:
                     self._writing = 0
                     self._changed.notify_all()
+            self._prune_if_due()
+
+    def _prune_if_due(self) -> None:
+        """Delete the rows past the retention, when it is set and the last pass is old enough."""
+        now = time.monotonic()
+        if self._retention_days <= 0 or (
+            self._pruned_at is not None and now - self._pruned_at < self._PRUNE_INTERVAL_S
+        ):
+            return
+        self._pruned_at = now
+        cutoff_ms = int((time.time() - self._retention_days * 86_400) * 1000)
+        deleted = 0
+        try:
+            conn = sqlite3.connect(self._path, timeout=5.0)
+            try:
+                while True:
+                    with conn:
+                        count = conn.execute(_PRUNE_USAGE_RECORDS, (cutoff_ms, self._PRUNE_BATCH))
+                    deleted += count.rowcount
+                    # What is left when the gateway stops goes with a later pass.
+                    if count.rowcount < self._PRUNE_BATCH or self._closed:
+                        break
+            finally:
+                conn.close()
+        except Exception as e:  # noqa: BLE001 - tried again after the interval
+            log.warning("usage_tracker.prune_failed", error=str(e))
+        if deleted:
+            log.info("usage_tracker.pruned", rows=deleted, retention_days=self._retention_days)
 
     def _write(self, batch: list[tuple[Any, ...]]) -> None:
         generation = self._recovery.generation
@@ -891,12 +939,14 @@ class UsageTracker:
         db_path: str | None = None,
         *,
         ledger_db_path: str | None = None,
+        retention_days: int = 0,
     ) -> None:
         """
         ``db_path`` backs the detailed ``usage_records`` history: one
         timestamped row per billed model call, which is what per-day figures
         are summed from. Rows are written on a background thread
         (:py:class:`_UsageRecordWriter`), never on the turn's event loop.
+        ``retention_days`` is how long they are kept; ``0`` keeps them for good.
 
         ``ledger_db_path`` backs the spend ledger that budget ceilings read.
         It is deliberately a *separate* file from the session database: the
@@ -961,7 +1011,9 @@ class UsageTracker:
         if self._db_path:
             self._records_recovery = _CorruptDbRecovery(self._db_path)
             self._init_db()
-            self._records = _UsageRecordWriter(self._db_path, self._records_recovery)
+            self._records = _UsageRecordWriter(
+                self._db_path, self._records_recovery, retention_days=retention_days
+            )
         if self._ledger_db_path:
             self._init_ledger_db()
 
@@ -1945,7 +1997,7 @@ class UsageTracker:
         None when this tracker keeps no history (no ``db_path``). Every day of
         the range is listed, zero when nothing was recorded on it. Cost is the
         provider-billed figure where a call had one and the pricing-table
-        estimate otherwise. ``recordedSince`` is the first row ever written:
+        estimate otherwise. ``recordedSince`` is the first row still kept:
         usage from before it was never recorded per call, so it cannot be
         placed on a day.
 
