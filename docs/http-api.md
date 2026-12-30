@@ -459,7 +459,9 @@ requests without the header and the agent's normal routing unchanged.
 1. `X-AgentOS-Session-Key: agent:<agent_id>:openai-<name>` — a session this
    API keeps for that agent, created on first use. The header can only name
    such sessions: the key must start with the requested agent's
-   `agent:<agent_id>:openai-`, and an existing session must be one this API
+   `agent:<agent_id>:openai-`, `<name>` may hold only ASCII letters, digits,
+   `.`, `_` and `-` (or be the `user:<hash>` of a key from point 2, sent back
+   as the response gave it), and an existing session must be one this API
    created. Anything else — the operator's own chats, a console chat, an
    owner DM, a channel, a subagent or a cron session, another agent's
    session — is `400` (`code: "invalid_session_key"`), so an API request
