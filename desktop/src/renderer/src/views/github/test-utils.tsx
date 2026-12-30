@@ -25,7 +25,10 @@ import { GitHubView } from './GitHubView'
 import { useGitHubGateway, useGitHubSync } from './use-github-sync'
 
 export const METHODS = ['work.status', 'work.tickets', 'work.events', 'work.stop']
-export const CHANGE_METHODS = [...METHODS, 'work.change.get', 'work.change.diff']
+export const CHANGE_METHODS = [
+  ...METHODS,
+  ...['get', 'diff', 'approve', 'revise', 'discard'].map((name) => `work.change.${name}`),
+]
 
 export class GatewayRpc extends FakeRpc {
   override methods: string[] | null = METHODS
@@ -89,7 +92,7 @@ export function resetStores(): void {
   useConnection.setState({ state: 'connected' })
   useOperatorStanding.setState(useOperatorStanding.getInitialState(), true)
   useDeviceAccess.setState({ ...NO_DEVICE_ACCESS })
-  useGitHubGateway.setState({ epoch: 0, awaited: false, checking: false })
+  useGitHubGateway.setState({ epoch: 0, awaited: false, checking: false, hellos: 0 })
   useAttentionPanel.setState({ open: false })
   useUi.setState({ settingsOpen: false, settingsSection: 'overview' })
   standing(null)

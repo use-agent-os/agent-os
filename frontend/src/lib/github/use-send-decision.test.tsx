@@ -9,7 +9,7 @@ import { FakeRpc } from '@/test/fake-rpc'
 import { change, COMMIT, FakeChanges, refused } from '@/test/github-change'
 import { providersFor } from '@/test/providers'
 import type { Decision } from './use-deciding'
-import { MAX_NOTE, useSendDecision } from './use-send-decision'
+import { MAX_NOTE, useSendDecision, type Confirm } from './use-send-decision'
 import { changeHoldText } from './words'
 
 const CLICK = { detail: 1 }
@@ -299,6 +299,96 @@ describe('how it ended', () => {
     await answer()
   })
 
+  describe('once a try had no answer', () => {
+    const NEVER = /nothing was (decided|sent|signed)|not sent/i
+    const LATER =
+      'This try was not taken. An earlier one was never confirmed and may have gone through: look at the change before you go on.'
+    /** The approval went through, and its answer was lost. */
+    async function lost(given: Given = {}) {
+      const dialog = open('approve', given)
+      const real = dialog.work.rpc.handlers.get('work.change.approve')!
+      dialog.work.rpc.handle('work.change.approve', async (params: Record<string, unknown>) => {
+        await real(params)
+        throw gone()
+      })
+      await act(() => dialog.now().decide(CLICK))
+      expect(dialog.now()).toMatchObject({ unsure: true, refusal: { unsure: true, text: SAID } })
+      dialog.work.rpc.handle('work.change.approve', real)
+      return dialog
+    }
+
+    it.each<[string, () => Error, object]>([
+      [
+        'the proof',
+        () => refused('work.operator_required', { via: 'unbound' }),
+        { unproved: true },
+      ],
+      ['the state', () => refused('work.change_not_ready', { state: 'approved' }), { ended: true }],
+      ['the terms', () => refused('work.change_terms_changed'), { ended: true }],
+      ['a hold', () => refused('work.change_held', { reason: 'disabled' }), {}],
+      ['the ticket', () => refused('work.not_found'), { ended: true }],
+    ])('no refusal takes that back: %s', async (_name, error, state) => {
+      const dialog = await lost()
+      dialog.work.rpc.handle('work.change.approve', () => {
+        throw error()
+      })
+      await act(() => dialog.now().decide(CLICK))
+      expect(dialog.now()).toMatchObject({ unsure: true, refusal: { text: LATER }, ...state })
+    })
+
+    it('neither does what the page hears since, nor another try without an answer', async () => {
+      const dialog = await lost()
+      dialog.hear({ held: changeHoldText('disabled') })
+      expect(dialog.now().stopped).toMatch(/^Held: /)
+      expect(dialog.now().stopped).not.toMatch(NEVER)
+      dialog.hear({ over: true })
+      expect(dialog.now()).toMatchObject({ ended: true, unsure: true, refusal: { text: SAID } })
+      dialog.hear({ over: false })
+      dialog.work.rpc.handle('work.change.approve', () => {
+        throw gone()
+      })
+      await act(() => dialog.now().decide(CLICK))
+      expect(dialog.now()).toMatchObject({ unsure: true, refusal: { text: SAID } })
+    })
+
+    it('nor a second try that was not confirmed, or that was left', async () => {
+      let asked = 0
+      const confirm = vi.fn<Confirm>(async (_method, terms) => {
+        if (++asked === 1) return terms
+        throw new Error('Nothing was sent.')
+      })
+      const dialog = await lost({ confirm })
+      await act(() => dialog.now().decide(CLICK))
+      expect(dialog.now()).toMatchObject({ unsure: true, refusal: { text: LATER } })
+
+      const other = await lost()
+      const answer = other.hold('work.change.approve')
+      act(() => void other.now().decide(CLICK))
+      other.unmount()
+      await answer(refused('work.operator_required', { via: 'unbound' }))
+      await waitFor(() => expect(told).toEqual([`#7: ${LATER}`]))
+    })
+
+    it.each<[string, () => Error]>([
+      ['by a hold', () => refused('work.change_held', { reason: 'disabled' })],
+      ['by its signature', () => refused('device.signature_invalid')],
+      ['by the closed socket', () => new Error('Not connected')],
+    ])(
+      'is not said of a try that was turned away %s, nor of the next one',
+      async (_name, error) => {
+        const dialog = open('approve')
+        dialog.work.rpc.handle('work.change.approve', () => {
+          throw error()
+        })
+        for (let tries = 0; tries < 2; tries++) {
+          await act(() => dialog.now().decide(CLICK))
+          expect(dialog.now().unsure).toBe(false)
+          expect(dialog.now().refusal!.text).toMatch(/^Nothing was decided/)
+        }
+      },
+    )
+  })
+
   it('has the page read why changes are held, when the gateway refused for it', async () => {
     const dialog = open('approve')
     dialog.queryClient.setQueryData(['github-work', 'status'], dialog.work.status)
@@ -354,5 +444,128 @@ describe('how it ended', () => {
     expect(dialog.now()).toMatchObject({ busy: true, slow: false })
     act(() => void vi.advanceTimersByTime(200))
     expect(dialog.now()).toMatchObject({ busy: true, slow: true })
+  })
+})
+
+describe('an app that asks the owner before it sends', () => {
+  const SIGNED = { signed: { params: 'terms' } }
+
+  /** An approval that was pressed and waits for the owner. */
+  function ask(given: Given = {}) {
+    let answer!: (sent: Record<string, unknown>) => void
+    let refuse!: (error: Error) => void
+    const confirm = vi.fn<Confirm>(
+      () =>
+        new Promise((resolve, reject) => {
+          answer = resolve
+          refuse = reject
+        }),
+    )
+    const dialog = open('approve', { confirm, ...given })
+    const params: unknown[] = []
+    dialog.work.rpc.handle('work.change.approve', (sent: Record<string, unknown>) => {
+      params.push(sent)
+      return dialog.work.approve({ ...dialog.work.versions[0], ticketId: 't7' })
+    })
+    act(() => void dialog.now().decide(CLICK))
+    return {
+      ...dialog,
+      confirm,
+      params,
+      yes: () => act(async () => answer(SIGNED)),
+      no: (error: Error) => act(async () => refuse(error)),
+      wanted: () => confirm.mock.calls[0]![2](),
+    }
+  }
+  const NOT_SENT =
+    'Nothing was sent: the question was closed, replaced or cut off before it was confirmed.'
+
+  it('asks for exactly what was shown, and sends what that answers', async () => {
+    const dialog = ask()
+    expect(dialog.confirm.mock.calls[0]!.slice(0, 2)).toEqual([
+      'work.change.approve',
+      { ticketId: 't7', attempt: 1, commit: COMMIT, approvalDigest: 'd1'.padEnd(64, '0') },
+    ])
+    expect(dialog.now()).toMatchObject({ busy: true, asking: true })
+    expect(dialog.params).toEqual([])
+    await dialog.yes()
+    expect(dialog.params).toEqual([SIGNED])
+    expect(dialog.onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks for nothing before the other two', async () => {
+    const confirm = vi.fn<Confirm>()
+    for (const decision of ['revise', 'discard'] as const) {
+      const dialog = open(decision, { confirm }, { note: 'Name the port.' })
+      await act(() => dialog.now().decide(CLICK))
+      expect(dialog.sent()).toHaveLength(1)
+    }
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('says in the words of the app why nothing was sent, and can be tried again', async () => {
+    const dialog = ask()
+    await dialog.no(new Error('That took too long. Nothing was sent.'))
+    expect(dialog.now()).toMatchObject({ busy: false, asking: false, ended: false })
+    expect(dialog.now().refusal).toEqual({ text: 'That took too long. Nothing was sent.' })
+    act(() => void dialog.now().decide(CLICK))
+    await dialog.yes()
+    expect(dialog.params).toEqual([SIGNED])
+  })
+
+  it('starts to be patient with the gateway once it was asked', async () => {
+    vi.useFakeTimers()
+    const dialog = ask()
+    act(() => void vi.advanceTimersByTime(60_000))
+    expect(dialog.now()).toMatchObject({ asking: true, slow: false })
+    dialog.hold('work.change.approve')
+    await dialog.yes()
+    act(() => void vi.advanceTimersByTime(9_900))
+    expect(dialog.now()).toMatchObject({ busy: true, asking: false, slow: false })
+    act(() => void vi.advanceTimersByTime(200))
+    expect(dialog.now().slow).toBe(true)
+  })
+
+  it.each<[string, (dialog: ReturnType<typeof ask>) => void]>([
+    ['the version is replaced', (dialog) => dialog.hear({ over: true })],
+    ['the connection is lost', (dialog) => dialog.hear({ connected: false })],
+    ['changes are held', (dialog) => dialog.hear({ held: changeHoldText('disabled') })],
+    [
+      'the proof is lost',
+      () => act(() => useOperatorStanding.setState({ proved: false, via: 'unbound' })),
+    ],
+  ])('sends nothing when %s meanwhile, and says so', async (_name, happens) => {
+    const dialog = ask()
+    expect(dialog.wanted()).toBe(true)
+    happens(dialog)
+    expect(dialog.wanted()).toBe(false)
+    await dialog.yes()
+    expect(dialog.params).toEqual([])
+    expect(dialog.now().refusal).toEqual({ text: NOT_SENT })
+    expect(told).toEqual([])
+  })
+
+  it('says that it was not wanted any more, whatever came of asking', async () => {
+    const dialog = ask()
+    dialog.hear({ over: true })
+    await dialog.no(new Error('It was not confirmed. Nothing was sent.'))
+    expect(dialog.now().refusal).toEqual({ text: NOT_SENT })
+  })
+
+  it('sends nothing once the page is gone, and says so with the ticket', async () => {
+    const dialog = ask()
+    dialog.unmount()
+    expect(dialog.wanted()).toBe(false)
+    await dialog.yes()
+    expect(dialog.params).toEqual([])
+    expect(told).toEqual([`#7: ${NOT_SENT}`])
+  })
+
+  it('needs no word when the owner closed it before anything was sent', async () => {
+    const dialog = ask()
+    act(() => dialog.now().leave())
+    await dialog.no(new Error('It was not confirmed. Nothing was sent.'))
+    expect(dialog.params).toEqual([])
+    expect(told).toEqual([])
   })
 })

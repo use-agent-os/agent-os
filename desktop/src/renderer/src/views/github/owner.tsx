@@ -43,6 +43,18 @@ const ELSE: Record<Reached, MessageKey> = {
   external: 'github.locked.pair',
 }
 
+/** What the app wanted to do: end a ticket, or decide on a change. */
+export type Asked = 'stop' | 'decide'
+
+export const LOCKED_TITLE: Record<Asked, MessageKey> = {
+  stop: 'github.locked.title',
+  decide: 'github.locked.title.decide',
+}
+const IN_CONSOLE: Record<Asked, MessageKey> = {
+  stop: 'github.locked.console',
+  decide: 'github.locked.console.decide',
+}
+
 function GatewaySettingsButton({ onPress }: { onPress?: () => void }) {
   const openSettings = useUi((s) => s.openSettings)
   return (
@@ -77,15 +89,15 @@ export function ReconnectButton({ onPress }: { onPress?: () => void }) {
 }
 
 /**
- * Why this app cannot stop a ticket, the way that helps on every gateway, and the other one.
+ * Why this app cannot do it, the way that helps on every gateway, and the other one.
  * *onLeave*: it leads away from the dialog this stands in.
  */
-export function LockedHelp({ onLeave }: { onLeave?: () => void }) {
+export function LockedHelp({ to, onLeave }: { to: Asked; onLeave?: () => void }) {
   const reached = useReached()
   return (
     <>
       <p>{t('github.locked.why')}</p>
-      <p>{t('github.locked.console')}</p>
+      <p>{t(IN_CONSOLE[to])}</p>
       <CommandChip command={UNLOCK_COMMAND} />
       <p>
         {t(ELSE[reached])}{' '}
@@ -98,15 +110,15 @@ export function LockedHelp({ onLeave }: { onLeave?: () => void }) {
   )
 }
 
-/** In place of **Stop ticket** where it would be refused. */
-export function Locked() {
+/** In place of a button that would be refused. */
+export function Locked({ to }: { to: Asked }) {
   return (
     <div className="ghv-locked" role="note">
       <p className="ghv-locked__title">
         <Lock size={14} strokeWidth={1.75} aria-hidden />
-        {t('github.locked.title')}
+        {t(LOCKED_TITLE[to])}
       </p>
-      <LockedHelp />
+      <LockedHelp to={to} />
     </div>
   )
 }

@@ -125,6 +125,7 @@ export function DecideDialog({
     busy,
     slow,
     refusal,
+    unsure,
     ended,
     stopped,
     length,
@@ -142,7 +143,7 @@ export function DecideDialog({
   let leaving = t('webGithub.stopClose')
   if (ended) {
     title = t('webGithub.overTitle')
-    body = refusal ? null : <p>{t('webGithub.overBody')}</p>
+    body = refusal || unsure ? null : <p>{t('webGithub.overBody')}</p>
   } else if (commandRuns) {
     title = t('webSetup.unlockBusyTitle')
     body = <p>{t('webSetup.unlockBusyBody')}</p>
@@ -151,7 +152,7 @@ export function DecideDialog({
     body = (
       <>
         <p>
-          {t('webGithub.unlockBody')} {refusal?.unsure ? null : t('webGithub.unlockNothing')}
+          {t('webGithub.unlockBody')} {unsure ? null : t('webGithub.unlockNothing')}
         </p>
         <p>{t('webGithub.unlockHow')}</p>
         <code className="gh-command">{UNLOCK_COMMAND}</code>

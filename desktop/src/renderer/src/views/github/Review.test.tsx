@@ -130,6 +130,12 @@ describe('what is read', () => {
     expect(
       await screen.findByRole('group', { name: 'Changed lines of README.md' }),
     ).toHaveTextContent('The port is 8080.')
+    // The sign, the numbers and the words for who does not see them belong together.
+    const [removed, added] = ['del', 'add'].map(
+      (kind) => document.querySelector(`.ghr-line[data-kind="${kind}"]`)!.textContent,
+    )
+    expect(removed).toBe('2−Removed, line 2: The port is 80.')
+    expect(added).toBe('2+Added, line 2: The port is 8080.')
     for (const [name, text] of [
       ['Title of the pull request', 'Say which port'],
       ['Text of the pull request', 'Requested in #7. The README names the port now.'],
@@ -163,6 +169,14 @@ describe('what is read', () => {
     expect(area('check')!.textContent).not.toMatch(/null|undefined/)
     expect(area('check')!.querySelector('[data-tone="ok"]')).toBeNull()
     if (result) expect(area('check')!.querySelector('details')).toHaveAttribute('open')
+  })
+
+  it('says so when the middle of the output was left out', async () => {
+    const { view } = await openChange([change({ checks: checks({ outputCut: true }) })])
+    expect(area('check')).toHaveTextContent('The middle was left out')
+    view.unmount()
+    await openChange([change()])
+    expect(area('check')).not.toHaveTextContent('left out')
   })
 
   it.each([
@@ -203,23 +217,21 @@ describe('where it stands', () => {
     expect(page()!.textContent).not.toMatch(/undefined|null/)
   })
 
-  it('offers no decision, and names the place for one', async () => {
+  it('has a place for a decision only on a version that waits', async () => {
     const decide = async (version: WorkChange, stage?: 'queued') => {
       const { view } = await openChange([version], {
         prepare: (work) => stage && move(work.asked, stage),
       })
-      const text = area('decide')?.textContent ?? null
-      expect(screen.queryByRole('button', { name: /approve|discard|ask for|decision/i })).toBeNull()
+      const there = !!area('decide')
       view.unmount()
-      return text
+      return there
     }
-    const where = expect.stringContaining('the GitHub page of the web console')
-    expect(await decide(change())).toEqual(where)
+    expect(await decide(change())).toBe(true)
     // The ticket waits, so another version can be asked for.
-    expect(await decide(over('failed', none))).toEqual(where)
-    expect(await decide(over('failed', none), 'queued')).toBeNull()
+    expect(await decide(over('failed', none))).toBe(true)
+    expect(await decide(over('failed', none), 'queued')).toBe(false)
     for (const state of ['writing', 'approved', 'published', 'discarded'] as const)
-      expect(await decide(over(state)), state).toBeNull()
+      expect(await decide(over(state)), state).toBe(false)
   })
 
   it('promises nothing while changes are held, and says what to do', async () => {
@@ -230,6 +242,33 @@ describe('where it stands', () => {
     expect(stands()).toHaveTextContent('Git is not installed where the gateway looks')
     expect(area('plan')).toHaveTextContent('What approving would do')
     expect(area('texts')).not.toHaveTextContent('Published word for word')
+  })
+
+  it('promises nothing either while it is not known whether changes are held', async () => {
+    const rpc = new GatewayRpc()
+    rpc.methods = CHANGE_METHODS
+    const { show } = mount('/github?review=t7', rpc, (it) => new FakeChanges(it, change()))
+    rpc.handle('work.status', () => new Promise(() => {}))
+    show()
+    await waitFor(() => expect(area('plan')).toBeTruthy())
+    expect(area('plan')).toHaveTextContent('It is not known yet whether changes are held.')
+    expect(area('plan')).not.toHaveTextContent('pushes this commit')
+    expect(area('texts')).not.toHaveTextContent('Published word for word')
+  })
+
+  it.each([
+    ['approved', 'Publishing waits until changes are not held any more', true],
+    ['published', 'It is in pull request', false],
+  ] as const)('says of one that is %s what a hold means for it', async (state, words, held) => {
+    const pull = state === 'published' ? PULL : null
+    await openChange([over(state, { approvedAt: T0, pull })], {
+      prepare: (work) =>
+        void (work.status = status({ change: { state: 'blocked', reason: 'git_not_found' } })),
+    })
+    expect(stands()).toHaveTextContent(words)
+    expect(stands()).not.toHaveTextContent('The gateway pushes the commit')
+    // Nothing of a published one goes on, so nothing holds it.
+    expect(stands()!.textContent!.includes('Changes are held')).toBe(held)
   })
 
   it('holds the change of a repository that is not the configured one', async () => {
@@ -252,7 +291,7 @@ describe('another version', () => {
     // Nobody knows by now whether something of it is public, and it is not up for a decision.
     expect(area('plan')!.querySelector('[data-public]')).toBeNull()
     expect(area('plan')).toHaveTextContent('Where it goes')
-    expect(area('decide')).toBeNull()
+    expect(area('decide')).toHaveTextContent('off, as another version took the place')
     const scrolled = vi.fn()
     document.querySelector('main')!.scrollTo = scrolled
     await userEvent.click(show)
@@ -276,6 +315,20 @@ describe('another version', () => {
     expect(buttons.map((one) => one.textContent)).toEqual(button ? [button] : [])
   })
 
+  it('that makes way for one that is being written leaves the keyboard at what is said', async () => {
+    const { work } = await openChange([change()])
+    work.put({ ...later, approvalDigest: 'd2'.padEnd(64, '0') })
+    act(() => work.change('changes'))
+    const show = await screen.findByRole('button', { name: 'Show the new version' })
+    act(() => show.focus())
+    work.put({ ...later, ...none, attempt: 3, state: 'writing' })
+    act(() => work.change('changes'))
+    await waitFor(() => expect(show).not.toBeInTheDocument())
+    expect(
+      screen.getByRole('heading', { name: 'A newer request took the place of this one' }),
+    ).toHaveFocus()
+  })
+
   it('takes the place of one that had nothing to read', async () => {
     const { work } = await openChange([over('writing', none)])
     Object.assign(work.versions[0]!, change())
@@ -285,6 +338,22 @@ describe('another version', () => {
 })
 
 describe('the gateway', () => {
+  it('that failed to read the change again claims nothing, and leads on from there', async () => {
+    const { work, rpc } = await openChange([change()])
+    const real = rpc.handlers.get('work.change.get')!
+    rpc.handle('work.change.get', () => {
+      throw refused('INTERNAL')
+    })
+    act(() => work.change('changes'))
+    const again = await screen.findByRole('button', { name: 'Try again' })
+    expect(area('plan')).toHaveTextContent(COMMIT)
+    expect(area('plan')!.querySelector('[data-public]')).toBeNull()
+    rpc.handle('work.change.get', real)
+    await userEvent.click(again)
+    await waitFor(() => expect(area('plan')!.querySelector('[data-public]')).toBeTruthy())
+    expect(heading()).toHaveFocus()
+  })
+
   it('that is away leaves what was read, and claims nothing about what is public', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const { rpc } = await openChange([change()])
@@ -339,7 +408,7 @@ describe('the gateway', () => {
     await hello(rpc)
     await act(async () => void (await vi.advanceTimersByTimeAsync(10_500)))
     const strip = screen.getByRole('alert')
-    expect(strip).toHaveTextContent('What is shown is from before.')
+    expect(strip).toHaveTextContent('nothing can be decided yet.')
     expect(strip).not.toHaveTextContent('ticket')
     rpc.handle('work.status', real)
     await act(async () => within(strip).getByRole('button', { name: 'Try again' }).click())
@@ -527,10 +596,14 @@ it('is read from top to bottom with the keyboard alone', async () => {
   }
   expect(seen).toEqual([
     'Back to the ticket',
+    'Go to your decision',
     'acme/site',
     'Thread #7 on GitHub',
     'Output',
     expect.stringContaining('README.md'),
+    'Approve and open draft pull request',
+    'Ask for changes',
+    'Discard',
   ])
   // A press on a head that is not a link changes nothing.
   fireEvent.click(heading())

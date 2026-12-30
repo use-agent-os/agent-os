@@ -1,5 +1,13 @@
 import { ChevronDown, TriangleAlert } from 'lucide-react'
-import { memo, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import {
+  memo,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from 'react'
 import { formatNumber, t as tShared, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { errorCode, readErrorText } from '@/lib/github/logic'
@@ -22,6 +30,9 @@ import { useGoOn } from './use-hand-over'
 // The files of a change and their lines. Beside each other while the column has room, the
 // list above the lines while it has not. The list is one tab stop with the arrow keys
 // inside; every file opens and closes in place. What a file holds is never more than text.
+
+/** Lines of the file at this path were in view. */
+type OnSeen = (path: string) => void
 
 /** What the list and a file's own row say. *flags*: also what to look at twice, in words. */
 function FileName({ file, flags = false }: { file: WorkChangeFile; flags?: boolean }) {
@@ -92,15 +103,37 @@ function Line({ line }: { line: PatchLine }) {
 }
 
 /**
- * A file can have a hundred thousand lines: not drawn again for the clock.
+ * A file can have a hundred thousand lines: not drawn again for the clock, or for a
+ * letter typed elsewhere. *onSeen*: some of them were in view.
  */
-const Lines = memo(function Lines({ text, file }: { text: string; file: WorkChangeFile }) {
+const Lines = memo(function Lines({
+  text,
+  file,
+  onSeen,
+}: {
+  text: string
+  file: WorkChangeFile
+  onSeen: OnSeen
+}) {
+  const root = useRef<HTMLDivElement>(null)
+  const { path } = file
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return
+    const watch = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return
+      watch.disconnect()
+      onSeen(path)
+    })
+    watch.observe(root.current!)
+    return () => watch.disconnect()
+  }, [path, onSeen])
   const lines = parsePatch(text)
   const highest = lines.reduce((most, line) => Math.max(most, line.old ?? 0, line.new ?? 0), 0)
   return (
     <div
+      ref={root}
       role="group"
-      aria-label={tShared('webGithub.linesOf', { path: spelled(file.path) })}
+      aria-label={tShared('webGithub.linesOf', { path: spelled(path) })}
       className="ghr-lines"
       style={{ '--ghr-digits': String(highest).length } as CSSProperties}
     >
@@ -124,18 +157,19 @@ const Lines = memo(function Lines({ text, file }: { text: string; file: WorkChan
 interface FileProps {
   change: WorkChange
   file: WorkChangeFile
+  onSeen: OnSeen
 }
 
-function Patch({ change, file }: FileProps) {
+function Patch({ change, file, onSeen }: FileProps) {
   const query = usePatch(change, file, true)
   const box = useRef<HTMLDivElement>(null)
   useGoOn(query.isError, () => box.current?.closest('.ghr-file')?.querySelector('button'))
-  return <div ref={box}>{linesOf(query, file)}</div>
+  return <div ref={box}>{linesOf(query, file, onSeen)}</div>
 }
 
 /** The lines of *file*, or why they are not there. */
-function linesOf(query: ReturnType<typeof usePatch>, file: WorkChangeFile) {
-  if (query.data !== undefined) return <Lines text={query.data} file={file} />
+function linesOf(query: ReturnType<typeof usePatch>, file: WorkChangeFile, onSeen: OnSeen) {
+  if (query.data !== undefined) return <Lines text={query.data} file={file} onSeen={onSeen} />
   if (!query.isError) {
     return (
       <div className="ghr-pad">
@@ -220,9 +254,11 @@ function onListKeyDown(event: KeyboardEvent<HTMLUListElement>) {
 
 export function Files({
   change,
+  onSeen,
   onSkip,
 }: {
   change: WorkChange
+  onSeen: OnSeen
   /** Past the files, for a keyboard that would go through all of them. */
   onSkip: () => void
 }) {
@@ -291,6 +327,7 @@ export function Files({
               change={change}
               file={file}
               open={isOpen(file)}
+              onSeen={onSeen}
 
               onToggle={() => {
                 setCurrent(file.path)

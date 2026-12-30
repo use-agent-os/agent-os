@@ -1,10 +1,15 @@
-import { useQueryClient, type Query } from '@tanstack/react-query'
-import { useEffect, useRef } from 'react'
+import { hashKey, useQueryClient, type Query } from '@tanstack/react-query'
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { useRpc } from '@/app/providers'
 import { useGatewayMethods } from '@/lib/gateway-methods'
 import type { WorkStatusResult } from '@/lib/protocol/work.generated'
-import { clearGitHubWork, GITHUB_STATUS_KEY, GITHUB_WORK_KEYS } from '~/app/gateway-cache'
+import {
+  clearGitHubWork,
+  GITHUB_CHANGES_KEY,
+  GITHUB_STATUS_KEY,
+  GITHUB_WORK_KEYS,
+} from '~/app/gateway-cache'
 import { useGateway } from '~/stores/gateway'
 
 /** The one method the page cannot be without; an older gateway has none of `work.*`. */
@@ -18,7 +23,29 @@ export const useGitHubGateway = create<{
   awaited: boolean
   /** Connected again, and it is not known yet whether to the gateway the page is about. */
   checking: boolean
-}>(() => ({ epoch: 0, awaited: false, checking: false }))
+  /** Counts the connections: what was read over the last one may be old by now. */
+  hellos: number
+}>(() => ({ epoch: 0, awaited: false, checking: false, hellos: 0 }))
+
+/** How often each answer had been read when the app connected last. */
+const readBefore = new WeakMap<Query, number>()
+
+/**
+ * Whether what is known at *queryKey* was read over this connection. A read that never
+ * ends is why this has to be asked: until it does, the old answer stays on the page.
+ */
+export function useReadAgain(queryKey: readonly string[]): boolean {
+  const cache = useQueryClient().getQueryCache()
+  const hash = hashKey(queryKey)
+  useGitHubGateway((s) => s.hellos)
+  return useSyncExternalStore(
+    useCallback((onChange) => cache.subscribe(onChange), [cache]),
+    () => {
+      const query = cache.get(hash)
+      return !!query && readBefore.get(query) !== query.state.dataUpdateCount
+    },
+  )
+}
 
 /**
  * Whether the gateway has GitHub work at all, on or off. A list of methods that is
@@ -72,6 +99,16 @@ export function useGitHubSync(): void {
     const cache = queryClient.getQueryCache()
     let stopWaiting = () => {}
 
+    /** What was read so far is from before. An answer that is dropped counts from nought. */
+    const noteReads = () => {
+      for (const query of cache.findAll({ queryKey: GITHUB_CHANGES_KEY }))
+        readBefore.set(query, query.state.dataUpdateCount)
+    }
+    const drop = (keep?: Query) => {
+      clearGitHubWork(queryClient, keep)
+      noteReads()
+    }
+
     /** Read the state first. The rest is kept or dropped by what it says. */
     const check = ({ queryHash }: Query, before: WorkStatusResult) => {
       useGitHubGateway.setState({ checking: true })
@@ -86,7 +123,7 @@ export function useGitHubSync(): void {
           readAgain(status)
           return
         }
-        clearGitHubWork(queryClient, status)
+        drop(status)
         useGitHubGateway.setState((s) => ({ epoch: s.epoch + 1, checking: false }))
       })
       void queryClient.invalidateQueries({ queryKey: GITHUB_STATUS_KEY })
@@ -98,11 +135,16 @@ export function useGitHubSync(): void {
 
     const off = rpc.on('_hello', () => {
       stopWaiting()
-      useGitHubGateway.setState({ awaited: false, checking: false })
+      noteReads()
+      useGitHubGateway.setState((s) => ({
+        awaited: false,
+        checking: false,
+        hellos: s.hellos + 1,
+      }))
       const status = cache.find({ queryKey: GITHUB_STATUS_KEY })
       // The page is on its way out where the new gateway has nothing for it. And while
       // it is closed, nobody reads the state: what was read before is not kept for later.
-      if (!rpc.methods?.includes(NEEDED) || !status?.isActive()) clearGitHubWork(queryClient)
+      if (!rpc.methods?.includes(NEEDED) || !status?.isActive()) drop()
       else if (status.state.data) check(status, status.state.data as WorkStatusResult)
       else readAgain()
     })

@@ -27,6 +27,7 @@ import {
   show,
   startsOpen,
 } from './review-logic'
+import { NOT_CONNECTED } from '@/lib/ws-rpc'
 import { changeHoldText, TICKET_WORDS, ticketWhy } from './words'
 
 const kinds = (text: string) =>
@@ -324,6 +325,27 @@ describe('a decision the gateway did not take', () => {
     const closed = Object.assign(new Error('Cancelled'), { name: 'SignCancelled' })
     expect(refusalOf(closed).text).toBe('Nothing was signed, so nothing was sent.')
     expect(refusalOf(new Error('Connection closed')).text).toContain('Connection closed')
+  })
+
+  it('is sure only where nothing can have run', () => {
+    for (const code of ['signature_invalid', 'signature_required', 'revoked']) {
+      const { text, unsure } = refusalOf(refused(`device.${code}`))
+      expect(unsure, code).toBeUndefined()
+      expect(text).toBe(`Nothing was decided. refused: device.${code}`)
+    }
+    const { text, unsure } = refusalOf(new Error(NOT_CONNECTED))
+    expect(unsure).toBeUndefined()
+    expect(text).toBe('Nothing was decided, as there was no connection to the gateway.')
+    for (const error of [
+      new Error('Connection closed'),
+      refused('UNAVAILABLE'),
+      refused('INTERNAL_ERROR'),
+      // The gateway's own words, not those of the client.
+      Object.assign(refused('INTERNAL_ERROR'), { message: NOT_CONNECTED }),
+    ]) {
+      expect(refusalOf(error).unsure, error.message).toBe(true)
+      expect(refusalOf(error).text).toContain('did not confirm it')
+    }
   })
 })
 
