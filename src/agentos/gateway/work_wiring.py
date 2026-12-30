@@ -565,8 +565,8 @@ class WorkService:
         self._logged: set[str] = set()
         #: GitHub asked to be left alone until then. For reads and posts alike.
         self._paused_until_ms = 0
-        #: The ticket that runs now, and its task.
-        self._running: tuple[str, str] | None = None
+        #: The ticket that runs now, its session and its task.
+        self._running: tuple[str, str, str] | None = None
 
     def _open_changes(
         self,
@@ -972,7 +972,7 @@ class WorkService:
             stream_event_sink=text,
             idempotency_key=f"{ticket_id}:{ticket['attempt']}",
         )
-        self._running = (ticket_id, handle.task_id)
+        self._running = (ticket_id, session_key, handle.task_id)
         try:
             current = await self.store.ticket(ticket_id)
             if current is None or current["ended_at_ms"] is not None:
@@ -1019,15 +1019,16 @@ class WorkService:
 
         if self._running is None or self._running[0] != ticket_id:
             return
+        # Nothing is looked up here: the database may be why the run is given up.
+        _ticket, session_key, task_id = self._running
         try:
-            ticket = await self.store.ticket(ticket_id)
             await abort_session_runs(
                 self._runtime,
-                ticket["session_key"] if ticket else "",
+                session_key,
                 session_manager=self._sessions,
                 source="work",
                 reason="work_stopped",
-                runs=[self._running[1]],
+                runs=[task_id],
             )
         except Exception:  # noqa: BLE001 - its answer is not used either way
             log.warning("work.cancel_failed", ticket_id=ticket_id, exc_info=True)

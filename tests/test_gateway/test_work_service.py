@@ -621,6 +621,38 @@ async def test_a_failure_after_the_turn_was_queued_leaves_no_second_turn(
     assert most <= 1 and len(gateway.replies()) == 1
 
 
+async def test_a_turn_is_cancelled_although_its_ticket_cannot_be_looked_up(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else it goes on by itself, next to the run that takes its place."""
+    ended = asyncio.Event()
+
+    async def _forever() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
+
+    async def _fails(_ticket_id: str) -> Any:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    real = gateway.runtime.enqueue
+
+    async def _then_the_database_fails(*args: Any, **kwargs: Any) -> Any:
+        handle = await real(*args, **kwargs)
+        while not gateway.messages:  # the turn runs
+            await asyncio.sleep(0.001)
+        monkeypatch.setattr(gateway.service.store, "ticket", _fails)
+        return handle
+
+    gateway.during = _forever
+    gateway.runtime.enqueue = _then_the_database_fails  # type: ignore[method-assign]
+    gateway.hub.say(7, ALICE, "@helper-bot hi")
+    await gateway.service.poll_once()
+    await gateway.service.run_waiting()
+    await asyncio.wait_for(ended.wait(), 10)
+
+
 async def test_a_stop_before_the_turn_has_a_task_still_cancels_it(gateway: Gateway) -> None:
     real = gateway.runtime.enqueue
 
