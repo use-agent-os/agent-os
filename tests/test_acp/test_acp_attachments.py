@@ -348,3 +348,24 @@ def test_the_boot_sweep_skips_an_attachment_dir_that_is_a_link(tmp_path: Path) -
     assert (outside / ("a" * 32)).read_bytes() == PNG
     # No media dir at all is fine too.
     assert acp_att.sweep_spawn_snapshots(tmp_path / "missing") == 0
+
+
+def test_the_boot_sweep_leaves_files_without_snapshot_names(tmp_path: Path) -> None:
+    folder = tmp_path / "acp-attachments" / "sid-1" / "spawn"
+    folder.mkdir(parents=True)
+    leftover = folder / ("a" * 32)
+    leftover.write_bytes(PNG)
+    # Not names write_snapshot mints: too short, too long, uppercase, non-hex,
+    # and an ordinary file someone else put there.
+    kept = [folder / name for name in ("a" * 31, "a" * 33, "A" * 32, "g" * 32, "notes.txt")]
+    for path in kept:
+        path.write_bytes(PNG)
+    subdir = folder / ("b" * 32)
+    subdir.mkdir()
+
+    assert acp_att.sweep_spawn_snapshots(tmp_path) == 1
+    assert not leftover.exists()
+    assert all(path.read_bytes() == PNG for path in kept)
+    assert subdir.is_dir()
+    # The folder stays while anything the sweep may not delete is in it.
+    assert folder.is_dir()

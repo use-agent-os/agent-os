@@ -257,11 +257,17 @@ def sweep_spawn_snapshots(media_root: Path) -> int:
     """Delete the spawn snapshots an earlier gateway process left; return how many.
 
     No queued spawn outlives the process that queued it (turn recovery carries
-    no attachments), so at boot every ``acp-attachments/*/spawn/*`` file is a
-    leftover of a crash that the in-memory cap no longer counts. Only real
-    directories under *media_root* are walked and no link is followed (a link
-    is removed as itself). Blocking file IO: call it off the event loop, before
-    any spawn can write.
+    no attachments), so at boot every snapshot an earlier process left under
+    ``acp-attachments/*/spawn/`` is a leftover of a crash that the in-memory
+    cap no longer counts. Only names matching the snapshot pattern
+    (:data:`_SNAPSHOT_NAME`, the random hex token :func:`write_snapshot`
+    mints) are deleted: anything else in the folder is not the gateway's to
+    remove and is left alone. Only real directories under *media_root* are
+    walked and no link is followed (a link with a snapshot name is removed
+    as itself). Two gateways sharing one explicit media root therefore
+    clean each other's queued snapshots at boot; give each gateway its own
+    media root. Blocking file IO: call it off the event loop, before any
+    spawn can write.
     """
     root = Path(media_root) / ACP_ATTACHMENT_DIR
     if root.is_symlink() or not root.is_dir():
@@ -273,7 +279,11 @@ def sweep_spawn_snapshots(media_root: Path) -> int:
             continue
         try:
             with os.scandir(folder) as entries:
-                leftovers = [Path(e.path) for e in entries if not e.is_dir(follow_symlinks=False)]
+                leftovers = [
+                    Path(e.path)
+                    for e in entries
+                    if _SNAPSHOT_NAME.match(e.name) and not e.is_dir(follow_symlinks=False)
+                ]
         except OSError:
             continue
         for path in leftovers:
