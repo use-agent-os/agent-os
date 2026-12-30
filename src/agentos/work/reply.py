@@ -137,12 +137,19 @@ def public_reply(
 
     First everything that can disguise a word is undone. Then credentials are masked, and each of
     *hidden_paths*, ``(folder, before a name inside it, on its own)``, is
-    replaced by the latter two. Last, what GitHub or a bot would act on is
-    broken with a zero-width space: ``@names``, ``/commands``, references to
-    threads, and images, which are left as plain links.
+    replaced by the latter two. What stood on both sides of a folder can make a new
+    word, so all of that is repeated until nothing changes. Last, what GitHub or a
+    bot would act on is broken with a zero-width space: ``@names``, ``/commands``,
+    references to threads, and images, which are left as plain links.
     """
     text = _plain(_LINE_END.sub("\n", _start_of(answer)))
-    text = _without_paths(redact(text), hidden_paths)
+    for _ in range(MAX_ROUNDS):
+        shown = _without_paths(redact(text), hidden_paths)
+        if shown == text:
+            break
+        text = _plain(shown)
+    else:
+        text = redact(text)
     text = text.replace("@", f"@{_ZERO_WIDTH}").replace("![", f"!{_ZERO_WIDTH}[")
     text = _LOADS.sub(f"<{_ZERO_WIDTH}", _COMMAND.sub(f"{_ZERO_WIDTH}/", text))
     text = _THREAD_URL.sub(rf"\1{_ZERO_WIDTH}", _REFERENCE.sub(rf"\1{_ZERO_WIDTH}", text))

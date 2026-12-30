@@ -225,7 +225,9 @@ approval tray at the bottom right of every page. It can collapse to a count but
 stays until every request is resolved. It starts collapsed on phones and on
 chat pages (the open session has its own approval card above the composer, and
 the expanded tray would cover the newest lines); once you expand or collapse
-it, that choice holds as you move between pages.
+it, that choice holds as you move between pages. In a window at least 1440 px
+wide the expanded tray stands beside the page, which gets narrower to make
+room; in a smaller window it floats over the page's lower right corner.
 
 A coding agent's question (a harness asking in the middle of its turn, see
 [ACP harnesses](acp-agents.md#permission-modes)) comes through the same card,

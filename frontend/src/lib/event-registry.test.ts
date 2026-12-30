@@ -23,11 +23,7 @@ const local = new Set(['*', ...[...wsRpc.matchAll(/this\.emit\('(_[^']+)'/g)].ma
 // Listeners known to wait for a name the gateway does not send yet. Each
 // entry needs a maintainer decision (register + emit it gateway-side, or
 // drop the listener); do not add new names here to silence this test.
-const KNOWN_UNSENT: Record<string, string> = {
-  // #4338: web channels settings + desktop ChannelsPane invalidate on it.
-  // Removing it or adding a gateway emitter is the remaining half of #4338.
-  'channel.status': '#4338',
-}
+const KNOWN_UNSENT: Record<string, string> = {}
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
