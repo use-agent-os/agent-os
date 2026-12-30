@@ -360,6 +360,9 @@ class _Replies:
     async def drop(self, delivery: str, *, reason: str) -> None:
         await self.outbox.drop(delivery, reason=reason)
 
+    async def hasten(self, delivery: str) -> None:
+        await self.outbox.hasten(delivery)
+
     async def state(self, delivery: str) -> tuple[str, str | None] | None:
         row = await self.outbox.get(delivery)
         return None if row is None else (str(row["state"]), row["reason"])

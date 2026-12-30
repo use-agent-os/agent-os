@@ -28,7 +28,7 @@ import structlog
 
 from agentos.work import github as gh
 from agentos.work import reply
-from agentos.work.change import CHANGE_REQUEST, DISABLED, OWNER_NOTE
+from agentos.work.change import CHANGE_REQUEST, DISABLED, OWNER_NOTE, REPOSITORY_CHANGED
 from agentos.work.model import (
     ACCEPT_OBSERVE,
     ACCEPTED,
@@ -164,6 +164,7 @@ class Outbox(Protocol):
 
     async def stage(self, ticket: Row, payload: dict[str, Any]) -> None: ...
     async def drop(self, delivery: str, *, reason: str) -> None: ...
+    async def hasten(self, delivery: str) -> None: ...
     async def state(self, delivery: str) -> tuple[str, str | None] | None: ...
 
 
@@ -519,7 +520,7 @@ class Engine:
             return
         try:
             if ticket["repo"].lower() != self.settings.repo.lower():
-                raise HeldError("repository_changed")
+                raise HeldError(REPOSITORY_CHANGED)
             posted = await self._post(ticket_id, attempt, payload, reply_id)
         except (gh.GitHubError, AccountMismatchError, HeldError) as exc:
             if isinstance(exc, gh.GitHubError) and exc.permanent:
@@ -620,6 +621,13 @@ class Engine:
             agent_id=self.settings.agent_id, repo=self.settings.repo, now_ms=self._clock()
         ):
             self._changed("tickets")
+        # What only waited for its repository goes out now, not after the pause that grew.
+        for ticket in await self._store.replying():
+            if (
+                ticket["stage_reason"] == REPOSITORY_CHANGED
+                and ticket["repo"].lower() == self.settings.repo.lower()
+            ):
+                await self._outbox.hasten(delivery_id(ticket["ticket_id"], ticket["attempt"]))
 
     async def recover(self) -> None:
         """At boot, before anything else runs."""
