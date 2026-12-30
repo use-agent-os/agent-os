@@ -820,7 +820,7 @@ def _live_gateway_record(config: GatewayConfig) -> dict[str, Any] | None:
     Judged by the lock the gateway holds, so a record left by a crash, or one
     whose pid another program has by now, does not count.
     """
-    from agentos.application.gateway_pidlock import live_gateway_pid
+    from agentos.gateway.pidlock import live_gateway_pid
 
     state_dir = config.state_dir or default_agentos_home() / "state"
     return _gateway_pid_record(config) if live_gateway_pid(state_dir) is not None else None
