@@ -6,6 +6,7 @@ import type {
   WorkChangeChecks,
   WorkChangeFile,
 } from '@/lib/protocol/work_change.generated'
+import { NOT_CONNECTED } from '@/lib/ws-rpc'
 import { errorCode } from './logic'
 import { spelled } from './marks'
 import type { PatchLine } from './patch'
@@ -320,5 +321,10 @@ export function refusalOf(error: unknown): Refusal {
     return { text: t('webGithub.decideNotSigned') }
   }
   const message = error instanceof Error ? error.message : String(error)
+  // It never left, or was turned away before anything ran: the gateway looks at the device
+  // and its signature first. Any other end, a code included, may have come later.
+  const code = errorCode(error)
+  if (!code && message === NOT_CONNECTED) return { text: t('webGithub.decideNotConnected') }
+  if (code?.startsWith('device.')) return { text: t('webGithub.decideRefused', { message }) }
   return { unsure: true, text: t('webGithub.decideFailed', { message }) }
 }

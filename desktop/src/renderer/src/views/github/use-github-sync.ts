@@ -99,6 +99,16 @@ export function useGitHubSync(): void {
     const cache = queryClient.getQueryCache()
     let stopWaiting = () => {}
 
+    /** What was read so far is from before. An answer that is dropped counts from nought. */
+    const noteReads = () => {
+      for (const query of cache.findAll({ queryKey: GITHUB_CHANGES_KEY }))
+        readBefore.set(query, query.state.dataUpdateCount)
+    }
+    const drop = (keep?: Query) => {
+      clearGitHubWork(queryClient, keep)
+      noteReads()
+    }
+
     /** Read the state first. The rest is kept or dropped by what it says. */
     const check = ({ queryHash }: Query, before: WorkStatusResult) => {
       useGitHubGateway.setState({ checking: true })
@@ -113,7 +123,7 @@ export function useGitHubSync(): void {
           readAgain(status)
           return
         }
-        clearGitHubWork(queryClient, status)
+        drop(status)
         useGitHubGateway.setState((s) => ({ epoch: s.epoch + 1, checking: false }))
       })
       void queryClient.invalidateQueries({ queryKey: GITHUB_STATUS_KEY })
@@ -125,8 +135,7 @@ export function useGitHubSync(): void {
 
     const off = rpc.on('_hello', () => {
       stopWaiting()
-      for (const query of cache.findAll({ queryKey: GITHUB_CHANGES_KEY }))
-        readBefore.set(query, query.state.dataUpdateCount)
+      noteReads()
       useGitHubGateway.setState((s) => ({
         awaited: false,
         checking: false,
@@ -135,7 +144,7 @@ export function useGitHubSync(): void {
       const status = cache.find({ queryKey: GITHUB_STATUS_KEY })
       // The page is on its way out where the new gateway has nothing for it. And while
       // it is closed, nobody reads the state: what was read before is not kept for later.
-      if (!rpc.methods?.includes(NEEDED) || !status?.isActive()) clearGitHubWork(queryClient)
+      if (!rpc.methods?.includes(NEEDED) || !status?.isActive()) drop()
       else if (status.state.data) check(status, status.state.data as WorkStatusResult)
       else readAgain()
     })

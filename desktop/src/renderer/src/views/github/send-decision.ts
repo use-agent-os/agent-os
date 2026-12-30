@@ -28,7 +28,7 @@ export function useConfirmApproval(): Confirm {
             attempt: String(terms.attempt),
             ticket,
           })
-          await requireBiometric('approve-high', reason, promptOf(ticket))
+          await requireBiometric('publish', reason, promptOf(ticket))
           return terms
         }
         // Main asks once the gateway gave a number to sign. That can take a while, and

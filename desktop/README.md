@@ -465,7 +465,8 @@ file and command gates, not money.
 The approval of a change (`work.change.approve`, `views/github/send-decision.ts`) is
 asked for as high-risk too. On a paired connection it is signed in main instead, by
 `lib/signed-request.ts`. The shared `use-send-decision.ts` waits for either before it
-sends, and sends nothing when the version, the connection or the page went meanwhile.
+sends, and sends nothing when by then another version came, another gateway answers, the
+connection is away, the change was not read again yet, or the page was left.
 
 **Copy** on an exported private key puts it on the clipboard and asks main
 (`app.scrubClipboard`, `main/clipboard-scrub.ts`) to blank it a minute later

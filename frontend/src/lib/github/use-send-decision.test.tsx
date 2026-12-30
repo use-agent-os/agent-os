@@ -369,15 +369,24 @@ describe('how it ended', () => {
       await waitFor(() => expect(told).toEqual([`#7: ${LATER}`]))
     })
 
-    it('is not said of a try that was refused, before or after', async () => {
-      const dialog = open('approve', { held: null })
-      dialog.work.rpc.handle('work.change.approve', () => {
-        throw refused('work.change_held', { reason: 'disabled' })
-      })
-      await act(() => dialog.now().decide(CLICK))
-      expect(dialog.now().unsure).toBe(false)
-      expect(dialog.now().refusal!.text).toMatch(/^Nothing was decided/)
-    })
+    it.each<[string, () => Error]>([
+      ['by a hold', () => refused('work.change_held', { reason: 'disabled' })],
+      ['by its signature', () => refused('device.signature_invalid')],
+      ['by the closed socket', () => new Error('Not connected')],
+    ])(
+      'is not said of a try that was turned away %s, nor of the next one',
+      async (_name, error) => {
+        const dialog = open('approve')
+        dialog.work.rpc.handle('work.change.approve', () => {
+          throw error()
+        })
+        for (let tries = 0; tries < 2; tries++) {
+          await act(() => dialog.now().decide(CLICK))
+          expect(dialog.now().unsure).toBe(false)
+          expect(dialog.now().refusal!.text).toMatch(/^Nothing was decided/)
+        }
+      },
+    )
   })
 
   it('has the page read why changes are held, when the gateway refused for it', async () => {
@@ -534,6 +543,13 @@ describe('an app that asks the owner before it sends', () => {
     expect(dialog.params).toEqual([])
     expect(dialog.now().refusal).toEqual({ text: NOT_SENT })
     expect(told).toEqual([])
+  })
+
+  it('says that it was not wanted any more, whatever came of asking', async () => {
+    const dialog = ask()
+    dialog.hear({ over: true })
+    await dialog.no(new Error('It was not confirmed. Nothing was sent.'))
+    expect(dialog.now().refusal).toEqual({ text: NOT_SENT })
   })
 
   it('sends nothing once the page is gone, and says so with the ticket', async () => {

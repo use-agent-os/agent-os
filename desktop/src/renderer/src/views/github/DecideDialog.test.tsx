@@ -193,6 +193,14 @@ describe('the other two', () => {
     await waitFor(() => expect(stands()).toHaveTextContent('Replaced by a newer request'))
   })
 
+  it('keep the words as they are while they are sent', async () => {
+    const { work, dialog, confirm } = await ask('revise')
+    const answer = hold(work, 'revise')
+    await userEvent.click(confirm())
+    expect(within(dialog).getByRole('textbox')).toHaveAttribute('readonly')
+    await answer()
+  })
+
   it('send no empty words and not too many', async () => {
     const { work, dialog } = await ask('revise')
     const field = within(dialog).getByRole('textbox')
@@ -371,6 +379,69 @@ describe('a gateway that is away, or another one', () => {
     expect(sent(work)).toEqual([TERMS])
   })
 
+  /** Elsewhere in the app while the connection goes and comes back, then here again. */
+  async function away(rpc: GatewayRpc) {
+    act(() => at.go('/elsewhere'))
+    connection(rpc, 'disconnected')
+    connection(rpc, 'connected')
+    await hello(rpc)
+    await pass(100)
+    act(() => at.go('/github?review=t7'))
+    await screen.findByRole('button', { name: APPROVE })
+    await pass(500)
+  }
+  const current = () => {
+    expect(screen.queryByText('Last known')).toBeNull()
+    expect(screen.getByRole('button', { name: APPROVE })).not.toHaveAttribute('aria-disabled')
+  }
+
+  it('takes a decision on a change that was read anew when the page was opened again', async () => {
+    const { rpc } = await openChange([change()])
+    await away(rpc)
+    current()
+    await pass(11_000)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('goes on taking it with every further read, as many as there were before', async () => {
+    const { rpc, work } = await openChange([change()])
+    const read = async () => {
+      act(() => work.change('changes'))
+      await pass(3_000)
+    }
+    await read()
+    await read()
+    await away(rpc)
+    for (let reads = 1; reads < 5; reads++) {
+      current()
+      await read()
+    }
+  })
+
+  it('takes a decision on its own change after another one was there', async () => {
+    const { rpc, work } = await openChange([change()])
+    work.status = { ...work.status, accountLogin: 'another-bot' }
+    await hello(rpc)
+    await waitFor(() => expect(at.path).toBe('/github'))
+    act(() => at.go('/github?review=t7'))
+    await screen.findByRole('button', { name: APPROVE })
+    await pass(500)
+    current()
+  })
+
+  it('that failed to read the change again takes none', async () => {
+    const { rpc } = await openChange([change()])
+    rpc.handle('work.change.get', () => {
+      throw refused('INTERNAL_ERROR')
+    })
+    connection(rpc, 'disconnected')
+    connection(rpc, 'connected')
+    await hello(rpc)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the change.')
+    expect(screen.getByText('Last known')).toBeVisible()
+    expect(screen.getByRole('button', { name: APPROVE })).toHaveAttribute('aria-disabled', 'true')
+  })
+
   it('that may be another one takes none either, though it knows a change like it', async () => {
     const { work, rpc, dialog } = await ask()
     rpc.handle('work.status', () => new Promise(() => {}))
@@ -463,6 +534,16 @@ describe('an app that cannot prove its owner', () => {
     expect(decide).toHaveTextContent(words)
     expect(decide).not.toHaveTextContent(/stop the ticket/i)
     expect(document.querySelector('[data-decide]')).toBeNull()
+  })
+
+  it('still says where to decide while it is not connected', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    standing('unbound')
+    const { rpc } = await openChange([change()])
+    connection(rpc, 'disconnected')
+    await pass(4_000)
+    expect(screen.getByText('Not connected')).toBeVisible()
+    expect(area('decide')).toHaveTextContent('agentos console --unlock')
   })
 
   it('is sent nowhere when nobody could decide there either', async () => {
@@ -606,6 +687,20 @@ describe('on a paired Mac', () => {
     },
   )
 
+  it('hears a sure no when the gateway was started again and does not know the number', async () => {
+    const { rpc, dialog, confirm } = await sign()
+    rpc.handle('work.change.approve', () => {
+      throw refused('device.signature_invalid')
+    })
+    await decide(YES)
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Nothing was decided.')
+    await userEvent.click(confirm())
+    await waitFor(() => expect(main).toHaveBeenCalledTimes(2))
+    await decide({ ok: false, reason: 'declined' })
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('so nothing was sent')
+    expect(dialog).not.toHaveTextContent('may have gone through')
+  })
+
   it('sends nothing when the gateway gives no number to sign', async () => {
     const { rpc, work, dialog, confirm } = await ask()
     rpc.handle('devices.challenge', () => {
@@ -707,6 +802,31 @@ describe('Touch ID where nothing has to be signed', () => {
       expect(sent(work)).toEqual([])
     },
   )
+
+  it('is named on the button while it is asked for', async () => {
+    touchId('high')
+    let answer!: (result: unknown) => void
+    authenticate.mockReturnValue(new Promise((done) => (answer = done)))
+    const { work, confirm } = await ask()
+    await userEvent.click(confirm())
+    expect(inside('Touch ID…')).toHaveAttribute('aria-disabled', 'true')
+    await act(async () => answer({ ok: true }))
+    await waitFor(() => expect(sent(work)).toEqual([TERMS]))
+  })
+
+  it('leaves it to the dialog to say what came of a try that it did not confirm', async () => {
+    touchId('high')
+    const { rpc, dialog, confirm } = await ask()
+    rpc.handle('work.change.approve', () => {
+      throw new Error('Connection closed')
+    })
+    await userEvent.click(confirm())
+    authenticate.mockResolvedValue({ ok: false, reason: 'failed' })
+    await userEvent.click(confirm())
+    expect(await screen.findByText('Touch ID did not confirm it is you.')).toBeInTheDocument()
+    expect(dialog).toHaveTextContent('may have gone through')
+    expect(document.body).not.toHaveTextContent(/nothing was sent/i)
+  })
 
   it('is not asked for before the other two', async () => {
     touchId('all')

@@ -377,8 +377,9 @@ be closed. A double click never confirms.
   **Confirm with Touch ID** is on. Publishing cannot be undone, so it counts as
   high-risk.
 - If that is cancelled, takes too long or fails, nothing is sent, and the confirmation
-  says so. Neither is anything sent if the version, the connection or the gateway
-  changed, or you left the page, while this Mac was asking.
+  says so. Neither is anything sent if, by the time you confirm, another version came,
+  another gateway answers, the connection is away, the change was not read again yet, or
+  you left the page.
 - If the gateway gives no answer for ten seconds, you can leave. A failure is then told
   in a message with the number of the thread.
 - After a new connection the page says **Last known**, and the decisions are off, until
