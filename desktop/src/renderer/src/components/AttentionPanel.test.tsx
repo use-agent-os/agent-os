@@ -4,6 +4,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STOPPED_GATEWAY } from '@shared/gateway'
 import { useActivityInbox } from '@/lib/activity-inbox'
+import { useIntegrityAlerts } from '@/lib/integrity-alerts'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import { useDismissedIssues } from '@/lib/runtime-issues'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
@@ -14,6 +15,7 @@ import { useConnection } from '@/stores/connection'
 import { useAttentionPanel } from '~/stores/attention'
 import { useGateway } from '~/stores/gateway'
 import { useSettings } from '~/stores/settings'
+import { useUi } from '~/stores/ui'
 import { AttentionPanel } from './AttentionPanel'
 
 const rpc = {
@@ -99,6 +101,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  useIntegrityAlerts.setState({ gateway: '', alerts: [] })
   vi.restoreAllMocks()
   useApprovals.setState({ pending: [], count: 0 })
   usePendingQuestions.getState().reset()
@@ -230,6 +233,37 @@ describe('AttentionPanel (desktop)', () => {
     expect(within(issue).getByText('agentos channels restart telegram --yes')).toBeInTheDocument()
     fireEvent.click(within(issue).getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByRole('article', { name: 'Channel telegram is dead' })).toBeNull()
+  })
+
+  it('an integrity alert leads to Trading, or to the paired devices, and stays until dealt with', () => {
+    const alerts = [
+      { kind: 'order' as const, id: 'ord_1' },
+      { kind: 'devices' as const, id: 'devices.json' },
+    ]
+    useIntegrityAlerts.setState({ alerts })
+    renderPanel()
+    const open = () => fireEvent.click(screen.getByRole('button', { name: /^Needs you/ }))
+    const order = () =>
+      screen.queryByRole('article', { name: 'An order failed its integrity check' })
+    const devices = () => screen.getByRole('article', { name: /^The list of paired devices/ })
+
+    open()
+    expect(order()).toHaveTextContent('ord_1')
+    fireEvent.click(within(order()!).getByRole('button', { name: 'Open Trading' }))
+    expect(screen.getByTestId('where')).toHaveTextContent('/trading')
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    open()
+    expect(within(devices()).queryByRole('button', { name: 'Dismiss' })).toBeNull()
+    fireEvent.click(within(devices()).getByRole('button', { name: 'Open settings' }))
+    expect(useUi.getState()).toMatchObject({ settingsOpen: true, settingsSection: 'gateway' })
+    useUi.getState().closeSettings()
+
+    open()
+    fireEvent.click(within(order()!).getByRole('button', { name: 'Dismiss' }))
+    expect(order()).toBeNull()
+    expect(devices()).toBeInTheDocument()
+    expect(useIntegrityAlerts.getState().alerts).toEqual([alerts[1]])
   })
 
   it('keeps answers visible but disabled with the reason while offline', () => {

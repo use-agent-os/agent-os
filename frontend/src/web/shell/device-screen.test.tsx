@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as webauthn from '@/lib/device-webauthn'
 import { NO_DEVICE_GATE, useDeviceGate } from '@/lib/device-gate'
+import { useIntegrityAlerts } from '@/lib/integrity-alerts'
 import { DeviceAuthError } from '@/lib/device-webauthn'
 import { renderShell, resetShellState, shellRpc } from '@/test/web-shell'
 
@@ -32,6 +33,16 @@ describe('paired-device screen', () => {
     ).toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: 'Main navigation' })).not.toBeInTheDocument()
     expect(rpc.callsTo('sessions.list')).toEqual([])
+  })
+
+  it('says why a paired browser was cut off, when the list of devices was altered', async () => {
+    const { unmount } = renderShell('/home', shellRpc())
+    await screen.findByRole('heading', { name: 'Confirm this is your device' })
+    expect(screen.queryByText(/stopped accepting paired devices/)).toBeNull()
+    unmount()
+    useIntegrityAlerts.setState({ alerts: [{ kind: 'devices', id: 'devices.json' }] })
+    renderShell('/home', shellRpc())
+    expect(await screen.findByText(/stopped accepting paired devices/)).toBeInTheDocument()
   })
 
   it('signs in with the challenge fetched before the tap, then reconnects', async () => {

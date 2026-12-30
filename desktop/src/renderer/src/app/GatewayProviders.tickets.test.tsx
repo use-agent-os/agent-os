@@ -13,6 +13,7 @@ import { DEFAULT_SETTINGS, type NotificationSettings } from '@shared/settings'
 import { useActivityInbox } from '@/lib/activity-inbox'
 import { refreshAttention, useAttentionReads } from '@/lib/attention-reads'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
+import { INTEGRITY_ALERTS_KEY, useIntegrityAlerts } from '@/lib/integrity-alerts'
 import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { NO_TICKETS, useWaitingTickets } from '@/lib/waiting-tickets'
 import { approvalMonitor } from '@/services/approval-monitor'
@@ -153,6 +154,8 @@ afterEach(async () => {
   useAttentionPanel.setState({ open: false })
   useActivityInbox.getState().reset()
   useRuntimeSignals.getState().reset()
+  useIntegrityAlerts.setState({ gateway: '', alerts: [] })
+  localStorage.removeItem(INTEGRITY_ALERTS_KEY)
   useAttentionReads.setState({}, true)
   useWaitingTickets.setState(NO_TICKETS)
   useNotifyCenter.setState({ items: [] })
@@ -208,6 +211,21 @@ const rows = () => [...list().querySelectorAll<HTMLElement>('[data-kind="github"
 const names = () => rows().map((row) => row.getAttribute('aria-label'))
 const button = () => screen.getByRole('button', { name: /^Needs you/ })
 const said = () => shown.map(({ title, subtitle, body }) => [title, subtitle, body])
+
+describe('an integrity alert', () => {
+  it('is listed once, however often the gateway repeats it', async () => {
+    await start()
+    const alert = { kind: 'mandate', id: 'dca_1', verdict: 'missing', message: 'x' }
+    act(() => rpc.emit('trading.integrity.alert', alert))
+    await drop()
+    await hello()
+    act(() => rpc.emit('trading.integrity.alert', alert))
+    expect(
+      within(list()).getAllByRole('article', { name: 'A DCA plan failed its integrity check' }),
+    ).toHaveLength(1)
+    expect(button()).toHaveAccessibleName('Needs you (1)')
+  })
+})
 
 describe('the list', () => {
   it('has each ticket that waits, with why, and counts them', async () => {

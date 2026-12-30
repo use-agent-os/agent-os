@@ -340,6 +340,48 @@ describe('Home says "All clear" once every source has answered', () => {
   }, 15_000)
 })
 
+describe('Home and an integrity alert', () => {
+  const ORDER = { kind: 'order', id: 'ord_1', verdict: 'mismatch', message: 'ord_1 was changed' }
+
+  it('leads to the Inbox, and is "All clear" again only once it is dismissed there', async () => {
+    open()
+    await up()
+    expect(await says('All clear')).toBeInTheDocument()
+    act(() => rpc.emit('trading.integrity.alert', ORDER))
+    expect(await says('An order failed its integrity check')).toBeInTheDocument()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+    // Told again on a reconnect: still the one.
+    await drop()
+    await up()
+    act(() => rpc.emit('trading.integrity.alert', ORDER))
+    await othersRead()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+
+    const user = userEvent.setup()
+    await user.click(
+      within(await region()).getByRole('link', { name: /An order failed its integrity check/ }),
+    )
+    expect(await screen.findByRole('button', { name: 'Open Trading' })).toBeInTheDocument()
+    expect(screen.getAllByText('An order failed its integrity check')).toHaveLength(1)
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }))
+    await user.click(screen.getByRole('link', { name: /^Home/ }))
+    expect(await says('All clear')).toBeInTheDocument()
+  }, 20_000)
+
+  it('about paired devices goes when the gateway says its list is verified', async () => {
+    rpc.handle('devices.list', { devices: [], state: 'tampered' })
+    open()
+    await up()
+    // As the gateway does it: the alert follows the hello.
+    act(() => rpc.emit('trading.integrity.alert', { kind: 'devices', id: 'wallets/devices.json' }))
+    expect(await says('The list of paired devices failed its integrity check')).toBeInTheDocument()
+    await drop()
+    rpc.handle('devices.list', { devices: [], state: 'verified' })
+    await up()
+    expect(await says('All clear')).toBeInTheDocument()
+  }, 15_000)
+})
+
 describe('Home waits for each source', () => {
   it.each(ATTENTION_SOURCES)(
     '%s has not answered: still checking, then its row',

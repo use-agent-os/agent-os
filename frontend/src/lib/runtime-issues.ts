@@ -10,6 +10,7 @@
  */
 import { create } from 'zustand'
 import { t } from '@/i18n'
+import type { IntegrityAlert } from '@/lib/integrity-alerts'
 import type { RpcState } from '@/lib/ws-rpc'
 import type { DoctorFinding, RuntimeSignalsState } from '@/lib/runtime-signals'
 
@@ -24,6 +25,7 @@ export type IssueKind =
   | 'update_failed'
   | 'doctor_warning'
   | 'mcp_auth'
+  | 'integrity'
 
 export type IssueSeverity = 'error' | 'warn'
 
@@ -32,6 +34,7 @@ export type IssueActionKind =
   | 'retry_connection'
   | 'open_fix_steps'
   | 'open_settings'
+  | 'open_trading'
   | 'mcp_sign_in'
   | 'dismiss'
 
@@ -90,6 +93,8 @@ export interface IssueInput {
   updateError?: string | null
   /** MCP servers waiting for a browser sign-in (`useMcpSignIn`), by name. */
   mcpSignIn?: readonly string[]
+  /** What failed its integrity check (`useIntegrityAlerts`). */
+  integrity?: readonly IntegrityAlert[]
 }
 
 const MODEL_AUTH_IDS = new Set([
@@ -127,6 +132,7 @@ function action(kind: IssueActionKind, extra: Partial<IssueAction> = {}): IssueA
     retry_connection: t('shell.issueActionRetry'),
     open_fix_steps: t('shell.issueActionFixSteps'),
     open_settings: t('shell.issueActionSettings'),
+    open_trading: t('shell.issueActionTrading'),
     mcp_sign_in: t('shell.issueActionMcpSignIn'),
     dismiss: t('shell.issueActionDismiss'),
   }
@@ -214,16 +220,47 @@ function synthetic(
   }
 }
 
+const INTEGRITY_WORDS = {
+  order: ['shell.issueIntegrityOrderTitle', 'shell.issueIntegrityOrderDetail'],
+  mandate: ['shell.issueIntegrityMandateTitle', 'shell.issueIntegrityMandateDetail'],
+  trigger: ['shell.issueIntegrityTriggerTitle', 'shell.issueIntegrityTriggerDetail'],
+  devices: ['shell.issueIntegrityDevicesTitle', 'shell.issueIntegrityDevicesDetail'],
+  other: ['shell.issueIntegrityOtherTitle', 'shell.issueIntegrityOtherDetail'],
+} as const satisfies Record<IntegrityAlert['kind'], readonly [string, string]>
+
+function integrityIssue(alert: IntegrityAlert): RuntimeIssue {
+  const { kind, id } = alert
+  const [title, detail] = INTEGRITY_WORDS[kind]
+  const trading = kind === 'order' || kind === 'mandate' || kind === 'trigger'
+  const actions = trading ? [action('open_trading')] : []
+  if (kind === 'devices') actions.push(action('open_settings', { settings: 'connection' }))
+  // A list of devices the gateway still reports as altered stays until it is not.
+  if (kind !== 'devices' || alert.unreadable) actions.push(action('dismiss'))
+  return {
+    id: `issue:integrity:${kind}:${id}`,
+    kind: 'integrity',
+    severity: 'error',
+    title: t(title),
+    detail: trading && id ? `${t(detail)} ${t('shell.issueIntegrityId', { id })}` : t(detail),
+    findingId: null,
+    surface: 'gateway',
+    fixSteps: [],
+    actions,
+  }
+}
+
 /**
  * Every current issue, most severe first. While the console is not
- * connected only the connection issue (and a known update failure) is
- * listed: the last doctor report is a snapshot, and repeating its findings
+ * connected only the connection issue (with a known update failure and the
+ * integrity alerts) is listed: the last doctor report is a snapshot, and repeating its findings
  * as if they were current would be the opposite of honest.
  */
 export function deriveRuntimeIssues(input: IssueInput): RuntimeIssue[] {
   const host = input.host ?? {}
   const { signals } = input
-  const issues: RuntimeIssue[] = []
+  // Connected or not: what was refused stays refused, and the alert about the
+  // paired devices can be the last thing a cut-off connection hears.
+  const issues: RuntimeIssue[] = (input.integrity ?? []).map(integrityIssue)
   const handshake = signals.handshake
 
   if (input.rpcState !== 'connected') {
