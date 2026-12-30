@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Desktop trading: make a swap recurring.** The receipt of a swap you just
+  made on Base now has a "Make it recurring" button when you have no
+  automations yet. It opens the DCA form with that token filled in and the
+  first buy unchecked; nothing is created until you review it and confirm.
 - **Groundwork for changes asked for on GitHub.** Nothing you can use yet: the
   config takes a `[work.change]` table that has no effect in this release, and
   `work.status` says `not_available` when it is switched on. Mentions are
@@ -121,6 +125,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   already does. Curated memory and knowledge base hits are unchanged.
 
 ### Fixed
+- **Gemini: `xhigh` and `minimal` thinking only go to models that take them.**
+  `xhigh` went to every Gemini 4 model and `minimal` to any model; now `xhigh`
+  is sent only to 4 Neon, 4 Hydrogen and Helium (others get `high`), and
+  `minimal` becomes `low` on Gemini 4, 3.8 Flash and 3.x Pro, which do not list
+  it. On 2.5 `low` is equivalent to `minimal` (both map to a 1,024-token
+  budget). 3.8 Flash with thinking off gets no level at all. Checked against
+  Google's documentation, not against the live API. The Gemini profile's c2 tier
+  is now 4 Carbon (medium thinking) instead of the deprecated 4 Argon; saved
+  configs are not changed.
 - **A corrupt `usage.db` no longer breaks usage reports for good.** When
   SQLite reports the file as corrupt, the gateway renames it to
   `usage.db.corrupt-<UTC time>` beside the original, starts an empty

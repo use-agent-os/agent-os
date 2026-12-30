@@ -408,8 +408,17 @@ def test_profile_tier_override_merges_keys_inside_tier() -> None:
     )
 
     assert cfg.tiers["c2"]["provider"] == "gemini"
-    assert cfg.tiers["c2"]["model"] == "gemini-4-argon"
+    assert cfg.tiers["c2"]["model"] == "gemini-4-carbon"
     assert cfg.tiers["c2"]["thinking_level"] == "high"
+
+
+def test_gemini_profile_default_c2_is_carbon_with_medium_thinking() -> None:
+    agentos_router_config_cls = _agentos_router_config_cls()
+
+    cfg = agentos_router_config_cls(tier_profile="gemini")
+
+    assert cfg.tiers["c2"]["model"] == "gemini-4-carbon"
+    assert cfg.tiers["c2"]["thinking_level"] == "medium"
 
 
 def test_profile_rejects_non_dict_tier_override() -> None:

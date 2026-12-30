@@ -31,6 +31,8 @@ export function ApprovalsRegion({
   onReject,
   focusOrderId,
   onDismiss,
+  recurringOrderId = null,
+  onMakeRecurring,
   mandates = NO_MANDATES,
   mandateDeciding = null,
   onApproveMandate,
@@ -55,6 +57,9 @@ export function ApprovalsRegion({
   focusOrderId: string | null
   /** Close a settled stamp before its own clock runs out. */
   onDismiss?: (orderId: string) => void
+  /** The one settled swap whose receipt offers "Make it recurring". */
+  recurringOrderId?: string | null
+  onMakeRecurring?: (order: Order) => void
   /** DCA mandates awaiting the operator (docs/dca.md), shown above the orders. */
   mandates?: Mandate[]
   /** The mandate with a decision in flight. */
@@ -171,6 +176,11 @@ export function ApprovalsRegion({
             onApprove={() => {}}
             onReject={() => {}}
             focusOnMount={false}
+            onMakeRecurring={
+              onMakeRecurring && ask.lead.orderId === recurringOrderId
+                ? () => onMakeRecurring(ask.lead)
+                : undefined
+            }
             onDismiss={
               onDismiss ? () => ask.orders.forEach((o) => onDismiss(o.orderId)) : undefined
             }
