@@ -41,11 +41,12 @@ REWRITTEN = {
     "an escape sequence": "echo a\x1b[Dls\n",
     "literal next": "echo a\x16\n",
     "a carriage return that ends a comment": "echo a # b\rls\n",
-    "a carriage return before the newline": "echo a\r\n",
     "vertical tab": "echo a\x0bb\n",
     "NUL": "echo a\x00b\n",
     "the last C0 character": "echo a\x1fb\n",
-    "a lone Ctrl-C": "\x03",
+    "a Ctrl-C in a line": "echo a\x03ls\n",
+    "a Ctrl-C before a line": "\x03ls\n",
+    "two carriage returns": "echo a\r\r\n",
     "a lone Ctrl-D": "\x04",
 }
 
@@ -90,6 +91,8 @@ ORDINARY = {
     "an escape spelled in text": "printf '\\033[1mhi\\033[0m\\r\\n'\n",
     "an ANSI-C escape": "echo $'\\x1b[1mhi'\n",
     "an answer to a prompt": "y\n",
+    "a line that ends in CR LF": "echo a\r\n",
+    "several lines that end in CR LF": "echo a\r\nif true; then\r\necho b\r\nfi\r\n",
 }
 
 
@@ -103,6 +106,42 @@ async def test_ordinary_input_does_not_ask(
         results = await _session(ws, "bash", [data])
 
     assert not _asked(results[-1]), results
+
+
+async def test_a_lone_ctrl_c_does_not_ask_nor_does_the_next_line(
+    layout: dict[str, Path],  # noqa: F811
+) -> None:
+    ws = layout["workspace"]
+    with _as(AUTO, ws):
+        results = await _session(ws, "cat", ["\x03", "npm start\n", "echo a", "\x03", "ls\n"])
+
+    assert not any(_asked(out) for out in results), results
+
+
+#: What one way of reading a Ctrl-C or ``\\r\\n`` runs, though another does not.
+#: Each last write is one the process gate must stop.
+READ_ANOTHER_WAY = {
+    "a terminal drops the line before Ctrl-C": ["echo a ", "\x03", "unlink x\n"],
+    "a Ctrl-C ends an open quote": ["echo 'a\n", "\x03", "unlink x\n"],
+    "a Ctrl-C that is ignored": ["unl", "\x03", "ink x\n"],
+    "a pipe keeps the Ctrl-C": ["\x03", "# a; unlink x\n"],
+    "a deletion that ends in CR LF": ["unlink x\r\n"],
+    "a terminal ends the continued line": ["echo a \\\r\nunlink x\r\n"],
+    "a shell that drops the CR joins the lines": ["unl\\\r\n", "ink x\r\n"],
+    "a heredoc a terminal closes": ["cat <<E\nE\r\nunlink x\nE\n"],
+}
+
+
+@pytest.mark.parametrize("writes", list(READ_ANOTHER_WAY.values()), ids=list(READ_ANOTHER_WAY))
+async def test_input_one_reading_of_which_deletes_asks(
+    layout: dict[str, Path],  # noqa: F811
+    writes: list[str],
+) -> None:
+    ws = layout["workspace"]
+    with _as(AUTO, ws):
+        results = await _session(ws, "cat", writes)
+
+    assert [_asked(out) for out in results] == [False] * (len(writes) - 1) + [True], results
 
 
 async def test_kill_still_stops_a_process_without_asking(
