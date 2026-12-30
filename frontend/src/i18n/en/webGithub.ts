@@ -183,7 +183,7 @@ export const webGithub = defineNamespace('webGithub', {
     'Nothing more is written or published for this ticket until the setting names its repository again. A change that is ready can still be discarded, and the ticket stopped.',
   changeCannotConfine: 'This machine cannot close the check off from the rest of it',
   changeCannotConfineFix:
-    'It needs Linux with bubblewrap (bwrap) installed and allowed to run, and a gateway in your own user session with systemd: not in a container, and not as a system service. Questions are answered all the same.',
+    'It needs Linux with bubblewrap (bwrap) installed and allowed to run, and a gateway in your own user session with systemd: not in a container, and not as a system service. The gateway log says what is in the way, under work.changes_held, and the guide has a command to try. Questions are answered all the same.',
 
   // Off
   offTitle: 'Let people ask an agent on GitHub',

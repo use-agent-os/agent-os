@@ -289,7 +289,9 @@ switch it on, it is a question too.
 Such a line is refused in a pull request (`change_in_pull_request`), from somebody who may
 only ask questions (`change_not_allowed`), and over your daily limit
 (`change_daily_limit`). The **GitHub** page lists it under Decisions. Nobody is told in the
-thread.
+thread. In a closed or a locked issue it is taken like in any other, and in a locked one
+GitHub refuses only the reply at the very end (`reply_thread_locked`), when the pull
+request is there already.
 
 ### What you need
 
@@ -299,6 +301,22 @@ makes belongs to your user, so it will do. A gateway on macOS, on Windows, in a
 container without a user session or in a system service cannot run a check. It goes on
 answering questions, and a ticket with such a request says why it waits
 (`cannot_confine`).
+
+`bubblewrap` also has to be allowed to do its work. If it is, this prints nothing:
+
+```sh
+bwrap --unshare-all --ro-bind / / true
+```
+
+On Ubuntu 24.04 it fails. A program needs an AppArmor profile for that there, and the one
+for `bwrap` is only in the package `apparmor-profiles`: Ubuntu took it out of the ones it
+switches on, as some Flatpak apps could not save files with it. Switch it on yourself:
+
+```sh
+sudo apt install apparmor-profiles
+sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
 
 On GitHub:
 
@@ -402,8 +420,10 @@ agent's account as its author, and that an AI agent wrote it.
 - Once the pull request is closed or merged, no change of that ticket goes into it. Open
   it again, or stop the ticket and ask again.
 
-An approved change is tried for 7 days when GitHub cannot be reached. After that you
-decide again.
+An approval holds for 7 days, whatever keeps the change from being published: GitHub
+cannot be reached, changes are held, or the gateway is off. After that you decide again.
+While all of GitHub work is held nothing is given back to you either: that comes as soon as
+the hold is over.
 
 ### Switch it off again
 
@@ -456,7 +476,7 @@ says why and what to do, and `work.status` names the reason in `change`:
 | `change_nobody_allowed`, `change_user_cannot_ask` | Fill in `allowed_users`, and put everybody in it into `[work.github] allowed_users` as well |
 | `check_command_missing`, `check_path_refused` | Name the check. A folder in `check_read_paths` is missing, protected, or holds your home folder or the gateway's own |
 | `change_tools_reduced` | Your tool policy takes one of the five file tools away: `read_file`, `list_dir`, `write_file`, `edit_file`, `apply_patch` |
-| `git_not_found`, `cannot_confine` | Install what is missing: see [What you need](#what-you-need). The gateway looks again every ten minutes or sooner, without a restart |
+| `git_not_found`, `cannot_confine` | Install or allow what is missing: see [What you need](#what-you-need). The gateway's log has what `bwrap` said, under `work.changes_held`. It looks again every ten minutes or sooner, without a restart |
 | `repository_changed` | The config names another repository than the ticket's |
 
 | Reason on the ticket or the change | Meaning |

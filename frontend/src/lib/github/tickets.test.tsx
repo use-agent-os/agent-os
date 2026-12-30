@@ -4,7 +4,16 @@ import { describe, expect, it } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
 import { FakeWork, status, ticket } from '@/test/github-work'
 import { providersFor } from '@/test/providers'
-import { changesWait, heldWhy, nextStep, rowNote, stageOf, stopEffect, threadOf } from './tickets'
+import {
+  changesWait,
+  heldWhy,
+  isHeld,
+  nextStep,
+  rowNote,
+  stageOf,
+  stopEffect,
+  threadOf,
+} from './tickets'
 import { olderOf, rowsOf, useAllTickets } from './use-tickets'
 import { ticketWhy } from './words'
 
@@ -125,8 +134,34 @@ describe('a change that waits because changes are held', () => {
       expect(confine.setting).toBeNull()
       expect(heldWhy(one, held('check_command_missing'))?.setting).toBe('work.change.check_command')
       expect(heldWhy(one, held('disabled'))?.setting).toBe('work.change.enabled')
+      // GitHub's names ignore letter case, and the config has what the owner typed.
+      expect(heldWhy(one, held('disabled', { repo: 'ACME/Site' }))).not.toBeNull()
     }
+    // What is in the way of bubblewrap stands in no text here: the log has it.
+    const { fix } = heldWhy(queued, held('cannot_confine'))!
+    expect(fix).toContain('The gateway log says what is in the way, under work.changes_held')
   })
+
+  it.each([null, 'unreachable', 'not_signed_in (HTTP 401)', 'publish_error'])(
+    'says of an approved one that it waits, and nothing of the last try: %s',
+    (stageReason) => {
+      const one = { ...approved, stageReason }
+      const all = { state: 'blocked', reason: 'safe_mode' } as const
+      const hold = held('disabled')
+      for (const now of [hold, { ...hold, ...all, change: all }]) {
+        expect(isHeld(one, now)).toBe(true)
+        expect(rowNote(one, HERE, true)).toBeNull()
+        expect(stageOf(one, true)).toBe('The approved change waits')
+        // Nothing ends while all of GitHub work is held, so it does not say when it does.
+        const next = nextStep(one, HERE, changesWait(now), true)
+        expect(next).toBe(
+          'Publishing waits until changes are not held any more. If that takes more than 7 days from your approval, you decide again.',
+        )
+      }
+      expect(isHeld(one, status({ change: { state: 'ready', reason: null } }))).toBe(false)
+      expect(isHeld(one, undefined)).toBe(false)
+    },
+  )
 
   it('says nothing where no change waits, or something else is in the way', () => {
     const { change } = held('cannot_confine')

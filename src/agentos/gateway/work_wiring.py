@@ -373,6 +373,10 @@ class _Publications:
         self._clock = clock
 
     async def owe(self, delivery: str, ticket: Row, payload: Row, *, since_ms: int) -> bool:
+        if self._clock() - since_ms >= REPLY_MAX_AGE_S * 1000:
+            # The outbox counts from its own first look: a gateway may have been off till then.
+            await self.outbox.drop(delivery, reason=DELIVERY_TIMEOUT_REASON)
+            return False
         if (row := await self.outbox.get(delivery)) is not None:
             # Else it was left by the approval before this one, whose seven days are not these.
             its_own = int(row["staged_at"] or 0) >= since_ms
@@ -872,17 +876,19 @@ class WorkService:
     async def publish_waiting(self) -> None:
         """Publish what is approved, while changes are not held and GitHub asks for no pause.
 
-        While they are held an approval still ends after its seven days. Changes may be
+        Until the first look at this machine nobody knows whether it holds them, so nothing
+        goes out before that. A look ends within a minute, unless a folder of
+        ``check_read_paths`` is on a drive that does not answer.
+
+        An approval ends after its seven days all the same (``stage``). Changes may be
         switched off for good, and then nothing else gives the change back to the owner.
         """
-        if self.publisher is None:
+        if self.publisher is None or self.change_runs is None:
             return
         try:
             if await self._ready():
-                if self.change_hold() is not None:
+                if self.change_hold() is not None or not self.change_runs.looked:
                     await self.publisher.stage()
-                    for row in await self.publications.due():
-                        await self.publications.expire(row)
                 elif self._pause_left_s() <= 0:
                     await self.publisher.stage()
                     await self.publish_worker.run_once()

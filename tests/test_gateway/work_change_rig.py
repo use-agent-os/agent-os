@@ -44,6 +44,9 @@ class Stand(Backend):
         self.seen: list[dict[str, bytes]] = []
         self.folders: list[Path] = []
         self.probed = 0
+        #: What bubblewrap says when a probe fails. Awaited in the middle of every probe.
+        self.complaint = ""
+        self.while_probing: Callable[[], Awaitable[None]] | None = None
         #: Awaited in the middle of the next check.
         self.during: Callable[[], Awaitable[None]] | None = None
 
@@ -58,6 +61,8 @@ class Stand(Backend):
         probing = request.argv[-3:] == work_checks._PROBE
         if probing:
             self.probed += 1
+            if self.while_probing is not None:
+                await self.while_probing()
             code = 37 if self._next(self.probes) else 1
         else:
             self.folders.append(request.cwd)
@@ -69,7 +74,7 @@ class Stand(Backend):
         return SandboxResult(
             returncode=code,
             stdout="" if probing else self.output,
-            stderr="" if probing else f"{work_checks._STARTED}\n",
+            stderr=self.complaint if probing else f"{work_checks._STARTED}\n",
             wall_time_s=0.5,
             backend_used=self.name,
             **({} if probing else self.result),

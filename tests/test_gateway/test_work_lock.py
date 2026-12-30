@@ -405,12 +405,11 @@ async def _switched_off(desk: Desk, how: str) -> Desk:
     """The process after *desk*, on what that one left, with changes held as *how* says."""
     await desk.close()
     after = Desk(desk.base, desk.hub, new=False)
-    if how != "cannot_confine":
-        _switch_off(after.config, how)
-    await after.open()
     if how == "cannot_confine":
-        after.service.change_runs.held = how
-    return after
+        after.stand.probes = [False]
+    else:
+        _switch_off(after.config, how)
+    return await after.open()
 
 
 @pytest.mark.parametrize("tried", [False, True])

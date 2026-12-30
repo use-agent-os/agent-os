@@ -4,7 +4,15 @@ import { Link, useSearchParams } from 'react-router'
 import { formatNumber, t as tShared } from '@/i18n'
 import '@/i18n/en/webGithub'
 import { Shown } from '@/lib/github/marks'
-import { changesWait, heldWhy, nextStep, rowNote, stageOf, threadOf } from '@/lib/github/tickets'
+import {
+  changesWait,
+  heldWhy,
+  isHeld,
+  nextStep,
+  rowNote,
+  stageOf,
+  threadOf,
+} from '@/lib/github/tickets'
 import { useEvents } from '@/lib/github/use-work'
 import { stageGlyph } from '@/lib/github/words'
 import type { WorkStatusResult, WorkTicket } from '@/lib/protocol/work.generated'
@@ -98,8 +106,9 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
   const { now, repo } = context
   const comments = useEvents(ticket.ticketId, COMMENTS)
   const rows = comments.data?.rows
-  const said = rowNote(ticket, repo)
-  const next = nextStep(ticket, repo, changesWait(context.status))
+  const waits = isHeld(ticket, context.status)
+  const said = rowNote(ticket, repo, waits)
+  const next = nextStep(ticket, repo, changesWait(context.status), waits)
   const held = heldWhy(ticket, context.status)
   const setting = held?.setting ?? said?.setting
   return (
@@ -147,8 +156,8 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
   const open = context.open === ticket.ticketId
   const thread = threadOf(ticket, repo)
   const needsYou = ticket.stage === 'needs_you'
-  const said = rowNote(ticket, repo)
-  const held = heldWhy(ticket, context.status) !== null
+  const held = isHeld(ticket, context.status)
+  const said = rowNote(ticket, repo, held)
   const login = ticket.openedBy?.trim()
   return (
     <li className="ghv-ticket" data-stage={ticket.stage} data-open={open || undefined}>
