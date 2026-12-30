@@ -621,8 +621,9 @@ _READ_WHEN_PRESENT = (_CHAIN, _TO_CHAIN)
 #: handler reads: the engine resolves a symbol or a missing wallet itself, and
 #: the person would then have signed "USDC" while the engine picked the
 #: contract. (``trading.lp.collect`` / ``lp.remove`` name a position, whose
-#: owner pays; the other signed trading writes name a mandate, a trigger or an
-#: order by id, or are held to an ``approvalDigest``.)
+#: owner pays, and so may an ``lp.add`` into ``toPosition``; the other signed
+#: trading writes name a mandate, a trigger or an order by id, or are held to
+#: an ``approvalDigest``.)
 _ADDRESS_PARAMS: dict[str, _Spelled] = {
     "trading.swap": _Spelled(("tokenIn", "tokenOut"), "wallets", (_CHAIN,)),
     # ``recipients`` replaces ``to`` when both are sent.
@@ -736,7 +737,14 @@ def check_unambiguous(method: str, params: dict[str, Any]) -> None:
                 f"{method} does not read params.wallets: name the wallet's address in"
                 " params.wallet."
             )
-        if not _is_address(wallet):
+        # A deposit into a position that exists: its owner pays, as for a
+        # collect or a remove, and the handler has no other wallet to pick.
+        owner_pays = (
+            method == "trading.lp.add"
+            and wallet is None
+            and params.get("toPosition") not in (None, "")
+        )
+        if not owner_pays and not _is_address(wallet):
             raise _ambiguous("params.wallet must name the wallet's address in a signed request.")
     recipients = params.get("recipients")
     if isinstance(recipients, list):

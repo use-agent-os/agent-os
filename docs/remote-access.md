@@ -705,7 +705,8 @@ the ones to check. Every trading request that spends from a wallet names
 it by its address, in the parameter the gateway reads: `wallets` for a
 swap (a list of addresses, each once, or `"all"`), `wallet` for everything
 else, never both (a liquidity collect or remove names the position, whose
-owner pays); and a
+owner pays, and so may a deposit into a position that exists: with no wallet
+named the sheet says that the position's owner pays); and a
 term spelled two ways (`chainId` and `chain`, `to` and `recipients`) is
 refused, so the gateway never picks a wallet or reads a value the sheet did
 not show. A liquidity
