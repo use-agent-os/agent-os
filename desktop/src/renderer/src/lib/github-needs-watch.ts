@@ -144,7 +144,7 @@ function announce(tickets: readonly WorkTicket[]): void {
 
 /** Called on a hello, whose list it reads at once. Returns the disposer. */
 export function watchGitHubNeeds(rpc: NeedsRpc): () => void {
-  /** Counts what begins or ends one: what was asked before says nothing after it. */
+  /** Counts the hellos: what was asked before one says nothing after it. */
   let connection = 0
   let known: Known | null = null
   let identified: Promise<Gateway | null> = Promise.resolve(null)
@@ -200,9 +200,6 @@ export function watchGitHubNeeds(rpc: NeedsRpc): () => void {
 
   const offs = [
     rpc.on('_hello', connected),
-    rpc.on('_state', (state) => {
-      if (state !== 'connected') connection += 1
-    }),
     useAttentionReads.subscribe(({ github }, { github: before }) => {
       if (github !== before && github && !github.failed) void compare()
     }),
