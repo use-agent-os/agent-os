@@ -861,9 +861,9 @@ the steps and an example. The page cannot save the setup.
 
 ### Reviewing a change
 
-**Not available yet:** this release makes no change of the code (see
-[GitHub work](github-work.md#changing-code-not-available-yet)), so no ticket has
-one and nothing leads to this page, also not from Home or the Inbox.
+An allowed person can ask for a change of the code in an issue once you have switched
+that on: see [Changing code](github-work.md#changing-code). While changes are held, a
+ticket with such a request names the reason and what to do about it when it is opened.
 
 A ticket with a change has **Review change**. While the change is ready, the entry of
 its ticket on Home and in the [Inbox](#attention-inbox) leads to it as well. Both open

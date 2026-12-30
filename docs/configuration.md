@@ -2244,15 +2244,24 @@ does not prove it is you cannot change it, and a file edit is held until
 nothing is read, run or posted until you restart the gateway. Setup steps, the reasons it may refuse to start, and what a reply can
 contain: [GitHub work](github-work.md).
 
-### Changes of the code: no effect yet
+### Changes of the code
 
-`[work.change]` is for a later release. This one reads the table and refuses
-values that make no sense, and nothing else: it changes no answer, starts
-nothing and publishes nothing, whatever is in it.
+```toml
+[work.change]
+enabled = true                    # false by default
+allowed_users = [{ id = 7654321, login = "alice" }]
+check_command = ["make", "test"]
+```
 
-| Key | Default | Meaning, once it has an effect |
+With `[work.change]` an allowed person can ask for a change of the code in an
+issue. You read it before anything is published. It needs a gateway on Linux with
+`git`, `bubblewrap` and a user session with systemd. Read
+[Changing code](github-work.md#changing-code) before you switch it on: it was tested with a
+simulated GitHub.
+
+| Key | Default | Meaning |
 | --- | --- | --- |
-| `work.change.enabled` | `false` | Allow requests for a change. Until then `work.status` answers `not_available` for `true`. |
+| `work.change.enabled` | `false` | Allow requests for a change. While it is `false`, such a comment is a question like any other. |
 | `work.change.allowed_users` | `[]` | Who may ask for one, as in `work.github.allowed_users`. Everybody here has to be in that list too. |
 | `work.change.check_command` | `[]` | The command that checks a finished change, as a list of arguments. Required. |
 | `work.change.check_read_paths` | `[]` | Folders the check may read besides the change, by absolute path. |
@@ -2262,7 +2271,7 @@ nothing and publishes nothing, whatever is in it.
 | `work.change.max_diff_kb` | `256` | Largest change, 16 to 512. |
 
 The table is left out of a config the gateway writes while it has these
-defaults: the release before this one refuses a file that has it.
+defaults: releases before 2026.12.30 refuse a file that has it.
 
 ## Raw Config Editing
 

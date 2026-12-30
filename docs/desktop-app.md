@@ -367,10 +367,10 @@ announced; the GitHub page has it.
 
 ### Reviewing a change
 
-**Not available yet:** this release makes no change of the code (see
-[GitHub work](github-work.md#changing-code-not-available-yet)), so no ticket has one
-and nothing leads to this page. A gateway on a Mac will not write any later either, as
-the check of a change needs Linux. It answers questions.
+An allowed person can ask for a change of the code in an issue once you have switched
+that on: see [Changing code](github-work.md#changing-code). Only a gateway on Linux
+writes one, as its check needs Linux. One on a Mac answers questions, and a ticket with
+such a request says why it waits. This page is for the app on a gateway elsewhere.
 
 A ticket with a change has **Review change**. It opens the change in place of the
 page, in this order:
@@ -805,8 +805,9 @@ when Settings closes.
 - **Security** holds **Confirm with Touch ID**: Off, high-risk approvals, or
   every approval (and every click that trades or may spend). With it on, the
   desk asks for a fingerprint before it approves, trades or fires anything,
-  and cancelling the prompt sends nothing. It shows whether this Mac's sensor
-  is ready and has **Try the prompt**.
+  and cancelling the prompt sends nothing. Approving
+  [a change for GitHub](#reviewing-a-change) counts as high-risk. It shows whether
+  this Mac's sensor is ready and has **Try the prompt**.
 - **Behaviour** holds open at login, what to open at launch (Home or the last
   session), stopping the gateway on quit, Show in menu bar, Quick Ask (its
   global shortcut on or off, and which keys), Return vs ⌘Return to send, and

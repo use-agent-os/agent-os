@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Ask for a change of the code on GitHub.** Somebody on a list of yours writes
+  `@your-agent change: …` in an issue. The agent writes the change in a copy of the
+  repository, your own check runs on it, closed off from the machine and the network,
+  and you read the lines, the result of the check and every text in the web console
+  or the macOS app. Only what you approve is pushed, to the agent's own fork, as a
+  draft pull request. Ask for changes, or discard it. It is off until you fill in
+  `[work.change]`. Only a gateway on Linux writes and checks changes. It was tested
+  with a simulated GitHub: begin with a repository of your own that you can afford to
+  lose. See [`docs/github-work.md`](docs/github-work.md#changing-code).
+
 ## [2026.12.30.post1] - 2026-12-30
 
 ### Added
@@ -132,7 +143,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   config takes a `[work.change]` table that has no effect in this release, and
   `work.status` says `not_available` when it is switched on. Mentions are
   answered as before. See
-  [`docs/github-work.md`](docs/github-work.md#changing-code-not-available-yet).
+  [`docs/github-work.md`](docs/github-work.md#changing-code).
 - **Browser tool: see where links go.** A link in the page view was a name and
   a ref, so the agent had to click it, or run `eval`, to learn its address.
   `snapshot` with `urls: true` now adds the address to each link's line. It is

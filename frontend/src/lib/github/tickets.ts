@@ -2,7 +2,16 @@ import { t } from '@/i18n'
 import '@/i18n/en/webGithub'
 import type { WorkStatusResult, WorkTicket } from '@/lib/protocol/work.generated'
 import { plain, threadName } from './logic'
-import { errorText, publishes, replyTrouble, stageText, ticketWhy, type TicketNote } from './words'
+import {
+  changeHoldText,
+  errorText,
+  publishes,
+  replyTrouble,
+  stageText,
+  ticketWhy,
+  type FixText,
+  type TicketNote,
+} from './words'
 
 // What a list of tickets says about each of them.
 
@@ -16,9 +25,13 @@ export interface RowNote extends Partial<TicketNote> {
   stage: string | null
 }
 
-/** What the ticket does now. Where a change is published, no answer is saved yet. */
-export function stageOf(ticket: WorkTicket): string {
-  return publishes(ticket) ? t('webGithub.stagePublishing') : stageText(ticket.stage)
+/**
+ * What the ticket does now. Where a change is published, no answer is saved yet. *held*:
+ * nothing is published for now.
+ */
+export function stageOf(ticket: WorkTicket, held = false): string {
+  if (!publishes(ticket)) return stageText(ticket.stage)
+  return t(held ? 'webGithub.stagePublishWaits' : 'webGithub.stagePublishing')
 }
 
 /** Why the ticket is where it is, when there is more to say than its stage. */
@@ -63,6 +76,18 @@ export function rowNote(ticket: WorkTicket, repo: string | null): RowNote | null
 /** Whether requests for a change wait for now, in a gateway that takes some. */
 export const changesWait = (status: WorkStatusResult | undefined): boolean =>
   status?.change.state === 'blocked' && status.change.reason !== 'not_available'
+
+/**
+ * Why changes are held, and what to do about it, on a ticket with one that waits for that:
+ * to be written, or to be published. Null while all of GitHub work is held, as the page says
+ * that once, above the tickets.
+ */
+export function heldWhy(ticket: WorkTicket, status: WorkStatusResult | undefined): FixText | null {
+  if (!status || status.reason || status.change.state === 'ready') return null
+  const here = ticket.repo.toLowerCase() === status.repo?.toLowerCase()
+  const waits = ticket.stageReason === 'change_held' || publishes(ticket)
+  return here && waits ? changeHoldText(status.change.reason) : null
+}
 
 /** What a run can fail with, one for an answer and one for a change alike. */
 const RUN_FAILED = /^(timed_out|run_failed|no_answer|interrupted)$/

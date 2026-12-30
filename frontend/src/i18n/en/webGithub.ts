@@ -161,8 +161,9 @@ export const webGithub = defineNamespace('webGithub', {
   // Why nobody can ask for a change of the code
   changeDisabled: 'Changing code on request is turned off',
   changeDisabledFix: 'Set it to true.',
-  changeNotAvailable: 'This release cannot change code yet',
-  changeNotAvailableFix: 'The setting has no effect. Questions are answered as before.',
+  changeNotAvailable: 'The gateway’s release cannot change code yet',
+  changeNotAvailableFix:
+    'Update the gateway. Until then the setting has no effect, and questions are answered as before.',
   changeNobodyAllowed: 'Nobody is allowed to ask for a change',
   changeNobodyAllowedFix: 'List the people who may ask for one.',
   changeUserCannotAsk: 'Somebody on the list for changes may not ask questions',
@@ -181,7 +182,8 @@ export const webGithub = defineNamespace('webGithub', {
   changeRepositoryFix:
     'Nothing more is written or published for this ticket until the setting names its repository again. A change that is ready can still be discarded, and the ticket stopped.',
   changeCannotConfine: 'This machine cannot close the check off from the rest of it',
-  changeCannotConfineFix: 'It needs Linux with bubblewrap (bwrap) installed and allowed to run.',
+  changeCannotConfineFix:
+    'It needs Linux with bubblewrap (bwrap) installed and allowed to run, and a gateway in your own user session with systemd: not in a container, and not as a system service. Questions are answered all the same.',
 
   // Off
   offTitle: 'Let people ask an agent on GitHub',
