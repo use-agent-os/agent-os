@@ -11,7 +11,7 @@ import asyncio
 import importlib
 import os
 import sqlite3
-from collections.abc import AsyncIterator, Awaitable, Generator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Iterable
 from contextlib import AbstractAsyncContextManager
 from typing import Any, Protocol, cast
 
@@ -111,6 +111,37 @@ _native_available = _native_aiosqlite is not None
 _prefer_native: bool | None = None
 
 
+async def _run_in_order[**P, R](
+    lock: asyncio.Lock, call: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs
+) -> R:
+    """Run *call* on a pool thread, one at a time and in the order asked for.
+
+    A thread cannot be cancelled, so a cancelled caller leaves its call behind.
+    The call keeps *lock* until it really ends: were the lock let go with the
+    caller, the next call (the rollback of that very statement, say) could reach
+    the connection first. The native backend's queue behaves the same way.
+    """
+
+    async def run() -> R:
+        async with lock:
+            return await asyncio.to_thread(call, *args, **kwargs)
+
+    task = asyncio.ensure_future(run())
+    try:
+        # Unlike awaiting the task, this does not cancel it with the caller.
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        task.add_done_callback(_retrieve_error)
+        raise
+    return task.result()
+
+
+def _retrieve_error(task: asyncio.Task[Any]) -> None:
+    """Take the error of a call nobody waits for, so asyncio does not report it."""
+    if not task.cancelled():
+        task.exception()
+
+
 class _AsyncCursor:
     def __init__(self, cursor: sqlite3.Cursor, lock: asyncio.Lock) -> None:
         self._cursor = cursor
@@ -125,38 +156,33 @@ class _AsyncCursor:
         return self._cursor.lastrowid
 
     async def execute(self, sql: str, params: Iterable[Any] = ()) -> _AsyncCursor:
-        async with self._lock:
-            self._cursor = await asyncio.to_thread(self._cursor.execute, sql, tuple(params))
+        self._cursor = await _run_in_order(self._lock, self._cursor.execute, sql, tuple(params))
         return self
 
     async def executemany(
         self, sql: str, seq_of_params: Iterable[Iterable[Any]]
     ) -> _AsyncCursor:
-        async with self._lock:
-            self._cursor = await asyncio.to_thread(
-                self._cursor.executemany,
-                sql,
-                cast(Any, seq_of_params),
-            )
+        self._cursor = await _run_in_order(
+            self._lock,
+            self._cursor.executemany,
+            sql,
+            cast(Any, seq_of_params),
+        )
         return self
 
     async def fetchone(self) -> Any:
-        async with self._lock:
-            return await asyncio.to_thread(self._cursor.fetchone)
+        return await _run_in_order(self._lock, self._cursor.fetchone)
 
     async def fetchall(self) -> list[Any]:
-        async with self._lock:
-            return await asyncio.to_thread(self._cursor.fetchall)
+        return await _run_in_order(self._lock, self._cursor.fetchall)
 
     async def fetchmany(self, size: int | None = None) -> list[Any]:
-        async with self._lock:
-            if size is None:
-                return await asyncio.to_thread(self._cursor.fetchmany)
-            return await asyncio.to_thread(self._cursor.fetchmany, size)
+        if size is None:
+            return await _run_in_order(self._lock, self._cursor.fetchmany)
+        return await _run_in_order(self._lock, self._cursor.fetchmany, size)
 
     async def close(self) -> None:
-        async with self._lock:
-            await asyncio.to_thread(self._cursor.close)
+        await _run_in_order(self._lock, self._cursor.close)
 
     async def __aenter__(self) -> _AsyncCursor:
         return self
@@ -209,8 +235,7 @@ class _AsyncConnection:
         return self._conn.in_transaction
 
     async def _execute(self, sql: str, params: Iterable[Any] = ()) -> _AsyncCursor:
-        async with self._locked:
-            cursor = await asyncio.to_thread(self._conn.execute, sql, tuple(params))
+        cursor = await _run_in_order(self._locked, self._conn.execute, sql, tuple(params))
         return _AsyncCursor(cursor, self._locked)
 
     def execute(self, sql: str, params: Iterable[Any] = ()) -> _CursorProxy:
@@ -219,12 +244,12 @@ class _AsyncConnection:
     async def _executemany(
         self, sql: str, seq_of_params: Iterable[Iterable[Any]]
     ) -> _AsyncCursor:
-        async with self._locked:
-            cursor = await asyncio.to_thread(
-                self._conn.executemany,
-                sql,
-                cast(Any, seq_of_params),
-            )
+        cursor = await _run_in_order(
+            self._locked,
+            self._conn.executemany,
+            sql,
+            cast(Any, seq_of_params),
+        )
         return _AsyncCursor(cursor, self._locked)
 
     def executemany(self, sql: str, seq_of_params: Iterable[Iterable[Any]]) -> _CursorProxy:
@@ -241,40 +266,32 @@ class _AsyncConnection:
             return await cur.fetchall()
 
     async def executescript(self, script: str) -> None:
-        async with self._locked:
-            await asyncio.to_thread(self._conn.executescript, script)
+        await _run_in_order(self._locked, self._conn.executescript, script)
 
     async def commit(self) -> None:
-        async with self._locked:
-            await asyncio.to_thread(self._conn.commit)
+        await _run_in_order(self._locked, self._conn.commit)
 
     async def rollback(self) -> None:
-        async with self._locked:
-            await asyncio.to_thread(self._conn.rollback)
+        await _run_in_order(self._locked, self._conn.rollback)
 
     async def close(self) -> None:
-        async with self._locked:
-            await asyncio.to_thread(self._conn.close)
+        await _run_in_order(self._locked, self._conn.close)
 
     async def cursor(self) -> _AsyncCursor:
-        async with self._locked:
-            cur = await asyncio.to_thread(self._conn.cursor)
+        cur = await _run_in_order(self._locked, self._conn.cursor)
         return _AsyncCursor(cur, self._locked)
 
     async def iterdump(self) -> AsyncIterator[str]:
         """The database as SQL text, line by line, as ``aiosqlite`` gives it."""
-        async with self._locked:
-            lines = await asyncio.to_thread(lambda: list(self._conn.iterdump()))
+        lines = await _run_in_order(self._locked, lambda: list(self._conn.iterdump()))
         for line in lines:
             yield line
 
     async def enable_load_extension(self, enabled: bool) -> None:
-        async with self._locked:
-            await asyncio.to_thread(self._conn.enable_load_extension, enabled)
+        await _run_in_order(self._locked, self._conn.enable_load_extension, enabled)
 
     async def load_extension(self, path: str) -> None:
-        async with self._locked:
-            await asyncio.to_thread(self._conn.load_extension, path)
+        await _run_in_order(self._locked, self._conn.load_extension, path)
 
     async def __aenter__(self) -> _AsyncConnection:
         return self
