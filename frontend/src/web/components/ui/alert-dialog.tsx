@@ -24,6 +24,8 @@ export function AlertDialogContent({
         className={cn(
           'anim-dialog-in fixed top-1/2 left-1/2 z-[var(--z-overlay)] grid w-[calc(100vw-2rem)] max-w-md',
           '-translate-x-1/2 -translate-y-1/2 gap-5 rounded-overlay border border-border bg-surface-overlay p-6 shadow-overlay',
+          // Scrolls on a low window: all of it can be read before it is confirmed.
+          'max-h-[calc(100dvh-2rem)] overflow-y-auto',
           className,
         )}
         {...props}

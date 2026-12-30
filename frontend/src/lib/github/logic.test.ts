@@ -5,6 +5,7 @@ import {
   changedParts,
   eventThread,
   FRESH_MS,
+  READ_MS,
   freshest,
   githubUrl,
   paceOf,
@@ -78,10 +79,28 @@ describe('whether GitHub is being read', () => {
     expect(paceOf(value, false, now)).toBe('unknown')
   })
 
-  it('draws the line at ten minutes, on both sides', () => {
-    expect(paceOf(at(FRESH_MS, FRESH_MS), true, now)).toBe('reading')
-    expect(paceOf(at(FRESH_MS + 1, 0), true, now)).toBe('waiting')
-    expect(paceOf(at(0, FRESH_MS + 1), true, now)).toBe('waiting')
+  it.each([
+    [15, 'reading'],
+    [600, 'reading'],
+    [601, 'reading'],
+    [700, 'waiting'],
+    [900, 'waiting'],
+    [1199, 'waiting'],
+    [3600, 'waiting'],
+  ])('says one thing all through a pause of %i seconds, the read included', (seconds, pace) => {
+    // A read is noted a little before it ends, and the pause starts at its end.
+    const step = (seconds + 5) * 1000
+    const said = new Set<string>()
+    for (let gone = 0; gone <= step + 20_000; gone += 5_000) {
+      said.add(paceOf(at(gone, step - gone), true, now))
+    }
+    expect([...said]).toEqual([pace])
+  })
+
+  it('draws the line for reads that are due and do not come', () => {
+    const late = FRESH_MS + 2 * READ_MS
+    expect(paceOf(at(late, -late + 60_000), true, now)).toBe('reading')
+    expect(paceOf(at(late + 1, -late + 60_000), true, now)).toBe('waiting')
   })
 })
 

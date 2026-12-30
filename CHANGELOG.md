@@ -6,7 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **`cron-watchers`: be told when a number gets too low.** The new
+  `watch_threshold.py` reads one number from a JSON response and reports once
+  when it drops below a threshold and once when it is back, with an optional
+  scale for integer base units and an optional maximum age. A missing, stale or
+  invalid number fails the run and keeps the last good state. `agentos skills
+  view cron-watchers` has the arguments.
+- **The gateway says when a messaging channel changes state.** A new
+  `channel.status` event (`{name, state}`) goes to Control connections when a
+  channel starts, stops, fails, retries or recovers, so Settings › Channels in
+  the web console and the desktop app updates without waiting for its next
+  poll. Both already listened for the event; nothing sent it. See
+  [`docs/http-api.md`](docs/http-api.md).
+
 ### Fixed
+- **GitHub work: small gaps after a change of the repository.** A saved answer
+  is posted as soon as its repository is configured again, not up to 30 minutes
+  later. A newly configured repository is no longer shown as read already, and
+  a ticket of another one keeps saying why it waits. An answer is cleaned again
+  after folder names were taken out of it, and a turn is also cancelled when its
+  ticket cannot be looked up. See
+  [`docs/github-work.md`](docs/github-work.md#see-it-and-stop-it).
+- **Web console: the approvals panel no longer covers the page on a wide
+  window.** From 1440 px the expanded panel stands beside the page, which makes
+  room for it. In a smaller window it floats as before. See
+  [`docs/web-ui.md`](docs/web-ui.md).
+- **GitHub page: small gaps, in the web console and the desktop app.**
+  - A ticket that changes its list while the command palette or another dialog
+    is open keeps the keyboard: it is back at the ticket when that closes.
+  - The page no longer says "No tickets yet", or that the opened ticket is not
+    in the lists shown, while the tickets that need you could not be read.
+  - With `work.github.poll_seconds` between 601 and 1199 the source line changed
+    between "Reading" and "Waiting to read" twice per interval. It now goes by
+    the length of the interval: over about 10 minutes it says "Waiting to read".
+- **Web console: long confirmations can be scrolled in a low window.** This
+  held only for those of the GitHub page.
 - **`agentos gateway restart` finds a gateway on another port.** Without
   `--port` it looked at the config's port only, started a second gateway that
   could not run and waited a minute for it. `restart`, `stop` and `status` now

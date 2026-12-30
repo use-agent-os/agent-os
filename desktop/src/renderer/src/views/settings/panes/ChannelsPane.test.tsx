@@ -197,7 +197,7 @@ describe('ChannelsPane', () => {
     renderPane()
     await loaded()
     const before = rpcCall.mock.calls.filter(([m]) => m === 'channels.status').length
-    listeners.get('channel.status')?.forEach((h) => h({}))
+    listeners.get('channel.status')?.forEach((h) => h({ name: 'tg-main', state: 'retrying' }))
     await waitFor(() =>
       expect(rpcCall.mock.calls.filter(([m]) => m === 'channels.status').length).toBe(before + 1),
     )
