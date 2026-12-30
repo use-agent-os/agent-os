@@ -4294,6 +4294,7 @@ async def start_gateway_server(
     if channel_manager is None and (config.channels.channels or adapters):
         from agentos.channels.manager import ChannelManager
         from agentos.gateway.event_bridge import EventBridge
+        from agentos.gateway.rpc_channels import broadcast_channel_status
 
         event_bridge = EventBridge(
             subscription_manager=subscription_manager,
@@ -4318,6 +4319,7 @@ async def start_gateway_server(
             task_runtime=task_runtime,
             rpc_dispatcher=get_dispatcher(),
             channel_rpc_context_factory=channel_rpc_context_factory,
+            on_state_change=broadcast_channel_status,
         )
         webhook_routes = channel_manager.collect_webhook_routes()
         # Populate lazy ref so cron handler can deliver to channels
