@@ -850,8 +850,12 @@ _TEXT_FILTERS: frozenset[str] = frozenset(
 )  # fmt: skip
 _XARGS_OPTIONS_WITH_VALUE: frozenset[str] = frozenset(
     {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter",
-     "--max-args", "--max-procs", "--max-lines", "--max-chars"}
+     "--max-args", "--max-procs", "--max-lines", "--max-chars", "--process-slot-var",
+     "-J", "-R", "-S"}
 )  # fmt: skip
+#: ``xargs``'s options that name what it replaces with its input (``-I R``, ``-iR``).
+_XARGS_REPLACES = re.compile(r"-[0oprtx]*([Ii])(.*)|--replace(?:=(.*))?", re.DOTALL)
+_SETARCH_NAMES: tuple[str, ...] = ("setarch", "linux32", "linux64", "i386", "x86_64", "uname26")
 #: Programs that run the command named after them, and those of their options
 #: that take the next word as a value (``sudo -u root rm``, ``timeout -s KILL 5
 #: rm``, ``xargs -I {} rm``).
@@ -873,10 +877,34 @@ _WRAPPERS: dict[str, frozenset[str]] = {
     "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
     "chrt": frozenset({"-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"}),
     "taskset": frozenset(),
-}
+    "flock": frozenset({"-w", "-E", "--timeout", "--wait", "--conflict-exit-code"}),
+    "strace": frozenset(
+        {"-a", "-b", "-e", "-E", "-I", "-o", "-O", "-p", "-P", "-s", "-S", "-u", "-U", "-X",
+         "--abbrev", "--argv0", "--attach", "--columns", "--const-print-style", "--detach-on",
+         "--env", "--fault", "--inject", "--interruptible", "--output", "--raw", "--read",
+         "--signal", "--status", "--string-limit", "--trace", "--trace-path", "--user",
+         "--verbose", "--write"}
+    ),
+    "watch": frozenset({"-n", "-q", "-s", "--equexit", "--interval", "--shotsdir"}),
+    **dict.fromkeys(_SETARCH_NAMES, frozenset()),
+    "prlimit": frozenset({"-p", "-o", "--pid", "--output"}),
+    "unshare": frozenset(
+        {"-S", "-G", "-R", "-w", "-l", "--boottime", "--load-interp", "--map-group",
+         "--map-groups", "--map-user", "--map-users", "--monotonic", "--propagation", "--root",
+         "--setgid", "--setgroups", "--setuid", "--wd"}
+    ),
+    "systemd-run": frozenset(
+        {"-C", "-E", "-H", "-M", "-p", "-u", "--background", "--capsule", "--description",
+         "--expand-environment", "--gid", "--host", "--job-mode", "--json", "--machine",
+         "--nice", "--on-active", "--on-boot", "--on-calendar", "--on-startup",
+         "--on-unit-active", "--on-unit-inactive", "--path-property", "--property",
+         "--service-type", "--setenv", "--slice", "--socket-property", "--timer-property",
+         "--uid", "--unit", "--working-directory"}
+    ),
+}  # fmt: skip
 #: Wrappers that take words of their own between their options and the
 #: command (``timeout 5 rm``, ``chrt -o 0 rm``, ``taskset 0x1 rm``).
-_WRAPPER_OPERANDS: dict[str, int] = {"timeout": 1, "chrt": 1, "taskset": 1}
+_WRAPPER_OPERANDS: dict[str, int] = {"timeout": 1, "chrt": 1, "taskset": 1, "flock": 1}
 #: Wrappers the patterns name, kept in front of the command they run, as the
 #: name the patterns know: running as root is ``sudo`` (``doas`` too), and
 #: ``xargs`` hands the command arguments the line does not show.
@@ -1104,6 +1132,8 @@ class _Word:
     unknown: bool = False
     #: Part of it is another command's output (``$(…)``, backticks, ``<(…)``).
     runs: bool = False
+    #: A ``$VAR``, ``$(…)`` or backtick outside quotes: the shell may split it into several words.
+    splits: bool = False
     #: An unquoted ``*``, ``?``, ``[`` or ``{``: the shell may expand it.
     globs: bool = False
     #: An unquoted ``~`` the shell may replace with a directory (``$HOME``,
@@ -1406,8 +1436,10 @@ class _Lexer:
             self.i += 1
             self._double_quoted(word, nesting, '"')
         elif ch == "$":
+            word.splits = word.splits or text[self.i + 1 : self.i + 2] not in ("'", '"')
             self._dollar(word, nesting, in_quotes=False)
         elif ch == "`":
+            word.splits = True
             self._backtick(word, nesting)
         else:
             match = _PLAIN_RUN.match(text, self.i)
@@ -1827,6 +1859,71 @@ def _skip_env_options(words: list[_Word], i: int) -> tuple[int, bool]:
     return i, split
 
 
+def _value_follows(option: str, with_value: frozenset[str]) -> bool:
+    """Whether a wrapper's *option* word takes the next word as its value.
+
+    Claim: in a ``-`` cluster the first letter that takes a value takes the
+    rest of the word, or the next one when it is the last (``-0n 1``); a long
+    option may be cut short (``--max-a 1``) and may hold its value (``=``).
+    """
+    if option.startswith("--"):
+        return "=" not in option and any(name.startswith(option) for name in with_value)
+    for at, letter in enumerate(option[1:], start=2):
+        if "-" + letter in with_value:
+            return at == len(option)
+    return False
+
+
+def _as_sh_reads(words: list[_Word]) -> list[_Word]:
+    """*words*, joined into text for ``sh -c``, with the variables in it to be read there.
+
+    Claim: read as ``sh`` reads it, the text shows where a variable of the line
+    (``watch "ls $DIR"``) stands: as an argument it is one filled in at run
+    time, as the program it cannot be read. Its quotes are not around the
+    variable (``watch "'$X' y"``: the value is put in first), so a single quote
+    is read as a double one, in which a variable counts as filled in. Text that
+    mixes quotes or holds a backslash, or a command's output, stays unknown.
+    A value that ends the command and starts another is not noticed.
+    """
+    text = " ".join(word.text for word in words)
+    if (
+        not any(word.unknown or word.tilde for word in words)
+        or any(word.runs or word.process for word in words)
+        or "\\" in text
+        or ("'" in text and '"' in text)
+    ):
+        return words
+    return [_Word(text=text.replace("'", '"'), quoted=True)]
+
+
+def _wrapped_command(name: str, options: list[_Word], words: list[_Word]) -> list[_Word]:
+    """*words*, what wrapper *name* is given after its *options*, as the command it runs.
+
+    Claim: ``watch`` joins them into text for ``sh -c``, as ``eval`` does,
+    unless ``-x`` is among its options; ``flock FILE -c TEXT`` runs ``sh -c
+    TEXT`` (both read by :func:`_as_sh_reads`); and a program ``xargs`` puts
+    its input into (``-I {} {}``) is filled in when it runs.
+    """
+    if not words:
+        return words
+    if name == "watch":
+        executes = any(re.fullmatch(r"-[^nqs-]*x.*|--exec", word.text) for word in options)
+        return words if executes else [_Word(text="eval"), *_as_sh_reads(words)]
+    if name == "flock" and words[0].text in ("-c", "--command"):
+        return [_Word(text="sh"), _Word(text="-c"), *_as_sh_reads(words[1:2]), *words[2:]]
+    if name == "xargs":
+        for at, word in enumerate(options):
+            match = _XARGS_REPLACES.fullmatch(word.text)
+            if match is None:
+                continue
+            replaced = match.group(2) or match.group(3)
+            if not replaced:
+                replaced = options[at + 1].text if match.group(1) == "I" else "{}"
+            if replaced in words[0].text:
+                return [replace(words[0], unknown=True), *words[1:]]
+    return words
+
+
 def _skip_wrappers(
     words: list[_Word],
 ) -> tuple[list[_Word], list[str], bool, list[_Word]]:
@@ -1877,14 +1974,19 @@ def _skip_wrappers(
             split = split or env_split
             after_env = True
             continue
+        if name == "setarch" and i < len(words) and not words[i].text.startswith("-"):
+            i += 1  # the architecture comes first
+        first = i
         while i < len(words) and words[i].text.startswith("-") and words[i].text != "-":
             option = words[i].text
             i += 1
             if option == "--":
                 break
-            if option in options and i < len(words):
+            if _value_follows(option, options) and i < len(words):
                 i += 1
-        i += _WRAPPER_OPERANDS.get(name, 0)  # ``timeout``'s duration, ``chrt``'s priority
+        given = words[first:i]
+        i += _WRAPPER_OPERANDS.get(name, 0)  # ``timeout``'s duration, ``flock``'s file
+        words[i:] = _wrapped_command(name, given, words[i:])
     return [], shown, split, assignments
 
 
@@ -1959,6 +2061,11 @@ def _shell_options(words: list[_Word]) -> tuple[int, bool, bool, _Word | None]:
     return i, inline, stdin, None
 
 
+def _is_a_path(word: _Word) -> bool:
+    """Whether *word*, partly filled in at run time, spells a ``/``: a file, not an option."""
+    return "/" in re.sub(r"\$\{[^}]*\}", "", word.text)
+
+
 def _shell_program(
     words: list[_Word], cmd: _Command, *, alone: bool = False
 ) -> tuple[list[_Word], bool]:
@@ -1969,7 +2076,11 @@ def _shell_program(
     the script file its first operand names, or, with ``-s`` or no operand, its
     standard input (:func:`_stdin_program`). ``/dev/stdin``, another
     descriptor and ``<(…)`` as the script are read as :func:`_program_from_operand` says.
-    Its options are read by :func:`_shell_options`.
+    Its options are read by :func:`_shell_options`. A first operand filled in
+    at run time may be an option instead (``sh "$X" TEXT`` with ``-c`` in X),
+    unless it is a path (:func:`_is_a_path`): then any later word that could
+    be a command line, and its heredoc, is read as its program too, and a
+    ``-c`` whose text is not there cannot be read.
 
     *alone*: the shell is the whole command line, with nothing on it feeding
     its standard input (``sh``, ``bash -i``). It then reads only what is
@@ -1988,6 +2099,19 @@ def _shell_program(
         if alone and not cmd.inputs and not cmd.stdin_unknown:
             return [], False
         return _stdin_program(cmd)
+    if operand.unknown and not operand.process and not _is_a_path(operand):
+        rest = words[i + 1 :]
+        known = [not (word.unknown or word.tilde) for word in rest]
+        texts = [
+            word
+            for word, spelled in zip(rest, known, strict=True)
+            if spelled and not _PLAIN_EDITOR.fullmatch(word.text)
+        ]
+        hidden = any(
+            _SHELL_C_CLUSTER.fullmatch(word.text) and not all(known[at + 1 : at + 2])
+            for at, word in enumerate(rest)
+        )
+        return [*texts, *cmd.inputs], hidden
     return _program_from_operand(operand, cmd)
 
 
@@ -2974,6 +3098,25 @@ _FD_SHORT_WITH_VALUE = frozenset("tedEcjSoC")
 #: put the path found in a clause's words.
 _FIND_PLACEHOLDER = re.compile(r"\{\}")
 _FD_PLACEHOLDER = re.compile(r"\{(?:/|//|\.|/\.)?\}")
+#: ``find``'s options that come before the paths, and the tests and actions
+#: that take a value (``-fprintf`` takes two).
+_FIND_LEADING_OPTION = re.compile(r"-[HLPEXdsx]+|-O\d*|--")
+_FIND_WITH_VALUE = re.compile(
+    r"-(?:[aBcm]min|[aBcm]time|[aBcm]?newer|newer[aBcm][aBcmt]|context|D|f|files0-from|flags|fls"
+    r"|fprint0?|fprintf|fstype|gid|group|i?l?name|inum|i?path|i?regex|i?wholename|links"
+    r"|maxdepth|mindepth|perm|printf|regextype|samefile|size|type|uid|used|user|xattrname|xtype)"
+)
+#: fd's long options that take a value.
+_FD_LONG_WITH_VALUE: frozenset[str] = frozenset(
+    {
+        "--and", "--base-directory", "--batch-size", "--changed-after", "--changed-before",
+        "--changed-within", "--color", "--exact-depth", "--exclude", "--extension", "--format",
+        "--ignore-file", "--max-depth", "--max-results", "--maxdepth", "--min-depth", "--newer",
+        "--older", "--owner", "--path-separator", "--search-path", "--size", "--threads", "--type",
+    }
+)  # fmt: skip
+#: An expansion that is several words even in quotes: ``"$@"``, ``"${a[@]}"``.
+_MANY_WORDS = re.compile(r"\$\{?[@*]|\[[@*]\]")
 #: How many ``-exec``-like clauses one line may hold; more cannot be read.
 _MAX_EXEC_CLAUSES = 16
 
@@ -3073,6 +3216,70 @@ def _exec_clauses(name: str, args: list[_Word], reading: _Reading) -> list[list[
     return [clause for clause in clauses if clause]
 
 
+def _may_hold_an_action(name: str, args: list[_Word]) -> bool:
+    """Whether a word of ``find``'s or ``fd``'s *args* filled in at run time may be an action.
+
+    Claim: in ``find``'s expression (from the first word that starts with
+    ``-`` or is ``(``, ``)``, ``!`` or ``,``) such a word may be ``-delete`` or
+    ``-exec``, unless it is the value of a test that takes one
+    (:data:`_FIND_WITH_VALUE`) or an argument of an ``-exec`` clause. So may a
+    path after the first, or for ``fd`` an operand after its pattern and first
+    path, when it is outside quotes and not spelled as a path
+    (:func:`_is_a_path`), or a command's output; an ``fd``
+    option that is not all there (``-$X``); and ``"$@"`` or ``"${a[@]}"``
+    anywhere. The first path (``find $DIR``) and any in quotes (``find "$A"
+    "$B"``) are taken for paths, though ``"$B"`` may hold ``-delete``.
+    """
+    finds = name in _FINDS
+    if not finds and name not in _FDS:
+        return False
+    expression = False
+    operands = 0
+    i = 0
+    while i < len(args):
+        word = args[i]
+        text = word.text
+        i += 1
+        if word.unknown and _MANY_WORDS.search(text):
+            return True
+        if text in _FIND_ACTIONS if finds else _fd_action(text) == "action":
+            expression = finds
+            while i < len(args) and args[i].text != ";":
+                i += 1
+                if finds and [w.text for w in args[i - 1 : i + 1]] == ["{}", "+"]:
+                    break
+            i += 1
+        elif finds and expression and (word.unknown or word.globs):
+            return True
+        elif finds and not word.unknown and not expression and _FIND_LEADING_OPTION.fullmatch(text):
+            pass
+        elif finds and (text.startswith("-") or text in ("(", ")", "!", ",")):
+            if word.unknown:
+                return True
+            expression = expression or text not in ("-D", "-f")
+            if _FIND_WITH_VALUE.fullmatch(text):
+                i += 2 if text == "-fprintf" else 1
+        elif not finds and text == "--":
+            return any(word.unknown and _MANY_WORDS.search(word.text) for word in args[i:])
+        elif not finds and text.startswith("-") and text != "-":
+            spelled = text.partition("$")[0].partition("`")[0]
+            joined = any(letter in _FD_SHORT_WITH_VALUE for letter in spelled[1:])
+            if word.unknown and "=" not in spelled and (spelled.startswith("--") or not joined):
+                return True
+            if text in _FD_LONG_WITH_VALUE or (
+                joined
+                and not text.startswith("--")
+                and _value_follows(text, frozenset("-" + c for c in _FD_SHORT_WITH_VALUE))
+            ):
+                i += 1
+        else:
+            later = operands >= (1 if finds else 2)
+            if later and (word.runs or (word.unknown and word.splits)) and not _is_a_path(word):
+                return True
+            operands += 1
+    return False
+
+
 def _shown(text: str) -> str:
     """*text* as one word on a command line: bare when that is safe, else quoted.
 
@@ -3122,7 +3329,10 @@ def _read_command(
     starter = next((word for word in args if not _ASSIGNMENT.match(word.text)), None)
     if (
         starter is not None
-        and _program_name(starter) in _STARTS_A_SHELL
+        and (
+            _program_name(starter) in _STARTS_A_SHELL
+            or (not core and _program_name(starter) in _SETARCH_NAMES)
+        )
         and (cmd.inputs or cmd.stdin_unknown)
     ):
         # ``unshare <<E``, ``doas -s <<E``: a shell of its choosing reads that input.
@@ -3185,6 +3395,8 @@ def _read_command(
     else:
         _check_shell_in_arguments(core, cmd, depth, reading)
     _check_inline_programs(core, cmd, reading)
+    if _may_hold_an_action(name, core[1:]):
+        reading.ask(_CANNOT_READ)
     runs = [
         _read_command(
             _Command(
@@ -3207,6 +3419,9 @@ def _read_command(
         reading.scratch_exempted = True
         return ":"
     shown = list(wrappers)
+    if "xargs" in wrappers:
+        # What ``xargs`` runs, as a command of its own, given what it reads.
+        runs.append(" ".join(_shown(text) for text in [name, *(w.text for w in core[1:]), "{}"]))
     shown.append(_shown(name))
     shown.extend(_shown(word.text) for word in core[1:])
     shown.extend(
