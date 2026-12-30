@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [2026.12.30.post1] - 2026-12-30
+
 ### Added
 - **`agentos cost` by day and by agent.** `agentos cost --daily` prints one row
   per day and `--by-agent` one per agent, for the last 7 days or the range you
