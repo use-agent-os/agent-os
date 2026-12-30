@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Desktop trading: make a swap recurring.** The receipt of a swap you just
+  made on Base now has a "Make it recurring" button when you have no
+  automations yet. It opens the DCA form with that token filled in and the
+  first buy unchecked; nothing is created until you review it and confirm.
 - **Groundwork for changes asked for on GitHub.** Nothing you can use yet: the
   config takes a `[work.change]` table that has no effect in this release, and
   `work.status` says `not_available` when it is switched on. Mentions are
