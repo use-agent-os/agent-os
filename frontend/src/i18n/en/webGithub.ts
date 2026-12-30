@@ -170,9 +170,9 @@ export const webGithub = defineNamespace('webGithub', {
   changeUserCannotAskFix: 'Everybody on it has to be in work.github.allowed_users too.',
   changeCheckMissing: 'No check is set up for a change',
   changeCheckMissingFix: 'Set it to the command that checks the repository, as a list.',
-  changeCheckPath: 'The check would read a folder it must not',
+  changeCheckPath: 'A folder that the check should read is missing or not allowed',
   changeCheckPathFix:
-    'Take out protected folders, and any that is or holds your home folder or the gateway’s state.',
+    'Make it, correct its path or take it out. Not allowed are protected folders, and any that is or holds your home folder or the gateway’s state.',
   changeToolsReduced: 'Your tool policy takes a tool away that writing a change needs',
   changeToolsReducedFix:
     'Allow read_file, list_dir, write_file, edit_file and apply_patch for this agent.',
@@ -364,7 +364,8 @@ export const webGithub = defineNamespace('webGithub', {
     'Another version goes on from there, so no run was started. The gateway log has the reason, under work.change_failed. A new request by an allowed person in the thread starts one. When GitHub asked for a pause, wait a few minutes first. If it stays like this, stop the ticket: a request after that opens a new one, which starts from what the repository has.',
   nextChangeDiscarded:
     'Nothing more of it is published. If its commit was pushed already, it stays public in the agent’s fork. A new request by an allowed person in the thread starts another run.',
-  nextChangeHeld: 'It goes on by itself once changes are not held any more.',
+  nextChangeHeld:
+    'It goes on by itself once changes are not held any more. Stop the ticket if it should not.',
   nextBesideChange:
     'If a change was asked for in this thread too, nobody has to ask for that again: it goes on by itself once changes are not held any more.',
   whyHasLink: 'The change adds, changes or moves a link, which cannot be shown to you',

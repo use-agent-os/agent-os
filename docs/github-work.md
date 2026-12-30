@@ -283,9 +283,13 @@ can approve, and the agent never merges.
 Say in that comment what is wanted. As for an answer, the agent sees the title and the
 comments of allowed people, not the text of the issue.
 
-In a pull request such a line is refused (`change_in_pull_request`). Without the
-colon it is a question. While `[work.change]` is off, which it is until you switch it on,
-it is a question too.
+Without the colon it is a question. While `[work.change]` is off, which it is until you
+switch it on, it is a question too.
+
+Such a line is refused in a pull request (`change_in_pull_request`), from somebody who may
+only ask questions (`change_not_allowed`), and over your daily limit
+(`change_daily_limit`). The **GitHub** page lists it under Decisions. Nobody is told in the
+thread.
 
 ### What you need
 
@@ -452,7 +456,7 @@ says why and what to do, and `work.status` names the reason in `change`:
 | `change_nobody_allowed`, `change_user_cannot_ask` | Fill in `allowed_users`, and put everybody in it into `[work.github] allowed_users` as well |
 | `check_command_missing`, `check_path_refused` | Name the check. A folder in `check_read_paths` is missing, protected, or holds your home folder or the gateway's own |
 | `change_tools_reduced` | Your tool policy takes one of the five file tools away: `read_file`, `list_dir`, `write_file`, `edit_file`, `apply_patch` |
-| `git_not_found`, `cannot_confine` | Install what is missing: see [What you need](#what-you-need). The gateway looks again within ten minutes, without a restart |
+| `git_not_found`, `cannot_confine` | Install what is missing: see [What you need](#what-you-need). The gateway looks again every ten minutes or sooner, without a restart |
 | `repository_changed` | The config names another repository than the ticket's |
 
 | Reason on the ticket or the change | Meaning |

@@ -2267,7 +2267,7 @@ simulated GitHub.
 | `work.change.check_read_paths` | `[]` | Folders the check may read besides the change, by absolute path. |
 | `work.change.check_timeout_minutes` | `10` | Longest check, 1 to 60. |
 | `work.change.run_timeout_minutes` | `20` | Longest turn that writes a change, 5 to 60. |
-| `work.change.max_runs_per_day` | `5` | Requests accepted in any 24 hours, 1 to 100, besides `work.max_runs_per_day`. |
+| `work.change.max_runs_per_day` | `5` | Requests accepted in any 24 hours, 1 to 100, besides `work.max_runs_per_day`. More are refused with `change_daily_limit`. |
 | `work.change.max_diff_kb` | `256` | Largest change, 16 to 512. |
 
 The table is left out of a config the gateway writes while it has these
