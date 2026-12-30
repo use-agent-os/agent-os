@@ -20,7 +20,7 @@ import httpx
 import structlog
 
 from agentos import __version__
-from agentos.trading.chains import redact_rpc_url
+from agentos.trading.chains import redact_rpc_url, scrub_rpc_urls
 
 log = structlog.get_logger(__name__)
 
@@ -432,7 +432,7 @@ class EvmClient:
             )
         except httpx.HTTPError as exc:
             lane.failed += 1
-            raise EvmTransportError(f"{display_url}: {exc}") from exc
+            raise EvmTransportError(f"{display_url}: {self._scrub(str(exc))}") from exc
         if response.status_code >= 400:
             lane.failed += 1
             detail = ""
@@ -440,7 +440,8 @@ class EvmClient:
                 body = response.json()
                 err = body.get("error") if isinstance(body, dict) else None
                 if isinstance(err, dict) and err.get("message"):
-                    detail = f" ({str(err['message'])[:160]})"
+                    # Scrubbed before the cut: half a key would no longer match.
+                    detail = f" ({self._scrub(str(err['message']))[:160]})"
             except ValueError:
                 pass
             raise EvmTransportError(
@@ -453,19 +454,26 @@ class EvmClient:
             lane.failed += 1
             raise EvmTransportError(f"{display_url}: invalid JSON response") from exc
 
-    @staticmethod
-    def _unwrap(item: Any) -> Any:
+    def _scrub(self, text: str) -> str:
+        """The node's own words without this client's keys, which a refusal may repeat.
+
+        Done here, where they enter the engine: the text goes on to the chain
+        read's reason, an order's reason and the log.
+        """
+        return scrub_rpc_urls(text, [url for url in (self.url, self.read_url) if url])
+
+    def _unwrap(self, item: Any) -> Any:
         if not isinstance(item, dict):
             raise EvmTransportError("malformed JSON-RPC response")
         error = item.get("error")
         if error:
             if isinstance(error, dict):
                 raise EvmRpcError(
-                    str(error.get("message") or "rpc error"),
+                    self._scrub(str(error.get("message") or "rpc error")),
                     code=error.get("code"),
                     data=error.get("data"),
                 )
-            raise EvmRpcError(str(error))
+            raise EvmRpcError(self._scrub(str(error)))
         return item.get("result")
 
     async def call(

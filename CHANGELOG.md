@@ -112,6 +112,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   twice.
 
 ### Security
+- **Trading: an RPC key no longer shows in a chain's error text.** When a
+  provider's error repeated your key without the rest of the URL, a key in the
+  URL's query (`?apikey=<key>`) could show in `authPauseReason`, and a key in
+  the query or the path in the reason of a failed chain read and in the gateway
+  log. The key is now removed as soon as the error arrives. A reason stored
+  earlier is replaced by the chain's next sync.
 - **Desktop: the window cannot load `file://` URLs from another host.**
   Content shown in the app could name `file://<other-host>/...` in an image
   or other resource and make the OS connect to that host, which on Windows
