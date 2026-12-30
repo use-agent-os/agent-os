@@ -42,6 +42,15 @@ async function renderWithVoice() {
   return view
 }
 
+/** Start a take and wait until it listens for keys: the waveform shows one step earlier. */
+async function startTakeForKeys() {
+  const listen = vi.spyOn(window, 'addEventListener')
+  fireEvent.click(mic())
+  await screen.findByTestId('composer-voice-wave')
+  await waitFor(() => expect(listen).toHaveBeenCalledWith('keydown', expect.any(Function)))
+  listen.mockRestore()
+}
+
 beforeEach(() => {
   useConnection.setState({ state: 'connected' })
   // jsdom has no canvas; the waveform draws nothing without a context.
@@ -163,8 +172,7 @@ describe('Composer · voice input', () => {
     voice.startRecording.mockResolvedValue(take)
     voice.transcribeRecording.mockResolvedValue('by keyboard')
     await renderWithVoice()
-    fireEvent.click(mic())
-    await screen.findByTestId('composer-voice-wave')
+    await startTakeForKeys()
 
     // A bare Enter is not the shortcut: nothing to send while recording.
     fireEvent.keyDown(window, { key: 'Enter' })
@@ -205,8 +213,7 @@ describe('Composer · voice input', () => {
     expect(first.cancel).toHaveBeenCalledOnce()
     expect(textbox().hidden).toBe(false)
 
-    fireEvent.click(mic())
-    await screen.findByTestId('composer-voice-wave')
+    await startTakeForKeys()
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(second.cancel).toHaveBeenCalledOnce()
     expect(screen.queryByTestId('composer-voice-wave')).toBeNull()
