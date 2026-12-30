@@ -89,7 +89,10 @@ that reads its program from stdin (`bash <<EOF`, `sh -s`, `python3 -`,
 `/dev/stdin` as the script, an interpreter given only options), and the
 code a variable hands to a program (`PS4`, `PROMPT_COMMAND`, `EDITOR`,
 `PAGER`, `GIT_EXTERNAL_DIFF`, `GIT_SSH_COMMAND`, `LESSOPEN` and the like are
-read as commands; `BASH_ENV` and `ENV` as the script a shell sources). The
+read as commands; `BASH_ENV` and `ENV` as the script a shell sources), and the
+helper an option of a text program names (`sort --compress-program`, `man -P`
+or `--pager`, `rg --pre` or `--hostname-bin`, `ag`/`ack --pager`; `man -P cat ls`
+runs unasked, `man -P "$P" ls` asks). The
 program `find -exec`, `-execdir`, `-ok` or `-okdir` runs (the words up to `;`
 or `{} +`, for every such action in the `find`, also `gfind` and `bfs`) and
 the one `fd -x`/`--exec` or `-X`/`--exec-batch` runs (up to `;` or the end,
@@ -264,6 +267,12 @@ the command line:
   - `env` sets a name the shell cannot (an exported function,
     `BASH_FUNC_name%%`), an `alias` value ends in a blank, or a variable is
     set to text holding `$(` or a backtick that a later expansion may run;
+  - a name or expression the shell evaluates holds a `$(` or backtick as text,
+    which an array subscript there runs (`read 'a[$(…)]'`): the name `read`,
+    `printf -v` or `test -v` (`[ -v`, `[[ -v`) takes, `unset`, `let`, an operand
+    of `-eq` and its kind, `a['$(…)']=x`, and any word inside `((…))` or
+    `$((…))`. One only filled in at run time (`read "$V"`, `printf -v "$name" …`,
+    `[[ -v map[$key] ]]`) runs;
   - a command named by an alias the same line defines is given an argument
     filled in at run time (a variable, `$(…)`, a glob, a `~`): the alias
     text with it may run a program the line does not spell;
@@ -354,9 +363,11 @@ no pattern for or does not read into:
 - bash arithmetic run again on a value: `$((x))`, `((x))`, `let`, `[[ x -eq
   … ]]`, `declare -i` and an array subscript evaluate a variable's value, and
   a `a[$(…)]` in it runs. Only a value set with a literal `$(` or backtick on
-  the same line asks; one built when the command runs (`y='$'`, `read`,
-  `printf -v`, `for`/`select`) or a subscript in a quoted operand
-  (`test -v 'a[$(…)]'`, `printf -v 'a[$(…)]'`, `read 'a[$(…)]'`) is not read;
+  the same line asks, or one written in the expression itself (above); one
+  built when the command runs (`y='$'`, `read`, `printf -v`, `for`/`select`)
+  is not read. The same goes for a dangerous value already in a variable that
+  names what to set or test: `read "$V"`, `printf -v "$V"` and `test -v "$V"`
+  run the command if `V` holds `a[$(…)]`;
 - deletions with no pattern: `rmdir`, `truncate`, `tar --remove-files`,
   `sed -i`, `mv` or `cp` over an existing file, `git checkout -f`,
   abbreviated long options (`git reset --ha`), and a redirect that
