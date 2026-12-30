@@ -9,11 +9,11 @@ import { errorCode, githubUrl, plain, threadName } from '@/lib/github/logic'
 import { useOwnerProof } from '@/lib/github/owner-proof'
 import {
   commandLine,
+  discardText,
   duration,
   failedNext,
   failedWhy,
   holdOf,
-  KEEP_LINES_DAYS,
   noPullText,
   offersOf,
   planText,
@@ -165,7 +165,7 @@ function Standing({ change, waits, held }: { change: WorkChange; waits: boolean;
     case 'discarded':
       return (
         <Notice tone="neutral" icon={<CircleX />} title={title}>
-          <p>{t('webGithub.standDiscarded', { days: KEEP_LINES_DAYS })}</p>
+          <p>{discardText(change, { ahead: false })}</p>
         </Notice>
       )
     case 'superseded':

@@ -729,6 +729,17 @@ describe('a version that is not there to be decided on', () => {
     expect(await press('Discard')).toHaveTextContent('for at least 30 more days')
   })
 
+  it('says nothing of a deletion where a version may be public, as its lines stay', async () => {
+    const { unmount } = await open(new FakeChanges(change({ approvedAt: T0 })))
+    const dialog = await press('Discard')
+    expect(dialog).toHaveTextContent('a later version does not start from it')
+    expect(dialog).not.toHaveTextContent('days')
+    unmount()
+    await open(new FakeChanges(change({ ...closed, state: 'discarded', approvedAt: T0 })))
+    expect(notices()).toHaveTextContent('Nothing more of it is published.')
+    expect(notices()).not.toHaveTextContent(/deleted|days/)
+  })
+
   it('links to a draft that was opened while the ticket was stopped', async () => {
     const extra = { state: 'discarded', approvedAt: T0, pushedAt: T0, pull: PULL } as const
     await open(new FakeChanges(change({ ...closed, ...extra })))

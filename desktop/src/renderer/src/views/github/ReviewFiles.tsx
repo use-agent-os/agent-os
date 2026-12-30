@@ -10,7 +10,6 @@ import {
 } from 'react'
 import { formatNumber, t as tShared, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
-import { errorCode, readErrorText } from '@/lib/github/logic'
 import { Shown, spelled } from '@/lib/github/marks'
 import { parsePatch, type PatchLine } from '@/lib/github/patch'
 import {
@@ -18,6 +17,7 @@ import {
   complete,
   FILE_LETTERS,
   fileStatusText,
+  noLinesText,
   startsOpen,
 } from '@/lib/github/review-logic'
 import { usePatch } from '@/lib/github/use-review'
@@ -163,7 +163,8 @@ interface FileProps {
 function Patch({ change, file, onSeen }: FileProps) {
   const query = usePatch(change, file, true)
   const box = useRef<HTMLDivElement>(null)
-  useGoOn(query.isError, () => box.current?.closest('.ghr-file')?.querySelector('button'))
+  const again = query.isError && !noLinesText(query.error).gone
+  useGoOn(again, () => box.current?.closest('.ghr-file')?.querySelector('button'))
   return <div ref={box}>{linesOf(query, file, onSeen)}</div>
 }
 
@@ -177,12 +178,13 @@ function linesOf(query: ReturnType<typeof usePatch>, file: WorkChangeFile, onSee
       </div>
     )
   }
-  const gone = errorCode(query.error) === 'UNAVAILABLE'
+  const { gone, text } = noLinesText(query.error)
+  if (gone) return <p className="ghv-note ghr-pad">{text}</p>
   return (
     <Banner
       tone="danger"
       text={`${tShared('webGithub.linesError')}.`}
-      rest={gone ? tShared('webGithub.linesUnavailable') : spelled(readErrorText(query.error))}
+      rest={text}
       action={{
         label: t('github.tryAgain'),
         onClick: () => (query.isFetching ? undefined : void query.refetch()),

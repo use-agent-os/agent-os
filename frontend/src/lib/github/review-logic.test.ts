@@ -9,6 +9,7 @@ import {
   checkWarning,
   commandLine,
   complete,
+  discardText,
   duration,
   failedNext,
   failedWhy,
@@ -503,6 +504,19 @@ describe('words that differ for a change', () => {
     // What only a change can end with has a next step of its own.
     const own = Object.keys(TICKET_WORDS).filter((word) => /^(change|publish)_/.test(word))
     for (const reason of own) expect(failedNext(reason)).toBe(ticketWhy(reason).next)
+  })
+
+  it('speak of a deletion only where one can come', () => {
+    for (const ahead of [true, false]) {
+      const never = discardText({ approvedAt: null, pushedAt: null }, { ahead })
+      expect(never).toMatch(/lines.* 30 /)
+      for (const one of [
+        { approvedAt: 1, pushedAt: null },
+        { approvedAt: null, pushedAt: 1 },
+      ])
+        expect(discardText(one, { ahead })).not.toMatch(/lines|days/)
+    }
+    expect(discardText(change(), { ahead: true })).toMatch(/You cannot undo it\.$/)
   })
 
   it('tell lines that are gone from lines that did not come this time', () => {

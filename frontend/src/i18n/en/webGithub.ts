@@ -497,7 +497,8 @@ export const webGithub = defineNamespace('webGithub', {
   standApprovedHeld:
     'Publishing waits until changes are not held any more. If that takes more than 7 days from your approval, you decide again.',
   standPublished: 'It is in pull request',
-  standDiscarded:
+  standDiscarded: 'Nothing more of it is published.',
+  standDiscardedLines:
     'Nothing more of it is published. Its lines are deleted {days} days after the discard at the earliest.',
   standSuperseded: 'The version for that request can be opened here once it is ready.',
   standSupersededOver:
@@ -643,6 +644,8 @@ export const webGithub = defineNamespace('webGithub', {
 
   discardTitle: 'Discard this change?',
   discardBody:
+    'Nothing more of it is published, and a later version does not start from it. You cannot undo it.',
+  discardBodyLines:
     'Nothing more of it is published, and a later version does not start from it. Its lines can be read here for at least {days} more days. You cannot undo it.',
   discardConfirm: 'Discard change',
   discardCancel: 'Keep it',

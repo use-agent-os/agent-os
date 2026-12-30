@@ -281,6 +281,20 @@ export function fileStatusText(status: WorkChangeFile['status']): string {
  */
 export const KEEP_LINES_DAYS = 30
 
+/**
+ * What a discard of *change* means: *ahead* of it, or after it. Nothing is said of its lines
+ * where it was approved once: it may be public, so the gateway keeps them.
+ */
+export function discardText(
+  { approvedAt, pushedAt }: Pick<WorkChange, 'approvedAt' | 'pushedAt'>,
+  { ahead }: { ahead: boolean },
+): string {
+  const kept = approvedAt != null || pushedAt != null
+  if (kept) return t(ahead ? 'webGithub.discardBody' : 'webGithub.standDiscarded')
+  const days = { days: KEEP_LINES_DAYS }
+  return t(ahead ? 'webGithub.discardBodyLines' : 'webGithub.standDiscardedLines', days)
+}
+
 /** Why the lines of a file did not come. *gone*: they never will, so nothing to try again. */
 export function noLinesText(error: unknown): { gone: boolean; text: string } {
   const { reason } = ((error as { details?: unknown } | null)?.details ?? {}) as { reason?: string }
