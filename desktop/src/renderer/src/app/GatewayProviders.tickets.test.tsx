@@ -51,6 +51,8 @@ const HIDDEN = String.fromCodePoint(0x202e)
 class Socket extends FakeRpc {
   override methods: string[] | null = METHODS
   private open = new Set<(error: Error) => void>()
+  /** What is open when it drops may still be answered. The real one never lets that through. */
+  late = false
 
   override async call<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
     if (this.state !== 'connected') throw new Error('Not connected')
@@ -66,6 +68,7 @@ class Socket extends FakeRpc {
 
   drop(): void {
     this.setState('disconnected')
+    if (this.late) return
     for (const close of this.open) close(new Error('Connection closed'))
   }
 
@@ -537,6 +540,43 @@ describe('another gateway', () => {
   })
 })
 
+describe('an answer that comes over a connection that has ended', () => {
+  let answer!: (value: unknown) => void
+  const held = () => new Promise((resolve) => (answer = resolve))
+  beforeEach(() => {
+    rpc.late = true
+    rpc.handle('work.status', held)
+  })
+
+  it('does not say what the gateway of now writes', async () => {
+    work.tickets = [readyChange(7)]
+    await start()
+    await drop()
+    const first = answer
+    rpc.handle('work.status', status({ change: { state: 'blocked', reason: 'not_available' } }))
+    await hello()
+    await act(async () => first(withChanges()))
+    await settled()
+    expect(within(rows()[0]!).getByRole('link')).toHaveAttribute('href', '/github?ticket=t7')
+  })
+
+  it('does not make its list the one the next is compared with', async () => {
+    work.tickets = [failedRun(7)]
+    await start()
+    await drop()
+    const first = answer
+    rpc.handle('work.status', status({ repo: 'other/repo' }))
+    rpc.handle('work.tickets', held)
+    await hello()
+    await settled()
+    await act(async () => first(status()))
+    await act(async () => answer({ tickets: [failedRun(3, { ticketId: 'o3' })] }))
+    await settled()
+    expect(names()).toHaveLength(1)
+    expect(shown).toEqual([])
+  })
+})
+
 describe('a notification', () => {
   it('comes once for a ticket that is new, and leads to it', async () => {
     work.tickets = [failedRun(7)]
@@ -741,6 +781,17 @@ describe('a notification', () => {
     await hello()
     await settled()
     expect(names()).toHaveLength(2)
+    expect(shown).toEqual([])
+  })
+
+  it('does not come after a reconnect from a gateway that never names a repository', async () => {
+    work.status = status({ repo: null, accountLogin: null })
+    work.tickets = [failedRun(7)]
+    await start()
+    await drop()
+    work.tickets.push(failedRun(8))
+    await hello()
+    await settled()
     expect(shown).toEqual([])
   })
 
