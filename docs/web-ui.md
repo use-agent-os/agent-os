@@ -852,9 +852,9 @@ the steps and an example. The page cannot save the setup.
 
 - **The source**: one line with the repository, the agent's account, the agent,
   the mode, the last read and the next one. It says "Reading" only when the
-  gateway answered, read GitHub within the last 10 minutes and reads it again
-  within 10; else "Waiting to read" (GitHub asked for a pause, or
-  `poll_seconds` is long), "Starting to read" or "Last known:". When it is
+  gateway answered and reads GitHub about every 10 minutes or more often; else
+  "Waiting to read" (GitHub asked for a pause, `poll_seconds` is over 10
+  minutes, or a read is overdue), "Starting to read" or "Last known:". When it is
   held back or the last read failed, the page gives the reason in plain words,
   what to do about it and the setting, with the commands that approve and apply
   an edit of it.
@@ -865,7 +865,10 @@ the steps and an example. The page cannot save the setup.
   a filter (`?show=`). Each has its thread, who asked, its stage and its age, with
   links to the thread, the reply and the session of the latest run. Opening one
   (`?ticket=<id>`) lists its comments with what was decided and why; the page
-  says so when the linked ticket is not in the lists shown.
+  says so when the linked ticket is not in the lists shown. That, and that there
+  are no tickets yet, is said only once every list was read. The keyboard follows
+  a ticket that moves to another list, also while the command palette or another
+  dialog is open: it is at the ticket when that closes.
 - **Decisions**: every comment that was decided, the latest first. **Would
   accept** is marked "not run": nothing happened for that comment.
 - **Stop ticket** says what it does to a ticket in its present stage and asks

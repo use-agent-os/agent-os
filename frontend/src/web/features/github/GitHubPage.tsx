@@ -1,5 +1,5 @@
 import { Check, CloudOff, GitPullRequest } from 'lucide-react'
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useLocation, useSearchParams } from 'react-router'
 import { t, tPlural } from '@/i18n'
 import '@/i18n/en/webGithub'
@@ -15,6 +15,7 @@ import {
   type Show,
 } from '@/lib/github/logic'
 import { changesWait, threadOf } from '@/lib/github/tickets'
+import { useKeepFocus } from '@/lib/github/use-keep-focus'
 import { olderOf, rowsOf, useAllTickets, type TicketQuery } from '@/lib/github/use-tickets'
 import { useEvents, useWorkLive, useWorkStatus } from '@/lib/github/use-work'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
@@ -149,41 +150,6 @@ function NeedsYou({
   )
 }
 
-/**
- * Keeps the keyboard's place while rows move: a ticket that changes its stage
- * leaves one list and enters another, and the focused element goes with it. One
- * that left every list shown leaves the keyboard at the heading of the lists.
- */
-function useKeepFocus(settled: boolean) {
-  const root = useRef<HTMLDivElement>(null)
-  const last = useRef<string | null>(null)
-  /** To the ticket's row; when it is in no list shown, *orLists*, to their heading. */
-  const focusTicket = useCallback((ticketId: string, orLists: boolean) => {
-    const buttons = root.current?.querySelectorAll<HTMLElement>('button[data-ticket]') ?? []
-    const row = [...buttons].find((el) => el.dataset.ticket === ticketId)
-    const target = row ?? (orLists ? root.current?.querySelector<HTMLElement>('#gh-tickets') : null)
-    target?.focus({ preventScroll: true })
-  }, [])
-  useLayoutEffect(() => {
-    if (last.current && document.activeElement === document.body) focusTicket(last.current, settled)
-  })
-  const onFocus = useCallback((event: React.FocusEvent) => {
-    const row = event.target.closest('.gh-ticket')
-    last.current = row?.querySelector<HTMLElement>('button[data-ticket]')?.dataset.ticket ?? null
-  }, [])
-  const onBlur = useCallback((event: React.FocusEvent) => {
-    const left = event.target
-    window.setTimeout(() => {
-      const now = document.activeElement
-      // On nothing, with what was left still there: the user moved away, the row
-      // did not. On something outside the page: it is not ours to take back.
-      const away = now === document.body ? left.isConnected : !root.current?.contains(now)
-      if (away) last.current = null
-    }, 0)
-  }, [])
-  return { root, onFocus, onBlur, focusTicket }
-}
-
 export function GitHubPage() {
   const visible = useDocumentVisible()
   const connected = useDisplayedConnection() === 'connected'
@@ -203,7 +169,11 @@ export function GitHubPage() {
   const filterId = useId()
 
   const settled = !Object.values(tickets).some((query) => query.isFetching)
-  const { root, onFocus, onBlur, focusTicket } = useKeepFocus(settled)
+  const { root, onFocus, onBlur, focusTicket } = useKeepFocus({
+    settled,
+    row: '.gh-ticket',
+    lists: '#gh-tickets',
+  })
   // Back from reading its change: the keyboard goes on at the ticket.
   const returned = useRef(useLocation().state?.from === 'review')
   useEffect(() => {
@@ -262,10 +232,12 @@ export function GitHubPage() {
   const loading = listed.some((query) => !query.data && !query.isError)
   const failed = listed.find((query) => query.isError)
   const noOthers = listed.every((query) => query.data && !query.data.rows.length)
+  // Could not be read: a ticket may be there that nothing here knows of.
+  const needsUnread = tickets.needs.isError
   // Opened by a link, or left out by the filter since. Said once every list answered.
   const missing =
     !!open &&
-    ![tickets.needs, ...listed].some((query) => !query.data && !query.isError) &&
+    [tickets.needs, ...listed].every((query) => query.data && !query.isError) &&
     ![...needs, ...shownRows(listed)].some((ticket) => ticket.ticketId === open)
 
   const code = errorCode(status.error)
@@ -331,7 +303,7 @@ export function GitHubPage() {
         ))}
       </LoadingRegion>
     )
-  } else if (noOthers && show === 'all' && needs.length) {
+  } else if (noOthers && show === 'all' && (needs.length || needsUnread)) {
     list = <p className="gh-empty">{t('webGithub.ticketsNoOthers')}</p>
   } else if (noOthers && show === 'all') {
     list = (

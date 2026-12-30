@@ -100,6 +100,13 @@ function Controlled({ kind }: { kind: 'dialog' | 'sheet' | 'alert' }) {
   )
 }
 
+it.each(['dialog', 'alert'] as const)('a long %s can be scrolled in a low window', async (kind) => {
+  render(<Controlled kind={kind} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Open' }))
+  const dialog = await screen.findByRole(kind === 'alert' ? 'alertdialog' : 'dialog')
+  expect(dialog).toHaveClass('max-h-[calc(100dvh-2rem)]', 'overflow-y-auto')
+})
+
 describe('focus return without a Trigger', () => {
   // Radix returns focus only to a Trigger; these opened from state used to
   // drop focus on <body> on Escape (task 10.2 keyboard audit).

@@ -86,15 +86,17 @@ export function statusDelay(status: WorkStatusResult | undefined, readAt: number
   return Math.min(LATEST_MS, Math.max(SOONEST_MS, due))
 }
 
-/** A last read older than this, or a next one further off, is not "being read" now. */
+/** GitHub that is read less often than this is not "being read". */
 export const FRESH_MS = 10 * 60_000
+/** What a read itself may take, on top of the pause between two of them. */
+export const READ_MS = 60_000
 
 /**
  * What is known about reading while the gateway names nothing that holds it:
  *
- * - `reading`: it read lately and the next read is near. Only then does an empty
- *   list mean that nothing needs the owner.
- * - `waiting`: the last read is long ago or the next one far off. GitHub asked
+ * - `reading`: the next read follows soon on the last one, and is not overdue.
+ *   Only then does an empty list mean that nothing needs the owner.
+ * - `waiting`: the two are far apart, or the last read is long ago. GitHub asked
  *   for a pause, or the owner reads seldom.
  * - `starting`: nothing was read yet, or no next read is planned yet.
  * - `unknown`: what is shown is an old answer; the gateway did not give a new one.
@@ -104,8 +106,10 @@ export type Pace = 'reading' | 'waiting' | 'starting' | 'unknown'
 export function paceOf(status: WorkStatusResult, answered: boolean, now: number): Pace {
   if (!answered) return 'unknown'
   if (status.lastOkAt == null || status.nextPollAt == null) return 'starting'
-  const near = now - status.lastOkAt <= FRESH_MS && status.nextPollAt - now <= FRESH_MS
-  return near ? 'reading' : 'waiting'
+  // By the pause between the reads, not by where *now* is in it: else the answer
+  // changes twice in every pause of 10 to 20 minutes.
+  const often = status.nextPollAt - status.lastOkAt <= FRESH_MS + READ_MS
+  return often && now - status.lastOkAt <= FRESH_MS + 2 * READ_MS ? 'reading' : 'waiting'
 }
 
 /** The parts `work.changed` names; every part when it has no list. */
