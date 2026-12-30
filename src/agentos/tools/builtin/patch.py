@@ -571,7 +571,6 @@ def _patch_approval_plan(
 ) -> tuple[dict[str, object] | None, _PatchApprovalPlan | None]:
     """Return a hard block or a patch-level approval plan when one is needed."""
 
-    from agentos.sandbox.sensitive_paths import build_block_envelope
     from agentos.tools.authority import sandbox_requirement_unmet
     from agentos.tools.builtin import filesystem
     from agentos.tools.builtin.shell import _permission_mode
@@ -608,14 +607,7 @@ def _patch_approval_plan(
         )
         sensitive, _secret_class, secret_verdict = filesystem._protected_path(resolved, workspace)
         if sensitive is not None and secret_verdict is Verdict.DENY:
-            return (
-                build_block_envelope(
-                    f"apply_patch {op.path}",
-                    sensitive,
-                    tool_name="apply_patch",
-                ),
-                None,
-            )
+            return filesystem._protected_block("apply_patch", resolved, op.path, sensitive), None
         if secret_verdict is Verdict.ALLOW:
             sensitive = None
 
@@ -627,7 +619,6 @@ def _patch_approval_plan(
                 "reason": "workspace_lockdown",
                 "tool": "apply_patch",
                 "path": op.path,
-                "resolved_path": str(resolved),
                 "message": str(exc),
             }, None
 

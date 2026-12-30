@@ -6,6 +6,65 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **`git_commit` refuses where it would have to leave something out.** This is
+  about turns confined to their workspace (see Security below). Where a commit
+  hook would run, or where only the repository names a filter or how to sign,
+  the answer says so and nothing is committed: commit there from your own turn
+  or a terminal. A linked worktree works in such a turn only when the
+  repository it belongs to is in the workspace too, and a repository with more
+  than 500,000 files is refused. The git tools need git 2.26 or newer there.
+- **`list_dir` looks at the first 5,000 entries of a folder.** Folders come
+  before files, each by name, and a last line says when there are more. A
+  folder with 30,000 files kept the call busy for half a minute.
+- **A scheduled job says that it reads only in its workspace.** Adding or
+  showing a job without a permission mode now names this next to the missing
+  shell. Give the job a mode (`--mode auto`) if it has to read elsewhere. See
+  [`docs/scheduling.md`](docs/scheduling.md).
+
+### Security
+- **Git and searches stay in the workspace in a turn you did not start.** The
+  git tools and `glob_search` were not held to the agent's workspace there as
+  `read_file` is, so somebody else in a chat, a program on the HTTP API or a
+  scheduled job without a permission mode could get at files outside it. In
+  these turns, and in every turn with `workspace_strict = true`, git now uses
+  only a repository that lies wholly in the workspace, fetches nothing, and runs
+  no hook and no program that only the repository names. Filters from your own
+  git settings, such as Git LFS, still run. A search follows no link out of the
+  workspace, and a refusal no longer says where a link leads. Your own turns
+  (console, desktop, CLI, your direct messages, jobs with a mode) work as
+  before. See
+  [`docs/tools-and-sandbox.md`](docs/tools-and-sandbox.md#workspace-controls).
+- **Git leaves out the files `read_file` refuses.** In the same turns
+  `git_status`, `git_diff` and `git_commit` leave out credentials, files such as
+  `.env` and `id_rsa`, and what AgentOS keeps for itself, and say so under the
+  answer. This goes by where a file is and what it is called, so a secret in a
+  file with an ordinary name is still shown.
+- **Recall from an external memory provider follows the rule for `MEMORY.md`.**
+  Group and channel chats, jobs with a session of their own and subagents get
+  none; before, what it recalled could become part of a turn there. An agent
+  whose provider did not start no longer reads or writes the memory of `main`.
+  See [`docs/configuration.md`](docs/configuration.md).
+- **Background commands and package managers get no keys of the gateway.** With
+  the sandbox on, a command started with `background_process` could see the
+  gateway's whole environment, provider keys included. It now gets what a
+  command in the foreground gets. The package managers that install what a skill
+  needs no longer see AgentOS's own keys either; your `PATH` is unchanged.
+
+### Fixed
+- **A search pattern can no longer hold up the gateway.** `grep_search` and
+  `glob_search` run in a process of their own. One that spends more than ten
+  seconds on a single line or name, because of the pattern or a `.gitignore`
+  rule, is stopped with an answer that says what to change. Before, every
+  session waited for it.
+- **Masking secrets takes no longer than the text warrants.** Some long texts
+  without a secret in them kept the gateway busy for seconds, one message of
+  100 KB for half a minute. This was in file and command output, error messages
+  and log summaries. What is masked is the same.
+- **A stopped command leaves nothing in the bubblewrap sandbox.** One that was
+  cancelled in its first moments could go on running without anybody waiting
+  for it.
+
 ## [2026.12.30] - 2026-12-30
 
 ### Added

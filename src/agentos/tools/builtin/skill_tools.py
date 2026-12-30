@@ -28,6 +28,7 @@ from agentos.skills.install_kinds import (
     MANUAL_INSTALL_KINDS,
     InstallSpecError,
     build_install_argv,
+    installer_env,
     normalize_install_kind,
 )
 from agentos.skills.types import SkillInstallSpec, SkillLayer
@@ -259,6 +260,7 @@ async def _run_install_argv(argv: list[str]) -> tuple[int, str, str, bool]:
             *argv,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=installer_env(),
         )
     except FileNotFoundError as exc:
         raise ToolError(f"Install command not found: {argv[0]}") from exc

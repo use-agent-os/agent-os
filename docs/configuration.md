@@ -1213,7 +1213,13 @@ indexes. The exact memory shape depends on the configured provider and local
 embedding support.
 
 An external memory provider (`[memory.provider]`) is asked for recall before
-every turn. `[memory] recall_timeout_seconds` (default `1.5`) is a hard
+every turn of a private conversation, a scheduled job or heartbeat that runs in
+the main session included. Group and channel chats, jobs with a session of their
+own, subagents and stateless prompts get none, as with `MEMORY.md`. Each agent
+has a store of its own: one whose provider was not available when the gateway
+started has no external memory until the next start (the log says
+`memory.no_external_store`), and never uses another agent's.
+`[memory] recall_timeout_seconds` (default `1.5`) is a hard
 deadline on that recall: a slower recall does not hold the turn, which goes on
 without it and logs `memory.recall_timeout`. The late recall is not cancelled;
 it finishes in the background and its result stands in on the session's next

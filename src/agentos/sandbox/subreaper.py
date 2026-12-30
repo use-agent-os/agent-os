@@ -96,13 +96,22 @@ def _children_by_parent() -> dict[int, list[int]]:
     return tree
 
 
+def _lister(pid: int) -> Callable[[int], list[int]]:
+    """What lists the children of a process here, asked of *pid*."""
+    if os.path.exists(f"/proc/{pid}/task/{pid}/children"):
+        return _children
+    tree = _children_by_parent()
+    return lambda parent: tree.get(parent, [])
+
+
+def children(pid: int) -> list[int]:
+    """What *pid* has started and not waited for yet."""
+    return _lister(pid)(pid)
+
+
 def descendants(pid: int) -> list[int]:
     """Every live descendant of *pid*, parents before their children."""
-    children: Callable[[int], list[int]] = _children
-    if not os.path.exists(f"/proc/{pid}/task/{pid}/children"):
-        tree = _children_by_parent()
-        children = lambda parent: tree.get(parent, [])  # noqa: E731
-
+    children = _lister(pid)
     result: list[int] = []
     queue = children(pid)
     seen: set[int] = set()

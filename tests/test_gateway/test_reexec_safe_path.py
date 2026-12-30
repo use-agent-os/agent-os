@@ -97,3 +97,26 @@ def test_every_agentos_python_launcher_passes_the_safe_path_flag() -> None:
     command = rpc_updates.agentos_command()
     if command[0] == sys.executable:
         assert command[1] == "-P"
+
+
+def test_a_venv_launcher_that_opens_a_window_is_not_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """uv's ``python.exe`` on Windows starts the base interpreter in a console of its own."""
+    venv, base = tmp_path / "venv", tmp_path / "base"
+    for folder in (venv / "Scripts", venv / "Lib" / "site-packages", base):
+        folder.mkdir(parents=True)
+    launcher = venv / "Scripts" / "python.exe"
+    for python in (launcher, base / "python.exe"):
+        python.touch()
+    (venv / "pyvenv.cfg").write_text(f"home = {base}\nuv = 0.9.0\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert safe_python.python_invocation("/usr/bin/python3") == ("/usr/bin/python3", {})
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    python, env = safe_python.python_invocation(str(launcher))
+    assert python == str(base / "python.exe")
+    assert env["VIRTUAL_ENV"] == str(venv)
+    # The same in an environment another tool made: its python.exe is the real one.
+    (venv / "pyvenv.cfg").write_text(f"home = {base}\n", encoding="utf-8")
+    assert safe_python.python_invocation(str(launcher)) == (str(launcher), {})

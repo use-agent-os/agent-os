@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
+import itertools
 import json
 import os
 import re
 import shlex
+import shutil
+import time
+from collections.abc import AsyncIterator, Awaitable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -20,14 +27,38 @@ from agentos.sandbox.integration import (
     sandboxed,
 )
 from agentos.sandbox.policy import build_policy, select_level
+from agentos.sandbox.procio import terminate_process_group
 from agentos.tools.authority import sandbox_requirement_unmet
+from agentos.tools.builtin import filesystem
+from agentos.tools.confined_git import (
+    CONFINED_ENV,
+    HIDDEN,
+    INDEX_LISTING,
+    SUBCOMMAND_OPTIONS,
+    UNREADABLE_SETTINGS,
+    ConfinedGit,
+    Found,
+    Repository,
+    both,
+    commit_question,
+    confine,
+    find,
+    leaving_out,
+    listing_for,
+    names_in,
+    refused,
+    top_options,
+    unknown,
+)
 from agentos.tools.path_policy import reject_foreign_host_path
 from agentos.tools.registry import tool
 from agentos.tools.types import SafeToolError, ToolError, current_tool_context
 
 
-def _effective_workdir(workdir: str | None) -> str | None:
+def _effective_workdir(workdir: str | None, tool_name: str = "git") -> str | None:
     ctx = current_tool_context.get()
+    if filesystem._strict_read_roots():
+        return str(filesystem.confined_read_path(tool_name, workdir))
     if workdir:
         workspace = (
             Path(ctx.workspace_dir).expanduser().resolve(strict=False)
@@ -59,6 +90,26 @@ def _reject_foreign_git_path(path: str) -> None:
     reject_foreign_host_path(path, platform=os.name, workspace=workspace)
 
 
+def _pathspec(tool_name: str, path: str, cwd: str | None) -> str:
+    """*path* as given to git, refused where the file tools refuse to read it.
+
+    Git itself refuses a path outside the repository. In a strict workspace
+    the file tools' check comes first, and an alias of the workspace means
+    here what it means to them.
+    """
+    _reject_foreign_git_path(path)
+    if not filesystem._strict_read_roots():
+        return path
+    given = Path(path).expanduser()
+    if given.is_absolute():
+        resolved = filesystem.confined_read_path(tool_name, path)
+        return path if given.resolve(strict=False) == resolved else str(resolved)
+    resolved = filesystem.confined_read_path(tool_name, str(Path(cwd or ".") / path), shown=path)
+    # git tidies a path up as text, where ``link/..`` is another folder. So it is
+    # given the place that was checked.
+    return str(resolved) if ".." in given.parts else path
+
+
 def _redact_git_output(output: str) -> str:
     """Mask credentials in git output before it reaches the model.
 
@@ -77,20 +128,405 @@ def _redact_git_output(output: str) -> str:
     return redacted if redacted is not None else output
 
 
+#: How this tool call runs git, worked out once for the commands it is made of.
+_prepared: contextvars.ContextVar[ConfinedGit | None] = contextvars.ContextVar(
+    "git_prepared", default=None
+)
+
+
+async def _read(*args: str, cwd: Path, env: Mapping[str, str] | None = None) -> bytes:
+    """What git prints for a check of a repository, or a refusal."""
+    returncode, out = await _exec_git(args, str(cwd), confined=True, listing=True, env=env)
+    if returncode == 129 and "--show-scope" in args:
+        raise SafeToolError(
+            "git blocked: a turn confined to its workspace needs git 2.26 or newer here."
+        )
+    if returncode != 0:
+        settings = "--show-scope" in args
+        raise refused(
+            UNREADABLE_SETTINGS if settings else "git cannot read the index of this repository"
+        )
+    return out
+
+
+async def _find(cwd: str | None) -> Found:
+    """The repository a confined turn works in when it starts in *cwd*."""
+    roots = filesystem._strict_read_roots()
+    protected = filesystem.protected_places(roots)
+    return await find(Path(cwd or Path.cwd()), roots, protected)
+
+
+@contextlib.asynccontextmanager
+async def _repository(
+    cwd: str | None, *, writes: bool = False, tree: bool = True
+) -> AsyncIterator[ConfinedGit | None]:
+    """One tool call in *cwd*: for a confined turn, how git runs in all of it.
+
+    ``None`` for any other turn.
+    """
+    if not filesystem._strict_read_roots():
+        yield None
+        return
+    async with _confined(await _find(cwd), writes=writes, tree=tree) as confined:
+        yield confined
+
+
+@contextlib.asynccontextmanager
+async def _confined(
+    found: Found, *, writes: bool, tree: bool = True, index: Path | None = None
+) -> AsyncIterator[ConfinedGit]:
+    """Run git as a confined turn does in the repository *found*, with *index* for its index."""
+    confined = await confine(found, writes=writes, git=_read, tree=tree, index=index)
+    if confined.commit_needs is not None:
+        raise SafeToolError(
+            f"git_commit blocked: {confined.commit_needs}. The changes are left as they are:"
+            " commit them from your own turn or a terminal."
+        )
+    token = _prepared.set(confined)
+    try:
+        yield confined
+    finally:
+        _prepared.reset(token)
+
+
+def _with_notes(output: str, notes: tuple[str, ...]) -> str:
+    """*output* and, under it, what a confined turn's git left out of it."""
+    if not notes:
+        return output
+    if output and not output.endswith("\n"):
+        output += "\n"
+    return output + "\n".join(notes)
+
+
 async def _run_git(*args: str, cwd: str | None = None) -> str:
     unmet = sandbox_requirement_unmet(current_tool_context.get())
     if unmet is not None:
         # git runs hooks and writes .git/: a process like any other.
         raise ToolError(f"git blocked: {unmet}")
+    confined = _prepared.get()
+    if confined is None and filesystem._strict_read_roots():
+        raise RuntimeError("a confined turn runs git only as _confined prepares it")
+    left_out = False
+    if confined is None:
+        returncode, out = await _exec_git(args, cwd, writes=args[0] in {"add", "commit"})
+    else:
+        returncode, out, left_out = await _run_confined(confined, args, cwd)
+    output = _redact_git_output(out.decode("utf-8", errors="replace"))
+    if returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed (exit {returncode}):\n{output}")
+    return _with_notes(output, (HIDDEN,) if left_out else ())
+
+
+async def _run_confined(
+    confined: ConfinedGit, args: tuple[str, ...], cwd: str | None
+) -> tuple[int, bytes, bool]:
+    """Run git as *confined* has it: exit code, output, and whether something was left out."""
+    command, *rest = args
+    own = (command, *SUBCOMMAND_OPTIONS.get(command, ()))
+    listing, env = listing_for(command, rest), confined.repository.env
+    writes = command in {"add", "commit"}
+    left_out: set[str] = set()
+    while True:
+        # A status takes the lock of the index to note new file times in it, and is in
+        # the owner's way then. A diff may still do it: git has no switch for that alone.
+        argv = ("--no-optional-locks", *confined.options, *own, *rest)
+        argv += tuple(leaving_out(left_out, rest))
+        answer = _exec_git(argv, cwd, writes=writes, confined=True, env=env)
+        if listing is None:
+            return *(await answer), False
+        question = (*listing, *leaving_out(left_out, listing))
+        (returncode, out), said = await both(answer, _ask(confined.options, question, cwd))
+        if returncode != 0:  # what git fails with is not shown
+            return returncode, out, False
+        await _require_known(confined, question, said)
+        # Asked again without what no tool reads, until the list has none of it. A file
+        # somebody changes and changes back just now can be in the answer and not in the
+        # list, whichever of them git makes first.
+        more = await _protected_in(confined, question, said)
+        if not more:
+            return returncode, out, bool(left_out)
+        if more & left_out:
+            raise refused("git cannot leave the protected files out of this answer")
+        left_out |= more
+
+
+async def _ask(
+    options: tuple[str, ...],
+    listing: tuple[str, ...],
+    cwd: str | None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[int, bytes]:
+    argv = ("--no-optional-locks", *options, *listing)
+    return await _exec_git(argv, cwd, confined=True, listing=True, env=env)
+
+
+#: How many paths are compared in one go. A thread cannot be stopped, so this
+#: is what a call that is given up still does.
+_NAMES_AT_ONCE = 5_000
+
+
+async def _protected_in(
+    confined: ConfinedGit, listing: tuple[str, ...], said: tuple[int, bytes], **only: bool
+) -> set[str]:
+    """What of the paths git *said* for *listing* no tool reads for this turn."""
+    names = names_in(listing, _listed(said), **only)
+    found: set[str] = set()
+
+    def some() -> set[str] | None:
+        part = list(itertools.islice(names, _NAMES_AT_ONCE))
+        return confined.places.among(part, confined.trees) if part else None
+
+    while (more := await asyncio.to_thread(some)) is not None:
+        found |= more
+    return found
+
+
+def _listed(said: tuple[int, bytes]) -> bytes:
+    """The list git *said*, which is no empty one when it could not make it."""
+    returncode, listed = said
+    if returncode != 0:
+        raise refused("git cannot say what it takes for a repository here")
+    return listed
+
+
+async def _require_known(
+    confined: ConfinedGit, listing: tuple[str, ...], said: tuple[int, bytes]
+) -> None:
+    """Refuse when git *said* that it goes to a repository that was not looked at."""
+    new = await asyncio.to_thread(confined.require_known, listing, _listed(said))
+    for name, child, commit in new:
+        returncode, at = await _ask((), commit_question(child), str(child.top))
+        if returncode != 0 or at.strip() != commit:
+            raise unknown(name)
+
+
+async def _to_the_end[T](work: Awaitable[T]) -> T:
+    """What *work* comes to, waited for even when the call is given up meanwhile."""
+    task = asyncio.ensure_future(work)
+    given_up: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            given_up = exc
+        except Exception:
+            break  # it is raised below
+    if given_up is not None:
+        raise given_up
+    return task.result()
+
+
+async def _given_time[T](work: Awaitable[T], seconds: float) -> T:
+    """What *work* comes to. It gets *seconds* to end by itself when the call is given up."""
+    task = asyncio.ensure_future(work)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        with contextlib.suppress(asyncio.CancelledError):
+            await _to_the_end(asyncio.wait({task}, timeout=seconds))
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _to_the_end(asyncio.gather(task, return_exceptions=True))
+        raise
+
+
+#: How long a commit waits for another git to be done with the index.
+_LOCK_SECONDS = 2.0
+#: What ``git commit`` gets to end by itself. Stopped just while it moves the
+#: branch it leaves ``HEAD.lock``, and nobody can commit there any more.
+_COMMIT_SECONDS = 1.0
+#: The waits between the tries to rename the index, and in all no longer than
+#: git's own. On Windows that fails while another program has the index open.
+_RENAME_WAITS = (0.001, 0.01, 0.02, 0.04)
+
+
+class _Index:
+    """The index of *repo* while a commit is made, and the copy the commit works in.
+
+    The copy is git's own lock, so no other git changes the index meanwhile, and
+    git makes its changes the same way: nobody sees one that is not finished.
+    When this process dies the index is as it was and the lock stays, as after a
+    git that dies. If the commit was made by then the lock holds its index.
+    """
+
+    def __init__(self, repo: Repository) -> None:
+        self._repo = repo
+        self._path = repo.git_dir / "index"
+        self.copy = repo.git_dir / "index.lock"
+        self._held = False
+
+    async def take(self) -> None:
+        clock = asyncio.get_running_loop().time
+        until = clock() + _LOCK_SECONDS
+        while not self._held:
+            try:
+                os.close(os.open(self.copy, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                self._held = True
+            except FileExistsError:
+                if clock() > until:
+                    raise SafeToolError(
+                        "git_commit blocked: another git is using the index of this repository."
+                        " Try again in a moment. If no git is running there, one was stopped and"
+                        " left index.lock behind in the git directory: the owner can delete it."
+                    ) from None
+                await asyncio.sleep(0.05)
+            except OSError as exc:
+                raise refused("the index of the repository cannot be locked") from exc
+
+    async def fill(self) -> None:
+        if self._path.is_symlink():
+            raise refused("the index of the repository is a link")
+        if self._path.exists():
+            await _to_the_end(asyncio.to_thread(self._fill))
+        else:
+            # An empty file is no index to git, but a broken one.
+            env = replace(self._repo, index=self.copy).env
+            empty = (*top_options(self._repo), "read-tree", "--empty")
+            await _read(*empty, cwd=self._repo.top, env=env)
+
+    def _fill(self) -> None:
+        shutil.copyfile(self._path, self.copy)
+        # With its time, by which git knows what can have changed since.
+        shutil.copystat(self._path, self.copy)
+
+    def put(self) -> None:
+        """The copy is the index from now on."""
+        self._held = False
+        with contextlib.suppress(OSError):
+            os.unlink(f"{self.copy}.lock")  # git's own, for the copy, if it was stopped
+        for wait in (*_RENAME_WAITS, None):
+            try:
+                os.replace(self.copy, self._path)
+                return
+            except OSError as exc:
+                if wait is None:
+                    raise SafeToolError(
+                        "The commit is made, but the index could not be written. index.lock in"
+                        " the git directory is the new one: rename it to index."
+                    ) from exc
+                time.sleep(wait)
+
+    def drop(self) -> None:
+        """Leave the index as it is. Nothing to do after :meth:`put`."""
+        if self._held:
+            self._held = False
+            for left in (f"{self.copy}.lock", self.copy):
+                with contextlib.suppress(OSError):
+                    os.unlink(left)
+
+
+async def _commit_confined(message: str, files: list[str] | None, cwd: str | None) -> str:
+    """Stage *files* (``None``: everything) and commit, for a confined turn.
+
+    All of it in a copy of the index, the look at the repository included, so
+    that what is checked is what is recorded.
+    """
+    found = await _find(cwd)
+    index = _Index(found.repository)
+    await index.take()
+    try:
+        await index.fill()
+        async with _confined(found, writes=True, index=index.copy) as confined:
+            repo = confined.repository
+            left_out = await _stage_confined(confined, files, cwd)
+
+            async def commit_made() -> tuple[int, bytes]:
+                return await _ask((), commit_question(repo), str(repo.top))
+
+            async def keep() -> None:
+                # Stopped after the commit was made: an older index would undo it.
+                if await commit_made() != before:
+                    index.put()
+
+            before = await commit_made()
+            try:
+                commit = _run_git("commit", "-m", message, cwd=cwd)
+                answer = await _given_time(commit, _COMMIT_SECONDS)
+            except BaseException as exc:
+                await _to_the_end(keep())
+                if left_out and isinstance(exc, RuntimeError):
+                    staged = ("diff", "--cached", "--quiet")
+                    said = await _ask(confined.top_options, staged, str(repo.top), repo.env)
+                    if said[0] == 0:
+                        raise SafeToolError(
+                            "git_commit: protected files were left out, and without them there"
+                            " is nothing to commit."
+                        ) from exc
+                raise
+            index.put()
+            return _with_notes(answer, (HIDDEN,) if left_out else ())
+    finally:
+        index.drop()
+
+
+async def _stage_confined(confined: ConfinedGit, files: list[str] | None, cwd: str | None) -> bool:
+    """:func:`_stage` without what no tool reads, and whether there was any of it.
+
+    What is staged is looked at afterwards: other repositories, and a protected
+    file that was not there yet when git was asked for the changes.
+    """
+    top, env = str(confined.repository.top), confined.repository.env
+    left_out: set[str] = set()
+    if files != []:
+        changes = (*(listing_for("status", ()) or ()), "--", *(files or ()))
+        said = await _ask(confined.options, changes, cwd, env)
+        left_out = await _protected_in(confined, changes, said, on_disk=True)
+        await _stage(files, cwd, leaving_out(left_out, ("--",) if files else ()))
+    before, after = await both(
+        _ask(confined.top_options, INDEX_LISTING, top),
+        _ask(confined.top_options, INDEX_LISTING, top, env),
+    )
+    await _require_known(confined, INDEX_LISTING, after)
+    was, now = _listed(before), _listed(after)
+    new = await asyncio.to_thread(lambda: set(now.split(b"\0")) - set(was.split(b"\0")))
+    if await _protected_in(confined, INDEX_LISTING, (0, b"\0".join(new))):
+        raise refused("a protected file would be in it (if it was made just now, try again)")
+    return bool(left_out)
+
+
+async def _stage(files: list[str] | None, cwd: str | None, more: Sequence[str] = ()) -> None:
+    # ``files`` omitted (None) means "stage everything"; an explicitly empty
+    # list means "stage nothing" and commit what the caller already staged.
+    # Collapsing the two with ``if files:`` swept untracked files the caller
+    # never named into the commit.
+    if files is None:
+        await _run_git("add", "-A", *more, cwd=cwd)
+    elif files:
+        await _run_git("add", "--", *files, *more, cwd=cwd)
+
+
+#: What is read of a listing. It goes to nobody, so the limit that keeps an
+#: answer short does not apply.
+_LISTING_BYTES = 256 * 1024 * 1024
+_TOO_LARGE = "the settings or the index of this repository are too large to be read"
+#: What the kernel is given to end what ran in a sandbox that was stopped.
+_SANDBOX_ENDS_SECONDS = 0.1
+
+
+async def _exec_git(
+    args: tuple[str, ...],
+    cwd: str | None,
+    *,
+    writes: bool = False,
+    confined: bool = False,
+    listing: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> tuple[int, bytes]:
+    """Run git, in the sandbox when there is one: its exit code and its output.
+
+    *listing* is for what the gateway reads itself: without git's messages,
+    whole, and byte for byte. *env* is added for a confined turn. Its git has
+    ended when this does, with what that started in its process group; a filter
+    of the owner's can leave a program behind in a session of its own.
+    """
+    added = {**CONFINED_ENV, **(env or {})} if confined else {}
     runtime = get_runtime()
     if runtime is not None and runtime.effective.sandbox_enabled:
         # The configured workspace is the mount; the repository directory is
         # only where git starts inside it. Mounting ``cwd`` itself let a
         # model-chosen workdir ('/', $HOME) become the writable /workspace.
         workspace = sandbox_workspace_root(runtime)
-        action_kind = (
-            "git.write" if any(arg in {"add", "commit"} for arg in args[:2]) else "git.read"
-        )
+        action_kind = "git.write" if writes else "git.read"
         level = (
             select_level(action_kind)
             if runtime.effective.grading_enabled
@@ -107,26 +543,60 @@ async def _run_git(*args: str, cwd: str | None = None) -> str:
             run_cwd = confine_sandbox_cwd(Path(cwd) if cwd else workspace, policy)
         except SandboxWorkdirError as exc:
             raise RuntimeError(str(exc)) from exc
-        result = await run_under_backend(
-            build_request_for_git(args, run_cwd, action_kind, policy),
-            runtime=runtime,
-        )
-        output = _redact_git_output(result.stdout + result.stderr)
-        if result.returncode != 0:
-            raise RuntimeError(f"git {' '.join(args)} failed (exit {result.returncode}):\n{output}")
-        return output
+        request = build_request_for_git(args, run_cwd, action_kind, policy)
+        if added and os.name == "posix":
+            # The sandbox passes on only the variables it knows.
+            variables = [f"{name}={value}" for name, value in added.items()]
+            request = replace(request, argv=("env", *variables, *request.argv))
+        if listing:
+            request = replace(request, output_cap=_LISTING_BYTES)
+        try:
+            result = await run_under_backend(request, runtime=runtime)
+        except asyncio.CancelledError:
+            if confined:
+                await _to_the_end(asyncio.sleep(_SANDBOX_ENDS_SECONDS))
+            raise
+        if confined and result.timed_out:
+            await _to_the_end(asyncio.sleep(_SANDBOX_ENDS_SECONDS))
+        if not listing:
+            return result.returncode, (result.stdout + result.stderr).encode("utf-8", "replace")
+        if result.stdout_bytes is None:
+            raise refused("this sandbox does not pass on what git prints as it is")
+        if result.truncated_stdout:
+            raise refused(_TOO_LARGE)
+        return result.returncode, result.stdout_bytes
     proc = await asyncio.create_subprocess_exec(
         "git",
         *args,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
+        stderr=asyncio.subprocess.DEVNULL if listing else asyncio.subprocess.STDOUT,
         cwd=cwd,
+        env={**os.environ, **added} if confined else None,
+        start_new_session=confined and os.name == "posix",
     )
-    stdout, _ = await proc.communicate()
-    output = _redact_git_output(stdout.decode("utf-8", errors="replace"))
-    if proc.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)} failed (exit {proc.returncode}):\n{output}")
-    return output
+    listed = bytearray()
+    try:
+        while listing and proc.stdout and (chunk := await proc.stdout.read(1024 * 1024)):
+            listed += chunk
+            if len(listed) > _LISTING_BYTES:
+                raise refused(_TOO_LARGE)
+        stdout, _ = await proc.communicate()
+        return proc.returncode or 0, bytes(listed) + stdout
+    finally:
+        # Somebody else's repository can keep git busy when nobody waits any more.
+        if confined and proc.returncode is None:
+            await _to_the_end(_stop(proc))
+
+
+async def _stop(proc: asyncio.subprocess.Process) -> None:
+    """End a git that leads a process group of its own, and wait until it has."""
+    if os.name == "posix":
+        await terminate_process_group(proc, grace=1.0)
+    else:
+        # The git.exe on the PATH only starts the real one, which goes on without it.
+        from agentos.tools.builtin.shell import _terminate_exec_process_tree
+
+        await _terminate_exec_process_tree(proc)
 
 
 def build_request_for_git(args: tuple[str, ...], cwd: Path, action_kind: str, policy):
@@ -157,7 +627,10 @@ def build_request_for_git(args: tuple[str, ...], cwd: Path, action_kind: str, po
     record_payload=False,
 )
 async def git_status(workdir: str | None = None) -> str:
-    return await _run_git("status", "--short", "--branch", cwd=_effective_workdir(workdir))
+    cwd = _effective_workdir(workdir, "git_status")
+    async with _repository(cwd) as confined:
+        notes = confined.notes if confined else ()
+        return _with_notes(await _run_git("status", "--short", "--branch", cwd=cwd), notes)
 
 
 async def _diff_revision(cwd: str | None) -> str | None:
@@ -280,7 +753,17 @@ async def git_diff(
     base: str | None = None,
     stat: bool = False,
 ) -> str:
-    cwd = _effective_workdir(workdir)
+    cwd = _effective_workdir(workdir, "git_diff")
+    if path:
+        path = _pathspec("git_diff", path, cwd)
+    async with _repository(cwd) as confined:
+        notes = confined.notes if confined else ()
+        return _with_notes(await _diff(path, staged, base, stat, cwd), notes)
+
+
+async def _diff(
+    path: str | None, staged: bool, base: str | None, stat: bool, cwd: str | None
+) -> str:
     if base:
         # ``--merge-base`` diffs against the commit the branch forked from, so
         # work that landed on *base* afterwards does not show up as this
@@ -293,7 +776,6 @@ async def git_diff(
             args.append("--cached")
         args += ["--merge-base", base]
         if path:
-            _reject_foreign_git_path(path)
             args += ["--", path]
         return await _run_git(*args, cwd=cwd)
     # Bare ``git diff`` compares the working tree against the *index*, so every
@@ -317,7 +799,6 @@ async def git_diff(
     if revision is not None:
         args.append(revision)
     if path:
-        _reject_foreign_git_path(path)
         args += ["--", path]
     return await _run_git(*args, cwd=cwd)
 
@@ -361,7 +842,11 @@ async def git_commit(
     workdir: str | None = None,
     approval_id: str | None = None,
 ) -> str:
-    cwd = _effective_workdir(workdir)
+    cwd = _effective_workdir(workdir, "git_commit")
+    if files:
+        files = [_pathspec("git_commit", file_path, cwd) for file_path in files]
+    async with _repository(cwd, writes=True):
+        pass  # what is refused is refused before the question below
     # It writes the repository and runs its hooks: decided like a command.
     from agentos.tools.builtin.shell import command_permission
 
@@ -376,16 +861,10 @@ async def git_commit(
     refusal = await command_permission("git_commit", shown, workdir=cwd, approval_id=approval_id)
     if refusal is not None:
         return json.dumps(refusal)
-    # ``files`` omitted (None) means "stage everything"; an explicitly empty
-    # list means "stage nothing" and commit what the caller already staged.
-    # Collapsing the two with ``if files:`` swept untracked files the caller
-    # never named into the commit.
-    if files is None:
-        await _run_git("add", "-A", cwd=cwd)
-    elif files:
-        for file_path in files:
-            _reject_foreign_git_path(file_path)
-        await _run_git("add", "--", *files, cwd=cwd)
+    if filesystem._strict_read_roots():
+        # Looked at again: an answer to the question above may have taken minutes.
+        return await _commit_confined(message, files, cwd)
+    await _stage(files, cwd)
     return await _run_git("commit", "-m", message, cwd=cwd)
 
 
@@ -406,14 +885,15 @@ async def git_commit(
     record_payload=False,
 )
 async def git_log(count: int = 10, workdir: str | None = None) -> str:
-    cwd = _effective_workdir(workdir)
-    if await _diff_revision(cwd) is None:
-        await _run_git("rev-parse", "--git-dir", cwd=cwd)
-        return "No commits yet in repository."
-    return await _run_git(
-        "log",
-        f"--max-count={count}",
-        "--oneline",
-        "--decorate",
-        cwd=cwd,
-    )
+    cwd = _effective_workdir(workdir, "git_log")
+    async with _repository(cwd, tree=False):
+        if await _diff_revision(cwd) is None:
+            await _run_git("rev-parse", "--git-dir", cwd=cwd)
+            return "No commits yet in repository."
+        return await _run_git(
+            "log",
+            f"--max-count={count}",
+            "--oneline",
+            "--decorate",
+            cwd=cwd,
+        )

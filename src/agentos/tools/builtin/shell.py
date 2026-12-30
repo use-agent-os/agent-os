@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, cast
@@ -47,10 +47,12 @@ from agentos.permission_modes import (
     unread_program,
 )
 from agentos.redact import redact_terminal_output
-from agentos.sandbox.backend.bubblewrap import BubblewrapBackend, build_bwrap_argv
+from agentos.sandbox.backend.bubblewrap import BubblewrapBackend
 from agentos.sandbox.backend.noop import NoopBackend
+from agentos.sandbox.backend.noop import child_env as noop_child_env
 from agentos.sandbox.backend.seatbelt import (
     SeatbeltBackend,
+    _env_for_policy,
     build_seatbelt_argv,
     render_seatbelt_profile,
 )
@@ -182,6 +184,8 @@ class _BgSession:
     returncode: int | None = None
     collector_task: asyncio.Task[None] | None = None
     cleanup_callbacks: list[Callable[[], None]] = field(default_factory=list)
+    # How its sandbox ends it with everything in there, where it has a way of its own.
+    stop: Callable[[asyncio.subprocess.Process], Awaitable[None]] | None = None
     # Who started it (``_starter_standing``), the elevation it started at and
     # what its command was to the permission table: input to it later is held
     # to all three (``_input_refusal``).
@@ -208,6 +212,7 @@ class _BgSession:
 class _SpawnedBackgroundProcess:
     process: asyncio.subprocess.Process
     cleanup_callbacks: list[Callable[[], None]] = field(default_factory=list)
+    stop: Callable[[asyncio.subprocess.Process], Awaitable[None]] | None = None
 
 
 # Task-local flag: set inside _check_exec_approval when the user actually
@@ -1148,6 +1153,9 @@ async def _wait_bg_process(session: _BgSession, timeout: float) -> bool:
 async def _terminate_bg_session(session: _BgSession) -> None:
     if session.process.returncode is not None:
         return
+    if session.stop is not None:
+        await session.stop(session.process)
+        return
     _signal_bg_process(session, signal.SIGTERM)
     if await _wait_bg_process(session, _BACKGROUND_TERMINATE_TIMEOUT):
         return
@@ -1961,6 +1969,9 @@ async def background_process(
 
     started_at = _context_elevated_mode()
     elevated_bypass = _elevated_mode() in ("on", "bypass", "full")
+    # The same as for exec_command. The sandbox passes on what its policy names.
+    bg_env = build_subprocess_env()
+    _add_session_env(bg_env)
 
     runtime = get_runtime()
     if runtime is not None and runtime.effective.sandbox_enabled and not elevated_bypass:
@@ -1968,7 +1979,7 @@ async def background_process(
             action_kind="shell.background",
             argv=("background_process", command),
             cwd=Path(cwd) if cwd else None,
-            env=dict(os.environ),
+            env=bg_env,
         )
         if isinstance(decision, DenialResult):
             return json.dumps(decision.to_dict())
@@ -1979,7 +1990,7 @@ async def background_process(
                 cwd=request.cwd,
                 action_kind=request.action_kind,
                 policy=policy,
-                env=dict(os.environ),
+                env=bg_env,
             ),
         )
         session_id = str(uuid.uuid4())[:8]
@@ -1992,6 +2003,7 @@ async def background_process(
             agent_id=ctx.agent_id if ctx is not None else None,
             local_urls=_local_server_urls_from_command(command),
             cleanup_callbacks=spawned.cleanup_callbacks,
+            stop=spawned.stop,
             starter=_starter_standing(ctx),
             elevated=started_at,
             action=action,
@@ -2020,8 +2032,6 @@ async def background_process(
 
     session_id = str(uuid.uuid4())[:8]
 
-    bg_env = build_subprocess_env()
-    _add_session_env(bg_env)
     if os.name == "posix":
         proc = await asyncio.create_subprocess_shell(
             command,
@@ -2082,15 +2092,13 @@ async def _spawn_sandboxed_background_process(
 ) -> _SpawnedBackgroundProcess:
     backend = runtime.backend
     if isinstance(backend, BubblewrapBackend):
-        argv = build_bwrap_argv(request)
-        process = await asyncio.create_subprocess_exec(
-            *argv,
+        process = await backend.start(
+            request,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True,
         )
-        return _SpawnedBackgroundProcess(process=process)
+        return _SpawnedBackgroundProcess(process=process, stop=backend.stop)
     if isinstance(backend, NoopBackend):
         process = await asyncio.create_subprocess_exec(
             *request.argv,
@@ -2098,7 +2106,7 @@ async def _spawn_sandboxed_background_process(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             cwd=str(request.cwd),
-            env=request.env,
+            env=noop_child_env(request.policy),
             start_new_session=True,
         )
         return _SpawnedBackgroundProcess(process=process)
@@ -2136,7 +2144,7 @@ async def _spawn_sandboxed_background_process(
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 cwd=str(request.cwd),
-                env=request.env,
+                env=_env_for_policy(request.policy, request.env, tmp_dir=tmp_dir),
                 start_new_session=True,
             )
             return _SpawnedBackgroundProcess(process=process, cleanup_callbacks=[cleanup])

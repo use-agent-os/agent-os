@@ -1928,6 +1928,7 @@ class TurnRunner:
         # provider wiring site is a single ``None``/empty-dict check so the
         # disabled default path adds zero awaits/imports to the hot path.
         self._memory_provider_managers = memory_provider_managers
+        self._agents_without_external_memory: set[str] = set()
         self._diagnostics_state = diagnostics_state
         self._router_control_hold_store = RouterControlHoldStore()
         # TurnHook surface. The default trace hook reproduces the inline trace
@@ -3353,13 +3354,36 @@ class TurnRunner:
 
         Zero-cost when no provider is configured: the dict is None/empty on the
         disabled default path, so this returns ``None`` after a single lookup.
-        Falls back to the ``main`` agent's manager, mirroring how the other
-        per-agent memory tiers resolve.
+        No fallback to ``main``: an agent whose provider did not start has no
+        external memory, and is neither shown nor written into somebody else's.
         """
         managers = self._memory_provider_managers
         if not managers:
             return None
-        return managers.get(agent_id) or managers.get("main")
+        agent = normalize_agent_id(agent_id)
+        if agent not in managers and agent not in self._agents_without_external_memory:
+            self._agents_without_external_memory.add(agent)
+            log.warning(
+                "memory.no_external_store", agent_id=agent, hint="It gets one at the next start."
+            )
+        return managers.get(agent)
+
+    _STATELESS_PROMPT_MODES = frozenset({"stateless", "stateless_keep_project_rules"})
+
+    def _private_memory_allowed(
+        self, session_key: str | None, bootstrap_context_mode: str | None
+    ) -> bool:
+        """Whether the owner's private memory may be in this turn's prompt.
+
+        One rule for ``MEMORY.md``, ``USER.md``, the external provider's prompt
+        block and what it recalls: not in a conversation others can read, not
+        in a run or child session nobody is talking to, not in a stateless
+        prompt.
+        """
+        return (
+            bootstrap_context_mode not in self._STATELESS_PROMPT_MODES
+            and allows_private_memory_prompt_injection(session_key)
+        )
 
     async def _resolve_session_id_for_prefetch(self, session_key: str) -> str:
         """Best-effort provider recall scoping key. Empty string on any miss."""
@@ -3718,7 +3742,8 @@ class TurnRunner:
         return PreProviderIO(
             concurrent=concurrent,
             # Gated on provider presence so the disabled default adds only a
-            # dict lookup.
+            # dict lookup. Where private memory may not be shown the provider
+            # is not asked either: the question goes to it.
             recall=(
                 (
                     lambda: self._recall_block_for_turn(
@@ -3728,6 +3753,7 @@ class TurnRunner:
                     )
                 )
                 if self._provider_manager_for(agent_id) is not None
+                and self._private_memory_allowed(session_key, bootstrap_context_mode)
                 else None
             ),
             trading_context=lambda: self._trading_context_block(agent_id),
@@ -5582,13 +5608,8 @@ class TurnRunner:
                     report=list(visible_bootstrap_report),
                 )
         memory_source_dir = self._resolve_memory_source_dir(agent_id)
-        stateless_prompt = bootstrap_context_mode in {
-            "stateless",
-            "stateless_keep_project_rules",
-        }
-        private_memory_allowed = (
-            False if stateless_prompt else allows_private_memory_prompt_injection(session_key)
-        )
+        stateless_prompt = bootstrap_context_mode in self._STATELESS_PROMPT_MODES
+        private_memory_allowed = self._private_memory_allowed(session_key, bootstrap_context_mode)
 
         # Use frozen snapshot if available, otherwise read from disk
         snap_key = (agent_id, session_key) if session_key else None
