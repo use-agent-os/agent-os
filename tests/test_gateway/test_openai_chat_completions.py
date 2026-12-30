@@ -401,6 +401,49 @@ async def test_session_header_wins_and_names_a_session_this_api_keeps(
 
 
 @pytest.mark.parametrize(
+    "name",
+    [
+        "a:b",  # reads as another part of a key
+        "user:alice",  # not a key this gateway made
+        "user:" + "A" * 32,
+        "user:" + "0" * 32 + ":main",
+        "x:subagent:1",
+        "a/b",
+        "a b",
+        "caf\u00e9".encode().decode("latin-1"),
+    ],
+)
+async def test_a_session_name_has_a_plain_charset(gw: SimpleNamespace, name: str) -> None:
+    before = await _session_keys(gw.storage)
+    resp = await gw.client.post(
+        "/v1/chat/completions",
+        json=_body(),
+        headers={"x-agentos-session-key": f"agent:main:openai-{name}".encode("latin-1")},
+    )
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["error"]["code"] == "invalid_session_key"
+    assert gw.model.calls == []
+    assert await _session_keys(gw.storage) == before
+
+
+async def test_a_plain_name_and_the_echoed_user_key_are_accepted(gw: SimpleNamespace) -> None:
+    named = "agent:main:openai-My.editor_2-b"
+    ok = await gw.client.post(
+        "/v1/chat/completions", json=_body(), headers={"x-agentos-session-key": named}
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.headers["x-agentos-session-key"] == named
+
+    first = await gw.client.post("/v1/chat/completions", json=_body(user="alice"))
+    echoed = first.headers["x-agentos-session-key"]
+    again = await gw.client.post(
+        "/v1/chat/completions", json=_body(), headers={"x-agentos-session-key": echoed}
+    )
+    assert again.status_code == 200, again.text
+    assert again.headers["x-agentos-session-key"] == echoed
+
+
+@pytest.mark.parametrize(
     "key",
     [
         "agent:main:main",  # the operator's main chat
