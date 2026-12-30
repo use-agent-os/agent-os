@@ -346,11 +346,12 @@ Trading** pane has a *Test key* button (`trading.probe`).
   someone's authority stands behind: your approval of that order, your
   approval of the mandate or trigger that made it, the agent's guardrail
   policy (an agent order under the threshold and inside the cap), or your
-  own order. The last two rest on the engine's memory of the placement — the
-  guardrails' verdict for an agent order, the operator connection for a
-  manual one — never on the row: a row whose `initiator` no longer names who
-  placed it is not signed, whatever its seal says, and so is an order with
-  no record at all. An order in flight across a gateway restart loses that
+  own order. The last two rest on the engine's memory of the placement — who
+  placed it and, for an agent order, the guardrails' verdict — never on the
+  row. Your own order is checked to be yours when it is placed, not again at
+  the signature, so closing the window it came from does not stop it. A row
+  whose `initiator` no longer names who placed it is not signed, whatever
+  its seal says, and so is an order with no record at all. An order in flight across a gateway restart loses that
   record with the engine that placed it, and is not signed — it fails with
   `trading.no_signing_authority` (nothing in flight is signed silently
   across a restart); re-place it, or approve it, to run it. An order marked
