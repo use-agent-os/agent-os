@@ -110,6 +110,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   same group finished while the retry was starting, the parent was told the
   group was done without it. The group now waits until the retry has started or
   failed.
+- **A turn of a coding harness runs with the rights of whoever queued it.** A
+  later follow-up to the same harness session could change the permission mode
+  of a turn that was already waiting, and the other way round. Each queued turn
+  now keeps its own sender's, also after a restart. An unattended API turn sent
+  straight to a harness session follows `non_interactive_permissions`.
 - **A retry cancelled while it starts no longer locks its helper.** The attempt
   could stay marked as replaced with no retry behind it, and refused messages
   until a new retry or a restart.
