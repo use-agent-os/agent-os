@@ -37,6 +37,7 @@ from tests.test_tools.test_git_confinement import (
     _git,
     _repo,
     _with_attribute,
+    _write_over,
     posix_programs,
 )
 
@@ -680,25 +681,25 @@ def _place_head_link(repo: Path) -> None:
 def _place_elsewhere(repo: Path) -> None:
     _git(repo / "sub", "config", "core.worktree", (repo / "sub").as_posix())
     (repo / ".git" / "modules" / "sub").rename(repo / "kept")
-    (repo / "sub" / ".git").write_text("gitdir: ../kept\n")
+    _write_over(repo / "sub" / ".git", b"gitdir: ../kept\n")
 
 
 def _place_through_a_link(repo: Path) -> None:
     _place_elsewhere(repo)
     os.symlink(repo / "kept", repo / ".git" / "modules" / "sub")
-    (repo / "sub" / ".git").write_text("gitdir: ../.git/modules/sub\n")
+    _write_over(repo / "sub" / ".git", b"gitdir: ../.git/modules/sub\n")
 
 
 def _place_not_utf8(repo: Path) -> None:
     _place_elsewhere(repo)
     os.rename(repo / "kept", os.fsencode(repo) + b"/\xff")
-    (repo / "sub" / ".git").write_bytes(b"gitdir: ../\xff\n")
+    _write_over(repo / "sub" / ".git", b"gitdir: ../\xff\n")
 
 
 def _place_usual_not_utf8(repo: Path) -> None:
     place = os.fsencode(repo / ".git" / "modules") + b"/\xff"
     os.rename(repo / ".git" / "modules" / "sub", place)
-    (repo / "sub" / ".git").write_bytes(b"gitdir: ../.git/modules/\xff\n")
+    _write_over(repo / "sub" / ".git", b"gitdir: ../.git/modules/\xff\n")
 
 
 def _place_included(repo: Path) -> None:
@@ -749,7 +750,7 @@ async def test_a_submodule_git_finds_differently(
 async def test_a_submodule_kept_outside_is_not_read(ws: Path) -> None:
     other = _repo(ws.parent / "other", "OTHER-HISTORY")
     repo = _with_submodule(ws)
-    (repo / "sub" / ".git").write_text(f"gitdir: {(other / '.git').as_posix()}\n")
+    _write_over(repo / "sub" / ".git", f"gitdir: {(other / '.git').as_posix()}\n".encode())
     head = _git(other, "rev-parse", "HEAD")
     assert head in _git(repo, "diff")
     for tool in ("git_status", "git_diff", "git_commit"):

@@ -301,6 +301,11 @@ def _in_many_folders(repo: Path, name: str, data: bytes) -> None:
             first = path
 
 
+def _long_names(repo: Path) -> int:
+    """How many names of 4 KB the test writes: fewer for a system that ignores case."""
+    return 50 if (repo / ".GIT").exists() else 5_000
+
+
 FULL = 64 * 1024
 #: what a repository may hold -> how it is put there
 LONG: dict[str, Callable[[Path], None]] = {
@@ -323,7 +328,7 @@ LONG: dict[str, Callable[[Path], None]] = {
     ),
     "many settings": lambda r: _config(r, b"[a]\n" + b"b = c\n" * 400_000),
     "long names in the index": lambda r: _write_index(
-        r, [(f"{number}/" + "a/" * 2_000, 0o100644) for number in range(5_000)], "1" * 40
+        r, [(f"{number}/" + "a/" * 2_000, 0o100644) for number in range(_long_names(r))], "1" * 40
     ),
     "settings up to the limit": lambda r: _config(r, b"[a]\n" + b"b = c\n" * 49_000),
     "many names in the index": lambda r: _write_index(

@@ -84,6 +84,15 @@ def _repo(path: Path, subject: str = "first", text: str = "one") -> Path:
     return path
 
 
+def _write_over(dot_git: Path, data: bytes) -> None:
+    """A ``.git`` file git made, with *data* in it from now on.
+
+    Deleted first: git hides it on Windows, which opens no hidden file to write it anew.
+    """
+    dot_git.unlink()
+    dot_git.write_bytes(data)
+
+
 def _caller(ws: Path, *, confined: bool) -> Call:
     """A turn's tools: confined as a group chat or a scheduled job is, or the owner's own."""
     if confined:
