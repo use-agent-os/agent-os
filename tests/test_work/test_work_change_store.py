@@ -361,6 +361,24 @@ async def test_what_was_not_tried_before_starts_its_count_anew(desk: Desk) -> No
     assert (await desk.stands())[:2] == ("needs_you", "interrupted")
     await desk.say()
     assert await _tries(desk) == 0
+    # Neither for one that was written while the change was still being tried,
+    await desk.claim()
+    await desk.store.recover_interrupted(now_ms=42)
+    await desk.claim()
+    await desk.say()
+    assert await desk.store.fail_run("t1", 2 * MAX_TRIES + 2, "no_change", now_ms=43)
+    assert await _tries(desk) == 0
+    # nor for one that comes after a question beside it.
+    await desk.claim()
+    await desk.store.recover_interrupted(now_ms=44)
+    await desk.say(WHERE)
+    await desk.claim(may_change=None)
+    failed = 2 * MAX_TRIES + 4
+    await desk.store.fail_run("t1", failed, "run_failed", now_ms=45, changes_held=True)
+    assert (await desk.stands())[:2] == ("needs_you", "run_failed")
+    assert await _tries(desk) == 1
+    await desk.say()
+    assert await _tries(desk) == 0
 
 
 async def test_an_answer_with_no_change_beside_it_ends_the_count(desk: Desk) -> None:

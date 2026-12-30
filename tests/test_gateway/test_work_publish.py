@@ -1276,7 +1276,8 @@ async def test_a_last_look_that_cannot_be_made_keeps_neither_this_change_nor_the
     look = desk.service.publisher._look_back
 
     async def _odd(change: dict[str, Any]) -> None:
-        desk.service.publisher._look_back = look
+        if change["ticket_id"] != first:
+            return await look(change)
         if cause == "an error nobody expected":
             raise KeyError("odd")
         if cause == "a hold":

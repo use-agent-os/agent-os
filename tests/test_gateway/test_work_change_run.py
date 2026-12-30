@@ -837,18 +837,23 @@ async def test_a_second_note_beside_one_that_waits_goes_with_it(gateway: ChangeG
     assert shown["note"] == "the first note\n\nthe second note"
 
 
+@pytest.mark.parametrize("held", [True, False])
 async def test_a_hold_that_begins_while_an_answer_is_written_counts(
-    gateway: ChangeGateway,
+    gateway: ChangeGateway, held: bool
 ) -> None:
-    async def _held_and_down() -> None:
+    """Without one the change is next, and nobody is called for that."""
+
+    async def _down() -> None:
         await gateway.ask()
-        gateway.config.tools.deny = ["apply_patch"]
+        if held:
+            gateway.config.tools.deny = ["apply_patch"]
         raise RuntimeError("no model")
 
-    gateway.model.script = [_held_and_down]
+    gateway.model.script = [_down]
     await gateway.ask(WHERE)
-    await gateway.service.run_waiting()
-    assert await gateway.where() == ("needs_you", "run_failed")
+    await gateway.service._changes_ready()
+    await gateway.service.engine.run_next()
+    assert await gateway.where() == (("needs_you", "run_failed") if held else ("queued", None))
 
 
 async def test_an_answer_leaves_the_change_beside_it_to_a_run_of_its_own(
