@@ -173,7 +173,7 @@ export function CommandPalette({
               value={query}
               onValueChange={setQuery}
               placeholder={t('webPalette.placeholder')}
-              className="h-14 w-full border-b border-border bg-transparent pr-16 pl-11 text-[15px] outline-none placeholder:text-text-muted focus:border-ring"
+              className="h-14 w-full border-b border-border bg-transparent pr-16 pl-11 text-[0.9375rem] outline-none placeholder:text-text-muted focus:border-ring"
             />
             <Kbd className="absolute top-1/2 right-4 -translate-y-1/2 max-sm:hidden">
               {t('webPalette.keyEscape')}

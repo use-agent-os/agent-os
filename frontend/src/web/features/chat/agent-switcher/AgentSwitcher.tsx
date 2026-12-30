@@ -313,7 +313,7 @@ function Row({
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex items-baseline gap-2">
-          <span className="truncate text-[13.5px] font-medium">{agent.name}</span>
+          <span className="truncate text-[0.84375rem] font-medium">{agent.name}</span>
           {off ? (
             <span className="text-small text-text-muted">{t('webChat.switchOff')}</span>
           ) : null}
@@ -520,7 +520,7 @@ function SwitcherPanel({
           aria-describedby={hintId}
           autoComplete="off"
           spellCheck={false}
-          className="h-11 w-full border-b border-border bg-transparent pr-14 pl-10 text-[14px] outline-none placeholder:text-text-muted focus:border-ring max-md:text-base"
+          className="h-11 w-full border-b border-border bg-transparent pr-14 pl-10 text-[0.875rem] outline-none placeholder:text-text-muted focus:border-ring max-md:text-base"
         />
         <Kbd className="absolute top-1/2 right-3 -translate-y-1/2 max-sm:hidden">
           {formatCombo(AGENT_SWITCH_KEY)}
@@ -578,7 +578,7 @@ function SwitcherPanel({
             type="button"
             aria-disabled={write.disabled || undefined}
             aria-describedby={write.reason ? reasonId : undefined}
-            className="target flex min-h-8 flex-1 cursor-pointer items-center gap-2 rounded-[8px] px-2.5 text-[13.5px] hover:bg-surface-3 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent touch:min-h-11 [&_svg]:size-4 [&_svg]:text-text-muted"
+            className="target flex min-h-8 flex-1 cursor-pointer items-center gap-2 rounded-[8px] px-2.5 text-[0.84375rem] hover:bg-surface-3 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent touch:min-h-11 [&_svg]:size-4 [&_svg]:text-text-muted"
             onClick={() => {
               if (write.disabled) return
               close()
@@ -590,7 +590,7 @@ function SwitcherPanel({
           </button>
           <button
             type="button"
-            className="target flex min-h-8 cursor-pointer items-center gap-2 rounded-[8px] px-2.5 text-[13.5px] hover:bg-surface-3 touch:min-h-11 [&_svg]:size-4 [&_svg]:text-text-muted"
+            className="target flex min-h-8 cursor-pointer items-center gap-2 rounded-[8px] px-2.5 text-[0.84375rem] hover:bg-surface-3 touch:min-h-11 [&_svg]:size-4 [&_svg]:text-text-muted"
             onClick={() => {
               close()
               navigate('/settings/agents')
