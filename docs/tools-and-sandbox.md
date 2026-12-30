@@ -343,9 +343,15 @@ a mode, or work there in your own turn. When a folder of the repository has such
 a repository in it, `git_status`, `git_diff` and `git_commit` refuse for all of
 it, unless git ignores that folder and tracks nothing in it. The repository is
 looked over before every call, and one with more than 500,000 files, not
-counting what git ignores, is not used either. What git takes for a repository
-is checked once more in its answer, before you see it or a commit is made. With
-`sandbox = true` and `backend = "noop"` git is refused in such a turn altogether.
+counting what git ignores, is not used either. For `git_status`, `git_diff` and
+`git_commit` the same goes for more than 500,000 files and folders in a commit
+they compare with, for an index of more than 128 MB, and for one with too many
+files or folders with long paths. A diff with a `base` that has no commit in
+common with `HEAD` is not run. What git takes for a repository is checked once
+more in its answer, before you see it or a commit is made. On Linux each git in such a
+turn, and each filter or signing program it starts, may take 2 GB of memory, so
+compare a text file of 400 MB or more in your own turn. With `sandbox = true` and
+`backend = "noop"` git is refused in such a turn altogether.
 
 Files that `read_file` refuses in such a turn stay closed to git as well: your
 credentials, what AgentOS keeps for itself, and files with a name such as `.env`

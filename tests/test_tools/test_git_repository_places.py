@@ -1014,7 +1014,9 @@ async def test_in_the_sandbox(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None
     configure_runtime(SandboxSettings(sandbox=True, backend="noop"), workspace=ws)
 
     async def run(request: SandboxRequest, **_: object) -> SandboxResult:
-        assert request.argv[:3] == ("env", "GIT_NO_LAZY_FETCH=1", "git")
+        plain = request.argv[request.argv.index("env") :]
+        assert plain[:3] == ("env", "GIT_NO_LAZY_FETCH=1", "git")
+        assert request.argv == git_tools._with_limit(plain)
         done = subprocess.run(request.argv, cwd=request.cwd, capture_output=True)
         out = done.stdout.replace(os.fsencode(ws), b"/workspace")
         cap = request.output_cap or 500

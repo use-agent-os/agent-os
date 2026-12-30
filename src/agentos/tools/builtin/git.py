@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import shutil
+import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Mapping, Sequence
 from dataclasses import replace
@@ -35,7 +36,9 @@ from agentos.tools.confined_git import (
     HIDDEN,
     INDEX_LISTING,
     SUBCOMMAND_OPTIONS,
+    UNREADABLE_INDEX,
     UNREADABLE_SETTINGS,
+    UNREADABLE_TREE,
     ConfinedGit,
     Found,
     Repository,
@@ -44,6 +47,7 @@ from agentos.tools.confined_git import (
     confine,
     find,
     leaving_out,
+    list_tree,
     listing_for,
     names_in,
     refused,
@@ -134,18 +138,36 @@ _prepared: contextvars.ContextVar[ConfinedGit | None] = contextvars.ContextVar(
 )
 
 
-async def _read(*args: str, cwd: Path, env: Mapping[str, str] | None = None) -> bytes:
-    """What git prints for a check of a repository, or a refusal."""
-    returncode, out = await _exec_git(args, str(cwd), confined=True, listing=True, env=env)
+async def _read(
+    *args: str,
+    cwd: Path,
+    env: Mapping[str, str] | None = None,
+    most: int | None = None,
+    may_fail: bool = False,
+    keep: bool = True,
+) -> bytes:
+    """What git prints for a check of a repository, or a refusal.
+
+    *most* is how much that may be. With *may_fail* a git that fails before it
+    printed a word is one that has nothing to say. Without *keep* it may be no
+    more than the zero bytes that end each line.
+    """
+    returncode, out = await _exec_git(
+        args, str(cwd), confined=True, listing=True, env=env, most=most, keep=keep
+    )
+    if returncode == 127:  # what the shell, or env, says that starts it
+        raise SafeToolError("git blocked: there is no git on the PATH here.")
+    if returncode != 0 and may_fail:
+        if out:
+            raise refused(UNREADABLE_TREE)
+        return b""
     if returncode == 129 and "--show-scope" in args:
         raise SafeToolError(
             "git blocked: a turn confined to its workspace needs git 2.26 or newer here."
         )
     if returncode != 0:
         settings = "--show-scope" in args
-        raise refused(
-            UNREADABLE_SETTINGS if settings else "git cannot read the index of this repository"
-        )
+        raise refused(UNREADABLE_SETTINGS if settings else UNREADABLE_INDEX)
     return out
 
 
@@ -198,6 +220,26 @@ def _with_notes(output: str, notes: tuple[str, ...]) -> str:
     return output + "\n".join(notes)
 
 
+#: How a line begins in which git says so. What it shows of files begins otherwise.
+_OUT_OF_MEMORY = re.compile(
+    rb"^[^\s+-](?:\S*[ :]{0,3}(?:(?:in|de)flate\w{0,9}: o|O)ut of memory\b"
+    rb"|[^\s:]* ?: .*: Cannot allocate memory$)",
+    re.MULTILINE,
+)
+_IF_OUT_OF_MEMORY = " A very large file can be why: leave it out, or do this in your own turn."
+
+
+def _out_of_memory(command: str) -> str:
+    said = f"git {command} ran out of memory."
+    if command == "add":  # which only git_commit runs
+        said += " No commit was made."
+    if sys.platform == "linux":
+        said += (
+            f" In a turn confined to its workspace each git may take {_MEMORY_KB / 1024**2:g} GB."
+        )
+    return said + _IF_OUT_OF_MEMORY
+
+
 async def _run_git(*args: str, cwd: str | None = None) -> str:
     unmet = sandbox_requirement_unmet(current_tool_context.get())
     if unmet is not None:
@@ -212,6 +254,8 @@ async def _run_git(*args: str, cwd: str | None = None) -> str:
     else:
         returncode, out, left_out = await _run_confined(confined, args, cwd)
     output = _redact_git_output(out.decode("utf-8", errors="replace"))
+    if returncode != 0 and confined is not None and _OUT_OF_MEMORY.search(out):
+        raise SafeToolError(_out_of_memory(args[0]))
     if returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed (exit {returncode}):\n{output}")
     return _with_notes(output, (HIDDEN,) if left_out else ())
@@ -335,6 +379,8 @@ _LOCK_SECONDS = 2.0
 #: What ``git commit`` gets to end by itself. Stopped just while it moves the
 #: branch it leaves ``HEAD.lock``, and nobody can commit there any more.
 _COMMIT_SECONDS = 1.0
+#: How often git is asked which commit a repository is at, if it fails to say.
+_ASKED = 3
 #: The waits between the tries to rename the index, and in all no longer than
 #: git's own. On Windows that fails while another program has the index open.
 _RENAME_WAITS = (0.001, 0.01, 0.02, 0.04)
@@ -389,7 +435,7 @@ class _Index:
         # With its time, by which git knows what can have changed since.
         shutil.copystat(self._path, self.copy)
 
-    def put(self) -> None:
+    def put(self, made: str = "The commit is made, but") -> None:
         """The copy is the index from now on."""
         self._held = False
         with contextlib.suppress(OSError):
@@ -401,7 +447,7 @@ class _Index:
             except OSError as exc:
                 if wait is None:
                     raise SafeToolError(
-                        "The commit is made, but the index could not be written. index.lock in"
+                        f"{made} the index could not be written. index.lock in"
                         " the git directory is the new one: rename it to index."
                     ) from exc
                 time.sleep(wait)
@@ -429,21 +475,59 @@ async def _commit_confined(message: str, files: list[str] | None, cwd: str | Non
         async with _confined(found, writes=True, index=index.copy) as confined:
             repo = confined.repository
             left_out = await _stage_confined(confined, files, cwd)
+            # A commit takes the trees an index says it was made of, whatever its entries are.
+            as_tree = (*confined.top_options, "write-tree")
+            returncode, tree = await _exec_git(
+                as_tree, str(repo.top), writes=True, confined=True, listing=True, env=repo.env
+            )
+            if returncode == 0:  # else the commit fails too, and says why
+                await _require_small(confined, tree)
 
-            async def commit_made() -> tuple[int, bytes]:
-                return await _ask((), commit_question(repo), str(repo.top))
+            async def last_commit() -> bytes | None:
+                """The commit this is at, empty if there is none; ``None`` if git cannot say."""
+                for _ in range(_ASKED):
+                    with contextlib.suppress(OSError):  # there was no room to start it
+                        returncode, at = await _ask((), commit_question(repo), str(repo.top))
+                        # With 1 there is none, which cannot be so after there was one.
+                        if returncode == 0 or (returncode == 1 and not before):
+                            return at
+                return None
 
-            async def keep() -> None:
-                # Stopped after the commit was made: an older index would undo it.
-                if await commit_made() != before:
+            async def keep() -> bool | None:
+                """Whether the commit was made, if git can say, and its index put into place.
+
+                An older index would undo the commit. So it is also put there when git
+                cannot say: without a commit it has the changes staged, and nothing is lost.
+                """
+                at = await last_commit()
+                made = None if at is None else at != before
+                if made is None:
+                    index.put("Git cannot say whether the commit is made, and")
+                elif made:
                     index.put()
+                return made
 
-            before = await commit_made()
+            before: bytes | None = b""
+            before = await last_commit()
+            if before is None:
+                raise refused("git cannot say which commit this repository is at")
             try:
                 commit = _run_git("commit", "-m", message, cwd=cwd)
                 answer = await _given_time(commit, _COMMIT_SECONDS)
             except BaseException as exc:
-                await _to_the_end(keep())
+                made = await _to_the_end(keep())
+                if made is not False and isinstance(exc, Exception):
+                    what = "the commit is made, but git failed after that. Do not make it again."
+                    if made is None:
+                        what = (
+                            "git failed, and cannot say whether the commit was made. Look at the"
+                            " log first: if it is not there, its changes are staged."
+                        )
+                    if isinstance(exc, SafeToolError):
+                        what += f" {exc}".removesuffix(_IF_OUT_OF_MEMORY)
+                    raise SafeToolError(f"git_commit: {what}") from exc
+                if isinstance(exc, SafeToolError):
+                    raise SafeToolError(f"git_commit: no commit was made. {exc}") from exc
                 if left_out and isinstance(exc, RuntimeError):
                     staged = ("diff", "--cached", "--quiet")
                     said = await _ask(confined.top_options, staged, str(repo.top), repo.env)
@@ -498,9 +582,32 @@ async def _stage(files: list[str] | None, cwd: str | None, more: Sequence[str] =
 #: What is read of a listing. It goes to nobody, so the limit that keeps an
 #: answer short does not apply.
 _LISTING_BYTES = 256 * 1024 * 1024
-_TOO_LARGE = "the settings or the index of this repository are too large to be read"
+_TOO_LARGE = "the settings, the index or a commit of this repository are too large to be read"
 #: What the kernel is given to end what ran in a sandbox that was stopped.
 _SANDBOX_ENDS_SECONDS = 0.1
+
+
+#: What one git of a confined turn, or a program it starts, may take of memory in KB.
+#: git asks for 0.2 GB in an ordinary repository, however large, and for some
+#: five times the size of a text file to compare it.
+_MEMORY_KB = 2 * 1024 * 1024
+_STACK_KB = 8 * 1024
+
+
+def _with_limit(argv: tuple[str, ...]) -> tuple[str, ...]:
+    """*argv* with a limit on its memory, on Linux. Other systems have none that is set this way.
+
+    What a repository holds can be far larger in memory than on disk, and not
+    all of that can be counted before git runs. The limit is on data, not on the
+    address space, which the packs git maps would use up. git starts up to 20
+    threads, and the stack of each counts with all it may grow to, so that is
+    set to what is usual. Where the system allows less than one of the two, that
+    stays.
+    """
+    if sys.platform != "linux":
+        return argv
+    limits = f"ulimit -d {_MEMORY_KB} 2>/dev/null; ulimit -S -s {_STACK_KB} 2>/dev/null"
+    return ("sh", "-c", f'{limits}; exec "$@"', "sh", *argv)
 
 
 async def _exec_git(
@@ -511,15 +618,20 @@ async def _exec_git(
     confined: bool = False,
     listing: bool = False,
     env: Mapping[str, str] | None = None,
+    most: int | None = None,
+    keep: bool = True,
 ) -> tuple[int, bytes]:
     """Run git, in the sandbox when there is one: its exit code and its output.
 
     *listing* is for what the gateway reads itself: without git's messages,
-    whole, and byte for byte. *env* is added for a confined turn. Its git has
-    ended when this does, with what that started in its process group; a filter
-    of the owner's can leave a program behind in a session of its own.
+    whole, and byte for byte, and refused when it is longer than *most*. Without
+    *keep* no more than its zero bytes are kept, where it comes in pieces. *env*
+    is added for a confined turn. Its git has ended when this does, with what that
+    started in its process group; a filter of the owner's can leave a program
+    behind in a session of its own.
     """
     added = {**CONFINED_ENV, **(env or {})} if confined else {}
+    most = most or _LISTING_BYTES
     runtime = get_runtime()
     if runtime is not None and runtime.effective.sandbox_enabled:
         # The configured workspace is the mount; the repository directory is
@@ -547,9 +659,9 @@ async def _exec_git(
         if added and os.name == "posix":
             # The sandbox passes on only the variables it knows.
             variables = [f"{name}={value}" for name, value in added.items()]
-            request = replace(request, argv=("env", *variables, *request.argv))
+            request = replace(request, argv=_with_limit(("env", *variables, *request.argv)))
         if listing:
-            request = replace(request, output_cap=_LISTING_BYTES)
+            request = replace(request, output_cap=most)
         try:
             result = await run_under_backend(request, runtime=runtime)
         except asyncio.CancelledError:
@@ -565,20 +677,21 @@ async def _exec_git(
         if result.truncated_stdout:
             raise refused(_TOO_LARGE)
         return result.returncode, result.stdout_bytes
+    argv = ("git", *args)
     proc = await asyncio.create_subprocess_exec(
-        "git",
-        *args,
+        *(_with_limit(argv) if confined else argv),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL if listing else asyncio.subprocess.STDOUT,
         cwd=cwd,
         env={**os.environ, **added} if confined else None,
         start_new_session=confined and os.name == "posix",
     )
-    listed = bytearray()
+    listed, size = bytearray(), 0
     try:
         while listing and proc.stdout and (chunk := await proc.stdout.read(1024 * 1024)):
-            listed += chunk
-            if len(listed) > _LISTING_BYTES:
+            listed += chunk if keep else bytes(chunk.count(0))
+            size += len(chunk)
+            if size > most:
                 raise refused(_TOO_LARGE)
         stdout, _ = await proc.communicate()
         return proc.returncode or 0, bytes(listed) + stdout
@@ -761,6 +874,27 @@ async def git_diff(
         return _with_notes(await _diff(path, staged, base, stat, cwd), notes)
 
 
+async def _require_small_fork(base: str, cwd: str | None) -> None:
+    """Refuse in a confined turn when the commit *base* and ``HEAD`` have in common is too much.
+
+    ``HEAD`` was looked at already. Where git finds no such commit the diff does not
+    run: it takes some names for a commit that ``merge-base`` does not.
+    """
+    confined = _prepared.get()
+    if confined is not None:
+        returncode, fork = await _ask(confined.options, ("merge-base", base, "HEAD"), cwd)
+        if returncode != 0:
+            raise SafeToolError(
+                f"git_diff: {base!r} is no commit here, or has none in common with HEAD."
+            )
+        await _require_small(confined, fork)
+
+
+async def _require_small(confined: ConfinedGit, tree: bytes) -> None:
+    commit, top = tree.decode().strip(), confined.repository.top
+    await list_tree(confined.top_options, top, commit, _read, keep=False)
+
+
 async def _diff(
     path: str | None, staged: bool, base: str | None, stat: bool, cwd: str | None
 ) -> str:
@@ -769,6 +903,7 @@ async def _diff(
         # work that landed on *base* afterwards does not show up as this
         # branch's deletions the way a plain ``git diff <base>`` reports it.
         _validate_revision(base)
+        await _require_small_fork(base, cwd)
         args = ["diff"]
         if stat:
             args.append("--stat")

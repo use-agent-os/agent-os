@@ -32,6 +32,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   [`docs/http-api.md`](docs/http-api.md).
 
 ### Fixed
+- **Git in a confined turn: limits on the index and on memory.** `git_status`,
+  `git_diff` and `git_commit` now limit how large the index of a repository may be,
+  how much its names and their folders may come to, and how many files and folders
+  a commit may have. On Linux each git of such a turn may take 2 GB of memory at
+  most, and the answer says so when that was not enough. When git fails after a
+  commit was made, or cannot tell, the answer says so. `git_diff` with a `base`
+  that has no commit in common with `HEAD` says that.
 - **GitHub page: a requested change that waits for your setup needs you.** While
   changes are held for a reason only you can end, such as a missing
   `check_command`, the page said "Nothing needs you" and named the reason only in
