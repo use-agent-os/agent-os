@@ -117,6 +117,8 @@ async def test_v028_upgrades_a_database_with_rows(tmp_path: Path) -> None:
         V028,
         "V029__retire_projects",
         "V030__transcript_idempotency_key",
+        "V031__github_work",
+        "V032__github_changes",
     ]
     assert NEW_TABLES <= _tables(path)
     conn = sqlite3.connect(path)

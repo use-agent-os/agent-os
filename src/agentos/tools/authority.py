@@ -91,7 +91,7 @@ OWNER_DM_REQUESTER = "owner_dm"
 #: Denied to every API turn and to work derived from it (wakes/subagents).
 #: Keep this in the tools layer so authority restore can enforce current API
 #: restrictions without importing from gateway.
-API_DENIED_TOOLS = frozenset({"cron", "acp", "gateway"})
+API_DENIED_TOOLS = frozenset({"cron", "acp", "gateway", "node"})
 _OPERATOR_CALLER_VALUES: frozenset[str] = frozenset(
     {*(kind.value for kind in _OPERATOR_CALLERS), OWNER_DM_REQUESTER}
 )

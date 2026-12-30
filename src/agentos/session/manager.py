@@ -50,6 +50,7 @@ from agentos.session.runtime_state import (
 )
 from agentos.session.storage import SessionStorage
 from agentos.session.tokenizer import estimate_tokens
+from agentos.session.turn_write import TurnWriteToken
 from agentos.session_messaging import envelope as peer_envelope
 
 
@@ -962,9 +963,31 @@ class SessionManager:
         await self._storage.upsert_session(node)
         return node
 
-    async def update(self, session_key: str, **fields: Any) -> SessionNode:
-        """Merge fields into an existing session and persist."""
+    async def update(
+        self, session_key: str, *, expected_session_id: str | None = None, **fields: Any
+    ) -> SessionNode:
+        """Merge fields into an existing session and persist.
+
+        *expected_session_id*: the session the caller read the values from;
+        when the key holds another session by the time of the write (it was
+        reset meanwhile), nothing is written and
+        :class:`SessionChangedError` is raised instead of putting the old
+        session's values into the new one. The check is part of the write
+        itself, so a reset landing after the caller's read is still seen.
+        """
         session_key = canonicalize_session_key(session_key)
+        if expected_session_id is not None:
+            fields = self._normalize_name_field(fields)
+            fields["updated_at"] = _now_ms()
+            written = await self._storage.update_session_fields(
+                session_key, fields, expected_session_id=expected_session_id
+            )
+            if not written:
+                raise SessionChangedError(session_key)
+            node = await self._storage.get_session(session_key)
+            if node is None:  # deleted between the write and the read back
+                raise SessionChangedError(session_key)
+            return node
         node = await self._storage.get_session(session_key)
         if node is None:
             raise KeyError(f"Session not found: {session_key}")
@@ -1252,6 +1275,7 @@ class SessionManager:
         replaces_message_id: str | None = None,
         message_id: str | None = None,
         idempotency_key: str | None = None,
+        write_token: TurnWriteToken | None = None,
     ) -> TranscriptEntry:
         """Append a message to the session transcript and touch updated_at.
 
@@ -1268,6 +1292,12 @@ class SessionManager:
         earlier attempt committed), nothing is written and the session is not
         touched again. A turn names its reply row this way, so however often
         and from wherever the reply is persisted, it is stored at most once.
+
+        *write_token* is the writing turn's permission to store the row
+        (:mod:`agentos.session.turn_write`). The store checks it inside the
+        insert's transaction: once the turn gave up on this write, the append
+        raises ``TurnWriteRefusedError`` and stores nothing, however late it
+        reaches the store.
         """
         session_key = canonicalize_session_key(session_key)
         node = await self._storage.get_session(session_key)
@@ -1312,6 +1342,8 @@ class SessionManager:
             store_kwargs["replaces_message_id"] = replaces_message_id
         if message_id:
             store_kwargs["if_absent"] = True
+        if write_token is not None:
+            store_kwargs["write_token"] = write_token
         inserted = await self._storage.append_transcript_entry(entry, **store_kwargs)
         if message_id and inserted is False:
             # An earlier attempt with this identity already stored the row

@@ -164,7 +164,7 @@ ROOT_COMMANDS: dict[str, LazyCommand | None] = {
     "nodes": LazyCommand(
         "agentos.cli.nodes_cmd",
         "app",
-        "Inspect connected nodes and manage their command approvals.",
+        "Inspect connected nodes, manage their approvals and run their commands.",
     ),
     "onboard": LazyCommand(
         "agentos.cli.onboard_cmd",

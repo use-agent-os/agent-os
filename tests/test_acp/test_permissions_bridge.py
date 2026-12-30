@@ -43,6 +43,26 @@ async def test_approve_all_allows_once_and_never_widens(tmp_path) -> None:
     queue.close()
 
 
+async def test_a_turn_nobody_else_asked_for_does_not_name_the_last_turns_requester(
+    tmp_path,
+) -> None:
+    """The last turn's binding may still be there: a new message cut off its cleanup."""
+    bridge, queue = _bridge(tmp_path)
+    session = "agent:main:acp:0123abcd"
+    seen: set[str] = set()
+    for requested_by in (("researcher", "agent:researcher:subagent:aa"), None):
+        bridge.bind_session(
+            session, permission_mode="ask", interactive=True, requested_by=requested_by
+        )
+        asked = asyncio.create_task(bridge.decide(perm_request(session_key=session)))
+        row = await next_pending(queue, ACP_APPROVAL_NAMESPACE, seen=seen)
+        named = (row["params"].get("requested_by_agent"), row["params"].get("requested_by_session"))
+        assert named == (requested_by or (None, None))
+        queue.resolve(row["id"], True, resolved_by="operator")
+        await asked
+    queue.close()
+
+
 async def test_deny_all_rejects_without_queueing(tmp_path) -> None:
     bridge, queue = _bridge(tmp_path, permission_mode="deny-all")
     assert await bridge.decide(perm_request(tool_kind="read")) == "reject_once"

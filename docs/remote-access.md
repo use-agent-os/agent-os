@@ -357,6 +357,10 @@ reaches the gateway only from a paired device still learns why, and the
 socket then closes with code 1008 and the reason "paired devices failed their
 integrity check". A connection on the gateway's machine whose own proof is not
 the device (the desktop app) stays open and gets the alert like any console.
+The alert is broadcast once, when the gateway sees the mismatch. A console
+that connects later, while the file still fails the check, is sent the same
+alert once when it connects, so an owner who had no console open at that
+moment is still told. Consoles already connected do not hear it again.
 Settings › Paired devices, `devices.list` and `agentos devices list` keep
 showing the failed check after the alert. No unlock, handshake or call waits
 for a device's socket to finish closing. The file holds public keys and a MAC,
@@ -366,7 +370,9 @@ revoked devices is outside the seal: someone who can write the file on the
 gateway's machine can put back an older copy, as they could do anything else
 there.
 
-Revoking a device ends its connections and sessions at once. If the file
+Revoking a device ends its connections and sessions at once. The download
+links it was given stop working with it, and so they do when the file fails
+its integrity check or the device's token is rotated. If the file
 cannot be written, the device is out only until the gateway restarts, and the
 gateway says so instead of reporting a revocation that will not last.
 
@@ -582,13 +588,15 @@ A paired device's connection alone does not approve anything. For the calls
 that commit money or change who is trusted, the gateway wants the request
 itself signed by the device key: minting a pairing code, approving an order,
 approving, resuming or changing a DCA mandate, approving or resuming a trigger
-or a bracket, exporting a wallet key, and turning `[auth.devices] mode` back
-to `off`. Unsigned, these are refused with `device.signature_required`.
+or a bracket, exporting a wallet key, approving a change of the code
+(`work.change.approve`, for a later release), and turning `[auth.devices] mode`
+back to `off`. Unsigned, these are refused with `device.signature_required`.
 
 A paired browser is asked for more: every trading and wallet write, every
 change to settings, secrets, agents, skills, schedules, MCP servers and
-channels, every answer to a tool approval, and unlocking a chat (see
-[Chats from a browser](#chats-from-a-browser)). Reading, chatting, and the
+channels, every answer to a tool approval, unlocking a chat (see
+[Chats from a browser](#chats-from-a-browser)), and asking for another version
+of a change of the code (`work.change.revise`). Reading, chatting, and the
 safe direction (reject, pause, stop, lock the vault or a chat, revoke a
 device) need no signature.
 
@@ -702,7 +710,9 @@ term spelled two ways (`chainId` and `chain`, `to` and `recipients`) is
 refused, so the gateway never picks a wallet or reads a value the sheet did
 not show. A liquidity
 request names the position by its number (or, for a new one, the token's
-address, the fee tier, the deposit and the range as written, with what the
+address, the pool by its id when the request pins one (the deposit then
+goes into that pool or is refused; without it the sheet says the gateway
+picks the pool), the fee tier, the deposit and the range as written, with what the
 notation means; a fee tier is read as the gateway reads it, so `500` is
 shown as 0.05% and `100` as 0.01%, and a range left empty or a bare `above`
 or `below` is shown as the 20% it defaults to; a deposit into a position
@@ -1169,7 +1179,10 @@ The gateway reports `connectedAt` in Unix milliseconds and the node's
 self-reported `caps`, `commands` and `permissions`. Each collection accepts
 up to 64 names of up to 64 ASCII characters, starting with a letter or digit
 and continuing with letters, digits, dots, underscores or hyphens.
-These declarations grant no permissions. This inventory cannot run commands.
+These declarations grant no permissions. Listing and describing run nothing.
+Running a command is [`node.invoke`](#running-a-command-on-a-node), which
+checks the declaration again together with your approval and the gateway's
+policy.
 
 Each node also carries `deviceId` and `approval`. `deviceId` is the
 [paired device](#paired-devices) whose own key signed the node's connection,
@@ -1195,6 +1208,7 @@ agentos nodes approve NODE_ID
 agentos nodes approvals
 agentos nodes reject NODE_ID
 agentos nodes remove DEVICE_ID
+agentos nodes invoke NODE_ID COMMAND
 ```
 
 Repeat `--dangerous NAME` on `approve` for each dangerous command you intend
@@ -1203,10 +1217,9 @@ reviewing the declaration. The `--yes` flag alone never opts in to dangerous com
 
 ### Approving what a node declares
 
-An approval is a record. No node command can be run today, by you or by an
-agent, with or without an approval. The record is what running a node command
-will require once that exists, together with the node's own declaration and
-the gateway's policy.
+An approval is a record. It runs nothing. It is one of the three things
+[running a node command](#running-a-command-on-a-node) requires, together with
+the node's own declaration and the gateway's policy.
 
 | Method | Params | Effect |
 |---|---|---|
@@ -1215,7 +1228,7 @@ the gateway's policy.
 | `node.pair.list` | none | Returns `{approvals}`: every recorded decision by `deviceId`, for nodes online or not. |
 | `node.pair.remove` | `deviceId` | Forgets the decision for that device and returns `{removed}`. |
 
-- **Dangerous commands are named one by one.** `screen.capture`, `system.run`
+- **Dangerous commands are named one by one.** `clipboard.read`, `screen.capture`, `system.run`
   and `camera` with everything under it, in any letter case, are left out of
   an approval unless `dangerous` lists them exactly as the node declares them.
   A node that declares one you did not name stays `pending`.
@@ -1239,3 +1252,163 @@ the gateway's policy.
   the gateway approves nothing.
 - Revoking a paired device leaves its record in `node.pair.list` until you
   remove it. It applies to no other device.
+
+### Running a command on a node
+
+`node.invoke` runs one command on one connected node and returns what the node
+answered. Nothing connects as a node from the desktop app yet. This method is
+for you, on the Control surface, against a node client of your own. The agent
+has its own, narrower way in: [the `node` tool](#the-agents-node-tool).
+
+| Method | Caller | Params | Result |
+|---|---|---|---|
+| `node.invoke` | Operator | `id`, `command`, `params?`, `timeoutMs?` | `{id, command, ok, result?, error?, durationMs}` |
+| `node.invoke.result` | The node that was asked | `invokeId`, `ok`, `result?`, `error?` | `{accepted}` |
+
+The gateway sends the node the event `node.invoke.request` with
+`{invokeId, command, params, timeoutMs}` on the node's own connection. The node
+runs the command and calls `node.invoke.result` with the same `invokeId` on
+that connection. With `ok: false` it sends `error: {code, message}`.
+
+```sh
+agentos nodes invoke NODE_ID notify --params '{"title": "Build finished"}'
+agentos nodes invoke NODE_ID screen.capture --timeout 60
+agentos nodes --json invoke NODE_ID system.run --params '{"argv": ["uptime"]}' --yes
+```
+
+The CLI prints the node's answer and exits 1 when the node reported a failure.
+It asks before a dangerous command and shows the parameters for `system.run`.
+Use `agentos nodes approve NODE_ID --dangerous clipboard.read` to allow a
+local operator to read the clipboard. Earlier approvals may already include
+this command. Review them with `agentos nodes approvals`. `--yes` skips the question in a script.
+
+**The check.** Every call is checked when it is made. Each line below refuses
+by itself, and nothing a node says about itself can pass one of them.
+
+| Requirement | Refusal |
+|---|---|
+| You are the operator on the Control surface, not an agent's connection. | `node.operator_required` |
+| The node is connected. | `node.unavailable` |
+| A [paired device](#paired-devices)'s key signed the node's connection. | `node.identity_required` |
+| The vault has been unlocked, so approvals can be checked. | `node.pair.locked` |
+| The node declares the command now, spelled the same. | `node.invoke.not_declared` |
+| Your recorded approval for that device holds the command. | `node.invoke.not_approved` |
+| A permission the node reports for the command is granted, and was approved as granted. | `node.invoke.permission_not_granted` |
+| The gateway's policy allows the command. | `node.invoke.not_allowed` |
+| A dangerous command is asked for on the gateway's machine. | `node.invoke.local_operator_required` |
+
+- **A `pending` node still runs what you approved.** A command it declared
+  after your approval is refused until you approve again.
+- **A permission belongs to a command by its name.** A permission named as the
+  command, or as a dotted prefix of it (`camera` for `camera.snap`), has to be
+  reported as granted and has to be in the approval as granted.
+- **The policy is the same for every platform.** It allows `notify`,
+  `clipboard.read`, `clipboard.write`, `screen.capture`, `system.run` and
+  every `camera.NAME`, in lowercase as written here. The platform a node
+  reports about itself is not read. A command outside this list is refused
+  even when the node declares it and you approved it.
+- **Dangerous commands run from the gateway's machine.** `clipboard.read`, `screen.capture`,
+  `system.run` and `camera` commands take the desktop app that started the
+  gateway, or the operator file or a console proof used on that machine, as
+  approving does. A paired machine elsewhere and the gateway token from
+  another machine can run the other commands. A browser session has to sign
+  `node.invoke` like its other [signed requests](#signed-requests).
+
+**Limits.**
+
+| Limit | Value | Refusal |
+|---|---|---|
+| `timeoutMs` | 1 to 120000, default 30000 | `node.invoke.invalid` |
+| `params` as JSON | 64 KiB | `node.invoke.params_too_large` |
+| The node's `result` as JSON | 4 MiB | `node.invoke.result_too_large` |
+| Commands waiting for an answer | 3 per calling connection, 4 per node, 32 on the gateway | `node.invoke.capacity` |
+
+A `command` that is not a valid name, or `params` that is not an object, is
+refused with `node.invoke.invalid`.
+
+**How a command ends.** A command that is waiting ends once, with the first of
+these.
+
+| Event | Outcome |
+|---|---|
+| The node answers with `ok: true`. | `node.invoke` returns `ok: true` and `result`. |
+| The node answers with `ok: false`. | `node.invoke` returns `ok: false` and the node's `error`. This is the node's own report, not a gateway error code. |
+| The node's answer is malformed or too large. | `node.invoke.result_invalid` or `node.invoke.result_too_large`. The answer is dropped. |
+| The node does not answer in time. | `node.invoke.timeout` |
+| The node disconnects or its device is revoked. | `node.invoke.node_unavailable` |
+| You reject the node, remove its approval or approve it again without the command. | `node.invoke.approval_changed` |
+| The gateway stops. | `node.invoke.gateway_unavailable` |
+
+After a timeout, a disconnect or a changed approval the gateway cannot tell
+whether the node ran the command. A later answer is refused. The gateway
+does not cancel the command on the node when the operator disconnects or
+the wait times out. Check the outcome before trying again.
+
+- **Only the node that was asked can answer.** `node.invoke.result` is accepted
+  from the connection the request went to, once. Any other `invokeId` or
+  connection gets `node.invoke.unknown`.
+- **The answer is untrusted.** The gateway bounds `result` and `error` and
+  passes them on without reading them. Treat them as data from another machine.
+- **The log holds no payload.** Each call writes one `node.invoke` line with the
+  node, the device, the command, the outcome and the duration. `params` and the
+  answer are never logged.
+
+### The agent's node tool
+
+The agent has a `node` tool. It is off until you turn it on in `agentos.toml`:
+
+```toml
+[tools.node]
+enabled = true   # default false
+```
+
+For the `coding`, `messaging` or `minimal` profile, add `node` to `tools.allow`.
+Apply changes with `agentos config reload` without restarting the gateway.
+
+| Action | Arguments | Result |
+|---|---|---|
+| `list` | none | Each node's `id`, the declared commands the tool supports, their `runnable` status and any refusal reason, plus a count of `other_commands`. Up to 32 nodes and 16,000 characters. |
+| `invoke` | `node`, `command`, `params?`, `timeout_ms?` | `{action, node, command, ok, duration_ms, result or error, note}` |
+
+`invoke` goes through the same check as `node.invoke`. The node has to declare
+the command, your approval has to hold it and the gateway's policy has to allow
+it. The tool is narrower than the method in these ways, and each one refuses by
+itself.
+
+- **Only a turn you typed yourself gets it.** That is a turn from the desktop
+  app, the console or the CLI on a connection that proved the operator. A
+  subagent, a scheduled job, a channel message (your own direct message
+  included), an OpenAI-compatible API turn, `POST /api/v1/tools/invoke`, an
+  agent's connection and a turn queued on your session by anything else do not
+  see the tool. A call from one is refused. A browser console that holds only
+  the gateway token is refused too. So is a turn that another message joined
+  or followed while it ran: send the request again by itself.
+- **Dangerous commands are never run.** `clipboard.read`, `screen.capture`, `system.run` and
+  `camera` commands are refused under every permission mode. Run one yourself
+  with `agentos nodes invoke` on the gateway's machine.
+- **It runs only `notify` and `clipboard.write`.**
+  A command the gateway's policy gains later is not added
+  to the tool.
+- **Your [permission mode](approvals-and-permissions.md) decides.** The tool
+  cannot ask you, so it refuses what your mode would ask about first.
+
+| Mode | `notify`, `clipboard.write` |
+|---|---|
+| Ask | Refused |
+| Auto | Runs |
+| Bypass | Runs |
+
+A turn with no mode (a sandboxed console) runs nothing.
+
+- **The answer is untrusted.** `result` and `error` come back as JSON text
+  inside an `<untrusted source='node:ID/COMMAND'>` envelope, cut at 16000
+  characters. A cut answer has `truncated: true` and `result_chars`.
+- **A refusal names its reason** with the code of the table above, such as
+  `node.invoke.not_approved`. The tool tells the agent what you have to do and
+  offers no other way to run the command.
+- **The log holds no payload.** A refusal writes one `node_tool.refused` line
+  with the reason only.
+- **The switch is yours.** `tools.node.enabled` is an owner-only setting. It
+  can be turned on only in `agentos.toml`, never by a config RPC. A file edit
+  is [held](configuration.md#editing-the-file-while-the-gateway-runs) until you apply it with
+  `agentos config reload`.

@@ -24,7 +24,11 @@ from test_turn_recovery import _Env, _interrupted_session
 from agentos.gateway.peer_replies import PeerReplies, build_peer_replies
 from agentos.gateway.peer_requeue import REQUEUED_AS_KEY
 from agentos.gateway.routing import build_web_route_envelope
-from agentos.gateway.task_runtime import DEFERRED_USER_TEXT_KEY, PEER_MESSAGE_TEXT_KEY
+from agentos.gateway.task_runtime import (
+    DEFERRED_USER_TEXT_KEY,
+    HARNESS_BINDING_KEY,
+    PEER_MESSAGE_TEXT_KEY,
+)
 from agentos.session.models import AgentTaskRecord, AgentTaskStatus
 from agentos.session_messaging import envelope as peer_envelope
 from agentos.session_messaging import service
@@ -171,6 +175,41 @@ async def test_a_requeued_message_runs_with_the_ceiling_it_was_sent_under(
 
     [turn] = _turns(env, ASKED)
     assert turn["allowed_tools"] is not None and turn["allowed_tools"] <= {"read"}
+
+
+async def test_a_requeued_message_to_a_harness_keeps_who_sent_it(env: _Env) -> None:
+    """The harness session's row may name another sender by the time the gateway is back."""
+    binding = {
+        "sender_agent": "coordinator",
+        "attended": True,
+        "requested_by": ["coordinator", "k"],
+    }
+    await _two_sessions(env)
+    peers = _peers(env)
+    await _busy(env)
+    assert env.runtime is not None
+    sent = await service.queue_turn(
+        env.runtime,
+        ASKED,
+        "carry on",
+        envelope=service.new_envelope(
+            service.Sender(session_key=ASKER, agent_id="main"),
+            target_session_key=ASKED,
+            target_session_id=None,
+            source_tool="sessions_send",
+        ),
+        authority=ToolAuthority(caller_kind="channel", restricted=True),
+        harness_binding=binding,
+    )
+
+    peers = await _restart(env)
+    await peers.recover()
+    await _until(lambda: _turns(env, ASKED))
+
+    assert env.storage is not None
+    old = await env.storage.get_agent_task(sent.task_id)
+    replacement = await env.storage.get_agent_task(old.details[REQUEUED_AS_KEY])
+    assert replacement.details[HARNESS_BINDING_KEY] == binding
 
 
 async def test_a_requeued_message_is_not_queued_again_on_a_later_boot(

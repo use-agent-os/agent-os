@@ -335,7 +335,7 @@ name floor holds even if a flag changes: shell, terminal and code execution,
 file writes, deletes and moves (including `memory`, memory and skill writes,
 document creation, `publish_artifact`, `env_set`, `http_request`),
 session renames, `sessions_spawn`, `sessions_send`, `subagents`, `acp`,
-`message`, `cron` and scheduler tools, `gateway`, `browser`,
+`message`, `cron` and scheduler tools, `gateway`, `node`, `browser`,
 `router_control`, the paid media generators (`image_generate`, `tts`,
 `music_generate`, `song_generate`, `voice_clone`, `voice_convert`,
 `dubbing_*`), and any `trade*`/`trading*` tool. Lift a single tool with
@@ -506,8 +506,7 @@ earlier messages folded into one user turn as a transcript block. `system`
 and `developer` messages become an instruction block at the top of this
 turn's user message, for this turn only: they are never written to the
 agent's configuration. Message content is text (a string, or `text` parts);
-other part types (images, audio) and a conversation ending in `tool`
-results are `400`. Requests on one session run one after another, like any
+other part types (images, audio) are `400`. Requests on one session run one after another, like any
 other message to that session.
 
 **What the turn may do.** A turn started here is never the operator's,
@@ -532,10 +531,13 @@ the API's route too, unattended, and also records `api` as who asked.
   and the other session tools reach only the turn's own session and the
   sessions it spawned, whatever `[session_access]` says — never the
   operator's chats, an owner DM, a channel or another agent's sessions.
+  `session_search` and the transcript hits of
+  `memory_search(source="sessions")` (or `"all"`) are held to the same
+  sessions.
 - **Subagents** of another agent only where the agent's own
   `subagents.allow_agents` names it; every subagent keeps the same ceiling.
-- **No cron jobs, ACP harnesses, or gateway control.** The `cron`, `acp`, and
-  `gateway` tools are not offered, and `sessions_spawn(runtime="acp")` is
+- **No cron jobs, ACP harnesses, gateway control or node commands.** The
+  `cron`, `acp`, `gateway` and `node` tools are not offered, and `sessions_spawn(runtime="acp")` is
   refused, whatever `[acp]` says. A cron job would run later outside these
   limits (in the operator's main session, delivering to the operator's
   channels), a harness runs on the host with its own shell and file tools, and
@@ -563,10 +565,46 @@ process runs), and a process an agent detached so it outlives its command
 token is then the only line, which is why it must not sit where an agent can
 read it.
 
+**Client functions.** Supply `tools` to replace the agent's local tools for
+one request. The client decides whether to execute each call. Validate the
+name and arguments first, even for a function with the same name as a local tool.
+
+```json
+{
+  "model": "agentos",
+  "messages": [{"role": "user", "content": "Look up order 42."}],
+  "tools": [{"type": "function", "function": {
+    "name": "lookup_order",
+    "parameters": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}
+  }}],
+  "tool_choice": "required"
+}
+```
+
+Up to 128 unique functions are accepted. A function's `description`,
+`parameters` and `strict` may be omitted or set to `null`. The object schema supports
+`properties`, `required`, `additionalProperties`, `title`, `description`, `$schema`,
+`$defs` and `$ref`. An empty list with no choice or `auto` keeps the agent's
+own tools. Set `parallel_tool_calls` to `false` to allow at most one call.
+Malformed arguments or extra calls in single-call mode fail the turn.
+Choose `auto` (default),
+`none` (no tools), `required` (at least one call), or a single function
+with `{"type":"function","function":{"name":"lookup_order"}}`. A provider
+that ignores a required choice fails the turn.
+
+A call ends the reply with `finish_reason` set to `tool_calls`. CLI providers
+close the process for that turn without waiting for a result. Append the
+returned assistant message and one `{"role":"tool","tool_call_id":"<id>","content":"..."}`
+per call to the next request. Results enter the user message as caller-supplied
+text. Resend `tools` to allow more calls. Legacy `functions` and `function_call`
+use a single call and a `function` reply with the matching `name`.
+
 **Streaming.** Set `stream` to `true` to receive server-sent events
 (`text/event-stream`). Each `data:` frame carries a `chat.completion.chunk`.
 The first sets the assistant role, then `delta.content` carries display text.
-A successful turn ends with `finish_reason` set to `stop`. To receive usage
+A text answer ends with `finish_reason` set to `stop`. Completed calls arrive
+in an indexed `delta.tool_calls` array before the `tool_calls` finish chunk
+(or `delta.function_call` and `function_call` for legacy requests). To receive usage
 in a final chunk with empty `choices`, set `stream_options.include_usage`
 to `true`. The stream ends with `data: [DONE]`. Validation and admission
 errors use HTTP status codes. Once streaming starts, a failed turn sends an
@@ -587,7 +625,7 @@ with credentials and local paths removed from `message`:
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
-| `400` | `unsupported_parameter` | `n > 1`, JSON `response_format`, `tools`, `tool_choice`, `logprobs` (above). |
+| `400` | `unsupported_parameter` | A parameter this API cannot honour (`n > 1`, JSON `response_format`, `logprobs`, …) or one of the wrong type (*Parameters* below). |
 | `400` | `invalid_session_key`, `unsupported_content`, … | A bad body, header or message. |
 | `401` | — | Missing or wrong token (the gateway's own `{"error", "code"}` body). |
 | `403` | `agent_caller` | The caller is an agent (above). |
@@ -601,18 +639,37 @@ with credentials and local paths removed from `message`:
 
 **Parameters.** Parameters that change what the answer *is* are refused
 with `400` (`code: "unsupported_parameter"`, `param` naming it), so a client
-never takes one free-text answer for what it asked: `n` other than the
-number 1 (`true` included), a
-`response_format` other than `{"type": "text"}` (JSON mode and JSON
-schema), non-empty `tools` or `functions`, `tool_choice` or the legacy
-`function_call` other than `"none"`/`"auto"` (each checked on its own), and `logprobs` / `top_logprobs`. Parameters that only tune
-sampling or length — `temperature`, `top_p`, `max_tokens`,
-`max_completion_tokens`, `stop`, the penalties, `seed`, `metadata` and the
-like — are accepted and ignored: OpenAI clients send many of them by
-default, refusing them would break those clients, and the agent's own model
-settings decide. The answer is whatever the agent's turn ended with; a
-provider error the turn recovered from (a fallback model answered) does not
-make it fail.
+never takes one free-text answer for what it asked. A parameter in the table
+below with a value of the wrong type is a `400` naming it too, even one that
+is otherwise ignored: `"stream": "false"` is a string, not a boolean, and is not guessed at.
+`null` is the same as leaving the parameter out.
+
+| Parameter | What happens |
+| --- | --- |
+| `model`, `messages`, `user`, `stream`, `stream_options`, `tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `function_call` | Used, as described above. `stream_options` needs `stream: true`. Unsupported function options are refused. |
+| `n` | Only the number `1` (`true` is refused). |
+| `response_format` | Only `{"type": "text"}`; JSON mode and JSON schema are refused. |
+| `logprobs`, `top_logprobs` | Only `false` and `0`. |
+| `modalities`, `audio` | Only `modalities: ["text"]`; audio output is refused. |
+| `web_search_options` | Refused: the agent searches with its own tools when it decides to. |
+| `temperature`, `top_p`, `presence_penalty`, `frequency_penalty` | Ignored; must be a number. |
+| `max_tokens`, `max_completion_tokens`, `seed` | Ignored; must be an integer. |
+| `stop` | Ignored; must be a string or a list of strings. |
+| `logit_bias`, `metadata`, `prediction` | Ignored; must be an object. |
+| `store` | Ignored; must be a boolean. |
+| `reasoning_effort`, `verbosity`, `service_tier`, `prompt_cache_key`, `prompt_cache_retention`, `safety_identifier` | Ignored; must be a string. |
+| Anything else | Ignored, whatever its value. |
+
+The ignored ones tune sampling, length, cost or bookkeeping: OpenAI clients
+send many of them by default, refusing them would break those clients, and the
+agent's own model settings decide. So an answer can be longer than
+`max_tokens` and can contain a `stop` sequence. Only the type is checked, not
+the range. A name not in the table is ignored rather than refused because
+clients and proxies add fields of their own (`top_k`, `chat_id`, …); check the
+spelling when a parameter seems to have no effect.
+
+The answer is whatever the agent's turn ended with; a provider error the turn
+recovered from (a fallback model answered) does not make it fail.
 
 **Browsers.** CORS follows the gateway's origin policy and is not widened for
 these routes: a browser-based client on another origin is refused until you
@@ -621,8 +678,7 @@ public_origin`). Server-side clients send no `Origin` and are unaffected.
 
 **Not covered** (yet):
 
-- Client-side function tools and `tool_choice` (the agent runs its own
-  tools), several choices (`n`), JSON mode, log-probabilities, and choosing
+- Several choices (`n`), JSON mode, log-probabilities, and choosing
   sampling settings per request.
 - A separate, scoped API key for these endpoints (for example
   `[gateway.http] api_keys`, stored hashed, good for chat completions only),
@@ -823,6 +879,23 @@ runs it stops are the ones active when it started. A second `sessions.abort` /
 still waiting, does not queue behind it: it starts at once, cancels the turn
 without waiting out `turn_cancel_grace_seconds`, and both answer with the
 stopped run ids. Requests sent after the stops still wait for both.
+
+A stop that lands while the gateway is storing the turn's reply waits for
+that write for up to five seconds (not at all after a second stop), and then
+goes by what the store holds:
+
+- The store has committed the reply, or has begun to: the reply stays in
+  history and its usage is added to the session totals, even when the rest of
+  the write finishes later. A run whose whole reply was produced ends
+  `succeeded` / `completed`. The session's next turn starts once that write
+  is over.
+- Otherwise the reply is not kept, and its write is refused for good: it
+  cannot appear in history later, behind a newer turn. The run ends
+  `cancelled` with `error_class: "reply_not_saved"`. `task.cancelled` says so
+  in `terminal_message`, and the run's `session.event.done` (`state:
+  "aborted"`), when the gateway is the one to publish it, carries `code:
+  "reply_not_saved"` and `terminal_message`, so a client that streamed the
+  reply knows it will not be there after a reload.
 
 A session's `stream_seq` keeps counting for as long as the session exists (a
 follow-up turn on a finished child continues it); it restarts only with the
@@ -1220,6 +1293,60 @@ Control connections get one `tasks.changed {reasons}` per burst (250 ms):
 nothing else (no session, task, agent or tool name). A connection that
 presented an agent token is not sent it. Clients read `tasks.active` again;
 `tool` alone changes only the live rows.
+
+### GitHub work (`work.*`, `work.changed`)
+
+What [GitHub work](github-work.md) read, decided and answered. Control
+connections only (not over HTTP), including a paired device and a browser's
+passkey session. Times are epoch milliseconds.
+
+| Method | Params | Answer |
+| --- | --- | --- |
+| `work.status` | none | `{state, reason, repo, agentId, acceptMode, accountLogin, lastOkAt, lastError, failures, nextPollAt, change}`. `state` is `off`, `blocked` (see `reason`), `held` (safe mode), `failing` or `ready`. `change` is `{state, reason}` for changes of the code: `off`, `blocked` or `ready`. In this release never `ready`: with `[work.change] enabled = true` it is `blocked`, `not_available`. |
+| `work.tickets` | `limit` (1 to 100, default 50), `cursor`, `stage` | `{tickets, nextCursor}`, newest first. `stage` keeps one stage (`queued`, `running`, `replying`, `answered`, `needs_you`, `stopped`; anything else is `INVALID_PARAMS`), and a cursor belongs to the `stage` it was read with. A ticket is `{ticketId, repo, number, isPull, title, url, stage, stageReason, openedBy, agentId, sessionKey, attempt, replyUrl, change, createdAt, updatedAt, endedAt}`. `sessionKey` is the session of the latest run, `null` before the first. `change` is `{attempt, state}` of the latest change of the code, `null` without one. |
+| `work.events` | `limit`, `cursor`, `ticketId` | `{events, nextCursor}`: comments that were decided, newest first, each with its `decision` and `reason`. |
+| `work.stop` | `ticketId` | `{ticket, stopped}`. `stopped` is `false` when the ticket had ended before. |
+
+The three reads refuse a connection the gateway recognises as an agent's
+(`work.operator_required`). `work.stop` also refuses one that proves nothing
+(`unbound`): only the owner stops a ticket. When something changes, Control
+connections get one `work.changed {reasons}` per burst (250 ms), except those
+opened with an agent's token: `reasons` is a sorted subset of `source`,
+`events`, `tickets` and `changes`, and nothing else. `source` stands for
+`work.status`, `changes` for `work.change.get`. A
+read that finds nothing sends none, so `lastOkAt` and `nextPollAt` move on
+without one; nor does a `[work]` that is switched on while it is off, because
+nothing of it runs before the restart.
+
+#### Changes of the code (`work.change.*`)
+
+For a later release: **nothing makes a change yet**, so in this one there is
+none to read, and the two methods that would start something answer
+`work.change_held`. They are Control connections' only, like the others.
+
+| Method | Params | Answer |
+| --- | --- | --- |
+| `work.change.get` | `ticketId`, `attempt` (default: the latest) | `{change}`, `null` when the ticket has none. `change` has its `state` (`writing`, `ready`, `approved`, `published`, `discarded`, `superseded`, `failed`), the commits, the texts that would become public, `files`, `checks` and, while it is `ready`, the `approvalDigest`. `pushedAt` is when its commit became public in the agent account's fork; it stays set whatever becomes of the change. While it is `null` and `approvedAt` (the last approval) is set, the commit may be public already; without either, nothing of it is. `pull` is the draft pull request: the one a new version goes into, the one it was published as, or one that was found after the version was over, which may be closed by then. While it is `null` and `approvedAt` is set, a draft may be open on GitHub all the same. |
+| `work.change.diff` | `ticketId`, `attempt`, `path` (one of `files`) | `{path, oldPath, text, totalBytes}`: the changed lines of one file, never cut. A byte that is not UTF-8 is shown as `⟦FF⟧`, with its own value. |
+| `work.change.approve` | `ticketId`, `attempt`, `commit`, `approvalDigest` | `{change, ticket, approved}`. Fits exactly the change that was read: if a text, the commit or the check result differs, it is refused. The gateway publishes it afterwards, by itself: `state` becomes `published`, or `ready` again with the reason in `stateReason` when it cannot be. |
+| `work.change.revise` | `ticketId`, `attempt`, `note` (1 to 4,000 characters) | `{ticket}`. Asks for another version of the ticket's latest change, while the ticket waits: one that is `ready` or `failed`, or `superseded` by a request that came to nothing. |
+| `work.change.discard` | `ticketId`, `attempt` | `{change, ticket, discarded}`. Nothing more of the change is published; a commit that was pushed stays in the fork. |
+
+`approved` and `discarded` are `false` when that was decided before. The two
+reads refuse an agent's connection. The three decisions also refuse one that
+proves nothing, a paired device signs `approve`, and a browser's passkey session
+signs `approve` and `revise`. Errors: `work.not_found`,
+`work.operator_required`, `work.change_terms_changed`, `work.change_not_ready`
+(`details.state`) and, from `approve` and `revise`, `work.change_held`
+(`details.reason`: a reason of `work.status`, or `repository_changed` when the
+config names another repository than the ticket's). `work.change.diff` answers
+`UNAVAILABLE` when the lines of a file that is part of the change cannot be read.
+With `details.reason` `not_kept` they never will be again: the lines of a version
+that was discarded or replaced are kept for 30 days from that moment. They go only
+once GitHub has dated a comment after that too, so a gateway whose clock is ahead
+deletes nothing by itself. These are never deleted: a version that was approved
+once, also when no push of it is on record, because it may be public, and one the
+next version of an open ticket starts from.
 
 ### Environment variables (`env.*`)
 

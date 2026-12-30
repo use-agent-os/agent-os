@@ -147,7 +147,19 @@ order JSON (`_order_dict`) carries `plan` (= `LpPlan`, plus `wallet`,
 `positionManager`, `status`, `burn`, `value`, `actions`, `rangeSpec`,
 `rangeDefaulted`, `warnings`), `provider: "uniswap_v4"`. `trading.lp.add`
 accepts `token` | `target` | `poolId`, and `token` may be omitted with
-`toPosition`. Approval/rejection/wait stay on the existing owner-only
+`toPosition`. A `poolId` (`0x` and 64 hex digits) beside `token` or `target`
+pins the pool: the position is laid out around that token and minted in
+exactly that pool, and the request is refused (no order is made) when the
+id is not a live pool of the token (`trading.lp.pool_key_unknown`,
+`trading.lp.not_found`), or does not agree with a `quote` or `feePct` named
+beside it (`trading.invalid`); nothing is ranked. With `toPosition` the id
+must be the position's pool. Alone, `poolId` is another name for the target.
+A request signed by a paired browser may pin its pool only that way: the id
+whole, beside the token's address (or `toPosition`); anything else in
+`poolId` is refused with `trading.signed_params_ambiguous`. The web console's
+**New position** form reads the pool with `trading.lp.pool`, shows it, and sends
+its `poolId` and paired token (`quote`) beside `token`.
+Approval/rejection/wait stay on the existing owner-only
 `trading.orders.approve|reject` and `trading.orders.wait`.
 
 Read RPCs from phase 1 additionally echo `"request": {"kind", "params"}` in

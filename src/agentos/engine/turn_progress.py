@@ -276,6 +276,10 @@ class TurnStopSignal:
     #: stop landing after that (memory capture, the totals rollup) no longer
     #: makes the run a cancelled one.
     reply_delivered: bool = False
+    #: Set by a stopped turn that had a reply to store and ended without it
+    #: (the stop's budget ran out before the store committed the row, and the
+    #: late write is refused): what the client streamed is not in history.
+    reply_lost: bool = False
     #: ``time.monotonic()`` of the first :meth:`request_abort`: a stopped
     #: turn's reply write is bounded from the stop, not from the cancel that
     #: follows the cooperative grace.

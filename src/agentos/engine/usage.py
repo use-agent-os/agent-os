@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import os
+import re
 import sqlite3
 import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
-from typing import Any
+from typing import Any, NamedTuple
 
 import structlog
 
@@ -445,7 +447,188 @@ summing."""
 MAX_DAILY_RANGE_DAYS = 400
 """Longest date range :py:meth:`UsageTracker.daily_usage` answers for."""
 
+DEFAULT_USAGE_COST_LIMIT = 500
+"""Rows ``usage.cost`` returns when the caller names no ``limit``."""
+
+MAX_USAGE_COST_LIMIT = 5000
+"""Largest ``limit`` ``usage.cost`` accepts."""
+
+
+class UsageCostPage(NamedTuple):
+    """One capped page of grouped usage rows (see ``query_usage_page``)."""
+
+    rows: list[dict[str, Any]]
+    truncated: bool
+    total_cost_usd: float
+
+
 _EFFECTIVE_COST_SQL = "CASE WHEN billed_cost_usd > 0 THEN billed_cost_usd ELSE cost_usd END"
+
+
+_CREATE_USAGE_RECORDS = """
+    CREATE TABLE IF NOT EXISTS usage_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_key TEXT NOT NULL,
+        agent_id TEXT,
+        channel_type TEXT,
+        tool_name TEXT,
+        skill TEXT,
+        model TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0.0,
+        billed_cost_usd REAL NOT NULL DEFAULT 0.0,
+        created_at INTEGER NOT NULL
+    )
+"""
+
+
+def _ensure_usage_records(conn: sqlite3.Connection) -> None:
+    """Create the ``usage_records`` table and its index if missing."""
+    with conn:
+        conn.execute(_CREATE_USAGE_RECORDS)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_usage_records_created_at ON usage_records (created_at)"
+        )
+
+
+def _create_usage_records(path: str) -> None:
+    """Open ``path`` (creating the file) and give it the ``usage_records`` schema."""
+    conn = sqlite3.connect(path)
+    try:
+        _ensure_usage_records(conn)
+    finally:
+        conn.close()
+
+
+_CORRUPT_SQLITE_CODES = frozenset({sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB})
+_CORRUPT_SQLITE_MESSAGES = ("file is not a database", "database disk image is malformed")
+_DB_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+
+
+def _is_corrupt_db_error(exc: BaseException) -> bool:
+    """True when SQLite itself says the file's content is not a usable database.
+
+    That is ``SQLITE_NOTADB`` ("file is not a database") and ``SQLITE_CORRUPT``
+    ("database disk image is malformed"). A locked or busy file, a missing
+    table, a read-only or unopenable file, a full disk and an I/O error are
+    all something else: the file may be perfectly good, so it is never moved.
+    """
+    if not isinstance(exc, sqlite3.DatabaseError):
+        return False
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int):
+        # The low byte is the primary code of an extended one (CORRUPT_INDEX...).
+        return (code & 0xFF) in _CORRUPT_SQLITE_CODES
+    text = str(exc).lower()
+    return any(message in text for message in _CORRUPT_SQLITE_MESSAGES)
+
+
+def _move_db_aside(path: str) -> str:
+    """Rename ``path`` and its ``-wal``/``-shm``/``-journal`` files; return the new name.
+
+    The name is ``<path>.corrupt-<UTC time>``: it sits beside the original,
+    does not end in ``.db`` (the upgrade check reads every ``*.db`` under the
+    state directory as a live database) and has no ``:`` in it. Nothing is
+    deleted or overwritten. Either everything moves or, when one rename
+    fails, what already moved is put back and the error raised: a new
+    database started beside the old one's journal could replay it.
+    """
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    target = f"{path}.corrupt-{stamp}"
+    serial = 1
+    while any(os.path.lexists(target + suffix) for suffix in ("", *_DB_SIDECAR_SUFFIXES)):
+        serial += 1
+        target = f"{path}.corrupt-{stamp}-{serial}"
+    moved: list[tuple[str, str]] = []
+    try:
+        for suffix in ("", *_DB_SIDECAR_SUFFIXES):
+            source = path + suffix
+            if suffix and not os.path.lexists(source):
+                continue
+            os.rename(source, target + suffix)
+            moved.append((source, target + suffix))
+    except OSError:
+        for source, dest in reversed(moved):
+            with suppress(OSError):
+                os.rename(dest, source)
+        raise
+    return target
+
+
+class _CorruptDbRecovery:
+    """Moves a corrupt ``usage_records`` file aside and starts a new one.
+
+    Shared by the writer thread and the readers of one file. A caller notes
+    ``generation`` before it opens its connection, closes that connection
+    when a statement fails (an open handle blocks the rename on Windows) and
+    then calls :py:meth:`recover`. True means a new file is in place and the
+    statement is worth one more try.
+
+    Two callers that meet the same corruption move the file once: the second
+    finds ``generation`` changed and only retries. A rename that fails leaves
+    the file where it is and is reported once. Moves, failed or not, are
+    capped per process, so a disk that corrupts every new file, or a file
+    that cannot be renamed, ends in the plain per-call error instead of a
+    move on every batch.
+    """
+
+    _MAX_MOVES = 3
+
+    def __init__(self, path: str, create: Callable[[str], None] = _create_usage_records) -> None:
+        self._path = path
+        self._create = create
+        self._lock = threading.Lock()
+        self._moves = 0
+        self._move_failure_logged = False
+        self.generation = 0
+
+    def recover(self, exc: BaseException, generation: int) -> bool:
+        if not _is_corrupt_db_error(exc):
+            return False
+        moved_to: str | None = None
+        move_error: OSError | None = None
+        create_error: Exception | None = None
+        with self._lock:
+            if self.generation != generation:
+                return True  # moved by another caller since this one opened the file
+            if self._moves >= self._MAX_MOVES:
+                return False
+            self._moves += 1
+            try:
+                moved_to = _move_db_aside(self._path)
+            except OSError as e:
+                if not self._move_failure_logged:
+                    self._move_failure_logged = True
+                    move_error = e
+            else:
+                self.generation += 1
+                try:
+                    self._create(self._path)
+                except Exception as e:  # noqa: BLE001 - the retry reports it
+                    create_error = e
+        # Logged outside the lock, like the writer's own warnings.
+        if moved_to is None:
+            if move_error is not None:
+                log.warning(
+                    "usage_tracker.corrupt_db_move_failed",
+                    path=self._path,
+                    error=str(exc),
+                    move_error=str(move_error),
+                )
+            return False
+        log.warning(
+            "usage_tracker.corrupt_db_moved_aside",
+            path=self._path,
+            moved_to=moved_to,
+            error=str(exc),
+        )
+        if create_error is not None:
+            log.warning("usage_tracker.db_init_failed", error=str(create_error))
+        return True
 
 
 class _UsageRecordWriter:
@@ -456,7 +639,9 @@ class _UsageRecordWriter:
     history a row (logged), never the turn its time. Rows queued close
     together are written in one transaction. The queue holds at most
     ``_MAX_QUEUED`` rows; past that the oldest is dropped (logged at most once
-    a minute) so a stuck disk cannot grow memory without limit.
+    a minute) so a stuck disk cannot grow memory without limit. A batch that
+    finds the file corrupt has it moved aside (:py:class:`_CorruptDbRecovery`)
+    and is then written to the new file.
     """
 
     _BATCH = 500
@@ -464,8 +649,9 @@ class _UsageRecordWriter:
     _MAX_QUEUED = 10_000
     _DROP_LOG_INTERVAL_S = 60.0
 
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, recovery: _CorruptDbRecovery | None = None) -> None:
         self._path = path
+        self._recovery = recovery if recovery is not None else _CorruptDbRecovery(path)
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
         self._rows: deque[tuple[Any, ...]] = deque()
@@ -561,20 +747,32 @@ class _UsageRecordWriter:
                     self._changed.notify_all()
 
     def _write(self, batch: list[tuple[Any, ...]]) -> None:
+        generation = self._recovery.generation
+        error = self._insert(batch)
+        if error is not None and self._recovery.recover(error, generation):
+            # The corrupt file was moved aside: this batch goes to the new one.
+            error = self._insert(batch)
+        if error is not None:
+            log.warning(
+                "usage_tracker.insert_usage_record_failed", error=str(error), rows=len(batch)
+            )
+
+    def _insert(self, batch: list[tuple[Any, ...]]) -> Exception | None:
+        """Write ``batch`` in one transaction; the error, with the file closed, if not."""
         try:
             conn = sqlite3.connect(self._path, timeout=5.0)
         except Exception as e:
-            log.warning("usage_tracker.insert_usage_record_failed", error=str(e), rows=len(batch))
-            return
+            return e
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             with conn:
                 conn.executemany(_INSERT_USAGE_RECORD, batch)
         except Exception as e:
-            log.warning("usage_tracker.insert_usage_record_failed", error=str(e), rows=len(batch))
+            return e
         finally:
             conn.close()
+        return None
 
 
 def _local_day_bounds_ms(start: date, end: date, tz: tzinfo) -> tuple[int, int]:
@@ -609,6 +807,76 @@ UNATTRIBUTED_AGENT_ID = ""
 
 _AGENT_KEY_SQL = f"COALESCE(NULLIF(TRIM(agent_id), ''), '{UNATTRIBUTED_AGENT_ID}')"
 """One group key for a missing, empty or blank ``agent_id``."""
+
+
+class _CorruptUsageDbError(sqlite3.DatabaseError):
+    """Damage the init probe found without SQLite raising it itself.
+
+    Carries ``SQLITE_CORRUPT`` so :py:func:`_is_corrupt_db_error` classifies
+    it like SQLite's own report and :py:class:`_CorruptDbRecovery` moves
+    the file aside through the same capped, logged path as a write/read
+    that meets the corruption first.
+    """
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
+
+
+_QUICK_CHECK_ERROR_CODE = re.compile(r"error code[= ](\d+)")
+_QUICK_CHECK_IO_MESSAGES = ("i/o error", "unable to get the page")
+
+
+def _quick_check_detail_is_io_error(detail: str) -> bool:
+    """True when a non-``ok`` ``quick_check`` row reports I/O trouble, not damage.
+
+    ``quick_check`` reports as rows what a statement would raise, so an
+    unreadable disk arrives as text -- "disk I/O error", or "Page 35:
+    unable to get the page. error code=266" (``SQLITE_IOERR_READ``; the
+    low byte of an extended code is the primary one). That is not
+    corruption: the file may be perfectly good once the disk answers
+    again, so it must not be moved aside. A corruption code in the same
+    wording ("... unable to get the page. error code=11") still counts
+    as corruption, as does every structural report with no I/O sign.
+    """
+    codes = [int(code) for code in _QUICK_CHECK_ERROR_CODE.findall(detail)]
+    if any((code & 0xFF) in _CORRUPT_SQLITE_CODES for code in codes):
+        return False
+    if any((code & 0xFF) == sqlite3.SQLITE_IOERR for code in codes):
+        return True
+    text = detail.lower()
+    return any(message in text for message in _QUICK_CHECK_IO_MESSAGES)
+
+
+# A WAL header is 32 bytes, a rollback-journal header 28; recovery needs
+# at least one frame/page past it. The magics are SQLite's own: without
+# them SQLite itself will not replay or roll back anything.
+_RECOVERABLE_SIDECARS = (
+    ("-wal", (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83"), 32),
+    ("-journal", (bytes.fromhex("d9d505f920a163d7"),), 28),
+)
+
+
+def _has_recoverable_sidecar(path: str) -> bool:
+    """True when a ``-wal``/hot ``-journal`` beside ``path`` may still recover it.
+
+    A torn main file -- header included -- is exactly what WAL replay and
+    hot-journal rollback exist to undo, but only when the sidecar is one
+    SQLite would act on: right magic, with frames/pages past its header.
+    Anything else (a stale or foreign sidecar) recovers nothing, and
+    opening the file would make SQLite discard it before the move aside
+    could preserve it, so the header probe still runs for those.
+    """
+    for suffix, magics, header_size in _RECOVERABLE_SIDECARS:
+        try:
+            with open(path + suffix, "rb") as handle:
+                head = handle.read(8)
+                size = handle.seek(0, os.SEEK_END)
+        except OSError:
+            continue
+        if size > header_size and head.startswith(magics):
+            return True
+    return False
 
 
 _global_usage_tracker: UsageTracker | None = None
@@ -687,11 +955,13 @@ class UsageTracker:
         self._pending_spend: dict[tuple[str, str], float] = {}
         self._reservations: dict[str, tuple[float, tuple[tuple[str, str], ...]]] = {}
         self._records: _UsageRecordWriter | None = None
+        self._records_recovery: _CorruptDbRecovery | None = None
         _global_usage_tracker = self
 
         if self._db_path:
+            self._records_recovery = _CorruptDbRecovery(self._db_path)
             self._init_db()
-            self._records = _UsageRecordWriter(self._db_path)
+            self._records = _UsageRecordWriter(self._db_path, self._records_recovery)
         if self._ledger_db_path:
             self._init_ledger_db()
 
@@ -744,38 +1014,99 @@ class UsageTracker:
             conn.close()
 
     def _init_db(self) -> None:
+        """Probe the history file at init; move it aside if it is corrupt.
+
+        #4597 made the writer and readers recover when they meet a corrupt
+        file, but init only ensured the schema: opening a non-database
+        makes SQLite discard its ``-wal``/``-shm`` sidecars before any
+        move, and interior damage (a truncated file, a damaged page) that
+        ``CREATE TABLE IF NOT EXISTS`` never touches went unnoticed until
+        a later read or write. The probe checks the header before SQLite
+        opens the file -- unless a WAL or hot journal beside it could
+        still recover a torn main file, header included, in which case
+        SQLite opens (and recovers) first -- and ``quick_check``s the
+        interior, then hands any corruption to the shared
+        :py:class:`_CorruptDbRecovery`: same capped moves, same
+        ``corrupt_db_moved_aside`` warning, sidecars preserved. Anything
+        else (locked, unopenable, a ``quick_check`` I/O error) is reported
+        as before and the file left exactly where it is.
+        """
         if not self._db_path:
             return
+        recovery = self._records_recovery
+        generation = recovery.generation if recovery is not None else 0
+        try:
+            self._probe_and_create_db()
+        except Exception as e:
+            if recovery is None or not recovery.recover(e, generation):
+                log.warning("usage_tracker.db_init_failed", error=str(e))
+
+    def _probe_and_create_db(self) -> None:
+        """``quick_check`` the history file, then ensure its schema exists.
+
+        ``quick_check(1)`` stops at the first sign of damage; a garbage or
+        truncated file raises a corruption-class ``DatabaseError`` instead.
+        The connection is closed on every path so the caller can rename the
+        file (Windows will not rename an open one).
+
+        The header is checked before SQLite opens the file at all: opening
+        a non-database makes SQLite discard its ``-wal``/``-shm`` sidecars,
+        and quarantining is supposed to preserve every byte. The one
+        exception is a sidecar SQLite could still recover from
+        (:py:func:`_has_recoverable_sidecar`): a torn header is what WAL
+        replay and hot-journal rollback undo, so those get to run first
+        and only a file still corrupt after recovery is moved aside.
+        """
+        if not self._db_path:
+            return
+        try:
+            with open(self._db_path, "rb") as handle:
+                header = handle.read(16)
+        except FileNotFoundError:
+            header = b""
+        if (
+            header
+            and header != b"SQLite format 3\x00"
+            and not _has_recoverable_sidecar(self._db_path)
+        ):
+            raise _CorruptUsageDbError("file is not a database (bad header)")
         conn = sqlite3.connect(self._db_path)
         try:
-            with conn:
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS usage_records (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        session_key TEXT NOT NULL,
-                        agent_id TEXT,
-                        channel_type TEXT,
-                        tool_name TEXT,
-                        skill TEXT,
-                        model TEXT NOT NULL,
-                        provider TEXT NOT NULL,
-                        input_tokens INTEGER NOT NULL DEFAULT 0,
-                        output_tokens INTEGER NOT NULL DEFAULT 0,
-                        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-                        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-                        cost_usd REAL NOT NULL DEFAULT 0.0,
-                        billed_cost_usd REAL NOT NULL DEFAULT 0.0,
-                        created_at INTEGER NOT NULL
-                    )
-                    """
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_usage_records_created_at "
-                    "ON usage_records (created_at)"
-                )
-        except Exception as e:
-            log.warning("usage_tracker.db_init_failed", error=str(e))
+            rows = conn.execute("PRAGMA quick_check(1)").fetchall()
+            if rows != [("ok",)]:
+                detail = str(rows[0][0]) if rows else "quick_check returned no result"
+                if _quick_check_detail_is_io_error(detail):
+                    # Not corruption: the disk, not the file, failed the
+                    # check. Raised as a plain operational error so the
+                    # caller logs it and leaves the file where it is.
+                    raise sqlite3.OperationalError(detail)
+                raise _CorruptUsageDbError(detail)
+            _ensure_usage_records(conn)
+        finally:
+            conn.close()
+
+    def _read_records[T](self, read: Callable[[sqlite3.Connection], T]) -> T:
+        """Run ``read`` on a connection to the history file, then close it.
+
+        When SQLite reports the file corrupt it is moved aside and ``read``
+        runs once more on the new, empty file, so the caller answers as it
+        would for a history that has just begun. Any other error, and a
+        corrupt file that could not be moved, is raised.
+        """
+        recovery = self._records_recovery
+        generation = recovery.generation if recovery is not None else 0
+        try:
+            return self._read_once(read)
+        except sqlite3.DatabaseError as e:
+            if recovery is None or not recovery.recover(e, generation):
+                raise
+        return self._read_once(read)
+
+    def _read_once[T](self, read: Callable[[sqlite3.Connection], T]) -> T:
+        assert self._db_path is not None
+        conn = sqlite3.connect(self._db_path)
+        try:
+            return read(conn)
         finally:
             conn.close()
 
@@ -1415,9 +1746,67 @@ class UsageTracker:
         tool_name: str | None = None,
         skill: str | None = None,
         session_key: str | None = None,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
+        """Grouped usage rows, most recent first; every row when no *limit*."""
+        rows, _truncated, _total = self._query_usage_page(
+            start_date=start_date,
+            end_date=end_date,
+            agent_id=agent_id,
+            channel_type=channel_type,
+            tool_name=tool_name,
+            skill=skill,
+            session_key=session_key,
+            limit=limit,
+        )
+        return rows
+
+    def query_usage_page(
+        self,
+        *,
+        limit: int,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        agent_id: str | None = None,
+        channel_type: str | None = None,
+        tool_name: str | None = None,
+        skill: str | None = None,
+        session_key: str | None = None,
+    ) -> UsageCostPage:
+        """At most *limit* grouped rows, whether more matched, and their total cost.
+
+        The total covers every matching row, not just the ones returned, so a
+        capped answer never understates the spend.
+        """
+        return self._query_usage_page(
+            start_date=start_date,
+            end_date=end_date,
+            agent_id=agent_id,
+            channel_type=channel_type,
+            tool_name=tool_name,
+            skill=skill,
+            session_key=session_key,
+            limit=limit,
+        )
+
+    def _query_usage_page(
+        self,
+        *,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        agent_id: str | None = None,
+        channel_type: str | None = None,
+        tool_name: str | None = None,
+        skill: str | None = None,
+        session_key: str | None = None,
+        limit: int | None = None,
+    ) -> UsageCostPage:
+        if limit is not None and (
+            isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
+        ):
+            raise ValueError("limit must be a positive integer")
         if not self._db_path:
-            return self._query_in_memory(
+            rows = self._query_in_memory(
                 start_date=start_date,
                 end_date=end_date,
                 agent_id=agent_id,
@@ -1426,6 +1815,10 @@ class UsageTracker:
                 skill=skill,
                 session_key=session_key,
             )
+            total = sum(float(row["costUsd"] or 0.0) for row in rows)
+            if limit is None:
+                return UsageCostPage(rows, False, total)
+            return UsageCostPage(rows[:limit], len(rows) > limit, total)
 
         clauses = []
         params: list[Any] = []
@@ -1472,63 +1865,78 @@ class UsageTracker:
         # One row per session, model and attribution, like the in-memory
         # path: the table holds a row per model call, and a long-lived
         # gateway would otherwise answer with every call it ever made.
-        sql = f"""
+        # The window sums ride along so a capped page still knows the total
+        # cost and row count of every group that matched, in one query.
+        grouped = f"""
             SELECT session_key, agent_id, channel_type, tool_name, skill,
-                   model, provider, SUM(input_tokens), SUM(output_tokens),
-                   SUM(cache_read_tokens), SUM(cache_write_tokens), SUM({_EFFECTIVE_COST_SQL}),
-                   SUM(billed_cost_usd), MAX(created_at) AS last_at, SUM(cost_usd)
+                   model, provider, SUM(input_tokens) AS input_tokens,
+                   SUM(output_tokens) AS output_tokens,
+                   SUM(cache_read_tokens) AS cache_read_tokens,
+                   SUM(cache_write_tokens) AS cache_write_tokens,
+                   SUM({_EFFECTIVE_COST_SQL}) AS cost_usd,
+                   SUM(billed_cost_usd) AS billed_cost_usd,
+                   MAX(created_at) AS last_at, SUM(cost_usd) AS estimated_cost_usd
             FROM usage_records
             {where}
             GROUP BY session_key, agent_id, channel_type, tool_name, skill, model, provider
-            ORDER BY last_at DESC
         """
+        if limit is None:
+            sql = f"SELECT * FROM ({grouped}) ORDER BY last_at DESC"
+        else:
+            sql = f"""
+                SELECT *, SUM(cost_usd) OVER () AS total_cost,
+                       COUNT(*) OVER () AS row_count
+                FROM ({grouped})
+                ORDER BY last_at DESC
+                LIMIT ?
+            """
+            params = [*params, limit]
 
         self.flush_records(timeout=1.0)
-        conn = sqlite3.connect(self._db_path)
         try:
-            cursor = conn.cursor()
-            cursor.execute(sql, params)
-            rows = cursor.fetchall()
-            return [
-                {
-                    "sessionKey": r[0],
-                    "agentId": r[1],
-                    "channelType": r[2],
-                    "toolName": r[3],
-                    "skill": r[4],
-                    "model": r[5],
-                    "provider": r[6],
-                    "inputTokens": r[7],
-                    "outputTokens": r[8],
-                    "cacheReadTokens": r[9],
-                    "cacheWriteTokens": r[10],
-                    "costUsd": r[11],
-                    "billedCostUsd": r[12],
-                    "createdAt": r[13],
-                    "estimatedCostUsd": r[14],
-                }
-                for r in rows
-            ]
+            raw = self._read_records(lambda conn: conn.execute(sql, params).fetchall())
         except Exception as e:
             log.warning("usage_tracker.query_failed", error=str(e))
-            return []
-        finally:
-            conn.close()
+            return UsageCostPage([], False, 0.0)
+        rows = [
+            {
+                "sessionKey": r[0],
+                "agentId": r[1],
+                "channelType": r[2],
+                "toolName": r[3],
+                "skill": r[4],
+                "model": r[5],
+                "provider": r[6],
+                "inputTokens": r[7],
+                "outputTokens": r[8],
+                "cacheReadTokens": r[9],
+                "cacheWriteTokens": r[10],
+                "costUsd": r[11],
+                "billedCostUsd": r[12],
+                "createdAt": r[13],
+                "estimatedCostUsd": r[14],
+            }
+            for r in raw
+        ]
+        if limit is None or not raw:
+            total = sum(float(row["costUsd"] or 0.0) for row in rows)
+            return UsageCostPage(rows, False, total)
+        return UsageCostPage(rows, int(raw[0][16]) > limit, float(raw[0][15] or 0.0))
 
     def recorded_since(self) -> int | None:
         """When the first ``usage_records`` row was written (epoch ms); None while empty.
 
         None without a ``db_path`` too. A database error is raised, not read
         as an empty history: callers fall back to lifetime totals on None.
+        The one exception is a corrupt file, which is moved aside: the new
+        file it is replaced with is an empty history.
         """
         if not self._db_path:
             return None
         self.flush_records(timeout=1.0)
-        conn = sqlite3.connect(self._db_path)
-        try:
-            (first,) = conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
-        finally:
-            conn.close()
+        (first,) = self._read_records(
+            lambda conn: conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
+        )
         return int(first) if first is not None else None
 
     def daily_usage(self, *, start: date, end: date, tz: tzinfo) -> dict[str, Any] | None:
@@ -1552,16 +1960,15 @@ class UsageTracker:
         if not self._db_path:
             return None
         low_ms, high_ms = _local_day_bounds_ms(start, end, tz)
-        per_day: dict[str, list[float]] = {}
-        day = start
-        while day <= end:
-            per_day[day.isoformat()] = [0, 0, 0, 0, 0.0, 0]
-            day += timedelta(days=1)
         window = "WHERE created_at >= ? AND created_at < ?"
 
-        self.flush_records(timeout=1.0)
-        conn = sqlite3.connect(self._db_path)
-        try:
+        def read(conn: sqlite3.Connection) -> dict[str, Any]:
+            # Built per attempt: a read that meets a corrupt file runs again.
+            per_day: dict[str, list[float]] = {}
+            day = start
+            while day <= end:
+                per_day[day.isoformat()] = [0, 0, 0, 0, 0.0, 0]
+                day += timedelta(days=1)
             for slot, *sums in conn.execute(
                 f"SELECT created_at / ? AS slot, {_SUM_COLUMNS} FROM usage_records "
                 f"{window} GROUP BY slot",
@@ -1597,18 +2004,20 @@ class UsageTracker:
                 (low_ms, high_ms),
             ).fetchone()
             (recorded_since,) = conn.execute("SELECT MIN(created_at) FROM usage_records").fetchone()
-        finally:
-            conn.close()
+            return {
+                "days": [
+                    {"date": key, **_usage_sums(tuple(sums))} for key, sums in per_day.items()
+                ],
+                "models": models,
+                "agents": agents,
+                "totals": {**_usage_sums(tuple(total_sums)), "sessions": int(sessions or 0)},
+                "recordedSince": int(recorded_since) if recorded_since is not None else None,
+                "rangeStartMs": low_ms,
+                "rangeEndMs": high_ms,
+            }
 
-        return {
-            "days": [{"date": key, **_usage_sums(tuple(sums))} for key, sums in per_day.items()],
-            "models": models,
-            "agents": agents,
-            "totals": {**_usage_sums(tuple(total_sums)), "sessions": int(sessions or 0)},
-            "recordedSince": int(recorded_since) if recorded_since is not None else None,
-            "rangeStartMs": low_ms,
-            "rangeEndMs": high_ms,
-        }
+        self.flush_records(timeout=1.0)
+        return self._read_records(read)
 
     @staticmethod
     def _date_bounds_ms(start_date: str | None, end_date: str | None) -> tuple[int, int]:

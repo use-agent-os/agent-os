@@ -23,11 +23,12 @@ from structlog.testing import capture_logs
 
 from agentos.gateway.config import GatewayConfig, TradingConfig
 from agentos.trading.chains import BASE, MULTICALL3, NATIVE_ADDRESS, ROBINHOOD
-from agentos.trading.evm import EvmClient, EvmTransportError
+from agentos.trading.evm import EvmClient, EvmRpcError, EvmTransportError, is_contract_revert
 from agentos.trading.ledger import Ledger
 from agentos.trading.prices import PriceService, TokenMeta, native_token
-from agentos.trading.service import SYNC_REQUESTED, TradingService
-from agentos.trading.sync import WalletSyncer
+from agentos.trading.service import HIDDEN_RESCAN_S, SYNC_REQUESTED, TradingService
+from agentos.trading.spam import RECLASSIFY_S
+from agentos.trading.sync import SYNC_OVERLAP_BLOCKS, WalletSyncer
 from agentos.trading.vault import Vault, WalletRecord
 from tests.test_trading.fakes import (
     OTHER,
@@ -50,7 +51,9 @@ PUBLIC = "https://public.rpc.test/"
 BASE_HOST = "mainnet.base.org"
 RH_HOST = "rpc.mainnet.chain.robinhood.com"
 CUSTOM_HOST = "custom.rpc.test"
-CUSTOM_BASE = f"https://{CUSTOM_HOST}/v2/dummy-key-0123456789"
+CUSTOM_KEY = "dummy-key-0123456789"
+CUSTOM_BASE = f"https://{CUSTOM_HOST}/v2/{CUSTOM_KEY}"
+CUSTOM_QUERY = f"https://{CUSTOM_HOST}/v2?apikey={CUSTOM_KEY}"
 
 
 # ── A: a token that never answers ──────────────────────────────────────────
@@ -174,7 +177,7 @@ class TestUnanswerableToken:
         await syncer.sync(_wallet(), BASE)
         node.add_transfer(token=JUNK, sender=OTHER, recipient=WALLET, amount=10**18, block=10_001)
         # The head is past the sweep's overlap, so only this pass sees the transfer.
-        node.block = 10_100
+        node.block = 10_001 + SYNC_OVERLAP_BLOCKS + 100
         node.calls.clear()
         await syncer.sync(_wallet(), BASE)
         assert _reads(node, JUNK) == 2
@@ -272,6 +275,143 @@ class TestUnanswerableToken:
         assert _read_status(ledger) == ("ok", None)
 
 
+class TestUnanswerableJunkIsHidden:
+    """An unlisted token whose own contract reverts ``balanceOf`` (issue #3978).
+
+    It is met in a search or named by the indexer, so it is never booked or held,
+    and nothing put it to the junk classifier: the read stayed ``partial`` for good.
+    """
+
+    @pytest.fixture
+    def met(self, funded_service: TradingService, base_chain: FakeChain) -> TradingService:
+        base_chain.tokens[JUNK] = ("ETH", "Ethereum", 18)
+        funded_service.ledger.upsert_token(8453, JUNK, symbol="ETH", name="Ethereum", decimals=18)
+        return funded_service
+
+    @pytest.fixture
+    def clock(self, met: TradingService, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+        now = [time.time()]
+        for clocked in (met, met.syncer, met.curator, met.discovery):
+            monkeypatch.setattr(clocked, "_now", lambda: now[0])
+        return now
+
+    @staticmethod
+    def _hidden(service: TradingService) -> bool:
+        return JUNK in service.ledger.hidden_tokens(8453)
+
+    @pytest.mark.parametrize("full", [False, True])
+    async def test_it_is_hidden_and_the_read_turns_ok(
+        self, met: TradingService, base_chain: FakeChain, clock: list[float], full: bool
+    ) -> None:
+        base_chain.revert_balance_of.add(JUNK)
+        await met.sync_all(full=full)
+        row = met.ledger.get_token(8453, JUNK)
+        assert row and row["hidden"] == 1 and row["hidden_by"] == "auto"
+        assert _read(met, 8453)["status"] == "ok"
+        base_chain.calls.clear()
+        await met.sync_all()
+        assert _reads(base_chain, JUNK) == 0
+        # The hourly pass still asks it, and does not turn partial over it.
+        clock[0] += HIDDEN_RESCAN_S
+        await met.sync_all()
+        assert _reads(base_chain, JUNK) == 2
+        assert self._hidden(met)
+        assert _read(met, 8453)["status"] == "ok"
+
+    async def test_a_node_failure_never_gets_it_judged(
+        self, met: TradingService, base_chain: FakeChain
+    ) -> None:
+        """The same token, unlisted and without a pool: only the kind of failure differs."""
+        base_chain.fail_balance_of.add(JUNK)
+        for _ in range(2):
+            await met.sync_all(read_all=True)
+            assert not self._hidden(met)
+            assert _read(met, 8453)["status"] == "partial"
+
+    @pytest.mark.parametrize("reason", ["pool", "listed", "touched", "shown_by_user"])
+    async def test_a_revert_alone_hides_nothing(
+        self,
+        met: TradingService,
+        base_chain: FakeChain,
+        fake_prices: FakePrices,
+        reason: str,
+    ) -> None:
+        base_chain.revert_balance_of.add(JUNK)
+        if reason == "pool":
+            fake_prices.spot[("base", JUNK)] = 1.0
+        elif reason == "listed":
+            fake_prices.lists["base"].append(
+                {"chainId": 8453, "address": JUNK, "symbol": "J", "name": "J", "decimals": 18}
+            )
+            met.ledger.upsert_token(8453, JUNK, symbol="J", name="J", decimals=18, verified=True)
+        elif reason == "touched":
+            met.ledger.touch_token(8453, JUNK)
+        else:
+            await met.set_token_hidden(BASE, JUNK, False)
+        await met.sync_all()
+        assert not self._hidden(met)
+        assert _read(met, 8453)["status"] == "partial"
+
+    async def test_an_unreachable_price_source_is_no_verdict_and_is_asked_again(
+        self, met: TradingService, base_chain: FakeChain, gate: Gate
+    ) -> None:
+        base_chain.revert_balance_of.add(JUNK)
+        gate.refuse["api.dexscreener.com"] = 503
+        await met.sync_all()
+        assert not self._hidden(met)
+        assert _read(met, 8453)["status"] == "partial"
+        gate.refuse.clear()
+        await met.sync_all(read_all=True)
+        assert self._hidden(met)
+        assert _read(met, 8453)["status"] == "ok"
+
+    async def test_a_token_that_answered_before_is_not_judged_for_a_revert(
+        self, met: TradingService, base_chain: FakeChain
+    ) -> None:
+        """Its last balance stands, and the read says it could not be refreshed."""
+        met.ledger.set_balance(8453, met.test_wallet.lower(), JUNK, 0)  # type: ignore[attr-defined]
+        base_chain.revert_balance_of.add(JUNK)
+        await met.sync_all()
+        assert not self._hidden(met)
+        assert _read(met, 8453)["status"] == "partial"
+
+    async def test_it_resurfaces_when_it_gains_a_pool(
+        self,
+        met: TradingService,
+        base_chain: FakeChain,
+        fake_prices: FakePrices,
+        clock: list[float],
+    ) -> None:
+        base_chain.revert_balance_of.add(JUNK)
+        await met.sync_all()
+        assert self._hidden(met)
+        fake_prices.spot[("base", JUNK)] = 1.0
+        clock[0] += RECLASSIFY_S
+        await met.sync_all()
+        assert not self._hidden(met)
+        assert _read(met, 8453)["status"] == "partial"
+
+
+@pytest.mark.parametrize(
+    ("message", "code", "reverted"),
+    [
+        ("execution reverted", 3, True),
+        ("execution reverted", -32000, True),
+        ("VM Exception: revert", -32015, True),
+        ("invalid opcode: INVALID", -32000, True),
+        ("execution timeout", -32000, False),
+        ("rate limit exceeded", -32005, False),
+        ("missing trie node", -32000, False),
+        ("internal error", -32603, False),
+        ("rpc error", None, False),
+    ],
+)
+def test_what_counts_as_the_contracts_own_refusal(
+    message: str, code: int | None, reverted: bool
+) -> None:
+    assert is_contract_revert(EvmRpcError(message, code=code)) is reverted
+
+
 # ── B: the usage counter ───────────────────────────────────────────────────
 
 
@@ -360,6 +500,8 @@ class Gate:
     """Records every request's host; answers a status or times out for a host instead."""
 
     refuse: dict[str, int | str] = field(default_factory=dict)
+    # The error message a refused host answers with, when not plain "refused".
+    messages: dict[str, str] = field(default_factory=dict)
     seen: list[str] = field(default_factory=list)
 
     def hits(self, host: str) -> int:
@@ -396,7 +538,8 @@ def transport(
         if rule == "timeout":
             raise httpx.ReadTimeout("timed out", request=request)
         if isinstance(rule, int):
-            return httpx.Response(rule, json={"error": {"message": "refused"}})
+            message = gate.messages.get(host, "refused")
+            return httpx.Response(rule, json={"error": {"message": message}})
         return inner.handle_request(request)
 
     return httpx.MockTransport(handler)
@@ -586,6 +729,55 @@ class TestRpcUrlChange:
             await service.stop()
 
 
+class TestClientErrorsHideTheKey:
+    """The node's own words are scrubbed where they enter the engine."""
+
+    @staticmethod
+    async def _error(url: str, answer: Any, *, batch: bool = False) -> str:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+            client = EvmClient(url, http=http)
+            with pytest.raises((EvmRpcError, EvmTransportError)) as caught:
+                if batch:
+                    await client.batch([("eth_blockNumber", [])])
+                else:
+                    await client.block_number()
+        return str(caught.value)
+
+    @pytest.mark.parametrize("url", [CUSTOM_BASE, CUSTOM_QUERY])
+    async def test_every_kind_of_error(self, url: str) -> None:
+        words = f"key {CUSTOM_KEY} is not allowed"
+
+        def refused(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(403, json={"error": {"message": words}})
+
+        def answered(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"error": {"code": -32000, "message": words}})
+
+        def bare(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"error": words})
+
+        def item(request: httpx.Request) -> httpx.Response:
+            sent = json.loads(request.content)[0]
+            return httpx.Response(200, json=[{"id": sent["id"], "error": {"message": words}}])
+
+        def broken(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError(words, request=request)
+
+        hidden = "key … is not allowed"
+        assert await self._error(url, refused) == f"https://{CUSTOM_HOST}/…: HTTP 403 ({hidden})"
+        assert await self._error(url, answered) == hidden
+        assert await self._error(url, bare) == hidden
+        assert await self._error(url, item, batch=True) == hidden
+        assert await self._error(url, broken) == f"https://{CUSTOM_HOST}/…: {hidden}"
+
+    @pytest.mark.parametrize("url", [CUSTOM_BASE, CUSTOM_QUERY])
+    async def test_a_key_at_the_length_limit_is_not_cut_in_half(self, url: str) -> None:
+        def refused(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(403, json={"error": {"message": "x" * 145 + CUSTOM_KEY}})
+
+        assert "dummy" not in await self._error(url, refused)
+
+
 # ── D: refused credentials ─────────────────────────────────────────────────
 
 
@@ -615,6 +807,82 @@ class TestRefusedKey:
         assert refused["status"] == "failed"
         assert "key refused" in refused["reason"] and "HTTP 403" in refused["reason"]
         assert _read(service, 4663)["status"] == "ok"
+
+    async def test_status_shows_the_pause_only_while_it_runs(
+        self, funded_service: TradingService, gate: Gate, clock: list[float]
+    ) -> None:
+        service = funded_service
+        service.config.rpc_urls = {"8453": CUSTOM_BASE}
+        await service.sync_all()
+        row = _chain_row(await service.status(), 8453)
+        assert (row["authPausedUntil"], row["authPauseReason"]) == (None, None)
+        gate.refuse[CUSTOM_HOST] = 403
+        await service.sync_all()  # one refusal: counted, not paused yet
+        row = _chain_row(await service.status(), 8453)
+        assert (row["authPausedUntil"], row["authPauseReason"]) == (None, None)
+        await service.sync_all()  # the second refusal pauses for a minute
+        status = await service.status()
+        row = _chain_row(status, 8453)
+        assert row["authPausedUntil"] == int((clock[0] + 60) * 1000)
+        assert "HTTP 403" in row["authPauseReason"]
+        # The reason names the endpoint the way the chain read does: no key.
+        assert "dummy-key" not in json.dumps(row)
+        robinhood = _chain_row(status, 4663)
+        assert (robinhood["authPausedUntil"], robinhood["authPauseReason"]) == (None, None)
+        # A new URL is not the refused one, so no pause is reported for it;
+        # switching back to the refused URL reports the pause still running.
+        service.config.rpc_urls = {"8453": PUBLIC}
+        row = _chain_row(await service.status(), 8453)
+        assert (row["authPausedUntil"], row["authPauseReason"]) == (None, None)
+        service.config.rpc_urls = {"8453": CUSTOM_BASE}
+        row = _chain_row(await service.status(), 8453)
+        assert row["authPausedUntil"] == int((clock[0] + 60) * 1000)
+        clock[0] += 61  # the pause has run out; the next pass asks again
+        row = _chain_row(await service.status(), 8453)
+        assert (row["authPausedUntil"], row["authPauseReason"]) == (None, None)
+
+    async def test_status_reason_never_echoes_the_key_a_403_repeats(
+        self, funded_service: TradingService, gate: Gate
+    ) -> None:
+        service = funded_service
+        service.config.rpc_urls = {"8453": CUSTOM_BASE}
+        await service.sync_all()
+        gate.refuse[CUSTOM_HOST] = 403
+        # A provider that repeats the keyed URL back in its refusal detail.
+        gate.messages[CUSTOM_HOST] = f"invalid key dummy-key-0123456789 for {CUSTOM_BASE}"
+        await service.sync_all()
+        await service.sync_all()  # the second refusal pauses
+        row = _chain_row(await service.status(), 8453)
+        assert row["authPausedUntil"] is not None
+        assert "HTTP 403" in row["authPauseReason"]
+        assert "dummy-key" not in json.dumps(row)
+        assert CUSTOM_BASE not in row["authPauseReason"]
+        # The paused chain read says the same scrubbed reason.
+        await service.sync_all()
+        assert _read(service, 8453)["reason"].startswith("paused, key refused")
+        assert "dummy-key" not in _read(service, 8453)["reason"]
+
+    @pytest.mark.parametrize("url", [CUSTOM_BASE, CUSTOM_QUERY])
+    async def test_no_reason_or_log_shows_a_key_the_provider_repeats_alone(
+        self, funded_service: TradingService, gate: Gate, url: str
+    ) -> None:
+        service = funded_service
+        service.config.rpc_urls = {"8453": url}
+        await service.sync_all()
+        gate.refuse[CUSTOM_HOST] = 403
+        gate.messages[CUSTOM_HOST] = f"invalid key {CUSTOM_KEY}"
+        with capture_logs() as logs:
+            await service.sync_all()  # one refusal: the read fails, nothing is paused yet
+            reason = _read(service, 8453)["reason"]
+            assert "HTTP 403 (invalid key …)" in reason
+            assert not reason.startswith("paused")
+            await service.sync_all()  # the second refusal pauses
+            row = _chain_row(await service.status(), 8453)
+            assert "HTTP 403 (invalid key …)" in row["authPauseReason"]
+            await service.sync_all()
+        assert _read(service, 8453)["reason"].startswith("paused, key refused")
+        assert "dummy-key" not in json.dumps([row, _read(service, 8453)])
+        assert "dummy-key" not in repr(logs)
 
     async def test_a_requested_sync_still_tries_and_a_success_ends_the_pause(
         self, funded_service: TradingService, gate: Gate

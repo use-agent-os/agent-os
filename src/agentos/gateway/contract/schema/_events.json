@@ -15,6 +15,7 @@
     "flows.node",
     "flows.run",
     "health",
+    "node.invoke.request",
     "session.epoch_changed",
     "session.event.artifact",
     "session.event.compaction",
@@ -63,7 +64,8 @@
     "trading.integrity.alert",
     "trading.order.finished",
     "trading.trigger.changed",
-    "trading.trigger.fired"
+    "trading.trigger.fired",
+    "work.changed"
   ],
   "fixed": [
     "activity.changed",
@@ -81,6 +83,7 @@
     "flows.node",
     "flows.run",
     "health",
+    "node.invoke.request",
     "session.epoch_changed",
     "session.event.cron_result",
     "session.event.goal",
@@ -102,7 +105,8 @@
     "trading.integrity.alert",
     "trading.order.finished",
     "trading.trigger.changed",
-    "trading.trigger.fired"
+    "trading.trigger.fired",
+    "work.changed"
   ],
   "families": [
     {

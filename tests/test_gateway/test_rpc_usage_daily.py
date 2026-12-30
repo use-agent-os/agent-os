@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import zoneinfo
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from agentos.gateway.access import CONTROL_ONLY
 from agentos.gateway.agent_surface import AgentBinding
 from agentos.gateway.http_rpc import HTTP_RPC_METHODS
 from agentos.gateway.rpc import RpcHandlerError, get_dispatcher
-from agentos.gateway.rpc_usage import _handle_usage_daily
+from agentos.gateway.rpc_usage import _handle_usage_daily, _time_zone
 from agentos.gateway.websocket import CONCURRENT_READ_METHODS
 
 
@@ -100,6 +101,29 @@ async def test_an_unresolvable_zone_name_falls_back_to_the_callers_offset(
     )
     assert result["timeZone"] == "+07:00"
     assert [d["inputTokens"] for d in result["days"]] == [0, 10]
+
+
+def test_an_iana_zone_resolves_without_a_system_tz_database() -> None:
+    """The bundled `tzdata` dependency covers hosts with no system database.
+
+    An empty TZPATH simulates such a host: `zoneinfo` can then only resolve
+    names from the `tzdata` package. Without that dependency `_time_zone`
+    falls back to the caller's fixed offset (+01:00 here), which is an hour
+    off for the summer side of a range spanning a DST change (#4163 item 4).
+    """
+
+    original = zoneinfo.TZPATH
+    zoneinfo.reset_tzpath([])
+    ZoneInfo.clear_cache()
+    try:
+        tz, name = _time_zone("Europe/Berlin", 60)
+    finally:
+        zoneinfo.reset_tzpath(original)
+        ZoneInfo.clear_cache()
+
+    assert name == "Europe/Berlin"
+    assert datetime(2026, 1, 15, 12, tzinfo=tz).utcoffset() == timedelta(hours=1)
+    assert datetime(2026, 7, 15, 12, tzinfo=tz).utcoffset() == timedelta(hours=2)
 
 
 @pytest.mark.parametrize(
@@ -189,3 +213,24 @@ def test_usage_daily_is_a_control_only_read() -> None:
     assert entry.audiences == CONTROL_ONLY
     assert "usage.daily" in HTTP_RPC_METHODS
     assert "usage.daily" in CONCURRENT_READ_METHODS
+
+
+async def test_a_corrupt_history_file_is_replaced_instead_of_an_internal_error(
+    tmp_path: Path,
+) -> None:
+    """#4163: the file is moved aside once; the answer is a history that just began."""
+    tracker = _tracker(tmp_path, "2026-12-01T20:00:00+00:00")
+    garbage = b"not a database" * 100
+    (tmp_path / "usage.db").write_bytes(garbage)
+    params = {"startDate": "2026-12-01", "endDate": "2026-12-02"}
+
+    result = await _handle_usage_daily(params, _ctx(tracker))
+    again = await _handle_usage_daily(params, _ctx(tracker))
+    tracker.close()
+
+    assert result == again
+    assert result["recording"] is True and result["recordedSince"] is None
+    assert [d["modelCalls"] for d in result["days"]] == [0, 0]
+    assert result["models"] == [] and result["agents"] == []
+    (moved,) = [p for p in tmp_path.iterdir() if p.name.startswith("usage.db.corrupt-")]
+    assert moved.read_bytes() == garbage

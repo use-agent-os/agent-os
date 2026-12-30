@@ -34,9 +34,18 @@ report falls back to each session's lifetime totals, which cannot be filtered
 by date, tool or skill. Under the table a dim line names the basis: the date
 of the first recorded call, or that the figures are lifetime session totals
 (the `usage.cost` answer carries the same as `source`, `records` or
-`session_totals`, and `recordedSince`, epoch milliseconds or `null`). A read
+`session_totals`, and `recordedSince`, epoch milliseconds or `null`).
+At most 500 breakdown rows come back, most recent first, so an unfiltered
+report over a long history stays bounded; `--limit <n>` (1–5000) raises or
+lowers that cap. When more rows match, the answer carries `truncated: true`
+and the CLI says so under the table (CSV and exports warn on stderr, so the
+data stays parseable); `totalCostUsd` still covers every matching row, not
+just the ones shown. The `usage.cost` RPC takes the same cap as its `limit`
+param and always answers with the `truncated` flag and the `limit` it
+applied (`/api/usage` carries both next to its merged `breakdown`). A read
 of `usage.db` that fails is an error (`usage.history_unavailable`), never the
-lifetime totals.
+lifetime totals, unless the file is corrupt: that file is
+[moved aside](#usage-per-day) and the report starts over.
 
 An agent's shell presents its agent token, so `agentos cost` there reports
 that agent's own usage only; asking for another agent, or for a session key
@@ -55,11 +64,27 @@ agentos cost --by-model
 Use this when Pilot Router is enabled and you want to see which models carried
 the recent workload.
 
+## Group by Day or Agent
+
+```sh
+agentos cost --daily
+agentos cost --by-agent --start-date 2026-12-01 --end-date 2026-12-31
+agentos cost --daily --tz Europe/Berlin
+```
+
+Both cover a date range (the last 7 days by default) with days cut in this
+machine's time zone, and print the sums described in
+[Usage per Day](#usage-per-day). The total covers every recorded call in the
+range, whatever the number of sessions. Days before the first record are shown
+as "not recorded". See [`cli.md`](cli.md#cost-diagnostics-and-replay) for the
+options.
+
 ## Use JSON Output
 
 ```sh
 agentos cost --json
 agentos cost --by-model --json
+agentos cost --daily --json
 ```
 
 JSON output is useful for local dashboards, regression checks, and automated
@@ -77,6 +102,14 @@ that the oldest is dropped, with a warning. A graceful stop writes what is
 waiting, for up to 5 seconds, and logs any rows it could not write. The
 history is kept indefinitely and is not removed when a session is deleted;
 a day with no records, including one where writes failed, shows as zero.
+
+If SQLite reports `usage.db` as corrupt ("file is not a database" or
+"database disk image is malformed"), the gateway renames it to
+`usage.db.corrupt-<UTC time>` in the same directory, starts an empty
+`usage.db` and logs one warning, `usage_tracker.corrupt_db_moved_aside`, with
+the new name. Nothing is deleted. Reports then start over from the next
+recorded call, as on a new install. A locked, missing or unreadable file is
+never renamed, and a rename that fails leaves the file in place.
 
 The web console's Home ("today") and Usage pages (the 7, 14 and 30 day ranges)
 read these records through the `usage.daily` RPC:
@@ -174,13 +207,15 @@ decision log instead of the gateway, so it works with the gateway stopped, and
 `--pdf` writes a branded one-page report you can send on.
 
 The baseline is the most expensive model configured in `[router.tiers]` — what
-every routed turn would have cost on your top tier — priced on input tokens
-only at list rates. That makes the dollar `saved` figure a floor, not a
-full-turn saving. It is a list-price estimate: `actual` is the whole turn,
+every routed turn would have cost on your top tier. Only input tokens are
+priced, at list rates, so the dollar `saved` figure is an estimate of the
+input-side difference, not a full-turn saving. Input read from the prompt
+cache is counted at the full input price, so the real difference can be
+smaller. It is a list-price estimate: `actual` is the whole turn,
 `top tier = actual + saved`, and the percentage is `saved` over that estimated
-total, not a percentage of a real bill (it is not a floor). It covers routing
-alone: tool-result projection, short-reply enforcement, prompt-cache hits and
-thinking mode are excluded. See
+total, not a percentage of a real bill. It covers routing alone: tool-result
+projection, short-reply enforcement, prompt-cache savings and thinking mode
+are excluded. See
 [`cli.md`](cli.md#agentos-cost-savings) for the full option list.
 
 ## What to Check First

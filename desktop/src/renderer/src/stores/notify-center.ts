@@ -23,6 +23,8 @@ interface NotifyCenterStore {
   markAllSeen(): void
   /** Everything pointing at this session was just looked at. */
   markSessionSeen(key: string): void
+  /** Another gateway answers: what was said about the last one's GitHub tickets goes. */
+  dropTickets(): void
   dismiss(id: string): void
   clear(): void
   setOpen(open: boolean): void
@@ -55,6 +57,13 @@ export const useNotifyCenter = create<NotifyCenterStore>((set) => ({
       if (!s.items.some(hit)) return s
       return { items: s.items.map((i) => (hit(i) ? { ...i, seen: true } : i)) }
     })
+  },
+  dropTickets() {
+    set((s) =>
+      s.items.some((i) => i.target.type === 'github')
+        ? { items: s.items.filter((i) => i.target.type !== 'github') }
+        : s,
+    )
   },
   dismiss(id) {
     set((s) => ({ items: s.items.filter((i) => i.id !== id) }))

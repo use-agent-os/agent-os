@@ -28,7 +28,7 @@ from agentos.gateway.subagent_wakes import (
 )
 from agentos.gateway.task_runtime import SubagentCompletionEvent
 from agentos.session import attempts
-from agentos.session.keys import is_acp_key, is_child_session_key
+from agentos.session.keys import canonicalize_session_key, is_acp_key, is_child_session_key
 from agentos.session.models import AgentTaskStatus, SessionStatus
 from agentos.session.storage import StaleEpochError
 from agentos.session.terminal_reply import is_context_payload_too_large, sanitize_agent_error
@@ -762,6 +762,7 @@ async def _settle_orphaned_holds(
             await settle_wakes_held_for_recovery(
                 session_key,
                 resumed=False,
+                held_since_ms=held_since_ms,
                 session_manager=session_manager,
                 task_runtime=task_runtime,
             )
@@ -893,6 +894,7 @@ async def settle_wakes_held_for_recovery(
     parent_session_key: str,
     *,
     resumed: bool,
+    held_since_ms: int,
     session_manager: Any,
     task_runtime: Any,
 ) -> int:
@@ -913,6 +915,14 @@ async def settle_wakes_held_for_recovery(
     subagent's own turns are never resumed, so the turn that was is somebody
     else's (a message typed into its session), and its answer for its parent
     still is the wake turn.
+
+    A hold from before *held_since_ms* is not sent when the recovery ended
+    without a resumed turn -- expired at boot included: as in
+    :func:`_settle_orphaned_holds`, its wake would answer something long
+    gone, so the row takes the final reason
+    :data:`PARENT_RECOVERY_EXPIRED_REASON`. A hold whose final reason cannot
+    be written stays held for a later boot; it is still not sent now, and a
+    newer hold of the same parent is settled as usual.
 
     The outbox rows make this work across restarts: a wake held on one boot
     is sent when a later boot settles the recovery. Returns how many wakes
@@ -939,11 +949,35 @@ async def settle_wakes_held_for_recovery(
         rows = await outbox.dropped(
             parent_session_key=parent_session_key, reason=PARENT_RECOVERING_REASON
         )
-        held += [
-            str(row["parent_task_id"])
-            for row in rows
-            if row.get("parent_task_id") and str(row["parent_task_id"]) not in held
-        ]
+        expired = 0
+        for row in rows:
+            held_at = _int_value(row.get("updated_at")) or _int_value(row.get("created_at"))
+            if held_at >= held_since_ms:
+                if row.get("parent_task_id") and str(row["parent_task_id"]) not in held:
+                    held.append(str(row["parent_task_id"]))
+                continue
+            # Too old to send, also when this process still holds it in
+            # memory: only its final reason is written, never a wake.
+            if row.get("parent_task_id"):
+                held = [task_id for task_id in held if task_id != str(row["parent_task_id"])]
+            try:
+                await outbox.redrop(
+                    parent_session_key=parent_session_key,
+                    parent_task_id=row.get("parent_task_id"),
+                    reason=PARENT_RECOVERING_REASON,
+                    new_reason=PARENT_RECOVERY_EXPIRED_REASON,
+                )
+            except Exception:  # noqa: BLE001 - a later boot looks again
+                log.warning(
+                    "subagent_announce.expired_hold_failed",
+                    parent_session_key=parent_session_key,
+                    parent_task_id=row.get("parent_task_id"),
+                    exc_info=True,
+                )
+                continue
+            expired += 1
+        if expired:
+            log.info("subagent_announce.expired_holds_dropped", count=expired)
     woken = 0
     for parent_task_id in held:
         try:
@@ -1180,32 +1214,17 @@ async def _wake_group_without(
     (:func:`_list_spawn_group_sessions`). A retry from a later turn of the
     parent puts the new attempt in that turn's group, so the last of the
     others may have ended while this attempt still ran: this end, ignored,
-    is then the only one left to find the group complete. A group still
-    waiting for a child, or one nothing is left in, wakes nobody here; the
-    claim keeps a group from waking its parent twice.
+    is then the only one left to find the group complete.
     """
     parent_task_id = event.parent_task_id or _origin_from_session(row).get("parent_task_id")
     if not isinstance(parent_task_id, str) or not parent_task_id:
         return
     try:
-        if not await _group_closed_or_awaiting(
-            event.parent_session_key, parent_task_id, session_manager=session_manager
-        ):
-            return
-        payloads = await _build_terminal_group_payloads(
-            parent_session_key=event.parent_session_key,
-            parent_task_id=parent_task_id,
-            session_manager=session_manager,
-        )
-        if not payloads or _only_agent_stops(payloads):
-            return
-        await _send_parent_wake(
+        await _wake_complete_group(
             event.parent_session_key,
             parent_task_id,
-            payloads,
-            task_runtime=task_runtime,
-            completion_manager=_background_completion_manager,
             session_manager=session_manager,
+            task_runtime=task_runtime,
         )
     except Exception:  # noqa: BLE001 - the boot reconcile still finds an awaiting group
         log.warning(
@@ -1215,6 +1234,92 @@ async def _wake_group_without(
             parent_task_id=parent_task_id,
             exc_info=True,
         )
+
+
+async def _wake_complete_group(
+    parent_session_key: str,
+    parent_task_id: str,
+    *,
+    session_manager: Any,
+    task_runtime: Any,
+    cancel_source: str | None = None,
+) -> None:
+    """Wake the parent of a closed group when every child it counts is done.
+
+    A group still waiting for a child, or one nothing is left in, wakes
+    nobody; the claim keeps a group from waking its parent twice.
+    """
+    if not await _group_closed_or_awaiting(
+        parent_session_key, parent_task_id, session_manager=session_manager
+    ):
+        return
+    payloads = await _build_terminal_group_payloads(
+        parent_session_key=parent_session_key,
+        parent_task_id=parent_task_id,
+        session_manager=session_manager,
+    )
+    if not payloads or _only_agent_stops(payloads):
+        return
+    await _send_parent_wake(
+        parent_session_key,
+        parent_task_id,
+        payloads,
+        cancel_source=cancel_source,
+        task_runtime=task_runtime,
+        completion_manager=_background_completion_manager,
+        session_manager=session_manager,
+    )
+
+
+async def wake_group_after_retry(
+    parent_session_key: str,
+    parent_task_id: str,
+    *,
+    retry_task_id: str | None,
+    session_manager: Any,
+    task_runtime: Any,
+) -> None:
+    """Look again at a group that waited for a child's retry to start or fail.
+
+    While the retry was starting, the attempt it retries counted as running
+    (:func:`_child_pending`), so a sibling that ended meanwhile woke nobody.
+    With the outcome known, that attempt may have nothing left to end, and
+    this look is the only one left to find the group complete.
+
+    The wake waits for the end of *retry_task_id*, the parent's turn that asked
+    for the retry: when you stopped that turn (``/abort``), nothing more
+    arrives and the wake is dropped. The parent could not have run it sooner.
+    """
+    if _tracker.is_woken((parent_session_key, parent_task_id)):
+        return
+    if not await _group_closed_or_awaiting(
+        parent_session_key, parent_task_id, session_manager=session_manager
+    ):
+        return  # the turn that spawned it may still yield: that looks itself
+    cancel_source = None
+    wait = getattr(task_runtime, "wait", None)
+    if retry_task_id and callable(wait):
+        record: Any = None
+        try:
+            record = await wait(retry_task_id)
+        except KeyError:
+            pass  # no turn of this runtime
+        except Exception:  # noqa: BLE001 - its end is unknown: the group is woken as usual
+            log.warning(
+                "subagent_announce.retry_turn_wait_failed", task_id=retry_task_id, exc_info=True
+            )
+        if (
+            str(getattr(record, "status", "") or "") == AgentTaskStatus.CANCELLED.value
+            and _task_cancel_source(record) not in _REPLACED_RETRY_TURN_SOURCES
+        ):
+            cancel_source = "parent_abort"
+    await _wake_complete_group(
+        parent_session_key,
+        parent_task_id,
+        session_manager=session_manager,
+        task_runtime=task_runtime,
+        cancel_source=cancel_source,
+    )
 
 
 async def _is_superseded_acp_turn(
@@ -1311,12 +1416,29 @@ async def _chat_hears_another_way(
     )
 
 
+#: A chat route: ``(channel, to, thread)``, the parent's ``last_*`` fields.
+_NoticeRoute = tuple[str | None, str | None, str | None]
+
+
+def _notice_route(parent: Any) -> _NoticeRoute:
+    return (
+        getattr(parent, "last_channel", None),
+        getattr(parent, "last_to", None),
+        getattr(parent, "last_thread_id", None),
+    )
+
+
 @dataclass(frozen=True)
 class _HeldNotice:
     payload: dict[str, Any]
     cancel_source: str | None
     #: The parent's conversation when the child ended: a reset meanwhile drops it.
     parent_session_id: str | None
+    #: The chat route when the notice was held: on a session shared across
+    #: channels, the chat that speaks last before the turn ends must not
+    #: steal the line, so the watcher sends to this, not the parent's
+    #: ``last_*`` fields as they stand then.
+    route: _NoticeRoute
 
 
 #: A spawning turn cancelled this way was replaced by your next message, not
@@ -1329,6 +1451,102 @@ _REPLACED_TURN_CANCEL_SOURCES = frozenset({"queue_interrupt"})
 _held_notices: dict[tuple[str, str], list[_HeldNotice]] = {}
 #: The tasks that send them once that turn ends (kept so they are not collected).
 _notice_watchers: set[asyncio.Task[None]] = set()
+
+#: Child runs whose end the turn that spawned them took in itself, oldest
+#: first: ``(parent session, parent task, child run)``. By run, not by child
+#: session: a later run of the same child is news again.
+_heard_runs: dict[tuple[str, str, str], None] = {}
+_HEARD_RUNS_MAX = 4096
+
+
+def note_child_heard(
+    parent_session_key: str | None,
+    parent_task_id: str | None,
+    *,
+    child_task_id: str,
+    status: Any,
+) -> None:
+    """The parent's turn *parent_task_id* was told, inside itself, how a child run ended.
+
+    That turn's own answer covers it: the chat gets no completion notice
+    for the run if it gave one (:func:`_heard_by_its_turn`). A run that has
+    not ended yet is not heard.
+    """
+    if not parent_session_key or not parent_task_id or status not in _TERMINAL_TASK_STATUSES:
+        return
+    while len(_heard_runs) >= _HEARD_RUNS_MAX:
+        del _heard_runs[next(iter(_heard_runs))]
+    key = (canonicalize_session_key(parent_session_key), parent_task_id, child_task_id)
+    _heard_runs[key] = None
+
+
+def _run_heard(parent_session_key: Any, parent_task_id: Any, child_task_id: Any) -> bool:
+    key = (canonicalize_session_key(str(parent_session_key)), parent_task_id, child_task_id)
+    return key in _heard_runs
+
+
+async def answered_child_run(child_session_key: str, *, session_manager: Any) -> str | None:
+    """The run *child_session_key* was spawned for, once it succeeded; else ``None``.
+
+    Asked before its transcript is read: what is read then includes its answer.
+    """
+    try:
+        run = await _last_spawned_run(child_session_key, session_manager=session_manager)
+    except Exception:  # noqa: BLE001 - unknown: the chat is told, as if it was not read
+        return None
+    if run is None or _row_value(run, "status") != AgentTaskStatus.SUCCEEDED:
+        return None
+    return str(_row_value(run, "task_id"))
+
+
+def _heard_by_its_turn(payload: dict[str, Any], route: _NoticeRoute, *, task_runtime: Any) -> bool:
+    """Whether the turn that spawned this child took its result in and answered with it.
+
+    The answer must have reached the chat the notice would go to (*route*).
+    A turn that failed, was cut off or replaced, or ended with nothing said
+    gave none: the notice is still that chat's only word. So it is when what
+    the turn said cannot be known.
+    """
+    parent_task_id = payload.get("parent_task_id")
+    if not _run_heard(payload.get("parent_session_key"), parent_task_id, payload.get("task_id")):
+        return False
+    answered_chat = getattr(task_runtime, "answered_chat", None)
+    answered = answered_chat(parent_task_id) if callable(answered_chat) else None
+    return answered is not None and answered == tuple(part or None for part in route)
+
+
+async def drain_held_notices(*, timeout: float | None = 30.0) -> bool:
+    """Wait until every held notice of the running loop was sent or dropped (tests).
+
+    A watcher only ends once the turn it waits for has ended, so call this
+    after that. ``False`` when *timeout* ran out first. A watcher another
+    event loop left behind is not waited for: it can no longer run.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = None if timeout is None else loop.time() + timeout
+    while True:
+        watchers = [w for w in _notice_watchers if not w.done() and w.get_loop() is loop]
+        if not watchers:
+            return True
+        remaining = None if deadline is None else max(0.0, deadline - loop.time())
+        _done, pending = await asyncio.wait(watchers, timeout=remaining)
+        if pending:
+            return False
+
+
+def reset_held_notices() -> None:
+    """Forget every held notice and stop its watcher (tests).
+
+    Safe from outside an event loop. A watcher whose loop is closed is only
+    forgotten: cancelling it would schedule on that loop and raise.
+    """
+    watchers = list(_notice_watchers)
+    _notice_watchers.clear()
+    _held_notices.clear()
+    _heard_runs.clear()
+    for watcher in watchers:
+        if not watcher.done() and not watcher.get_loop().is_closed():
+            watcher.cancel()
 
 
 async def _notify_parent_chat(
@@ -1347,7 +1565,8 @@ async def _notify_parent_chat(
     that ends in between (it failed at once, or the parent's model is slow)
     would otherwise tell the chat, and then the wake turn answers too. The
     notice waits for that turn's end and goes only if the turn did not yield
-    to the group (:func:`_send_held_notices`).
+    to the group, nor answered with this child's result itself
+    (:func:`_send_held_notices`).
     """
     parent_task_id = payload.get("parent_task_id")
     is_active = getattr(task_runtime, "is_task_active", None)
@@ -1369,13 +1588,17 @@ async def _notify_parent_chat(
                 )
                 _notice_watchers.add(watcher)
                 watcher.add_done_callback(_notice_watchers.discard)
-            held.append(_HeldNotice(payload, cancel_source, parent_session_id))
+            held.append(
+                _HeldNotice(payload, cancel_source, parent_session_id, _notice_route(parent))
+            )
             log.info(
                 "subagent_announce.notice_held",
                 parent_session_key=group[0],
                 parent_task_id=parent_task_id,
             )
             return
+        if _heard_by_its_turn(payload, _notice_route(parent), task_runtime=task_runtime):
+            return  # it waited for this child, and ended before this report got here
     await _announce_to_parent_channel(
         payload, parent=parent, channel_manager=channel_manager, session_manager=session_manager
     )
@@ -1427,6 +1650,14 @@ async def _send_held_notices(
         for notice in held:
             if _session_id_changed(notice.parent_session_id, parent):
                 continue  # the chat was reset since: not into the new conversation
+            if _heard_by_its_turn(notice.payload, notice.route, task_runtime=task_runtime):
+                log.info(
+                    "subagent_announce.notice_dropped_heard",
+                    parent_session_key=parent_session_key,
+                    parent_task_id=parent_task_id,
+                    task_id=notice.payload.get("task_id"),
+                )
+                continue
             # The turn yielded to the group (its wake answers), or was stopped.
             if await _chat_hears_another_way(
                 notice.payload, woken=False, cancel_source=notice.cancel_source
@@ -1437,6 +1668,7 @@ async def _send_held_notices(
                 parent=parent,
                 channel_manager=channel_manager,
                 session_manager=session_manager,
+                route=notice.route,
             )
     except Exception:  # noqa: BLE001 - a notice is never worth a crash
         log.warning(
@@ -1573,10 +1805,11 @@ async def _announce_to_parent_channel(
     parent: Any,
     channel_manager: Any,
     session_manager: Any | None = None,
+    route: _NoticeRoute | None = None,
 ) -> None:
-    channel_name = getattr(parent, "last_channel", None)
-    channel_id = getattr(parent, "last_to", None)
-    thread_id = getattr(parent, "last_thread_id", None)
+    # A held notice carries the route from when it was held; only a notice
+    # sent at once reads the parent's current one.
+    channel_name, channel_id, thread_id = route if route is not None else _notice_route(parent)
     if not channel_name:
         return
     get_channel = getattr(channel_manager, "get", None)
@@ -1747,11 +1980,7 @@ async def spawn_group_sessions(
         parent_task_id=parent_task_id,
         session_manager=session_manager,
     )
-    return [
-        _session_key(row)
-        for row in rows
-        if not pending_only or _session_status(row) not in _TERMINAL_SESSION_STATUSES
-    ]
+    return [_session_key(row) for row in rows if not pending_only or _child_pending(row)]
 
 
 async def spawn_group_pending(
@@ -1829,7 +2058,13 @@ def format_run_results(payloads: list[dict[str, Any]]) -> str:
 
 
 async def _finish_lost_child(child_session_key: str, *, session_manager: Any) -> None:
-    """Mark a child that will never be marked terminal as failed, so waits end."""
+    """Mark a child that will never be marked terminal as failed, so waits end.
+
+    Not one that is only waited for because a retry of it is still starting.
+    """
+    row = await _read_child_row(child_session_key, session_manager=session_manager)
+    if row is not None and _retry_starting(row):
+        return
     log.warning("subagent_announce.inline_child_lost", child_session_key=child_session_key)
     finish = getattr(session_manager, "finish", None)
     if not callable(finish):
@@ -2205,6 +2440,14 @@ _SESSION_STOP_CANCEL_SOURCES = frozenset({"preempt", "parent_preempted"})
 #: is not there to take a report either.
 _PARENT_ABORT_CANCEL_SOURCES = frozenset(
     {"parent_abort", "parent_session_kill", "parent_preempted"}
+)
+#: A turn that ended cancelled this way was replaced by another one, not
+#: stopped by you: the wakes its session is owed still go.
+_REPLACED_RETRY_TURN_SOURCES = (
+    _REPLACED_TURN_CANCEL_SOURCES
+    | _PARENT_MESSAGING_STOP_SOURCES
+    | _SESSION_STOP_CANCEL_SOURCES
+    | {None}
 )
 
 
@@ -2698,7 +2941,7 @@ async def _build_terminal_group_payloads(
     )
     if not rows:
         return [current_payload] if current_payload is not None else None
-    if any(_session_status(row) not in _TERMINAL_SESSION_STATUSES for row in rows):
+    if any(_child_pending(row) for row in rows):
         return None
 
     task_rows_by_session = await _list_latest_task_rows_for_sessions(
@@ -3121,6 +3364,7 @@ async def _send_parent_wake(
     payloads: list[dict[str, Any]],
     *,
     task_runtime: Any,
+    cancel_source: str | None = None,
     completion_manager: Any | None = None,
     session_manager: Any | None = None,
 ) -> None:
@@ -3128,6 +3372,7 @@ async def _send_parent_wake(
         parent_session_key,
         parent_task_id,
         payloads,
+        cancel_source=cancel_source,
         session_manager=session_manager,
     )
     if wake is not None:
@@ -3378,7 +3623,7 @@ async def _reports_after_its_wake(event: SubagentCompletionEvent, *, session_man
         return False  # yielded with nothing to wait for
     if any(_origin_from_session(row).get(PARENT_COLLECTS_METADATA_KEY) is True for row in rows):
         return False
-    if any(_session_status(row) not in _TERMINAL_SESSION_STATUSES for row in rows):
+    if any(_child_pending(row) for row in rows):
         return True
     payloads = await _build_terminal_group_payloads(
         parent_session_key=child, parent_task_id=task_id, session_manager=session_manager
@@ -3841,8 +4086,8 @@ async def _list_spawn_group_sessions(
                 if _row_value(row, "spawned_by") != parent_session_key:
                     continue
                 origin = _origin_from_session(row)
-                if origin.get("parent_task_id") == parent_task_id and not (
-                    attempts.stale_attempt(origin, None)
+                if origin.get("parent_task_id") == parent_task_id and attempts.counts_in_group(
+                    origin
                 ):
                     group.append(row)
             return group
@@ -3854,10 +4099,9 @@ async def _list_spawn_group_sessions(
             origin = _origin_from_session(row)
             # A retried child's replaced attempt is no longer part of the
             # group: its retry is (or reports on its own), and the group
-            # neither waits for nor reports the old one.
-            if origin.get("parent_task_id") == parent_task_id and not (
-                attempts.stale_attempt(origin, None)
-            ):
+            # neither waits for nor reports the old one. While the retry is
+            # still starting it stays in, as not finished (:func:`_child_pending`).
+            if origin.get("parent_task_id") == parent_task_id and attempts.counts_in_group(origin):
                 group.append(row)
         if len(rows) < page_size:
             return group
@@ -3875,7 +4119,21 @@ async def _spawn_group_pending_count(
         parent_task_id=parent_task_id,
         session_manager=session_manager,
     )
-    return sum(1 for row in rows if _session_status(row) not in _TERMINAL_SESSION_STATUSES)
+    return sum(1 for row in rows if _child_pending(row))
+
+
+def _child_pending(row: Any) -> bool:
+    """Whether the group of the child *row* still waits for it.
+
+    It runs, or a retry of it is still starting: should that spawn fail, this
+    attempt is the group's again, so the group is not done without it.
+    """
+    return _session_status(row) not in _TERMINAL_SESSION_STATUSES or _retry_starting(row)
+
+
+def _retry_starting(row: Any) -> bool:
+    attempt = attempts.attempt_of(_origin_from_session(row)) or {}
+    return attempts.retry_starting_here(str(attempt.get("id") or ""))
 
 
 def _blocked_suffix(payloads: list[dict[str, Any]]) -> str:

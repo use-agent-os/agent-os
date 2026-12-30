@@ -1,18 +1,19 @@
-"""Operator inventory of online nodes. Declarations never authorize execution.
+"""Operator inventory of online nodes, their approvals and ``node.invoke``.
 
-Neither does an approval (``node.pair.*``, ``gateway.node_approvals``): it
-records which of a node's declared commands the operator agreed to, for the
-invoke path to require once there is one. No node command can be invoked.
+A declaration never authorizes execution, and neither does an approval
+(``node.pair.*``, ``gateway.node_approvals``) by itself: it records which of
+a node's declared commands the operator agreed to. ``node.invoke`` runs one
+command on one node, and only when the node declares it now, the approval
+holds it and the gateway's policy allows it (``gateway.node_invoke``).
 """
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from agentos.gateway.access import ConnectionSurface
 from agentos.gateway.agent_surface import agent_binding
-from agentos.gateway.devices import get_device_registry
+from agentos.gateway.auth import AccessContext
 from agentos.gateway.node_approvals import (
     NodeApprovalsFullError,
     NodeApprovalsLockedError,
@@ -20,10 +21,11 @@ from agentos.gateway.node_approvals import (
     get_node_approvals,
     is_dangerous,
 )
+from agentos.gateway.node_invoke import NAME as _NAME
+from agentos.gateway.node_invoke import get_node_invokes, invoke_node, online_nodes
+from agentos.gateway.node_invoke import node_identity as _identity
 from agentos.gateway.protocol import ConnectParams
 from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
-
-_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
 def declaration(params: ConnectParams) -> dict[str, Any]:
@@ -43,8 +45,6 @@ def declaration(params: ConnectParams) -> dict[str, Any]:
 
 def _online(ctx: RpcContext) -> dict[str, Any]:
     """The live node connections by id, for the operator and nobody else."""
-    from agentos.gateway.websocket import get_registry
-
     if (
         not ctx.access.admitted
         or ctx.access.surface is not ConnectionSurface.CONTROL
@@ -52,31 +52,19 @@ def _online(ctx: RpcContext) -> dict[str, Any]:
         or agent_binding(ctx) is not None
     ):
         raise RpcHandlerError("node.operator_required", "Only the operator can inspect nodes.")
-    return {
-        conn.conn_id: conn
-        for conn in get_registry().all()
-        if conn.access.surface is ConnectionSurface.NODE
-        and conn.authenticated
-        and conn.node_declaration is not None
-        and not conn._cut_off
-        and not conn._closing
-    }
+    return online_nodes()
 
 
-def _identity(conn: Any) -> str | None:
-    """The paired device a node's connection proved, or ``None``.
+def _on_gateway_machine(access: AccessContext) -> bool:
+    """Whether the operator proved themselves on the machine that runs the gateway.
 
-    The one identity a node has that it cannot make up: the device whose own
-    key signed this connection's challenge, in a registry whose seal has been
-    checked. A device session, an agent's connection and everything the peer
-    wrote about itself are not one.
+    The desktop app that started the gateway, or the operator file or a
+    console proof used on that machine, as for pairing a device. A paired
+    device elsewhere and the gateway token from another machine are not.
     """
-    access = conn.access
-    if not access.device_id or not access.device_signed or agent_binding(conn) is not None:
-        return None
-    if get_device_registry().standing(access.device_id) != "verified":
-        return None
-    return str(access.device_id)
+    return access.operator_via == "desktop" or (
+        access.operator_via in ("file", "proof") and access.local is True
+    )
 
 
 def _view(conn: Any) -> dict[str, Any]:
@@ -149,6 +137,8 @@ def _decide(conn: Any, state: Any, commands: list[str]) -> dict[str, Any]:
         raise RpcHandlerError("node.pair.full", str(exc)) from exc
     except NodeApprovalsWriteError as exc:
         raise RpcHandlerError("node.pair.not_persisted", str(exc)) from exc
+    # What the decision no longer holds stops waiting for its answer now.
+    get_node_invokes().fail_device(device_id, commands)
     return _view(conn)
 
 
@@ -190,19 +180,17 @@ async def _node_pair_list(params: dict | None, ctx: RpcContext) -> dict[str, Any
 async def _node_pair_approve(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
     """Record the operator's approval of what a connected node declares now.
 
-    The record is what a future invoke path will require; it runs nothing and
-    grants nothing today. Every declared command that is not dangerous is
-    approved. A dangerous one (``screen.capture``, ``camera.*``,
-    ``system.run``) is approved only when ``dangerous`` names it as the node
-    declared it. The call replaces the device's earlier decision whole.
+    The record is what ``node.invoke`` requires, beside the node's own
+    declaration and the gateway's policy; approving runs nothing. Every
+    declared command that is not dangerous is approved. A dangerous one
+    (``clipboard.read``, ``screen.capture``, ``camera.*``, ``system.run``) is approved only when
+    ``dangerous`` names it as the node declared it. The call replaces the
+    device's earlier decision whole.
     """
     conn = _node(params, ctx)
-    access = ctx.access
     # Stricter than reading: only a proof from the gateway's own machine, as
     # for pairing a device. A paired device elsewhere is refused by its class.
-    if access.operator_via not in ("desktop", "file", "proof") or (
-        access.operator_via != "desktop" and access.local is not True
-    ):
+    if not _on_gateway_machine(ctx.access):
         raise RpcHandlerError(
             "node.operator_required",
             "Approving a node is for the gateway's owner, on the machine that runs the gateway.",
@@ -241,8 +229,41 @@ async def _node_pair_remove(params: dict | None, ctx: RpcContext) -> dict[str, A
     if not isinstance(device_id, str) or not device_id:
         raise ValueError("deviceId is required")
     try:
-        return {"removed": get_node_approvals().remove(device_id)}
+        removed = get_node_approvals().remove(device_id)
     except NodeApprovalsLockedError as exc:
         raise RpcHandlerError("node.pair.locked", str(exc)) from exc
     except NodeApprovalsWriteError as exc:
         raise RpcHandlerError("node.pair.not_persisted", str(exc)) from exc
+    get_node_invokes().fail_device(device_id)
+    return {"removed": removed}
+
+
+@get_dispatcher().method("node.invoke")
+async def _node_invoke(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """Run one command on a connected node and return what the node answered.
+
+    For the operator on the Control surface, never an agent's connection. A
+    dangerous command (``clipboard.read``, ``screen.capture``, ``camera.*``, ``system.run``) takes
+    the operator on the gateway's own machine, as approving does. The rest of
+    the check, and what ends a command that is waiting, is
+    ``gateway.node_invoke``.
+    """
+    _online(ctx)
+    body = params if isinstance(params, dict) else {}
+    return await invoke_node(
+        body.get("id"),
+        body.get("command"),
+        body.get("params"),
+        timeout_ms=body.get("timeoutMs"),
+        local_operator=_on_gateway_machine(ctx.access),
+        caller_id=ctx.conn_id,
+    )
+
+
+@get_dispatcher().method("node.invoke.result", ConnectionSurface.NODE)
+async def _node_invoke_result(params: dict | None, ctx: RpcContext) -> dict[str, Any]:
+    """A node's answer to an invoke the gateway sent on this same connection."""
+    if not ctx.access.admitted or ctx.access.surface is not ConnectionSurface.NODE:
+        raise RpcHandlerError("node.invoke.unknown", "No invoke is waiting for this answer.")
+    get_node_invokes().deliver(ctx.conn_id, params)
+    return {"accepted": True}

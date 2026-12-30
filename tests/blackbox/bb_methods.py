@@ -73,6 +73,11 @@ READS: dict[str, str] = {
     "router.hold.get": INVALID,
     "activity.inbox": OK,
     "tasks.active": OK,
+    "work.change.diff": INVALID,  # rejects {} before any git work
+    "work.change.get": INVALID,
+    "work.events": OK,
+    "work.status": OK,
+    "work.tickets": OK,
     "approval.list": OK,
     "activity.timeline": OK,
     "artifacts.download": INVALID,  # rejects {} before minting a grant
@@ -328,6 +333,10 @@ NOT_CALLED: frozenset[str] = frozenset(
         "wallet.setUnlockMode",
         "wallet.setup",
         "wallet.unlock",
+        "work.change.approve",
+        "work.change.discard",
+        "work.change.revise",
+        "work.stop",
     }
 )
 

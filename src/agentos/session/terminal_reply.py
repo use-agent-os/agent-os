@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from agentos.session.models import AgentTaskStatus
+from agentos.session.turn_write import REPLY_NOT_SAVED, REPLY_NOT_SAVED_MESSAGE
 
 CONTEXT_PAYLOAD_TOO_LARGE_CODE = "provider_request_too_large"
 #: Error code, and task ``terminal_reason``, of a turn a request hook refused.
@@ -62,6 +63,10 @@ def build_terminal_reply(
         )
     if reason == "output_truncated" or error_class == "provider_output_truncated":
         return "The provider stopped because the output limit was reached before the task finished."
+    if error_class == REPLY_NOT_SAVED:
+        # Stopped while the reply was being written: what the client streamed
+        # is not in history, and saying only "cancelled" would hide that.
+        return REPLY_NOT_SAVED_MESSAGE
     if status == AgentTaskStatus.CANCELLED.value or reason.startswith("cancelled"):
         return "The task was cancelled before it finished."
     if status == AgentTaskStatus.ABANDONED.value or reason == "shutdown_timeout":

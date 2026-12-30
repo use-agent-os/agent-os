@@ -153,6 +153,192 @@
         "type": "object"
       }
     },
+    "node.invoke": {
+      "params": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Params"
+          },
+          "timeoutMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timeoutms"
+          }
+        },
+        "required": [
+          "id",
+          "command"
+        ],
+        "title": "NodeInvokeParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "NodeInvokeError": {
+            "additionalProperties": true,
+            "description": "What a node said went wrong. The node's own words: data, not a gateway code.",
+            "properties": {
+              "code": {
+                "title": "Code",
+                "type": "string"
+              },
+              "message": {
+                "title": "Message",
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "title": "NodeInvokeError",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "description": "A node's answer. ``result`` and ``error`` are the node's, passed on unread.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "result": {
+            "default": null,
+            "title": "Result"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/NodeInvokeError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "durationMs": {
+            "title": "Durationms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "command",
+          "ok",
+          "durationMs"
+        ],
+        "title": "NodeInvokeResult",
+        "type": "object"
+      }
+    },
+    "node.invoke.result": {
+      "params": {
+        "$defs": {
+          "NodeInvokeError": {
+            "additionalProperties": true,
+            "description": "What a node said went wrong. The node's own words: data, not a gateway code.",
+            "properties": {
+              "code": {
+                "title": "Code",
+                "type": "string"
+              },
+              "message": {
+                "title": "Message",
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "title": "NodeInvokeError",
+            "type": "object"
+          }
+        },
+        "additionalProperties": true,
+        "description": "What a node sends back for one ``node.invoke.request``.",
+        "properties": {
+          "invokeId": {
+            "title": "Invokeid",
+            "type": "string"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "result": {
+            "default": null,
+            "title": "Result"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/NodeInvokeError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "invokeId",
+          "ok"
+        ],
+        "title": "NodeInvokeAnswer",
+        "type": "object"
+      },
+      "result": {
+        "additionalProperties": true,
+        "properties": {
+          "accepted": {
+            "title": "Accepted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "accepted"
+        ],
+        "title": "NodeInvokeAccepted",
+        "type": "object"
+      }
+    },
     "node.list": {
       "params": {
         "additionalProperties": true,

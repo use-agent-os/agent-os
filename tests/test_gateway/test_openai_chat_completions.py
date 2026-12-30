@@ -1716,10 +1716,20 @@ def test_a_user_key_readable_by_others_is_logged(tmp_path: Path) -> None:
         ("n", 3),
         ("response_format", {"type": "json_schema", "json_schema": {"name": "x", "schema": {}}}),
         ("response_format", {"type": "json_object"}),
-        ("tools", [{"type": "function", "function": {"name": "f", "parameters": {}}}]),
-        ("functions", [{"name": "f", "parameters": {}}]),
+        ("tools", [{"type": "function", "function": {"name": "bad name"}}]),
+        ("functions", [{"name": "f", "parameters": {"type": "string"}}]),
+        ("functions", [{"name": "f", "parameters": []}]),
+        ("functions", [{"name": "f", "description": False}]),
         ("tool_choice", "required"),
+        ("parallel_tool_calls", "false"),
         ("logprobs", True),
+        ("logprobs", 0),  # not a boolean, though ``0 == False``
+        ("top_logprobs", 2),
+        ("top_logprobs", False),
+        ("modalities", ["text", "audio"]),
+        ("modalities", "text"),
+        ("audio", {"voice": "alloy", "format": "wav"}),
+        ("web_search_options", {}),
         ("n", True),  # not a count, though ``True == 1``
         ("function_call", {"name": "f"}),
     ],
@@ -1750,6 +1760,80 @@ async def test_parameters_that_change_the_answer_are_refused(
     }
     resp = await gw.client.post("/v1/chat/completions", json=_body(**ignored))
     assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize(
+    ("param", "value"),
+    [
+        ("stream", "false"),
+        ("stream", 0),
+        ("temperature", "0.7"),
+        ("top_p", True),
+        ("presence_penalty", []),
+        ("frequency_penalty", "0"),
+        ("max_tokens", "64"),
+        ("max_completion_tokens", 64.5),
+        ("seed", True),
+        ("stop", 3),
+        ("stop", ["a", 1]),
+        ("logit_bias", [1]),
+        ("metadata", "x"),
+        ("prediction", "x"),
+        ("store", "false"),
+        ("reasoning_effort", 1),
+        ("verbosity", False),
+        ("service_tier", 1),
+        ("prompt_cache_key", 1),
+        ("prompt_cache_retention", 24),
+        ("safety_identifier", 1),
+        ("user", 5),
+    ],
+)
+async def test_a_parameter_of_the_wrong_type_is_refused_by_name(
+    gw: SimpleNamespace, param: str, value: Any
+) -> None:
+    resp = await gw.client.post(
+        "/v1/chat/completions",
+        json=_body(**{param: value}),
+        headers={"x-agentos-session-key": "agent:main:openai-typed"},  # it hides no value
+    )
+    assert resp.status_code == 400, resp.text
+    error = resp.json()["error"]
+    assert error["type"] == "invalid_request_error"
+    assert error["code"] == "unsupported_parameter"
+    assert error["param"] == param and param in error["message"]
+    assert gw.model.calls == []
+
+
+async def test_ordinary_null_and_unknown_parameters_are_accepted(gw: SimpleNamespace) -> None:
+    ordinary = {
+        "stream": False,
+        "logprobs": False,
+        "top_logprobs": 0,
+        "modalities": ["text"],
+        "temperature": 1,
+        "frequency_penalty": 0.5,
+        "stop": "END",
+        "logit_bias": {"50256": -100},
+        "metadata": {"trace": "t-1"},
+        "prediction": {"type": "content", "content": "x"},
+        "store": False,
+        "reasoning_effort": "low",
+        "verbosity": "low",
+        "service_tier": "auto",
+        "prompt_cache_key": "k",
+        "prompt_cache_retention": "24h",
+        "safety_identifier": "s",
+        # Fields clients and proxies add of their own.
+        "top_k": "40",
+        "chat_id": 7,
+    }
+    # Some clients serialize every unset option as ``null``.
+    nulls = dict.fromkeys([*ordinary, "n", "stream_options", "audio", "web_search_options", "seed"])
+    for params in (ordinary, nulls):
+        resp = await gw.client.post("/v1/chat/completions", json=_body(**params))
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["choices"][0]["message"]["content"] == REPLY
 
 
 async def test_an_error_the_turn_recovers_from_is_not_a_failure(gw: SimpleNamespace) -> None:
@@ -1810,3 +1894,224 @@ def test_the_user_key_is_made_without_hard_links_too(
     assert len(key) == 32
     assert (tmp_path / USER_KEY_FILE).read_bytes() == key
     assert sorted(p.name for p in tmp_path.iterdir()) == [USER_KEY_FILE]
+
+
+def _function_runner(gw: SimpleNamespace, turns: list[list[Any]]) -> Any:
+    from agentos.engine.runtime import TurnRunner
+    from agentos.gateway.config import AgentOSRouterConfig
+    from agentos.tools.registry import ToolRegistry
+    from tests.fakes import ScriptedProvider
+
+    provider = ScriptedProvider(turns)
+    selector = SimpleNamespace(current_config=SimpleNamespace(model="scripted/model"))
+    selector.clone = lambda: selector
+    selector.resolve = lambda: provider
+    selector.override_model = lambda model: None
+    runner = TurnRunner(
+        provider_selector=selector,
+        tool_registry=ToolRegistry(),
+        session_manager=gw.manager,
+        config=GatewayConfig(agentos_router=AgentOSRouterConfig(enabled=False)),
+    )
+    gw.model.run = runner.run
+    return provider
+
+
+@pytest.mark.parametrize("stream", [True, False])
+async def test_client_calls_end_the_turn_without_local_dispatch(
+    gw: SimpleNamespace, stream: bool
+) -> None:
+    from tests.fakes import done, text, tool_call
+
+    provider = _function_runner(
+        gw,
+        [
+            [
+                tool_call("shell", {"x": 1}, tool_use_id="a"),
+                tool_call("shell", {"x": 2}, tool_use_id="b"),
+                done("tool_use"),
+            ],
+            [text("received"), done()],
+        ],
+    )
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "shell",
+                "parameters": {"type": "object", "properties": {"x": {"type": "integer"}}},
+            },
+        }
+    ]
+    body = _body(user="client", tools=tools, tool_choice="required", stream=stream)
+    response = await gw.client.post("/v1/chat/completions", json=body)
+    assert response.status_code == 200, response.text
+    assert len(provider.calls) == 1
+    assert provider.calls[0].config.tool_choice == "required"
+    assert [d.name for d in provider.calls[0].tools] == ["shell"]
+    if stream:
+        frames = response.text.split("\n\n")
+        assert frames[-2:] == ["data: [DONE]", ""]
+        chunks = [json.loads(frame.removeprefix("data: "))["choices"][0] for frame in frames[:-2]]
+        assert chunks[-1]["finish_reason"] == "tool_calls"
+        calls = chunks[-2]["delta"]["tool_calls"]
+        assert [call.pop("index") for call in calls] == [0, 1]
+    else:
+        choice = response.json()["choices"][0]
+        assert choice["finish_reason"] == "tool_calls"
+        assert choice["message"]["content"] is None
+        calls = choice["message"]["tool_calls"]
+    assert [call["id"] for call in calls] == ["a", "b"]
+    assert [json.loads(call["function"]["arguments"]) for call in calls] == [{"x": 1}, {"x": 2}]
+    followup = _body(
+        user="client",
+        tools=tools,
+        tool_choice="none",
+        messages=[
+            *body["messages"],
+            {"role": "assistant", "tool_calls": calls},
+            {"role": "tool", "tool_call_id": "b", "content": "kết quả"},
+            {"role": "tool", "tool_call_id": "a", "content": "first result"},
+        ],
+    )
+    reply = await gw.client.post("/v1/chat/completions", json=followup)
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["choices"][0]["message"]["content"] == "received"
+    assert not provider.calls[1].tools
+    assert "kết quả" in str(provider.calls[1].messages)
+
+
+@pytest.mark.parametrize("wrong", [True, False])
+async def test_client_required_refuses_unoffered_calls_and_plain_answers(
+    gw: SimpleNamespace, wrong: bool
+) -> None:
+    from tests.fakes import done, text, tool_call
+
+    provider = _function_runner(
+        gw, [[tool_call("shell"), done("tool_use")] if wrong else [text("ignored"), done()]]
+    )
+    response = await gw.client.post(
+        "/v1/chat/completions",
+        json=_body(
+            tools=[{"type": "function", "function": {"name": n}} for n in ("shell", "lookup")],
+            tool_choice={"type": "function", "function": {"name": "lookup"}},
+        ),
+    )
+    assert response.status_code >= 500, response.text
+    assert [d.name for d in provider.calls[0].tools] == ["lookup"]
+    assert len(provider.calls) == 1
+
+
+async def test_legacy_function_call(gw: SimpleNamespace) -> None:
+    from tests.fakes import done, tool_call
+
+    provider = _function_runner(gw, [[tool_call("lookup"), done("tool_use")]])
+    response = await gw.client.post(
+        "/v1/chat/completions",
+        json=_body(
+            functions=[{"name": "lookup"}],
+            function_call={"name": "lookup"},
+        ),
+    )
+    choice = response.json()["choices"][0]
+    assert provider.calls[0].config.parallel_tool_calls is False
+    assert choice["finish_reason"] == "function_call"
+    assert choice["message"]["function_call"] == {"name": "lookup", "arguments": "{}"}
+
+
+async def test_client_functions_are_request_scoped(gw: SimpleNamespace) -> None:
+    function = {"type": "function", "function": {"name": "lookup"}}
+    for params in ({"tools": [function]}, {"tool_choice": "none"}, {}):
+        response = await gw.client.post("/v1/chat/completions", json=_body(user="same", **params))
+        assert response.status_code == 200
+    first, second, third = (call["tool_context"].client_tools for call in gw.model.calls)
+    assert [tool.name for tool in first.definitions] == ["lookup"]
+    assert first.choice == "auto"
+    assert second.definitions == [] and second.choice == "none"
+    assert third is None
+
+
+async def test_nested_client_schema_and_single_call_reach_provider(gw: SimpleNamespace) -> None:
+    from pydantic import BaseModel
+
+    from agentos.provider.anthropic import _build_tool_payload
+    from agentos.provider.ollama import _build_ollama_tool
+    from agentos.provider.openai import _build_openai_tool
+    from agentos.provider.openai_responses import _responses_tool
+    from tests.fakes import done, tool_call
+
+    class Address(BaseModel):
+        city: str
+
+    class Lookup(BaseModel):
+        address: Address
+
+    schema = Lookup.model_json_schema()
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    provider = _function_runner(gw, [[tool_call("lookup"), done("tool_use")]])
+    response = await gw.client.post(
+        "/v1/chat/completions",
+        json=_body(
+            tools=[{"type": "function", "function": {"name": "lookup", "parameters": schema}}],
+            parallel_tool_calls=False,
+            tool_choice={"type": "function", "function": {"name": "lookup"}},
+        ),
+    )
+    assert response.status_code == 200, response.text
+    request = provider.calls[0]
+    assert request.config.parallel_tool_calls is False
+    (tool,) = request.tools
+    assert _build_openai_tool(tool)["function"]["parameters"] == schema
+    assert _responses_tool(tool)["parameters"] == schema
+    assert _build_tool_payload(tool)["input_schema"] == schema
+    assert _build_ollama_tool(tool)["function"]["parameters"] == schema
+
+
+@pytest.mark.parametrize("choice", [None, "auto", "none"])
+async def test_empty_client_tools_keep_local_tools_unless_disabled(gw: SimpleNamespace, choice):
+    response = await gw.client.post(
+        "/v1/chat/completions", json=_body(tools=[], **({"tool_choice": choice} if choice else {}))
+    )
+    assert response.status_code == 200
+    client = gw.model.calls[0]["tool_context"].client_tools
+    if choice == "none":
+        assert client.choice == "none" and not client.definitions
+    else:
+        assert client is None
+
+
+@pytest.mark.parametrize("failure", ["parallel", "malformed", "fragment"])
+async def test_invalid_provider_calls_never_reach_the_client(gw: SimpleNamespace, failure):
+    from agentos.provider.types import ToolUseDeltaEvent
+    from tests.fakes import done, tool_call
+
+    raw = '{"id":42,}'
+    events = tool_call("lookup", {"_raw": raw}, tool_use_id="a")
+    if failure == "parallel":
+        events = [tool_call("lookup"), tool_call("lookup")]
+    elif failure == "fragment":
+        events.insert(1, ToolUseDeltaEvent(tool_use_id="a", json_fragment=raw))
+    provider = _function_runner(gw, [[*events, done("tool_use")]])
+    response = await gw.client.post(
+        "/v1/chat/completions",
+        json=_body(
+            tools=[{"type": "function", "function": {"name": "lookup"}}],
+            parallel_tool_calls=False,
+        ),
+    )
+    assert response.status_code >= 500, response.text
+    assert "_raw" not in response.text
+    assert provider.calls[0].config.parallel_tool_calls is False
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_null_function_options_are_treated_as_omitted(gw: SimpleNamespace, legacy: bool):
+    fn = {"name": "lookup", "description": None, "parameters": None, "strict": None}
+    params = {"functions": [fn]} if legacy else {"tools": [{"type": "function", "function": fn}]}
+    response = await gw.client.post("/v1/chat/completions", json=_body(**params))
+    assert response.status_code == 200, response.text
+    (definition,) = gw.model.calls[0]["tool_context"].client_tools.definitions
+    assert definition.description == ""
+    assert definition.input_schema.type == "object"
+    assert definition.input_schema.properties == {}
+    assert definition.strict is None

@@ -69,10 +69,12 @@ from agentos.trading.chains import (
     RpcSource,
     UnsupportedChainError,
     checksum_address,
+    configured_rpc_urls,
     is_native,
     normalize_address,
     redact_rpc_url,
     resolve_rpc,
+    scrub_rpc_urls,
 )
 from agentos.trading.decode import (
     decode_calldata,
@@ -483,18 +485,24 @@ SigningAuthority = Literal["order_approval", "mandate_approval", "agent_policy",
 class _PlacementAuthority:
     """The authority an order was placed under, as the engine placed it (#4266).
 
-    Held in memory only, beside the signer: the guardrails' verdict for an
-    agent order, the operator connection for a manual one. The signer reads an
-    order's ``agent_policy`` / ``operator_session`` from here, never from the
-    row, and a row that no longer names who placed it is not signed. A gateway
-    restart loses the record, and with it the order's authority: an order in
-    flight then has no one's word to sign on.
+    Held in memory only, beside the signer: who placed the order, and the
+    guardrails' verdict for an agent's. The signer reads an order's
+    ``agent_policy`` / ``operator_session`` from here, never from the row, and
+    a row that no longer names who placed it is not signed. A gateway restart
+    loses the record, and with it the order's authority: an order in flight
+    then has no one's word to sign on.
+
+    The order's ``session_key`` is not part of it, on purpose (#4275). The
+    operator is proven once, by the gateway, when the order is placed
+    (``rpc_trading._initiator``); the key only files the order under a chat,
+    and for a manual order it is whatever the client sent, so comparing it at
+    the signature would prove nothing. Nor does a closed or different
+    connection withdraw the operator's word: an order they placed outlives the
+    window it was placed from.
     """
 
     #: Who the engine placed the order for: ``agent`` or ``manual``.
     initiator: str
-    #: The operator connection (session) a manual order was placed on.
-    session_key: str | None = None
     #: The guardrails' verdict for an agent order, once it has been judged.
     verdict: guardrails.GuardVerdict | None = None
 
@@ -621,10 +629,14 @@ class TradingService:
         self._settling: set[str] = set()
         # Order id -> what its operator approval released. Only an approval
         # puts one here, and only for the legs it claimed; the signer refuses
-        # an approved order that has none (``_check_approval_binding``).
+        # an approved order that has none (``_check_approval_binding``). The
+        # approval drops it when it returns, and ``_forget_order_authority``
+        # drops it when the order turns final, whichever comes first.
         self._approval_bindings: dict[str, _ApprovalBinding] = {}
         # Order id -> whose authority the engine placed it under. Memory only:
-        # the row's ``initiator`` decides nothing at the signature.
+        # the row's ``initiator`` decides nothing at the signature. Dropped
+        # once the order is final (``_forget_order_authority``, #4275), so
+        # this holds live orders only, not every order ever placed.
         self._placement_authorities: dict[str, _PlacementAuthority] = {}
         self._sync_lock = asyncio.Lock()
         # One DCA pass (or buy-now) at a time: a slow run must not overlap the
@@ -643,7 +655,10 @@ class TradingService:
         self.last_sync_at: float | None = None
         self.discovery = BlockscoutDiscovery(http=self._http, now=now)
         self.curator = TokenCurator(self.ledger, self.prices, now=now)
-        self._hidden_sync_at = 0.0
+        # (chain id, wallet key) -> when that pair last read its hidden tokens.
+        # Per pair, and stamped only on success, so a pair whose chain fails
+        # the hourly pass stays due for the next one instead of waiting an hour.
+        self._hidden_sync_at: dict[tuple[int, str], float] = {}
         self.syncer = WalletSyncer(
             self.ledger,
             self.prices,
@@ -1162,6 +1177,7 @@ class TradingService:
             row["rpcSource"] = source
             row["healthy"] = healthy
             row["rpcUsage"] = self._rpc_usage(chain)
+            row["authPausedUntil"], row["authPauseReason"] = self._auth_pause_status(chain)
             chains.append(row)
         vault = self.vault.status()
         providers = []
@@ -1217,6 +1233,27 @@ class TradingService:
             return None
         usage = client.usage()
         return {"since": int(usage["since"] * 1000), "rpc": usage["rpc"], "read": usage["read"]}
+
+    def _auth_pause_status(self, chain: ChainSpec) -> tuple[int | None, str | None]:
+        """The refused-key pause ``trading.status`` shows for a chain, if one is running.
+
+        ``(until, reason)``: when the background sync asks again (ms) and the
+        refusal that paused it, scrubbed of the keyed URL (a provider's 403
+        detail may repeat the key; the gateway scrubs errors, not this
+        result). ``(None, None)`` when no pause is running: none counted,
+        one refusal not yet a pause, the pause over, or the configured URL
+        no longer the refused one. Reading the status ends nothing; the
+        next pass still drops a stale record and says so.
+        """
+        pause = self._auth_pauses.get(chain.chain_id)
+        if pause is None or pause.url != self._rpc_url(chain) or self._now() >= pause.until:
+            return None, None
+        return int(pause.until * 1000), self._scrub_rpc_text(pause.reason, pause.url)
+
+    def _scrub_rpc_text(self, text: str, url: str) -> str:
+        """*text* with every configured RPC URL (and *url*) cut to its host."""
+        configured = configured_rpc_urls(dict(getattr(self.config, "rpc_urls", {}) or {}))
+        return scrub_rpc_urls(text, [url, *configured])
 
     def _log_rpc_usage(self) -> None:
         """About once an hour, one line per chain: what it was sent since the last line."""
@@ -2006,6 +2043,12 @@ class TradingService:
             log.warning("trading.wallet_automation_stop_failed", error=str(exc))
         # Also the floor under the above: anything still live is stopped here.
         self.ledger.remove_wallet(record.key, now=self._now())
+        # Its orders went with it; their in-memory authority records must not
+        # outlive the rows they name (#4275). A record whose row is gone can
+        # never reach the signer again, whichever wallet it was for.
+        for order_id in list(self._placement_authorities) + list(self._approval_bindings):
+            if self.ledger.get_order(order_id) is None:
+                self._forget_order_authority(order_id)
 
     async def _end_wallet_automation(self, record: WalletRecord) -> None:
         now = self._now()
@@ -2627,10 +2670,6 @@ class TradingService:
             try:
                 if wallets is None:
                     wallets = self.vault.list() if wallet is None else [self.vault.resolve(wallet)]
-                # Hidden tokens ride along once an hour; the fast lane skips them.
-                include_hidden = self._now() - self._hidden_sync_at >= HIDDEN_RESCAN_S
-                if include_hidden and wallet is None and not chains:
-                    self._hidden_sync_at = self._now()
                 for record in wallets:
                     for chain in chains or self.chains():
                         paused = self._auth_paused(chain)
@@ -2641,6 +2680,14 @@ class TradingService:
                                 chain, record.key, f"paused, key refused: {paused.reason}"
                             )
                             continue
+                        # Hidden tokens ride along once an hour per pair; the
+                        # fast lane skips them. The stamp is taken below, only
+                        # once this pair's hourly read has succeeded.
+                        hidden_key = (chain.chain_id, record.key)
+                        include_hidden = (
+                            self._now() - self._hidden_sync_at.get(hidden_key, 0.0)
+                            >= HIDDEN_RESCAN_S
+                        )
                         self._sync_first_sweep = (
                             full
                             or self.ledger.sync_state(chain.chain_id, record.key) is None
@@ -2669,6 +2716,8 @@ class TradingService:
                             self._auth_refused(chain, exc)
                         else:
                             self._auth_answered(chain)
+                            if include_hidden and not self.syncer.hourly_read_failed:
+                                self._hidden_sync_at[hidden_key] = self._now()
                 self.last_sync_at = self._now()
             finally:
                 self.syncing = False
@@ -2708,7 +2757,9 @@ class TradingService:
         if pause is None:
             pause = self._auth_pauses[chain.chain_id] = _AuthPause(url=self._rpc_url(chain))
         pause.refusals += 1
-        pause.reason = str(exc)
+        # Scrubbed as recorded: the pause reason is shown in trading.status,
+        # the paused chain read and the log, and a 403 detail may echo the key.
+        pause.reason = self._scrub_rpc_text(str(exc), pause.url)
         if pause.refusals < AUTH_REFUSALS_BEFORE_PAUSE or self._now() < pause.until:
             # Not yet two in a row, or the pause is running and this refusal only
             # confirms it: a requested pass and later wallets of a pass still ask.
@@ -3567,6 +3618,9 @@ class TradingService:
             return
         status = str(row["status"])
         if status in ORDER_FINAL_STATUSES:
+            # Already final by another path: its authority record goes now
+            # if that path left it behind (#4275).
+            self._forget_order_authority(order_id)
             return
         if row.get("tx_hash") or status == "submitted":
             # A refused broadcast keeps its reason: it decides how long the
@@ -4191,11 +4245,15 @@ class TradingService:
         session_key: str | None,
         note: str | None,
         client_order_id: str | None = None,
+        pool_id: str | None = None,
     ) -> dict[str, Any]:
         """Park an order that mints a position (or adds to ``to_position``) from a deposit.
 
         ``target`` may be a ``TOKEN/QUOTE`` pair; ``quote`` and ``fee`` (a V4 fee,
         ``lp.parse_fee``) narrow the pool among those holding the token.
+        ``pool_id`` (a V4 poolId) pins it: the deposit goes into that pool,
+        which must hold the token and agree with ``quote`` and ``fee``, or is
+        refused.
         """
         from agentos.trading import lp, lp_write
 
@@ -4225,6 +4283,7 @@ class TradingService:
                 to_position=to_position,
                 wallet=owner,
                 slippage_pct=slippage_pct,
+                pool_id=pool_id,
             ),
         )
         return await self._lp_order(
@@ -5332,10 +5391,28 @@ class TradingService:
         (#4266).
         """
         self._placement_authorities[str(row["order_id"])] = _PlacementAuthority(
-            initiator=str(row.get("initiator") or ""),
-            session_key=row.get("session_key"),
+            initiator=str(row.get("initiator") or "")
         )
-        self.ledger.insert_order(row)
+        try:
+            self.ledger.insert_order(row)
+        except Exception:
+            # No row, no order: the record must not outlive a placement that
+            # never landed (a client-order-id race raises here).
+            self._placement_authorities.pop(str(row["order_id"]), None)
+            raise
+
+    def _forget_order_authority(self, order_id: str) -> None:
+        """Drop the in-memory authority of an order that can no longer sign (#4275).
+
+        Called once an order is final (or its row is gone): nothing may
+        execute it again -- :meth:`_signing_authority` refuses a final row --
+        so neither its placement record nor an approval binding for it has a
+        signer left to answer to. Without this, the placement record of every
+        order ever placed stayed for the life of the gateway, DCA legs and
+        trigger fires included.
+        """
+        self._placement_authorities.pop(order_id, None)
+        self._approval_bindings.pop(order_id, None)
 
     def _placed_verdict(self, order_id: str, verdict: guardrails.GuardVerdict) -> None:
         """Note the guardrails' verdict an order this engine placed was judged by."""
@@ -5515,7 +5592,8 @@ class TradingService:
           without parking (under the threshold, inside the cap), as this
           engine placed it.
         * ``operator_session``: the operator's own order, placed by this
-          engine on a connection that proved the operator.
+          engine on a connection that proved the operator. Proven at the
+          placement only: the connection may be gone by the signature.
 
         ``agent_policy`` and ``operator_session`` are read from the engine's
         own memory of the placement (``_placement_authorities``), never from
@@ -5528,9 +5606,20 @@ class TradingService:
         (``awaiting_approval``) nobody approved, a leg naming a mandate or
         trigger that was never approved or whose seal no longer holds, and a
         row whose initiator is neither the agent nor the operator have no
-        authority and are not signed.
+        authority and are not signed. Neither is a final row
+        (``ORDER_FINAL_STATUSES``): a finished order is never signed again,
+        whatever authority was once held for it (#4275).
         """
         order_id = str(row.get("order_id") or "")
+        if str(row.get("status")) in ORDER_FINAL_STATUSES:
+            # Final is final, and its records go with it: a placement record
+            # or approval binding left behind by some path must not be able
+            # to sign this order a second time.
+            self._forget_order_authority(order_id)
+            raise TradingError(
+                "trading.no_signing_authority",
+                f"order {order_id} is {row.get('status')}; a finished order is not signed again",
+            )
         # Whose order this is comes from the engine's memory, not the row: the
         # seal over ``initiator`` is one record of it, and this is the second.
         placed = self._placement_authorities.get(order_id)
@@ -7447,9 +7536,18 @@ class TradingService:
         row, members = self._pending_group(order_id)
         if row.get("expires_at") and float(row["expires_at"]) <= self._now():
             for member in members:
-                self.ledger.update_order(
-                    member, expect_status="awaiting_approval", status="expired", reason="expired"
-                )
+                if (
+                    self.ledger.update_order(
+                        member,
+                        expect_status="awaiting_approval",
+                        status="expired",
+                        reason="expired",
+                    )
+                    is not None
+                ):
+                    # Expired here, not through ``_order_finished``: the
+                    # placement record still goes (#4275).
+                    self._forget_order_authority(member)
                 if row.get("mandate_id"):
                     await self._dca_on_order(member)
                 if row.get("trigger_id"):
@@ -7597,7 +7695,16 @@ class TradingService:
     # ── DCA mandates (docs/dca.md) ─────────────────────────────────────
 
     async def _order_finished(self, order: dict[str, Any]) -> None:
-        """Announce a finished order; a DCA buy or a trigger's order also settles its run/fire."""
+        """Announce a finished order; a DCA buy or a trigger's order also settles its run/fire.
+
+        A final order's in-memory authority is dropped first (#4275): it can
+        no longer reach the signer, so its placement record (and any approval
+        binding still held for it) has nothing left to answer to. An order
+        that is not final -- parked again for re-approval, say -- keeps its
+        record: it may still be signed.
+        """
+        if order.get("status") in ORDER_FINAL_STATUSES:
+            self._forget_order_authority(str(order["orderId"]))
         await self._emit("trading.order.finished", {"order": order})
         if order.get("mandateId"):
             try:
@@ -9201,9 +9308,15 @@ class TradingService:
         return fire
 
     async def _trigger_on_order(self, order_id: str) -> bool:
-        """Move the fire of a trigger's order to what the order became. ``True`` if it moved."""
+        """Move the fire of a trigger's order to what the order became. ``True`` if it moved.
+
+        The fire is found by order id, not through the order's ``trigger_id``:
+        a leg that failed with its ``trigger_id`` gone (rewritten, or the
+        seal's refusal carrying it away) still belongs to its fire, which must
+        not be left open on a leg that will never fill (#4275).
+        """
         order = self.ledger.get_order(order_id)
-        if order is None or not order.get("trigger_id"):
+        if order is None:
             return False
         fire = self.ledger.fire_for_order(order_id)
         if fire is None or fire["status"] not in triggers.FIRE_OPEN_STATUSES:

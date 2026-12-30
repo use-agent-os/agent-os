@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -54,6 +55,7 @@ from agentos.tools.types import (
     TurnRequester,
     UnlockRef,
 )
+from agentos.work.model import CHANGE_TOOLS, TICKET_TOOLS
 
 log = structlog.get_logger(__name__)
 
@@ -108,6 +110,11 @@ class RouteRuntimeState:
     #: (``authority.unlocked_elevation``). Like ``operator_origin``, never persisted
     #: nor carried to a derived turn.
     unlock: UnlockRef | None = None
+    #: The folder a turn that writes a change works in (:func:`build_work_route_envelope`):
+    #: its workspace instead of the agent's, and the reason it has the tools that write.
+    #: Like ``operator_origin``, never persisted nor carried to a derived turn, which
+    #: only reads and does so in the agent's own workspace.
+    work_tree: Path | None = None
 
     def clear_channel_admission(self) -> None:
         self.channel_admission = None
@@ -115,6 +122,7 @@ class RouteRuntimeState:
         self.operator_origin = None
         self.requester = None
         self.unlock = None
+        self.work_tree = None
 
 
 @dataclass(frozen=True)
@@ -169,10 +177,12 @@ def without_operator_origin(envelope: RouteEnvelope) -> RouteEnvelope:
     A wake, a goal continuation, a ``sessions_send`` and any other turn queued on a
     session reuse that session's cached envelope; none of them is the operator's own
     turn, whoever started the session, nor any one sender's (no ``requester``), nor
-    a browser's own chat turn (no ``unlock``: it runs locked).
+    a browser's own chat turn (no ``unlock``: it runs locked), nor the run that
+    writes a change (no ``work_tree``).
     """
     state = envelope.runtime_state
-    if state.operator_origin is None and state.requester is None and state.unlock is None:
+    own = (state.operator_origin, state.requester, state.unlock, state.work_tree)
+    if all(value is None for value in own):
         return envelope
     return replace(
         envelope,
@@ -404,6 +414,52 @@ def build_cron_route_envelope(
         delivery_context=delivery_context,
         metadata=metadata,
         interaction_mode=InteractionMode.UNATTENDED,
+    )
+
+
+def build_work_route_envelope(
+    *,
+    ticket_id: str,
+    session_key: str,
+    agent_id: str,
+    source_name: str = "github",
+    work_tree: Path | None = None,
+) -> RouteEnvelope:
+    """Build a route for one run of a ticket (``agentos.work``).
+
+    The text it runs on came from outside, so the turn is nobody's at the
+    console: it takes the scheduled surface, unattended and unelevated, and
+    carries a ceiling of :data:`~agentos.work.model.TICKET_TOOLS`. The ceiling
+    is applied when the context is built and again after every config policy
+    layer, so no tool policy widens it.
+
+    With *work_tree* the run writes a change: that folder is its workspace, and the
+    ceiling is :data:`~agentos.work.model.CHANGE_TOOLS`.
+    """
+    ceiling = ToolAuthority(
+        allowed_tools=TICKET_TOOLS if work_tree is None else CHANGE_TOOLS,
+        restricted=True,
+        caller_kind=CallerKind.CRON.value,
+        agent_id=normalize_agent_id(agent_id),
+        session_key=session_key,
+        workspace_lockdown=True,
+    )
+    return RouteEnvelope(
+        source_kind=SourceKind.CRON,
+        source_name=source_name,
+        agent_id=_agent_id(agent_id, session_key),
+        session_key=session_key,
+        sender_id=f"work-ticket-{ticket_id}",
+        channel_type="work",
+        channel_name="work",
+        channel_id=f"work:{ticket_id}",
+        input_provenance={"kind": "github_event", "ticket_id": ticket_id},
+        metadata={
+            "ticket_id": ticket_id,
+            AUTHORITY_METADATA_KEY: authority_to_metadata(ceiling),
+        },
+        interaction_mode=InteractionMode.UNATTENDED,
+        runtime_state=RouteRuntimeState(work_tree=work_tree),
     )
 
 
@@ -642,6 +698,11 @@ def tool_context_from_envelope(
                 job_name=envelope.metadata.get("job_name"),
                 agent_id=envelope.agent_id,
             )
+        if envelope.runtime_state.work_tree is not None:
+            # A run that writes a change, in a folder made for it. Not the elevated
+            # surface, which has a shell. The ceiling holds it to the same tools.
+            cron_baseline_allow = CHANGE_TOOLS
+            cron_baseline_deny = CRON_AGENT_DENY - CHANGE_TOOLS
         allowed_tools = set(cron_baseline_allow)
         denied_tools = set(cron_baseline_deny)
     elif caller_kind is CallerKind.SUBAGENT:
@@ -695,6 +756,7 @@ def tool_context_from_envelope(
         agent_id=envelope.agent_id,
         workspace_dir=workspace_dir,
         workspace_strict=bool(workspace_strict),
+        disposable_workspace=envelope.runtime_state.work_tree is not None,
         session_key=envelope.session_key,
         channel_kind=envelope.channel_name or envelope.channel_type,
         channel_id=envelope.channel_id,

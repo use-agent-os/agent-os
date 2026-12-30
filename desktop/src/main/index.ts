@@ -8,6 +8,7 @@ import { GatewaySupervisor } from './gateway/supervisor'
 import { DeviceKeyStore } from './device-key'
 import { VaultKekStore } from './gateway/vault-kek'
 import { registerIpc } from './ipc'
+import { installFileRequestGuard } from './file-requests'
 import { gatewayOriginFor, installGatewayCors } from './loopback-cors'
 import { installAppMenu } from './menu'
 import { installPermissionHandlers } from './permissions'
@@ -129,6 +130,9 @@ if (!app.requestSingleInstanceLock()) {
 
     // Before any window exists: Electron grants every permission by default.
     installPermissionHandlers(session.defaultSession, rendererAppOrigin())
+    // Before any window exists: a subresource is not a navigation, so the
+    // navigation guard alone does not stop file://<other-host>/… loads.
+    installFileRequestGuard(session.defaultSession, rendererAppOrigin())
     installGatewayCors(rendererAppOrigin(), () =>
       gatewayOriginFor(gatewayUrl(settings.get().gateway)),
     )

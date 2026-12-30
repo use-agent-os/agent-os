@@ -110,7 +110,6 @@ def workspace_write_deny_block(
         "reason": "workspace_write_deny",
         "tool": tool_name,
         "path": match.path,
-        "resolved_path": match.resolved_path,
         "matched_pattern": match.pattern,
         "message": (
             f"{tool_name} blocked by workspace write deny policy: "
@@ -121,6 +120,7 @@ def workspace_write_deny_block(
     if command is not None:
         payload["command"] = command
         payload["target"] = match.path
+        payload["resolved_path"] = match.resolved_path
     return payload
 
 

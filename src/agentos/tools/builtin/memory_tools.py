@@ -510,6 +510,29 @@ def _enforce_size_limits(memory_dir: Path, memory_config: Any) -> None:
             pass
 
 
+async def _readable_session_hits(results: list[Any]) -> list[Any]:
+    """Drop the ``sessions`` source hits of sessions this caller may not read.
+
+    A ``sessions`` source document is one session's transcript, so a hit is a
+    read of it and falls under ``[session_access]`` like ``session_search``
+    hits do: an OpenAI-compatible API turn keeps its own session's and those
+    of the sessions it spawned, any other caller what the section leaves
+    visible. Unchanged under the default section and for the operator.
+    """
+    from agentos.memory.types import MemorySource
+
+    session_paths = [str(r.path) for r in results if r.source == MemorySource.sessions]
+    if not session_paths:
+        return results
+    # Imported here: the session tools are not needed to search curated memory.
+    from agentos.tools.builtin.sessions import readable_session_source_paths
+
+    readable = await readable_session_source_paths(session_paths)
+    if readable is None:
+        return results
+    return [r for r in results if r.source != MemorySource.sessions or str(r.path) in readable]
+
+
 def create_memory_tools(
     stores: dict[str, LongTermMemoryStore] | LongTermMemoryStore,
     retrievers: dict[str, MemoryRetriever] | MemoryRetriever,
@@ -560,9 +583,9 @@ def create_memory_tools(
         """Resolve the external memory provider manager for the active agent.
 
         Zero-cost when no provider is configured (``provider_managers`` is
-        None/empty). Mirrors ``_resolve``'s agent_id resolution + ``main``
-        fallback so the write mirror targets the same per-agent provider the
-        boot wiring attached.
+        None/empty). Mirrors ``_resolve``'s agent_id resolution so the write
+        mirror targets the same per-agent provider the boot wiring attached,
+        and no other: what one agent notes is not recalled by another.
         """
         if not provider_managers:
             return None
@@ -570,7 +593,7 @@ def create_memory_tools(
 
         ctx = current_tool_context.get()
         agent_id = normalize_agent_id((ctx.agent_id if ctx else None) or "main")
-        return provider_managers.get(agent_id) or provider_managers.get("main")
+        return provider_managers.get(agent_id)
 
     def _evidence_for_current_agent() -> Any | None:
         """The active agent's evidence store, or None (no fallback to ``main``:
@@ -1037,6 +1060,7 @@ def create_memory_tools(
             and is_searchable_source_path(result.source, str(result.path))
             and not _is_checkpoint_sidecar_path(str(result.path))
         ]
+        results = await _readable_session_hits(results)
         if not results:
             return "No results found."
 

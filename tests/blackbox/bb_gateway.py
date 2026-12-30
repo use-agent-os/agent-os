@@ -15,10 +15,12 @@ group; on Windows ``taskkill /T`` ends its process tree. A killed run leaves
 its scratch directory behind; the next run removes every one whose owner
 process is gone.
 
-A boot that fails does not always exit (the gateway can print its traceback
-and then hang at interpreter exit), so the wait for ``/ready`` also watches
-the gateway's log and gives up about a second after a boot failure shows
-there, with the log tail in the failure.
+A boot that fails normally ends the process, and the wait for ``/ready``
+reports it from that exit, when the log is whole. A boot that fails does not
+always exit, though (the gateway can print its traceback and then hang at
+interpreter exit), so the wait also watches the gateway's log and gives up
+once a boot failure has sat there with nothing further written for
+``BOOT_FAILURE_EXIT_GRACE_S``, with the log tail in the failure.
 
 Polling here sleeps for real: the gateway is a real process with a real
 clock, so there is no clock to fake. Each wait is bounded by a deadline.
@@ -40,6 +42,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,14 +56,19 @@ READY_TIMEOUT_S = 120.0
 READY_CONNECT_TIMEOUT_S = 0.25
 STOP_TIMEOUT_S = 20.0
 # Lines only a failed boot prints: the uncaught traceback and the CLI's own
-# refusals. A handled traceback a healthy boot logs is followed by more log,
-# so a marker counts only once the log has also stopped growing this long.
+# refusals.
 BOOT_FAILURE_MARKERS = (
     "Traceback (most recent call last)",
     "Gateway could not start",
     "AgentOS config error",
 )
-BOOT_FAILURE_QUIET_S = 0.75
+# How long a gateway whose log shows a boot failure may go without writing
+# more or exiting before the wait calls it hung. The exit is what says the
+# error is complete (the CLI prints a config error a line at a time, then
+# exits), so this bounds only the boot that never exits; it is not how long a
+# lull in the log has to be to pass for the end of the error. A handled
+# traceback a healthy boot logs is followed by more log or by readiness.
+BOOT_FAILURE_EXIT_GRACE_S = 10.0
 SCRATCH_PREFIX = "agentos-bb-"
 OWNER_FILE = "owner.pid"
 # A harmless name the suite asks the gateway to resolve, to prove the guard
@@ -141,6 +149,10 @@ def log_tail(path: Path, lines: int = 60) -> str:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return "(no log)"
+    return _last_lines(text, lines)
+
+
+def _last_lines(text: str, lines: int = 60) -> str:
     return "\n".join(text.splitlines()[-lines:])
 
 
@@ -234,39 +246,49 @@ def _get(url: str, timeout: float = 2.0) -> int:
 
 
 class _BootFailureWatch:
-    """Notices a boot failure in the gateway's log, whether or not it exits."""
+    """Notices a gateway that logged a boot failure and then did not exit.
+
+    A gateway that exits is reported from its exit, never from here. Growth
+    is judged on the bytes of one read, and the same bytes are the report, so
+    the report is never older or newer than what the decision was made on.
+    """
 
     def __init__(self, log_path: Path) -> None:
         self.log_path = log_path
         self.size = -1
         self.changed_at = time.monotonic()
 
-    def failed(self) -> bool:
+    def hung_log(self) -> str | None:
+        """The log, once it shows a boot failure and has stopped growing."""
         try:
-            size = self.log_path.stat().st_size
+            data = self.log_path.read_bytes()
         except OSError:
-            return False
+            return None
         now = time.monotonic()
-        if size != self.size:
-            self.size, self.changed_at = size, now
-            return False
-        if now - self.changed_at < BOOT_FAILURE_QUIET_S:
-            return False
-        text = self.log_path.read_text(encoding="utf-8", errors="replace")
-        return any(marker in text for marker in BOOT_FAILURE_MARKERS)
+        if len(data) != self.size:
+            self.size, self.changed_at = len(data), now
+            return None
+        if now - self.changed_at < BOOT_FAILURE_EXIT_GRACE_S:
+            return None
+        text = data.decode("utf-8", errors="replace")
+        if not any(marker in text for marker in BOOT_FAILURE_MARKERS):
+            return None
+        return text
 
 
 def _wait_ready(gateway: Gateway) -> None:
     deadline = time.monotonic() + READY_TIMEOUT_S
     watch = _BootFailureWatch(gateway.log_path)
     while time.monotonic() < deadline:
+        # An exit is the whole outcome: nothing more will reach the log.
         gateway.assert_alive()
-        # The log first: how soon a boot failure shows must not depend on how
-        # long a connect to a port nobody listens on takes to fail.
-        if watch.failed():
+        # The log before the port: how soon a hung boot failure shows must not
+        # depend on how long a connect to a port nobody listens on takes.
+        hung = watch.hung_log()
+        if hung is not None:
             raise AssertionError(
                 f"gateway boot failed and it is still running\n--- log tail ---\n"
-                f"{gateway.log_tail()}"
+                f"{_last_lines(hung)}"
             )
         if _listening(gateway.port):
             with contextlib.suppress(OSError):
@@ -278,7 +300,15 @@ def _wait_ready(gateway: Gateway) -> None:
     )
 
 
-def _spawn(root: Path, port: int, stub_url: str) -> Gateway:
+#: How the gateway's CLI is started. A test that has to reach inside the
+#: process (a router that hangs) passes its own launcher instead: a script
+#: that changes one thing and then runs this same module.
+CLI_LAUNCHER = (sys.executable, "-m", "agentos.cli.main")
+
+
+def _spawn(
+    root: Path, port: int, stub_url: str, launcher: Sequence[str] = CLI_LAUNCHER
+) -> Gateway:
     log_path = root / f"gateway-{port}.log"
     netguard_log = root / "netguard.log"
     creationflags = 0
@@ -289,9 +319,7 @@ def _spawn(root: Path, port: int, stub_url: str) -> Gateway:
     with open(log_path, "wb") as log:
         proc = subprocess.Popen(
             [
-                sys.executable,
-                "-m",
-                "agentos.cli.main",
+                *launcher,
                 "gateway",
                 "run",
                 "--port",
@@ -312,7 +340,12 @@ def _spawn(root: Path, port: int, stub_url: str) -> Gateway:
     return Gateway(proc=proc, port=port, root=root, log_path=log_path, netguard_log=netguard_log)
 
 
-def start_gateway(stub_base_url: str, config_text: str | None = None) -> Gateway:
+def start_gateway(
+    stub_base_url: str,
+    config_text: str | None = None,
+    *,
+    launcher: Sequence[str] = CLI_LAUNCHER,
+) -> Gateway:
     """Boot a gateway; retry on a port another process grabbed meanwhile."""
     sweep_stale_scratch(Path(tempfile.gettempdir()))
     root = Path(tempfile.mkdtemp(prefix=SCRATCH_PREFIX))
@@ -324,7 +357,7 @@ def start_gateway(stub_base_url: str, config_text: str | None = None) -> Gateway
     (root / "config.toml").write_text(config_text, encoding="utf-8")
     last_error: AssertionError | None = None
     for _attempt in range(3):
-        gateway = _spawn(root, free_port(), stub_base_url)
+        gateway = _spawn(root, free_port(), stub_base_url, launcher)
         try:
             _wait_ready(gateway)
             atexit.register(stop_gateway, gateway)

@@ -40,6 +40,7 @@ from agentos.gateway.task_runtime import (
     PEER_MESSAGE_TEXT_KEY,
     SHUTDOWN_INTERRUPTED_REASON,
     TaskRuntimeNotAdmittingError,
+    harness_binding_of,
 )
 from agentos.gateway.turn_recovery_route import envelope_from_task
 from agentos.session.models import AgentTaskStatus
@@ -313,6 +314,7 @@ async def _requeue_one(
             run_kind=str(record.run_kind or "default"),
             update_envelope_cache=False,
             idempotency_key=details.get("idempotency_key") or None,
+            **({"harness_binding": binding} if (binding := harness_binding_of(record)) else {}),
         )
         replaced_by = str(handle.task_id)
         log.info(

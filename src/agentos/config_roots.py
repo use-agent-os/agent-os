@@ -88,6 +88,9 @@ OPERATOR_ONLY_CONFIG_ROOTS: tuple[str, ...] = (
     "observability.otlp_headers",
     # Telemetry is the user's choice alone: an agent must not switch it on.
     "observability.activation_ping",
+    # Who on GitHub may start an agent's turn, which agent answers, and with
+    # which account it posts.
+    "work",
 )
 
 #: Roots refused to a connection the gateway recognizes as an agent's (token,
@@ -211,8 +214,14 @@ UNBOUND_REFUSED_CONFIG_ROOTS: tuple[str, ...] = (
     # How long a retry_of chain may grow: the owner's limit (task hygiene;
     # a fresh spawn of the same task is not counted).
     "subagents.max_retries",
+    # Whether the agent may run commands on the owner's devices at all
+    # (``tools`` is operator-only already; a connection that has not proved
+    # the operator must not switch it on either).
+    "tools.node",
     # Whether scheduled runs wait for a subscription quota window to reset.
     "usage.quota_defer_pct",
+    # Who on GitHub may start an agent's turn (no console control writes it).
+    "work",
 )
 
 #: Roots an agent may only change through a setup proposal, refused to *every*

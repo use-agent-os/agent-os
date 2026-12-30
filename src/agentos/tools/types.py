@@ -6,9 +6,23 @@ import contextvars
 from collections.abc import Awaitable, Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from agentos.channel_pairing import ChannelAdmission
+
+if TYPE_CHECKING:
+    from agentos.provider.types import ToolDefinition
+    from agentos.tool_boundary import ToolCall
+
+
+@dataclass
+class ClientTools:
+    """One request's client-owned functions. Never dispatched on this host."""
+
+    definitions: list[ToolDefinition]
+    choice: str
+    calls: list[ToolCall] = field(default_factory=list)
+    single_call: bool = False
 
 
 class CallerKind(StrEnum):
@@ -188,6 +202,7 @@ class ToolContext:
     a ToolContext. There is no default — omitting it is a TypeError.
     """
 
+    client_tools: ClientTools | None = field(default=None, kw_only=True, repr=False)
     caller_kind: CallerKind = CallerKind.AGENT
     interaction_mode: InteractionMode = InteractionMode.INTERACTIVE
     subagent_depth: int = 0
@@ -197,6 +212,11 @@ class ToolContext:
     workspace_strict: bool = False
     scratch_dir: str | None = None
     workspace_lockdown: bool = False
+    # ``workspace_dir`` was made for this turn and is deleted after it, and its
+    # content is somebody else's: no file checkpoint and no published artifact is
+    # taken of it, and a tool call is waited for even when it is cancelled, so that
+    # nothing writes there once the turn is over. Set only by the route.
+    disposable_workspace: bool = False
     workspace_write_deny_globs: list[str] = field(default_factory=list)
     session_key: str | None = None
     channel_kind: str | None = None
@@ -299,6 +319,8 @@ SUBAGENT_TOOL_DENY: frozenset[str] = frozenset(
         "message",
         "publish_artifact",
         "propose_setup",
+        # The owner's devices: only a turn the owner typed (``builtin.node_tool``).
+        "node",
     }
 )
 
@@ -358,6 +380,8 @@ CRON_AGENT_DENY: frozenset[str] = frozenset(
         # turn's surface, and the work they start runs on another session.
         "sessions_spawn",
         "sessions_send",
+        # The owner's devices: nobody is at the console when a job fires.
+        "node",
     }
 )
 

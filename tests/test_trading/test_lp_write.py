@@ -518,6 +518,99 @@ class TestAdd:
             lp_write.plan_add(env, None, usd=20, to_position=POS_WETH, range_spec="full")
 
 
+HOOK = "0xb429d62f8f3bFFb98CdB9569533eA23bF0Ba28CC"
+
+
+def _hooked_twin(world: World) -> str:
+    """A second WETH/USDC 0.05% pool, behind a hook and deeper: the one ranking picks."""
+    key = dict(LIB.v4_pool.normalize_pool_key({**weth_usdc_key(), "hooks": HOOK}))
+    twin = world.add_pool(key, tick=TICK_2000)
+    world.logs_refused = False  # a hooked pool is found by its Initialize log
+    world.add_position(twin, 7_100, TICK_2000 - 1_000, TICK_2000 + 1_000, 10**18, OUTSIDER)
+    return twin.pool_id
+
+
+class TestPinnedPool:
+    """``pool_id`` beside a token: that pool or a refusal, never the best-ranked one."""
+
+    def test_a_pinned_pool_wins_over_the_deeper_twin(self, env: lp.ChainEnv, world: World) -> None:
+        plain, twin = _pool_id(weth_usdc_key()), _hooked_twin(world)
+        assert plain != twin
+        # Token, quote and fee tier are the same for both: left open, the deeper wins.
+        open_ = lp_write.plan_add(env, WETH, quote=USDC, fee=500, usd=100, wallet=WALLET)
+        assert open_["pool"]["poolId"] == twin and open_["pool"]["hook"].lower() == HOOK.lower()
+        for pinned in (plain, twin, plain.upper().replace("X", "x")):
+            plan = lp_write.plan_add(
+                env, WETH, quote=USDC, fee=500, usd=100, wallet=WALLET, pool_id=pinned
+            )
+            assert plan["pool"]["poolId"] == pinned.lower()
+            assert _pool_id(plan["pool"]["poolKey"]) == pinned.lower()
+            assert plan["token"]["address"].lower() == WETH
+        # The token alone is enough beside the id, and it is the side the amounts are of.
+        usdc = lp_write.plan_add(env, USDC, amount_base="5", wallet=WALLET, pool_id=plain)
+        assert usdc["pool"]["poolId"] == plain and usdc["token"]["address"].lower() == USDC
+        assert usdc["pool"]["hook"] is None
+
+    def test_an_unknown_or_dead_pool_is_refused(self, env: lp.ChainEnv, world: World) -> None:
+        _hooked_twin(world)
+        unknown = "0x" + "ab" * 32
+        with pytest.raises(TradingError) as exc:
+            lp_write.plan_add(env, WETH, usd=100, wallet=WALLET, pool_id=unknown)
+        assert exc.value.code == "trading.lp.pool_key_unknown"
+        # A key the engine can derive (a standard tier), never initialised on this chain.
+        dead = _pool_id(
+            dict(
+                LIB.v4_pool.normalize_pool_key({**weth_usdc_key(), "fee": 3000, "tickSpacing": 60})
+            )
+        )
+        with pytest.raises(TradingError) as exc:
+            lp_write.plan_add(env, WETH, usd=100, wallet=WALLET, pool_id=dead)
+        assert exc.value.code == "trading.lp.not_found"
+
+    @pytest.mark.parametrize(
+        "bad", ["0x" + "ab" * 31, "0x" + "ab" * 33, "0x" + "zz" * 32, "ab" * 33, WETH, "WETH", ""]
+    )
+    def test_a_malformed_pool_id_is_refused(self, env: lp.ChainEnv, bad: str) -> None:
+        with pytest.raises(TradingError) as exc:
+            lp_write.plan_add(env, WETH, usd=100, wallet=WALLET, pool_id=bad)
+        assert exc.value.code == "trading.invalid" and "poolId" in str(exc.value)
+
+    def test_a_pool_at_odds_with_the_request_is_refused(
+        self, env: lp.ChainEnv, world: World
+    ) -> None:
+        plain, eth = _pool_id(weth_usdc_key()), _pool_id(eth_usdc_key())
+        cases: list[dict[str, Any]] = [
+            {"target": WETH, "pool_id": eth},  # the pool does not hold the token
+            {"target": NATIVE_ADDRESS, "pool_id": plain},
+            {"target": WETH, "quote": NATIVE_ADDRESS, "pool_id": plain},  # another quote
+            {"target": WETH, "quote": WETH, "pool_id": plain},  # the token as its own quote
+            {"target": WETH, "fee": 3000, "pool_id": plain},  # another fee tier
+            {"target": eth, "pool_id": plain},  # two pools named
+            {"target": plain, "quote": NATIVE_ADDRESS},  # an id as the target, another quote
+        ]
+        for case in cases:
+            target = case.pop("target")
+            with pytest.raises(TradingError) as exc:
+                lp_write.plan_add(env, target, usd=100, wallet=WALLET, **case)
+            assert exc.value.code == "trading.invalid", case
+        # What agrees is taken.
+        ok = lp_write.plan_add(env, plain, quote=USDC, fee=500, usd=100, wallet=WALLET)
+        assert ok["pool"]["poolId"] == plain
+        same = lp_write.plan_add(env, plain, usd=100, wallet=WALLET, pool_id=plain)
+        assert same["pool"]["poolId"] == plain
+
+    def test_a_top_up_must_be_in_the_pinned_pool(self, env: lp.ChainEnv) -> None:
+        plain, eth = _pool_id(weth_usdc_key()), _pool_id(eth_usdc_key())
+        plan = lp_write.plan_add(env, WETH, usd=20, to_position=POS_WETH, pool_id=plain)
+        assert plan["pool"]["poolId"] == plain and plan["increase"] is True
+        with pytest.raises(TradingError) as exc:
+            lp_write.plan_add(env, WETH, usd=20, to_position=POS_WETH, pool_id=eth)
+        assert exc.value.code == "trading.invalid"
+        with pytest.raises(TradingError) as exc:
+            lp_write.plan_add(env, WETH, usd=20, to_position=POS_WETH, pool_id="WETH")
+        assert exc.value.code == "trading.invalid"
+
+
 class TestCallAndRevalidation:
     def test_the_call_rebuilds_to_the_approved_hash(self, env: lp.ChainEnv) -> None:
         plan = lp_write.plan_remove(env, POS_WETH, 100)
@@ -760,6 +853,36 @@ class TestPipeline:
         assert service.ledger.spent_today(wallet) == pytest.approx(100, rel=1e-3)
         approvals = _entries(service, "approval")
         assert len(approvals) == 4
+
+    async def test_a_pinned_add_mints_in_the_pool_the_approval_showed(
+        self, lp_service: dict[str, Any]
+    ) -> None:
+        from agentos.trading import binding
+
+        service: TradingService = lp_service["service"]
+        world = lp_service["world"]
+        plain, twin = _pool_id(weth_usdc_key()), _hooked_twin(world)
+        kwargs: dict[str, Any] = {
+            "chain": BASE, "target": WETH, "quote": USDC, "fee": 500, "usd": 100,
+            "range_spec": "pct:10", "initiator": "manual", "session_key": None, "note": None,
+        }  # fmt: skip
+        assert (await service.lp_add(**kwargs))["plan"]["pool"]["poolId"] == twin
+        order = await service.lp_add(pool_id=plain, **kwargs)
+        assert order["status"] == "awaiting_approval"
+        assert order["plan"]["pool"]["poolId"] == plain and order["plan"]["pool"]["hook"] is None
+        # The approval's digest covers the pool: the same order on the twin has another.
+        row = service.ledger.get_order(order["orderId"])
+        assert row is not None
+        digest = order["approval"]["digest"]
+        assert digest == binding.approval_digest([row])
+        terms = json.loads(order["approval"]["canonical"])["legs"][0]["plan"]["pool"]
+        assert terms["poolId"] == plain and _pool_id(terms["poolKey"]) == plain
+        moved = json.loads(row["quote_json"])
+        moved["pool"]["poolId"] = twin
+        assert binding.approval_digest([{**row, "quote_json": json.dumps(moved)}]) != digest
+        done = await service.approve(order["orderId"], wait=True, approval_digest=digest)
+        assert done["status"] == "confirmed", done["reason"]
+        assert world.positions[9000].pool_id == plain
 
     async def test_native_add_sends_value_and_books_the_eth_spent(
         self, lp_service: dict[str, Any]

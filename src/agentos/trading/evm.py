@@ -20,7 +20,7 @@ import httpx
 import structlog
 
 from agentos import __version__
-from agentos.trading.chains import redact_rpc_url
+from agentos.trading.chains import redact_rpc_url, scrub_rpc_urls
 
 log = structlog.get_logger(__name__)
 
@@ -60,6 +60,27 @@ class EvmRpcError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.data = data
+
+
+def is_contract_revert(exc: EvmRpcError) -> bool:
+    """Whether the node ran the call and the contract itself refused it.
+
+    Geth's code 3, or a message naming the revert or an invalid opcode. Every
+    other error (a rate limit, a timeout, missing state, an internal error)
+    is about the node and says nothing about the contract.
+    """
+    text = str(exc).lower()
+    return exc.code == 3 or "revert" in text or "invalid opcode" in text
+
+
+class Erc20Balances(dict[str, int | None]):
+    """Token -> raw balance, ``None`` where unknown; see ``EvmClient.erc20_balances``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        # The unknown ones whose own contract reverted (:func:`is_contract_revert`);
+        # for the rest the node gave no answer, which says nothing about the token.
+        self.reverted: set[str] = set()
 
 
 class EvmTransportError(RuntimeError):
@@ -283,6 +304,22 @@ MULTICALL_CHUNK = 100
 # wallet/chain, and an outage must not cost each of them a timeout and a retry.
 READ_LANE_TIMEOUT_S = 5.0
 READ_LANE_COOLDOWN_S = 60.0
+# An ``eth_getLogs`` over more blocks than this waits ``WIDE_LOG_TIMEOUT_S``
+# for its answer instead of the client's ordinary timeout. Measured on dRPC
+# against real Base history: a 100k-block Transfer window answers in ~1 s and
+# an Approval one in ~7 s (2026-09-20), yet a few ran past the ordinary 10 s
+# (2026-11-22: 2 of 13 in a rebuild, 1 of 86 in an allowance scan, 0 of 288
+# in a catch-up), and each of those cost the 10 s plus a halving that doubles
+# the calls for the rest of its window. Three times the ordinary timeout is
+# headroom over the ~7 s typical answer, not a measured tail: how long the
+# slow windows would have taken was not recorded. The threshold is half the
+# widest span in use, so only the first try of a 100k window waits longer:
+# its halved retry, the 30k/40k spans that never timed out, the node-span
+# steady pass and every call that is not ``eth_getLogs`` keep the ordinary
+# timeout. An outage therefore costs one longer wait per sweep (30 s + 6 x
+# 10 s down to the node's span, where it was 7 x 10 s), not one per halving.
+WIDE_LOG_WINDOW_BLOCKS = 50_000
+WIDE_LOG_TIMEOUT_S = 30.0
 
 
 class RpcLaneUsage:
@@ -416,7 +453,7 @@ class EvmClient:
             )
         except httpx.HTTPError as exc:
             lane.failed += 1
-            raise EvmTransportError(f"{display_url}: {exc}") from exc
+            raise EvmTransportError(f"{display_url}: {self._scrub(str(exc))}") from exc
         if response.status_code >= 400:
             lane.failed += 1
             detail = ""
@@ -424,7 +461,8 @@ class EvmClient:
                 body = response.json()
                 err = body.get("error") if isinstance(body, dict) else None
                 if isinstance(err, dict) and err.get("message"):
-                    detail = f" ({str(err['message'])[:160]})"
+                    # Scrubbed before the cut: half a key would no longer match.
+                    detail = f" ({self._scrub(str(err['message']))[:160]})"
             except ValueError:
                 pass
             raise EvmTransportError(
@@ -437,26 +475,35 @@ class EvmClient:
             lane.failed += 1
             raise EvmTransportError(f"{display_url}: invalid JSON response") from exc
 
-    @staticmethod
-    def _unwrap(item: Any) -> Any:
+    def _scrub(self, text: str) -> str:
+        """The node's own words without this client's keys, which a refusal may repeat.
+
+        Done here, where they enter the engine: the text goes on to the chain
+        read's reason, an order's reason and the log.
+        """
+        return scrub_rpc_urls(text, [url for url in (self.url, self.read_url) if url])
+
+    def _unwrap(self, item: Any) -> Any:
         if not isinstance(item, dict):
             raise EvmTransportError("malformed JSON-RPC response")
         error = item.get("error")
         if error:
             if isinstance(error, dict):
                 raise EvmRpcError(
-                    str(error.get("message") or "rpc error"),
+                    self._scrub(str(error.get("message") or "rpc error")),
                     code=error.get("code"),
                     data=error.get("data"),
                 )
-            raise EvmRpcError(str(error))
+            raise EvmRpcError(self._scrub(str(error)))
         return item.get("result")
 
-    async def call(self, method: str, params: Sequence[Any] | None = None) -> Any:
+    async def call(
+        self, method: str, params: Sequence[Any] | None = None, *, timeout: float | None = None
+    ) -> Any:
         req_id = self._next_id
         self._next_id += 1
         payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": list(params or [])}
-        return self._unwrap(await self._post(payload))
+        return self._unwrap(await self._post(payload, timeout=timeout))
 
     async def batch(self, calls: Sequence[tuple[str, Sequence[Any]]]) -> list[Any]:
         """Issue many calls in one round-trip; results keep the input order.
@@ -529,7 +576,7 @@ class EvmClient:
             await self.eth_call(token, encode_call(SEL_BALANCE_OF, pad_address(owner)))
         )
 
-    async def erc20_balances(self, owner: str, tokens: Iterable[str]) -> dict[str, int | None]:
+    async def erc20_balances(self, owner: str, tokens: Iterable[str]) -> Erc20Balances:
         """``balanceOf`` for every token, in as few requests as the chain allows.
 
         Through Multicall3 when the chain has it, on ``read_url`` when one is
@@ -538,12 +585,13 @@ class EvmClient:
 
         A token whose read failed maps to ``None``, never to ``0``: a balance
         the node could not answer is unknown, and a caller that wrote it down
-        as zero would erase a real holding from the ledger.
+        as zero would erase a real holding from the ledger. ``reverted`` on the
+        answer names those whose contract, not the node, is why.
         """
         token_list = [t.lower() for t in tokens]
+        out = Erc20Balances()
         if not token_list:
-            return {}
-        out: dict[str, int | None] = {}
+            return out
         if self.multicall3:
             out.update(await self._multicall_balances(owner, token_list))
         pending = [token for token in token_list if token not in out]
@@ -556,8 +604,10 @@ class EvmClient:
             )
             for token in pending
         ]
-        results = await self._batch_lenient(calls)
+        results = await self._batch_outcomes(calls)
         for token, result in zip(pending, results, strict=True):
+            if isinstance(result, EvmRpcError) and is_contract_revert(result):
+                out.reverted.add(token)
             try:
                 out[token] = decode_uint(result) if isinstance(result, str) else None
             except ValueError:
@@ -605,6 +655,13 @@ class EvmClient:
 
     async def _batch_lenient(self, calls: Sequence[tuple[str, Sequence[Any]]]) -> list[Any]:
         """Batch, but a per-item RPC error becomes ``None`` instead of raising."""
+        return [
+            None if isinstance(result, EvmRpcError) else result
+            for result in await self._batch_outcomes(calls)
+        ]
+
+    async def _batch_outcomes(self, calls: Sequence[tuple[str, Sequence[Any]]]) -> list[Any]:
+        """Batch, with a per-item RPC error in its place; ``None`` for a missing item."""
         if not calls:
             return []
         payload = []
@@ -622,8 +679,8 @@ class EvmClient:
             for method, params in calls:
                 try:
                     results.append(await self.call(method, params))
-                except EvmRpcError:
-                    results.append(None)
+                except EvmRpcError as exc:
+                    results.append(exc)
             return results
         by_id: dict[int, Any] = {}
         for item in raw:
@@ -635,10 +692,13 @@ class EvmClient:
         out: list[Any] = []
         for req_id in ids:
             item = by_id.get(req_id)
-            if item is None or not isinstance(item, dict) or item.get("error"):
+            if item is None:
                 out.append(None)
-            else:
-                out.append(item.get("result"))
+                continue
+            try:
+                out.append(self._unwrap(item))
+            except EvmRpcError as exc:
+                out.append(exc)
         return out
 
     async def erc20_metadata(self, token: str) -> tuple[str, str, int]:
@@ -719,7 +779,11 @@ class EvmClient:
         }
         if address:
             params["address"] = address
-        result = await self.call("eth_getLogs", [params])
+        # Only a wide window waits longer (see ``WIDE_LOG_WINDOW_BLOCKS``). A
+        # timeout is still a transport error, so the callers halve as before.
+        wide = to_block - from_block + 1 > WIDE_LOG_WINDOW_BLOCKS
+        timeout = max(self._timeout, WIDE_LOG_TIMEOUT_S) if wide else None
+        result = await self.call("eth_getLogs", [params], timeout=timeout)
         return [item for item in (result or []) if isinstance(item, dict)]
 
     async def transfer_logs(

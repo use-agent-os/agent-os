@@ -188,12 +188,15 @@ def _gemini_non_thinking_effort(model: str) -> str | None:
     """Lowest ``reasoning_effort`` a Gemini model takes when thinking is off.
 
     Google's OpenAI-compatible docs: ``"none"`` turns thinking off for 2.5
-    models only; Gemini 3 and later cannot turn reasoning off, and their Flash /
-    Flash-Lite models go no lower than ``"minimal"``. Sending ``"none"`` to a
-    Gemini 3 model is rejected with HTTP 400. Other models get no field, so
-    the upstream default applies.
+    models only; Gemini 3 and later cannot turn reasoning off. Their Flash /
+    Flash-Lite models go no lower than ``"minimal"``, except 3.8 Flash, whose
+    lowest level is ``"low"``. Sending ``"none"`` to a Gemini 3 model is
+    rejected with HTTP 400. 3.8 Flash and other models get no field, so the
+    upstream default applies.
     """
     model_name = _gemini_model_name(model)
+    if re.match(r"gemini-3\.8-flash(?!-lite)", model_name):
+        return None
     if model_name.startswith("gemini-2.5-flash"):
         return "none"
     if re.match(r"gemini-3(\.\d+)?-flash", model_name):
@@ -201,10 +204,25 @@ def _gemini_non_thinking_effort(model: str) -> str | None:
     return None
 
 
+_GEMINI_XHIGH_MODELS = ("gemini-4-neon", "gemini-4-hydrogen", "gemini-helium")
+_GEMINI_NO_MINIMAL = re.compile(
+    r"gemini-4-|gemini-3\.8-flash(?!-lite)|gemini-3(\.\d+)?-pro|gemini-2\.5-"
+)
+
+
 def _gemini_reasoning_effort(model: str, effort: str) -> str:
-    """Clamp an effort to what the Gemini model accepts: ``xhigh`` is Gemini 4 only."""
-    if effort == "xhigh" and not _gemini_model_name(model).startswith("gemini-4"):
+    """Clamp an effort to the levels Google documents for the Gemini model.
+
+    ``xhigh`` stays only on Gemini 4 Neon / Hydrogen and Helium; other models
+    get ``high``. ``minimal`` is raised to ``low`` on Gemini 4, 3.8 Flash,
+    3.x Pro and 2.5; on 2.5 ``low`` is equivalent (both map to a 1,024-token
+    budget). Other models pass it through.
+    """
+    model_name = _gemini_model_name(model)
+    if effort == "xhigh" and not model_name.startswith(_GEMINI_XHIGH_MODELS):
         return "high"
+    if effort == "minimal" and _GEMINI_NO_MINIMAL.match(model_name):
+        return "low"
     return effort
 
 
@@ -726,7 +744,7 @@ def _build_openai_tool(tool: ToolDefinition) -> dict[str, Any]:
     function: dict[str, Any] = {
         "name": tool.name,
         "description": tool.description,
-        "parameters": tool.input_schema.model_dump(exclude_none=True),
+        "parameters": tool.input_schema.to_wire(),
     }
     if tool.strict:
         function["strict"] = True

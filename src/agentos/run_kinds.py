@@ -33,6 +33,9 @@ HEARTBEAT: Final = "heartbeat"
 SUBAGENT: Final = "subagent"
 #: An ACP coding-harness child session.
 ACP: Final = "acp"
+#: One run of a GitHub ticket (``agentos.work``). A restart leaves it to the
+#: ticket's own recovery (``gateway.work_wiring``), never to turn recovery.
+WORK_TURN: Final = "work_turn"
 #: The background memory review that follows a user turn.
 MEMORY_NUDGE: Final = "memory_nudge"
 
@@ -52,4 +55,6 @@ INTERACTIVE_RUN_KINDS: Final = USER_RUN_KINDS | {DEFAULT}
 CHILD_RUN_KINDS: Final = frozenset({SUBAGENT, ACP})
 
 #: Machine-started turns: nobody typed their message.
-BACKGROUND_RUN_KINDS: Final = frozenset({CRON_TURN, HEARTBEAT, MEMORY_NUDGE}) | CHILD_RUN_KINDS
+BACKGROUND_RUN_KINDS: Final = (
+    frozenset({CRON_TURN, HEARTBEAT, MEMORY_NUDGE, WORK_TURN}) | CHILD_RUN_KINDS
+)

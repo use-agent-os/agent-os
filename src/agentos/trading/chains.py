@@ -12,7 +12,7 @@ import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 NATIVE_ADDRESS = "0x0000000000000000000000000000000000000000"
 # Multicall3's canonical address. Same bytecode, with ``aggregate3``, on Base and
@@ -121,7 +121,8 @@ BASE = ChainSpec(
     # about 1 s, but on real history (2026-11-22) a few ran into the client's
     # 10 s timeout: 2 of 13 in a rebuild, 0 of 288 in a catch-up, 1 of 86 in
     # the allowance scan at the same span. Each such window costs the timeout
-    # and one halving, and the sweep still completes. 1M was accepted too, but
+    # and one halving, and the sweep still completes; a window this wide now
+    # waits ``evm.WIDE_LOG_TIMEOUT_S`` before that. 1M was accepted too, but
     # how long it takes, and how big the answer gets for a busy wallet, was not
     # measured.
     transfer_log_span=100_000,
@@ -250,10 +251,13 @@ _MIN_SECRET_FRAGMENT = 8
 def scrub_rpc_urls(text: str, urls: Iterable[str]) -> str:
     """Replace every occurrence of a configured RPC URL in *text* by its host.
 
-    The URL itself is replaced first, then its path and query on their own and
-    each long path segment, so a message quoting only the keyed part
-    (``/v2/<key>``) is covered too. An error is the one place a URL reaches a
-    caller in full: the engine's own clients redact, a library's guard may not.
+    The URL itself is replaced first, then its path and query on their own, each
+    long path segment and query value, and the user info, so a message quoting
+    only the keyed part (``/v2/<key>``) or the key alone is covered too, as
+    configured or percent-decoded. Every long query value counts, whatever its
+    name: providers do not agree on what to call a key. An error is the one place
+    a URL reaches a caller in full: the engine's own clients redact, a
+    library's guard may not.
     """
     if not text:
         return text
@@ -261,18 +265,24 @@ def scrub_rpc_urls(text: str, urls: Iterable[str]) -> str:
     for url in ordered:
         if url in text:
             text = text.replace(url, redact_rpc_url(url))
+    fragments: set[str] = set()
     for url in ordered:
         try:
             parsed = urlsplit(url)
         except ValueError:
             continue
-        fragments = [parsed.path + (f"?{parsed.query}" if parsed.query else ""), parsed.query]
-        fragments += parsed.path.split("/")
-        if parsed.password:
-            fragments.append(parsed.password)
-        for fragment in sorted(set(fragments), key=len, reverse=True):
-            if len(fragment.strip("/")) >= _MIN_SECRET_FRAGMENT and fragment in text:
-                text = text.replace(fragment, "…")
+        fragments.add(parsed.path + (f"?{parsed.query}" if parsed.query else ""))
+        fragments.add(parsed.query)
+        parts = parsed.path.split("/")
+        parts += [pair.partition("=")[2] for pair in parsed.query.split("&")]
+        parts += [parsed.username or "", parsed.password or ""]
+        fragments.update(parts)
+        fragments.update(unquote(part) for part in parts)
+    # Longest first across all URLs: a key that starts with another URL's
+    # fragment must go whole, not leave its tail behind.
+    for fragment in sorted(fragments, key=len, reverse=True):
+        if len(fragment.strip("/")) >= _MIN_SECRET_FRAGMENT and fragment in text:
+            text = text.replace(fragment, "…")
     return text
 
 

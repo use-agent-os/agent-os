@@ -5,7 +5,8 @@ engine model step: it yields the CLI's output until the CLI calls a tool,
 then ends the step with ``stop_reason="tool_use"`` while the process stays
 alive, blocked on the bridge. The engine runs the tool and calls the provider
 again; the result is delivered to the parked call and ``stream()`` picks up
-where it stopped.
+where it stopped. For client-managed calls the turn ends at the call,
+so the run closes without waiting for a result.
 
 Tool calls are taken from the bridge, not from the CLI's output: a call
 exists for the engine only if the CLI really asked the bridge for it, and a
@@ -216,7 +217,9 @@ class LiveRun:
 
     # -- one engine step ---------------------------------------------------
 
-    async def stream(self) -> AsyncGenerator[StreamEvent, None]:
+    async def stream(
+        self, *, client_managed_tools: bool = False
+    ) -> AsyncGenerator[StreamEvent, None]:
         """Yield one model step: up to a tool stop, the end, or a failure."""
         self.parked = False
         step_text: list[str] = []
@@ -237,7 +240,10 @@ class LiveRun:
                         tool_use_id=tool_id, tool_name=call.name, arguments=call.arguments
                     )
                 self._emitted_anything = True
-                self._park()
+                if client_managed_tools:
+                    await self.close("client_tool_call")
+                else:
+                    self._park()
                 yield self._done("tool_use")
                 return
 

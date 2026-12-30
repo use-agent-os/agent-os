@@ -184,6 +184,8 @@ async def test_rpc_handle_usage_cost_fallback_decline() -> None:
         "totalCostUsd": 0.0,
         "source": "session_totals",
         "recordedSince": None,
+        "truncated": False,
+        "limit": 500,
     }
 
     # Querying with agent_id or sessionKey should work fine (even if returning empty)
@@ -193,6 +195,8 @@ async def test_rpc_handle_usage_cost_fallback_decline() -> None:
         "totalCostUsd": 0.0,
         "source": "session_totals",
         "recordedSince": None,
+        "truncated": False,
+        "limit": 500,
     }
 
     # Querying with toolName should raise ValueError on fallback path

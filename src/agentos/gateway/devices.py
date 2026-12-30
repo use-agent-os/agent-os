@@ -20,7 +20,8 @@ this registry holds.
     them) until the first check after an unlock verifies the MAC;
   - a MAC that does not verify makes the registry *tampered*: no device is
     admitted, the sessions devices hold end, and ``trading.integrity.alert``
-    is raised once. Connections a device opened while the registry was
+    is raised once (and sent again to each console that connects while the
+    registry stays tampered). Connections a device opened while the registry was
     provisional are not left open: the dispatcher asks whether a device
     connection's device still stands before every call, the gateway asks
     before every frame it sends one, and ``gateway.websocket.settle_devices``
@@ -631,17 +632,30 @@ class DeviceRegistry:
             if not self._alert_pending:
                 return None
             self._alert_pending = False
-            return {
-                "kind": "devices",
-                "id": DEVICES_FILENAME,
-                "verdict": "mismatch",
-                "wallet": None,
-                "message": (
-                    "The paired-devices file was changed outside the gateway; no device "
-                    "is accepted. Check what can write the wallets directory, then pair "
-                    "the devices again."
-                ),
-            }
+            return self._alert()
+
+    def standing_alert(self) -> dict[str, Any] | None:
+        """That alert again, for a console that connects once it has been taken.
+
+        ``None`` unless the registry is tampered; takes nothing, and asks the
+        registry nothing new (:meth:`state` is where the check is made).
+        """
+        with self._lock:
+            return self._alert() if self._state == "tampered" else None
+
+    @staticmethod
+    def _alert() -> dict[str, Any]:
+        return {
+            "kind": "devices",
+            "id": DEVICES_FILENAME,
+            "verdict": "mismatch",
+            "wallet": None,
+            "message": (
+                "The paired-devices file was changed outside the gateway; no device "
+                "is accepted. Check what can write the wallets directory, then pair "
+                "the devices again."
+            ),
+        }
 
     # ── Reading ──────────────────────────────────────────────────────────────
 
@@ -683,6 +697,19 @@ class DeviceRegistry:
             if state == "tampered" or self.get(device_id) is None:
                 return None
             return state
+
+    def standing_pairing(self, device_id: Any) -> tuple[str, int, str] | None:
+        """Which pairing of *device_id* stands right now; ``None`` when none does.
+
+        The id is derived from the key, so a device paired again has the same
+        one. What outlives a single call and rides on a device keeps this
+        instead: a new pairing, or a rotated credential, is not the old one.
+        """
+        with self._lock:
+            device = self.get(device_id) if self.standing(device_id) is not None else None
+            if device is None:
+                return None
+            return device.device_id, device.created_at, device.token_generation
 
     # ── Proofs ───────────────────────────────────────────────────────────────
 

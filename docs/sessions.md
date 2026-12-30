@@ -341,6 +341,19 @@ started it once:
   runs (spawning and yielding are separate steps) has its line held until the
   turn ends: if the turn yielded meanwhile, the wake turn's answer replaces
   it; if you stopped the turn (`/abort`) or reset the chat, it is not sent.
+  Nor is it sent when that turn took the subagent's end in itself and then
+  answered this chat, with text or a `message` send to it: it waited with
+  `sessions_yield(session_key=...)` until the subagent's run ended, or read
+  the finished answer with `sessions_history` (the last `answer_offset` page,
+  or a listing of up to 3,900 characters that ends with it; a longer listing
+  may reach the model cut, so the line is still sent). The line is still sent
+  after a wait that timed out, a status look with `timeout_seconds=0`, a turn
+  that failed or was replaced by your next message, and for a later run of the
+  same subagent. It is also sent when the turn said nothing after it took the
+  result in, answered `NO_REPLY`, or answered only at the console, in another
+  chat, or in one that cannot be told to be this one. A wake turn that waited
+  for a subagent this way and then said nothing sends that line, not the fixed
+  words described below.
   Held lines live in the gateway's memory; a restart in that window drops
   them (the completion is still recorded on the parent session).
 - A scheduled run sends neither: it collects its subagents inside its turn and
@@ -358,10 +371,15 @@ started it once:
   quotes a subagent's or an error's words. A wake turn with no text is not a
   failure when it delegated again (started more subagents, whose results come
   later), sent its answer with the `message` tool, or answered `NO_REPLY`:
-  then no notice is sent. A `message` send counts whatever chat it went to:
-  a wake turn that posts its answer to another chat leaves this one without
-  a line. Blank text counts as no text, and yielding with no subagent started
-  is not delegating.
+  then no notice is sent. A `message` send does not count when it provably
+  went to another chat (ids of the same kind that differ, and the same
+  thread when both name one; the channel name is not compared, since it has
+  aliases, and ids that cannot be compared -- a mailbox against an email
+  thread's Message-ID, a Slack user id against a DM conversation -- still
+  count): a wake turn that posts its answer to another chat is told here,
+  in the fixed words, that the answer could not be written. Blank text
+  counts as no text, and yielding with no subagent started is not
+  delegating.
 - A stopped subagent's report that arrives after its parent's chat was reset
   (`/reset`, `/new`) is not written into the new conversation.
 
@@ -411,6 +429,13 @@ session:
   stopped and closed before the previous attempt takes turns again, and is
   refused messages like a replaced attempt. Stopping the parent's turn while
   this release runs does not cut it short.
+  A superseded mark with no successor attempt behind it -- the release's
+  row write failed, or the gateway restarted between claiming the retry and
+  its spawn's outcome -- does not strand the previous attempt: it is
+  treated as released, at boot, in the message refusal and when a fresh
+  retry is claimed, so the attempt takes messages and can be retried again.
+  While a retry is still starting, and once its successor exists, the mark
+  refuses as above.
   Only the newest attempt reports to the parent: a completion that still
   arrives from a replaced attempt (its stop, or a late result) is logged as
   `subagent_announce.stale_attempt_ignored` and goes nowhere.
@@ -418,6 +443,12 @@ session:
   the group of the turn that spawned it, and the replaced attempt leaves its
   own group. When a later turn retried it, its first group wakes the parent
   (once) as soon as the rest of that group is done, without waiting for it.
+  While the retry is still starting, the attempt it retries counts as not
+  finished in its group: a sibling that ends meanwhile does not wake the
+  parent without it. Once the retry has started, or its spawn failed and the
+  attempt is current again, the group is looked at again, and a complete one
+  wakes the parent when the turn that asked for the retry has ended. If you
+  stopped that turn (`/abort`), that wake is not sent.
   A completion of the previous attempt that arrives while the retry is
   still starting is held: dropped once the retry has started, and reported
   to the parent once (like any report) when the retry's spawn fails and the
@@ -915,7 +946,8 @@ run in place of the turn it interrupted.
 `[session_access]` decides which sessions an agent's session tools reach, and
 which agents may spawn or message each other. One check covers
 `sessions_send`, `sessions_cancel`, `sessions_list`, `sessions_history`, `sessions_yield` (with a
-`session_key`), `session_pin`, `session_search`, the `acp` tool's per-session
+`session_key`), `session_pin`, `session_search`, the transcript hits of
+`memory_search` (`source="sessions"` or `"all"`), the `acp` tool's per-session
 actions and its `sessions` listing, and `cron` jobs bound to a named session
 (`session_target = "session"`), and the `checkpoints.summary` / `checkpoints.diff`
 reads an agent's own connection makes of the sessions it spawned
@@ -958,7 +990,9 @@ allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
   from `sessions_history`, `sessions_yield` and `acp`; `sessions_send` gives
   the same refusal for a missing key as for a hidden one; `sessions_list`,
   `session_search` and `session_pin` leave hidden sessions out (a pin target
-  or prefix only matches visible sessions).
+  or prefix only matches visible sessions), and `memory_search` leaves out
+  the transcript snippets of hidden sessions (curated memory and knowledge
+  base hits are not a session's and stay).
 - Your own CLI and web console are not limited by this section.
   Channel, cron, subagent and other agent callers are, and so is a turn one
   of them queued on a console session with `sessions_send`: the queued turn
@@ -984,13 +1018,10 @@ allow_pairs = [["coordinator", "researcher"], ["coordinator", "writer"]]
 - The `subagents` tool reaches the caller's direct children in every mode. A
   turn you started yourself, and a subagent in a chain you started, also reach
   the sessions those children started, except under `self`.
-- Not covered: `memory_search(source="sessions")` searches snippets of the
-  calling agent's own sessions (indexed only with
-  `memory.session_source_enabled`), so under `tree` and `self` it can still
-  return text from the agent's other sessions; `cron list/get/runs` show the
+- Not covered: `cron list/get/runs` show the
   agent's jobs, which belong to the agent rather than a session (a job
   already bound to a session the caller cannot reach can still not be
-  updated, toggled, run or removed). Neither reaches another agent. A cron job
+  updated, toggled, run or removed). They do not reach another agent. A cron job
   stored before a policy was set keeps its binding and runs as scheduled;
   the policy gates changing it. `cron` script and elevation grants still go by
   the envelope's caller kind, as before this section existed.

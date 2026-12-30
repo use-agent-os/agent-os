@@ -21,7 +21,8 @@ import posixpath
 import re
 import shlex
 import sys
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -182,7 +183,9 @@ def protect_secret_path(path: str | Path | None) -> None:
     if not path:
         return
     try:
-        _protected_secret_paths.add(str(_expanduser(path).resolve(strict=False)))
+        named = _expanduser(path)
+        # By the name with a link in it as well: a command is read as it is written.
+        _protected_secret_paths.update({os.path.abspath(named), str(named.resolve(strict=False))})
     except (OSError, RuntimeError):
         _protected_secret_paths.add(str(path))
 
@@ -232,6 +235,9 @@ def _runtime_sensitive_prefixes_uncached() -> tuple[str, ...]:
             ledger,
             *(ledger + suffix for suffix in TRADING_LEDGER_SIDECARS),
             str(home / "state" / "snapshots"),
+            # The gateway's own git repositories for GitHub work: what the owner
+            # approves is read from them and pushed from them (work.repository).
+            str(home / "state" / "work" / "repos"),
         ]
         # What makes a skill's hot-wallet key reachable (tools/skill_signing.py):
         # the operator's approval rows -- one rewritten to "approved" releases
@@ -2106,6 +2112,109 @@ def command_tables_spec() -> dict[str, Any]:
     """:data:`_COMMAND_TABLES` as JSON data, for ``floor_runtime_spec``."""
     spec: dict[str, Any] = _plain_data(_COMMAND_TABLES)
     return spec
+
+
+@dataclass(frozen=True, slots=True)
+class ProtectedPlaces:
+    """The list as it is in a workspace, for a check that asks about many paths.
+
+    :func:`sensitive_path_marker` follows every entry of the list anew for each
+    path. This follows them once. All of it is spelled as :func:`_place` does.
+    """
+
+    #: Each with a ``/`` at its end, so that one comparison asks for all of them.
+    _places: tuple[str, ...]
+    #: Folder and name of the config files, whose copies are protected as well.
+    _configs: tuple[tuple[str, str], ...]
+    #: The ends of a path that are protected wherever it is.
+    _ends: tuple[str, ...]
+    #: Whether that holds for more than AgentOS's own files (:func:`floor_only`).
+    _secrets: bool
+    #: Every folder that has one of the places in it, spelled like them.
+    _around: frozenset[str] = frozenset()
+
+    @classmethod
+    def of(cls, roots: tuple[Path, ...], *, workspace: Path | None) -> ProtectedPlaces:
+        """What is protected in the folders *roots*, or all of one that is itself."""
+        if _DISABLED:
+            return cls((), (), (), False)
+
+        def spelled(entries: Iterable[str]) -> set[str]:
+            every = (path for entry in entries for path in _comparison_path_candidates(entry))
+            return {_place(path) for path in every if os.path.isabs(path)}
+
+        listed = {f"{place}/" for place in spelled(_all_sensitive_prefixes())}
+        found: set[str] = set()
+        for root in roots:
+            start = _start(root)
+            found.update(place for place in listed if place.startswith(start) and place != start)
+            if sensitive_path_marker(str(root), workspace=workspace) is not None:
+                found.add(start)
+        configs = (path.rpartition("/") for path in spelled(_protected_config_files()))
+        return cls(
+            tuple(sorted(found)),
+            tuple((folder, name) for folder, _, name in configs),
+            tuple(map(_place, _active_suffixes())),
+            not _floor_only.get(),
+            frozenset(at[: n + 1] for at in found for n, c in enumerate(at[:-1]) if c == "/"),
+        )
+
+    def _held(self, place: str) -> int:
+        """How much of *place*, from its start, names what is protected. 0 if nothing is."""
+        bare = place.strip()  # as is_sensitive_path has it
+        if f"{bare}/".startswith(self._places):
+            return min(len(at) - 1 for at in self._places if f"{bare}/".startswith(at))
+        folder, _, name = bare.rpartition("/")
+        if (
+            bare.endswith(self._ends)
+            or any(folder == at and _is_config_copy_name(name, of) for at, of in self._configs)
+            or (self._secrets and _is_dotenv_secret_name(name.lower()))
+            or (self._secrets and "/root/.ssh/" in f"{bare}/")
+        ):
+            return len(place)
+        return 0
+
+    def hold(self, path: Path) -> bool:
+        """Whether *path*, with its links followed, is one, is in one or has a listed name."""
+        return self._held(_place(path)) > 0
+
+    def contain(self, folder: Path) -> bool:
+        """Whether *folder* is one or is in one, whatever its name is."""
+        return _start(folder).startswith(self._places)
+
+    def within(self, folder: Path) -> bool:
+        """Whether one of them is in *folder*."""
+        return _start(folder) in self._around
+
+    def around(self, path: Path) -> set[Path]:
+        """The folders *path* is in that have one of them in them."""
+        return {Path(folder) for folder in self._around if _place(path).startswith(folder)}
+
+    def among(self, names: Iterable[str], trees: Iterable[Path]) -> set[str]:
+        """What of the paths *names* is protected as seen from one of the folders *trees*.
+
+        Spelled as they are. For what is in a protected folder that folder is given.
+        """
+        starts = [_start(tree) for tree in trees]
+        found: set[str] = set()
+        for name in names:
+            for start in starts:
+                place = start + _place(name)
+                if held := self._held(place):
+                    part = name[: max(0, held - len(start))]
+                    found.add(part if start + _place(part) == place[:held] else name)
+        return found
+
+
+def _place(path: str | Path) -> str:
+    # For both sides of a comparison. Every letter is folded where the host ignores
+    # case, not only ASCII as git does it.
+    text = str(path).replace("\\", "/")
+    return text.casefold() if os.name == "nt" or _CASE_INSENSITIVE_HOST else text
+
+
+def _start(folder: Path) -> str:
+    return _place(folder).rstrip("/") + "/"
 
 
 def _recursive_protected_targets() -> list[tuple[str, str]]:

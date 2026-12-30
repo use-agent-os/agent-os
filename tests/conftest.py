@@ -63,6 +63,7 @@ from ci_shard import (  # noqa: E402, F401
     pytest_sessionfinish,
     pytest_testnodedown,
 )
+from repository_guard import on_this_machine  # noqa: E402
 
 #: The test :func:`_no_unregistered_events` last saw start.
 _last_test_nodeid: str | None = None
@@ -102,6 +103,37 @@ def _no_unregistered_events(request: pytest.FixtureRequest):
 
 
 @pytest.fixture(autouse=True)
+def _no_remote_repository():
+    """Fail a test whose code asks a git repository that is not on this machine.
+
+    ``agentos.work.repository`` is told where its repository is. A test that does not
+    say so gets github.com. That is refused before git starts. The code under test
+    may take the error for an ordinary failure, so what was asked for is kept, given
+    to the test, and checked at its end.
+    """
+    from agentos.work.repository import Repository
+
+    asked: list[str] = []
+    real = Repository._call
+
+    async def _call(self, *args, **how):
+        if how.get("network") and not on_this_machine(self._address):
+            asked.append(self._address)
+            raise RuntimeError("a test asked a repository that is not on this machine")
+        return await real(self, *args, **how)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Repository, "_call", _call)
+        yield asked
+    if asked:
+        pytest.fail(
+            f"asked {sorted(set(asked))} for a git repository: give the code one with an "
+            "address that starts with file://",
+            pytrace=False,
+        )
+
+
+@pytest.fixture(autouse=True)
 def _reset_redaction_secret_registry():
     """Keep the process-global secret-value registry (WAL-09) from leaking.
 
@@ -114,6 +146,24 @@ def _reset_redaction_secret_registry():
     clear_registered_secret_values()
     yield
     clear_registered_secret_values()
+
+
+@pytest.fixture(autouse=True)
+def _reset_held_completion_notices():
+    """Keep completion notices held for a running turn from outliving their test.
+
+    ``gateway.subagent_announce`` keeps them, and the tasks that send them, in
+    module globals. A test that ends with its event loop closed under such a
+    task would leave both behind for every later test in the process. Only a
+    module some test already imported can hold any.
+    """
+    announce = sys.modules.get("agentos.gateway.subagent_announce")
+    if announce is not None:
+        announce.reset_held_notices()
+    yield
+    announce = sys.modules.get("agentos.gateway.subagent_announce")
+    if announce is not None:
+        announce.reset_held_notices()
 
 
 @pytest.fixture(autouse=True)

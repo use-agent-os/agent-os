@@ -41,7 +41,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 
 __all__ = [
     "clear_registered_secret_values",
@@ -144,14 +144,21 @@ _URL_USERINFO_RE = re.compile(
 )
 
 _PEM_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", re.IGNORECASE)
-_PEM_PRIVATE_KEY_BLOCK_RE = re.compile(
-    r"-----BEGIN[A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END[A-Z0-9 ]*PRIVATE KEY-----",
-    re.IGNORECASE,
-)
+#: The two ends of a private key block, matched apart (:func:`_pem_block_spans`).
+#: One pattern for the whole block looks for the END from every BEGIN, to the
+#: end of the text each time: with many of the one and none of the other that
+#: takes time that grows with the square of the text.
+_PEM_BLOCK_BEGIN_RE = re.compile(r"-----BEGIN[A-Z0-9 ]*PRIVATE KEY-----", re.IGNORECASE)
+_PEM_BLOCK_END_RE = re.compile(r"-----END[A-Z0-9 ]*PRIVATE KEY-----", re.IGNORECASE)
 #: ``root:x:0:0:`` — a line lifted out of ``/etc/passwd`` or ``/etc/shadow``.
 _PASSWD_ENTRY_RE = re.compile(r"(?m)^(?:\d+\t)?[a-z_][a-z0-9_-]*:x?:\d+:\d+:")
-#: JWTs always start with the base64 of ``{``.
-_JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_=-]{8,}){1,2}")
+#: JWTs always start with the base64 of ``{``. Group 1 is a token. The second
+#: alternative takes a run of the same characters that is none, in one piece:
+#: left to itself the first one tries every ``eyJ`` in it, each to the end of
+#: the run, in time that grows with the square of its length. A left boundary
+#: would be as quick and would miss a token glued to what stands before it
+#: (``token%3DeyJ...``).
+_JWT_RE = re.compile(r"(eyJ[A-Za-z0-9_-]{16,}+(?:\.[A-Za-z0-9_=-]{8,}){1,2})|eyJ[A-Za-z0-9_-]*+")
 
 # ── Names ───────────────────────────────────────────────────────────────────
 #
@@ -309,6 +316,10 @@ _LOCATION_VALUE_RE = re.compile(
 _MIN_SECRET_VALUE_LEN = 12
 
 
+def _has_jwt(text: str) -> bool:
+    return any(match.group(1) for match in _JWT_RE.finditer(text))
+
+
 def _is_reference_value(value: str) -> bool:
     """Return whether *value* points at a secret rather than being one."""
     stripped = value.strip().strip("\"'")
@@ -330,7 +341,7 @@ def _is_secret_literal_value(value: str) -> bool:
     # head/tail the first pass deliberately left behind for debuggability.
     if _MASK in stripped or "«redacted" in stripped:
         return False
-    if _PREFIX_RE.search(stripped) or _JWT_RE.search(stripped):
+    if _PREFIX_RE.search(stripped) or _has_jwt(stripped):
         return True
     if len(stripped) < _MIN_SECRET_VALUE_LEN:
         return False
@@ -687,7 +698,7 @@ def _redact_value_shapes(text: str, *, mask: Callable[[str], str], line_safe: bo
     if _has_known_prefix(text):
         text = _PREFIX_RE.sub(lambda m: mask(m.group(0)), text)
     if "eyJ" in text:
-        text = _JWT_RE.sub(lambda m: mask(m.group(0)), text)
+        text = _JWT_RE.sub(lambda m: mask(m.group(1)) if m.group(1) else m.group(0), text)
     return text
 
 
@@ -803,6 +814,18 @@ def _is_pem_key_block(block: str) -> bool:
     return all(_PEM_BODY_LINE_RE.match(line) for line in body)
 
 
+def _pem_block_spans(text: str) -> Iterator[tuple[int, int]]:
+    """Each BEGIN with the first END after it, left to right, in one pass."""
+    begin = _PEM_BLOCK_BEGIN_RE.search(text)
+    while begin is not None:
+        end = _PEM_BLOCK_END_RE.search(text, begin.end())
+        if end is None:
+            # None for a later BEGIN either.
+            return
+        yield begin.start(), end.end()
+        begin = _PEM_BLOCK_BEGIN_RE.search(text, end.end())
+
+
 def _redact_pem_blocks(text: str, *, line_safe: bool) -> str:
     """Mask PEM private-key blocks, optionally one line at a time.
 
@@ -810,22 +833,24 @@ def _redact_pem_blocks(text: str, *, line_safe: bool) -> str:
     for a numbered file window: the reader sees line 12 followed by line 41 and
     computes the next ``offset=`` from a file that looks shorter than it is.
     """
-    if not line_safe:
-        return _PEM_PRIVATE_KEY_BLOCK_RE.sub(
-            lambda m: "«redacted:private-key»" if _is_pem_key_block(m.group(0)) else m.group(0),
-            text,
-        )
 
-    def _mask_block(match: re.Match[str]) -> str:
-        if not _is_pem_key_block(match.group(0)):
-            return match.group(0)
+    def _mask_block(block: str) -> str:
+        if not _is_pem_key_block(block):
+            return block
+        if not line_safe:
+            return "«redacted:private-key»"
         masked = []
-        for line in match.group(0).split("\n"):
+        for line in block.split("\n"):
             prefix = _LINE_NUMBER_PREFIX_RE.match(line)
             masked.append(f"{prefix.group(1) or '' if prefix else ''}«redacted:private-key»")
         return "\n".join(masked)
 
-    return _PEM_PRIVATE_KEY_BLOCK_RE.sub(_mask_block, text)
+    parts: list[str] = []
+    done = 0
+    for start, end in _pem_block_spans(text):
+        parts += [text[done:start], _mask_block(text[start:end])]
+        done = end
+    return "".join([*parts, text[done:]])
 
 
 #: ``?api_key=…`` / ``&password=…`` -- a credential in a URL query string.
@@ -1399,8 +1424,8 @@ _REDACT_ONLY_CREDENTIAL_FILE_NAMES: frozenset[str] = frozenset(
 )
 
 #: ``service-account.json``, ``my-project-service_account-key.json`` -- a GCP
-#: service-account key by any of its usual names.
-_SERVICE_ACCOUNT_FILE_RE = re.compile(r"service[-_]?account.*\.json$", re.IGNORECASE)
+#: service-account key by any of its usual names, all of them ending ``.json``.
+_SERVICE_ACCOUNT_FILE_RE = re.compile(r"service[-_]?account", re.IGNORECASE)
 
 
 def _is_credential_file_name(name: str) -> bool:
@@ -1409,7 +1434,10 @@ def _is_credential_file_name(name: str) -> bool:
         lowered in _CREDENTIAL_FILE_NAMES
         or lowered in _REDACT_ONLY_CREDENTIAL_FILE_NAMES
         or lowered.startswith(".env")
-        or _SERVICE_ACCOUNT_FILE_RE.search(lowered) is not None
+        or (
+            lowered.removesuffix("\n").endswith(".json")
+            and _SERVICE_ACCOUNT_FILE_RE.search(lowered) is not None
+        )
     )
 
 
@@ -1477,9 +1505,11 @@ def redact_file_output(text: str, *, path: str | os.PathLike[str] | None = None)
 
 #: CDP endpoint URLs (``ws(s)://…/devtools/browser/<token>``) carry a
 #: browser-session token in the path. Mask it in any log line so an attach /
-#: cloud debug endpoint never lands in the transcript verbatim.
+#: cloud debug endpoint never lands in the transcript verbatim. The second
+#: alternative takes text with no such token in one piece, as in ``_JWT_RE``:
+#: when none follows the first ``ws://`` of a run, none follows a later one.
 _CDP_WS_URL_RE = re.compile(
-    r"(wss?://[^\s'\"]*?/devtools/(?:browser|page)/)[A-Za-z0-9._-]+",
+    r"(wss?://[^\s'\"]*?/devtools/(?:browser|page)/)[A-Za-z0-9._-]+|wss?://[^\s'\"]*+",
     re.IGNORECASE,
 )
 
@@ -1494,4 +1524,6 @@ def redact_cdp_url(value: str | None) -> str:
     if not value:
         return value or ""
     text = value if isinstance(value, str) else str(value)
-    return _CDP_WS_URL_RE.sub(lambda m: f"{m.group(1)}«redacted»", text)
+    return _CDP_WS_URL_RE.sub(
+        lambda m: f"{m.group(1)}«redacted»" if m.group(1) else m.group(0), text
+    )

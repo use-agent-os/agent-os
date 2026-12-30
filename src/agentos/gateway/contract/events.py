@@ -63,6 +63,8 @@ FIXED_EVENTS: frozenset[str] = frozenset(
         "activity.changed",
         # Queued and running work (reason words only; read ``tasks.active``).
         "tasks.changed",
+        # GitHub work (reason words only; read ``work.status`` and ``work.tickets``).
+        "work.changed",
         # Operator queues and settings.
         "approval.requested",
         "approval.resolved",
@@ -87,6 +89,8 @@ FIXED_EVENTS: frozenset[str] = frozenset(
         "trading.trigger.fired",
         "trading.bracket.changed",
         "trading.integrity.alert",
+        # To one node's own connection: a command to run (``gateway.node_invoke``).
+        "node.invoke.request",
         # Channel-kind connections only (``agentos.channels.websocket``).
         "channel.message",
         "channel.edit",

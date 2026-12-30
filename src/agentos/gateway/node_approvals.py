@@ -3,9 +3,10 @@
 A node (``client_kind: "node"``) declares commands, capabilities and
 permissions when it connects (``gateway.rpc_nodes``). The operator's decision
 about that declaration is kept here, per paired device: the exact set the
-operator approved and the scope tier it implies, or a rejection. Nothing reads
-it to run anything: no node command can be invoked yet. It is what the invoke
-path will require, beside the node's own declaration and the platform policy.
+operator approved and the scope tier it implies, or a rejection. A record runs
+nothing by itself. It is what ``node.invoke`` (``gateway.node_invoke``)
+requires at the moment of each call, beside the node's own declaration and
+the gateway's policy.
 
 * **Keyed by the paired device** (``gateway.devices``) whose own key signed
   the node's connection. Nothing else a node presents is stable and proved:
@@ -70,11 +71,13 @@ class NodeApprovalsFullError(RuntimeError):
 def is_dangerous(command: str) -> bool:
     """Whether *command* is approved only when the operator names it.
 
-    ``screen.capture``, ``system.run`` and ``camera`` with everything under
+    ``clipboard.read``, ``screen.capture``, ``system.run`` and ``camera`` with everything under
     it. Compared without case, so a node cannot spell its way past the rule.
     """
     name = command.lower()
-    return name in {"screen.capture", "system.run", "camera"} or name.startswith("camera.")
+    return name in {"clipboard.read", "screen.capture", "system.run", "camera"} or name.startswith(
+        "camera."
+    )
 
 
 def scope_tier(commands: Iterable[str]) -> ScopeTier:

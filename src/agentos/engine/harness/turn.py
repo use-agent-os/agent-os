@@ -165,6 +165,11 @@ class _TurnRun:
     #: Set once the finalizer's transcript append succeeded: the turn's reply
     #: is durable, so a cancel landing after it must not write it again.
     reply_persisted: bool = False
+    #: The session identity this turn belongs to, remembered before any stop
+    #: can land: a same-key reset rotates it, and a stopped turn's detached
+    #: totals roll-up must not count into the new session (see
+    #: ``_roll_up_stopped_totals``). ``None`` when it could not be resolved.
+    session_id: str | None = None
     # Declared up-front so the cancellation path can read them even when it
     # fires before the stream loop.
     final_text_parts: list[str] = field(default_factory=list)
@@ -298,6 +303,7 @@ class TurnHarness:
             run.trace_context = replace(
                 run.trace_context, session_id=pa_out.trace_context_session_id
             )
+            run.session_id = pa_out.trace_context_session_id
             # Read by the test_prompt_assembler_stage_snapshot frame-walking
             # probe, with the locals above. Do not remove.
             selector_model = pa_out.selector_model
@@ -998,14 +1004,53 @@ class TurnHarness:
             appended=reply.transcript_appended,
         )
 
+    async def _session_id_changed(self, session_key: str, session_id: str) -> bool:
+        """Whether *session_key* now holds a different session identity.
+
+        A same-key reset rotates ``session_id`` and zeroes the totals, so a
+        changed identity means the turn's usage no longer belongs under the
+        key. Unknown (no manager, no row, a failed read) is not a change:
+        the roll-up then behaves as it did before this check.
+        """
+        manager = self._runner._session_manager
+        get_session = getattr(manager, "get_session", None)
+        if get_session is None:
+            return False
+        try:
+            node = await get_session(session_key)
+        except Exception:  # noqa: BLE001 - best-effort identity check
+            log.warning(
+                "turn_runner.session_id_check_failed",
+                session_key=session_key,
+                exc_info=True,
+            )
+            return False
+        current = getattr(node, "session_id", None)
+        return isinstance(current, str) and bool(current) and current != session_id
+
     async def _roll_up_stopped_totals(self, run: _TurnRun) -> None:
         """Roll up the usage of a stopped turn whose reply is stored.
 
         The stop cut the finalizer short (or never let it start) after the
         reply row was in, so the session totals would miss the turn's tokens
-        although the spend ledger has them. Within the stop budget, and only
-        when the finalizer did not begin the rollup itself (it may have
-        committed), so the tokens are counted at most once.
+        although the spend ledger has them. Only when the finalizer did not
+        begin the rollup itself (it may have committed), so the tokens are
+        counted at most once.
+
+        The stop waits for the rollup within its budget and no longer; a
+        rollup still running then (or a row whose commit is still under way)
+        is left to finish on its own rather than dropped, so a reply that is
+        in history is always in the totals too.
+
+        One exception: if the session was reset (same key, new
+        ``session_id``) while the store was stalled, the reply belongs to
+        the session that was reset away, so its tokens are not counted
+        into the new session's totals.
+        The totals are those of the session the turn was stopped in. A
+        rollup that outlasted the stop can run after the conversation was
+        started over under the same key (``sessions.reset``): the new
+        session then counts from zero, and the old turn's tokens stay out
+        of it.
         """
         persistence, state, build_input = (
             run.reply_persistence,
@@ -1021,9 +1066,37 @@ class TurnHarness:
         ):
             return
         inp = build_input()
-        await persistence.bounded(
-            lambda: self.stages.turn_finalizer.rollup_totals(inp), what="totals_rollup"
-        )
+        session_key = run.request.session_key
+        session_id = run.session_id
+
+        runner = self._runner
+        # The session the turn ran in, resolved when its prompt was built: a
+        # session id changes only on a reset, never during a turn.
+        ran_in = run.trace_context.session_id
+
+        async def roll_up() -> None:
+            # Without one, read it here and not on the stop's own path: a
+            # stalled store must not hold the stop.
+            stopped_in = ran_in or await runner._resolve_session_id_for_log(session_key)
+            if not await persistence.confirmed():
+                # The commit the store had begun when the stop gave up on
+                # waiting failed after all: the row is not there to count.
+                log.error(
+                    "turn_runner.kept_reply_not_stored",
+                    session_key=session_key,
+                    message_id=persistence.message_id,
+                )
+                return
+            if session_id is not None and await self._session_id_changed(session_key, session_id):
+                log.info(
+                    "turn_runner.stopped_totals_skipped_after_reset",
+                    session_key=session_key,
+                    message_id=persistence.message_id,
+                )
+                return
+            await self.stages.turn_finalizer.rollup_totals(inp, expected_session_id=stopped_in)
+
+        await persistence.settle(roll_up, what="totals_rollup")
 
     async def _on_cancelled(self, run: _TurnRun) -> None:
         """Keep what already streamed of a cancelled turn (the caller re-raises).
@@ -1040,12 +1113,18 @@ class TurnHarness:
         one identity for the reply row (stored at most once whatever path
         writes it) and one stop budget for the turn, so a slow or stuck store
         holds a stop for at most that budget and a second stop not at all.
+
+        When the budget ends with the write still running, the store decides
+        and the turn goes by it: a row the store had begun to commit is the
+        turn's reply (stored, counted), any other write is revoked and can
+        never land. A reply the turn had and could not store is reported on
+        the stop signal (``reply_lost``), so whoever ends the run can say so.
         """
         from agentos.engine.runtime import (
             _cancelled_partial_response_text,
             _fill_tool_use_inputs_from_record,
         )
-        from agentos.engine.turn_progress import stopped_by_shutdown
+        from agentos.engine.turn_progress import current_turn_stop_signal, stopped_by_shutdown
 
         runner, session_key = self._runner, run.request.session_key
         partial_text = "".join(run.final_text_parts).rstrip()
@@ -1106,6 +1185,10 @@ class TurnHarness:
                     runner._session_manager.append_message, "message_id"
                 ):
                     cancel_kwargs["message_id"] = persistence.message_id
+                    if accepts_keyword_arg(
+                        runner._session_manager.append_message, "write_token"
+                    ):
+                        cancel_kwargs["write_token"] = persistence.token
                 tool_calls = turn_segments if turn_segments else None
 
                 async def append_partial() -> bool:
@@ -1134,6 +1217,18 @@ class TurnHarness:
                 log.warning(
                     "turn_runner.cancelled_persist_failed", session_key=session_key, exc_info=True
                 )
+        # The turn is over: from here no write of its reply may land.
+        lost = persistence.close()
+        if lost and not shutdown and (partial_text or turn_segments or turn_artifacts):
+            log.warning(
+                "turn_runner.cancelled_reply_not_saved",
+                session_key=session_key,
+                message_id=persistence.message_id,
+                text_chars=len(partial_text),
+            )
+            signal = current_turn_stop_signal()
+            if signal is not None:
+                signal.reply_lost = True
         if not shutdown:
             await self._roll_up_stopped_totals(run)
         if run.turn_call_logger is not None:

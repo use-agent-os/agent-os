@@ -17,7 +17,7 @@ export function SearchField() {
     clearFocus()
   }, [focusPending, clearFocus])
   return (
-    <label className="mac-search mx-2">
+    <label className="mac-search mx-2" data-clear="own">
       <Search className="size-3.5 shrink-0" strokeWidth={2} aria-hidden />
       <input
         ref={inputRef}

@@ -2,6 +2,9 @@
 
 | Version | Tag | Date | Notes |
 |---|---|---|---|
+| 2026.12.30.post1 | v2026.12.30.post1 | 2026-12-30 | Same-day security follow-up to 2026.12.30: git and search tools keep to the agent's workspace in turns the owner did not start, git leaves out protected files there, and background commands get no gateway keys (#4691); download links end with their device (#4700); `agentos cost --daily` and `--by-agent` (#4692); stricter parameters on the OpenAI-compatible API (#4694); see CHANGELOG. |
+| 2026.12.30 | v2026.12.30 | 2026-12-30 | Ask an agent on GitHub and follow its tickets in the web console and the macOS app, a browser tool that handles tabs, waits, scrolling and screenshots, client functions on the OpenAI-compatible API, recurring buys from a swap receipt, RPC keys kept out of trading errors, and fixes for usage reports, helper results and trading sync. |
+| 2026.12.27 | v2026.12.27 | 2026-12-27 | Per-agent LLM providers, a node tool and `agentos nodes` CLI for invoking approved commands on connected nodes, scoped tokens for paired devices, plugin channels, gateway methods and HTTP routes, a model allowlist for the per-request header, and fixes for Auto prompts, late reply writes and the desktop app. |
 | 2026.12.25 | v2026.12.25 | 2026-12-25 | Per-request model selection, plugin tools, device session revocation, node approvals, and fixes for trading, usage reporting and voice input. |
 | 2026.12.22 | v2026.12.22 | 2026-12-22 | Activity Timeline, reading X posts with your own API key, tighter session isolation for agents, and Claude 5.6 router defaults |
 | 2026.12.20.post1 | v2026.12.20.post1 | 2026-12-20 | Same-day follow-up to 2026.12.20: a scheduled job refuses an approval nobody can give at once, in its own run and every subagent, instead of waiting for it to time out (#4484); Auto stops asking about four kinds of harmless command (#4483); see CHANGELOG. |
@@ -190,7 +193,12 @@ exists. Fully pinned URLs remain available:
 ## Release SOP
 
 1. Verify `git status` is clean.
-2. Update `CHANGELOG.md`: move entries from `[Unreleased]` to the release section; reopen empty `[Unreleased]`.
+2. Update `CHANGELOG.md`. First list the PRs merged since the previous tag:
+   `git log --first-parent --oneline <previous tag>..origin/main`.
+   Every PR a user can notice needs an entry in `[Unreleased]`; if one is
+   missing, land a roll-up `docs(changelog)` PR before the bump. PRs that
+   only touch tests, docs or refactors may be skipped. Then move entries
+   from `[Unreleased]` to the release section; reopen empty `[Unreleased]`.
 3. Bump every version file at once with `python scripts/pump_version.py
    <version> --notes "..."` (`pyproject.toml`, `uv.lock`, `install.sh`,
    `install.ps1`, `README.md`, `desktop/package.json`, `CHANGELOG.md`,

@@ -81,6 +81,15 @@ def state_dir(*parts: str) -> Path:
     return default_agentos_home() / "state" / Path(*parts)
 
 
+def gateway_state_dir(config: object) -> Path:
+    """The folder of a gateway's databases and of the lock it holds.
+
+    ``state_dir`` as it is written: a ``~`` in it is a folder of that name. Whatever has to
+    lie beside a database asks here, as another spelling is another folder.
+    """
+    return Path(getattr(config, "state_dir", None) or state_dir())
+
+
 def media_root_from_config(config: object | None = None) -> Path:
     """Return the stable attachment/artifact media root.
 

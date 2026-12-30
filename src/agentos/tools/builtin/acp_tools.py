@@ -414,16 +414,16 @@ async def acp(
         # A mode change is checked against the live [acp] config and the caller's
         # agent (``AcpSessionManager.set_mode``): one that may stop the harness
         # asking needs approve-all.
+        from agentos.session.keys import parse_agent_id
         from agentos.tools.builtin.acp_spawn import (
             acp_config_of,
+            harness_binding,
             harness_mode_cap,
             harness_turn_mode,
         )
 
         live_config = acp_config_of(_gateway_config())
-        sender_agent = (
-            _agent_key(caller.agent_id) if caller is not None and caller.agent_id else None
-        )
+        binding = harness_binding(caller, _agent_key(parse_agent_id(session_key)))
         # Only your own chain reads a managed worktree's row as approve-all.
         owner_rooted = operator_root(caller) is not None
         turn_mode = harness_turn_mode(caller)
@@ -435,7 +435,7 @@ async def acp(
                 session_key,
                 value,
                 acp_config=live_config,
-                sender_agent=sender_agent,
+                binding=binding,
                 owner_rooted=owner_rooted,
                 turn_mode=turn_mode,
                 mode_cap=mode_cap,
@@ -449,7 +449,7 @@ async def acp(
             (option or "model").strip(),
             value,
             acp_config=live_config,
-            sender_agent=sender_agent,
+            binding=binding,
             owner_rooted=owner_rooted,
             turn_mode=turn_mode,
             mode_cap=mode_cap,

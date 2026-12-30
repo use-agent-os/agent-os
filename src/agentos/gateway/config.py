@@ -44,6 +44,7 @@ from agentos.sandbox.config import SandboxSettings
 from agentos.session.keys import normalize_agent_id
 from agentos.skills.injector import DEFAULT_MAX_SKILLS_PROMPT_CHARS
 from agentos.skills.outline import DEFAULT_MAX_SKILL_VIEW_CHARS
+from agentos.work.config import WorkChangeConfig, WorkConfig
 
 
 class ContextOverflowPolicy(StrEnum):
@@ -306,6 +307,21 @@ class ToolsInvokeConfig(BaseModel):
     allow: list[str] = Field(default_factory=list)
 
 
+class ToolsNodeConfig(BaseModel):
+    """``[tools.node]`` — the agent's ``node`` tool.
+
+    ``enabled`` offers the tool to a turn the owner typed at a console that
+    proved the operator, and to no other turn. With it the agent runs the
+    commands ``notify`` and ``clipboard.write`` on a connected node the owner approved them for
+    (``agentos nodes approve``), under the owner's permission mode. Off by
+    default.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+
+
 class ToolsConfig(BaseModel):
     """Top-level runtime tool policy configuration."""
 
@@ -329,6 +345,8 @@ class ToolsConfig(BaseModel):
     trusted_fake_ip_cidrs: list[str] = Field(default_factory=list)
     # ``POST /api/v1/tools/invoke`` (``[tools.invoke]``). Read per request.
     invoke: ToolsInvokeConfig = Field(default_factory=ToolsInvokeConfig)
+    # The agent's ``node`` tool (``[tools.node]``). Read at every call.
+    node: ToolsNodeConfig = Field(default_factory=ToolsNodeConfig)
 
     @field_validator("trusted_fake_ip_cidrs")
     @classmethod
@@ -1547,8 +1565,11 @@ def _router_tier_profile_defaults(profile: str | None) -> dict:
             ),
             "c2": _tier(
                 provider="gemini",
-                model="gemini-4-argon",
-                description="Gemini strong route: 4 Argon for complex coding and reasoning.",
+                model="gemini-4-carbon",
+                description=(
+                    "Gemini strong route: 4 Carbon with medium thinking for complex "
+                    "coding and reasoning."
+                ),
                 thinking_level="medium",
             ),
             "c3": _tier(
@@ -3599,6 +3620,7 @@ class GatewayConfig(BaseSettings):
     push: PushConfig = Field(default_factory=PushConfig)
     hooks: HooksConfig = Field(default_factory=HooksConfig)
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
+    work: WorkConfig = Field(default_factory=WorkConfig)
 
     # Component enable flags
     control_ui: ControlUiConfig = Field(default_factory=ControlUiConfig)
@@ -4271,9 +4293,14 @@ def _drop_default_sections(data: dict[str, Any], config: GatewayConfig) -> None:
     tools = data.get("tools")
     if isinstance(tools, dict) and config.tools.invoke == ToolsInvokeConfig():
         tools.pop("invoke", None)
+    if isinstance(tools, dict) and config.tools.node == ToolsNodeConfig():
+        tools.pop("node", None)
     gateway = data.get("gateway")
     if isinstance(gateway, dict) and config.gateway.http == GatewayHttpConfig():
         gateway.pop("http", None)
+    work = data.get("work")
+    if isinstance(work, dict) and config.work.change == WorkChangeConfig():
+        work.pop("change", None)
 
 
 def _delete_path(obj: dict[str, Any], path: str) -> None:

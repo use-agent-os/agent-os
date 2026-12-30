@@ -1126,6 +1126,17 @@ class TestSyncRails:
         deposits = ledger.list_entries(wallet=WALLET, kind="deposit")
         assert sorted(e["amount_out_raw"] for e in deposits if e["tx_hash"]) == ["5", "7"]
 
+    def test_sync_overlap_covers_the_original_lag_window_on_fast_chains(self) -> None:
+        """The overlap is seconds of node lag, not a block count (#3978).
+
+        10 blocks covered about 20 s when blocks took 2 s; at Base's ~0.2 s
+        and Robinhood Chain's ~0.1 s blocks that shrank to 1-2 s. Whatever
+        the constant is, it must keep covering that original window on
+        every chain the registry ships.
+        """
+        for spec in (BASE, ROBINHOOD):
+            assert SYNC_OVERLAP_BLOCKS * spec.block_time_s >= 20, spec.key
+
 
 def _balance_reads(chain: FakeChain) -> set[str]:
     """The tokens this node was asked ``balanceOf`` for since ``chain.calls`` was cleared."""

@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Hashable, Mapping
+from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import replace
+from pathlib import PurePosixPath
 from typing import Any
 
 import structlog
@@ -25,6 +26,7 @@ from agentos.session.keys import (
     normalize_agent_id,
     parse_agent_id,
 )
+from agentos.session.models import AgentTaskStatus
 from agentos.session.naming import normalize_session_name
 from agentos.session.status_notes import STATUS_NOTE_ORIGIN_KEY, status_note_of
 from agentos.session_messaging import errors as messaging_errors
@@ -350,6 +352,45 @@ async def session_access_denial(
         access=access,
         legacy_parent=legacy_parent,
     )
+
+
+async def readable_session_source_paths(
+    paths: Iterable[str], *, ctx: ToolContext | None = None
+) -> set[str] | None:
+    """The session transcript documents among *paths* that *ctx* may read.
+
+    A ``sessions`` memory-source document is one session's transcript
+    (``agentos.memory.session_source``), so a search hit from it is a read of
+    that session. ``None`` when ``[session_access]`` does not narrow this
+    caller (nothing is looked up); otherwise the paths whose session passes
+    :func:`session_access_denial`, the check ``session_search`` filters its
+    hits with. A path no current session answers for is left out, and so is
+    every path when there is no session manager to ask.
+    """
+    from agentos.memory.session_source import session_source_path
+
+    if ctx is None:
+        ctx = current_tool_context.get()
+    if not _session_access_applies(ctx):
+        return None
+    mgr = _session_manager
+    by_id = getattr(mgr, "get_session_by_id", None)
+    if not callable(by_id):
+        by_id = getattr(getattr(mgr, "storage", None), "get_session_by_id", None)
+    readable: set[str] = set()
+    if not callable(by_id):
+        return readable
+    for path in dict.fromkeys(paths):
+        # ``sessions/<agent>/<session id>.md``: the id is the file's stem.
+        node = await by_id(PurePosixPath(path).stem)
+        # The document is the one this session's transcript is filed as, not
+        # another agent's or a look-alike of a sanitized id.
+        if node is None or session_source_path(node) != path:
+            continue
+        key = str(getattr(node, "session_key", "") or "")
+        if key and await session_access_denial(key, ctx=ctx, mgr=mgr) is None:
+            readable.add(path)
+    return readable
 
 
 async def _subagent_policy_resolver(mgr: Any, agent_id: str) -> dict[str, Any]:
@@ -1991,10 +2032,17 @@ async def sessions_history(
         session = await mgr.get_session(session_key)
         if session is None:
             raise ToolError(f"Session not found: {session_key}")
+        from agentos.gateway.subagent_announce import answered_child_run
         from agentos.tools.builtin.acp_spawn import compact_acp_history, row_is_acp
 
+        # Before the read: a run that ends during it may not be in the page.
+        ended_run = await answered_child_run(session_key, session_manager=mgr)
         if answer_offset is not None:
-            return await _answer_page(mgr, session_key, answer_offset, acp=row_is_acp(session))
+            page = await _answer_page(mgr, session_key, answer_offset, acp=row_is_acp(session))
+            read = json.loads(page)
+            if ended_run and read["answer"] and read["next_offset"] is None:
+                _note_answer_read(ctx, ended_run)
+            return page
         messages = await mgr.read_recent_transcript(session_key, limit)
         if row_is_acp(session):
             # Tool bodies clipped so the harness's own text survives truncation.
@@ -2009,7 +2057,10 @@ async def sessions_history(
         history.update(
             await structured_output_fields(session, session_manager=mgr, acp=row_is_acp(session))
         )
-        return json.dumps(history)
+        result = json.dumps(history)
+        if ended_run and _shows_final_answer(messages, result):
+            _note_answer_read(ctx, ended_run)
+        return result
     except ToolError:
         raise
     except (ImportError, AttributeError, NotImplementedError) as exc:
@@ -2026,6 +2077,33 @@ async def sessions_history(
 ANSWER_PAGE_RESULT_CHARS = 3_900
 #: Transcript ceiling for ``sessions_history`` results (default for tools: 2,000).
 SESSIONS_HISTORY_PERSIST_CHARS = 4_000
+
+
+def _shows_final_answer(messages: Any, result: str) -> bool:
+    """Whether the caller surely reads a finished child's answer in this listing.
+
+    The answer is its last message, and the listing is short enough that no
+    cap between the tool and the model cuts it. A longer one may arrive
+    without its end, so it is not counted.
+    """
+    if not messages or len(result) > ANSWER_PAGE_RESULT_CHARS:
+        return False
+    last = _row_dict(messages[-1]) or {}
+    return last.get("role") == "assistant" and bool(last.get("content"))
+
+
+def _note_answer_read(ctx: ToolContext | None, child_task_id: str) -> None:
+    """The calling turn has the child's answer: the chat needs no notice of it."""
+    if ctx is None:
+        return
+    from agentos.gateway.subagent_announce import note_child_heard
+
+    note_child_heard(
+        ctx.session_key,
+        ctx.task_id,
+        child_task_id=child_task_id,
+        status=AgentTaskStatus.SUCCEEDED,
+    )
 
 
 def _encoded(payload: dict[str, Any]) -> str:
@@ -2251,6 +2329,15 @@ async def sessions_yield(
             result = await asyncio.wait_for(
                 runtime.wait(latest.task_id),
                 timeout=timeout_seconds,
+            )
+        if ctx is not None:
+            from agentos.gateway.subagent_announce import note_child_heard
+
+            note_child_heard(
+                ctx.session_key,
+                ctx.task_id,
+                child_task_id=result.task_id,
+                status=result.status,
             )
         waited: dict[str, object] = {
             "session_key": session_key,

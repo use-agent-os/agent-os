@@ -502,7 +502,7 @@ async def test_a_recovery_settling_while_a_hold_is_written(
     async def drop_then_settle(**kwargs: Any) -> None:
         await write_drop(**kwargs)
         await subagent_announce.settle_wakes_held_for_recovery(
-            PARENT, resumed=resumed, session_manager=None, task_runtime=_Runtime()
+            PARENT, resumed=resumed, held_since_ms=0, session_manager=None, task_runtime=_Runtime()
         )
 
     outbox.drop = drop_then_settle  # type: ignore[method-assign]
@@ -514,7 +514,7 @@ async def test_a_recovery_settling_while_a_hold_is_written(
         assert (row["state"], row["reason"]) == ("dropped", "parent_resumed")
         # A later recovery of the parent that resumes nothing leaves it be.
         woken = await subagent_announce.settle_wakes_held_for_recovery(
-            PARENT, resumed=False, session_manager=None, task_runtime=_Runtime()
+            PARENT, resumed=False, held_since_ms=0, session_manager=None, task_runtime=_Runtime()
         )
         assert woken == 0 and (await _row(storage))["state"] == "dropped"
     else:
@@ -529,7 +529,7 @@ async def test_a_resumed_turn_makes_its_held_wakes_final(storage: SessionStorage
     assert _tracker.is_held(PARENT, TASK)
 
     await subagent_announce.settle_wakes_held_for_recovery(
-        PARENT, resumed=True, session_manager=None, task_runtime=_Runtime()
+        PARENT, resumed=True, held_since_ms=0, session_manager=None, task_runtime=_Runtime()
     )
 
     assert not _tracker.is_held(PARENT, TASK)
@@ -537,3 +537,40 @@ async def test_a_resumed_turn_makes_its_held_wakes_final(storage: SessionStorage
     assert (row["state"], row["reason"]) == ("dropped", "parent_resumed")
     await outbox.reopen(parent_session_key=PARENT, parent_task_id=TASK, reason="parent_recovering")
     assert (await _row(storage))["state"] == "dropped"
+
+
+async def test_settling_drops_a_hold_older_than_the_age_limit_and_settles_a_newer_one(
+    storage: SessionStorage,
+) -> None:
+    # A recovery ending without a resumed turn (expired at boot included)
+    # settles each hold by its own age, as the orphaned-hold sweep does: the
+    # old one is given the final expired reason and never reopened -- also
+    # though this process still holds it in memory -- and the newer one is
+    # reopened as usual.
+    clock = _Clock()
+    _install(storage, clock)
+    assert await subagent_announce._drop_wake_for_recovering_parent(PARENT, TASK) is True
+    clock.advance(48 * 3600)
+    newer = "task-held-later"
+    assert await subagent_announce._drop_wake_for_recovering_parent(PARENT, newer) is True
+    assert _tracker.is_held(PARENT, TASK) and _tracker.is_held(PARENT, newer)
+
+    woken = await subagent_announce.settle_wakes_held_for_recovery(
+        PARENT,
+        resumed=False,
+        held_since_ms=clock.now - 24 * 60 * 60 * 1000,
+        session_manager=None,
+        task_runtime=_Runtime(),
+    )
+
+    # No session manager, so no group payloads: the newer wake is reopened
+    # (awaiting its announce) rather than sent here.
+    assert woken == 0
+    assert not _tracker.is_held(PARENT, TASK) and not _tracker.is_held(PARENT, newer)
+    row = await _row(storage)
+    assert (row["state"], row["reason"]) == ("dropped", "parent_recovery_expired")
+    newer_row = await wake_row(storage, group_key(PARENT, newer))
+    assert newer_row is not None and (newer_row["state"], newer_row["reason"]) == (
+        "awaiting",
+        None,
+    )

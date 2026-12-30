@@ -1,4 +1,4 @@
-"""Isolated event loops for the Pilot Router step (#3819).
+"""One thread and event loop per Pilot Router step (#3819).
 
 The router step may block (a Pilot model load, ONNX inference, or a
 strategy that does synchronous I/O), yet a turn has to fail open when the
@@ -12,7 +12,7 @@ to the unrouted model although their own router was instant. A daemon thread
 also never holds up gateway shutdown, unlike the default executor that
 ``asyncio.to_thread`` uses.
 
-:meth:`RouterLoop.run` returns an awaitable future the caller bounds with
+:meth:`RouterStepRunner.run` returns an awaitable future the caller bounds with
 ``asyncio.wait_for``. Cancelling that future (a timeout) cancels the step's
 task on its own loop; synchronous code in the step cannot be interrupted,
 but it only ever delays its own thread.
@@ -21,7 +21,7 @@ Such a step is *stuck*: its caller has given up, but its thread lives on
 until the synchronous work returns. A router that hangs (a model load that
 never finishes) would leave one stuck thread per turn for the life of the
 gateway, so the number of stuck steps is capped: past the cap,
-:meth:`RouterLoop.run` refuses with :class:`RouterStepsStuckError` without
+:meth:`RouterStepRunner.run` refuses with :class:`RouterStepsStuckError` without
 starting a thread, and the pipeline fails open (the turn runs unrouted).
 """
 
@@ -101,7 +101,7 @@ class _Step:
             pass
 
 
-class RouterLoop:
+class RouterStepRunner:
     """Runs each router step on its own daemon thread and event loop."""
 
     def __init__(
@@ -160,12 +160,17 @@ class RouterLoop:
         return result
 
 
-_ROUTER_LOOP = RouterLoop()
+_ROUTER_STEP_RUNNER = RouterStepRunner()
 
 
-def router_loop() -> RouterLoop:
+def router_step_runner() -> RouterStepRunner:
     """The process's router step runner."""
-    return _ROUTER_LOOP
+    return _ROUTER_STEP_RUNNER
 
 
-__all__ = ["DEFAULT_MAX_STUCK_STEPS", "RouterLoop", "RouterStepsStuckError", "router_loop"]
+__all__ = [
+    "DEFAULT_MAX_STUCK_STEPS",
+    "RouterStepRunner",
+    "RouterStepsStuckError",
+    "router_step_runner",
+]

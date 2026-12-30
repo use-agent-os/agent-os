@@ -1,0 +1,47 @@
+/* The name of a GitHub ticket in a row of Home and of the Inbox
+ * (features/github/waiting.tsx): its number, and beside it the title, which is cut
+ * on its own. On a phone it may take a second line first. */
+
+@layer components {
+  .wt-name {
+    display: flex;
+    gap: 0 0.375rem;
+    min-width: 0;
+  }
+  .wt-number {
+    display: inline-flex;
+    flex-shrink: 0;
+    gap: 0.25rem;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+  }
+  .wt-number > svg {
+    width: 0.875rem;
+    height: 1lh;
+  }
+  .wt-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  @media (max-width: 768px) {
+    /* With large text too little is left beside the number: then the title goes below it. */
+    .wt-name {
+      flex-wrap: wrap;
+    }
+    .wt-title {
+      display: -webkit-box;
+      flex: 1 1 6rem;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+    /* In the Inbox the state stands beside the name: on its first line. */
+    .status-glyph:has(+ * > .wt-name) {
+      align-self: flex-start;
+      margin-top: 0.25rem;
+    }
+  }
+}

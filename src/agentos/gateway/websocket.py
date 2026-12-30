@@ -308,6 +308,7 @@ class WsConnection:
         """
         was_cut_off = self._cut_off
         self._cut_off = True
+        _end_node_invokes(self)
         if was_cut_off or last is None:
             return False
         if not self._queue_enabled or self._outbox is None or self._closing:
@@ -1139,11 +1140,13 @@ async def handle_ws_connection(
     # Acted on here, with this connection registered and nothing awaited since:
     # a device that stopped standing while hello-ok was on its way does not
     # keep the connection it proved, and an integrity alert raised now
-    # reaches this connection too.
+    # reaches this connection too. So does one raised before it connected,
+    # while the registry is still tampered: the first notice may have had no
+    # console to go to.
     from agentos.gateway.devices import devices_required
 
     if devices_required(config):
-        settle_devices()
+        settle_devices(conn)
     client = conn.client_info
     log.info(
         "ws.authenticated",
@@ -1187,6 +1190,7 @@ async def handle_ws_connection(
         # Download tickets are bound to this socket and die with it. Revoked
         # before the first await below so a cancelled handler cannot skip it.
         _revoke_download_grants(conn_id)
+        _end_node_invokes(conn)
         # Stop the writer FIRST, before tick_task.cancel() and before
         # registry.unregister. Otherwise an EventBridge.emit on another
         # coroutine could still hold a reference to this connection while
@@ -1247,6 +1251,15 @@ def _revoke_download_grants(conn_id: str) -> None:
     from agentos.gateway.download_grants import get_download_grants
 
     get_download_grants().revoke_connection(conn_id)
+
+
+def _end_node_invokes(conn: WsConnection) -> None:
+    """A node's connection is over: what it was asked to run gets no answer."""
+    if conn.node_declaration is None:
+        return
+    from agentos.gateway.node_invoke import get_node_invokes
+
+    get_node_invokes().fail_connection(conn.conn_id)
 
 
 def _transport_peer(ws: WebSocket) -> tuple[str, int] | None:
@@ -1858,7 +1871,7 @@ async def _end_device_connection(
             await conn.close(code=WS_CLOSE_POLICY_VIOLATION, reason=reason)
 
 
-def settle_devices() -> None:
+def settle_devices(newcomer: WsConnection | None = None) -> None:
     """Act on what the paired-devices registry knows now. Never waits on a peer.
 
     Asks the registry (a provisional one checks its seal when the vault is
@@ -1870,6 +1883,12 @@ def settle_devices() -> None:
     alert, the one time there is one, as its last frame; the other Control
     connections get it as a broadcast. The sockets are closed afterwards in
     background tasks no caller awaits.
+
+    The alert is taken once, and with no console connected it reaches nobody.
+    So *newcomer*, a connection whose handshake just completed, is sent it
+    again while the registry is tampered: only if that broadcast would reach
+    it, only when this call raised no alert of its own, and never when it is
+    one of the connections ended here. No other connection hears it twice.
 
     A connection that only *also* named a device keeps what its own proof
     gives it: the desktop app's spawn secret, or an agent binding (which
@@ -1922,6 +1941,12 @@ def settle_devices() -> None:
         for conn in _registry.control_audience():
             if not conn.post_event("trading.integrity.alert", alert):
                 _in_background(conn.send_event("trading.integrity.alert", alert))
+    elif newcomer is not None and not newcomer._cut_off:
+        standing_alert = devices.standing_alert()
+        audience = _registry.control_audience()
+        if standing_alert is not None and any(conn is newcomer for conn in audience):
+            if not newcomer.post_event("trading.integrity.alert", standing_alert):
+                _in_background(newcomer.send_event("trading.integrity.alert", standing_alert))
     reason = "paired devices failed their integrity check" if tampered else "device revoked"
     for conn, last in ending:
         _in_background(_end_device_connection(conn, reason, last))
@@ -1992,6 +2017,9 @@ UNORDERED_METHODS: frozenset[str] = frozenset(
         "providers.probe",
         "onboarding.channel.probe",
         "trading.probe",
+        # Waits on another machine, up to minutes: as a barrier it would hold
+        # every later request on the operator's connection for as long.
+        "node.invoke",
     }
 )
 
@@ -2023,6 +2051,11 @@ CONCURRENT_READ_METHODS: frozenset[str] = frozenset(
         "usage.daily",
         "usage.quota",
         "usage.status",
+        "work.change.diff",
+        "work.change.get",
+        "work.events",
+        "work.status",
+        "work.tickets",
     }
 )
 

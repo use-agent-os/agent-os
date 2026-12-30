@@ -1,5 +1,5 @@
 import { Menu, Plus } from 'lucide-react'
-import { lazy, Suspense, useCallback, useEffect, useRef } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
 import { pendingGatewayUrlRequest } from '@/lib/credentials'
 import { useSignPrompt } from '@/lib/sign-prompt'
@@ -12,6 +12,7 @@ import '@/web/styles/shell.css'
 import { useConnectGate } from './use-connect-gate'
 import { useEdgeSwipe } from './edge-swipe'
 import { Rail } from './Rail'
+import { pathToSessionKey } from './session-url'
 import { ShellToaster } from './ShellToaster'
 import { useShell } from './shell-store'
 import { useDocumentTitle } from './use-document-title'
@@ -124,6 +125,15 @@ function Workspace() {
 
   // A clicked approval notification (public/sw.js) routes this console to it.
   useEffect(() => listenForPushNavigation((path) => navigate(path)), [navigate])
+
+  // Before any effect of the page being left runs: its cleanup can ask
+  // which session the user is now on (`discardEmptySession`).
+  useLayoutEffect(() => {
+    const { pathname } = location
+    useShell.setState({
+      openSession: pathname.startsWith('/chat/') ? pathToSessionKey(pathname) : null,
+    })
+  }, [location])
 
   // Navigating closes the drawer.
   useEffect(() => {

@@ -40,6 +40,9 @@ _INTERACTIVE_RUNTIME_TOOL_NAMES: frozenset[str] = frozenset({"agents_list", "sub
 _HUMAN_REPLY_TOOL_NAMES: frozenset[str] = frozenset({"ask_user"})
 _GATEWAY_RUNTIME_TOOL_NAMES: frozenset[str] = frozenset({"gateway"})
 _SCHEDULER_RUNTIME_TOOL_NAMES: frozenset[str] = frozenset({"cron"})
+# The owner's devices: only where a gateway holds a node registry and its owner
+# turned the tool on, and only for a turn the owner typed (``builtin.node_tool``).
+_NODE_RUNTIME_TOOL_NAMES: frozenset[str] = frozenset({"node"})
 
 
 @dataclass(frozen=True)
@@ -55,6 +58,9 @@ class ToolSurfaceCapabilities:
     x_search: bool = True
     browser: bool = True
     flows: bool = True
+    # Unlike the three above this one is off unless detected: a caller that
+    # builds capabilities by hand never offers the node tool by omission.
+    nodes: bool = False
 
 
 def private_memory_read_tools_blocked(ctx: ToolContext | None) -> bool:
@@ -118,6 +124,24 @@ def _detect_browser_capability() -> bool:
         return False
 
 
+def _detect_node_capability() -> bool:
+    try:
+        from agentos.tools.builtin.node_tool import node_tool_available
+
+        return node_tool_available()
+    except Exception:
+        return False
+
+
+def _node_tool_offered(ctx: ToolContext) -> bool:
+    try:
+        from agentos.tools.builtin.node_tool import node_tool_offered
+
+        return node_tool_offered(ctx)
+    except Exception:
+        return False
+
+
 def tool_surface_capabilities_from_runtime(
     *,
     session_manager: object | None = None,
@@ -130,6 +154,7 @@ def tool_surface_capabilities_from_runtime(
     x_search: bool | None = None,
     browser: bool | None = None,
     flows: bool | None = None,
+    nodes: bool | None = None,
 ) -> ToolSurfaceCapabilities:
     """Build tool-surface capabilities from injected runtime dependencies."""
 
@@ -145,6 +170,7 @@ def tool_surface_capabilities_from_runtime(
         x_search=(_detect_x_search_capability() if x_search is None else x_search),
         browser=(_detect_browser_capability() if browser is None else browser),
         flows=(_detect_flows_capability() if flows is None else flows),
+        nodes=(_detect_node_capability() if nodes is None else nodes),
     )
 
 
@@ -184,6 +210,10 @@ def resolve_runtime_tool_surface(
         denied_tools |= set(_SCHEDULER_RUNTIME_TOOL_NAMES)
     if not caps.gateway_config:
         denied_tools |= set(_GATEWAY_RUNTIME_TOOL_NAMES)
+    # Denied, not merely left unsurfaced: an allowlist that names the tool, or
+    # every tool (``*``), must not put it on another turn's surface.
+    if not caps.nodes or not _node_tool_offered(ctx):
+        denied_tools |= set(_NODE_RUNTIME_TOOL_NAMES)
 
     if ctx.interaction_mode is InteractionMode.UNATTENDED:
         if not caps.channel_backing:
@@ -239,4 +269,5 @@ def detect_runtime_tool_surface_capabilities(
         x_search=_detect_x_search_capability(),
         browser=_detect_browser_capability(),
         flows=_detect_flows_capability(),
+        nodes=_detect_node_capability(),
     )

@@ -95,7 +95,7 @@ from agentos.session_messaging.queue_modes import (
     steer_fallback_reason as _steer_fallback_reason,
 )
 from agentos.tools.authority import BROWSER_SESSION_REQUESTER, narrow_authority
-from agentos.tools.types import OperatorOrigin, ToolAuthority, UnlockRef
+from agentos.tools.types import ClientTools, OperatorOrigin, ToolAuthority, UnlockRef
 
 if TYPE_CHECKING:
     pass
@@ -145,6 +145,33 @@ def _clean_cancel_source(value: Any, default: str) -> str:
 
 def _cancel_source_from_params(params: dict | None, default: str) -> str:
     return _clean_cancel_source((params or {}).get("source"), default)
+
+
+#: Cancel sources reserved for a stop typed in the chat itself (``/abort``,
+#: ``/reset`` over the channel surface). ``channel_dispatch`` reads them to
+#: skip the cancelled turn's own terminal line, because the command's reply
+#: ("Turn aborted." / "Conversation context reset.") already told the chat.
+#: A stop from another surface must never record one, or the chat hears
+#: nothing at all.
+_CHANNEL_ABORT_SOURCE = "channel_abort"
+_CHANNEL_RESET_SOURCE = "channel_reset"
+
+
+def _from_channel(ctx: RpcContext) -> bool:
+    return getattr(getattr(ctx, "access", None), "surface", None) is ConnectionSurface.CHANNEL
+
+
+def _abort_cancel_source(params: dict | None, ctx: RpcContext) -> str:
+    if _from_channel(ctx):
+        return _CHANNEL_ABORT_SOURCE
+    source = _cancel_source_from_params(params, "sessions_abort")
+    # Reserved above: a caller-supplied source cannot claim the chat was
+    # already answered when the stop came from somewhere else.
+    return "sessions_abort" if source == _CHANNEL_ABORT_SOURCE else source
+
+
+def _reset_cancel_source(ctx: RpcContext) -> str:
+    return _CHANNEL_RESET_SOURCE if _from_channel(ctx) else "sessions_reset"
 
 
 async def _cancel_task_runtime(
@@ -395,7 +422,9 @@ def _task_status_value(status: Any) -> str:
     return str(getattr(status, "value", status) or "")
 
 
-async def _drain_task_runtime_for_reset(task_runtime: Any, session_key: str) -> None:
+async def _drain_task_runtime_for_reset(
+    task_runtime: Any, session_key: str, *, source: str = "sessions_reset"
+) -> None:
     """Cancel live runtime work without racing a just-finished turn.
 
     The task runtime emits ``session.event.done`` from inside the turn handler,
@@ -408,7 +437,7 @@ async def _drain_task_runtime_for_reset(task_runtime: Any, session_key: str) -> 
     await _drain_task_runtime_for_session(
         task_runtime,
         session_key,
-        source="sessions_reset",
+        source=source,
         reason="session_reset",
         op="reset",
     )
@@ -1394,6 +1423,7 @@ async def _sessions_send_impl(
     authority: ToolAuthority | None = None,
     api_turn: bool = False,
     model_override: str | None = None,
+    client_tools: ClientTools | None = None,
 ) -> dict:
     """Persist the user message and start its turn.
 
@@ -1767,6 +1797,7 @@ async def _sessions_send_impl(
                 deferred_input=_deferred_user_message if steer_running_turn else None,
                 stream_event_sink=stream_event_sink,
                 model_override=model_override,
+                client_tools=client_tools,
             )
         except Exception as exc:
             # Ensure the uuid eviction does NOT fire on this
@@ -2176,7 +2207,7 @@ async def _handle_sessions_abort(params: dict | None, ctx: RpcContext) -> dict:
             cancelled_count = await _cancel_task_runtime(
                 task_runtime,
                 session_key=key,
-                source=_cancel_source_from_params(params, "sessions_abort"),
+                source=_abort_cancel_source(params, ctx),
                 reason="user_abort",
             )
             return {"aborted": cancelled_count > 0, "key": key}
@@ -2186,7 +2217,7 @@ async def _handle_sessions_abort(params: dict | None, ctx: RpcContext) -> dict:
             task_runtime,
             key,
             session_manager=ctx.session_manager,
-            source=_cancel_source_from_params(params, "sessions_abort"),
+            source=_abort_cancel_source(params, ctx),
             runs=captured_runs,
         )
         if outcome.still_running:
@@ -2470,14 +2501,14 @@ async def _handle_sessions_reset(params: dict | None, ctx: RpcContext) -> dict[s
     # force=True does not bypass this: the operator wants a clean slate, not a
     # corrupted one.  drain() is idempotent when no task is running.
     if task_runtime is not None:
-        await _drain_task_runtime_for_reset(task_runtime, key)
+        await _drain_task_runtime_for_reset(task_runtime, key, source=_reset_cancel_source(ctx))
         # A team still working for the old conversation is stopped with it,
         # as Stop would: its results must not turn up in the new one.
         await _end_session_team(
             task_runtime,
             ctx.session_manager,
             key,
-            source="sessions_reset",
+            source=_reset_cancel_source(ctx),
             reason="session_reset",
             op="reset",
         )

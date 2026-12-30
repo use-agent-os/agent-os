@@ -107,6 +107,8 @@ HARD_DENY_TOOLS: frozenset[str] = frozenset(
         "cron",
         "scheduler",
         "gateway",
+        # The owner's devices; the tool refuses an HTTP caller even when lifted.
+        "node",
         # Writes that do not look like file tools: the unified memory tool
         # (MEMORY.md feeds every system prompt), session state,
         # files written by a download, routing holds, and a browser.

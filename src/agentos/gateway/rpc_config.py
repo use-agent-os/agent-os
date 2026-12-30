@@ -448,6 +448,7 @@ def _has_unproven_live_change(changed_paths: set[str]) -> bool:
         "audio",
         "trading",
         "tools.invoke",
+        "tools.node",
         "hooks",
         "push",
         "artifacts",
@@ -614,9 +615,10 @@ def _assert_file_only_paths_unchanged(payload: dict[str, Any], source: dict[str,
     ``[hooks.lifecycle]`` holds shell commands the gateway runs itself, outside
     the sandbox and the approval queue; ``hooks.token`` admits the inbound
     webhook routes; ``[tools.invoke] allow`` lifts tools off the HTTP tool
-    endpoint's hard deny list. All three belong to whoever can edit
-    ``agentos.toml``: a config RPC -- which an agent-bound connection may
-    reach -- can clear them but never add to them.
+    endpoint's hard deny list; ``[tools.node] enabled`` gives the agent its
+    ``node`` tool. All four belong to whoever can edit ``agentos.toml``: a
+    config RPC -- which an agent-bound connection may reach -- can clear them
+    (or turn the tool off) but never add to them (or turn it on).
     """
     for event in _LIFECYCLE_HOOK_EVENTS:
         path = f"hooks.lifecycle.{event}"
@@ -624,6 +626,14 @@ def _assert_file_only_paths_unchanged(payload: dict[str, Any], source: dict[str,
             raise ValueError(f"Path is file-only: {path}; edit agentos.toml to add a command")
     if _added_entries(payload, source, "tools.invoke.allow"):
         raise ValueError("Path is file-only: tools.invoke.allow; edit agentos.toml to lift a tool")
+    # Anything that is not plainly off counts as on: the model coerces 1 and "yes".
+    wanted = _value_at_path(payload, "tools.node.enabled")
+    if wanted is not None and wanted is not False and (
+        _value_at_path(source, "tools.node.enabled") is not True
+    ):
+        raise ValueError(
+            "Path is file-only: tools.node.enabled; set it in agentos.toml to turn the node tool on"
+        )
     new_token = _value_at_path(payload, "hooks.token") or ""
     if new_token and new_token != (_value_at_path(source, "hooks.token") or ""):
         raise ValueError("Path is file-only: hooks.token; set it in agentos.toml")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import structlog
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
@@ -215,6 +216,27 @@ def test_transcription_uses_agentos_when_the_key_is_set(monkeypatch) -> None:
     assert agentos.requests[0].audio_bytes == b"spoken"
     assert agentos.requests[0].mime_type == "audio/webm"
     assert fake.requests == []
+
+
+def test_transcription_logs_where_the_time_went_and_not_the_text(monkeypatch) -> None:
+    monkeypatch.setenv("AGENTOS_API_KEY", "aos_test")
+    client = _agentos_client(_FakeAgentOSProvider(), _FakeProvider())
+
+    with structlog.testing.capture_logs() as captured:
+        response = client.post(
+            "/api/audio/transcribe",
+            headers=_AUTH,
+            files={"file": ("voice.webm", b"spoken", "audio/webm")},
+        )
+
+    assert response.status_code == 200
+    [entry] = [e for e in captured if e["event"] == "audio.transcribed"]
+    assert entry["provider"] == "agentos"
+    assert entry["bytes"] == len(b"spoken")
+    for field in ("upload_ms", "provider_ms", "total_ms"):
+        assert isinstance(entry[field], int) and entry[field] >= 0
+    assert "hello from the microphone" not in str(entry)
+    assert "aos_test" not in str(entry)
 
 
 def test_transcription_without_the_key_still_needs_audio_enabled() -> None:
