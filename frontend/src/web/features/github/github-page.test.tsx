@@ -834,7 +834,7 @@ describe('a hold of changes that only the owner can end', () => {
     await waitFor(() => expect(notice()).toBeTruthy())
     expect(area('needs')).toContainElement(notice())
     expect(within(notice()!).getByRole('heading', { name: title })).toBeVisible()
-    expect(notice()).toHaveTextContent('A requested change waits for your setup')
+    expect(notice()).toHaveTextContent('1 requested change waits for your setup')
     expect(within(notice()!).getByText(fix)).toBeVisible()
     if (setting) expect(within(notice()!).getByText(setting).tagName).toBe('CODE')
     expect(screen.queryByText(/Nothing needs you|No ticket needs you/)).toBeNull()

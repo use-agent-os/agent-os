@@ -192,7 +192,7 @@ const SOURCES: Record<
     answer: (fn) => rpc.handle('work.status', fn),
     empty: status(),
     one: () => holds('check_command_missing'),
-    row: /A requested change waits for your setup/,
+    row: /1 requested change waits for your setup/,
   },
 }
 

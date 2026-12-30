@@ -212,7 +212,7 @@ export const webGithub = defineNamespace('webGithub', {
 
   // Needs you
   needsTitle: 'Needs you',
-  heldWaits_one: 'A requested change waits for your setup',
+  heldWaits_one: '{count} requested change waits for your setup',
   heldWaits_other: '{count} requested changes wait for your setup',
   needsClear: 'Nothing needs you',
   needsClearHint: 'No ticket is waiting for you.',

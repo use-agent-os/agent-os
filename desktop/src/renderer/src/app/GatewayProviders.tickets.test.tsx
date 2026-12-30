@@ -416,7 +416,7 @@ describe('a hold of changes that waits for the owner', () => {
     ticket(number, { stage: 'queued', stageReason: 'change_held', ...extra })
   const holds = (reason: string, extra = {}) =>
     status({ change: { state: 'blocked', reason }, ...extra })
-  const WAITS = 'A requested change waits for your setup'
+  const WAITS = '1 requested change waits for your setup'
 
   it('is one row, before the tickets, and leads to the page', async () => {
     work.status = holds('check_command_missing')
