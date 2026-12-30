@@ -14,7 +14,7 @@ import {
   type Group,
   type Show,
 } from '@/lib/github/logic'
-import { threadOf } from '@/lib/github/tickets'
+import { changesWait, threadOf } from '@/lib/github/tickets'
 import { olderOf, rowsOf, useAllTickets, type TicketQuery } from '@/lib/github/use-tickets'
 import { useEvents, useWorkLive, useWorkStatus } from '@/lib/github/use-work'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
@@ -230,6 +230,7 @@ export function GitHubPage() {
   const repo = status.data?.repo ?? null
   const context: RowContext = {
     now,
+    changesWait: changesWait(status.data),
     repo,
     open,
     onToggle: (ticketId) => setParam('ticket', open === ticketId ? null : ticketId),

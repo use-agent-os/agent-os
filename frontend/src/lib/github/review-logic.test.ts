@@ -521,7 +521,7 @@ describe('words that differ for a change', () => {
 
   it('tell lines that are gone from lines that did not come this time', () => {
     const gone = noLinesText(refused('UNAVAILABLE', { reason: 'not_kept' }))
-    expect(gone).toMatchObject({ gone: true, text: expect.stringContaining('not keep these') })
+    expect(gone).toMatchObject({ gone: true, text: expect.stringContaining('no longer be read') })
     for (const error of [
       refused('UNAVAILABLE'),
       refused('work.operator_required', { reason: 'not_kept' }),
@@ -529,7 +529,7 @@ describe('words that differ for a change', () => {
     ])
       expect(noLinesText(error)).toMatchObject({
         gone: false,
-        text: expect.not.stringContaining('not keep'),
+        text: expect.not.stringContaining('no longer'),
       })
     expect(noLinesText(new Error('lost\u202e')).text).toBe('lost[U+202E]')
   })

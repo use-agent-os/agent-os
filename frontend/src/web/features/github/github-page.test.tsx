@@ -482,6 +482,15 @@ describe('a ticket', () => {
     expect(within(area('tickets')).getAllByRole('link')).toHaveLength(1)
   })
 
+  it('says of a failed answer that a change of its thread goes on by itself', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })]
+    work.status = status({ change: { state: 'blocked', reason: 'cannot_confine' } })
+    await open(work, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    expect(detail).toHaveTextContent('If a change was asked for in this thread too')
+  })
+
   it('opens in place from the keyboard and shows its comments with decision and reason', async () => {
     const user = userEvent.setup()
     const work = new FakeWork()

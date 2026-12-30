@@ -360,6 +360,8 @@ export const webGithub = defineNamespace('webGithub', {
   nextChangeDiscarded:
     'Nothing more of it is published. If its commit was pushed already, it stays public in the agent’s fork. A new request by an allowed person in the thread starts another run.',
   nextChangeHeld: 'It goes on by itself once changes are not held any more.',
+  nextBesideChange:
+    'If a change was asked for in this thread too, nobody has to ask for that again: it goes on by itself once changes are not held any more.',
   whyHasLink: 'The change adds, changes or moves a link, which cannot be shown to you',
   nextHasLink:
     'A link can lead out of the repository, so none is ever part of a change. Ask again without it, or add it yourself.',
@@ -502,7 +504,7 @@ export const webGithub = defineNamespace('webGithub', {
     'Nothing more of it is published. Its lines are deleted {days} days after the discard at the earliest.',
   standSuperseded: 'The version for that request can be opened here once it is ready.',
   standSupersededOver:
-    'That request left no other version. You can ask for changes to this one again.',
+    'No other version has come of that request so far. You can ask for changes to this one again.',
   standTampered:
     'This version cannot be approved: what is stored is not what the gateway wrote. Ask for changes to get another one, or discard it.',
   failedTimedOut: 'The run took too long and was cancelled',
@@ -585,7 +587,7 @@ export const webGithub = defineNamespace('webGithub', {
   linesError: 'Could not load the lines of this file',
   linesUnavailable: 'The gateway cannot read them from its copy of the repository now.',
   linesNotKept:
-    'The gateway does not keep these lines any more. Those of a version that was discarded or replaced, and never approved, are deleted after {days} days.',
+    'These lines can no longer be read here. Those of a version that was discarded or replaced, and never approved, are kept for {days} days.',
   lineAdded: 'Added, line {number}:',
   lineRemoved: 'Removed, line {number}:',
 

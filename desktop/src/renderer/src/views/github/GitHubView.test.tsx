@@ -236,6 +236,15 @@ describe('tickets', () => {
     expect(await screen.findByText('No run is waiting or going')).toBeVisible()
   })
 
+  it('say of a failed answer that a change of its thread goes on by itself', async () => {
+    await open((work) => {
+      work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })]
+      work.status = status({ change: { state: 'blocked', reason: 'cannot_confine' } })
+    }, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    expect(detail).toHaveTextContent('If a change was asked for in this thread too')
+  })
+
   it('open by address, with every comment, its decision and the reason', async () => {
     await open((work) => {
       work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'reply_thread_locked' })]

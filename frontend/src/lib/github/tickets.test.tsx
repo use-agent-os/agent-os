@@ -2,9 +2,9 @@
 import { renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { FakeRpc } from '@/test/fake-rpc'
-import { FakeWork, ticket } from '@/test/github-work'
+import { FakeWork, status, ticket } from '@/test/github-work'
 import { providersFor } from '@/test/providers'
-import { nextStep, rowNote, stageOf, stopEffect, threadOf } from './tickets'
+import { changesWait, nextStep, rowNote, stageOf, stopEffect, threadOf } from './tickets'
 import { olderOf, rowsOf, useAllTickets } from './use-tickets'
 import { ticketWhy } from './words'
 
@@ -54,6 +54,41 @@ describe('what is said beside the stage', () => {
   it('says why the last try to post failed, while it is tried again', () => {
     const one = ticket(7, { stage: 'replying', stageReason: 'network' })
     expect(rowNote(one, HERE)!.why).toMatch(/^The last try failed: .+ It is tried again$/)
+  })
+})
+
+describe('a failed answer while changes are held', () => {
+  const one = (extra = {}) => ticket(7, { stage: 'needs_you', stageReason: 'run_failed', ...extra })
+  const beside = 'it goes on by itself once changes are not held any more'
+
+  it('says that a change of its thread goes on by itself', () => {
+    for (const stageReason of ['run_failed', 'no_answer', 'interrupted', 'reply_thread_locked']) {
+      expect(nextStep(one({ stageReason }), HERE, true)).toContain(beside)
+      expect(nextStep(one({ stageReason }), HERE)).not.toContain(beside)
+    }
+  })
+
+  it('says nothing of it where none can wait, or where the change itself is what failed', () => {
+    for (const other of [
+      one({ isPull: true }),
+      one({ stageReason: 'change_ready' }),
+      one({ stageReason: 'no_change' }),
+      one({ stageReason: 'sender_not_allowed' }),
+      one({ stage: 'queued', stageReason: 'change_held' }),
+    ])
+      expect(nextStep(other, HERE, true)).not.toContain('If a change was asked for')
+    expect(nextStep(one(), 'acme/other', true)).not.toContain(beside)
+    expect(nextStep(ticket(7), HERE, true)).toBeNull()
+  })
+
+  it('knows held changes from a gateway that takes none', () => {
+    const change = (state: 'off' | 'blocked' | 'ready', reason: string | null) =>
+      changesWait(status({ change: { state, reason } }))
+    expect(change('blocked', 'cannot_confine')).toBe(true)
+    expect(change('blocked', 'not_available')).toBe(false)
+    expect(change('off', 'disabled')).toBe(false)
+    expect(change('ready', null)).toBe(false)
+    expect(changesWait(undefined)).toBe(false)
   })
 })
 
