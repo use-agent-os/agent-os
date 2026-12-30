@@ -184,7 +184,8 @@ class Engine:
     ``changes``.
 
     *write_change* runs a ticket a change was asked for in, as *start_turn* runs the
-    others. Without it, or while *change_hold* has a reason, no such run starts.
+    others. Without it, or while *change_hold* has a reason, no such run starts. *looked*
+    says whether that is known yet: right after a start it is not.
     """
 
     def __init__(
@@ -202,6 +203,7 @@ class Engine:
         changed: Callable[[str], None] = lambda _reason: None,
         write_change: StartTurn | None = None,
         change_hold: Callable[[], str | None] = lambda: DISABLED,
+        looked: Callable[[], bool] = lambda: True,
     ) -> None:
         self.settings = settings
         self._store = store
@@ -215,6 +217,7 @@ class Engine:
         self._changed = changed
         self._write_change = write_change
         self._change_hold = change_hold
+        self._looked = looked
 
     # ── 1. read and decide ───────────────────────────────────────────────────
 
@@ -408,6 +411,10 @@ class Engine:
             return None
         return change.allowed_ids
 
+    def _changes_may_wait(self) -> bool:
+        """Whether a request for a change may have to wait, for all that is known now."""
+        return self._change_ids() is None or not self._looked()
+
     async def run_next(self) -> bool:
         """Run the ticket that has waited longest; ``False`` when none waits."""
         # Runs go one at a time, so a run still marked as running here has none:
@@ -451,7 +458,7 @@ class Engine:
                 attempt,
                 result.failed or "no_answer",
                 now_ms=self._clock(),
-                changes_held=self._change_ids() is None,
+                changes_held=self._changes_may_wait(),
             ):
                 self._changed("tickets")
         except asyncio.CancelledError:
@@ -585,7 +592,7 @@ class Engine:
             reason,
             now_ms=self._clock(),
             url=url,
-            changes_held=self._change_ids() is None,
+            changes_held=self._changes_may_wait(),
         )
         if given_up or url:
             self._changed("tickets")

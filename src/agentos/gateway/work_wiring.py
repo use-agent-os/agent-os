@@ -529,6 +529,7 @@ class WorkService:
             changed=self._on_change,
             write_change=self.change_runs.run if self.change_runs else None,
             change_hold=self.change_hold,
+            looked=lambda: self.change_runs is None or self.change_runs.looked,
         )
         self.outbox = outbox
         self.worker = OutboxWorker(outbox, self._deliver)
@@ -572,10 +573,16 @@ class WorkService:
     ) -> ChangeRuns:
         """What writes changes. Nothing is made on the disk before a run needs it."""
         from agentos.paths import default_agentos_home, state_dir
+        from agentos.sandbox.sensitive_paths import protect_secret_path
 
         login = Path(work.github.gh_config_dir or "").expanduser()
+        # Beside the database that says which commits stay, and under the folder that one
+        # gateway holds at a time: another one would delete what it knows nothing of.
+        own = self._config.state_dir
+        state = Path(own).expanduser() if own else state_dir()
         # Its folders are refused behind a link, so follow one now.
-        folder = state_dir("work").resolve()
+        folder = (state / "work").resolve()
+        protect_secret_path(folder / "repos")  # wherever that is
         private = [default_agentos_home(), login]
         private += [Path(self._config.state_dir).expanduser()] if self._config.state_dir else []
 
@@ -796,17 +803,17 @@ class WorkService:
             self._wake.clear()
 
     async def _changes_ready(self) -> None:
-        """Before every run, and with none under way: clear up, and look at the machine."""
+        """Before every run, and with none under way: look at the machine, and clear up."""
         if self.change_runs is None:
             return
         try:
-            await self.change_runs.tidy()
             before = self.change_hold()
             # Not while something else holds: a look may start a process.
             if before in (None, self.change_runs.held):
                 await self.change_runs.look()
                 if self.change_hold() != before:
                     self._changes("source")
+            await self.change_runs.tidy()
             self._logged.discard("work.changes_not_ready")
         except Exception:  # noqa: BLE001 - questions are answered all the same
             self._log_once("work.changes_not_ready")
@@ -819,6 +826,8 @@ class WorkService:
                 if not (self._runtime.admitting and await self._ready()):
                     break
                 if not await self.engine.run_next():
+                    if self.change_runs is not None:
+                        await self.change_runs.sweep()
                     break
         except RunSpoiledError as exc:
             log.info("work.run_thrown_away", reason=str(exc))

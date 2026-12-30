@@ -305,6 +305,103 @@ async def test_a_question_that_came_in_meanwhile_is_answered_after_a_failure(des
     assert await desk.claim(may_change=None) == ["@helper-bot and why?"]
 
 
+async def _tries(desk: Desk) -> int:
+    return int((await desk.store.ticket("t1"))["tries"])
+
+
+@pytest.mark.parametrize("ends", ["answered", "failed", "reply refused", "put back"])
+async def test_an_answer_takes_back_its_own_try_and_none_of_the_change(
+    desk: Desk, ends: str
+) -> None:
+    """Two runs for the change were lost. What a question beside it does is not its fault."""
+    await desk.say()
+    for _ in range(2):
+        await desk.claim()
+        await desk.store.recover_interrupted(now_ms=22)
+    assert await _tries(desk) == 2
+    await desk.say(WHERE)
+    assert await desk.claim(may_change=None) == [WHERE]
+    held = {"now_ms": 30, "changes_held": True}
+    if ends == "put back":
+        await desk.store.release_run("t1", 3, now_ms=30)
+    elif ends == "failed":
+        await desk.store.fail_run("t1", 3, "run_failed", **held)
+    else:
+        await desk.store.save_answer("t1", 3, "In config.toml.", now_ms=30)
+        assert await _tries(desk) == 2
+        if ends == "answered":
+            posted = {"body": "x", "url": "u", "posted_at_ms": 31}
+            await desk.store.record_reply("t1", 3, **posted, now_ms=31)
+        else:
+            await desk.store.reply_failed("t1", 3, "reply_rejected", **held)
+    assert await _tries(desk) == 2
+    if (await desk.stands())[0] == "needs_you":
+        await desk.say(WHERE)  # the next question sets nothing back either
+        assert await _tries(desk) == 2
+        await desk.claim(may_change=None)
+        await desk.store.fail_run("t1", 4, "run_failed", **held)
+        await desk.store.resume_changes("acme/site", now_ms=40)
+        assert await _tries(desk) == 2
+
+
+async def test_what_was_not_tried_before_starts_its_count_anew(desk: Desk) -> None:
+    # Three answers that were cut off say nothing of the change.
+    await desk.say()
+    await desk.say(WHERE)
+    for _ in range(MAX_TRIES):
+        await desk.claim(may_change=None)
+        await desk.store.recover_interrupted(now_ms=22)
+    assert await desk.stands() == ("needs_you", "interrupted")
+    assert await desk.store.resume_changes("acme/site", now_ms=40)
+    assert await _tries(desk) == 0
+    # Nor do the tries of one change count for another request.
+    for _ in range(MAX_TRIES):
+        await desk.claim()
+        await desk.store.recover_interrupted(now_ms=41)
+    assert (await desk.stands())[:2] == ("needs_you", "interrupted")
+    await desk.say()
+    assert await _tries(desk) == 0
+
+
+async def test_an_answer_with_no_change_beside_it_ends_the_count(desk: Desk) -> None:
+    await desk.say(WHERE)
+    await desk.claim()
+    await desk.store.recover_interrupted(now_ms=22)
+    await desk.claim()
+    assert await _tries(desk) == 2
+    assert await desk.store.save_answer("t1", 2, "In config.toml.", now_ms=30)
+    assert await _tries(desk) == 0
+
+
+async def test_talk_beside_a_held_change_starts_no_run(desk: Desk) -> None:
+    await desk.say()
+    assert await desk.say("I think 8080 is right") == "context"
+    assert await desk.claim(may_change=None) == []
+    assert await desk.store.next_queued("acme/site") is None
+    assert await desk.stands() == ("queued", "change_held")
+
+
+async def test_a_ticket_that_was_stopped_stays_so_when_the_hold_ends(desk: Desk) -> None:
+    await desk.say()
+    await desk.say(WHERE)
+    await desk.claim(may_change=None)
+    await desk.store.fail_run("t1", 1, "run_failed", now_ms=30, changes_held=True)
+    assert await desk.store.stop("t1", by="owner", now_ms=31)
+    assert not await desk.store.resume_changes("acme/site", now_ms=40)
+    assert await desk.stands() == ("stopped", None)
+
+
+async def test_a_change_that_goes_on_takes_its_turn_behind_those_that_wait(desk: Desk) -> None:
+    await desk.say()
+    await desk.say(WHERE)
+    await desk.claim(may_change=None)
+    await desk.store.fail_run("t1", 1, "run_failed", now_ms=30, changes_held=True)
+    await desk.say(number=8, now=35)
+    assert await desk.store.resume_changes("acme/site", now_ms=40)
+    waiting = await desk.store.next_queued("acme/site", changes_held=False)
+    assert waiting["ticket_id"] == "t2"
+
+
 async def test_nothing_is_queued_for_a_change_nobody_waits_for(desk: Desk) -> None:
     await desk.to("ready")
     await desk.say(WHERE)
@@ -992,6 +1089,13 @@ async def test_a_clock_that_is_ahead_lets_nothing_go_by_itself(desk: Desk) -> No
     # An old comment that comes in late does not turn that back, nor does a clock set right.
     assert await _kept(desk, 99 * KEEP, github=80) == []
     assert await _kept(desk, 61) == [1]
+
+
+async def test_the_newest_comments_say_what_time_it_is_on_github(desk: Desk) -> None:
+    await desk.to("discarded")
+    for number in range(120):
+        await desk.say("thanks", number=99, created_at_ms=100 + number)
+    assert await _kept(desk, 99 * KEEP, github=60 + KEEP) == []
 
 
 @pytest.mark.parametrize("known", ["approved_at_ms", "pushed_at_ms"])

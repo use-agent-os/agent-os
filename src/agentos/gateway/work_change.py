@@ -59,8 +59,8 @@ log = structlog.get_logger(__name__)
 #: How long changes stay held after a check could not be confined although the probe
 #: before it worked. As long as an answer of the probe is good for.
 UNCONFINED_MS = 10 * 60 * 1000
-#: How often it looks for versions that need not be kept any more, and has git delete what
-#: only they had.
+#: How often it looks for versions that need not be kept any more, and how often at most git
+#: deletes what only they had. ``Repository.prune`` leaves what is younger than that.
 SWEEP_MS = 24 * 60 * 60 * 1000
 
 
@@ -140,7 +140,13 @@ class ChangeRuns:
         #: A run or a decision may have left something for :meth:`tidy`.
         self.untidy = True
         self._untidied: str | None = None
+        #: Whether the machine was looked at yet: until then nobody knows what holds changes.
+        self.looked = False
+        self._sorted_at_ms: int | None = None
         self._swept_at_ms: int | None = None
+        #: When objects were last left that nothing leads to. The start counts as well, as the
+        #: process before may have been cut off. ``None``: they are all gone.
+        self._littered_at_ms: int | None = clock()
 
     # ── what this machine needs ──────────────────────────────────────────────
 
@@ -155,6 +161,8 @@ class ChangeRuns:
         except Exception:
             self.held = CANNOT_CONFINE  # nothing was proved
             raise
+        finally:
+            self.looked = True
         return self.held
 
     async def _lacks(self) -> str | None:
@@ -370,13 +378,10 @@ class ChangeRuns:
         """Delete what a run left in its folders, and the commits nobody needs any more.
 
         Between two runs only. A commit goes when its run did not finish, or by the rule
-        of ``ChangeStore.kept``. Its ref goes first. The objects follow once a day, and
-        after a start, as a gateway may have been cut off between the two: until then they
-        take room and nothing else.
+        of ``ChangeStore.kept``. That is its ref: :meth:`sweep` deletes the objects.
         """
-        now, last = self._clock(), self._swept_at_ms
-        sweeps = last is None or not 0 <= now - last < SWEEP_MS
-        if not self.untidy and not sweeps:
+        now = self._clock()
+        if not self.untidy and _within_a_day(self._sorted_at_ms, now):
             return
         self.untidy = False  # first, as a decision may come in while this works
         try:
@@ -385,10 +390,9 @@ class ChangeRuns:
             kept = {work_ref(*version) for version in await self._changes.kept(now_ms=now)}
             for ref in await self.repository.kept():
                 if ref not in kept:
+                    self._littered_at_ms = now
                     await self.repository.drop(ref)
-            if sweeps:
-                self._swept_at_ms = now  # first: it takes too long to be repeated at once
-                await self.repository.prune()
+            self._sorted_at_ms = now
             self._untidied = None
         except BaseException as exc:
             self.untidy = True
@@ -397,6 +401,28 @@ class ChangeRuns:
             if str(exc) != self._untidied:  # it is tried again every half a minute
                 self._untidied = str(exc)
                 log.warning("work.change_not_tidied", error=str(exc))
+
+    async def sweep(self) -> None:
+        """Have git delete the objects nothing leads to any more, at most once a day.
+
+        It can take minutes, so only when nothing waits for a run. Until then they take
+        room and nothing else. One that was cut off or failed is made up for a day later.
+        """
+        now, littered = self._clock(), self._littered_at_ms
+        if littered is None or _within_a_day(self._swept_at_ms, now):
+            return
+        self._swept_at_ms = now  # first: it takes too long to be repeated at once
+        try:
+            await self.repository.prune()
+        except RepositoryError as exc:
+            log.warning("work.change_not_swept", error=str(exc))
+        else:
+            if not _within_a_day(littered, now):  # git leaves what is younger
+                self._littered_at_ms = None
+
+
+def _within_a_day(since_ms: int | None, now_ms: int) -> bool:
+    return since_ms is not None and 0 <= now_ms - since_ms < SWEEP_MS
 
 
 def _fenced(text: str, source: str) -> str:

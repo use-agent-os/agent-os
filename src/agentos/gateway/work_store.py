@@ -54,6 +54,11 @@ _TICKET_COLUMNS = (
 _WAITING_REQUEST = (
     "SELECT 1 FROM work_events WHERE ticket_id = ? AND attempt IS NULL AND mentioned = 1 LIMIT 1"
 )
+#: A change waits, and the last run answered a question beside it.
+_BESIDE_A_CHANGE = (
+    f"{changes.CHANGE_WAITS} AND NOT EXISTS (SELECT 1 FROM work_changes AS c "
+    "WHERE c.ticket_id = work_tickets.ticket_id AND c.attempt = work_tickets.attempt)"
+)
 _RUNNING = (
     "SELECT ticket_id, attempt, tries FROM work_tickets "
     "WHERE stage = 'running' AND ended_at_ms IS NULL"
@@ -162,13 +167,15 @@ class WorkStore:
         """What a run may know of its thread besides its own comments, oldest first.
 
         Stored comments by people who may ask now, and the replies that were
-        really posted (``replied`` is true on those). Nothing else: no session
+        really posted (``replied`` is true on those). ``waits`` is true on a request
+        for a change that no run has taken. Nothing else: no session
         is read. Only what belongs to this ticket, or came in since the last
         one of the thread ended: ending a ticket is how the owner makes the
         agent forget.
         """
         comments = await self._rows(
-            "SELECT actor_login, text, mentioned, created_at_ms, 0 AS replied FROM work_events "
+            "SELECT actor_login, text, mentioned, created_at_ms, 0 AS replied, "
+            f"(attempt IS NULL AND {changes.ASKS_FOR_CHANGE}) AS waits FROM work_events "
             "WHERE thread_key = ?1 AND decision != 'refused' "
             "AND actor_id IN (SELECT value FROM json_each(?2)) "
             "AND ((ticket_id = ?3 AND attempt IS NOT ?4) OR (ticket_id IS NULL "
@@ -185,7 +192,7 @@ class WorkStore:
         )
         replies = await self._rows(
             "SELECT '' AS actor_login, body AS text, 0 AS mentioned, "
-            "posted_at_ms AS created_at_ms, 1 AS replied FROM work_replies "
+            "posted_at_ms AS created_at_ms, 1 AS replied, 0 AS waits FROM work_replies "
             "WHERE thread_key = ? AND ticket_id = ? ORDER BY posted_at_ms DESC LIMIT ?",
             (ticket["thread_key"], ticket["ticket_id"], limit),
         )
@@ -328,9 +335,11 @@ class WorkStore:
                         # A question waits as long as the owner has a change to decide on.
                         and not await changes.is_ready(conn, ticket_id)
                     ):
+                        # A new request for a change is not the one that was tried.
+                        tries = "0" if decision.reason == CHANGE_REQUEST else _tries("tries")
                         await conn.execute(
-                            "UPDATE work_tickets SET stage = ?, stage_reason = NULL, tries = 0, "
-                            "updated_at_ms = ? WHERE ticket_id = ?",
+                            f"UPDATE work_tickets SET stage = ?, stage_reason = NULL, "
+                            f"tries = {tries}, updated_at_ms = ? WHERE ticket_id = ?",
                             (QUEUED, now_ms, ticket_id),
                         )
                 limit = MAX_REFUSED_TEXT if decision.outcome == REFUSED else MAX_EVENT_TEXT
@@ -510,8 +519,8 @@ class WorkStore:
         """
         async with self._storage.transaction() as conn:
             cur = await conn.execute(
-                "UPDATE work_tickets SET stage = ?, answer_text = ?, tries = 0, "
-                "updated_at_ms = ? "
+                "UPDATE work_tickets SET stage = ?, answer_text = ?, "
+                f"tries = {_tries('tries - 1')}, updated_at_ms = ? "
                 "WHERE ticket_id = ? AND attempt = ? AND stage = ? AND ended_at_ms IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM work_changes AS c "
                 "WHERE c.ticket_id = work_tickets.ticket_id AND c.attempt = work_tickets.attempt)",
@@ -599,8 +608,10 @@ class WorkStore:
             return False
         async with self._storage.transaction() as conn:
             cur = await conn.execute(
-                "UPDATE work_tickets SET stage = 'queued', stage_reason = NULL, tries = 0, "
-                f"updated_at_ms = ? WHERE {waiting}",
+                "UPDATE work_tickets SET stage = 'queued', stage_reason = NULL, "
+                # Three runs that were cut off were the question's.
+                "tries = CASE WHEN stage_reason = 'interrupted' THEN 0 "
+                f"ELSE {_tries('tries')} END, updated_at_ms = ? WHERE {waiting}",
                 (now_ms, repo.lower()),
             )
             return bool(cur.rowcount)
@@ -705,6 +716,15 @@ async def _unclaim(conn: Any, ticket_id: str, attempt: int) -> None:
     )
 
 
+def _tries(beside: str, otherwise: str = "0") -> str:
+    """What a statement sets ``tries`` to: *beside* a change that waits, or *otherwise*.
+
+    The count is the change's then. If an answer set it back, a question now and then would
+    let a change that can never be checked pay for one turn after another.
+    """
+    return f"CASE WHEN {_BESIDE_A_CHANGE} THEN {beside} ELSE {otherwise} END"
+
+
 async def _settle(
     conn: Any,
     ticket_id: str,
@@ -717,7 +737,8 @@ async def _settle(
 ) -> bool:
     """Move a ticket out of *leaves*; back to the queue when a request waits.
 
-    With *changes_held* only when one waits that a run would answer now.
+    With *changes_held* only when one waits that a run would answer now. A run that
+    answered beside a change takes its own try back.
     """
     if (
         await changes.question_waits(conn, ticket_id)
@@ -725,11 +746,13 @@ async def _settle(
         else await _exists(conn, _WAITING_REQUEST, ticket_id)
     ):
         stage, reason = QUEUED, None
+    own = "tries - 1" if leaves == RUNNING else "tries"
+    tries = _tries(own, "0" if stage == QUEUED else "tries")
     cur = await conn.execute(
-        "UPDATE work_tickets SET stage = ?, stage_reason = ?, "
-        "tries = CASE WHEN ? = 'queued' THEN 0 ELSE tries END, updated_at_ms = ? "
-        "WHERE ticket_id = ? AND attempt = ? AND stage = ? AND ended_at_ms IS NULL",
-        (stage, reason, stage, now_ms, ticket_id, attempt, leaves),
+        f"UPDATE work_tickets SET stage = ?1, stage_reason = ?2, tries = {tries}, "
+        "updated_at_ms = ?3 WHERE ticket_id = ?4 AND attempt = ?5 AND stage = ?6 "
+        "AND ended_at_ms IS NULL",
+        (stage, reason, now_ms, ticket_id, attempt, leaves),
     )
     return bool(cur.rowcount)
 

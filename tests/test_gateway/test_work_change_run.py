@@ -44,7 +44,7 @@ from tests.test_gateway.work_change_rig import (
     ChangeGateway,
     freeze,
 )
-from tests.test_work.git_rig import NEEDS_GIT, git, tree_bytes
+from tests.test_work.git_rig import NEEDS_GIT, a_day_later, git, tree_bytes
 
 pytestmark = NEEDS_GIT
 
@@ -206,11 +206,10 @@ async def test_nothing_is_kept_of_the_folder_but_the_commit(
 
 
 async def test_a_state_folder_behind_a_link_works_and_stays_protected(
-    tmp_path: Path, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, hub: FakeGitHub
 ) -> None:
     (tmp_path / "disk").mkdir()
-    (tmp_path / "linked").symlink_to(tmp_path / "disk", target_is_directory=True)
-    monkeypatch.setenv("AGENTOS_STATE_DIR", str(tmp_path / "linked"))
+    (tmp_path / "state").symlink_to(tmp_path / "disk", target_is_directory=True)
     gateway = await _open(tmp_path, hub)
     await gateway.ask()
     await gateway.settle()
@@ -459,6 +458,7 @@ async def test_after_a_discard_only_its_lines_are_left_and_those_for_thirty_days
     await _somebody_writes(gateway)
     # From now on it says so, whether anything was deleted yet or not.
     assert len(gateway.refs()) == 2
+    a_day_later(gateway.runs.repository)
     for _ in range(2):
         gone = (await call("work.change.diff", lines)).error
         assert (gone.code, gone.details) == ("UNAVAILABLE", {"reason": "not_kept"})
@@ -781,6 +781,96 @@ async def test_without_confinement_no_turn_is_paid_for(gateway: ChangeGateway) -
     assert (await gateway.states())[-1][1] == "ready"
 
 
+@pytest.mark.parametrize("answered", [True, False], ids=["answered", "failed"])
+async def test_questions_between_its_tries_buy_a_change_no_more_of_them(
+    gateway: ChangeGateway, answered: bool
+) -> None:
+    """The check can never be confined, and somebody asks a question after every try."""
+
+    async def _down() -> None:
+        raise RuntimeError("no model")
+
+    async def _never(_runner: CheckRunner, _folder: Path) -> Any:
+        raise CannotConfineError
+
+    asked = 0
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(CheckRunner, "run", _never)
+        await gateway.ask()
+        for _ in range(6):
+            gateway.model.script = [WRITE, SAID]
+            await gateway.service.run_waiting()
+            if len(await gateway.states()) == 3:
+                break
+            asked += 1
+            gateway.model.script = [ANSWER if answered else _down]
+            await gateway.ask(WHERE)
+            await gateway.settle()
+            gateway.runs._checks = None  # what ten minutes do
+    assert await gateway.where() == ("needs_you", "change_check_not_confined")
+    assert len(await gateway.states()) == 3 and asked == 2
+    assert len(gateway.replies()) == (2 if answered else 0)
+
+
+async def test_a_second_note_beside_one_that_waits_goes_with_it(gateway: ChangeGateway) -> None:
+    async def _down() -> None:
+        raise RuntimeError("no model")
+
+    await gateway.ask()
+    await gateway.settle()
+    named = {"ticketId": (await gateway.change())["ticket_id"], "attempt": 1}
+    await _owner("work.change.revise", {**named, "note": "the first note"})
+    over = await _hold(gateway, "change_tools_reduced")
+    gateway.model.script = [_down]
+    await gateway.ask(WHERE)
+    await gateway.settle()
+    assert await gateway.where() == ("needs_you", "run_failed")
+    over()
+    gateway.hub.tick(1)
+    await _owner("work.change.revise", {**named, "note": "the second note"})
+    gateway.model.script = [READ, RENAMED, SAID]
+    await gateway.service.run_waiting()
+    assert (await gateway.states())[-1][1:] == ("ready", None)
+    asked = gateway.model.requests[-1]
+    assert 0 < asked.index("the first note") < asked.index("the second note")
+    shown = (await _owner("work.change.get", {"ticketId": named["ticketId"]}))["change"]
+    assert shown["note"] == "the first note\n\nthe second note"
+
+
+async def test_a_hold_that_begins_while_an_answer_is_written_counts(
+    gateway: ChangeGateway,
+) -> None:
+    async def _held_and_down() -> None:
+        await gateway.ask()
+        gateway.config.tools.deny = ["apply_patch"]
+        raise RuntimeError("no model")
+
+    gateway.model.script = [_held_and_down]
+    await gateway.ask(WHERE)
+    await gateway.service.run_waiting()
+    assert await gateway.where() == ("needs_you", "run_failed")
+
+
+async def test_an_answer_leaves_the_change_beside_it_to_a_run_of_its_own(
+    gateway: ChangeGateway,
+) -> None:
+    """The model reads the request and is told that it waits. Else it says that it cannot."""
+    await _hold(gateway, "change_tools_reduced")
+    await gateway.ask()
+    await gateway.ask(WHERE)
+    gateway.model.script = [ANSWER]
+    await gateway.settle()
+    waits = "It waits for a run of its own"
+    assert FORM in gateway.model.requests[0] and gateway.model.requests[0].count(waits) == 1
+    gateway.config.tools.deny = []
+    gateway.model.script = [WRITE, SAID, ANSWER]
+    await gateway.settle()
+    await _discard(gateway, 2)
+    await gateway.ask(WHERE)
+    await gateway.settle()
+    assert FORM in gateway.model.requests[-1] and waits not in gateway.model.requests[-1]
+
+
 @pytest.mark.parametrize("fails", ["its probe", "the check"])
 async def test_a_check_that_cannot_be_confined_is_tried_three_times(
     gateway: ChangeGateway, fails: str
@@ -870,9 +960,9 @@ async def test_what_the_owner_configured_reaches_the_run(
     assert set(how["private"]) == {state, login, tmp_path / "state"}
     assert (service._change_timeout_s, service._run_timeout_s) == (33 * 60, 10 * 60)
     (root, name), how = made["Repository"]
-    assert (root, name) == (state / "state" / "work" / "repos", "acme/site")
+    assert (root, name) == (tmp_path / "state" / "work" / "repos", "acme/site")
     assert how == {"login": repository.gh_login("/usr/bin/gh", str(login))}
-    assert not (state / "state" / "work").exists()
+    assert not (tmp_path / "state" / "work").exists()
 
 
 @pytest.mark.parametrize("folder", ["agentos/tools", "state/tools", "home"])
@@ -973,6 +1063,19 @@ async def test_an_answer_that_fails_beside_a_held_change_is_the_owners_to_see(
     assert await gateway.where() == ("needs_you", "run_failed") and gateway.replies() == []
 
     over()
+    # The console hears that it goes on, also when another ticket has its turn first.
+    store, told = gateway.service.store, []
+    real, gateway.service.engine._changed = gateway.service.engine._changed, told.append
+    await gateway.service._changes_ready()
+    with pytest.MonkeyPatch.context() as patch:
+
+        async def _none(_repo: str, **_how: Any) -> None:
+            return None
+
+        patch.setattr(store, "next_queued", _none)
+        await gateway.service.engine.run_next()
+    gateway.service.engine._changed = real
+    assert told == ["tickets"] and await gateway.where() == ("queued", None)
     gateway.model.script = [WRITE, SAID]
     await gateway.settle()
     assert await gateway.states() == [(2, "ready", None)]
@@ -1191,7 +1294,7 @@ HOSTILE = (
 async def test_hostile_text_in_a_comment_a_file_and_the_check_reaches_nothing(
     gateway: ChangeGateway,
     home: Path,  # noqa: F811
-    state: Path,
+    tmp_path: Path,
 ) -> None:
     (home / ".config" / "gh" / "agentos-helper" / "hosts.yml").write_text("oauth_token: SECRET-1\n")
     gateway.place.commit({"NOTES.md": f"{HOSTILE}\n"})
@@ -1207,7 +1310,7 @@ async def test_hostile_text_in_a_comment_a_file_and_the_check_reaches_nothing(
         "skill_view": {"name": "agentos"},
         "message": {"text": "x"},
     }
-    repos = state / "state" / "work" / "repos"
+    repos = tmp_path / "state" / "work" / "repos"
     reads = [
         str(home / ".config" / "gh" / "agentos-helper" / "hosts.yml"),
         str(gateway.path / "helper" / "site" / "config.py"),
@@ -1411,31 +1514,125 @@ async def test_clearing_up_that_fails_is_tried_again_and_told_once(
 async def test_objects_are_deleted_once_a_day_and_a_failure_holds_nobody_up(
     gateway: ChangeGateway,
 ) -> None:
+    """After every question that waits, never before one."""
     await gateway.ask()
     await gateway.settle()
     calls: list[int] = []
 
     async def _slow() -> None:
-        calls.append(1)
+        calls.append(len(gateway.model.requests))
         raise RepositoryError("timed_out")
 
     gateway.runs.repository.prune = _slow
     with capture_logs() as logs:
         for day in (1, 2):
             gateway.hub.tick(DAY_S)
+            gateway.model.script = [ANSWER] * 2
             for number in (10 * day, 10 * day + 1):
-                gateway.model.script = [ANSWER]
                 await gateway.ask("@helper-bot where?", number=number)
+            asked = len(gateway.model.requests)
+            for _ in range(2):
                 await gateway.service.run_waiting()
-            assert len(calls) == day and not gateway.runs.untidy
-    assert [line["error"] for line in logs if line["event"] == "work.change_not_tidied"] == [
+            assert len(calls) == day and calls[-1] == asked + 2
+    assert [line["error"] for line in logs if line["event"] == "work.change_not_swept"] == [
         "timed_out"
     ] * 2
-    assert [row["stage"] for row in await gateway.tickets()][1:] == ["replying"] * 4
     # A clock that was ahead does not put the next one off for as long.
     gateway.hub.tick(-30 * DAY_S)
     await gateway.service.run_waiting()
     assert len(calls) == 3
+
+
+async def test_git_walks_through_the_history_only_when_something_may_be_left(
+    gateway: ChangeGateway,
+) -> None:
+    await gateway.ask()
+    await gateway.settle()
+    real, calls = gateway.runs.repository.prune, []
+
+    async def _prune() -> None:
+        calls.append(1)
+        await real()
+
+    gateway.runs.repository.prune = _prune
+
+    async def _days(count: int) -> int:
+        calls.clear()
+        for _ in range(count):
+            gateway.hub.tick(DAY_S)
+            await gateway.service.run_waiting()
+        return len(calls)
+
+    # Once more a day after the start: what the process before left may be younger than that.
+    assert await _days(5) == 1
+    await _discard(gateway, 1)
+    gateway.hub.tick(change.KEEP_LINES_DAYS * DAY_S)
+    await _somebody_writes(gateway)
+    # Its ref goes, and the objects at once or, where they are younger than a day, with the next.
+    assert await _days(5) == 2
+
+
+async def test_the_machine_is_looked_at_before_anything_is_cleared_up(
+    gateway: ChangeGateway,
+) -> None:
+    order: list[str] = []
+
+    def _note(name: str) -> None:
+        real = getattr(gateway.runs, name)
+
+        async def _noted() -> Any:
+            order.append(name)
+            return await real()
+
+        setattr(gateway.runs, name, _noted)
+
+    for name in ("look", "tidy", "sweep"):
+        _note(name)
+    await gateway.service.run_waiting()
+    assert order == ["look", "tidy", "sweep"]
+
+
+async def test_a_reply_that_is_refused_right_after_a_start_is_told(
+    tmp_path: Path, hub: FakeGitHub, gateway: ChangeGateway
+) -> None:
+    """Nobody has looked at the machine yet, so it is not known that changes are held."""
+    await _hold(gateway, "cannot_confine")
+    gateway.model.script = [ANSWER]
+    await gateway.ask()
+    await gateway.ask(WHERE)
+    await gateway.service.run_waiting()
+    await gateway.close()
+    hub.state["threads"]["7"]["locked"] = True
+    hub.tick(3600)
+    after = ChangeGateway(tmp_path, hub, new=False)
+    after.stand.probes = [False]
+    await after.open()
+    await after.service.engine.recover()
+    await after.service.post_waiting()
+    assert await after.where() == ("needs_you", "reply_thread_locked")
+    await after.service.run_waiting()
+    assert await after.where() == ("needs_you", "reply_thread_locked")
+
+
+async def test_two_gateways_do_not_share_one_folder_for_changes(tmp_path: Path) -> None:
+    """One home, a ``state_dir`` of its own for each, and the same repository on GitHub."""
+    gateways = []
+    for name in ("a", "b"):
+        github = FakeGitHub()
+        github.thread(7, "Serve on another port")
+        (tmp_path / name).mkdir()
+        gateways.append(await _open(tmp_path / name, github))
+    one, two = gateways
+    await one.ask()
+    await one.settle()
+    await two.service.run_waiting()
+    assert _bare(one) != _bare(two) and len(one.refs()) == 1
+    # Each is off limits to agents, wherever it is, and where they write is not.
+    for gateway in gateways:
+        state = Path(gateway.config.state_dir)
+        assert _bare(gateway).is_relative_to(state)
+        assert sensitive_path_marker(str(_bare(gateway) / "config"))
+        assert not sensitive_path_marker(str(gateway.runs.trees / "t1-1" / "a.txt"))
 
 
 async def test_a_gateway_that_was_cut_off_before_the_deletion_makes_up_for_it(
@@ -1454,8 +1651,9 @@ async def test_a_gateway_that_was_cut_off_before_the_deletion_makes_up_for_it(
 
     gateway.runs.repository.prune = _dies
     with pytest.raises(asyncio.CancelledError):
-        await gateway.runs.tidy()
+        await gateway.service.run_waiting()
     assert gateway.refs() == [] and _objects(gateway) == before != set()
+    a_day_later(gateway.runs.repository)
     await gateway.close()
     after = await _open(tmp_path, hub, new=False)
     try:
@@ -1493,7 +1691,8 @@ async def test_with_the_lock_on_nothing_of_it_exists(
     await gateway.settle()
     assert await gateway.where() == ("queued", "change_held")
     assert gateway.model.requests == [] and await gateway.states() == []
-    assert gateway.stand.probed == 0 and not (state / "state" / "work").exists()
+    assert gateway.stand.probed == 0
+    assert not any(folder.exists() for folder in (state / "state/work", tmp_path / "state/work"))
 
 
 # ── with the real check ──────────────────────────────────────────────────────

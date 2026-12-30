@@ -94,6 +94,9 @@ MAX_PATCH_BYTES = 4 * 1024 * 1024
 
 LOCAL_TIMEOUT_S = 120.0
 FETCH_TIMEOUT_S = 600.0
+#: A deletion walks through the whole history first. Four million objects took a quarter of
+#: a minute, and six times that on a busy machine.
+PRUNE_TIMEOUT_S = 300.0
 #: A push looks before and after: two minutes at most for all three.
 LOOK_TIMEOUT_S = 20.0
 PUSH_TIMEOUT_S = 75.0
@@ -568,15 +571,19 @@ class Repository:
             await self._git("update-ref", "-d", ref)
 
     async def prune(self) -> None:
-        """Delete every object that no ref leads to: what was only in dropped commits.
+        """Delete the objects no ref leads to that are a day old: those of dropped commits.
 
         git walks through all that is kept first, so this takes longer the more history
         there is. It deletes one file after another, of what nothing leads to. So one that
         is cut off harms nothing, and the next one deletes the rest.
+
+        A git that outlives its gateway goes on with what it saw when it began. The day
+        keeps it from what the next gateway makes meanwhile. Objects that somebody packed
+        by hand stay: only a repacking would delete them.
         """
         if await self._made():
             async with self._writing():
-                await self._git("prune", "--expire=now")
+                await self._git("prune", "--expire=1.day.ago", timeout_s=PRUNE_TIMEOUT_S)
 
     async def _made(self) -> bool:
         """Whether there is a repository. Asking about none does not make one."""

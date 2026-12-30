@@ -346,6 +346,26 @@ async def test_a_file_is_shown_whole_with_bytes_that_are_no_text_escaped(desk: D
     assert len(desk.service.repository.asked) == 1
 
 
+async def test_lines_that_are_not_kept_are_those_of_the_version_that_was_asked_for(
+    desk: Desk,
+) -> None:
+    """An old link leads to the first one, while two later ones are kept."""
+    await desk.ready()
+    for attempt in (1, 2):
+        await call("work.change.revise", desk.named(attempt=attempt, note="again"))
+        await desk.write(attempt + 1)
+    desk.service.repository = repository = Repository(b"@@ -1 +1 @@\n-a\n+b\n")
+    desk.hub.tick(31 * 24 * 60 * 60)
+    desk.hub.say(9, ALICE, "thanks")
+    await desk.service.poll_once()
+    named = {"ticketId": desk.ticket_id, "path": "README.md"}
+    old, *kept = [
+        await call("work.change.diff", {**named, "attempt": attempt}) for attempt in (1, 2, 3)
+    ]
+    assert (old.error.code, old.error.details) == ("UNAVAILABLE", {"reason": "not_kept"})
+    assert [answer.error for answer in kept] == [None, None] and len(repository.asked) == 2
+
+
 async def test_what_the_repository_says_goes_nowhere(desk: Desk) -> None:
     await desk.ready()
     params = desk.named(path="README.md")

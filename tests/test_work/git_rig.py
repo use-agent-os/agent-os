@@ -80,6 +80,14 @@ def read_back(text: str) -> bytes:
     )
 
 
+def a_day_later(repository: Repository) -> None:
+    """Every loose object is older than a day: git deletes none that is younger."""
+    for path in (repository.git_dir / "objects").glob("??/*"):
+        at = path.stat().st_mtime - 2 * 24 * 60 * 60
+        os.chmod(path.parent, 0o755)
+        os.utime(path, (at, at))
+
+
 class GitServer:
     """Serves the repositories below *root* over HTTP, to one login only.
 

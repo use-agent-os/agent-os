@@ -62,9 +62,10 @@ _WAITING_QUESTION = f"{_WAITING} AND NOT {ASKS_FOR_CHANGE}"
 CHANGE_WAITS = f"EXISTS ({_WAITING_CHANGE.replace('?', 'work_tickets.ticket_id')})"
 QUESTION_WAITS = f"EXISTS ({_WAITING_QUESTION.replace('?', 'work_tickets.ticket_id')})"
 
-#: ``?``, but no later than GitHub's own clock was seen to be, by the comments that came in
-#: last. A gateway whose clock is ahead would else delete everything at once. Nothing piles
-#: up for it either: a version is written because somebody commented.
+#: ``?``, but no later than GitHub's own clock was seen to be, by the comments that were
+#: recorded last. A gateway whose clock is ahead would else delete everything at once. So
+#: in a repository where nobody writes nothing goes. What piles up there meanwhile are the
+#: versions the owner's own notes ask for: all others begin with a comment.
 _SURELY = (
     "MIN(?, COALESCE((SELECT MAX(created_at_ms) FROM (SELECT created_at_ms FROM work_events "
     "WHERE source = 'github' ORDER BY rowid DESC LIMIT 100)), 0))"
@@ -187,15 +188,17 @@ class ChangeStore:
         """One change, the latest by default.
 
         With its ticket's ``repo`` and ``number``, the ticket's
-        ``latest_attempt`` at a change, and the owner's ``note`` it answers.
+        ``latest_attempt`` at a change, and the owner's ``note`` it answers: two of them
+        when the second was written before a run took the first.
         """
         only = "" if attempt is None else "AND c.attempt = ? "
         rows = await self._rows(
             "SELECT c.*, t.repo, t.number, "
             "(SELECT MAX(attempt) FROM work_changes WHERE ticket_id = c.ticket_id) "
             "AS latest_attempt, "
-            "(SELECT text FROM work_events WHERE ticket_id = c.ticket_id "
-            "AND attempt = c.attempt AND kind = 'owner_note' LIMIT 1) AS note "
+            "(SELECT group_concat(text, char(10, 10)) FROM (SELECT text FROM work_events "
+            "WHERE ticket_id = c.ticket_id AND attempt = c.attempt AND kind = 'owner_note' "
+            "ORDER BY received_at_ms, rowid)) AS note "
             "FROM work_changes AS c JOIN work_tickets AS t ON t.ticket_id = c.ticket_id "
             f"WHERE c.ticket_id = ? {only}ORDER BY c.attempt DESC LIMIT 1",
             (ticket_id,) if attempt is None else (ticket_id, attempt),
@@ -465,7 +468,8 @@ class ChangeStore:
                 "created_at_ms, received_at_ms, decision, reason, policy_version, ticket_id) "
                 "SELECT ?, 'owner', thread_key, 'owner_note', 1, ?, ?, ?, 'joined', "
                 "'owner_note', 'owner', ticket_id FROM work_tickets WHERE ticket_id = ?",
-                (f"owner:{ticket_id}:{attempt}", note, now_ms, now_ms, ticket_id),
+                # With the time: the note before may still wait, and both go to the next run.
+                (f"owner:{ticket_id}:{attempt}:{now_ms}", note, now_ms, now_ms, ticket_id),
             )
 
     async def discard(self, ticket_id: str, attempt: int, *, now_ms: int) -> bool:

@@ -18,7 +18,6 @@ from typing import Any
 from agentos.gateway import work_wiring
 from agentos.gateway.work_checks import CheckRunner
 from agentos.gateway.work_wiring import WorkService
-from agentos.paths import state_dir
 from agentos.session.storage import SessionStorage
 from agentos.work.engine import RunResult
 from agentos.work.repository import Repository
@@ -91,7 +90,7 @@ class Desk:
         self.storage = SessionStorage(str(self.base / "sessions.db"))
         await self.storage.connect()
         self.repository = Repository(
-            state_dir("work").resolve() / "repos",
+            Path(self.config.state_dir).resolve() / "work" / "repos",
             REPO,
             **{"address": f"file://{self.place.remotes}", "protocol": "file", **self.how},
         )

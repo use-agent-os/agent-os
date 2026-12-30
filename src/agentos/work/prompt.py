@@ -151,6 +151,8 @@ def _thread(events: Sequence[Row], earlier: Sequence[Row], fence: Fence) -> list
         room = MAX_EARLIER_CHARS // len(before)
         for row in before:
             who = "You" if row["replied"] else f"From {fence(row['actor_login'], 'GitHub name')}"
+            if row.get("waits"):
+                who += " (asks for a change. It waits for a run of its own: leave it to that one)"
             lines.append(f"- {who}:")
             lines.append(fence(cut(row["text"], room), "GitHub comment"))
     if not events:
