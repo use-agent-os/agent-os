@@ -688,16 +688,11 @@ async def test_a_pull_request_that_cannot_be_updated_needs_another_ticket(
         _pulls(desk)[0]["head_repo"] = None
         shutil.rmtree(desk.place.fork)
     before = desk.hub.writes()
-    await desk.ask(MORE, files={"src/more.py": "MORE = 1\n"})
-    await desk.approve()
-    with capture_logs() as logs:
-        await desk.settle()
-    why = "publish_not_as_approved"
-    assert await desk.where() == ("needs_you", why, "ready", why)
-    assert "other_pull_request" in [line.get("error") for line in logs]
+    desk.turns = []  # no turn is paid for: one would fail
+    await desk.ask(MORE)
+    why = "change_pull_unusable"
+    assert await desk.where() == ("needs_you", why, "failed", why)
     assert desk.hub.writes() == before  # not even a fork
-    await _another_version(desk)
-    assert (await desk.where())[1] == why
 
     # What the text says then: stop the ticket, and ask again.
     await desk.owner("work.stop")
@@ -706,6 +701,22 @@ async def test_a_pull_request_that_cannot_be_updated_needs_another_ticket(
     await desk.approve()
     await desk.settle()
     assert await desk.where() == DONE and len(_pulls(desk)) == 2
+
+
+async def test_a_fork_that_is_deleted_after_the_approval_ends_the_publication(desk: Desk) -> None:
+    await _published(desk)
+    await desk.ask(MORE, files={"src/more.py": "MORE = 1\n"})
+    await desk.approve()
+    desk.hub.state["forks"].clear()
+    _pulls(desk)[0]["head_repo"] = None
+    shutil.rmtree(desk.place.fork)
+    before = desk.hub.writes()
+    with capture_logs() as logs:
+        await desk.settle()
+    why = "publish_not_as_approved"
+    assert await desk.where() == ("needs_you", why, "ready", why)
+    assert "other_pull_request" in [line.get("error") for line in logs]
+    assert desk.hub.writes() == before  # not even a fork
 
 
 async def test_a_known_number_from_another_branch_is_not_the_approved_one(desk: Desk) -> None:
@@ -1225,6 +1236,66 @@ async def test_the_seven_days_of_a_new_approval_are_its_own(desk: Desk) -> None:
     assert await desk.where() == DONE and set(desk.refs().values()) == {shown["commit"]}
 
 
+async def test_an_approval_by_a_clock_that_was_ahead_is_tried_with_its_pauses(desk: Desk) -> None:
+    """It was set right by ten minutes, and GitHub is away. Else it is due in every round."""
+    await desk.ask()
+    desk.hub.tick(600)
+    await desk.approve()
+    desk.hub.tick(-600)
+    _answers(desk, "graphql", _says(502, "Bad Gateway"), "GRAPHQL")
+    tries = 0
+    for _ in range(30):  # a minute, in the steps of the loop
+        desk.trace.clear()
+        await desk.round()
+        tries += "upstream" in desk.trace
+        desk.hub.tick(2)
+    assert tries == 3  # at once, after 10 s and after 30 more
+    # Once that time has come its seven days begin.
+    desk.hub.tick(600)
+    await desk.round()
+    row = await desk.delivery()
+    assert row["state"] == "pending" and row["staged_at"] >= (await desk.change())["approved_at_ms"]
+    desk.hub.before = lambda _args: None
+    await desk.settle()
+    assert await desk.where() == DONE
+
+
+@pytest.mark.parametrize("cause", ["another login", "a hold", "an error nobody expected"])
+async def test_a_last_look_that_cannot_be_made_keeps_neither_this_change_nor_the_next(
+    desk: Desk, cause: str
+) -> None:
+    await desk.ask()
+    await desk.approve()
+    first = desk.ticket_id
+    _answers(desk, "graphql", _says(502, "Bad Gateway"), "GRAPHQL")
+    await desk.round()
+    desk.hub.tick(REPLY_MAX_AGE_S)
+    desk.hub.before = lambda _args: None
+    await desk.ask(number=9, files={"src/x.py": "X = 1\n"})
+    await desk.approve()
+    look = desk.service.publisher._look_back
+
+    async def _odd(change: dict[str, Any]) -> None:
+        desk.service.publisher._look_back = look
+        if cause == "an error nobody expected":
+            raise KeyError("odd")
+        if cause == "a hold":
+            desk.service._safe_mode_active = lambda: True
+        else:
+            desk.hub.state["signed_in"] = ALICE
+        try:
+            await look(change)
+        finally:
+            desk.service._safe_mode_active = lambda: False
+            desk.hub.state["signed_in"] = AGENT
+
+    desk.service.publisher._look_back = _odd
+    await desk.settle()
+    old = await desk.service.store.ticket(first)
+    assert (old["stage"], old["stage_reason"]) == ("needs_you", "publish_not_done")
+    assert await desk.where() == DONE
+
+
 # ── a push nobody noted, before the next version ─────────────────────────────
 
 
@@ -1370,6 +1441,45 @@ async def test_nothing_goes_into_a_pull_request_the_version_did_not_name(desk: D
     shown = await _another_version(desk)  # as the text says
     assert await desk.where() == DONE and shown["pull"] == {"number": 8, "url": LINK}
     assert len(_pulls(desk)) == 1 and set(desk.refs().values()) == {shown["commit"]}
+
+
+async def test_a_draft_that_somebody_brought_up_to_date_is_found_by_the_next_version(
+    desk: Desk,
+) -> None:
+    """**Update branch** on GitHub puts a commit on top of ours. Else every version after it
+    is written, approved and then refused, one after another."""
+    desk = await _draft_nobody_heard_of(desk, "never looked at")
+    branch, commit = next(iter(desk.refs().items()))
+    made = git("commit-tree", f"{commit}^{{tree}}", "-p", commit, "-m", "x", cwd=desk.place.fork)
+    git("update-ref", f"refs/heads/{branch}", made.decode().strip(), cwd=desk.place.fork)
+    _pulls(desk)[0]["commit"] = made.decode().strip()
+    await _ask_again(desk, "asked for changes")
+    assert (await desk.change(1))["pull_number"] == 8
+    assert (await desk.approve())["pull"] == {"number": 8, "url": LINK}
+    await desk.settle()
+    # The first one already says what leads on: stop the ticket.
+    assert (await desk.where())[1] == "publish_branch_moved"
+
+
+async def test_a_version_is_not_refused_for_its_own_draft(desk: Desk) -> None:
+    """Pushed and opened, and the answer was lost. GitHub lists the draft by now and does not
+    show the branch yet, which is another of its answers."""
+    await desk.ask()
+    shown = await desk.approve()
+    (await desk.reach("create_pull", after=True)).cancel()
+    desk = await _next(desk)
+    real, forks = desk.hub.branch, type(desk.hub)._forks
+
+    def _late(owner: str, name: str, branch: str) -> Any:
+        desk.hub.branch = lambda _repo, _branch: None
+        try:
+            return forks(desk.hub, owner, name, branch)
+        finally:
+            desk.hub.branch = real
+
+    desk.hub._forks = _late
+    await desk.settle()
+    await _one_of_each(desk, shown)
 
 
 # ── a pull request that takes nothing more ───────────────────────────────────
@@ -1624,6 +1734,29 @@ def test_the_publisher_takes_the_logins_that_git_is_given() -> None:
     git_takes = [repository._REPO.fullmatch(f"{login}/site") is not None for login in logins]
     assert [publish._LOGIN.fullmatch(login) is not None for login in logins] == git_takes
     assert git_takes == [True] * 4 + [False] * 7
+
+
+async def test_letters_of_the_repositorys_name_count_nowhere(
+    tmp_path: Path, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub calls it Acme/Site, also as the parent of the new fork. The config does not."""
+    desk = Desk(tmp_path, hub)
+    (desk.place.remotes / "Acme").symlink_to("acme")
+    (desk.place.remotes / "acme" / "Site.git").symlink_to("site.git")
+    hub.state["repo"] = "Acme/Site"
+    real = hub._handle
+
+    def _handle(args: list[str], stdin: bytes | None) -> Any:
+        return real([one.replace("repos/acme/site/", "repos/Acme/Site/") for one in args], stdin)
+
+    monkeypatch.setattr(hub, "_handle", _handle)
+    await desk.open()
+    for text, files in ((MORE, {"src/a.py": "A = 1\n"}), (MORE, {"src/b.py": "B = 1\n"})):
+        await desk.ask(text, files=files)
+        await desk.approve()
+        await desk.settle()
+        assert await desk.where() == DONE
+    assert len(_pulls(desk)) == 1 and len(desk.hub.state["forks"]) == 1
 
 
 async def test_a_repository_with_a_new_name_is_not_written_to(desk: Desk) -> None:

@@ -446,6 +446,12 @@ export const TICKET_WORDS: Record<string, TicketWord> = {
     do: 'webGithub.doAsk',
     next: 'webGithub.nextPublicUnknown',
   },
+  change_pull_unusable: {
+    why: 'webGithub.whyPullUnusable',
+    failed: true,
+    do: 'webGithub.doStartOver',
+    next: 'webGithub.nextPullUnusable',
+  },
   publish_branch_moved: {
     why: 'webGithub.whyBranchMoved',
     failed: true,

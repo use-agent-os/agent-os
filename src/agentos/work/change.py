@@ -152,6 +152,8 @@ NOT_AS_APPROVED: Final = "publish_not_as_approved"
 #: The pull request of the ticket was closed or merged. Every version of a ticket belongs
 #: to the one it has, so this ends a publication, and a run before it pays for a turn.
 PULL_CLOSED: Final = "publish_pull_closed"
+#: That pull request belongs to another account, or its fork is gone: no push reaches it.
+PULL_UNUSABLE: Final = "change_pull_unusable"
 #: GitHub did not say what of the ticket is public, and the next version builds on that.
 PUBLIC_UNKNOWN: Final = "change_public_unknown"
 #: On a version alone, never on its ticket: its run was cut off or put back, and the
@@ -185,6 +187,7 @@ FAILURES: Final[frozenset[str]] = frozenset(
         NOT_CONFINED,
         PUBLIC_UNKNOWN,
         PULL_CLOSED,
+        PULL_UNUSABLE,
     }
 )
 #: Why an approved change could not be published. It is ready again after that.

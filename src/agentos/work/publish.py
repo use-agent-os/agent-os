@@ -42,6 +42,7 @@ from agentos.work.change import (
     NOT_AS_APPROVED,
     PUBLISHED,
     PULL_CLOSED,
+    PULL_UNUSABLE,
     REPOSITORY_CHANGED,
     approval_digest,
     with_pull_link,
@@ -273,7 +274,9 @@ class Publisher:
         change, account = await self._again(ticket_id, attempt)
         pull = await self._known_pull(change, account, fork)  # nothing is pushed for a closed one
         if fork.commit != change["commit_sha"]:
-            if pull is not None and change["pull_number"] is None:
+            # At this very commit it is this version's own, and the branch is shown late.
+            theirs = pull is not None and pull.commit != change["commit_sha"]
+            if theirs and change["pull_number"] is None:
                 # Opened for an earlier version, and this one was approved without its name.
                 raise _RefusedError(NOT_AS_APPROVED, "other_pull_request")
             await self._push(change, fork)
@@ -477,9 +480,10 @@ class Publisher:
         pull request it goes into. A process that died between a write and its note, or
         gave up on one that worked, left either unknown: without an answer this fails.
 
-        The answer is a reason when the pull request is closed or merged: no version of the
-        ticket can be published then, so none starts. Where GitHub does not say, one starts
-        all the same, and its publication asks again.
+        The answer is a reason when the pull request is closed or merged, belongs to another
+        account or has lost its fork: no version of the ticket can be published then, so
+        none starts. Where GitHub does not say, one starts all the same, and its publication
+        asks again.
         """
         newest = await self._changes.get(ticket_id)
         known: Row | None = None
@@ -502,6 +506,8 @@ class Publisher:
         except (gh.GitHubError, AccountMismatchError) as exc:
             await self._note_limit(exc)
             return None
+        if pull.author_id != self.settings.account_id or not pull.head_repo:
+            return PULL_UNUSABLE
         return None if pull.open else PULL_CLOSED
 
     async def _look_back(self, change: Row) -> None:
@@ -519,8 +525,10 @@ class Publisher:
         if not pushed and fork.commit == change["commit_sha"]:
             await self._note_pushed(change, fork)
         if not known:
+            # At whatever commit: the branch is this ticket's alone, and somebody may have
+            # brought it up to date on GitHub.
             for pull in await self._github.pulls(account.login, change["branch"]):
-                if pull.author_id == account.id and pull.commit == change["commit_sha"]:
+                if pull.author_id == account.id and pull.branch == change["branch"]:
                     await self._note_pull(change, pull)
 
     async def _note_pull(self, change: Row, pull: gh.Pull) -> None:

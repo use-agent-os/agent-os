@@ -368,14 +368,17 @@ class _Replies:
 class _Publications:
     """The publisher's outbox: one row per version, used again when it is approved again."""
 
-    def __init__(self, outbox: DurableOutbox) -> None:
+    def __init__(self, outbox: DurableOutbox, clock: Callable[[], int]) -> None:
         self.outbox = outbox
+        self._clock = clock
 
     async def owe(self, delivery: str, ticket: Row, payload: Row, *, since_ms: int) -> bool:
         if (row := await self.outbox.get(delivery)) is not None:
             # Else it was left by the approval before this one, whose seven days are not these.
             its_own = int(row["staged_at"] or 0) >= since_ms
-            if its_own and row["state"] == PENDING:
+            # An approval that is still to come was given by a clock that was ahead. Till
+            # then any row that waits does, or it would be a new one, and due, every time.
+            if row["state"] == PENDING and (its_own or since_ms > self._clock()):
                 return True
             if its_own and row["reason"] == DELIVERY_TIMEOUT_REASON:
                 return False
@@ -543,7 +546,7 @@ class WorkService:
                 changes=self.change_store,
                 github=gh.GitHub(self._outside_pauses(runner), self.settings.repo),
                 git=self.change_runs.repository,
-                outbox=_Publications(self.publications),
+                outbox=_Publications(self.publications, clock),
                 stage_reply=self.engine.stage_reply,
                 hold=self.change_hold,
                 note_limit=self._note_limit,

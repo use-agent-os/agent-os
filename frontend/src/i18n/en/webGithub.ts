@@ -292,6 +292,7 @@ export const webGithub = defineNamespace('webGithub', {
   whyFetchFailed: 'The repository could not be fetched',
   whyBranchMoved: 'Publishing failed: somebody else changed its branch',
   whyPullClosed: 'The ticket’s pull request is closed or merged, so no change can go into it',
+  whyPullUnusable: 'No change can go into the ticket’s pull request any more',
   whyForkRefused: 'Publishing failed: GitHub refused the agent’s account a fork',
   whyPublishRefused: 'Publishing failed: GitHub refused it',
   whyWorkflowRefused: 'Publishing failed: the agent’s GitHub login lacks the scope workflow',
@@ -349,14 +350,16 @@ export const webGithub = defineNamespace('webGithub', {
     'Your approval of the change is void: decide again. If its commit was pushed already, it stays public in the agent’s fork.',
   nextPullClosed:
     'Approving a version does not help while it is closed. If it was only closed, open it again on GitHub, then approve the change or ask for it again. If it was merged, stop the ticket and ask again in the thread: that opens a new ticket with a pull request of its own. If its commit was pushed already, it stays public in the agent’s fork.',
+  nextPullUnusable:
+    'It belongs to another account than the config names, or its fork was deleted, so no run was started. Stop the ticket and ask again in the thread: that opens a new ticket with a pull request of its own. If the account was changed by mistake, configure the former one again and restart the gateway.',
   nextBranchMoved:
     'Every version of this ticket goes to that branch, so neither approving again nor another version helps. Stop the ticket and ask again in the thread: that opens a new ticket with a branch of its own. If its commit was pushed already, it stays public in the agent’s fork.',
   nextWorkflowRefused:
     'The commit brings a workflow file to the agent’s fork that is not there yet: one of this change, or one the repository changed since it was forked. Sign the agent’s account in again with that scope: gh auth login --scopes workflow, with GH_CONFIG_DIR set to the folder work.github.gh_config_dir names. Your approval of the change is void: decide again after that.',
   nextLoginUnusable:
-    'It takes letters, digits, hyphens and underscores, 39 at most. Nothing was sent to GitHub. Rename the account there, then approve the change again.',
+    'It takes letters, digits, hyphens and underscores, 39 at most. Rename the account on GitHub, then approve the change again.',
   nextPublicUnknown:
-    'Another version goes on from there, so no run was started. The gateway log has the reason, under work.change_failed. A new request by an allowed person in the thread starts one.',
+    'Another version goes on from there, so no run was started. The gateway log has the reason, under work.change_failed. A new request by an allowed person in the thread starts one. When GitHub asked for a pause, wait a few minutes first. If it stays like this, stop the ticket: a request after that opens a new one, which starts from what the repository has.',
   nextChangeDiscarded:
     'Nothing more of it is published. If its commit was pushed already, it stays public in the agent’s fork. A new request by an allowed person in the thread starts another run.',
   nextChangeHeld: 'It goes on by itself once changes are not held any more.',
