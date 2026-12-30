@@ -7,6 +7,11 @@ connection closes. The URL needs no ``Authorization`` header -- the grant is
 the credential -- so an ``<img>``, an ``<audio>`` or a plain link can load it,
 and the desktop no longer has to fetch with a header and hand over a blob.
 
+A grant minted for a paired device also ends with the device: it names the
+pairing it was minted under and is refused once that pairing no longer
+stands (revoked, paired again, its credential rotated, or the registry
+failed its integrity check).
+
 The route re-checks the grant and the file on every request, answers
 ``HEAD`` and a single byte range, serves ``?variant=thumbnail`` for still
 images (PNG, at most 1200 px on the longest side), and sets headers that
@@ -40,6 +45,7 @@ from starlette.types import Send
 from agentos.gateway.access import CONTROL_ONLY
 from agentos.gateway.config import GatewayConfig
 from agentos.gateway.protocol import ErrorCode, ErrorDetailCode
+from agentos.gateway.rpc.device_classes import DEVICE_VIAS
 from agentos.gateway.rpc.registry import RpcContext, RpcHandlerError, get_dispatcher
 
 log = structlog.get_logger(__name__)
@@ -74,6 +80,9 @@ class DownloadGrant:
     expires_at: float
     name: str = ""
     mime: str = ""
+    #: The device pairing the grant rides on (``devices.standing_pairing``);
+    #: ``None`` when no device's proof is behind the connection.
+    pairing: tuple[str, int, str] | None = None
 
     @property
     def path(self) -> str:
@@ -111,6 +120,7 @@ class DownloadGrantRegistry:
         *,
         name: str = "",
         mime: str = "",
+        pairing: tuple[str, int, str] | None = None,
     ) -> DownloadGrant:
         now = self._clock()
         grant = DownloadGrant(
@@ -122,6 +132,7 @@ class DownloadGrantRegistry:
             expires_at=now + self._ttl,
             name=name,
             mime=mime,
+            pairing=pairing,
         )
         with self._lock:
             self._sweep_locked(now)
@@ -184,6 +195,40 @@ _registry = DownloadGrantRegistry()
 
 def get_download_grants() -> DownloadGrantRegistry:
     return _registry
+
+
+def pairing_for_grant(ctx: RpcContext) -> tuple[str, int, str] | None:
+    """The device pairing a grant minted for *ctx* ends with; ``None`` for no device.
+
+    The same line ``websocket.settle_devices`` draws: a connection that only
+    *also* named a device (the desktop app's spawn secret, an agent binding)
+    stands on its own proof, and so do its grants. Raises when the device
+    does not stand.
+    """
+    access = ctx.access
+    if access.device_id is None and access.operator_via not in DEVICE_VIAS:
+        return None
+    if access.operator_via == "desktop" or access.agent is not None:
+        return None
+    from agentos.gateway.devices import get_device_registry
+
+    pairing = get_device_registry().standing_pairing(access.device_id)
+    if pairing is None:
+        raise RpcHandlerError("device.revoked", "This device is no longer paired.")
+    return pairing
+
+
+def _device_stands(grant: DownloadGrant) -> bool:
+    """Whether the pairing *grant* was minted under still stands, asked now."""
+    if grant.pairing is None:
+        return True
+    from agentos.gateway.devices import get_device_registry
+
+    try:
+        return get_device_registry().standing_pairing(grant.pairing[0]) == grant.pairing
+    except Exception:  # noqa: BLE001 - a device whose standing cannot be read does not stand
+        log.warning("gateway.download_device_standing_unread", exc_info=True)
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -252,7 +297,15 @@ async def _handle_artifacts_download(params: dict | None, ctx: RpcContext) -> di
             raise _integrity_error(exc) from exc
         except ArtifactNotFoundError as exc:
             raise RpcHandlerError(ErrorCode.NOT_FOUND, "artifact not found") from exc
-        grant = grants.mint(conn_id, "artifact", ref.id, session_key, name=ref.name, mime=ref.mime)
+        grant = grants.mint(
+            conn_id,
+            "artifact",
+            ref.id,
+            session_key,
+            name=ref.name,
+            mime=ref.mime,
+            pairing=pairing_for_grant(ctx),
+        )
         size = ref.size
     else:
         try:
@@ -268,6 +321,7 @@ async def _handle_artifacts_download(params: dict | None, ctx: RpcContext) -> di
             session_key,
             name=safe_download_name(params.get("name")),
             mime=safe_media_type(params.get("mime")),
+            pairing=pairing_for_grant(ctx),
         )
         size = path.stat().st_size
     return {
@@ -378,13 +432,16 @@ def register_download_routes(
             return connection_alive(conn_id)
         from agentos.gateway.websocket import get_registry
 
-        return get_registry().get(conn_id) is not None
+        # A connection that was cut off (its device's session ended, say) stays
+        # registered until its peer answers the close; its grants do not wait.
+        conn = get_registry().get(conn_id)
+        return conn is not None and not conn._cut_off
 
     async def download_handler(request: Request) -> Response:
         conn_id = str(request.path_params.get("conn_id", ""))
         ticket = str(request.path_params.get("ticket", ""))
         grant = grants.lookup(conn_id, ticket)
-        if grant is None or not _alive(conn_id):
+        if grant is None or not _alive(conn_id) or not _device_stands(grant):
             return _not_found()
         if grant.kind == "workspace":
             return await _workspace_download(request, grant)
@@ -494,5 +551,6 @@ __all__ = [
     "content_disposition",
     "get_download_grants",
     "make_thumbnail",
+    "pairing_for_grant",
     "register_download_routes",
 ]
