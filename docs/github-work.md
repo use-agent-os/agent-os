@@ -299,9 +299,9 @@ On GitHub:
   yours already, publishing ends with `publish_fork_refused`.
 - **The scopes of its login.** `gh auth status` lists them, with `GH_CONFIG_DIR` set to
   the agent's folder. It needs `repo`, which `gh auth login` asks for anyway, and
-  `workflow` as soon as a workflow file is
-  among what is pushed. That happens without the agent touching one: the repository
-  changes its workflow after the fork was made, and the next push brings that along.
+  `workflow` as soon as a workflow file is among what is pushed. That happens without
+  the agent touching one: the repository changes its workflow after the fork was made,
+  and the next push brings that along.
   Publishing ends with `publish_workflow_refused` then. Sign it in with both:
 
   ```sh
