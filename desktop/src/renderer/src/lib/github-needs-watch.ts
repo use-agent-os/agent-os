@@ -5,14 +5,18 @@
  * New means: it was not in the list before, or for another reason, and the list
  * before came from the same gateway. The first list of a gateway is only noted, so
  * neither a start of the app nor a new connection announces what waited already.
+ *
+ * A hold of changes that only the owner can end is one notification, however many
+ * tickets wait for it.
  */
 import { useAttentionReads } from '@/lib/attention-reads'
 import { hasReadyChange } from '@/lib/attention-inbox'
 import { threadName } from '@/lib/github/logic'
 import { spelled } from '@/lib/github/marks'
+import { heldLabel, heldLine } from '@/lib/github/waiting'
 import { waitingText } from '@/lib/github/words'
 import type { WorkStatusResult, WorkTicket } from '@/lib/protocol/work.generated'
-import { useWaitingTickets } from '@/lib/waiting-tickets'
+import { useWaitingTickets, type HeldChanges } from '@/lib/waiting-tickets'
 import { bindWaitingTickets, loadWaitingTickets } from '@/lib/waiting-tickets-sync'
 import { sameGateway } from '~/app/gateway-cache'
 import { t } from '~/i18n'
@@ -33,16 +37,25 @@ interface Gateway {
   status: WorkStatusResult
 }
 
-/** The list as it was last read. */
-interface Known {
+/** Where something that is known was read. */
+interface Origin {
   /** The connection it was read over. */
   connection: number
-  /** The gateway that listed it; null until it said which one it is. */
+  /** The gateway that said it; null until it said which one it is. */
   gateway: Gateway | null
+}
+
+/** The list as it was last read. */
+interface Known extends Origin {
   /** Why each ticket waits, by its id. */
   reasons: ReadonlyMap<string, string>
   /** The gateway had more than it listed: the others were opened before this. */
   listedFrom: number | null
+}
+
+/** Each ticket that waited for a hold of changes, with the hold: {@link waitsOf}. */
+interface KnownHeld extends Origin {
+  waits: ReadonlySet<string>
 }
 
 /**
@@ -87,6 +100,14 @@ function noted(
     listedFrom: Math.min(...tickets.map((ticket) => ticket.createdAt)),
   }
 }
+
+/**
+ * What waits for a hold. The hold is new when nothing in it waited for the same one before:
+ * after a restart the gateway holds nothing until it has looked at its machine, and then the
+ * same tickets again.
+ */
+const waitsOf = (held: HeldChanges | null): string[] =>
+  held ? held.tickets.map((ticket) => JSON.stringify([held.reason, ticket])) : []
 
 /** The most of a ticket's title that a notification shows. */
 const TITLE_MAX = 100
@@ -142,17 +163,30 @@ function announce(tickets: readonly WorkTicket[]): void {
   })
 }
 
+/** One notification for a hold, in the app's own words alone. */
+function announceHeld(held: HeldChanges): void {
+  const { preview } = useSettings.getState().settings.notifications
+  void notify({
+    kind: 'approval',
+    title: heldLabel(held),
+    subtitle: preview ? heldLine(held) : undefined,
+    target: { type: 'github' },
+  })
+}
+
 /** Called on a hello, whose list it reads at once. Returns the disposer. */
 export function watchGitHubNeeds(rpc: NeedsRpc): () => void {
   /** Counts the hellos: what was asked before one says nothing after it. */
   let connection = 0
   let known: Known | null = null
+  let knownHeld: KnownHeld | null = null
   let identified: Promise<Gateway | null> = Promise.resolve(null)
   /** The gateway was asked which one it is, and that failed. */
   let unanswered = false
 
   const forget = () => {
     known = null
+    knownHeld = null
     useNotifyCenter.getState().dropTickets()
     dismissTicketBanners()
   }
@@ -172,24 +206,44 @@ export function watchGitHubNeeds(rpc: NeedsRpc): () => void {
     }
     useGitHubNeeds.setState({ changes: status.change.reason !== 'not_available' })
     const gateway = { url: rpc.currentUrl, status }
-    if (known && known.connection !== on && !isSame(known.gateway, gateway)) forget()
+    const before = [known, knownHeld].filter((each) => each !== null)
+    if (before.some((each) => each.connection !== on && !isSame(each.gateway, gateway))) forget()
     return gateway
   }
 
-  /** A list was read. */
-  const compare = async () => {
-    const { tickets, more } = useWaitingTickets.getState()
+  /** Where what was read just now is from; null where nothing can be told by it. */
+  const origin = async (last: () => Origin | null): Promise<Origin | null> => {
     const on = connection
     // Once for each list that is read, so a gateway that cannot say it is not pressed.
     if (unanswered) identified = identify()
     const gateway = await identified
     // Read on a connection that is over: the next one reads again.
-    if (on !== connection) return
+    if (on !== connection) return null
     // It is not known whose list that was. What waits is told once it is.
-    if (!gateway && known && known.connection !== on) return
+    const before = last()
+    if (!gateway && before && before.connection !== on) return null
+    return { connection: on, gateway }
+  }
+
+  /** A list was read. */
+  const compare = async () => {
+    const { tickets, more } = useWaitingTickets.getState()
+    const from = await origin(() => known)
+    if (!from) return
     const before = known
-    known = { connection: on, gateway, ...noted(before, tickets, more) }
+    known = { ...from, ...noted(before, tickets, more) }
     if (before) announce(tickets.filter((ticket) => isNew(before, ticket)))
+  }
+
+  /** What holds changes was read. */
+  const compareHeld = async () => {
+    const { held } = useWaitingTickets.getState()
+    const from = await origin(() => knownHeld)
+    if (!from) return
+    const before = knownHeld
+    const waits = waitsOf(held)
+    knownHeld = { ...from, waits: new Set([...(before?.waits ?? []), ...waits]) }
+    if (before && held && !waits.some((wait) => before.waits.has(wait))) announceHeld(held)
   }
 
   const connected = () => {
@@ -200,8 +254,9 @@ export function watchGitHubNeeds(rpc: NeedsRpc): () => void {
 
   const offs = [
     rpc.on('_hello', connected),
-    useAttentionReads.subscribe(({ github }, { github: before }) => {
-      if (github !== before && github && !github.failed) void compare()
+    useAttentionReads.subscribe(({ github, held }, before) => {
+      if (github !== before.github && github && !github.failed) void compare()
+      if (held !== before.held && held && !held.failed) void compareHeld()
     }),
     bindWaitingTickets(rpc, () => offersGitHub(rpc)),
   ]

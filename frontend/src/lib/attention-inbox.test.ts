@@ -90,6 +90,21 @@ describe('GitHub tickets that need the owner', () => {
     expect(items[2]).toMatchObject({ kind: 'github', createdAt: 100, sessions: [] })
   })
 
+  it('come after a hold of changes that waits for the owner: one item, whatever waits', () => {
+    const held = { reason: 'git_not_found', tickets: ['t8', 't9'] }
+    const items = buildAttentionItems({
+      approvals: [],
+      questions: [question('s')],
+      issues: [],
+      tickets: [waits(1, 100, true)],
+      held,
+    })
+    expect(items.map((item) => item.kind)).toEqual(['question', 'github', 'github'])
+    expect(items[1]).toMatchObject({ id: 'github:held:git_not_found', held, createdAt: null })
+    expect(items[2]!.id).toBe('github:t1')
+    expect(attentionCount(items)).toBe(3)
+  })
+
   it('are none where nobody reads them, as on the desktop', () => {
     expect(buildAttentionItems({ approvals: [], questions: [], issues: [] })).toEqual([])
   })

@@ -10,6 +10,7 @@ import type {
   WorkTicketsResult,
 } from '@/lib/protocol/work.generated'
 import type { WsRpcClient } from '@/lib/ws-rpc'
+import { ownerHold, readHeld } from './hold'
 import { changedParts, errorCode, statusDelay, type Part, type Stage } from './logic'
 import { readAgain, readOlder, type Page, type Reading } from './window'
 
@@ -128,6 +129,29 @@ export function useTickets(stage: Stage, size: number, enabled = true) {
     }),
     enabled,
   )
+}
+
+/**
+ * What waits for a hold of changes that only the owner can end. Null while there is none.
+ * Read apart from the lists on the page, which the filter leaves out and which have an end.
+ */
+export function useHeldChanges(status: WorkStatusResult | undefined) {
+  const rpc = useRpc()
+  const reason = ownerHold(status)
+  const query = useQuery({
+    ...GATEWAY_QUERY,
+    queryKey: [...WORK_KEYS.tickets, 'held', status?.repo ?? '', reason],
+    queryFn: async ({ signal }) => {
+      await rpc.waitForConnection()
+      signal.throwIfAborted()
+      return readHeld(rpc, status!)
+    },
+    enabled: !!reason,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    retry,
+  })
+  return reason ? query : null
 }
 
 /** Decided comments, the newest first; one ticket's when it is named. */

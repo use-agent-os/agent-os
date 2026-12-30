@@ -212,6 +212,8 @@ export const webGithub = defineNamespace('webGithub', {
 
   // Needs you
   needsTitle: 'Needs you',
+  heldWaits_one: 'A requested change waits for your setup',
+  heldWaits_other: '{count} requested changes wait for your setup',
   needsClear: 'Nothing needs you',
   needsClearHint: 'No ticket is waiting for you.',
   needsNoTicket: 'No ticket needs you',
@@ -303,6 +305,7 @@ export const webGithub = defineNamespace('webGithub', {
   whyPublishNotDone: 'Publishing failed: it was not done within 7 days',
   whyChangeDiscarded: 'You discarded the change',
   whyChangeHeld: 'Changes are held, so its run waits',
+  whyHeld: 'Held: {why}',
   lastTry: 'The last try failed: {why}. It is tried again',
   whyUnknown: 'It stopped for a reason this version does not know: {word}',
   whyNone: 'The gateway gave no reason',

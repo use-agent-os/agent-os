@@ -16,7 +16,7 @@ import { useRuntimeSignals } from '@/lib/runtime-signals'
 import { RpcError } from '@/lib/ws-rpc'
 import { TooltipProvider } from '@/web/components/ui/tooltip'
 import { FakeRpc } from '@/test/fake-rpc'
-import { FakeWork, move, ticket } from '@/test/web-github'
+import { FakeWork, move, status, ticket } from '@/test/web-github'
 import { NOW, resetShellState, shellRpc } from '@/test/web-shell'
 import { mandate, tradeApproval } from '@/test/web-trading'
 import { webRoutes } from '@/web/app/WebApp'
@@ -81,6 +81,10 @@ const READY = ticket(7, {
   stageReason: 'change_ready',
   change: { attempt: 1, state: 'ready' },
 })
+
+/** Ticket 9, whose change waits while changes are held. */
+const HELD = ticket(9, { stage: 'queued', stageReason: 'change_held' })
+const holds = (reason: string) => status({ change: { state: 'blocked', reason } })
 
 /** Each source: how to answer it, and one item of it with the text its row shows. */
 const SOURCES: Record<
@@ -176,10 +180,19 @@ const SOURCES: Record<
     row: /Sign in to linear/,
   },
   github: {
-    answer: (fn) => rpc.handle('work.tickets', fn),
+    answer: (fn) =>
+      rpc.handle('work.tickets', ({ stage }: { stage?: string }) =>
+        stage === 'needs_you' ? fn() : { tickets: stage === 'queued' ? [HELD] : [] },
+      ),
     empty: { tickets: [], nextCursor: null },
     one: () => ({ tickets: [READY], nextCursor: null }),
     row: /Question 7/,
+  },
+  held: {
+    answer: (fn) => rpc.handle('work.status', fn),
+    empty: status(),
+    one: () => holds('check_command_missing'),
+    row: /A requested change waits for your setup/,
   },
 }
 
@@ -313,7 +326,15 @@ describe('Home says "All clear" once every source has answered', () => {
   }, 15_000)
 
   it('counts a list the gateway does not offer, or trading being off, as answered', async () => {
-    for (const s of ['questions', 'activity', 'pairing', 'setup', 'mcp', 'github'] as const) {
+    for (const s of [
+      'questions',
+      'activity',
+      'pairing',
+      'setup',
+      'mcp',
+      'github',
+      'held',
+    ] as const) {
       SOURCES[s].answer(() => Promise.reject(refused('METHOD_NOT_FOUND')))
     }
     SOURCES.trades.answer(() => Promise.reject(refused('trading.disabled')))
@@ -324,7 +345,7 @@ describe('Home says "All clear" once every source has answered', () => {
 
   it('does not wait for lists the hello leaves out', async () => {
     rpc.methods = ['doctor.status', 'sessions.questions', 'activity.inbox']
-    for (const s of ['pairing', 'mcp', 'github'] as const) {
+    for (const s of ['pairing', 'mcp', 'github', 'held'] as const) {
       SOURCES[s].answer(() => Promise.reject(refused('METHOD_NOT_FOUND')))
     }
     open()
@@ -521,6 +542,8 @@ describe('Home when a sync module does not load', () => {
     ['setup', 'startSetupSync'],
     ['github', 'bindWaitingTickets'],
   ] as const
+  /** What the same module reads, and so has not either. */
+  const besides = (source: AttentionSource) => (source === 'github' ? (['held'] as const) : [])
 
   it.each(MODULES)(
     '%s: says it cannot confirm, and Refresh loads it',
@@ -529,7 +552,7 @@ describe('Home when a sync module does not load', () => {
       answerWith(source, SOURCES[source].one())
       open()
       await up()
-      await othersRead()
+      await othersRead(...besides(source))
       expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
       expect(screen.queryByText(CLEAR)).toBeNull()
 
@@ -550,7 +573,7 @@ describe('Home when a sync module does not load', () => {
       expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
       await drop()
       await up()
-      await othersRead()
+      await othersRead(...besides(source))
       expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
       expect(screen.queryByText(CLEAR)).toBeNull()
       await drop()
@@ -591,10 +614,9 @@ describe('Home and the GitHub tickets that need the owner', () => {
     expect(link).toHaveAttribute('href', '/github?review=t7')
     expect(screen.getByText('1 waiting')).toBeInTheDocument()
     expect(rpc.callsTo('work.tickets')).toEqual([{ stage: 'needs_you', limit: 100 }])
-    // Nothing else of GitHub work is asked for here.
-    expect(rpc.calls.map((call) => call.method).filter((m) => m.startsWith('work.'))).toEqual([
-      'work.tickets',
-    ])
+    // Nothing else of GitHub work is asked for here, but whether changes are held.
+    const asked = rpc.calls.map((call) => call.method).filter((m) => m.startsWith('work.'))
+    expect(asked.sort()).toEqual(['work.status', 'work.tickets'])
   }, 15_000)
 
   it('leads any other ticket to itself, says why it waits, and nothing about changes', async () => {
@@ -814,6 +836,38 @@ describe('Home and the GitHub tickets that need the owner', () => {
     expect(
       within(await region()).getByRole('link', { name: 'Open Inbox 4 items' }),
     ).toBeInTheDocument()
+  }, 15_000)
+
+  it('has one entry for a hold that waits for the owner, before the tickets, and lets it go', async () => {
+    const work = gateway(READY)
+    const two = [HELD, ticket(10, { stage: 'queued', stageReason: 'change_held' })]
+    const read = rpc.handlers.get('work.tickets')!
+    let queue = two
+    rpc.handle('work.tickets', (params: Record<string, unknown>) =>
+      params.stage === 'queued' ? { tickets: queue } : read(params),
+    )
+    answerWith('held', holds('check_command_missing'))
+    open()
+    await up()
+    const link = await row(/2 requested changes wait for your setup/)
+    expect(link).toHaveTextContent('GitHub · No check is set up for a change')
+    expect(link.querySelector<HTMLElement>('.status-glyph')!.dataset.state).toBe('needs_you')
+    expect(await shown()).toEqual(['/github', '/github?review=t7'])
+    expect(screen.getByText('2 waiting')).toBeInTheDocument()
+
+    // Nothing waits for it any more, though it lasts.
+    queue = []
+    work.tickets = []
+    await changed('tickets')
+    expect(await says('All clear')).toBeInTheDocument()
+    // The gateway says with "source" that changes are held for another reason.
+    queue = two
+    answerWith('held', holds('cannot_confine'))
+    await changed('source')
+    expect(await row(/This machine cannot close the check off/)).toBeInTheDocument()
+    answerWith('held', SOURCES.held.empty)
+    await changed('source')
+    expect(await says('All clear')).toBeInTheDocument()
   }, 15_000)
 
   it('shows a hostile title as one line of text with its hidden characters marked', async () => {
