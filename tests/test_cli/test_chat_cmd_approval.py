@@ -354,6 +354,17 @@ async def test_a_row_naming_no_session_is_asked_only_for_this_turns_own_call(
         assert approval_mod.OTHER_SESSIONS_APPROVAL not in out
         assert client.resolved == [] and len(asked) == 1
 
+    # The tool's own name, but no gate raised the row (a caller of the RPC wrote it).
+    for source in ("caller", "", None):
+        buffer.truncate(0)
+        buffer.seek(0)
+        client = _Client({**row, "warningSource": source})
+        await approval_mod.maybe_handle_approval(
+            payload, _FakeLive(), client.resolve_approval, session_key=mine, tool_name="env_set"
+        )
+        assert approval_mod.NOT_ANSWERABLE_HERE in buffer.getvalue()
+        assert client.resolved == [] and len(asked) == 1
+
     # A row of another session is still refused, its own tool's call or not.
     buffer.truncate(0)
     buffer.seek(0)

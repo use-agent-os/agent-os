@@ -602,22 +602,29 @@ class WorkStore:
             return await _settle(conn, ticket_id, attempt, REPLYING, ANSWERED, None, now_ms)
 
     async def resume_changes(self, repo: str, *, now_ms: int) -> bool:
-        """Changes are not held: queue the tickets where one waits behind a failed answer."""
+        """Changes are not held: queue the tickets where one waits behind a failed answer.
+
+        One that is queued already waits for its turn alone from now on, and says so.
+        """
+        held = "stage = 'queued' AND stage_reason = 'change_held' AND lower(repo) = ?1"
         waiting = (
-            "stage = 'needs_you' AND ended_at_ms IS NULL AND lower(repo) = ? "
+            "stage = 'needs_you' AND ended_at_ms IS NULL AND lower(repo) = ?1 "
             f"AND {changes.CHANGE_WAITS}"
         )
         if not await self._rows(
-            f"SELECT 1 FROM work_tickets WHERE {waiting} LIMIT 1", (repo.lower(),)
+            f"SELECT 1 FROM work_tickets WHERE ({held}) OR ({waiting}) LIMIT 1", (repo.lower(),)
         ):
             return False
         async with self._storage.transaction() as conn:
+            told = await conn.execute(
+                f"UPDATE work_tickets SET stage_reason = NULL WHERE {held}", (repo.lower(),)
+            )
             cur = await conn.execute(
                 "UPDATE work_tickets SET stage = 'queued', stage_reason = NULL, "
-                f"tries = {_unless_cut_off()}, updated_at_ms = ? WHERE {waiting}",
-                (now_ms, repo.lower()),
+                f"tries = {_unless_cut_off()}, updated_at_ms = ?2 WHERE {waiting}",
+                (repo.lower(), now_ms),
             )
-            return bool(cur.rowcount)
+            return bool(told.rowcount or cur.rowcount)
 
     # ── stop and restart ─────────────────────────────────────────────────────
 

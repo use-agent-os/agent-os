@@ -2013,14 +2013,8 @@ function describeOther(method: string, params: Row): SignTerms | null {
       }
       break
     case 'trading.bracket.fire': {
-      // No leg named: the gateway fires the one nearest to the price.
-      const leg = !given(params.leg)
-        ? 'nearest'
-        : params.leg === 'tp'
-          ? 'take-profit'
-          : params.leg === 'sl'
-            ? 'stop-loss'
-            : null
+      // No leg named: the gateway would pick one as it fires, so it refuses that signed.
+      const leg = params.leg === 'tp' ? 'take-profit' : params.leg === 'sl' ? 'stop-loss' : null
       if (!leg) return null
       used.add('leg')
       terms = {

@@ -1134,6 +1134,63 @@ async def test_a_reply_that_is_refused_beside_a_held_change_is_told_too(
     assert await gateway.where() == ("needs_you", "reply_thread_locked")
 
 
+async def test_the_log_says_once_for_each_reason_why_changes_are_held(
+    gateway: ChangeGateway,
+) -> None:
+    """What stands in the way of bubblewrap is in no other place, and it can be two things."""
+    loopback = "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted"
+    bus = "Failed to connect to user scope bus via local transport"
+    runs, stand, git = gateway.runs, gateway.stand, gateway.runs._which
+
+    async def _look_twice(*probes: bool, complaint: str = "") -> None:
+        stand.probes, stand.complaint = list(probes), complaint
+        for _ in range(2):
+            runs._checks = None  # what ten minutes do
+            await gateway.service.run_waiting()
+
+    with capture_logs() as logs:
+        await _look_twice(True)
+        await _look_twice(False, complaint=f"{loopback}\n")
+        await _look_twice(False, complaint=bus)
+        await _look_twice(True)
+        await _look_twice(False, complaint=bus)
+        runs._which = lambda _name: None
+        await _look_twice(True)
+        runs._which = git
+    told = [line for line in logs if line["event"] == "work.changes_held"]
+    assert [(line["reason"], line["said"]) for line in told] == [
+        ("cannot_confine", loopback),
+        ("cannot_confine", bus),
+        ("cannot_confine", bus),
+        ("git_not_found", ""),
+    ]
+
+
+async def test_a_second_request_waits_for_its_turn_once_the_hold_is_over(
+    gateway: ChangeGateway,
+) -> None:
+    gateway.stand.probes, gateway.runs._checks = [False], None
+    await gateway.ask()
+    await gateway.ask(number=8)
+    await gateway.service.run_waiting()
+
+    async def _stand() -> list[tuple[str, str | None]]:
+        return [(row["stage"], row["stage_reason"]) for row in await gateway.tickets()]
+
+    assert await _stand() == [("queued", "change_held")] * 2
+    gateway.stand.probes, gateway.runs._checks = [True], None
+    gateway.model.script = [WRITE, SAID, WRITE, SAID]
+    during: list[Any] = []
+
+    async def _note() -> None:
+        during.append(await _stand())
+
+    gateway.hook("turn", _note)
+    await gateway.service.run_waiting()
+    assert during == [[("running", None), ("queued", None)]]
+    assert await _stand() == [("needs_you", "change_ready")] * 2
+
+
 async def test_a_look_that_fails_holds_changes_and_not_the_answers(
     gateway: ChangeGateway,
 ) -> None:
@@ -1713,15 +1770,15 @@ async def test_a_decision_wakes_the_loop_that_clears_up(gateway: ChangeGateway) 
     assert gateway.service._wake.is_set() and gateway.runs.untidy
 
 
-# ── the lock ─────────────────────────────────────────────────────────────────
+# ── a release without changes ────────────────────────────────────────────────
 
 
-async def test_with_the_lock_on_nothing_of_it_exists(
+async def test_a_release_without_changes_makes_nothing_of_a_request(
     tmp_path: Path, hub: FakeGitHub, state: Path
 ) -> None:
     """A request on record, as another release would leave it, is held and no more."""
     gateway = ChangeGateway(tmp_path, hub)
-    gateway.available = change.CHANGES_AVAILABLE
+    gateway.available = False
     await gateway.open()
     assert (gateway.service.change_runs, gateway.service.repository) == (None, None)
     await gateway.settle(recover=True)

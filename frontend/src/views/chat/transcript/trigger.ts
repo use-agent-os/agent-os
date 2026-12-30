@@ -1811,6 +1811,8 @@ interface ControlTarget {
   scope: 'trigger' | 'bracket'
   /** The digest of the proposal the card drew; the approve echoes it. */
   approvalDigest?: string | null
+  /** The leg Fire now sells: a signed request must name it. Absent while it is not known. */
+  fireLeg?: BracketLeg | null
   label: (action: TriggerAction) => string
   title: (action: TriggerAction) => string
 }
@@ -1832,6 +1834,7 @@ function actionButton(
   if (action === 'approve' && target.approvalDigest) {
     button.dataset.approvalDigest = target.approvalDigest
   }
+  if (action === 'fire' && target.fireLeg) button.dataset.fireLeg = target.fireLeg
   button.title = target.title(action)
   if (action === 'approve') button.dataset.triggerTone = 'primary'
   else if (action === 'stop' || action === 'reject') button.dataset.triggerTone = 'danger'
@@ -1912,6 +1915,7 @@ function bracketActionsRow(bracket: Bracket, compact: boolean): HTMLElement | nu
       name: bracket.name,
       scope: 'bracket',
       approvalDigest: bracket.approvalDigest,
+      fireLeg: bracketNearest(bracket),
       label: (action) => bracketActionLabel(action, bracket.kind),
       title: bracketActionTitle,
     },
@@ -3657,9 +3661,11 @@ export function createTriggerMounter(deps: TriggerMounterDeps) {
     diag('trigger.action.start', { action, scope, id })
     try {
       const digest = action === 'approve' ? button.dataset.approvalDigest : undefined
+      const leg = scope === 'bracket' && action === 'fire' ? button.dataset.fireLeg : undefined
       const raw = await actions.call(`trading.${scope}.${action}`, {
         ...(scope === 'bracket' ? { bracketId: id } : { triggerId: id }),
         ...(digest ? { approvalDigest: digest } : {}),
+        ...(leg ? { leg } : {}),
       })
       const next = normalizeTriggerPayload(raw)
       if (!next || next.kind !== (scope === 'bracket' ? 'bracket' : 'trigger')) {

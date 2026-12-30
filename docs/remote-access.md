@@ -589,8 +589,8 @@ that commit money or change who is trusted, the gateway wants the request
 itself signed by the device key: minting a pairing code, approving an order,
 approving, resuming or changing a DCA mandate, approving or resuming a trigger
 or a bracket, exporting a wallet key, approving a change of the code
-(`work.change.approve`, for a later release), and turning `[auth.devices] mode`
-back to `off`. Unsigned, these are refused with `device.signature_required`.
+(`work.change.approve`), and turning `[auth.devices] mode` back to `off`.
+Unsigned, these are refused with `device.signature_required`.
 
 A paired browser is asked for more: every trading and wallet write, every
 change to settings, secrets, agents, skills, schedules, MCP servers and
@@ -694,7 +694,9 @@ size reads "SELL ALL of the balance", and an order that does not name what
 it is paid in says the gateway uses the chain's USDC. Tokens are named by
 address; a request that acts on an order without naming its id is not
 signed. Buy now and Fire now
-name the order by its id. For a swap:
+name the order by its id, and Fire now on a bracket also names the leg: a
+signed request without one is refused, since the gateway would pick the leg
+nearest the price at that moment. For a swap:
 the network, the address of the token sold and of the token bought, the
 wallet, the least amount that may come back (in the bought token's smallest
 unit) and the slippage limit, or, when the request names none, that the
@@ -705,7 +707,8 @@ the ones to check. Every trading request that spends from a wallet names
 it by its address, in the parameter the gateway reads: `wallets` for a
 swap (a list of addresses, each once, or `"all"`), `wallet` for everything
 else, never both (a liquidity collect or remove names the position, whose
-owner pays); and a
+owner pays, and so may a deposit into a position that exists: with no wallet
+named the sheet says that the position's owner pays); and a
 term spelled two ways (`chainId` and `chain`, `to` and `recipients`) is
 refused, so the gateway never picks a wallet or reads a value the sheet did
 not show. A liquidity

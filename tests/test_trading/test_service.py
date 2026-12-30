@@ -184,6 +184,49 @@ class TestTokensAndBalances:
         stored = service.ledger.get_token(8453, unknown)
         assert (stored["symbol"], stored["decimals"]) == ("MOG", 6)
 
+    async def test_search_reads_every_unlisted_hit_in_one_request(
+        self, service: TradingService, base_chain: FakeChain, fake_prices: FakePrices
+    ) -> None:
+        """One request for all the hits, not one after another."""
+        hits = {f"0x{'ab' * 19}{n:02x}": ("T" + str(n), f"Token {n}", n) for n in range(6, 14)}
+        base_chain.tokens.update(hits)
+        fake_prices.spot.update({("base", address): 2.0 for address in hits})
+        base_chain.calls.clear()
+
+        rows = await service.search_tokens(BASE, "ab" * 19)
+
+        assert {row["address"]: row["decimals"] for row in rows} == {
+            address: meta[2] for address, meta in hits.items()
+        }
+        assert [call["method"] for call in base_chain.calls] == ["eth_call"]
+        # The ledger keeps the answers: the same search asks the chain nothing.
+        base_chain.calls.clear()
+        await service.search_tokens(BASE, "ab" * 19)
+        assert base_chain.calls == []
+
+    async def test_search_does_not_remember_decimals_the_node_did_not_read(
+        self, service: TradingService, base_chain: FakeChain, fake_prices: FakePrices
+    ) -> None:
+        """A guessed 18 in the ledger would be trusted by every later search and trade."""
+        busy = "0x" + "cd" * 20
+        fine = "0x" + "cd" * 19 + "00"
+        base_chain.tokens[busy] = ("BUSY", "Busy Coin", 6)
+        base_chain.tokens[fine] = ("FINE", "Fine Coin", 8)
+        fake_prices.spot.update({("base", busy): 2.0, ("base", fine): 2.0})
+        base_chain.fail_metadata.add(busy)
+
+        rows = await service.search_tokens(BASE, "cd" * 19)
+
+        # Still offered, as before, and one busy read costs the other row nothing.
+        assert {row["address"] for row in rows} == {busy, fine}
+        assert service.ledger.get_token(8453, busy) is None
+        assert service.ledger.get_token(8453, fine)["decimals"] == 8
+
+        base_chain.fail_metadata.clear()
+        rows = await service.search_tokens(BASE, "cd" * 19)
+        assert {row["address"]: row["decimals"] for row in rows} == {busy: 6, fine: 8}
+        assert service.ledger.get_token(8453, busy)["decimals"] == 6
+
     async def test_an_address_from_another_chain_is_not_a_token_here(
         self, service: TradingService, base_chain: FakeChain
     ) -> None:

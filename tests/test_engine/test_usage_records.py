@@ -158,6 +158,69 @@ def test_close_writes_what_is_queued_and_drops_later_rows(tmp_path: Path) -> Non
     assert _count(db) == 1
 
 
+def _ago_ms(days: float) -> int:
+    return int((datetime.now(UTC) - timedelta(days=days)).timestamp() * 1000)
+
+
+def test_rows_past_the_retention_are_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "usage.db"
+    monkeypatch.setattr(_UsageRecordWriter, "_PRUNE_BATCH", 2)  # several transactions
+    tracker = UsageTracker(db_path=str(db), retention_days=30)
+    old = [(SESSION, "old", 1, 0, 1.0, _ago_ms(31 + n)) for n in range(5)]
+    _insert(db, *old, (SESSION, "kept", 1, 0, 1.0, _ago_ms(29)))
+
+    pruned = threading.Event()
+    writer = tracker._records
+    assert writer is not None
+    real_prune = writer._prune_if_due
+
+    def prune() -> None:
+        real_prune()
+        pruned.set()
+
+    writer._prune_if_due = prune  # type: ignore[method-assign]
+    _add(tracker)
+    assert pruned.wait(5)
+    assert _count(db) == 2  # the one still in range, and the new one
+    today = datetime.now(UTC).date()
+    usage = tracker.daily_usage(start=today - timedelta(days=60), end=today, tz=UTC)
+    assert usage is not None
+    assert usage["recordedSince"] >= _ago_ms(30)
+
+    # Not again before the interval is over.
+    _insert(db, *old)
+    pruned.clear()
+    _add(tracker)
+    assert pruned.wait(5)
+    assert _count(db) == 8
+    writer._pruned_at = None
+    pruned.clear()
+    _add(tracker)
+    assert pruned.wait(5)
+    assert _count(db) == 4
+
+
+def test_the_history_is_kept_for_good_by_default(tmp_path: Path) -> None:
+    db = tmp_path / "usage.db"
+    tracker = UsageTracker(db_path=str(db))
+    _insert(db, (SESSION, "old", 1, 0, 1.0, _ago_ms(5_000)))
+    _add(tracker)
+    assert tracker.close()
+    assert _count(db) == 2
+
+
+def test_a_failed_prune_costs_no_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = tmp_path / "usage.db"
+    monkeypatch.setattr(usage_module, "_PRUNE_USAGE_RECORDS", "DELETE FROM nowhere")
+    tracker = UsageTracker(db_path=str(db), retention_days=1)
+    _add(tracker)
+    _add(tracker)
+    tracker.close()
+    assert _count(db) == 2
+
+
 def test_no_history_without_a_db_path() -> None:
     tracker = UsageTracker()
     _add(tracker)
