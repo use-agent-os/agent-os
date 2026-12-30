@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **`agentos gateway restart` finds a gateway on another port.** Without
+  `--port` it looked at the config's port only, started a second gateway that
+  could not run and waited a minute for it. `restart`, `stop` and `status` now
+  use the port of the running gateway; `--port` still wins. A gateway from
+  `gateway start --config PATH` also keeps that config over a `restart`
+  without `--config`. If a gateway runs but does not answer where `restart`
+  looks, it says so at once.
+
 ## [2026.12.30.post1] - 2026-12-30
 
 ### Added
