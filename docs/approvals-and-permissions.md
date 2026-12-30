@@ -205,7 +205,8 @@ the command line:
     it: a command left open across lines (a quote, a heredoc, `$(`, a
     backslash continuation) is decided whole once its input closes it, and in
     a shell that may expand history (`-i`, or after `set -H` / `set -o
-    history`) input with a history designator (`!…`, a leading `^`) asks, and
+    history`) input with a history designator (`!…`, a leading `^`) asks,
+    input with a control character other than tab and newline asks, and
     in a zsh that may read its input interactively, input with a comment in it
     asks (see [Remote Access](remote-access.md));
   - a shell with a language of its own (`csh`, `tcsh`, `fish`, `nu`,

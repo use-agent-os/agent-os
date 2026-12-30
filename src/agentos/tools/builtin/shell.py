@@ -895,6 +895,11 @@ _HISTORY_ON = re.compile(
 #: line, any ``!`` but one before a blank, ``=`` or ``(`` or ending the line
 #: (``$!`` is a variable), and a change of the characters that do it.
 _HISTORY_DESIGNATOR = re.compile(r"(?m)^\^|(?<!\$)!(?![\s=(]|$)|histchars", re.IGNORECASE)
+#: Characters a terminal, or the shell's line editor, acts on instead of passing
+#: on: erase, kill line, word erase, cursor movement, a carriage return taken
+#: for Enter, an interrupt. Every C0 control character but tab and newline, and
+#: DEL. The line that runs is then not the line written.
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 #: Text that can start a zsh that reads its input interactively, where a ``#``
@@ -1010,8 +1015,10 @@ async def _input_refusal(
     yet is part of it, ``_unrun_input``), so a shell does not run unasked what
     ``exec_command`` would ask about. In a shell that may expand history
     (``_expands_history``) input with a history designator cannot be read, so
-    it asks. In a zsh that may be interactive, a ``#`` may not start a comment
-    (``_comment_rule``). Otherwise it asks like a
+    it asks. So does input with a control character other than tab and newline
+    (``_CONTROL_CHARACTER``), in any session: whether the process has a terminal
+    is not known here. In a zsh that may be interactive, a ``#`` may not start a
+    comment (``_comment_rule``). Otherwise it asks like a
     command, showing *shown* and the process; with nobody to answer it is
     refused (``_check_exec_approval``). The approval is bound to the process and
     to *kind* (``write``, ``submit`` or ``eof``, with the pending line for
@@ -1019,6 +1026,8 @@ async def _input_refusal(
     """
     mode = _permission_mode()
     action = session.action
+    if data and _CONTROL_CHARACTER.search(data) and decide(action, mode) is Verdict.ALLOW:
+        action = ActionClass.IRREVERSIBLE
     if data and decide(action, mode) is Verdict.ALLOW:
         # Until end of input, a heredoc left open waits for its delimiter.
         unfinished = kind != "eof"
@@ -1047,6 +1056,12 @@ async def _input_refusal(
                     ", with input written before it that the process has not run yet "
                     "(killing and restarting the process resets it)"
                     if session.pending
+                    else ""
+                )
+                + (
+                    ", with control characters, which a terminal may act on before the "
+                    "process reads the line"
+                    if _CONTROL_CHARACTER.search(shown)
                     else ""
                 )
             ),
