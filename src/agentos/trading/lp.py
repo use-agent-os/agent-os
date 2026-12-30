@@ -57,6 +57,7 @@ from agentos.trading.chains import (
     normalize_address,
     redact_rpc_url,
     rpc_url_for,
+    scrub_rpc_urls,
 )
 from agentos.trading.service import TradingError
 
@@ -2860,6 +2861,47 @@ def _float(value: Any) -> float | None:
         return None
 
 
+def _scrub_node_words(value: Any, url: str) -> Any:
+    if isinstance(value, str):
+        return scrub_rpc_urls(value, [url])
+    if isinstance(value, dict):
+        return {k: _scrub_node_words(v, url) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub_node_words(v, url) for v in value]
+    return value
+
+
+def _rpc_client(lib: Unilp, spec: ChainSpec, url: str, **options: Any) -> Any:
+    """The library's client for ``url``, with the URL's key out of every error it reports.
+
+    A provider's refusal may repeat the key, and the library passes the node's
+    words on as they came. They end up in a card's warnings, which are part of
+    a successful answer the gateway does not scrub, and in the log. ``_post``
+    is where every response and failure enters, so they are scrubbed there.
+    """
+    client = lib.rpc.RpcClient(dict(lib.chains.CHAINS[spec.key]), url, **options)
+    post = client._post
+
+    def scrubbed_post(payload: Any, label: str, *args: Any, **kwargs: Any) -> Any:
+        try:
+            body = post(payload, label, *args, **kwargs)
+        except lib.rpc.RpcError as exc:
+            raise lib.rpc.RpcError(label, _scrub_node_words(exc.raw, url)) from None
+        except Exception as exc:
+            text = str(exc)
+            clean = scrub_rpc_urls(text, [url])
+            if clean == text:
+                raise
+            raise RuntimeError(clean) from None
+        for entry in body if isinstance(body, list) else [body]:
+            if isinstance(entry, dict) and entry.get("error"):
+                entry["error"] = _scrub_node_words(entry["error"], url)
+        return body
+
+    client._post = scrubbed_post
+    return client
+
+
 def _engine_env(
     service: TradingService, spec: ChainSpec, loop: asyncio.AbstractEventLoop
 ) -> ChainEnv:
@@ -2867,7 +2909,7 @@ def _engine_env(
     overrides = dict(getattr(service.config, "rpc_urls", {}) or {})
     url = rpc_url_for(spec, overrides)
     try:
-        client = lib.rpc.RpcClient(dict(lib.chains.CHAINS[spec.key]), url)
+        client = _rpc_client(lib, spec, url)
     except ValueError:
         # The library's URL guard names the URL it refused, and provider keys
         # live in its path and query: speak for it with the host only.
@@ -2877,7 +2919,7 @@ def _engine_env(
             "http:// or https:// URL with a host",
         ) from None
     log_client = (
-        lib.rpc.RpcClient(dict(lib.chains.CHAINS[spec.key]), spec.rpc_url, timeout=20)
+        _rpc_client(lib, spec, spec.rpc_url, timeout=20)
         if url.rstrip("/") != spec.rpc_url.rstrip("/")
         else None
     )
