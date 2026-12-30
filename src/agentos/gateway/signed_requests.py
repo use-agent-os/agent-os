@@ -686,6 +686,13 @@ def check_unambiguous(method: str, params: dict[str, Any]) -> None:
     the signed slippage are fine: those are terms, and they are in what was
     signed.
     """
+    if method == "trading.bracket.fire" and params.get("leg") is None:
+        # The handler would fire the leg nearest the price at that moment:
+        # which side is sold would not be in what was signed.
+        raise _ambiguous(
+            'Name the leg in params.leg ("tp" or "sl") in a signed request: without it'
+            " trading.bracket.fire picks the one nearest the price when it runs."
+        )
     rule = _ADDRESS_PARAMS.get(method)
     if rule is None:
         return

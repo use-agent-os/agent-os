@@ -871,9 +871,8 @@ describe('sign-terms', () => {
       expect(lines('trading.bracket.fire', { bracketId: 'brk_1', leg: 'sl' })).toEqual([
         'Fire the stop-loss leg of the bracket brk_1 now, whatever the price is.',
       ])
-      expect(lines('trading.bracket.fire', { bracketId: 'brk_1' })).toEqual([
-        'Fire the nearest leg of the bracket brk_1 now, whatever the price is.',
-      ])
+      // Which leg is nearest is not known when it is signed: the gateway refuses it too.
+      expect(lines('trading.bracket.fire', { bracketId: 'brk_1' })).toBeNull()
       expect(lines('trading.bracket.fire', { bracketId: 'brk_1', leg: 'both' })).toBeNull()
     })
 

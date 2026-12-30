@@ -575,6 +575,8 @@ _WEB_SHAPES: tuple[tuple[str, dict[str, Any]], ...] = (
          "initiator": "manual"},
     ),
     ("trading.lp.collect", {"chainId": 8453, "tokenId": "7", "initiator": "manual"}),
+    ("trading.bracket.fire", {"bracketId": "brk_1", "leg": "tp"}),
+    ("trading.bracket.fire", {"bracketId": "brk_1", "leg": "sl"}),
     ("trading.lp.remove", {"chainId": 8453, "tokenId": "7", "pct": 50, "initiator": "manual"}),
 )  # fmt: skip
 
@@ -626,6 +628,15 @@ def test_wallets_does_not_name_the_wallet_where_it_is_not_read(method: str) -> N
         # Not even beside the address it does read.
         with pytest.raises(SignedRequestError):
             check_unambiguous(method, {"token": USDC, "wallet": WALLET, "wallets": wallets})
+
+
+def test_a_signed_bracket_fire_names_its_leg() -> None:
+    # Without one the engine fires the leg nearest the price at that moment.
+    for leg in ({}, {"leg": None}):
+        with pytest.raises(SignedRequestError) as err:
+            check_unambiguous("trading.bracket.fire", {"bracketId": "brk_1", **leg})
+        assert err.value.code == "trading.signed_params_ambiguous"
+        assert "params.leg" in str(err.value)
 
 
 def test_a_signed_unwrap_names_its_wallet() -> None:
