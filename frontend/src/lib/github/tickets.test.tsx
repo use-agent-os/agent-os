@@ -16,6 +16,7 @@ import {
   threadOf,
 } from './tickets'
 import { olderOf, rowsOf, useAllTickets } from './use-tickets'
+import { useHeldChanges } from './use-work'
 import { ticketWhy } from './words'
 
 const HERE = 'acme/site'
@@ -275,5 +276,21 @@ describe('the lists of tickets', () => {
     expect(olderOf(Object.values(result.current))).toEqual([result.current.answered])
     rerender({ all: true })
     await waitFor(() => expect(new Set(read()).size).toBe(6))
+  })
+})
+
+describe('what waits for a hold of changes', () => {
+  it('is not read to the end for a page that is gone', async () => {
+    const rpc = new FakeRpc()
+    let answer!: (value: unknown) => void
+    rpc.handle('work.tickets', () => new Promise((resolve) => (answer = resolve)))
+    const { wrapper } = providersFor(rpc)
+    const now = status({ change: { state: 'blocked', reason: 'git_not_found' } })
+    const { unmount } = renderHook(() => useHeldChanges(now), { wrapper })
+    await waitFor(() => expect(rpc.callsTo('work.tickets')).toHaveLength(1))
+    unmount()
+    answer({ tickets: [], nextCursor: '5:5' })
+    await new Promise((done) => setTimeout(done, 20))
+    expect(rpc.callsTo('work.tickets')).toHaveLength(1)
   })
 })
