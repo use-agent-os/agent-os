@@ -2401,7 +2401,9 @@ class _SlowParent:
     between. With *yields* main closes the group, and its wake turn answers
     with *wake_answer* (nothing at all when empty), unless *wake_does*
     ``delegates`` (spawns one more helper and yields, with no text; the next
-    wake answers), ``messages`` (answers with the message tool, no text), is
+    wake answers), ``messages`` (answers with the message tool to this chat,
+    no text), ``messages_elsewhere`` (the same, to another chat),
+    ``messages_alias`` (the same, under the channel's other name), is
     ``silent`` (``NO_REPLY``), ``yields_empty`` (yields with nothing spawned,
     no text) or ``spawns`` (one more helper it does not yield to, no text;
     its notice is the answer). A helper answers at once,
@@ -2487,15 +2489,20 @@ class _SlowParent:
                     )
                 )
                 reply = ""
-            elif self.turns.count(MAIN) == 2 and self.wake_does == "messages":
+            elif self.turns.count(MAIN) == 2 and self.wake_does.startswith("messages"):
                 # The answer goes out through the message tool; the turn's text is empty.
+                channel, target = {
+                    "messages": ("tg", CHAT),
+                    "messages_elsewhere": ("tg", "9999"),
+                    "messages_alias": ("telegram", CHAT),
+                }[self.wake_does]
                 assert run.stream_event_sink is not None
                 await run.stream_event_sink(
                     ToolResultEvent(
                         tool_use_id="m1",
                         tool_name="message",
                         result='{"ok": true}',
-                        arguments={"channel": "tg", "target": CHAT, "text": self.wake_answer},
+                        arguments={"channel": channel, "target": target, "text": self.wake_answer},
                     )
                 )
                 reply = ""
@@ -2815,7 +2822,7 @@ async def test_a_wake_turn_that_delegates_again_sends_only_the_later_answer(
     assert rig.announce_errors == []
 
 
-@pytest.mark.parametrize("wake_does", ["messages", "silent"])
+@pytest.mark.parametrize("wake_does", ["messages", "messages_alias", "silent"])
 async def test_a_wake_turn_that_answered_another_way_gets_no_notice(
     rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage, wake_does: str
 ) -> None:
@@ -2835,6 +2842,29 @@ async def test_a_wake_turn_that_answered_another_way_gets_no_notice(
     assert chat.sent == []
     (wake,) = [t for t in await rig.runtime.list(session_key=MAIN) if t.task_id != main_task]
     assert wake.status == "succeeded"
+
+
+async def test_a_wake_turn_that_messages_another_chat_tells_your_chat_in_fixed_words(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """#4162 item 8: a message-tool answer to another chat is not this chat's answer."""
+    team = _SlowParent(
+        SessionManager(storage, inject_time_prefix=False),
+        yields=True,
+        wake_does="messages_elsewhere",
+    )
+    team.go_on.set()
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
+    await _until(lambda: team.turns.count(MAIN) == 2, "the wake turn")
+    await _settled(rig)
+
+    assert chat.texts() == [WAKE_FAILED_NOTICE]
+    assert chat.sent[0].reply_to == CHAT
+    assert team.turns.count(MAIN) == 2
+    assert rig.announce_errors == []
 
 
 async def test_a_wake_turn_that_yields_to_nothing_tells_your_chat_in_fixed_words(
