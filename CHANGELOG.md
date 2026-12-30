@@ -118,6 +118,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the query or the path in the reason of a failed chain read and in the gateway
   log. The key is now removed as soon as the error arrives. A reason stored
   earlier is replaced by the chain's next sync.
+- **Trading: an RPC key no longer shows in the liquidity cards' warnings.** The
+  LP cards and the liquidity book read the chain through a client of their own.
+  When a provider's error repeated your key, it could show in the warnings of
+  `agentos trade lp positions` and of the liquidity book, and in the gateway
+  log. The key is now removed as soon as the error arrives.
 - **Desktop: the window cannot load `file://` URLs from another host.**
   Content shown in the app could name `file://<other-host>/...` in an image
   or other resource and make the OS connect to that host, which on Windows
