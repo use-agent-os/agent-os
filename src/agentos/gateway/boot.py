@@ -1000,10 +1000,14 @@ async def dispatch_task_runtime_turn(
         from agentos.gateway.acp_dispatch import acp_turn_stream
         from agentos.gateway.turn_recovery import recovery_marker
         from agentos.tools.authority import operator_root
-        from agentos.tools.builtin.acp_spawn import harness_mode_cap, harness_turn_mode
+        from agentos.tools.builtin.acp_spawn import (
+            harness_mode_cap,
+            harness_turn_mode,
+            turn_binding,
+        )
 
         # Whether this very turn is in a chain you started, from its own route:
-        # the row only says who wrote it last. A turn an agent's connection, an
+        # the row only says who spawned it. A turn an agent's connection, an
         # API request, a channel, a scheduled job or a restart queued is not.
         owner_rooted = (
             operator_root(tool_context) is not None
@@ -1021,6 +1025,8 @@ async def dispatch_task_runtime_turn(
                 turn_mode=harness_turn_mode(tool_context) if owner_rooted else None,
                 # A locked browser chat's turn: its harness asks, read per turn.
                 mode_cap=harness_mode_cap(tool_context),
+                # Whose mode bounds it and who answers its prompts: who queued it.
+                binding=turn_binding(run, tool_context, session),
             ),
             run.session_key,
             event_emitter,
