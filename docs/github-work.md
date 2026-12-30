@@ -261,6 +261,177 @@ and nothing is published. With `enabled = true` in it, `work.status` says so:
 its `change` is `blocked` with the reason `not_available`. The table is part of
 `[work]`, so changing it needs your approval and a restart like the rest.
 
+**The rest of this section is the guide for that later release.** It is here so
+that you can see what it will ask of you. None of it works yet.
+
+### What it will do
+
+Somebody on a list of yours writes a line in an issue that starts with the
+agent's name and `change:`
+
+```text
+@agentos-helper change: serve on port 8080
+```
+
+The agent writes the change in a copy of the repository, with tools for files and
+nothing that starts a program. Your own check runs on the result, closed off from
+the machine and the network. Then the ticket waits for you. Only what you approve
+is published, as a **draft pull request from the agent's own fork**. Nobody but you
+can approve, and the agent never merges.
+
+In a pull request such a line is refused (`change_in_pull_request`). Without the
+colon it is a question.
+
+### What you need
+
+On the gateway's machine: Linux, `git`, and `bubblewrap` with `systemd` in your own
+user session, which close the check off. A gateway on macOS, on Windows, in a
+container without a user session or in a system service cannot run a check. It goes
+on answering questions, and says `cannot_confine`.
+
+On GitHub:
+
+- **The agent's own account**, the one it answers with. It needs no write access to
+  your repository. It pushes to its fork, so a stranger's rights are enough.
+- **A fork.** The gateway makes it at your first approval, with the default branch
+  alone. Forking has to be allowed for the repository, and GitHub gives an account one
+  fork of all repositories that come from each other: if it has one of a relative of
+  yours already, publishing ends with `publish_fork_refused`.
+- **The scopes of its login.** `gh auth status` lists them, with `GH_CONFIG_DIR` set to
+  the agent's folder. It needs `repo`, which `gh auth login` asks for anyway, and
+  `workflow` as soon as a workflow file is
+  among what is pushed. That happens without the agent touching one: the repository
+  changes its workflow after the fork was made, and the next push brings that along.
+  Publishing ends with `publish_workflow_refused` then. Sign it in with both:
+
+  ```sh
+  GH_CONFIG_DIR=~/.config/gh/agentos-helper gh auth login --scopes workflow
+  ```
+
+- **Draft pull requests.** Not every plan of GitHub has them for private repositories.
+  Without them every publication ends with `publish_refused`, after the change was
+  written and paid for.
+
+### Set it up
+
+```toml
+[work.change]
+enabled = true
+allowed_users = [{ id = 7654321, login = "alice" }]
+check_command = ["make", "test"]
+```
+
+Everybody in `allowed_users` has to be in `[work.github] allowed_users` too: that list
+alone lets nobody ask for a change. `check_command` is required. It is a list of
+arguments and no shell line, it runs in the changed files, and it has no network. What
+it needs besides them, such as a virtual environment, goes into `check_read_paths`, and
+can be read there and not written. Everything in such a folder can be read, a `.env`
+file too. The other keys are limits: how long a run and a check may take, how many
+requests are accepted in a day, how large a change may be. All of them are in
+[Configuration](configuration.md#github-work).
+
+### What you decide
+
+The ticket is `needs_you` with `change_ready`, and **Review change** shows the files,
+how the check ended and every text for GitHub, word for word. You can
+
+- **approve** it: exactly this commit, into this repository, with these texts. If any
+  of it differs later, nothing is published and you are asked again,
+- **ask for changes** in your own words, which starts another run,
+- **discard** it.
+
+Look at the files as you would at those of a stranger. The issue, the comments and the
+repository can hold text that is meant to lead the agent, and the check runs what the
+agent wrote: a check that passed says that your command ended well, and no more.
+
+### What becomes public, and when
+
+| When | What |
+| --- | --- |
+| Before you approve | Nothing, not even the fork. An answer to a question in the thread is posted as before |
+| After you approve | The fork, one branch `agentos/issue-…` with the commit on top of your repository's own history, a draft pull request with the title of the issue, how the check ended and the agent's summary, and a comment in the issue with the link |
+| After a later request, approved again | Another commit on the same branch, and another comment. The pull request keeps its title and text |
+
+Your own words in **Ask for changes** are not posted. But the agent reads them and may
+repeat them in a text or a file, so write nothing private there. The output of the check
+is not posted either, only whether it passed. The commit names the agent's account as
+its author, and that an AI agent wrote it.
+
+### What cannot be taken back
+
+- **A commit that was pushed stays in the fork**, also after a discard or when you stop
+  the ticket. You can delete the branch or the fork on GitHub yourself, but whoever has
+  the commit's id may still find it there.
+- A stop while a publication is under way ends it at the next step. What was sent by
+  then stays, and the page says what that is as far as it is known.
+- Comments and the pull request stay until somebody deletes or closes them on GitHub.
+- A pull request can start the repository's own automation, by its rules for forks.
+- Once the pull request is closed or merged, no change of that ticket goes into it. Open
+  it again, or stop the ticket and ask again.
+
+An approved change is tried for 7 days when GitHub cannot be reached. After that you
+decide again.
+
+### What nobody has tried on the real GitHub
+
+GitHub's documentation leaves these open. The gateway takes them for granted, and this
+is what you would see if they are wrong:
+
+- **A second open pull request from the same branch is refused.** If GitHub's answer gets
+  lost and its list is late as well, the gateway counts on that. Else there would be two
+  drafts: close one.
+- **A refusal is final.** Right after a push GitHub may not know the new branch yet and
+  say no. The change is given back to you with `publish_refused`. Approve it once more.
+- **A limit says that it is one**, by its text, a `Retry-After` header or its type. One in
+  other words counts as a refusal: approve again later.
+- **The repository allows drafts**, as said above.
+
+### Old versions
+
+The lines of a version that was discarded or replaced can be read for 30 days. They go
+only once GitHub has dated a comment after that too, so a clock that is ahead deletes
+nothing. A version that was approved once is never deleted, as it may be public. Nor is
+one that the next version of an open ticket starts from. All of it lies in
+`work/repos` under the gateway's `state_dir`, a folder for each gateway. If you run
+`git gc` there yourself, old lines stay on the disk after the page has stopped showing
+them. If you delete it, tickets with a change end with `change_commit_gone`: stop them
+and ask again.
+
+### When no change is made
+
+While changes are held, a request waits (`change_held`) and goes on by itself
+afterwards. Questions are answered meanwhile, also in the same thread. `work.status`
+names the reason in `change`:
+
+| Reason | Fix |
+| --- | --- |
+| `disabled`, `not_available` | It is switched off, or not in this release |
+| `change_nobody_allowed`, `change_user_cannot_ask` | Fill in `allowed_users`, and put everybody in it into `[work.github] allowed_users` as well |
+| `check_command_missing`, `check_path_refused` | Name the check. A folder in `check_read_paths` is missing, protected, or holds your home folder or the gateway's own |
+| `change_tools_reduced` | Your tool policy takes one of the five file tools away: `read_file`, `list_dir`, `write_file`, `edit_file`, `apply_patch` |
+| `git_not_found`, `cannot_confine` | See "What you need" |
+| `repository_changed` | The config names another repository than the ticket's |
+
+| Reason on the ticket or the change | Meaning |
+| --- | --- |
+| `change_ready`, `change_discarded` | It waits for you, or you discarded it |
+| `change_not_allowed` | Whoever asked may ask questions, but not for a change |
+| `no_change`, `change_too_large` | The run changed nothing, or more than your limit or 100 files |
+| `change_has_link`, `change_has_submodule`, `change_has_repository`, `change_has_special_file`, `change_has_binary`, `change_has_lfs_pointer`, `change_has_forbidden_name`, `change_path_too_long`, `change_not_reviewable` | A part of it cannot be shown to you as text, so none of it is offered |
+| `fetch_failed`, `repository_too_large` | The repository could not be fetched, or has more than 50,000 files, 1 GiB in one version or 2 GiB of history |
+| `change_check_not_confined` | The check could not be closed off, three times |
+| `change_put_back` | The run was cut off. It starts again by itself, unless you stopped the ticket |
+| `change_commit_gone` | The commit is not in the gateway's folder any more |
+| `change_public_unknown` | GitHub did not say what of the ticket is public already |
+| `change_pull_unusable`, `publish_pull_closed` | No change can go into the ticket's pull request: it is another account's, its fork is gone, or it is closed |
+| `publish_branch_moved` | Somebody else pushed to the branch |
+| `publish_fork_refused`, `publish_refused`, `publish_workflow_refused` | GitHub refused the fork, the push or the pull request, or the login lacks `workflow` |
+| `publish_login_unusable` | The name of the agent's account cannot be used in an address |
+| `publish_not_as_approved` | It would not have been what you approved |
+| `publish_not_done` | It did not work for 7 days |
+
+The console has the next step for each of them.
+
 ## Limits
 
 - One repository, and only comments: not the text of a new issue, and not
