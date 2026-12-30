@@ -3699,7 +3699,7 @@ async def start_gateway_server(
     # Must run before build_services so the lock is held before any DB work.
     from agentos.gateway.pidlock import GatewayPidLock
 
-    _pid_lock = GatewayPidLock(_state_path(config, ""))
+    _pid_lock = GatewayPidLock(_state_path(config, ""), port=config.port)
     _pid_lock.acquire()
 
     # Now that this process owns the state dir, write our own operator secret
