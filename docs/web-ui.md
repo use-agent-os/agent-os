@@ -557,12 +557,25 @@ announced to screen readers:
   enabled OAuth MCP server that is not signed in ("Sign in to <name>"), with
   **Sign in** (`mcp.oauth.start`, which opens the provider's sign-in page and
   returns through `/mcp/oauth/callback`) and a link to Settings › MCP. It
-  leaves the inbox once the server is signed in. Each offers the actions that fit it:
+  leaves the inbox once the server is signed in. `integrity` is the gateway's
+  `trading.integrity.alert`: an order, a DCA plan, a price trigger or the list of
+  [paired devices](remote-access.md#paired-devices) did not match its seal, and the
+  gateway refused it. Each offers the actions that fit it:
   the doctor's fix steps in place (each command with a copy button), a jump
   to the right settings screen,
   **Retry connection**, and **Dismiss** (for this browser session only).
-  While the console is offline only the connection issue is listed; the
-  last doctor report is not repeated as if it were current.
+  While the console is offline only the connection issue and the integrity
+  alerts are listed; the last doctor report is not repeated as if it were current.
+
+An integrity alert says what failed and what to do, with **Open Trading** or, for
+paired devices, **Open settings**. The gateway announces an order, plan or trigger
+once and cannot be asked about it later, so that entry is kept in the browser, per
+gateway and across reloads, until you **Dismiss** it. The one about paired devices
+has no **Dismiss**: it leaves by itself once `devices.list` says the list is
+verified, and only a connection that may not read the list can dismiss it. The same
+alert again, as on a reconnect, does not add a second entry. A browser that was
+connected as a paired device is cut off by that alert, and reads the reason on the
+screen that asks it to pair.
 
 Approvals come from the same store as Settings › Approvals, which the gateway
 keeps current with `approval.requested` / `approval.resolved` events (one

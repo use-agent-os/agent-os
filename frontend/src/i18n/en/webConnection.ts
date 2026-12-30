@@ -74,6 +74,8 @@ export const webConnection = defineNamespace('webConnection', {
   devicePairSubmit: 'Create passkey and pair',
   devicePairing: 'Waiting for the passkey…',
   devicePaired: 'Paired. Sign in with the passkey you just made to open the console.',
+  deviceListAltered:
+    'The gateway stopped accepting paired devices because its list of them was changed outside the gateway. Once it is reset on the gateway’s machine (“agentos devices reset”), pair this browser again.',
   deviceSessionNotSent:
     'The gateway accepted the passkey, but this browser did not send the device session with the connection. Open the console at the gateway’s own https address (not through another site or an embedded view), allow its cookies, and sign in again.',
   deviceErrUnsupported:

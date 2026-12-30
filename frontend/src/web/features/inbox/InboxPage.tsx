@@ -38,6 +38,7 @@ import { controlPath } from '@/lib/control-base'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
 import { ticketLabel, ticketLine, ticketPath } from '@/lib/github/waiting'
 import { waitingGlyph } from '@/lib/github/words'
+import { dismissIssue } from '@/lib/integrity-alerts'
 import { loadMcpSignIn, startMcpSignIn } from '@/lib/mcp-sign-in'
 import type { PairingRequest } from '@/lib/pairing-requests'
 import { loadPairingRequests, resolvePairingRequest } from '@/lib/pairing-sync'
@@ -753,7 +754,6 @@ function IssueItem({
   const rpc = useRpc()
   const navigate = useNavigate()
   const retry = useRuntimeSignals((s) => s.retry)
-  const dismiss = useDismissedIssues((s) => s.dismiss)
   const [stepsOpen, setStepsOpen] = useState(false)
   const [signingIn, setSigningIn] = useState(false)
 
@@ -791,8 +791,11 @@ function IssueItem({
         if (path) void navigate(path)
         return
       }
+      case 'open_trading':
+        void navigate('/trading')
+        return
       case 'dismiss':
-        dismiss(issue.id)
+        dismissIssue(issue)
         return
       default:
         // restart_gateway is only offered to a host that can run it.

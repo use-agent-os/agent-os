@@ -94,9 +94,26 @@ export const shell = defineNamespace('shell', {
   issueActionFixSteps: 'Open doctor fix steps',
   issueActionSettings: 'Open settings',
   issueActionDismiss: 'Dismiss',
+  issueActionTrading: 'Open Trading',
   issueActionMcpSignIn: 'Sign in',
   issueMcpAuthTitle: 'Sign in to {name}',
   issueMcpAuthDetail: 'This MCP server needs a browser sign-in before the agent can use its tools.',
+  issueIntegrityOrderTitle: 'An order failed its integrity check',
+  issueIntegrityOrderDetail:
+    'It is not what the trading engine recorded, so AgentOS refused to sign it. Find out what can write to the trading ledger on the gateway’s machine before you trade again.',
+  issueIntegrityMandateTitle: 'A DCA plan failed its integrity check',
+  issueIntegrityMandateDetail:
+    'It is not what AgentOS recorded when you approved it, so AgentOS stopped it. Find out what can write to the trading ledger on the gateway’s machine before you set it up again.',
+  issueIntegrityTriggerTitle: 'A price trigger failed its integrity check',
+  issueIntegrityTriggerDetail:
+    'It is not what AgentOS recorded when you approved it, so AgentOS stopped it. Find out what can write to the trading ledger on the gateway’s machine before you set it up again.',
+  issueIntegrityId: 'Its id is {id}.',
+  issueIntegrityDevicesTitle: 'The list of paired devices failed its integrity check',
+  issueIntegrityDevicesDetail:
+    'It was changed outside the gateway, and no paired device is accepted until it is reset. Find out what can write to the wallets folder on the gateway’s machine, stop the gateway, run “agentos devices reset” there, then pair your devices again.',
+  issueIntegrityOtherTitle: 'Something failed the gateway’s integrity check',
+  issueIntegrityOtherDetail:
+    'The gateway refused to use it. This version of the app does not know what it was; the gateway’s log on its machine says more.',
   issueMcpNoAuthUrl: 'The server did not return a sign-in page.',
   issueRestartConfirm:
     'Restart the gateway? Running turns are interrupted and pick up again once it is back.',

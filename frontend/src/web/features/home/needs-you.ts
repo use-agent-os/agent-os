@@ -183,6 +183,8 @@ export function needsState({
 }
 
 function issuePath(issue: RuntimeIssue): string {
+  // What to do about it, and its dismissal, are in the Inbox.
+  if (issue.kind === 'integrity') return '/inbox'
   switch (issue.actions.find((a) => a.kind === 'open_settings')?.settings) {
     case 'connection':
       return '/settings/gateway'

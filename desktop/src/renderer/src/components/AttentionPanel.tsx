@@ -8,6 +8,7 @@ import { composeAskAnswer } from '@/lib/ask-questions'
 import type { AttentionItem, AttentionMember } from '@/lib/attention-inbox'
 import { refreshAttention, useAttentionReads, type AttentionRead } from '@/lib/attention-reads'
 import { gate, requireConnection, type Gate } from '@/lib/disabled-reason'
+import { dismissIssue } from '@/lib/integrity-alerts'
 import { usePendingQuestions } from '@/lib/pending-questions'
 import {
   useDismissedIssues,
@@ -614,7 +615,7 @@ function IssueRow({
   onNavigate: () => void
 }) {
   const retry = useRuntimeSignals((s) => s.retry)
-  const dismiss = useDismissedIssues((s) => s.dismiss)
+  const navigate = useNavigate()
   const restart = useGateway((s) => s.restart)
   const restarting = useGateway((s) => s.busy)
   const openSettings = useUi((s) => s.openSettings)
@@ -636,8 +637,12 @@ function IssueRow({
         onNavigate()
         openSettings(SETTINGS_FOR[action.settings ?? 'connection'])
         return
+      case 'open_trading':
+        onNavigate()
+        void navigate('/trading')
+        return
       case 'dismiss':
-        dismiss(issue.id)
+        dismissIssue(issue)
     }
   }
 
