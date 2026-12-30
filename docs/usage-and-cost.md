@@ -55,36 +55,25 @@ as with `usage.daily`. That includes your own terminal while an agent's shell
 command is still running (an open agent shell outranks your operator secret):
 the error says so; run `agentos cost` again once the command ends.
 
-## Group by Model
+## Group by Model or Agent
 
 ```sh
 agentos cost --by-model
+agentos cost --by-agent
 ```
 
-Use this when Pilot Router is enabled and you want to see which models carried
-the recent workload.
-
-## Group by Day or Agent
-
-```sh
-agentos cost --daily
-agentos cost --by-agent --start-date 2026-12-01 --end-date 2026-12-31
-agentos cost --daily --tz Europe/Berlin
-```
-
-Both cover a date range (the last 7 days by default) with days cut in this
-machine's time zone, and print the sums described in
-[Usage per Day](#usage-per-day). The total covers every recorded call in the
-range, whatever the number of sessions. Days before the first record are shown
-as "not recorded". See [`cli.md`](cli.md#cost-diagnostics-and-replay) for the
-options.
+Use `--by-model` when Pilot Router is enabled and you want to see which models
+carried the recent workload, and `--by-agent` to see which agent spent it. The
+two groupings cannot be combined. Grouping runs over the capped rows, so when
+the answer is truncated the grouped table says so underneath and grouped
+`--json` carries `truncated`/`limit`, exactly as `--by-model` already did.
 
 ## Use JSON Output
 
 ```sh
 agentos cost --json
 agentos cost --by-model --json
-agentos cost --daily --json
+agentos cost --by-agent --json
 ```
 
 JSON output is useful for local dashboards, regression checks, and automated
