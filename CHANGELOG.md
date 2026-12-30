@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **`cron-watchers`: be told when a number gets too low.** The new
+  `watch_threshold.py` reads one number from a JSON response and reports once
+  when it drops below a threshold and once when it is back, with an optional
+  scale for integer base units and an optional maximum age. A missing, stale or
+  invalid number fails the run and keeps the last good state. `agentos skills
+  view cron-watchers` has the arguments.
+- **The gateway says when a messaging channel changes state.** A new
+  `channel.status` event (`{name, state}`) goes to Control connections when a
+  channel starts, stops, fails, retries or recovers, so Settings › Channels in
+  the web console and the desktop app updates without waiting for its next
+  poll. Both already listened for the event; nothing sent it. See
+  [`docs/http-api.md`](docs/http-api.md).
+
 ### Fixed
 - **GitHub work: small gaps after a change of the repository.** A saved answer
   is posted as soon as its repository is configured again, not up to 30 minutes

@@ -123,6 +123,18 @@ describe('Channels', () => {
     },
   )
 
+  it('reads the list again when the gateway says a channel changed state', async () => {
+    const rpc = channelsRpc()
+    renderShell('/settings/channels', rpc)
+    const card = await screen.findByRole('article', { name: 'Channel tg' })
+    expect(within(card).getByText('running')).toBeInTheDocument()
+    rpc.handle('channels.status', {
+      channels: [{ name: 'tg', type: 'telegram', status: 'restarting', connected: false }],
+    })
+    act(() => rpc.emit('channel.status', { name: 'tg', state: 'retrying' }))
+    expect(await within(card).findByText('restarting')).toBeInTheDocument()
+  })
+
   it('shows no pairing panel for a channel the gateway does not pair', async () => {
     const rpc = shellRpc()
       .handle('channels.status', {
