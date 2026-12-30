@@ -571,6 +571,28 @@ describe('a notification', () => {
     expect(shown).toHaveLength(1)
   })
 
+  it('still comes when the connection drops again before the gateway said which one it is', async () => {
+    work.tickets = [failedRun(7)]
+    await start()
+    work.tickets.push(failedRun(8))
+    await changed()
+    await drop()
+    work.tickets.push(failedRun(9))
+    rpc.handle('work.status', () => new Promise(() => {}))
+    await hello()
+    await settled()
+    await drop()
+    await settled()
+    rpc.handle('work.status', () => structuredClone(work.status))
+    await hello()
+    await settled()
+    expect(shown.map((each) => each.target)).toEqual([
+      { type: 'github', ticket: 't8' },
+      { type: 'github', ticket: 't9' },
+    ])
+    expect(useNotifyCenter.getState().items).toHaveLength(2)
+  })
+
   it('does not come where it is not known whether the gateway is the same', async () => {
     work.tickets = [failedRun(7)]
     await start()
@@ -586,6 +608,13 @@ describe('a notification', () => {
     // On this connection the list is known now.
     work.tickets.push(failedRun(9))
     await changed()
+    expect(shown).toHaveLength(1)
+    // Two that both do not say which one they are may be two.
+    await drop()
+    work.tickets.push(failedRun(10))
+    await hello()
+    await settled()
+    expect(names()).toHaveLength(4)
     expect(shown).toHaveLength(1)
   })
 

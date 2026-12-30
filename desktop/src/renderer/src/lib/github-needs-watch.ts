@@ -126,8 +126,8 @@ function announce(tickets: readonly WorkTicket[]): void {
 
 /** Called on a hello, whose list it reads at once. Returns the disposer. */
 export function watchGitHubNeeds(rpc: NeedsRpc): () => void {
+  /** Counts what begins or ends one: what was asked before says nothing after it. */
   let connection = 0
-  let url = rpc.currentUrl
   let known: Known | null = null
 
   const forget = () => {
@@ -141,15 +141,10 @@ export function watchGitHubNeeds(rpc: NeedsRpc): () => void {
    */
   const identify = async (): Promise<string | null> => {
     const on = connection
-    let gateway: string | null = null
-    try {
-      const status = await rpc.call<WorkStatusResult>('work.status')
-      if (on !== connection) return null
-      gateway = gatewayOf(url, status)
-      useGitHubNeeds.setState({ changes: status.change.reason !== 'not_available' })
-    } catch {
-      if (on !== connection) return null
-    }
+    const status = await rpc.call<WorkStatusResult>('work.status').catch(() => null)
+    if (on !== connection) return null
+    if (status) useGitHubNeeds.setState({ changes: status.change.reason !== 'not_available' })
+    const gateway = status && gatewayOf(rpc.currentUrl, status)
     if (known && (gateway === null || known.gateway !== gateway)) forget()
     return gateway
   }
@@ -170,13 +165,15 @@ export function watchGitHubNeeds(rpc: NeedsRpc): () => void {
 
   const connected = () => {
     connection += 1
-    if (!offersGitHub(rpc) || rpc.currentUrl !== url) forget()
-    url = rpc.currentUrl
     if (offersGitHub(rpc)) identified = identify()
+    else forget()
   }
 
   const offs = [
     rpc.on('_hello', connected),
+    rpc.on('_state', (state) => {
+      if (state !== 'connected') connection += 1
+    }),
     useAttentionReads.subscribe(({ github }, { github: before }) => {
       if (github !== before && github && !github.failed) void compare()
     }),
