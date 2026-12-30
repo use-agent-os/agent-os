@@ -429,6 +429,13 @@ Details worth knowing:
 - `read_file` asks before reading a secret file under `ask` and `auto`. The
   listing and search tools have no prompt of their own, so they refuse a secret
   path there instead; under `bypass` they run.
+- For the file tools, `apply_patch`, media tools and the files attached to a
+  coding harness, a hard link to a protected file counts as that file, whatever
+  the link is called. This covers files in the fixed places (AgentOS's own
+  files, `~/.ssh`, cloud credential folders), not a link to a `.env` elsewhere,
+  a system file or the gateway's own git repositories. Up to 2,000 files are
+  looked at in each folder. `exec_command` reads the text of a command only, so
+  it does not notice a hard link.
 - An upload that carries a secret in its body or URL is refused in `ask` and
   `auto`, and runs in `bypass`.
 - `ask` means a person answers: with the sandbox off, the approval queue's
