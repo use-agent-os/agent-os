@@ -72,7 +72,9 @@ drops a program's directory (`/bin/rm`), decodes `$'…'`, expands `{a,b}` and
 `{1..3}` (up to 64 words from one word), and looks past what comes before the
 program: `VAR=x`, `env` (its `-S` text split by GNU `env`'s own rules),
 `command`, `exec`, `nohup`, `time`, `nice`, `ionice`, `timeout`, `setsid`,
-`stdbuf`, `chrt`, `taskset`, `xargs`, `busybox`, `sudo` and `doas` (the last
+`stdbuf`, `chrt`, `taskset`, `flock` (its `-c` text too), `strace`, `watch`
+(whose words are text for `sh -c`, unless `-x`), `setarch`, `prlimit`,
+`unshare`, `systemd-run`, `xargs`, `busybox`, `sudo` and `doas` (the last
 two still count as running as root), `function NAME` and `coproc`. It reads
 the commands inside `$(…)`, backticks and `<(…)`, after a `case` pattern's
 `)` (the patterns themselves are matched, never run, so
@@ -103,8 +105,9 @@ the command line:
 - **Deleting files:** `rm` with `-r`, `-f`, `--recursive` or `--force`;
   `rm`, `unlink` or `srm` as a command of its own (at the start, or after
   `;`, `&&`, `|`, `(`, a newline, `then`, `do` or one of the wrappers above);
-  `find -delete`, `xargs rm`, `-exec rm`, a deleting program `find -exec` or
-  `fd -x` runs (`find … -exec unlink {} \;`, `fd -x rm`), `shred`,
+  `find -delete`, `xargs rm`, `-exec rm`, a deleting program `find -exec`,
+  `fd -x` or `xargs` runs (`find … -exec unlink {} \;`, `fd -x rm`,
+  `xargs unlink`), `shred`,
   `rsync --delete`. One exception: an `rm` whose every target is a
   literal path naming an entry directly in `/tmp` (`/tmp/out.json`,
   `/tmp/build-123`, `/tmp/out_*.json`; not `/tmp` itself, not `/tmp/sub/x` or
@@ -224,6 +227,17 @@ the command line:
     argument instead: `-exec sh -c 'wc -l "$1"' _ {} \;`); a `find` action has
     no `;` after it (or `{} +`, for `-exec` and `-execdir`); `fd --exec=…` or
     a program joined to `-x`; or a line holds more than 16 such clauses;
+  - a word filled in at run time may itself be an action of `find` or `fd`
+    (`-delete`, `-exec`, `-x`): any in `find`'s expression that is not the value
+    of a test (`find . -type f $X`; `-name "$PAT"` is a value), a path after
+    the first with no `/` of its own (`find . $X`; for `fd`, after the pattern
+    and first path), `fd -$X`, and `"$@"` or `"${a[@]}"` anywhere among them;
+  - the program `xargs` runs is its input (`xargs -I {} {}`);
+  - a shell's first operand is filled in at run time, so it may be an option,
+    and a later `-c` has no text the line spells (`bash $X -c "$Y"`). Any later
+    text that could be a command line, or a heredoc, is read as its program
+    (`sh "$X" 'rm notes.txt'` asks as `rm` does). `bash "$SCRIPT" arg` and
+    `bash "$DIR/run.sh" 'any text'` run;
   - an interactive zsh (`zsh -i`, `-o …`, a long option) is handed a program
     with a comment in it, or an alias value with one is defined or used where
     the line itself is read so: interactive zsh may read a `#` at the start of
@@ -303,11 +317,14 @@ no pattern for or does not read into:
 - a script file: `sh x.sh` and `python3 x.py` run what is in the file, which
   is not read, even when the same line has just written it;
 - a program that runs another and is not one of the wrappers above: `make`,
-  `npx`, `parallel`, `systemd-run`, `watch '…'`, `flock -c`, `script -c`,
-  `su -c`, `ssh host '…'`, `git -c alias.x='!…'`, `git rebase -x`;
-- a word filled in at run time among `find`'s or `fd`'s own arguments, or a
-  clause's arguments, which the shell may split into an action of its own
-  (`find . $X`, or `"$X"` holding `-delete`);
+  `npx`, `parallel`, `script -c`, `su -c`, `ssh host '…'`,
+  `git -c alias.x='!…'`, `git rebase -x`, or an option of one that names a
+  second program (`strace -o '|…'`, `systemd-run -p ExecStopPost=…`);
+- a word filled in at run time that is `find`'s first path (`find $X`), `fd`'s
+  pattern or first path, the value of a test, or an argument of an `-exec`
+  clause, where an unquoted one may be split into an action of its own;
+- `find -fprint`, `-fprintf` and `-fls`, which overwrite their file as `>` does
+  (under workspace lockdown both are held to the workspace);
 - a deleting tool under another name (a copy or link of `rm`);
 - an alias defined by an earlier command or an earlier write to a running
   shell: only aliases the same command or write defines are read;

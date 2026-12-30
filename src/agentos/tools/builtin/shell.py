@@ -588,6 +588,13 @@ _TEE_PATTERN = re.compile(
     r"""(?:"([^"]+)"|'([^']+)'|([^'"\s|&;]+))"""
 )
 
+# ``find … -fprint FILE`` (``-fprint0``, ``-fprintf``, ``-fls``) truncates and writes
+# FILE as ``>`` does, so it is a write target like one. Only on a line that runs find.
+_FIND_OUTPUT_PATTERN = re.compile(
+    r"""(?<=\s)-(?:fprint[0f]?|fls)\s+(?:"([^"]+)"|'([^']+)'|([^'"\s|&;<>()]+))"""
+)
+_RUNS_FIND = re.compile(r"\b(?:g?find|bfs)\s")
+
 
 def _shell_write_targets(command: str) -> list[str]:
     # Discarding output is not a write, so a null sink or a standard stream
@@ -596,7 +603,10 @@ def _shell_write_targets(command: str) -> list[str]:
     # Which device nodes count is the protected-path scan's own list.
     scanned = _FD_DUP_PATTERN.sub(" ", command)
     targets: list[str] = []
-    for pattern in (_REDIRECTION_PATTERN, _TEE_PATTERN):
+    patterns = [_REDIRECTION_PATTERN, _TEE_PATTERN]
+    if _RUNS_FIND.search(command):
+        patterns.append(_FIND_OUTPUT_PATTERN)
+    for pattern in patterns:
         for match in pattern.finditer(scanned):
             # Exactly one of the double-quoted / single-quoted / bare groups
             # took part in the match; the other two are None.
