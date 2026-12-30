@@ -1129,6 +1129,8 @@ class _Word:
     unknown: bool = False
     #: Part of it is another command's output (``$(…)``, backticks, ``<(…)``).
     runs: bool = False
+    #: A ``$VAR``, ``$(…)`` or backtick outside quotes: the shell may split it into several words.
+    splits: bool = False
     #: An unquoted ``*``, ``?``, ``[`` or ``{``: the shell may expand it.
     globs: bool = False
     #: An unquoted ``~`` the shell may replace with a directory (``$HOME``,
@@ -1426,8 +1428,10 @@ class _Lexer:
             self.i += 1
             self._double_quoted(word, nesting, '"')
         elif ch == "$":
+            word.splits = word.splits or text[self.i + 1 : self.i + 2] not in ("'", '"')
             self._dollar(word, nesting, in_quotes=False)
         elif ch == "`":
+            word.splits = True
             self._backtick(word, nesting)
         else:
             match = _PLAIN_RUN.match(text, self.i)
@@ -1858,21 +1862,43 @@ def _value_follows(option: str, with_value: frozenset[str]) -> bool:
     return False
 
 
+def _as_sh_reads(words: list[_Word]) -> list[_Word]:
+    """*words*, joined into text for ``sh -c``, with the variables in it to be read there.
+
+    Claim: read as ``sh`` reads it, the text shows where a variable of the line
+    (``watch "ls $DIR"``) stands: as an argument it is one filled in at run
+    time, as the program it cannot be read. Its quotes are not around the
+    variable (``watch "'$X' y"``: the value is put in first), so a single quote
+    is read as a double one, in which a variable counts as filled in. Text that
+    mixes quotes or holds a backslash, or a command's output, stays unknown.
+    A value that ends the command and starts another is not noticed.
+    """
+    text = " ".join(word.text for word in words)
+    if (
+        not any(word.unknown or word.tilde for word in words)
+        or any(word.runs or word.process for word in words)
+        or "\\" in text
+        or ("'" in text and '"' in text)
+    ):
+        return words
+    return [_Word(text=text.replace("'", '"'), quoted=True)]
+
+
 def _wrapped_command(name: str, options: list[_Word], words: list[_Word]) -> list[_Word]:
     """*words*, what wrapper *name* is given after its *options*, as the command it runs.
 
     Claim: ``watch`` joins them into text for ``sh -c``, as ``eval`` does,
     unless ``-x`` is among its options; ``flock FILE -c TEXT`` runs ``sh -c
-    TEXT``; and a program ``xargs`` puts its input into (``-I {} {}``) is
-    filled in when it runs.
+    TEXT`` (both read by :func:`_as_sh_reads`); and a program ``xargs`` puts
+    its input into (``-I {} {}``) is filled in when it runs.
     """
     if not words:
         return words
     if name == "watch":
         executes = any(re.fullmatch(r"-[^nqs-]*x.*|--exec", word.text) for word in options)
-        return words if executes else [_Word(text="eval"), *words]
+        return words if executes else [_Word(text="eval"), *_as_sh_reads(words)]
     if name == "flock" and words[0].text in ("-c", "--command"):
-        return [_Word(text="sh"), *words]
+        return [_Word(text="sh"), _Word(text="-c"), *_as_sh_reads(words[1:2]), *words[2:]]
     if name == "xargs":
         for at, word in enumerate(options):
             match = _XARGS_REPLACES.fullmatch(word.text)
@@ -3134,9 +3160,11 @@ def _may_hold_an_action(name: str, args: list[_Word]) -> bool:
     ``-exec``, unless it is the value of a test that takes one
     (:data:`_FIND_WITH_VALUE`) or an argument of an ``-exec`` clause. So may a
     path after the first, or for ``fd`` an operand after its pattern and first
-    path, unless it is spelled as a path (:func:`_is_a_path`); an ``fd``
+    path, when it is outside quotes and not spelled as a path
+    (:func:`_is_a_path`), or a command's output; an ``fd``
     option that is not all there (``-$X``); and ``"$@"`` or ``"${a[@]}"``
-    anywhere. The first path (``find "$DIR"``) is taken for one.
+    anywhere. The first path (``find $DIR``) and any in quotes (``find "$A"
+    "$B"``) are taken for paths, though ``"$B"`` may hold ``-delete``.
     """
     finds = name in _FINDS
     if not finds and name not in _FDS:
@@ -3181,7 +3209,8 @@ def _may_hold_an_action(name: str, args: list[_Word]) -> bool:
             ):
                 i += 1
         else:
-            if word.unknown and operands >= (1 if finds else 2) and not _is_a_path(word):
+            later = operands >= (1 if finds else 2)
+            if later and (word.runs or (word.unknown and word.splits)) and not _is_a_path(word):
                 return True
             operands += 1
     return False

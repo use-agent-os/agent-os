@@ -230,8 +230,13 @@ the command line:
   - a word filled in at run time may itself be an action of `find` or `fd`
     (`-delete`, `-exec`, `-x`): any in `find`'s expression that is not the value
     of a test (`find . -type f $X`; `-name "$PAT"` is a value), a path after
-    the first with no `/` of its own (`find . $X`; for `fd`, after the pattern
-    and first path), `fd -$X`, and `"$@"` or `"${a[@]}"` anywhere among them;
+    the first that is outside quotes and has no `/` of its own (`find . $X`; for
+    `fd`, after the pattern and first path; `find "$A" "$B"` runs), `fd -$X`, and
+    `"$@"` or `"${a[@]}"` anywhere among them;
+  - a variable stands where the program does in the text of `watch` or `flock
+    -c` (`watch "$CMD"`, `watch "$DIR/run.sh"`), or that text holds a command's
+    output or mixes quotes with a variable. `watch "ls $DIR"` and `flock f -c
+    "cd $D && make"` run;
   - the program `xargs` runs is its input (`xargs -I {} {}`);
   - a shell's first operand is filled in at run time, so it may be an option,
     and a later `-c` has no text the line spells (`bash $X -c "$Y"`). Any later
@@ -320,9 +325,13 @@ no pattern for or does not read into:
   `npx`, `parallel`, `script -c`, `su -c`, `ssh host '…'`,
   `git -c alias.x='!…'`, `git rebase -x`, or an option of one that names a
   second program (`strace -o '|…'`, `systemd-run -p ExecStopPost=…`);
-- a word filled in at run time that is `find`'s first path (`find $X`), `fd`'s
-  pattern or first path, the value of a test, or an argument of an `-exec`
-  clause, where an unquoted one may be split into an action of its own;
+- a dangerous value already in a variable, where the variable stands as an
+  argument. In the text of `watch` or `flock -c` the value is put in before `sh`
+  reads the text, so `watch "ls $DIR"` runs a second command if `DIR` holds
+  `; …`. In `find "$A" "$B"` a value `-delete` is an action. The same goes for
+  `find`'s first path (`find $X`), `fd`'s pattern or first path, the value of a
+  test, or an argument of an `-exec` clause, where an unquoted one may be split
+  into an action of its own;
 - `find -fprint`, `-fprintf` and `-fls`, which overwrite their file as `>` does
   (under workspace lockdown both are held to the workspace);
 - a deleting tool under another name (a copy or link of `rm`);
