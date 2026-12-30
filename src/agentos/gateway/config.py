@@ -1565,8 +1565,11 @@ def _router_tier_profile_defaults(profile: str | None) -> dict:
             ),
             "c2": _tier(
                 provider="gemini",
-                model="gemini-4-argon",
-                description="Gemini strong route: 4 Argon for complex coding and reasoning.",
+                model="gemini-4-carbon",
+                description=(
+                    "Gemini strong route: 4 Carbon with medium thinking for complex "
+                    "coding and reasoning."
+                ),
                 thinking_level="medium",
             ),
             "c3": _tier(
