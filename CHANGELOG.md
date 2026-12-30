@@ -15,7 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   draft pull request. Ask for changes, or discard it. It is off until you fill in
   `[work.change]`. Only a gateway on Linux writes and checks changes. It was tested
   with a simulated GitHub: begin with a repository of your own that you can afford to
-  lose. See [`docs/github-work.md`](docs/github-work.md#changing-code).
+  lose. A table with `enabled = true` that is in your config already, where it had no
+  effect in 2026.12.30, takes effect now. See
+  [`docs/github-work.md`](docs/github-work.md#changing-code).
 
 ## [2026.12.30.post1] - 2026-12-30
 
