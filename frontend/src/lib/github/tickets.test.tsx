@@ -92,6 +92,12 @@ describe('a failed answer while changes are held', () => {
     },
   )
 
+  it('says so of a published change whose reply failed, as a later request may wait', () => {
+    const change = { attempt: 1, state: 'published' as const }
+    const published = one({ stageReason: 'reply_thread_locked', attempt: 1, change })
+    expect(nextStep(published, HERE, true)).toContain(beside)
+  })
+
   it('knows held changes from a gateway that takes none', () => {
     const change = (state: 'off' | 'blocked' | 'ready', reason: string | null) =>
       changesWait(status({ change: { state, reason } }))

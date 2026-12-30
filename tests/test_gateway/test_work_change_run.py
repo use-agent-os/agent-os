@@ -23,10 +23,7 @@ from agentos.gateway import work_change, work_wiring
 from agentos.gateway.boot import _state_path
 from agentos.gateway.work_checks import CannotConfineError, CheckRunner, read_path_allowed
 from agentos.gateway.work_store import session_key_for
-from agentos.sandbox.sensitive_paths import (
-    recursive_read_ancestor_marker,
-    sensitive_path_marker,
-)
+from agentos.sandbox.sensitive_paths import sensitive_path_in_text, sensitive_path_marker
 from agentos.work import change, repository
 from agentos.work.engine import RunSpoiledError
 from agentos.work.repository import RepositoryError, work_ref
@@ -223,7 +220,8 @@ async def test_a_state_folder_behind_a_link_works_and_stays_protected(
     # A command that takes the folder above it is caught by either name.
     named = Path(gateway.config.state_dir) / "work"
     for form in (named, named.resolve()):
-        assert recursive_read_ancestor_marker(str(form)), form
+        command = f"rm -rf {form}"
+        assert sensitive_path_in_text(command, workspace=tmp_path, cwd=tmp_path), command
 
 
 @pytest.mark.parametrize("spelled", ["~/state", "state", "{here}/state", None])
