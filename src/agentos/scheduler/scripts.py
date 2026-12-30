@@ -40,6 +40,7 @@ import structlog
 
 from agentos.paths import default_agentos_home
 from agentos.redact import redact_sensitive_text
+from agentos.safe_python import python_invocation
 
 log = structlog.get_logger(__name__)
 
@@ -203,59 +204,6 @@ def _resolve_workdir(workdir: str, fallback: Path) -> str:
     return str(expanded)
 
 
-def _read_pyvenv_cfg(venv_dir: Path) -> dict[str, str]:
-    try:
-        lines = (venv_dir / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return {}
-    parsed: dict[str, str] = {}
-    for raw in lines:
-        if "=" not in raw:
-            continue
-        key, value = raw.split("=", 1)
-        parsed[key.strip().lower()] = value.strip()
-    return parsed
-
-
-def _python_invocation(python_exe: str) -> tuple[str, dict[str, str]]:
-    """Return the Python to run scripts with, plus any env it needs.
-
-    On Windows a uv-created venv ``python.exe`` is a launcher that re-execs the
-    base interpreter, which flashes a console window even with
-    ``CREATE_NO_WINDOW``. Run the base interpreter directly instead and overlay
-    the venv paths so the script still imports what the gateway can. Everywhere
-    else the running interpreter is already the right one.
-    """
-    if sys.platform != "win32":
-        return python_exe, {}
-
-    interpreter = Path(python_exe)
-    if interpreter.name.lower() == "pythonw.exe":
-        # pythonw has no stdout to capture.
-        sibling = interpreter.with_name("python.exe")
-        if sibling.exists():
-            interpreter = sibling
-
-    venv_dir = interpreter.parent.parent
-    cfg = _read_pyvenv_cfg(venv_dir)
-    home = cfg.get("home", "")
-    site_packages = venv_dir / "Lib" / "site-packages"
-    if "uv" not in cfg or not home:
-        return str(interpreter), {}
-
-    base_python = Path(home) / "python.exe"
-    if not (base_python.exists() and site_packages.exists()):
-        return str(interpreter), {}
-
-    env_overlay = {"VIRTUAL_ENV": str(venv_dir)}
-    pythonpath = [str(site_packages)]
-    existing = os.environ.get("PYTHONPATH", "")
-    if existing:
-        pythonpath.append(existing)
-    env_overlay["PYTHONPATH"] = os.pathsep.join(pythonpath)
-    return str(base_python), env_overlay
-
-
 async def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
     """SIGTERM the script's process group, then SIGKILL what is still there.
 
@@ -303,7 +251,7 @@ def _interpreter(path: Path) -> tuple[list[str], dict[str, str], str | None]:
                 ),
             )
         return [bash, str(path)], {}, None
-    python_exe, env_overlay = _python_invocation(sys.executable)
+    python_exe, env_overlay = python_invocation(sys.executable)
     # run_job_script decodes the captured output as UTF-8, so the child must
     # encode it that way. A piped stdout otherwise uses the locale code page
     # (cp1252/cp936 on Windows): anything outside it raises UnicodeEncodeError

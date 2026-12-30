@@ -1,18 +1,19 @@
 import { ChevronDown } from 'lucide-react'
 import { useId, type ReactNode } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { formatNumber, t } from '@/i18n'
 import '@/i18n/en/webGithub'
+import { plain } from '@/lib/github/logic'
+import { nextStep, rowNote, stageOf, threadOf } from '@/lib/github/tickets'
+import { useEvents } from '@/lib/github/use-work'
+import { stageGlyph } from '@/lib/github/words'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
 import { StatusGlyph } from '@/views/activity/StatusGlyph'
 import { Button } from '@/web/components/ui/button'
 import { LoadingRegion, Skeleton } from '@/web/components/ui/states'
 import { sessionKeyToPath } from '@/web/shell/session-url'
 import { DecisionList } from './Decisions'
-import { plain, threadName } from './logic'
 import { GitHubLink, Older, ReadError, Setting, When } from './parts'
-import { useEvents } from './use-work'
-import { replyTrouble, stageGlyph, stageText, ticketWhy, type TicketNote } from './words'
 
 // Tickets as rows that open in place: the row's title is the button, the links
 // beside it stay links. An open row shows what was decided on each comment.
@@ -24,59 +25,36 @@ export interface RowContext {
   now: number
   /** The repository that is read: its threads are named by number alone. */
   repo: string | null
+  /** Requests for a change wait for now. */
+  changesWait: boolean
   open: string | null
   onToggle: (ticketId: string) => void
   onStop: (ticket: WorkTicket) => void
 }
 
-export function threadOf(ticket: WorkTicket, repo: string | null): string {
-  return threadName(plain(ticket.repo), ticket.number, repo)
-}
-
-interface RowNote extends Partial<TicketNote> {
-  why: string
-  /** What the ticket does now, said before what went wrong. */
-  stage: string | null
-}
-
-/** Why the ticket is where it is, when there is more to say than its stage. */
-function note(ticket: WorkTicket, repo: string | null): RowNote | null {
-  const { stage, stageReason } = ticket
-  const elsewhere = !!repo && ticket.repo.toLowerCase() !== repo.toLowerCase()
-  if (stage === 'needs_you') {
-    const said = { stage: null, ...ticketWhy(stageReason) }
-    // Asking again does not help there; a reply that was posted can still be looked at.
-    if (!elsewhere || stageReason === 'posted_as_other_account') return said
-    return {
-      ...said,
-      todo: t('webGithub.doNotRead'),
-      next: t('webGithub.nextNotRead'),
-      setting: 'work.github.repo',
-    }
-  }
-  // Neither runs nor posts while another repository is read. The gateway writes
-  // that down only when the ticket would have had its turn, so go by the names.
-  const waits = stage === 'queued' || stage === 'replying'
-  if (waits && elsewhere) {
-    const saved = stage === 'replying'
-    return {
-      ...ticketWhy('repository_changed'),
-      stage: saved ? t('webGithub.stageReplyWaits') : stageText(stage),
-      ...(saved ? { next: t('webGithub.nextRepositoryReply') } : {}),
-      setting: 'work.github.repo',
-    }
-  }
-  // Its repository is read again, and the ticket had no turn since.
-  if (!stageReason || (waits && stageReason === 'repository_changed')) return null
-  if (stage === 'replying') {
-    const why = replyTrouble(stageReason) ?? ''
-    return {
-      stage: stageText(stage),
-      why: t('webGithub.lastTry', { why }),
-      next: t('webGithub.nextReplying'),
-    }
-  }
-  return { stage: stageText(stage), ...ticketWhy(stageReason) }
+/** To the change of a ticket, keeping the filter and the opened ticket for the way back. */
+function ReviewLink({
+  ticket,
+  thread,
+  className,
+}: {
+  ticket: WorkTicket
+  thread: string
+  className?: string
+}) {
+  const [search] = useSearchParams()
+  const to = new URLSearchParams(search)
+  to.set('ticket', ticket.ticketId)
+  to.set('review', ticket.ticketId)
+  return (
+    <Link
+      to={{ search: `?${to}` }}
+      aria-label={t('webGithub.reviewLabel', { thread })}
+      className={className}
+    >
+      {t('webGithub.review')}
+    </Link>
+  )
 }
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
@@ -93,7 +71,8 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
   const comments = useEvents(ticket.ticketId, COMMENTS)
   const thread = threadOf(ticket, repo)
   const rows = comments.data?.rows
-  const said = note(ticket, repo)
+  const said = rowNote(ticket, repo)
+  const next = nextStep(ticket, repo, context.changesWait)
   return (
     <div
       id={id}
@@ -101,7 +80,7 @@ function Detail({ ticket, id, context }: { ticket: WorkTicket; id: string; conte
       aria-label={t('webGithub.detailLabelFor', { thread })}
       className="gh-detail"
     >
-      {said?.next ? <p className="gh-next">{said.next}</p> : null}
+      {next ? <p className="gh-next">{next}</p> : null}
       {said?.setting ? <Setting name={said.setting} /> : null}
       <h4 className="gh-label">{t('webGithub.commentsTitle')}</h4>
       {comments.isError ? (
@@ -151,7 +130,7 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
   const open = context.open === ticket.ticketId
   const thread = threadOf(ticket, repo)
   const needsYou = ticket.stage === 'needs_you'
-  const said = note(ticket, repo)
+  const said = rowNote(ticket, repo)
   const login = plain(ticket.openedBy)
   const asked = login ? t('webGithub.askedBy', { login }) : t('webGithub.askedBySomeone')
   return (
@@ -185,10 +164,15 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
               {said.todo && !open ? <strong> {said.todo}</strong> : null}
             </p>
           ) : null}
+          {ticket.change?.state === 'ready' ? (
+            <div className="gh-links mt-1.5">
+              <Button asChild size="sm" variant="outline">
+                <ReviewLink ticket={ticket} thread={thread} />
+              </Button>
+            </div>
+          ) : null}
           <div className="gh-meta">
-            {needsYou || said?.stage ? null : (
-              <span className="gh-stage">{stageText(ticket.stage)}</span>
-            )}
+            {needsYou || said?.stage ? null : <span className="gh-stage">{stageOf(ticket)}</span>}
             <span>
               <bdi>{asked}</bdi>
             </span>
@@ -199,6 +183,9 @@ export function TicketRow({ ticket, context }: { ticket: WorkTicket; context: Ro
               <GitHubLink url={ticket.replyUrl} label={t('webGithub.linkReplyLabel', { thread })}>
                 {t('webGithub.linkReply')}
               </GitHubLink>
+              {ticket.change && ticket.change.state !== 'ready' ? (
+                <ReviewLink ticket={ticket} thread={thread} className="gh-link target" />
+              ) : null}
               {/* Every run has a session of its own; before the first there is none. */}
               {ticket.sessionKey ? (
                 <Link

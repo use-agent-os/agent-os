@@ -37,6 +37,29 @@ describe('sanitizeTarget', () => {
     expect(out.type === 'trading' && out.orderId?.length).toBe(128)
   })
 
+  it('keeps a GitHub ticket, and its change only when that is what is meant', () => {
+    const ticket = 't_7f3a'
+    expect(sanitizeTarget({ type: 'github', ticket })).toEqual({ type: 'github', ticket })
+    expect(sanitizeTarget({ type: 'github', ticket, review: true, url: 'x' })).toEqual({
+      type: 'github',
+      ticket,
+      review: true,
+    })
+    expect(sanitizeTarget({ type: 'github', ticket, review: 'no' })).toEqual({
+      type: 'github',
+      ticket,
+    })
+    // Without a ticket there is no change either: the page.
+    for (const none of [undefined, '', 7, {}])
+      expect(sanitizeTarget({ type: 'github', ticket: none, review: true })).toEqual({
+        type: 'github',
+      })
+    expect(sanitizeTarget({ type: 'github', ticket: 'x'.repeat(200) })).toEqual({
+      type: 'github',
+      ticket: 'x'.repeat(128),
+    })
+  })
+
   it('still maps an unknown shape to none', () => {
     expect(sanitizeTarget({ type: 'desk' })).toEqual({ type: 'none' })
     expect(sanitizeTarget(null)).toEqual({ type: 'none' })

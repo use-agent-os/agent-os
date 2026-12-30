@@ -1213,7 +1213,13 @@ indexes. The exact memory shape depends on the configured provider and local
 embedding support.
 
 An external memory provider (`[memory.provider]`) is asked for recall before
-every turn. `[memory] recall_timeout_seconds` (default `1.5`) is a hard
+every turn of a private conversation, a scheduled job or heartbeat that runs in
+the main session included. Group and channel chats, jobs with a session of their
+own, subagents and stateless prompts get none, as with `MEMORY.md`. Each agent
+has a store of its own: one whose provider was not available when the gateway
+started has no external memory until the next start (the log says
+`memory.no_external_store`), and never uses another agent's.
+`[memory] recall_timeout_seconds` (default `1.5`) is a hard
 deadline on that recall: a slower recall does not hold the turn, which goes on
 without it and logs `memory.recall_timeout`. The late recall is not cancelled;
 it finishes in the background and its result stands in on the session's next
@@ -2237,6 +2243,26 @@ does not prove it is you cannot change it, and a file edit is held until
 `agentos config reload`. It is read at startup. Once a change is approved,
 nothing is read, run or posted until you restart the gateway. Setup steps, the reasons it may refuse to start, and what a reply can
 contain: [GitHub work](github-work.md).
+
+### Changes of the code: no effect yet
+
+`[work.change]` is for a later release. This one reads the table and refuses
+values that make no sense, and nothing else: it changes no answer, starts
+nothing and publishes nothing, whatever is in it.
+
+| Key | Default | Meaning, once it has an effect |
+| --- | --- | --- |
+| `work.change.enabled` | `false` | Allow requests for a change. Until then `work.status` answers `not_available` for `true`. |
+| `work.change.allowed_users` | `[]` | Who may ask for one, as in `work.github.allowed_users`. Everybody here has to be in that list too. |
+| `work.change.check_command` | `[]` | The command that checks a finished change, as a list of arguments. Required. |
+| `work.change.check_read_paths` | `[]` | Folders the check may read besides the change, by absolute path. |
+| `work.change.check_timeout_minutes` | `10` | Longest check, 1 to 60. |
+| `work.change.run_timeout_minutes` | `20` | Longest turn that writes a change, 5 to 60. |
+| `work.change.max_runs_per_day` | `5` | Requests accepted in any 24 hours, 1 to 100, besides `work.max_runs_per_day`. |
+| `work.change.max_diff_kb` | `256` | Largest change, 16 to 512. |
+
+The table is left out of a config the gateway writes while it has these
+defaults: the release before this one refuses a file that has it.
 
 ## Raw Config Editing
 

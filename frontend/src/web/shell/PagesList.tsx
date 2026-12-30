@@ -31,12 +31,13 @@ function usePageCounts() {
     queryFn: () => fetchSessions(rpc),
     staleTime: SESSIONS_REFRESH_MS,
   })
-  const inbox = useAttentionInbox().count
+  const { count: inbox, more } = useAttentionInbox()
   const rows = sessions.data?.rows ?? []
   return {
     sessions: sessions.data ? rows.length : null,
     running: rows.filter(sessionIsRunning).length,
     inbox,
+    more,
   }
 }
 
@@ -131,7 +132,11 @@ export function PagesList({ onNavigate }: { onNavigate?: () => void }) {
     }
     if (page.id === 'inbox' && counts.inbox > 0) {
       return {
-        said: [tPlural('webShell.attentionAnnounce', counts.inbox)],
+        said: [
+          counts.more
+            ? t('webShell.attentionAtLeast', { count: counts.inbox })
+            : tPlural('webShell.attentionAnnounce', counts.inbox),
+        ],
         trailing: (
           <span aria-hidden className="page-count" data-tone="attention">
             {counts.inbox > 99 ? '99+' : counts.inbox}

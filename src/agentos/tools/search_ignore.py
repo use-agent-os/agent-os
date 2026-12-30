@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -128,18 +128,31 @@ def _parse_gitignore(text: str, prefix: str) -> list[_Rule]:
     return rules
 
 
-def _repo_root(start: Path) -> Path | None:
+def _inside(path: Path, roots: tuple[Path, ...]) -> bool:
+    """Whether *path* is in one of *roots*; with none, everything is."""
+    return not roots or any(path.is_relative_to(root) for root in roots)
+
+
+def _repo_root(start: Path, roots: tuple[Path, ...]) -> Path | None:
     for candidate in (start, *start.parents):
+        if not _inside(candidate, roots):
+            return None
         if (candidate / ".git").exists():
             return candidate
     return None
 
 
 class IgnoreRules:
-    """The skip decision for paths under one search base."""
+    """The skip decision for paths under one search base.
 
-    def __init__(self, base: Path) -> None:
+    With *roots*, no ``.gitignore`` from outside them is read, neither one in a
+    folder above nor one a link leads to: what a search skips would show what
+    the lines of that file are.
+    """
+
+    def __init__(self, base: Path, roots: tuple[Path, ...] = ()) -> None:
         self.base = base
+        self.roots = roots
         self.root = base
         self._rules: list[_Rule] = []
         self._loaded: set[Path] = set()
@@ -148,7 +161,7 @@ class IgnoreRules:
         # that something was not searched.
         self.skipped = 0
 
-        repo = _repo_root(base)
+        repo = _repo_root(base, roots)
         if repo is not None and repo != base:
             # Ancestor rules apply -- unless they would skip the base itself,
             # in which case the caller asked for that directory by name.
@@ -183,6 +196,8 @@ class IgnoreRules:
             return
         self._loaded.add(directory)
         ignore_file = directory / _GITIGNORE
+        if not _inside(Path(os.path.realpath(ignore_file)), self.roots):
+            return
         try:
             if ignore_file.stat().st_size > _MAX_GITIGNORE_BYTES:
                 return
@@ -241,15 +256,26 @@ class IgnoreRules:
         return self.skips(path, is_dir=is_dir)
 
 
-def walk(base: Path, rules: IgnoreRules | None = None) -> Iterator[tuple[Path, bool]]:
+def walk(
+    base: Path,
+    rules: IgnoreRules | None = None,
+    *,
+    leads_out: Callable[[Path], bool] = lambda path: False,
+) -> Iterator[tuple[Path, bool]]:
     """Yield ``(path, is_dir)`` for every entry under *base*, in sorted order.
 
     With *rules*, skipped directories are pruned -- never entered -- and each
     skipped entry is counted on ``rules.skipped``; without, everything is
-    visited. Directory symlinks are yielded but not followed.
+    visited. Directory symlinks are yielded but not followed. A link
+    *leads_out* answers for is a file here whatever it leads to, so that where
+    it stands among the others says nothing about its target.
     """
     for dirpath, dirnames, filenames in os.walk(base):
         directory = Path(dirpath)
+        away = [name for name in dirnames if leads_out(directory / name)]
+        if away:
+            dirnames[:] = [name for name in dirnames if name not in away]
+            filenames += away
         if rules is not None:
             rules.load(directory)
         kept: list[str] = []

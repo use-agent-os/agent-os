@@ -723,6 +723,7 @@ export const trading = {
   'trading.card.approveAgain': 'Click again to approve and execute',
   'trading.card.rejectSend': 'Reject with note',
   'trading.card.dismiss': 'Dismiss this receipt',
+  'trading.card.makeRecurring': 'Make it recurring',
   'trading.card.reasonPlaceholder': 'Why? (the agent reads this)',
   // An order no agent asked for (no session): nobody reads the reason but the ledger.
   'trading.card.reasonPlaceholder.optional': 'Why? (optional)',
@@ -1319,6 +1320,7 @@ export const trading = {
   'trading.touchId.unavailable':
     'Touch ID is unavailable right now (closed lid?). Open the lid, or turn this off in Settings › Security',
   'trading.touchId.failed': 'Touch ID did not confirm it is you. Nothing was sent.',
+  'trading.touchId.failed.publish': 'Touch ID did not confirm it is you.',
   // Requests this Mac signs for a gateway on another machine (lib/signed-request.ts)
   'trading.sign.changed':
     'This changed on the gateway after it was shown here. Nothing was signed — look at it again.',

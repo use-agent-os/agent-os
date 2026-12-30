@@ -109,8 +109,8 @@ export function paceOf(status: WorkStatusResult, answered: boolean, now: number)
 }
 
 /** The parts `work.changed` names; every part when it has no list. */
-export type Part = 'source' | 'events' | 'tickets'
-export const PARTS: readonly Part[] = ['source', 'events', 'tickets']
+export type Part = 'source' | 'events' | 'tickets' | 'changes'
+export const PARTS: readonly Part[] = ['source', 'events', 'tickets', 'changes']
 
 export function changedParts(payload: unknown): readonly Part[] {
   const reasons = (payload as { reasons?: unknown } | null)?.reasons
@@ -147,6 +147,15 @@ export type Show = 'all' | Group
 export function showFrom(value: string | null): Show {
   return value && Object.hasOwn(GROUPS, value) ? (value as Group) : 'all'
 }
+
+// ── a button that confirms ──────────────────────────────────────────────────
+
+/**
+ * Whether a click is the second half of a double click. That never confirms anything:
+ * it was meant for the button which opened the dialog, and lands on whatever came up
+ * under the pointer. A key and a screen reader click with no count at all.
+ */
+export const isSecondClick = (event: { detail: number }) => event.detail > 1
 
 // ── errors ──────────────────────────────────────────────────────────────────
 

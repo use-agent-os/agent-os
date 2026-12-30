@@ -20,10 +20,13 @@ Design notes:
 * Output is read while the command runs and at most 1 MiB per stream is
   kept; the rest is counted, not held, the text ends with a truncation
   marker and the ``truncated_*`` flags are set on the result.
-* Wall timeouts are enforced with :func:`asyncio.wait_for`; on expiry we
-  terminate the process group so dangling grandchildren do not outlive the
-  sandbox. If SIGTERM isn't observed within a small grace window we follow
-  with SIGKILL.
+* Wall timeouts are enforced by :func:`~agentos.sandbox.procio.collect`; on
+  expiry, or when the call is cancelled, :meth:`BubblewrapBackend.stop` ends
+  bwrap and everything in its sandbox.
+* bwrap reads its options from a pipe (``--args``), and gets them once the
+  gateway has the process in hand. Until then it has started nothing, so a
+  call cancelled in between leaves nothing. Nor does the command line, which
+  every user of the machine can read, show the folders and variables in it.
 
 The backend does not assume root and never tries to privilege-up. If the
 kernel forbids user namespaces the ``bwrap`` invocation will surface a
@@ -33,15 +36,19 @@ non-zero exit which we translate into a :class:`SandboxBackendError`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import shutil
+import signal
 import sys
 import time
 from pathlib import Path
+from typing import Any, cast
 
 from agentos.sandbox.backend.base import Backend
-from agentos.sandbox.procio import collect, terminate_process_group
+from agentos.sandbox.procio import collect
+from agentos.sandbox.subreaper import children
 from agentos.sandbox.types import (
     MountSpec,
     NetworkMode,
@@ -53,9 +60,14 @@ from agentos.sandbox.types import (
 
 log = logging.getLogger(__name__)
 
+# For the names Windows does not have.
+_os, _signal = cast(Any, os), cast(Any, signal)
+
 _BWRAP_BINARY = "bwrap"
 _OUTPUT_BYTE_CAP = 1_048_576  # 1 MiB per stream
 _TERMINATE_GRACE_S = 2.0
+#: How long the gateway waits for a signal to hold bwrap. It takes microseconds.
+_HOLD_S = 0.2
 _HOST_RO_PATHS: tuple[Path, ...] = (
     Path("/usr"),
     Path("/bin"),
@@ -171,15 +183,19 @@ def _sandbox_cwd(cwd: Path, policy: SandboxPolicy) -> Path:
 
 
 def build_bwrap_argv(request: SandboxRequest, *, binary: str = _BWRAP_BINARY) -> list[str]:
-    """Return the ``bwrap`` argv for ``request``.
+    """Return the ``bwrap`` argv for ``request``: its options, ``--`` and the child argv."""
+    return [binary, *_bwrap_options(request), "--", *request.argv]
+
+
+def _bwrap_options(request: SandboxRequest) -> list[str]:
+    """The options that build the sandbox of ``request``.
 
     Factored out so unit tests can assert argv shape without running bwrap.
     Ordering matters for ``bwrap``: the flag stream describes the sandbox
-    construction step-by-step, then ``--`` separates our flags from the
-    child argv.
+    construction step-by-step.
     """
     policy = request.policy
-    argv: list[str] = [binary]
+    argv: list[str] = []
 
     # Structural flags first — these describe the process and namespace
     # posture and are safe to accumulate before any mount flags.
@@ -231,10 +247,27 @@ def build_bwrap_argv(request: SandboxRequest, *, binary: str = _BWRAP_BINARY) ->
     # mount that contains it. A cwd outside every mount is refused rather
     # than passed through -- the process must start inside what it can see.
     argv += ["--chdir", str(_sandbox_cwd(request.cwd, policy))]
-
-    argv.append("--")
-    argv.extend(request.argv)
     return argv
+
+
+def _about(pid: int) -> tuple[str, str] | None:
+    """The state of the process *pid* and when it started, ``None`` when there is none."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as file:
+            fields = file.read().rpartition(b")")[2].split()
+    except OSError:
+        return None
+    return fields[0].decode(), fields[19].decode()
+
+
+def _hold(pid: int) -> list[int]:
+    """Hold the process *pid* still, so that it starts no more, and list what it has started."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.kill(pid, _signal.SIGSTOP)
+    until = time.monotonic() + _HOLD_S
+    while (about := _about(pid)) and about[0] not in "TtZX" and time.monotonic() < until:
+        time.sleep(0.0005)
+    return children(pid)
 
 
 class BubblewrapBackend(Backend):
@@ -250,56 +283,109 @@ class BubblewrapBackend(Backend):
             return False
         return shutil.which(self._binary) is not None
 
-    async def run(self, request: SandboxRequest) -> SandboxResult:  # noqa: C901 — linear orchestration
-        if not self.available():
-            raise SandboxBackendError(
-                "bubblewrap backend unavailable: missing 'bwrap' binary on PATH"
-            )
+    async def start(
+        self, request: SandboxRequest, *, stdin: int, stdout: int, stderr: int
+    ) -> asyncio.subprocess.Process:
+        """Start ``request`` in its sandbox, for the foreground or the background.
 
-        argv = build_bwrap_argv(request, binary=self._binary)
-        # bwrap hands its own environment to the child, and ``--setenv`` only
-        # adds to it, so the gateway's environment (provider keys included)
-        # used to reach the sandboxed command. Start bwrap itself with only
-        # the allowlist. ``env=`` rather than ``--clearenv``: the flag needs
-        # bwrap 0.5 and older LTS distros ship an older bwrap; the AppArmor
-        # profile newer Ubuntu puts on /usr/bin/bwrap attaches by path, so the
-        # environment does not affect it; and this also keeps secrets out of
-        # the unsandboxed bwrap process's own environ. The binary is
-        # resolved here, against the gateway's PATH, so the lookup does not
-        # depend on the reduced environment.
-        env = _child_env(request.policy, request.env)
-        argv[0] = shutil.which(argv[0]) or argv[0]
+        :meth:`stop` ends it.
+
+        bwrap hands its own environment to the child, and ``--setenv`` only
+        adds to it, so the gateway's environment (provider keys included)
+        used to reach the sandboxed command. Start bwrap itself with only
+        the allowlist. ``env=`` rather than ``--clearenv``: the flag needs
+        bwrap 0.5 and older LTS distros ship an older bwrap; the AppArmor
+        profile newer Ubuntu puts on /usr/bin/bwrap attaches by path, so the
+        environment does not affect it; and this also keeps secrets out of
+        the unsandboxed bwrap process's own environ. The binary is
+        resolved here, against the gateway's PATH, so the lookup does not
+        depend on the reduced environment.
+        """
+        options = _bwrap_options(request)
+        if any("\0" in option for option in options):  # it would end there, and another begin
+            raise SandboxBackendError("an option of the sandbox has a NUL in it")
         log.info(
             "sandbox.bwrap_spawn: action=%s level=%s network=%s argv_len=%d",
             request.action_kind,
             request.policy.level.label,
             request.policy.network.value,
-            len(argv),
+            len(options) + len(request.argv),
         )
+        told = b"".join(os.fsencode(option) + b"\0" for option in options)
+        binary = shutil.which(self._binary) or self._binary
+        reader, writer = os.pipe()
+        try:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *(binary, "--args", str(reader), "--", *request.argv),
+                    stdin=stdin,
+                    stdout=stdout,
+                    stderr=stderr,
+                    env=_child_env(request.policy, request.env),
+                    pass_fds=(reader,),
+                    start_new_session=True,
+                )
+            except OSError as exc:
+                raise SandboxBackendError(f"bwrap launch failed: {exc}") from exc
+            finally:
+                os.close(reader)
+            # From here on whoever has the process can stop all of it.
+            with contextlib.suppress(BrokenPipeError):  # it has ended already
+                while told:
+                    told = told[os.write(writer, told) :]
+        finally:
+            os.close(writer)
+        return proc
+
+    async def stop(self, proc: asyncio.subprocess.Process) -> None:
+        """End bwrap and everything in its sandbox, however far it has come.
+
+        Everything in there ends with its first process. That one ends with
+        bwrap, but only from the moment it has asked for it, and a signal that
+        can be ignored it ignores: a command given up in its first milliseconds
+        used to go on for good. So bwrap is held still, and the first process
+        is killed before bwrap is.
+        """
+        if proc.returncode is not None:
+            return
+        # Without a pause in between, which another cancellation could end.
+        inside = [(pid, _about(pid)) for pid in _hold(proc.pid)]
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            for pid, _ in inside:
+                os.kill(pid, _signal.SIGKILL)
+        for sig in (_signal.SIGTERM, _signal.SIGCONT):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                _os.killpg(proc.pid, sig)
+        until = time.monotonic() + _TERMINATE_GRACE_S
+        while proc.returncode is None and time.monotonic() < until:
+            await asyncio.sleep(0.002)
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                _os.killpg(proc.pid, _signal.SIGKILL)
+        for pid, was in inside:
+            while (now := _about(pid)) and was and now[1] == was[1] and now[0] not in "ZX":
+                if time.monotonic() > until:
+                    log.warning("sandbox.bwrap_not_ended: pid=%d", pid)
+                    break
+                await asyncio.sleep(0.002)
+
+    async def run(self, request: SandboxRequest) -> SandboxResult:
+        if not self.available():
+            raise SandboxBackendError(
+                "bubblewrap backend unavailable: missing 'bwrap' binary on PATH"
+            )
 
         wall = request.policy.limits.wall_timeout_s
         started = time.monotonic()
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *argv,
-                stdin=asyncio.subprocess.PIPE
-                if request.stdin is not None
-                else asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=env,
-                start_new_session=True,
-            )
-        except FileNotFoundError as exc:
-            raise SandboxBackendError(f"bwrap launch failed: {exc}") from exc
-        except OSError as exc:
-            raise SandboxBackendError(f"bwrap launch failed: {exc}") from exc
-
+        pipe, nowhere = asyncio.subprocess.PIPE, asyncio.subprocess.DEVNULL
+        proc = await self.start(
+            request, stdin=nowhere if request.stdin is None else pipe, stdout=pipe, stderr=pipe
+        )
         collected = await collect(
             proc,
             timeout=wall,
-            terminate=_terminate_process_group,
-            cap=_OUTPUT_BYTE_CAP,
+            terminate=self.stop,
+            cap=request.output_cap or _OUTPUT_BYTE_CAP,
             stdin=request.stdin,
         )
         timed_out = collected.timed_out
@@ -318,13 +404,10 @@ class BubblewrapBackend(Backend):
             backend_used=self.name,
             policy_used=request.policy.summary(),
             truncated_stdout=collected.stdout.truncated,
+            stdout_bytes=bytes(collected.stdout.data) if request.output_cap else None,
             truncated_stderr=collected.stderr.truncated,
             timed_out=timed_out,
         )
-
-
-async def _terminate_process_group(proc: asyncio.subprocess.Process) -> None:
-    await terminate_process_group(proc, grace=_TERMINATE_GRACE_S)
 
 
 __all__ = ["BubblewrapBackend", "build_bwrap_argv"]

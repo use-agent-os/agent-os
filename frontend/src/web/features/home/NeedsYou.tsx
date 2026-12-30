@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { StatusGlyph } from '@/views/activity/StatusGlyph'
 import { relTimeLabel } from '@/views/sessions/logic'
 import { Card } from '@/web/components/ui/card'
+import { TicketName, TO_TICKET } from '@/web/features/github/waiting'
 import { needsRow, type NeedsList, type NeedsState } from './needs-you'
 import { staggerStyle } from './overview-ui'
 
@@ -22,6 +23,7 @@ function Row({ item, quiet }: { item: AttentionItem; quiet: boolean }) {
     <li>
       <Link
         to={row.to}
+        state={row.ticket ? TO_TICKET : undefined}
         viewTransition
         data-quiet={quiet || undefined}
         className="hm-need group/need"
@@ -31,10 +33,10 @@ function Row({ item, quiet }: { item: AttentionItem; quiet: boolean }) {
         </span>
         <span className="hm-need-text">
           <span
-            title={row.title}
+            title={row.ticket ? undefined : row.title}
             className={cn('hm-need-title', row.mono && 'font-mono tracking-tight')}
           >
-            {row.title}
+            {row.ticket ? <TicketName ticket={row.ticket} mark /> : row.title}
           </span>{' '}
           {row.meta ? <span className="hm-need-meta">{row.meta}</span> : null}
         </span>{' '}
@@ -51,12 +53,15 @@ function Group({
   id,
   title,
   count,
+  more = false,
   items,
   quiet = false,
 }: {
   id: string
   title: string
   count: number
+  /** The gateway has more than it lists. */
+  more?: boolean
   items: readonly AttentionItem[]
   quiet?: boolean
 }) {
@@ -65,7 +70,10 @@ function Group({
   return (
     <div className="hm-needs-group">
       <h3 id={id} className="hm-needs-label">
-        {title} <span className="text-text tabular-nums">{formatNumber(count)}</span>
+        {title}{' '}
+        <span className="text-text tabular-nums">
+          {more ? t('webPagesOverview.countAtLeast', { count }) : formatNumber(count)}
+        </span>
       </h3>
       <ul role="list" aria-labelledby={id}>
         {items.map((item) => (
@@ -76,14 +84,21 @@ function Group({
   )
 }
 
-function InboxLink({ total }: { total: number }) {
+function InboxLink({ total, more = false }: { total: number; more?: boolean }) {
   return (
     <Link to="/inbox" viewTransition className="hm-more target group/more">
       {t('webPagesOverview.homeNeedsOpenInbox')}{' '}
       {total > 0 ? (
         <span className="text-text-muted tabular-nums">
-          <span aria-hidden>{formatNumber(total)}</span>
-          <span className="sr-only">{tPlural('webPagesOverview.homeNeedsItems', total)}</span>
+          <span aria-hidden>
+            {formatNumber(total)}
+            {more ? '+' : null}
+          </span>
+          <span className="sr-only">
+            {more
+              ? t('webPagesOverview.homeNeedsItemsAtLeast', { count: total })
+              : tPlural('webPagesOverview.homeNeedsItems', total)}
+          </span>
         </span>
       ) : null}
       <ArrowRight aria-hidden />
@@ -213,9 +228,13 @@ function lineFor(
 }
 
 /** What the shown rows leave out: "2 more waiting · 4 to review". */
-function notShown({ review, moreWaiting, moreReview }: NeedsList): string {
+function notShown({ review, moreWaiting, moreReview }: NeedsList, more: boolean): string {
   return [
-    moreWaiting > 0 ? tPlural('webPagesOverview.homeNeedsMoreWaiting', moreWaiting) : null,
+    moreWaiting > 0
+      ? more
+        ? t('webPagesOverview.homeNeedsMoreWaitingAtLeast', { count: moreWaiting })
+        : tPlural('webPagesOverview.homeNeedsMoreWaiting', moreWaiting)
+      : null,
     moreReview > 0
       ? review.length > 0
         ? tPlural('webPagesOverview.homeNeedsMoreReview', moreReview)
@@ -230,6 +249,7 @@ export function NeedsYou({
   state,
   list,
   total,
+  more,
   findings,
   offline,
   versionMismatch,
@@ -240,6 +260,8 @@ export function NeedsYou({
   list: NeedsList
   /** What the Inbox and its badge count. */
   total: number
+  /** The gateway has more GitHub tickets than it lists: what is counted is "at least". */
+  more: boolean
   /** Doctor findings to fix, for the state that has nothing else to list. */
   findings: number
   offline: boolean
@@ -289,6 +311,7 @@ export function NeedsYou({
           id="home-needs-waiting"
           title={t('webPagesOverview.homeNeedsWaiting')}
           count={list.waitingCount}
+          more={more}
           items={list.waiting}
         />
         <Group
@@ -307,8 +330,8 @@ export function NeedsYou({
           </p>
         ) : null}
         <footer className="hm-needs-foot">
-          <p className="min-w-0 flex-1 text-text-muted">{notShown(list)}</p>
-          <InboxLink total={total} />
+          <p className="min-w-0 flex-1 text-text-muted">{notShown(list, more)}</p>
+          <InboxLink total={total} more={more} />
         </footer>
       </section>
     </Card>

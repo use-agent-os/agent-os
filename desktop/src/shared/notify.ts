@@ -22,6 +22,8 @@ export type NotifyTarget =
   | { type: 'jobs'; jobId?: string }
   | { type: 'approvals' }
   | { type: 'trading'; orderId?: string }
+  /** The GitHub page; with *ticket* that one, with *review* its change. */
+  | { type: 'github'; ticket?: string; review?: true }
   | { type: 'settings' }
   /** A fresh chat with the composer focused (the menu bar's "New chat"). */
   | { type: 'newChat' }

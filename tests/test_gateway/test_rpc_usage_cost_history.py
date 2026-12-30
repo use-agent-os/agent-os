@@ -67,6 +67,8 @@ async def test_a_date_range_with_no_rows_is_an_empty_answer(tmp_path: Path) -> N
         "totalCostUsd": 0.0,
         "source": "records",
         "recordedSince": YESTERDAY_MS,
+        "truncated": False,
+        "limit": 500,
     }
 
 
@@ -294,3 +296,102 @@ async def test_cost_prefers_billing_per_call_within_a_model_group(tmp_path: Path
     assert result["totalCostUsd"] == row["costUsd"] == 0.7
     assert row["billedCostUsd"] == 0.2
     assert row["estimatedCostUsd"] == 1.0
+
+
+async def test_the_session_totals_fallback_is_capped_too(tmp_path: Path) -> None:
+    result = await _handle_usage_cost({"limit": 1}, _ctx(_tracker(tmp_path)))
+    assert len(result["breakdown"]) == 1
+    assert result["truncated"] is True
+    assert result["source"] == "session_totals"
+
+
+def _tracker_many(tmp_path: Path, count: int) -> UsageTracker:
+    tracker = UsageTracker(db_path=str(tmp_path / "usage.db"))
+    conn = sqlite3.connect(tmp_path / "usage.db")
+    with conn:
+        conn.executemany(
+            "INSERT INTO usage_records (session_key, agent_id, model, provider, input_tokens,"
+            " output_tokens, cost_usd, created_at) VALUES (?, 'main', 'm', 'p', 10, 1, 0.5, ?)",
+            [(f"agent:main:webchat:s{index}", YESTERDAY_MS + index) for index in range(count)],
+        )
+    conn.close()
+    return tracker
+
+
+async def test_usage_cost_limit_caps_rows_but_not_the_total(tmp_path: Path) -> None:
+    tracker = _tracker_many(tmp_path, 3)
+    result = await _handle_usage_cost({"limit": 2}, _ctx(tracker))
+    # Most recent groups first; the total still covers every matching group,
+    # so capping the breakdown never silently shrinks the reported spend.
+    assert _keys(result) == ["agent:main:webchat:s2", "agent:main:webchat:s1"]
+    assert result["truncated"] is True
+    assert result["limit"] == 2
+    assert result["totalCostUsd"] == 1.5
+
+    whole = await _handle_usage_cost({"limit": 3}, _ctx(tracker))
+    assert len(whole["breakdown"]) == 3
+    assert whole["truncated"] is False
+    assert whole["totalCostUsd"] == 1.5
+
+
+async def test_usage_cost_defaults_to_a_bounded_breakdown(tmp_path: Path) -> None:
+    result = await _handle_usage_cost({}, _ctx(_tracker_many(tmp_path, 501)))
+    assert len(result["breakdown"]) == 500
+    assert result["truncated"] is True
+    assert result["limit"] == 500
+    assert result["totalCostUsd"] == 250.5
+
+
+@pytest.mark.parametrize("limit", [0, -1, 5001, "2", True, 1.5])
+async def test_usage_cost_rejects_an_invalid_limit(tmp_path: Path, limit: Any) -> None:
+    with pytest.raises(ValueError, match="params.limit"):
+        await _handle_usage_cost({"limit": limit}, _ctx(_tracker_many(tmp_path, 1)))
+
+
+def test_query_usage_page_reports_truncation_and_full_total(tmp_path: Path) -> None:
+    tracker = _tracker_many(tmp_path, 3)
+    page = tracker.query_usage_page(limit=1)
+    assert [row["sessionKey"] for row in page.rows] == ["agent:main:webchat:s2"]
+    assert page.truncated is True
+    assert page.total_cost_usd == 1.5
+    # The list-returning query keeps its shape for existing callers.
+    assert len(tracker.query_usage(limit=2)) == 2
+    assert len(tracker.query_usage()) == 3
+
+
+def test_agentos_cost_says_when_the_breakdown_is_truncated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = _cli_against(_tracker_many(tmp_path, 3), monkeypatch)
+    result = CliRunner().invoke(app, ["cost", "--limit", "2"])
+    assert result.exit_code == 0, result.output
+    assert sent == [{"limit": 2}]
+    flat = " ".join(result.output.split())
+    assert "truncated" in flat.lower()
+    assert "--limit" in flat
+    # The printed total is the full matching total, not the shown rows' sum.
+    assert "total: $1.500000" in flat
+
+
+def test_agentos_cost_by_model_json_carries_the_truncated_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cli_against(_tracker_many(tmp_path, 3), monkeypatch)
+    result = CliRunner().invoke(app, ["cost", "--by-model", "--json", "--limit", "2"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["truncated"] is True
+    assert payload["limit"] == 2
+    assert payload["totalCostUsd"] == 1.5
+
+
+def test_agentos_cost_csv_warns_off_stdout_when_truncated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cli_against(_tracker_many(tmp_path, 3), monkeypatch)
+    result = CliRunner().invoke(app, ["cost", "--csv", "--limit", "2"])
+    assert result.exit_code == 0, result.output
+    # Stdout stays parseable CSV; the truncation warning goes to stderr.
+    assert result.stdout.splitlines()[0].startswith("Session,Model,")
+    assert len(result.stdout.strip().splitlines()) == 3
+    assert "truncated" in result.stderr.lower()

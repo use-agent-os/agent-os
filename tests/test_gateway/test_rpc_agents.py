@@ -640,6 +640,37 @@ async def test_agents_rpc_create_and_update_accept_subagents() -> None:
 
 
 @pytest.mark.asyncio
+async def test_agents_rpc_clears_a_child_limit_by_leaving_it_out_of_the_block(tmp_path) -> None:
+    # What the web console's agent form sends: the whole block, less the limit.
+    from agentos.onboarding.config_store import load_config
+
+    cfg = GatewayConfig(
+        config_path=str(tmp_path / "agentos.toml"),
+        agents=[
+            {"id": "lead", "subagents": {"allow_agents": ["ops"], "max_concurrent_children": 5}}
+        ],
+    )
+    ctx = _ctx(cfg, AgentRegistry(cfg))
+
+    listed = await get_dispatcher().dispatch("r1", "agents.list", {}, ctx)
+    block = next(a for a in listed.payload["agents"] if a["id"] == "lead")["subagents"]
+    assert block.pop("max_concurrent_children") == 5
+    cleared = await get_dispatcher().dispatch(
+        "r2", "agents.update", {"id": "lead", "subagents": block}, ctx
+    )
+    assert cleared.error is None, cleared.error
+    assert "max_concurrent_children" not in cleared.payload["subagents"]
+    saved = load_config(cfg.config_path).agents[0].subagents
+    assert saved.max_concurrent_children is None
+    assert saved.allow_agents == ["ops"]
+
+    refused = await get_dispatcher().dispatch(
+        "r3", "agents.update", {"id": "lead", "subagents": {"max_concurrent_children": 0}}, ctx
+    )
+    assert refused.error is not None
+
+
+@pytest.mark.asyncio
 async def test_agents_rpc_rejects_a_malformed_subagents_block() -> None:
     cfg = GatewayConfig()
     registry = AgentRegistry(cfg, persist_changes=False)

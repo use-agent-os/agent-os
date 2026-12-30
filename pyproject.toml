@@ -1,6 +1,6 @@
 [project]
 name = "use-agent-os"
-version = "2026.12.27"
+version = "2026.12.30.post1"
 description = "Local-first agentic trading AI agent with on-device Pilot Router"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
@@ -33,7 +33,8 @@ requires-python = ">=3.12"
 # Exemptions are for >=1.0 packages only, because a blanket cap on all 36 has its
 # own cost: it makes AgentOS harder to co-install with anything else.
 #
-#   structlog, html2text  — CalVer. A cap expires by the calendar, not by a break.
+#   structlog, html2text, tzdata
+#                         — CalVer. A cap expires by the calendar, not by a break.
 #   brotli, jinja2, pyyaml, cachetools, tomli-w
 #                         — the surface we call (`safe_load`, `Template.render`,
 #                           a TTLCache, a `dumps`) has not moved in years.
@@ -64,6 +65,14 @@ dependencies = [
     "websockets>=13.0,<17.0",
     "aiosqlite>=0.20,<0.23",
     "apscheduler>=3.10,<4.0",
+    # IANA database for zoneinfo on hosts with no (or a slimmed) system tz
+    # database. Without it `usage.daily` cannot resolve the caller's zone
+    # name and falls back to a fixed UTC offset, which is an hour off across
+    # a DST change inside the range (#4163 item 4). Unconditional on purpose:
+    # the transitive copies (pandas, tzlocal) are win32/emscripten-only.
+    # CalVer, so uncapped like structlog/html2text above — a cap would block
+    # fresh tzdata releases by calendar, not by breakage.
+    "tzdata>=2024.1",
     "pyyaml>=6.0",
     "sqlite-vec>=0.1,<0.2",
     "html2text>=2024.2",

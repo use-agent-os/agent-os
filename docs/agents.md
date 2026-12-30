@@ -374,7 +374,8 @@ children), it holds a slot too, so one fewer child may run until it waits or
 ends. Nothing is written when the default lane (`agents_defaults.subagents`
 or `[subagents] max_concurrent_children`, `0` = no limit) already allows the
 whole team, and agents that existed before keep their settings: set
-`subagents.max_concurrent_children` on them yourself.
+`subagents.max_concurrent_children` on them yourself (in the web console,
+**Subagents at once** in Settings › Agents).
 
 When you ask main and main hands the job to the coordinator, the coordinator
 stays running while its specialists work. Once the last one is in, it is woken

@@ -259,10 +259,16 @@ def test_an_agent_order_the_guardrails_let_through() -> None:
     assert service._signing_authority(_row(initiator="agent")) == "agent_policy"
 
 
-def test_the_operators_own_order() -> None:
-    """A manual order signs on the operator's word; no session is recorded (#4275)."""
+@pytest.mark.parametrize("session_key", [None, "sess_1", "sess_closed"])
+def test_the_operators_own_order(session_key: str | None) -> None:
+    """Signed on who placed it, whatever session it is filed under (#4275).
+
+    The operator is proven when the order is placed; ``session_key`` is a label
+    the client sends, so a missing, closed or different one is no refusal.
+    """
     service = _service(placements={"ord_1": _placed("manual")})
-    assert service._signing_authority(_row(initiator="manual")) == "operator_session"
+    row = _row(initiator="manual", session_key=session_key)
+    assert service._signing_authority(row) == "operator_session"
 
 
 @pytest.mark.parametrize("initiator", ["", None, "system", "Agent"])

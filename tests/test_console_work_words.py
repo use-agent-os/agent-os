@@ -2,7 +2,7 @@
 
 The gateway names each state and each reason with one fixed word. The page
 turns it into a sentence with the tables in
-``frontend/src/web/features/github/words.ts``. This reads the words out of the
+``frontend/src/lib/github/words.ts``. This reads the words out of the
 gateway's source, so a word that is added there without a text here fails, and
 so does a text whose word is gone.
 """
@@ -19,28 +19,26 @@ from pathlib import Path
 
 import pytest
 
-from agentos.gateway import work_store, work_wiring
+from agentos.gateway import work_change, work_change_store, work_store, work_wiring
 from agentos.gateway.contract.methods import work as contract
+from agentos.gateway.contract.methods import work_change as change_contract
 from agentos.session_messaging.outbox import DELIVERY_TIMEOUT_REASON
-from agentos.work import engine, github, model, policy
+from agentos.work import change, engine, github, model, policy, publish, repository
 
-_WORDS_TS = (
-    Path(__file__).resolve().parents[1]
-    / "frontend"
-    / "src"
-    / "web"
-    / "features"
-    / "github"
-    / "words.ts"
-)
+_WORDS_TS = Path(__file__).resolve().parents[1] / "frontend" / "src" / "lib" / "github" / "words.ts"
+
+
+def _table_body(name: str) -> str:
+    """What stands in one table in ``words.ts``."""
+    source = _WORDS_TS.read_text(encoding="utf-8")
+    match = re.search(rf"^export const {name}\b[^=]*= \{{\n(?P<body>.*?)^\}}", source, re.M | re.S)
+    assert match, f"{name} not found in words.ts"
+    return match["body"]
 
 
 def _table(name: str) -> set[str]:
     """The keys of one table in ``words.ts``."""
-    source = _WORDS_TS.read_text(encoding="utf-8")
-    match = re.search(rf"^export const {name}\b[^=]*= \{{\n(?P<body>.*?)^\}}", source, re.M | re.S)
-    assert match, f"{name} not found in words.ts"
-    return set(re.findall(r"^  ([a-z_]+):", match["body"], re.M))
+    return set(re.findall(r"^  ([a-z_]+):", _table_body(name), re.M))
 
 
 def _nodes(source: typing.Any) -> Iterator[ast.AST]:
@@ -140,16 +138,19 @@ def read_errors() -> set[str]:
         for arg in call.args
         if isinstance(arg, ast.JoinedStr)
     }
-    return _github_errors() | {mismatch} | {text.split(":")[0] for text in failed}
+    # The same table explains why a publication is tried again (``publish._word_of``).
+    publishing = {repository.PUSH_FAILED, publish.UNEXPECTED}
+    return _github_errors() | {mismatch} | {text.split(":")[0] for text in failed} | publishing
 
 
 def ticket_reasons() -> set[str]:
     """What a ticket that needs the owner can carry as its ``stageReason``."""
     failed_runs = {
         word
-        for call in _calls(work_wiring, "RunResult")
+        for module in (work_wiring, work_change)
+        for call in _calls(module, "RunResult")
         for keyword in call.keywords
-        if keyword.arg == "failed"
+        if keyword.arg in ("failed", "lost")
         for word in _strings(keyword.value)
     }
     no_text = {word for call in _calls(engine, "fail_run") for word in _strings(call.args[2])}
@@ -176,25 +177,52 @@ def ticket_reasons() -> set[str]:
     }
     # Written by the statement itself.
     in_sql = set(re.findall(r"stage_reason = '([a-z_]+)'", inspect.getsource(work_store)))
+    # What a claim that finds nobody left to answer says.
+    unclaimed = {
+        word
+        for node in _nodes(work_store.WorkStore.claim_run)
+        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "why"
+        for word in _strings(node.value)
+    }
     # ``recover`` passes on the reason the outbox gave up for.
     expired = {DELIVERY_TIMEOUT_REASON}
-    return failed_runs | no_text | refused | given_up | dropped | interrupted | in_sql | expired
+    said = failed_runs | no_text | refused | given_up | dropped | interrupted | in_sql | expired
+    return said | unclaimed
+
+
+def every_ticket_reason() -> set[str]:
+    """With those a change brings: declared in one place, where the parts that say them look."""
+    return ticket_reasons() | change.TICKET_REASONS
 
 
 def decision_reasons() -> set[str]:
     """Why a comment that is recorded was decided as it was."""
+    noted = re.findall(r"'owner_note'", inspect.getsource(work_change_store.ChangeStore.revise))
+    assert len(noted) == 2, "the kind and the reason of the owner's own request"
     return {
         call.args[1].value
         for call in _calls(policy.decide, "Decision")
-        if isinstance(call.args[0], ast.Name)
-        and call.args[0].id != "IGNORED"
-        and isinstance(call.args[1], ast.Constant)
-    }
+        if ast.unparse(call.args[0]) != "IGNORED" and isinstance(call.args[1], ast.Constant)
+    } | {change.OWNER_NOTE}
 
 
 def decisions() -> set[str]:
-    annotation = contract.WorkEvent.model_fields["decision"].annotation
-    return set(typing.get_args(annotation))
+    return _literals(contract.WorkEvent, "decision")
+
+
+def _literals(model: typing.Any, field: str) -> set[str]:
+    return set(typing.get_args(model.model_fields[field].annotation))
+
+
+def check_states() -> set[str]:
+    said = {value for name, value in vars(change).items() if name.startswith("CHECK_")}
+    assert said == _literals(change_contract.WorkChangeChecks, "state")
+    return said
+
+
+def change_states() -> set[str]:
+    assert set(change.CHANGE_STATES) == _literals(change_contract.WorkChange, "state")
+    return set(change.CHANGE_STATES)
 
 
 @pytest.mark.parametrize(
@@ -203,9 +231,13 @@ def decisions() -> set[str]:
         ("HOLD_WORDS", hold_reasons, "safe_mode"),
         ("ERROR_WORDS", read_errors, "internal"),
         ("STAGE_WORDS", lambda: set(model.STAGES), "needs_you"),
-        ("TICKET_WORDS", ticket_reasons, "interrupted"),
+        ("TICKET_WORDS", every_ticket_reason, "interrupted"),
         ("DECISION_WORDS", decisions, "would_accept"),
         ("REASON_WORDS", decision_reasons, "daily_limit"),
+        ("CHANGE_HOLD_WORDS", lambda: set(change.HOLD_REASONS), "not_available"),
+        ("CHANGE_STATE_WORDS", change_states, "superseded"),
+        ("CHECK_WORDS", check_states, "not_started"),
+        ("FLAG_WORDS", lambda: set(change.FILE_FLAGS), "automation"),
     ],
 )
 def test_every_word_has_a_text(
@@ -218,9 +250,44 @@ def test_every_word_has_a_text(
     assert has_text - said == set(), f"the gateway does not say these any more: {table}"
 
 
+#: A ticket with one of these is not shown as one that failed, on Home and in the Inbox.
+NOT_A_FAILURE = {
+    # It waits for a decision, or for somebody to look or to ask.
+    "change_ready",
+    "change_not_allowed",
+    "sender_not_allowed",
+    "posted_as_other_account",
+    # It never waits for the owner: it is over, or goes on by itself.
+    "change_discarded",
+    "change_held",
+    "change_put_back",
+    "agent_changed",
+    "repository_changed",
+}
+
+
+def test_every_reason_is_a_failure_or_named_as_none() -> None:
+    """A new word is marked with ``failed: true`` in ``TICKET_WORDS`` or listed above."""
+    entries = re.findall(r"^  ([a-z_]+): \{(.*?)\},?$", _table_body("TICKET_WORDS"), re.M | re.S)
+    marked = {word for word, entry in entries if "failed: true" in entry}
+    assert "run_failed" in marked, "the marks are not read from the table any more"
+    assert marked & NOT_A_FAILURE == set(), "marked as a failure, and named as none"
+    assert every_ticket_reason() - marked - NOT_A_FAILURE == set(), "decide what these are"
+    assert NOT_A_FAILURE - every_ticket_reason() == set(), "the gateway does not say these"
+
+
+def test_the_console_says_how_long_lines_are_really_kept() -> None:
+    logic = (_WORDS_TS.parent / "review-logic.ts").read_text(encoding="utf-8")
+    assert re.findall(r"^export const KEEP_LINES_DAYS = (\d+)$", logic, re.M) == [
+        str(change.KEEP_LINES_DAYS)
+    ]
+
+
 def test_the_documented_reasons_are_the_ones_the_gateway_gives() -> None:
     """The guide's list is what the texts were written from."""
-    guide = (_WORDS_TS.parents[5] / "docs" / "github-work.md").read_text(encoding="utf-8")
+    guide = (_WORDS_TS.parents[4] / "docs" / "github-work.md").read_text(encoding="utf-8")
     documented = set(re.findall(r"`([a-z_]+)`", guide))
     assert hold_reasons() - documented <= {"check_failed"}
-    assert ticket_reasons() - documented <= {DELIVERY_TIMEOUT_REASON}
+    assert ticket_reasons() - change.TICKET_REASONS - documented <= {DELIVERY_TIMEOUT_REASON}
+    # Also those of a change, which the guide has under "not available yet".
+    assert (change.TICKET_REASONS | change.HOLD_REASONS) - documented == set()

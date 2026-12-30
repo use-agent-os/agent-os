@@ -29,6 +29,7 @@ from agentos.provider import (
     ToolUseStartEvent,
 )
 from tests.fakes.fake_github import FakeGitHub
+from tests.test_work.git_rig import nowhere
 
 ALICE, AGENT = 1, 900
 ANSWER = "The port is set in site/config.py, on line 2."
@@ -166,6 +167,7 @@ class Gateway:
             clock=self.hub.now_ms,
             which=lambda _name: "/usr/bin/gh",
             run_timeout_s=30,
+            repository=nowhere(self.path),
         )
         return self
 

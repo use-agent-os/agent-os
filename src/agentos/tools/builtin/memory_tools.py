@@ -583,9 +583,9 @@ def create_memory_tools(
         """Resolve the external memory provider manager for the active agent.
 
         Zero-cost when no provider is configured (``provider_managers`` is
-        None/empty). Mirrors ``_resolve``'s agent_id resolution + ``main``
-        fallback so the write mirror targets the same per-agent provider the
-        boot wiring attached.
+        None/empty). Mirrors ``_resolve``'s agent_id resolution so the write
+        mirror targets the same per-agent provider the boot wiring attached,
+        and no other: what one agent notes is not recalled by another.
         """
         if not provider_managers:
             return None
@@ -593,7 +593,7 @@ def create_memory_tools(
 
         ctx = current_tool_context.get()
         agent_id = normalize_agent_id((ctx.agent_id if ctx else None) or "main")
-        return provider_managers.get(agent_id) or provider_managers.get("main")
+        return provider_managers.get(agent_id)
 
     def _evidence_for_current_agent() -> Any | None:
         """The active agent's evidence store, or None (no fallback to ``main``:

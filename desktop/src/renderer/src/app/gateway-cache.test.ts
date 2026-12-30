@@ -1,6 +1,6 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearGatewayLists } from '~/app/gateway-cache'
+import { clearGatewayLists, clearGitHubWork } from '~/app/gateway-cache'
 
 const clients: QueryClient[] = []
 
@@ -48,5 +48,40 @@ describe('clearGatewayLists', () => {
     clearGatewayLists(qc)
 
     expect(qc.getQueryData(['sessions', 'deleted', 'agent:main:a'])).toBe(true)
+  })
+})
+
+describe('clearGitHubWork', () => {
+  it('drops every answer about GitHub work without asking for it again', async () => {
+    const qc = client()
+    const read = vi.fn(async () => ({ rows: ['new'] }))
+    qc.setQueryData(['github-work', 'tickets', 'running'], { rows: ['old'] })
+    const observer = new QueryObserver(qc, {
+      queryKey: ['github-work', 'tickets', 'running'],
+      queryFn: read,
+      staleTime: Infinity,
+    })
+    const seen: unknown[] = []
+    const unsubscribe = observer.subscribe((result) => seen.push(result.data))
+    qc.setQueryData(['github-work-patch', 't7'], 'lines')
+    qc.setQueryData(['sessions'], { sessions: [] })
+
+    // On screen, so `resetQueries` would send a request at once, to whoever answers next.
+    clearGitHubWork(qc)
+    await new Promise((done) => setTimeout(done))
+
+    expect(observer.getCurrentResult().data).toBeUndefined()
+    expect(seen.at(-1)).toBeUndefined()
+    expect(read).not.toHaveBeenCalled()
+    expect(qc.getQueryData(['github-work-patch', 't7'])).toBeUndefined()
+    expect(qc.getQueryData(['sessions'])).toEqual({ sessions: [] })
+    unsubscribe()
+  })
+
+  it('is part of what goes when the gateway stops', () => {
+    const qc = client()
+    qc.setQueryData(['github-work', 'status'], { state: 'ready' })
+    clearGatewayLists(qc)
+    expect(qc.getQueryData(['github-work', 'status'])).toBeUndefined()
   })
 })

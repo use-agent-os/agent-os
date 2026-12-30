@@ -1,28 +1,35 @@
 import '@/test/web'
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { t } from '@/i18n'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import { useSetupProposals } from '@/lib/setup-proposals-store'
 import type { WorkEvent, WorkTicket } from '@/lib/protocol/work.generated'
+import { change } from '@/test/web-change'
 import { coded, event, FakeWork, move, status, T0, ticket } from '@/test/web-github'
 import { renderShell, resetShellState } from '@/test/web-shell'
 import { useConnection } from '@/stores/connection'
 import {
   approvalFor,
+  CHANGE_HOLD_WORDS,
+  CHANGE_STATE_WORDS,
+  CHECK_WORDS,
   DECISION_WORDS,
   decisionText,
   ERROR_WORDS,
   errorText,
+  FLAG_WORDS,
   HOLD_WORDS,
   holdText,
+  publicText,
   REASON_WORDS,
   reasonText,
   STAGE_WORDS,
   stageText,
   TICKET_WORDS,
   ticketWhy,
-} from './words'
+} from '@/lib/github/words'
 
 function standing(proved: boolean | null, via: string | null = 'unbound'): void {
   useOperatorStanding.setState({
@@ -57,12 +64,49 @@ async function open(work: FakeWork, path = '/github') {
   return view
 }
 
+// Else the first test waits for them, and a busy machine takes longer than a test may.
+beforeAll(async () => {
+  await import('@/web/features/github/route')
+  await import('@/web/features/github/GitHubPage')
+})
 beforeEach(() => {
   resetShellState()
   standing(true)
   useSetupProposals.setState({ unlockWanted: 0 })
 })
 afterEach(() => setVisibility('visible'))
+
+describe('a table for changes that this release cannot make', () => {
+  // The page says how long ago things were.
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }))
+  afterEach(() => void vi.useRealTimers())
+
+  it('changes no word of the page', async () => {
+    const said: string[] = []
+    for (const change of [
+      { state: 'off', reason: 'disabled' },
+      { state: 'blocked', reason: 'not_available' },
+    ] as const) {
+      const work = new FakeWork()
+      work.status = status({ change })
+      work.tickets = [
+        ticket(7, { stage: 'needs_you', stageReason: 'run_failed' }),
+        ticket(8, { stage: 'replying', stageReason: 'unreachable' }),
+        ticket(9, { stage: 'queued' }),
+        ticket(10),
+      ]
+      work.events = [event(1)]
+      const { unmount } = await open(work, '/github?ticket=t7')
+      await screen.findByRole('region', { name: 'Details of #7' })
+      await waitFor(() => expect(listed()).toHaveLength(4))
+      await screen.findAllByText('An allowed person mentioned the agent.')
+      said.push(document.querySelector('main')!.textContent!)
+      unmount()
+    }
+    expect(said[0]).toContain('The run failed')
+    expect(said[1]).toBe(said[0])
+  })
+})
 
 describe('the source', () => {
   it('is one quiet line while GitHub is being read', async () => {
@@ -157,7 +201,7 @@ describe('the source', () => {
     work.status = status({ state: 'blocked', reason: 'moon_phase', nextPollAt: null })
     await open(work)
     expect(within(source()).getByText('moon_phase')).toBeVisible()
-    expect(source()).toHaveTextContent('a reason this console does not know')
+    expect(source()).toHaveTextContent('a reason this version does not know')
     // Not an entry of the table, though every object has it.
     expect(holdText('constructor').detail).toBe('constructor')
   })
@@ -214,6 +258,43 @@ describe('the source', () => {
   })
 })
 
+describe('whether something is public', () => {
+  it('is certain once a push is noted, or nothing was ever approved', () => {
+    const pull = { number: 8, url: 'https://github.com/acme/site/pull/8' }
+    expect(publicText(change())).toBe('Nothing of it is public.')
+    // An update, which was not approved yet: the pull request is there all the same.
+    expect(publicText(change({ pull }))).toBe('Nothing of it is public.')
+    for (const approvedAt of [T0, null])
+      expect(publicText(change({ approvedAt, pushedAt: T0, pull }))).toMatch(
+        /^Its commit is public .* does not take it back\.$/,
+      )
+    expect(publicText(change({ approvedAt: T0, pull }))).toBe(
+      'It was approved, so its commit may be public in the agent’s fork already.',
+    )
+  })
+
+  it('names the place to look for a draft nobody heard of, once a version was approved', () => {
+    const draft =
+      ' A draft pull request may be open from it too: look in acme/site on GitHub for one from helper-bot:agentos/issue-7-t7.'
+    for (const pushedAt of [T0, null])
+      for (const state of ['ready', 'discarded', 'superseded', 'approved'] as const) {
+        const text = publicText(change({ state, approvedAt: T0, pushedAt }))
+        expect(text.slice(-draft.length)).toBe(draft)
+        expect(text).toMatch(pushedAt ? /^Its commit is public/ : /^It was approved, so its commit/)
+      }
+  })
+
+  it('is left open where only the reason or the state is known', () => {
+    for (const word of ['change_discarded', 'publish_refused', 'publish_branch_moved'])
+      expect(ticketWhy(word).next).toContain('If its commit was pushed already, it stays public')
+    const texts = [
+      ...Object.keys(TICKET_WORDS).flatMap((w) => [ticketWhy(w).why, ticketWhy(w).next]),
+      ...Object.values(CHANGE_STATE_WORDS).map((key) => t(key)),
+    ]
+    for (const text of texts) expect(text).not.toMatch(/not published|nothing (of it )?(was|is) p/i)
+  })
+})
+
 describe('every word has a text', () => {
   it('in a sentence of its own, never the word itself', () => {
     const texts = [
@@ -223,6 +304,10 @@ describe('every word has a text', () => {
       ...Object.keys(TICKET_WORDS).flatMap((w) => [ticketWhy(w).why, ticketWhy(w).next]),
       ...Object.keys(DECISION_WORDS).map(decisionText),
       ...Object.keys(REASON_WORDS).map(reasonText),
+      ...Object.values(CHANGE_HOLD_WORDS).flatMap((w) => [t(w.title), t(w.fix)]),
+      ...[CHANGE_STATE_WORDS, CHECK_WORDS, FLAG_WORDS].flatMap((words) =>
+        Object.values(words).map((key) => t(key)),
+      ),
     ]
     for (const text of texts) {
       expect(text).toMatch(/^[A-Z]|^gh /)
@@ -247,7 +332,7 @@ describe('what needs you', () => {
     await waitFor(() => expect(listed()).toEqual(['t7', 't2', 't5', 't6', 't4', 't3', 't1']))
     const needs = area('needs')
     expect(within(needs).getByRole('heading', { name: 'Needs you' })).toBeVisible()
-    expect(needs).toHaveTextContent('The run was not done after 10 minutes and was cancelled')
+    expect(needs).toHaveTextContent('The run was not done within its time limit and was cancelled')
     expect(screen.getByText('2 need you')).toBeVisible()
     // It comes before every other list, and reads before the decisions.
     expect(
@@ -434,6 +519,29 @@ describe('a ticket', () => {
     expect(within(area('tickets')).getAllByRole('link')).toHaveLength(1)
   })
 
+  it('says of a failed answer that a change of its thread goes on by itself', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'run_failed' })]
+    work.status = status({ change: { state: 'blocked', reason: 'cannot_confine' } })
+    await open(work, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    expect(detail).toHaveTextContent('If a change was asked for in this thread too')
+  })
+
+  it.each(['run_failed', 'timed_out', 'interrupted'])(
+    'does not say so when the run of the change itself ended with %s',
+    async (stageReason) => {
+      const work = new FakeWork()
+      const change = { attempt: 2, state: 'failed' as const }
+      work.tickets = [ticket(7, { stage: 'needs_you', stageReason, attempt: 2, change })]
+      work.status = status({ change: { state: 'blocked', reason: 'cannot_confine' } })
+      await open(work, '/github?ticket=t7')
+      const detail = await screen.findByRole('region', { name: 'Details of #7' })
+      expect(detail).toHaveTextContent('A new mention by an allowed person')
+      expect(detail).not.toHaveTextContent('If a change was asked for in this thread too')
+    },
+  )
+
   it('opens in place from the keyboard and shows its comments with decision and reason', async () => {
     const user = userEvent.setup()
     const work = new FakeWork()
@@ -509,6 +617,57 @@ describe('a reason on a ticket that does not need you', () => {
     // Its repository is read again, and the ticket had no turn yet.
     expect(line(9)).toBeUndefined()
     expect(area('needs')).toHaveAttribute('data-state', 'clear')
+  })
+
+  const approved = { change: { attempt: 1, state: 'approved' }, replyUrl: null } as const
+  it.each([
+    ['nothing went wrong yet', null, undefined, null],
+    [
+      'the push fails',
+      'push_failed',
+      'The last try failed: The commit could not be pushed to GitHub. It is tried again.',
+      'that the agent’s account may push to its fork',
+    ],
+    [
+      'an error nobody expected',
+      'publish_error',
+      'The last try failed: The gateway ran into an error of its own. It is tried again.',
+      'under turn_outbox.delivery_failed',
+    ],
+    [
+      'the login is another one',
+      'account_mismatch',
+      'The last try failed: gh is signed in as a different account than the config names. It is tried again.',
+      'work.github.account_id',
+    ],
+  ])('speaks of a change, not of an answer, until it is published: %s', async (_name, ...said) => {
+    const [stageReason, why, fix] = said
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { ...approved, stage: 'replying', stageReason })]
+    await open(work, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of #7' })
+    expect(line(7)).toBe(why && `Publishing the change. ${why}`)
+    expect(row(7).closest('li')).toHaveTextContent('Publishing the change')
+    expect(detail).toHaveTextContent('for up to 7 days after your approval')
+    if (fix) expect(detail).toHaveTextContent(fix)
+    expect(row(7).closest('li')).not.toHaveTextContent(/answer is saved|the reply/i)
+    // Published, it owes the reply like any other.
+    move(work.tickets[0]!, 'replying', { change: { attempt: 1, state: 'published' } })
+    act(() => work.change('tickets'))
+    await waitFor(() => expect(row(7).closest('li')).toHaveTextContent('Posting the reply'))
+  })
+
+  it('says that an approved change waits for its repository', async () => {
+    const work = new FakeWork()
+    const other = { ...approved, repo: 'acme/old', stage: 'replying' } as const
+    work.tickets = [ticket(7, { ...other, stageReason: 'repository_changed' }), ticket(8, other)]
+    await open(work, '/github?ticket=t7')
+    const detail = await screen.findByRole('region', { name: 'Details of acme/old#7' })
+    expect(line(7)).toBe('The approved change waits. The config names another repository now.')
+    expect(line(8)).toBe(line(7))
+    expect(detail).toHaveTextContent('published once this setting names its repository again')
+    expect(within(detail).getByText('work.github.repo')).toBeVisible()
+    expect(row(7).closest('li')).not.toHaveTextContent(/saved|posted/)
   })
 
   it('does not say to ask again in a thread whose repository is not read', async () => {
@@ -653,6 +812,16 @@ describe('stopping a ticket', () => {
     await waitFor(() => expect(row(7)).toHaveFocus())
   })
 
+  it('speaks of the change, not of an answer, while one is published', async () => {
+    const work = new FakeWork()
+    const change = { attempt: 1, state: 'approved' } as const
+    work.tickets = [ticket(7, { stage: 'replying', change })]
+    const { dialog } = await ask(work)
+    expect(dialog).toHaveTextContent('Nothing more of the change is published.')
+    expect(dialog).toHaveTextContent('What was pushed already')
+    expect(dialog).not.toHaveTextContent('saved answer')
+  })
+
   it('stops nothing when it is called off', async () => {
     const work = new FakeWork()
     work.tickets = [ticket(7, { stage: 'running' })]
@@ -756,6 +925,70 @@ describe('stopping a ticket', () => {
     expect(await screen.findByText('The ticket for #7 is stopped.')).toBeVisible()
     expect(work.rpc.callsTo('work.stop')).toHaveLength(1)
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  })
+
+  describe('without an answer', () => {
+    /** The dialog closed after ten seconds, with the stop still on its way. */
+    async function leave(work: FakeWork) {
+      let settle: (error?: Error) => void = () => {}
+      const stop = work.rpc.handlers.get('work.stop')!
+      work.rpc.handle('work.stop', async (params: Record<string, unknown>) => {
+        await new Promise<void>((done, fail) => (settle = (e) => (e ? fail(e) : done())))
+        return stop(params)
+      })
+      const { dialog } = await ask(work)
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Stop ticket' }), { detail: 1 })
+      await act(async () => void (await vi.advanceTimersByTimeAsync(9_000)))
+      expect(within(dialog).getByRole('button', { name: 'Keep it' })).toBeDisabled()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1_500)))
+      expect(within(dialog).getByRole('status')).toHaveTextContent('Not confirmed yet.')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+      vi.useRealTimers()
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      return (error?: Error) => act(async () => settle(error))
+    }
+
+    it.each([
+      ['lost', new Error('Connection closed'), /^#7: .* did not confirm the stop: Connection/],
+      [
+        'refused',
+        coded('work.operator_required', 'raw'),
+        '#7: Unlock this browser to stop a ticket',
+      ],
+    ])('it can be closed after ten seconds, and is told then: %s', async (_name, error, words) => {
+      const work = new FakeWork()
+      work.tickets = [ticket(7, { stage: 'running' })]
+      const answer = await leave(work)
+      await answer(error)
+      expect(await screen.findByText(words)).toBeVisible()
+      expect(work.rpc.callsTo('work.stop')).toHaveLength(1)
+    })
+
+    it('the answer leaves the dialog about another ticket open', async () => {
+      const work = new FakeWork()
+      work.tickets = [ticket(7, { stage: 'running' }), ticket(8, { stage: 'running' })]
+      const answer = await leave(work)
+      await userEvent.click(row(8))
+      await userEvent.click(await screen.findByRole('button', { name: 'Stop ticket #8' }))
+      await screen.findByRole('alertdialog')
+      await answer()
+      expect(await screen.findByText('The ticket for #7 is stopped.')).toBeVisible()
+      expect(screen.getByRole('alertdialog')).toHaveTextContent('Stop the ticket for #8?')
+    })
+  })
+
+  it('does not take the second half of a double click for a yes', async () => {
+    const work = new FakeWork()
+    work.tickets = [ticket(7, { stage: 'running' })]
+    const { dialog } = await ask(work)
+    const yes = within(dialog).getByRole('button', { name: 'Stop ticket' })
+    fireEvent.click(yes, { detail: 2 })
+    await act(async () => {})
+    expect(work.rpc.callsTo('work.stop')).toEqual([])
+    // A key and a screen reader click with no count.
+    fireEvent.click(yes, { detail: 0 })
+    await waitFor(() => expect(work.rpc.callsTo('work.stop')).toHaveLength(1))
   })
 
   it('says to wait while an agent command runs, not to unlock', async () => {

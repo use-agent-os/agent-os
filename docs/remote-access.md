@@ -370,7 +370,9 @@ revoked devices is outside the seal: someone who can write the file on the
 gateway's machine can put back an older copy, as they could do anything else
 there.
 
-Revoking a device ends its connections and sessions at once. If the file
+Revoking a device ends its connections and sessions at once. The download
+links it was given stop working with it, and so they do when the file fails
+its integrity check or the device's token is rotated. If the file
 cannot be written, the device is out only until the gateway restarts, and the
 gateway says so instead of reporting a revocation that will not last.
 
@@ -586,13 +588,15 @@ A paired device's connection alone does not approve anything. For the calls
 that commit money or change who is trusted, the gateway wants the request
 itself signed by the device key: minting a pairing code, approving an order,
 approving, resuming or changing a DCA mandate, approving or resuming a trigger
-or a bracket, exporting a wallet key, and turning `[auth.devices] mode` back
-to `off`. Unsigned, these are refused with `device.signature_required`.
+or a bracket, exporting a wallet key, approving a change of the code
+(`work.change.approve`, for a later release), and turning `[auth.devices] mode`
+back to `off`. Unsigned, these are refused with `device.signature_required`.
 
 A paired browser is asked for more: every trading and wallet write, every
 change to settings, secrets, agents, skills, schedules, MCP servers and
-channels, every answer to a tool approval, and unlocking a chat (see
-[Chats from a browser](#chats-from-a-browser)). Reading, chatting, and the
+channels, every answer to a tool approval, unlocking a chat (see
+[Chats from a browser](#chats-from-a-browser)), and asking for another version
+of a change of the code (`work.change.revise`). Reading, chatting, and the
 safe direction (reject, pause, stop, lock the vault or a chat, revoke a
 device) need no signature.
 

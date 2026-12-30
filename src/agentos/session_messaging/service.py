@@ -271,6 +271,7 @@ async def queue_turn(
     route: Any = None,
     run_kind: str | None = None,
     stopped_for: str | None = None,
+    harness_binding: dict[str, Any] | None = None,
 ) -> TaskHandleLike:
     """Queue *message* as a turn on *session_key*, on the sender's authority.
 
@@ -297,9 +298,14 @@ async def queue_turn(
     route holds the sender's authority already. *run_kind* is the kind of run
     it is queued as; *stopped_for* names the session a ``preempt`` stops the
     running turn for, when that turn's end should not be reported back to it.
+
+    *harness_binding* is, for a coding-harness session, who sends it: the turn
+    runs under that sender's mode and asks that sender's operator
+    (``acp_spawn.harness_binding``).
     """
+    bound = {"harness_binding": harness_binding} if harness_binding is not None else {}
     if route is not None:
-        queued_as: dict[str, Any] = {}
+        queued_as: dict[str, Any] = {**bound}
         if once and envelope.idempotency_key:
             queued_as["idempotency_key"] = envelope.idempotency_key
         if run_kind:
@@ -315,7 +321,7 @@ async def queue_turn(
             update_envelope_cache=False,
             **queued_as,
         )
-    extra: dict[str, Any] = {}
+    extra: dict[str, Any] = {**bound}
     if once and envelope.idempotency_key:
         extra["idempotency_key"] = envelope.idempotency_key
     if envelope.delivery_mode != FOLLOWUP:

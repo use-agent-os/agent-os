@@ -625,7 +625,7 @@ with credentials and local paths removed from `message`:
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
-| `400` | `unsupported_parameter` | `n > 1`, JSON `response_format`, invalid function parameters, `logprobs` (above). |
+| `400` | `unsupported_parameter` | A parameter this API cannot honour (`n > 1`, JSON `response_format`, `logprobs`, …) or one of the wrong type (*Parameters* below). |
 | `400` | `invalid_session_key`, `unsupported_content`, … | A bad body, header or message. |
 | `401` | — | Missing or wrong token (the gateway's own `{"error", "code"}` body). |
 | `403` | `agent_caller` | The caller is an agent (above). |
@@ -639,17 +639,37 @@ with credentials and local paths removed from `message`:
 
 **Parameters.** Parameters that change what the answer *is* are refused
 with `400` (`code: "unsupported_parameter"`, `param` naming it), so a client
-never takes one free-text answer for what it asked: `n` other than the
-number 1 (`true` included), a
-`response_format` other than `{"type": "text"}` (JSON mode and JSON
-schema), unsupported function options, and `logprobs` / `top_logprobs`. Parameters that only tune
-sampling or length — `temperature`, `top_p`, `max_tokens`,
-`max_completion_tokens`, `stop`, the penalties, `seed`, `metadata` and the
-like — are accepted and ignored: OpenAI clients send many of them by
-default, refusing them would break those clients, and the agent's own model
-settings decide. The answer is whatever the agent's turn ended with; a
-provider error the turn recovered from (a fallback model answered) does not
-make it fail.
+never takes one free-text answer for what it asked. A parameter in the table
+below with a value of the wrong type is a `400` naming it too, even one that
+is otherwise ignored: `"stream": "false"` is a string, not a boolean, and is not guessed at.
+`null` is the same as leaving the parameter out.
+
+| Parameter | What happens |
+| --- | --- |
+| `model`, `messages`, `user`, `stream`, `stream_options`, `tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `function_call` | Used, as described above. `stream_options` needs `stream: true`. Unsupported function options are refused. |
+| `n` | Only the number `1` (`true` is refused). |
+| `response_format` | Only `{"type": "text"}`; JSON mode and JSON schema are refused. |
+| `logprobs`, `top_logprobs` | Only `false` and `0`. |
+| `modalities`, `audio` | Only `modalities: ["text"]`; audio output is refused. |
+| `web_search_options` | Refused: the agent searches with its own tools when it decides to. |
+| `temperature`, `top_p`, `presence_penalty`, `frequency_penalty` | Ignored; must be a number. |
+| `max_tokens`, `max_completion_tokens`, `seed` | Ignored; must be an integer. |
+| `stop` | Ignored; must be a string or a list of strings. |
+| `logit_bias`, `metadata`, `prediction` | Ignored; must be an object. |
+| `store` | Ignored; must be a boolean. |
+| `reasoning_effort`, `verbosity`, `service_tier`, `prompt_cache_key`, `prompt_cache_retention`, `safety_identifier` | Ignored; must be a string. |
+| Anything else | Ignored, whatever its value. |
+
+The ignored ones tune sampling, length, cost or bookkeeping: OpenAI clients
+send many of them by default, refusing them would break those clients, and the
+agent's own model settings decide. So an answer can be longer than
+`max_tokens` and can contain a `stop` sequence. Only the type is checked, not
+the range. A name not in the table is ignored rather than refused because
+clients and proxies add fields of their own (`top_k`, `chat_id`, …); check the
+spelling when a parameter seems to have no effect.
+
+The answer is whatever the agent's turn ended with; a provider error the turn
+recovered from (a fallback model answered) does not make it fail.
 
 **Browsers.** CORS follows the gateway's origin policy and is not widened for
 these routes: a browser-based client on another origin is refused until you
@@ -1282,8 +1302,8 @@ passkey session. Times are epoch milliseconds.
 
 | Method | Params | Answer |
 | --- | --- | --- |
-| `work.status` | none | `{state, reason, repo, agentId, acceptMode, accountLogin, lastOkAt, lastError, failures, nextPollAt}`. `state` is `off`, `blocked` (see `reason`), `held` (safe mode), `failing` or `ready`. |
-| `work.tickets` | `limit` (1 to 100, default 50), `cursor`, `stage` | `{tickets, nextCursor}`, newest first. `stage` keeps one stage (`queued`, `running`, `replying`, `answered`, `needs_you`, `stopped`; anything else is `INVALID_PARAMS`), and a cursor belongs to the `stage` it was read with. A ticket is `{ticketId, repo, number, isPull, title, url, stage, stageReason, openedBy, agentId, sessionKey, attempt, replyUrl, createdAt, updatedAt, endedAt}`. `sessionKey` is the session of the latest run, `null` before the first. |
+| `work.status` | none | `{state, reason, repo, agentId, acceptMode, accountLogin, lastOkAt, lastError, failures, nextPollAt, change}`. `state` is `off`, `blocked` (see `reason`), `held` (safe mode), `failing` or `ready`. `change` is `{state, reason}` for changes of the code: `off`, `blocked` or `ready`. In this release never `ready`: with `[work.change] enabled = true` it is `blocked`, `not_available`. |
+| `work.tickets` | `limit` (1 to 100, default 50), `cursor`, `stage` | `{tickets, nextCursor}`, newest first. `stage` keeps one stage (`queued`, `running`, `replying`, `answered`, `needs_you`, `stopped`; anything else is `INVALID_PARAMS`), and a cursor belongs to the `stage` it was read with. A ticket is `{ticketId, repo, number, isPull, title, url, stage, stageReason, openedBy, agentId, sessionKey, attempt, replyUrl, change, createdAt, updatedAt, endedAt}`. `sessionKey` is the session of the latest run, `null` before the first. `change` is `{attempt, state}` of the latest change of the code, `null` without one. |
 | `work.events` | `limit`, `cursor`, `ticketId` | `{events, nextCursor}`: comments that were decided, newest first, each with its `decision` and `reason`. |
 | `work.stop` | `ticketId` | `{ticket, stopped}`. `stopped` is `false` when the ticket had ended before. |
 
@@ -1292,10 +1312,41 @@ The three reads refuse a connection the gateway recognises as an agent's
 (`unbound`): only the owner stops a ticket. When something changes, Control
 connections get one `work.changed {reasons}` per burst (250 ms), except those
 opened with an agent's token: `reasons` is a sorted subset of `source`,
-`events` and `tickets`, and nothing else. `source` stands for `work.status`. A
+`events`, `tickets` and `changes`, and nothing else. `source` stands for
+`work.status`, `changes` for `work.change.get`. A
 read that finds nothing sends none, so `lastOkAt` and `nextPollAt` move on
 without one; nor does a `[work]` that is switched on while it is off, because
 nothing of it runs before the restart.
+
+#### Changes of the code (`work.change.*`)
+
+For a later release: **nothing makes a change yet**, so in this one there is
+none to read, and the two methods that would start something answer
+`work.change_held`. They are Control connections' only, like the others.
+
+| Method | Params | Answer |
+| --- | --- | --- |
+| `work.change.get` | `ticketId`, `attempt` (default: the latest) | `{change}`, `null` when the ticket has none. `change` has its `state` (`writing`, `ready`, `approved`, `published`, `discarded`, `superseded`, `failed`), the commits, the texts that would become public, `files`, `checks` and, while it is `ready`, the `approvalDigest`. `pushedAt` is when its commit became public in the agent account's fork; it stays set whatever becomes of the change. While it is `null` and `approvedAt` (the last approval) is set, the commit may be public already; without either, nothing of it is. `pull` is the draft pull request: the one a new version goes into, the one it was published as, or one that was found after the version was over, which may be closed by then. While it is `null` and `approvedAt` is set, a draft may be open on GitHub all the same. |
+| `work.change.diff` | `ticketId`, `attempt`, `path` (one of `files`) | `{path, oldPath, text, totalBytes}`: the changed lines of one file, never cut. A byte that is not UTF-8 is shown as `⟦FF⟧`, with its own value. |
+| `work.change.approve` | `ticketId`, `attempt`, `commit`, `approvalDigest` | `{change, ticket, approved}`. Fits exactly the change that was read: if a text, the commit or the check result differs, it is refused. The gateway publishes it afterwards, by itself: `state` becomes `published`, or `ready` again with the reason in `stateReason` when it cannot be. |
+| `work.change.revise` | `ticketId`, `attempt`, `note` (1 to 4,000 characters) | `{ticket}`. Asks for another version of the ticket's latest change, while the ticket waits: one that is `ready` or `failed`, or `superseded` by a request that came to nothing. |
+| `work.change.discard` | `ticketId`, `attempt` | `{change, ticket, discarded}`. Nothing more of the change is published; a commit that was pushed stays in the fork. |
+
+`approved` and `discarded` are `false` when that was decided before. The two
+reads refuse an agent's connection. The three decisions also refuse one that
+proves nothing, a paired device signs `approve`, and a browser's passkey session
+signs `approve` and `revise`. Errors: `work.not_found`,
+`work.operator_required`, `work.change_terms_changed`, `work.change_not_ready`
+(`details.state`) and, from `approve` and `revise`, `work.change_held`
+(`details.reason`: a reason of `work.status`, or `repository_changed` when the
+config names another repository than the ticket's). `work.change.diff` answers
+`UNAVAILABLE` when the lines of a file that is part of the change cannot be read.
+With `details.reason` `not_kept` they never will be again: the lines of a version
+that was discarded or replaced are kept for 30 days from that moment. They go only
+once GitHub has dated a comment after that too, so a gateway whose clock is ahead
+deletes nothing by itself. These are never deleted: a version that was approved
+once, also when no push of it is on record, because it may be public, and one the
+next version of an open ticket starts from.
 
 ### Environment variables (`env.*`)
 

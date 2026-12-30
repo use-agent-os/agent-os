@@ -382,8 +382,31 @@ def set_owner_root_resolver(resolver: Callable[[str], bool] | None) -> None:
     _owner_root_resolver = resolver
 
 
+#: What a turn on a harness session carries of its sender
+#: (``acp_spawn.harness_binding``). The row holds the spawn's under the same names.
+_BINDING_KEYS = (
+    "attended",
+    "requested_by",
+    "sender_agent",
+    JOB_GRANT_ORIGIN_KEY,
+    OWNER_ROOT_ORIGIN_KEY,
+)
+
+
+def bound_origin(origin: Mapping[str, Any], binding: Mapping[str, Any] | None) -> dict[str, Any]:
+    """*origin* as one turn reads it: the session's own keys, and the turn's sender.
+
+    A key *binding* lacks is nobody's, never the row's. Without a binding (a
+    turn queued before turns carried one) the row's sender stands in.
+    """
+    bound = dict(origin)
+    if binding is not None:
+        bound.update({key: binding.get(key) for key in _BINDING_KEYS})
+    return bound
+
+
 def _row_owner_rooted(origin: Mapping[str, Any]) -> bool:
-    """Whether the sender that wrote *origin* last is in a live chain the owner started."""
+    """Whether the sender *origin* names is in a live chain the owner started."""
     ref = origin.get(OWNER_ROOT_ORIGIN_KEY)
     if not isinstance(ref, str) or not ref or _owner_root_resolver is None:
         return False
@@ -394,8 +417,8 @@ def row_owner_allowed_cwd(config: AcpConfig, origin: Mapping[str, Any] | None) -
     """The row's side of following the turn's mode in an ``[acp].allowed_cwds`` directory.
 
     The session's cwd is under a directory *config* lists now, and the sender
-    that wrote the row last is in a chain the gateway owner started, which the
-    gateway still holds in memory. Necessary, never enough, exactly as
+    *origin* names is in a chain the gateway owner started, which the gateway
+    still holds in memory. Necessary, never enough, exactly as
     :func:`row_owner_worktree`: the caller also requires the turn itself to be
     the owner's.
     """
@@ -407,13 +430,13 @@ def row_owner_allowed_cwd(config: AcpConfig, origin: Mapping[str, Any] | None) -
 def row_owner_worktree(origin: Mapping[str, Any] | None) -> bool:
     """The row's side of ``[acp].owner_worktree_mode``: necessary, never enough.
 
-    The session's cwd is a managed git worktree and the sender that wrote the
-    row last (at spawn, or a follow-up through the tools) is in a chain the
+    The session's cwd is a managed git worktree and the sender *origin* names
+    (the turn's own, else the spawn's: :func:`bound_origin`) is in a chain the
     gateway owner started, which the gateway still holds in memory. ``False``
     for any other row, a follow-up from anyone else, and every row after a
-    restart. A turn that reaches the row without rewriting it (``sessions.send``,
-    a wake, a recovered turn) finds the last sender's keys here, so the caller
-    also requires the turn itself to be the owner's
+    restart. A turn that carries no root of its own (``sessions.send``, a wake,
+    a recovered turn) finds the spawn's here, so the caller also requires the
+    turn itself to be the owner's
     (``AcpSessionManager.turn_permission_mode``'s *owner_rooted*).
     """
     if not isinstance(origin, Mapping) or origin.get(MANAGED_WORKTREE_ORIGIN_KEY) is not True:
@@ -711,6 +734,7 @@ __all__ = [
     "PermissionMode",
     "agent_allowed",
     "agent_permission_mode",
+    "bound_origin",
     "check_harness_mode",
     "check_spawn_allowed",
     "configured_permission_mode",

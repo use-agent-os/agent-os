@@ -651,8 +651,10 @@ layer is never imported and adds zero overhead.
 
 When a provider is active it hooks four points:
 
-- **Prompt block** — a recall block is assembled into the system prompt each
-  turn, so relevant prior facts are available to the model up front.
+- **Prompt block** — a recall block is assembled into the system prompt of
+  every turn that also gets `MEMORY.md`, so relevant prior facts are available
+  to the model up front. Group and channel chats, jobs with a session of their
+  own, subagents and stateless prompts get none.
 - **Fenced recall** — recalled provider memories are wrapped in a clear fence
   in the prompt so they are attributable and cannot be confused with the live
   conversation.

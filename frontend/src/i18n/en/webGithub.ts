@@ -53,8 +53,8 @@ export const webGithub = defineNamespace('webGithub', {
   applyRestart: 'After changing this setting, approve the edit and restart the gateway:',
   applyOnly: 'After changing this setting, approve the edit:',
   detailLabel: 'Detail',
-  unknownWord: 'The gateway gave a reason this console does not know',
-  unknownFix: 'Update the console, or look the word up in the gateway log.',
+  unknownWord: 'The gateway gave a reason this version does not know',
+  unknownFix: 'Update to a newer version, or look the word up in the gateway log.',
   sourceError: 'Could not read the state of GitHub work',
 
   holdDisabled: 'GitHub work is turned off',
@@ -150,8 +150,38 @@ export const webGithub = defineNamespace('webGithub', {
   errThreadMovedFix: 'Nothing is posted there.',
   errThreadTooLong: 'The thread is too long to look for an earlier reply',
   errThreadTooLongFix: 'Nothing is posted, so an answer is not posted twice.',
+  errPushFailed: 'The commit could not be pushed to GitHub',
+  errPushFailedFix:
+    'Check the network of the gateway’s machine, and that the agent’s account may push to its fork.',
+  errPublish: 'The gateway ran into an error of its own',
+  errPublishFix: 'The gateway log has the kind of error, under turn_outbox.delivery_failed.',
   errInternal: 'Reading failed inside the gateway',
   errInternalFix: 'The gateway log has the error, under work.poll_failed.',
+
+  // Why nobody can ask for a change of the code
+  changeDisabled: 'Changing code on request is turned off',
+  changeDisabledFix: 'Set it to true.',
+  changeNotAvailable: 'This release cannot change code yet',
+  changeNotAvailableFix: 'The setting has no effect. Questions are answered as before.',
+  changeNobodyAllowed: 'Nobody is allowed to ask for a change',
+  changeNobodyAllowedFix: 'List the people who may ask for one.',
+  changeUserCannotAsk: 'Somebody on the list for changes may not ask questions',
+  changeUserCannotAskFix: 'Everybody on it has to be in work.github.allowed_users too.',
+  changeCheckMissing: 'No check is set up for a change',
+  changeCheckMissingFix: 'Set it to the command that checks the repository, as a list.',
+  changeCheckPath: 'The check would read a folder it must not',
+  changeCheckPathFix:
+    'Take out protected folders, and any that is or holds your home folder or the gateway’s state.',
+  changeToolsReduced: 'Your tool policy takes a tool away that writing a change needs',
+  changeToolsReducedFix:
+    'Allow read_file, list_dir, write_file, edit_file and apply_patch for this agent.',
+  changeGitNotFound: 'Git is not installed where the gateway looks',
+  changeGitNotFoundFix: 'Install git on the gateway’s machine, on the PATH the gateway runs with.',
+  changeRepository: 'The config names another repository than the one of this ticket',
+  changeRepositoryFix:
+    'Nothing more is written or published for this ticket until the setting names its repository again. A change that is ready can still be discarded, and the ticket stopped.',
+  changeCannotConfine: 'This machine cannot close the check off from the rest of it',
+  changeCannotConfineFix: 'It needs Linux with bubblewrap (bwrap) installed and allowed to run.',
 
   // Off
   offTitle: 'Let people ask an agent on GitHub',
@@ -217,10 +247,12 @@ export const webGithub = defineNamespace('webGithub', {
   stageRunning: 'The agent is working',
   stageReplying: 'Posting the reply',
   stageReplyWaits: 'The reply is saved and waits',
+  stagePublishing: 'Publishing the change',
+  stagePublishWaits: 'The approved change waits',
   stageAnswered: 'Answered',
   stageNeedsYou: 'Needs you',
   stageStopped: 'Stopped',
-  stageUnknown: 'In a stage this console does not know: {word}',
+  stageUnknown: 'In a stage this version does not know: {word}',
 
   askedBy: 'asked by {login}',
   askedBySomeone: 'asked by an unnamed account',
@@ -236,7 +268,7 @@ export const webGithub = defineNamespace('webGithub', {
   linkCommentLabel: '{who}: open the comment on GitHub',
 
   // Why a ticket needs you
-  whyTimedOut: 'The run was not done after 10 minutes and was cancelled',
+  whyTimedOut: 'The run was not done within its time limit and was cancelled',
   whyRunFailed: 'The run failed',
   whyNoAnswer: 'The run ended without an answer',
   whyInterrupted: 'Its run was cut off three times, so it was not started again',
@@ -249,14 +281,35 @@ export const webGithub = defineNamespace('webGithub', {
   whyReplyThreadMoved: 'GitHub refused the reply: the thread is in another repository now',
   whyPostedAsOther: 'The reply was posted by another GitHub account',
   whyAgentChanged: 'The config names another agent now, so the gateway ended the ticket',
+  whyChangeReady: 'A change is ready for you to look at',
+  whyChangerNotAllowed:
+    'Whoever asked for the change is not on the list of people who may ask for one any more',
+  whyNoChange: 'The run changed nothing',
+  whyChangeTooLarge: 'The change is larger than your limit',
+  whyChangeNotReviewable:
+    'The change has a part that cannot be shown to you, such as a link or a binary file',
+  whyRepositoryTooLarge: 'The repository is too large for the agent to change',
+  whyFetchFailed: 'The repository could not be fetched',
+  whyBranchMoved: 'Publishing failed: somebody else changed its branch',
+  whyPullClosed: 'The ticket’s pull request is closed or merged, so no change can go into it',
+  whyPullUnusable: 'No change can go into the ticket’s pull request any more',
+  whyForkRefused: 'Publishing failed: GitHub refused the agent’s account a fork',
+  whyPublishRefused: 'Publishing failed: GitHub refused it',
+  whyWorkflowRefused: 'Publishing failed: the agent’s GitHub login lacks the scope workflow',
+  whyLoginUnusable: 'Publishing failed: the gateway cannot use the name of the agent’s account',
+  whyPublicUnknown: 'GitHub did not say what of this ticket is public already',
+  whyPublishNotDone: 'Publishing failed: it was not done within 7 days',
+  whyChangeDiscarded: 'You discarded the change',
+  whyChangeHeld: 'Changes are held, so its run waits',
   lastTry: 'The last try failed: {why}. It is tried again',
-  whyUnknown: 'It stopped for a reason this console does not know: {word}',
+  whyUnknown: 'It stopped for a reason this version does not know: {word}',
   whyNone: 'The gateway gave no reason',
   doAsk: 'Ask again in the thread to start another run.',
   doAskAllowed: 'Somebody on the list has to ask again.',
   doUnlockThread: 'Unlock the thread on GitHub, then ask again.',
   doStopGone: 'If the thread is gone, stop the ticket.',
   doStopMoved: 'Stop the ticket: the other repository is not read.',
+  doPullClosed: 'Open it again, or stop the ticket and ask again.',
   doNotRead: 'Its repository is not read now.',
   doLookReply: 'Look at the reply, and delete it if it should not stand.',
   nextAsk:
@@ -282,6 +335,72 @@ export const webGithub = defineNamespace('webGithub', {
   nextAgentChanged:
     'A new mention by an allowed person in the thread opens a new ticket for that agent.',
   nextReplying: 'The answer is saved. Posting it is tried for up to 7 days.',
+  nextPublishing:
+    'It is tried for up to 7 days after your approval. Then the change waits for your decision again.',
+  nextRepositoryPublish:
+    'The approved change is published once this setting names its repository again. If that takes more than 7 days from your approval, you decide again. Stop the ticket if it should not be published.',
+  nextChangeReady: 'It is published only after you approve it.',
+  nextChangerNotAllowed:
+    'No run was started for it. A new request by somebody who is on that list starts one.',
+  nextChangeFailed:
+    'The run left no change to look at. A new request by an allowed person in the thread starts another one.',
+  // Only the reason is known where these two stand, not whether a commit was pushed
+  // (`publicText`): so they say what holds in both cases.
+  nextNotPublished:
+    'Your approval of the change is void: decide again. If its commit was pushed already, it stays public in the agent’s fork.',
+  nextPullClosed:
+    'Approving a version does not help while it is closed. If it was only closed, open it again on GitHub, then approve the change or ask for it again. If it was merged, stop the ticket and ask again in the thread: that opens a new ticket with a pull request of its own. If its commit was pushed already, it stays public in the agent’s fork.',
+  nextPullUnusable:
+    'It belongs to another account than the config names, or its fork was deleted, so no run was started. Stop the ticket and ask again in the thread: that opens a new ticket with a pull request of its own. If the account was changed by mistake, configure the former one again and restart the gateway.',
+  nextBranchMoved:
+    'Every version of this ticket goes to that branch, so neither approving again nor another version helps. Stop the ticket and ask again in the thread: that opens a new ticket with a branch of its own. If its commit was pushed already, it stays public in the agent’s fork.',
+  nextWorkflowRefused:
+    'The commit brings a workflow file to the agent’s fork that is not there yet: one of this change, or one the repository changed since it was forked. Sign the agent’s account in again with that scope: gh auth login --scopes workflow, with GH_CONFIG_DIR set to the folder work.github.gh_config_dir names. Your approval of the change is void: decide again after that.',
+  nextLoginUnusable:
+    'It takes letters, digits, hyphens and underscores, 39 at most. Rename the account on GitHub, then approve the change again.',
+  nextPublicUnknown:
+    'Another version goes on from there, so no run was started. The gateway log has the reason, under work.change_failed. A new request by an allowed person in the thread starts one. When GitHub asked for a pause, wait a few minutes first. If it stays like this, stop the ticket: a request after that opens a new one, which starts from what the repository has.',
+  nextChangeDiscarded:
+    'Nothing more of it is published. If its commit was pushed already, it stays public in the agent’s fork. A new request by an allowed person in the thread starts another run.',
+  nextChangeHeld: 'It goes on by itself once changes are not held any more.',
+  nextBesideChange:
+    'If a change was asked for in this thread too, nobody has to ask for that again: it goes on by itself once changes are not held any more.',
+  whyHasLink: 'The change adds, changes or moves a link, which cannot be shown to you',
+  nextHasLink:
+    'A link can lead out of the repository, so none is ever part of a change. Ask again without it, or add it yourself.',
+  whyHasSubmodule: 'The change touches a submodule, which cannot be shown to you',
+  nextHasSubmodule: 'Update the submodule yourself, and ask again for the rest.',
+  whyHasRepository: 'The change has a repository of its own inside, a .git folder',
+  nextHasRepository: 'Ask again, and say that no .git folder belongs in it.',
+  whyHasSpecialFile: 'The change has something that is neither a file nor a folder',
+  nextHasSpecialFile:
+    'The agent’s tools cannot make that. Look for another program that writes in the gateway’s state folder, then ask again.',
+  whyHasBinary: 'The change adds or changes a binary file, which cannot be shown to you',
+  nextHasBinary: 'Add that file yourself, and ask again for the rest.',
+  whyHasLfsPointer: 'The change touches a file that is kept in Git LFS',
+  nextHasLfsPointer:
+    'The agent sees only the pointer to such a file. Change the file yourself, and ask again for the rest.',
+  whyHasForbiddenName:
+    'The change has a file with a name that Git or another system takes for something else',
+  nextHasForbiddenName: 'Ask again, and give the file another name.',
+  whyPathTooLong: 'The change has a path that is too long',
+  nextPathTooLong: 'Ask again for shorter names.',
+  whyNotConfined: 'The change was written, but its check could not be closed off on this machine',
+  nextNotConfined:
+    'It was tried three times, and none of it is ready. A check needs Linux with bubblewrap allowed to run, a gateway in your own user session, and enough free memory. See to that, then ask again.',
+  doCheckConfined: 'See to what the check needs, then ask again.',
+  nextRunFailed:
+    'No reply was posted for this run. If it was to answer, its session shows how far it got. If it was to change code, the reason is at the end of its session when the turn itself failed, and else in the gateway log, under work.change_failed. A new mention by an allowed person in the thread starts another one.',
+  whyPutBack: 'It was cut off before it was done',
+  nextPutBack:
+    'Nobody has to ask again, unless the ticket was stopped: it starts again by itself. While changes are held, it waits until they are not.',
+  whyCommitGone: 'A commit of this change is not in the gateway’s repository any more',
+  nextCommitGone:
+    'That happens when the folder work/repos in the gateway’s state_dir was deleted. No run can go on from there, and nothing of it can be published. Stop the ticket, then ask again in the thread: that opens a new ticket and starts from what the repository has now. If a commit was pushed already, it stays public in the agent’s fork.',
+  whyNotAsApproved: 'Publishing stopped: it would not have been what you approved',
+  nextNotAsApproved:
+    'What is stored for this version was changed, the config names another account than you approved it for, or the ticket has an open pull request that this version did not name. Approving it again does not help. Ask for changes to get another version, or discard it. If the ticket has a pull request of the former account, or one whose fork is gone, stop the ticket and ask again in the thread. If its commit was pushed already, it stays public in the agent’s fork.',
+  doStartOver: 'Stop the ticket, then ask again in the thread.',
 
   // One ticket
   detailLabelFor: 'Details of {thread}',
@@ -309,6 +428,7 @@ export const webGithub = defineNamespace('webGithub', {
   decidedUnknown: 'Decided: {word}',
   notRun: 'not run',
   unnamedAccount: 'unnamed account',
+  you: 'You',
 
   whyDirectMention: 'An allowed person mentioned the agent.',
   whyFollowUp: 'An allowed person mentioned the agent again in an open ticket’s thread.',
@@ -319,7 +439,242 @@ export const webGithub = defineNamespace('webGithub', {
   whyEditedByOther: 'Somebody else edited the comment.',
   whyDailyLimit: 'The limit of accepted mentions in 24 hours was reached.',
   whyCommentGone: 'It was deleted before it could be read.',
-  whyDecisionUnknown: 'For a reason this console does not know: {word}',
+  whyChangeRequest: 'An allowed person asked for a change of the code.',
+  whyOwnerNote: 'You asked for another version of a change.',
+  whyChangeNotAllowed: 'The author may ask questions, but not for a change.',
+  whyChangeDailyLimit: 'The limit of requests for a change in 24 hours was reached.',
+  whyChangeInPull: 'A change is asked for in an issue, not in a pull request.',
+  whyDecisionUnknown: 'For a reason this version does not know: {word}',
+
+  // A change of the code
+  changeWriting: 'Being written',
+  changeReady: 'Waiting for you',
+  changeApproved: 'Approved, publishing is not finished',
+  changePublished: 'Published',
+  changeDiscarded: 'Discarded',
+  changeSuperseded: 'Replaced by a newer request',
+  changeFailed: 'Not finished',
+  changeUnknown: 'In a state this version does not know: {word}',
+  changeNotPublic: 'Nothing of it is public.',
+  changeMayBePublic: 'It was approved, so its commit may be public in the agent’s fork already.',
+  draftMayBeOpen:
+    'A draft pull request may be open from it too: look in {repo} on GitHub for one from {branch}.',
+  changePublic:
+    'Its commit is public in the agent’s fork. Discarding the change or asking for another version does not take it back.',
+  checkPassed: 'Passed',
+  checkFailed: 'Failed',
+  checkTimedOut: 'Did not end in time',
+  checkNotStarted: 'Could not be started',
+  checkUnknown: 'Ended in a way this version does not know: {word}',
+  flagAutomation: 'Changes what runs by itself, or who has to review',
+  flagAgentRules: 'Changes the rules agents follow in this repository',
+  flagExecutable: 'Can be run as a program',
+  flagHiddenText: 'Has characters that do not show or change the order of the text',
+  flagUnknown: 'Pointed out by the gateway: {word}',
+
+  // Reviewing a change
+  review: 'Review change',
+  reviewLabel: 'Review change for {thread}',
+  reviewBack: 'Back to the ticket',
+  reviewTitle: 'Change for {thread}',
+  reviewLoading: 'Loading the change…',
+  reviewError: 'Could not load the change',
+  reviewNoneTitle: 'No change to review',
+  reviewNoneBody: 'This ticket has no change of the code.',
+  reviewGoneTitle: 'No such ticket',
+  reviewGoneBody: 'The gateway has no ticket with this id.',
+  reviewUnsupported: 'Update the gateway to review changes of the code.',
+
+  // Where a change stands
+  heldKicker: 'Changes are held',
+  heldEffect: 'For now nothing is written or published.',
+  newerTitle: 'Another version took the place of this one',
+  newerBody: 'The decisions are off until you have seen it.',
+  newerRequest: 'A newer request took the place of this one',
+  newerWriting:
+    'The agent is writing another version, so the decisions are off. It can be opened here once it is ready.',
+  newerFailed: 'Its run left no other version. The decisions on this one are off.',
+  newerShow: 'Show the new version',
+  newerShowFailed: 'Show what came of it',
+  standWriting: 'There is nothing to read yet. The change shows up here once its run is done.',
+  standApproved:
+    'The gateway pushes the commit and opens or updates the draft pull request. How it ended shows up here.',
+  standApprovedHeld:
+    'Publishing waits until changes are not held any more. If that takes more than 7 days from your approval, you decide again.',
+  standPublished: 'It is in pull request',
+  standDiscarded: 'Nothing more of it is published.',
+  standDiscardedLines:
+    'Nothing more of it is published. Its lines are deleted {days} days after the discard at the earliest.',
+  standSuperseded: 'The version for that request can be opened here once it is ready.',
+  standSupersededOver:
+    'No other version has come of that request so far. You can ask for changes to this one again.',
+  standTampered:
+    'This version cannot be approved: what is stored is not what the gateway wrote. Ask for changes to get another one, or discard it.',
+  failedTimedOut: 'The run took too long and was cancelled',
+  failedNextLog:
+    'The run left no change to look at. The reason is at the end of its session when the turn itself failed, and else in the gateway log, under work.change_failed. A new request by an allowed person in the thread starts another one.',
+
+  // What approving does
+  planTitle: 'What approving does',
+  planTitleHeld: 'What approving would do',
+  planTitleOver: 'Where it goes',
+  planUnknown: 'It is not known yet whether changes are held.',
+  planNew:
+    'The gateway pushes this commit to a branch in {owner}’s fork, opens a draft pull request from it, and answers in {thread}.',
+  planUpdate:
+    'The gateway pushes this commit to the branch of pull request #{pull}, and answers in {thread}.',
+  planNewHeld:
+    'It is off for now. The gateway would push this commit to a branch in {owner}’s fork, open a draft pull request from it, and answer in {thread}.',
+  planUpdateHeld:
+    'It is off for now. The gateway would push this commit to the branch of pull request #{pull}, and answer in {thread}.',
+  factRepository: 'Repository',
+  factIssue: 'Asked for in',
+  factInto: 'Into',
+  factBranch: 'Branch',
+  factCommit: 'Commit',
+  factPull: 'Pull request',
+  factWritten: 'Written',
+  factDigest: 'Digest',
+  pullNew: 'a new one, as a draft',
+  pullNone: 'none on record',
+  pullLabel: 'Pull request #{pull} on GitHub',
+  writtenIn: 'in run {run},',
+  youAsked: 'What you asked for',
+
+  // The texts
+  textsTitle: 'Texts for GitHub',
+  textsHint: 'Published word for word once you approve.',
+  textTitle: 'Title of the pull request',
+  textBody: 'Text of the pull request',
+  textReply: 'Answer in {thread}',
+  textReplyHint: 'The gateway puts the link to the pull request in front of it.',
+  textCommit: 'Commit message',
+  textNone: '(empty)',
+  textsKept: 'Pull request #{pull} keeps the title and text it has.',
+  marksHint:
+    'A mark such as {mark} stands for a character that shows nothing or turns the text around. The gateway adds some itself, so that GitHub does not act on a name or a command.',
+
+  // The check
+  checkTitle: 'Check',
+  checkNone: 'No check ran for this version.',
+  checkExit: 'exit {code}',
+  checkStopped:
+    'It was stopped before it ended. That happens when it needs too much memory or disk.',
+  checkLate: 'It was stopped at its time limit.',
+  checkTook: 'took {duration}',
+  tookMs: '{ms} ms',
+  tookSeconds: '{count} s',
+  tookMinutes: '{minutes} min {seconds} s',
+  outputTitle: 'Output',
+  outputCut: 'The middle was left out: only the start and the end are kept.',
+  outputEmpty: 'It printed nothing.',
+
+  // The files
+  filesTitle: 'Files',
+  filesSum_one: '{count} file, +{added} −{removed}',
+  filesSum_other: '{count} files, +{added} −{removed}',
+  filesList: 'Changed files',
+  filesSkip: 'Skip the files',
+  fileAdded: 'added',
+  fileModified: 'modified',
+  fileDeleted: 'deleted',
+  fileRenamed: 'renamed',
+  fileAbout: '{status}, {added} added and {removed} removed lines',
+  fileFrom: 'Was {path}',
+  fileLong: 'Closed at first, as {count} lines changed.',
+  fileNoLines: 'No line changed.',
+  fileDiffers:
+    'These lines are not all of it: the gateway counted {added} added and {removed} removed ones.',
+  linesOf: 'Changed lines of {path}',
+  linesLoading: 'Loading the lines…',
+  linesError: 'Could not load the lines of this file',
+  linesUnavailable: 'The gateway cannot read them from its copy of the repository now.',
+  linesNotKept:
+    'These lines can no longer be read here. Those of a version that was discarded or replaced, and never approved, are kept for {days} days.',
+  lineAdded: 'Added, line {number}:',
+  lineRemoved: 'Removed, line {number}:',
+
+  // Deciding
+  decideTitle: 'Your decision',
+  decideJump: 'Go to your decision',
+  decideOff: 'The decisions are off, as another version took the place of this one.',
+  decideOffline: 'The decisions are off until the connection is back.',
+  decideTampered: 'This version cannot be approved.',
+  decideNote:
+    'You asked for this version in your own words. Check that the texts and the files do not repeat them.',
+  decideHeldShort: 'Held: {why}.',
+  decideHeldDiscard: 'Discarding works.',
+  approveNew: 'Approve and open draft pull request',
+  approveUpdate: 'Approve and update pull request',
+  ask: 'Ask for changes',
+  discard: 'Discard',
+  unlockTitle: 'Unlock this browser to decide',
+  unlockBody:
+    'Only the gateway’s owner may decide, and until you unlock it the gateway cannot tell this browser from an agent’s connection.',
+  unlockHow:
+    'Run this in your terminal and open the link it prints, or paste the owner secret here.',
+  unlockNothing: 'Nothing was decided.',
+
+  approveTitleNew: 'Open a draft pull request?',
+  approveTitleUpdate: 'Update pull request #{pull}?',
+  approveBody: 'The commit and the texts for GitHub on this page become public.',
+  approveFinal: 'You cannot undo it.',
+  approveFinalWhy: 'A commit that was pushed stays in the agent’s fork.',
+  confirmFailed: 'The checks failed (exit {code}). You are publishing it anyway.',
+  confirmStopped:
+    'The checks were stopped before they ended, as happens when they need too much memory or disk. You are publishing it anyway.',
+  confirmTimedOut: 'The checks were stopped at their time limit. You are publishing it anyway.',
+  confirmNotStarted:
+    'The checks could not be started, so nothing was checked. You are publishing it anyway.',
+  confirmNoCheck: 'No check ran for this version. You are publishing it anyway.',
+  confirmUnseen_one: 'The lines of {count} file were never in view.',
+  confirmUnseen_other: 'The lines of {count} files were never in view.',
+  confirmMore: 'and {count} more',
+  approveConfirm: 'Approve',
+  approveAnyway: 'Approve anyway',
+  approveCancel: 'Cancel',
+  approveWorking: 'Approving…',
+
+  askTitle: 'Ask for changes',
+  askBody:
+    'Your words start another run of the agent. This version can no longer be approved then.',
+  askBodyOver: 'Your words start another run of the agent.',
+  askPrivate:
+    'The agent reads your words and may repeat them in what becomes public, so write nothing private.',
+  askField: 'What should be different?',
+  askTooLong: 'At most {max} characters. These are {count}.',
+  askSend: 'Send',
+  askCancel: 'Cancel',
+  askWorking: 'Sending…',
+
+  discardTitle: 'Discard this change?',
+  discardBody:
+    'Nothing more of it is published, and a later version does not start from it. You cannot undo it.',
+  discardBodyLines:
+    'Nothing more of it is published, and a later version does not start from it. Its lines can be read here for at least {days} more days. You cannot undo it.',
+  discardConfirm: 'Discard change',
+  discardCancel: 'Keep it',
+  discardWorking: 'Discarding…',
+
+  overTitle: 'This version is not up for a decision any more',
+  overBody: 'It was replaced, changed or decided on while this was open. Nothing was sent.',
+  decideHeld: 'Nothing was decided, as changes are held. {why}. {fix}',
+  decideOther:
+    'Nothing was decided: what the gateway has now is not what you read. Read it again first.',
+  decideTooLate: 'Nothing was decided: this version does not wait for it any more. It is: {state}.',
+  decideGone: 'Nothing was decided: the gateway has no such change any more.',
+  decideNotSigned: 'Nothing was signed, so nothing was sent.',
+  decideNotSent:
+    'Nothing was sent: the question was closed, replaced or cut off before it was confirmed.',
+  decideRefused: 'Nothing was decided. {message}',
+  decideNotConnected: 'Nothing was decided, as there was no connection to the gateway.',
+  decideUnsure:
+    'This try was not taken. An earlier one was never confirmed and may have gone through: look at the change before you go on.',
+  decideUnproved:
+    'Nothing was decided: the gateway could not tell this connection from an agent’s.',
+  decideSlow: 'Not confirmed yet. You can leave: the page shows where the change stands.',
+  decideFailed:
+    'The gateway did not confirm it: {message}. Look at the change before you try again.',
 
   // Stop
   stop: 'Stop ticket',
@@ -329,6 +684,8 @@ export const webGithub = defineNamespace('webGithub', {
   stopRunning: 'The run in progress is cancelled and its answer is not posted.',
   stopReplying:
     'The saved answer is not posted. A reply that is already on its way to GitHub at that moment can still appear.',
+  stopPublishing:
+    'Nothing more of the change is published. What was pushed already, or is on its way to GitHub at that moment, stays there.',
   stopAnswered: 'What was posted stays on GitHub.',
   stopNeedsYou: 'No run is going. The ticket leaves this list.',
   stopFinal:
@@ -339,6 +696,7 @@ export const webGithub = defineNamespace('webGithub', {
   stopWorking: 'Stopping…',
   stopCancel: 'Keep it',
   stopClose: 'Close',
+  stopSlow: 'Not confirmed yet. You can close this. You will still be told how it ended.',
   stopDone: 'The ticket for {thread} is stopped.',
   stopAlready: 'The ticket for {thread} had already ended. Nothing was changed.',
   stopEndedTitle: 'This ticket has ended',
@@ -352,6 +710,10 @@ export const webGithub = defineNamespace('webGithub', {
   stopRefusedHow:
     'Run this in your terminal and open the link it prints, or paste the owner secret here. Then press Stop ticket again.',
   stopUnlock: 'Unlock this browser',
+
+  // On Home and in the Inbox
+  waitingChange: 'Change ready for review',
+  waitingGroupHint: 'Each opens where you deal with it.',
 
   // Whole-page states
   unsupportedTitle: 'Not available on this gateway',

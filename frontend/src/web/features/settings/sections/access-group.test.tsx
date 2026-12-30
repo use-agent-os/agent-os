@@ -298,6 +298,79 @@ describe('Agents', () => {
     )
   })
 
+  it('sets how many subagents run at once and keeps the rest of the block as it is now', async () => {
+    const before = { allow_agents: ['writer'], cascade_on_parent_kill: false }
+    // Changed by someone else while the form is open.
+    const since = { ...before, allow_agents: ['writer', 'critic'], delegation_mode: 'prefer' }
+    let subagents: Record<string, unknown> = before
+    const rpc = shellRpc()
+      .handle('agents.list', () => ({ agents: [{ id: 'lead', subagents }] }))
+      .handle('agents.update', {})
+    renderShell('/settings/agents', rpc)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Edit' }))
+    const form = within(await screen.findByRole('dialog'))
+    const field = form.getByLabelText('Subagents at once')
+    expect(field).toHaveValue('')
+    for (const bad of ['0', '1.5', '-2', 'two']) {
+      await user.clear(field)
+      await user.type(field, bad)
+      await user.click(form.getByRole('button', { name: 'Save' }))
+      expect(form.getByRole('alert')).toHaveTextContent('whole number from 1')
+    }
+    expect(rpc.callsTo('agents.update')).toEqual([])
+    await user.click(form.getByRole('button', { name: 'Cancel' }))
+    await user.click(await screen.findByRole('button', { name: 'Keep editing' }))
+    subagents = since
+    await user.clear(field)
+    await user.type(field, '4')
+    await user.click(form.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(rpc.callsTo('agents.update')).toEqual([
+        { id: 'lead', subagents: { ...since, max_concurrent_children: 4 } },
+      ]),
+    )
+  })
+
+  it('clears the limit back to the gateway default without touching the other settings', async () => {
+    const rpc = shellRpc()
+      .handle('agents.list', {
+        agents: [{ id: 'lead', subagents: { allow_agents: [], max_concurrent_children: 5 } }],
+      })
+      .handle('agents.update', {})
+    renderShell('/settings/agents', rpc)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Edit' }))
+    const form = within(await screen.findByRole('dialog'))
+    const field = form.getByLabelText('Subagents at once')
+    expect(field).toHaveValue('5')
+    await user.click(form.getByRole('button', { name: 'Save' }))
+    expect(form.getByRole('status')).toHaveTextContent('Nothing to save')
+    await user.clear(field)
+    await user.click(form.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(rpc.callsTo('agents.update')).toEqual([
+        { id: 'lead', subagents: { allow_agents: [] } },
+      ]),
+    )
+  })
+
+  it('creates an agent with its own limit', async () => {
+    const rpc = shellRpc().handle('agents.list', { agents: [] }).handle('agents.create', {})
+    renderShell('/settings/agents', rpc)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'New agent' }))
+    const form = within(await screen.findByRole('dialog'))
+    await user.type(form.getByLabelText('Agent ID'), 'lead')
+    await user.type(form.getByLabelText('Subagents at once'), ' 3 ')
+    await user.click(form.getByRole('button', { name: 'Create' }))
+    await waitFor(() =>
+      expect(rpc.callsTo('agents.create')).toEqual([
+        { id: 'lead', subagents: { max_concurrent_children: 3 } },
+      ]),
+    )
+  })
+
   it('locks built-ins and deletes a custom agent after confirmation', async () => {
     const rpc = shellRpc()
       .handle('agents.list', {

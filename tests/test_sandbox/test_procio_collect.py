@@ -24,6 +24,7 @@ from agentos.sandbox.config import SandboxSettings
 from agentos.sandbox.policy import build_policy
 from agentos.sandbox.procio import INCOMPLETE_NOTE, collect, terminate_process_group
 from agentos.sandbox.types import SandboxRequest, SecurityLevel
+from tests.fakes.bwrap import plain_bwrap
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX")
 
@@ -86,22 +87,16 @@ async def test_a_plain_exit_is_complete() -> None:
     assert collected.stderr_with_notes() == ""
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="bubblewrap is Linux-only")
 @pytest.mark.asyncio
-async def test_bubblewrap_backend_keeps_the_exit_status(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_bubblewrap_backend_keeps_the_exit_status(tmp_path: Path) -> None:
     pidfile = tmp_path / "child.pid"
-    monkeypatch.setattr(
-        bubblewrap,
-        "build_bwrap_argv",
-        lambda _request, *, binary: [sys.executable, "-c", _script(pidfile, 0)],
-    )
-    backend = bubblewrap.BubblewrapBackend()
-    monkeypatch.setattr(backend, "available", lambda: True)
+    command = (sys.executable, "-c", _script(pidfile, 0))
+    backend = bubblewrap.BubblewrapBackend(plain_bwrap(tmp_path))
     policy = build_policy(
         SecurityLevel.STANDARD, "shell.exec", tmp_path, SandboxSettings(sandbox=True)
     )
-    request = SandboxRequest(argv=("true",), cwd=tmp_path, action_kind="shell.exec", policy=policy)
+    request = SandboxRequest(argv=command, cwd=tmp_path, action_kind="shell.exec", policy=policy)
     try:
         result = await backend.run(request)
 

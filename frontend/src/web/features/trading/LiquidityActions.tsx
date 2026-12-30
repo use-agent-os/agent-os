@@ -1,17 +1,22 @@
+import { useQuery } from '@tanstack/react-query'
 import { useId, useState, type FormEvent } from 'react'
+import { useRpc } from '@/app/providers'
 import { t, type MessageKey } from '@/i18n'
+import '@/i18n/en/webCommon'
 import '@/i18n/en/webTrading'
+import { useConnection } from '@/stores/connection'
+import type { LpPoolPayload } from '@/views/chat/transcript/lp'
 import { lpActions, positionTag, type LpAction } from '@/views/trading/liquidity-logic'
-import { errorText } from '@/views/trading/logic'
+import { errorText, formatUsd, sameAddress } from '@/views/trading/logic'
 import { CHAINS, type LpPosition, type Token, type Wallet } from '@/views/trading/types'
 import { Button } from '@/web/components/ui/button'
 import { Card, CardHeader } from '@/web/components/ui/card'
 import { ChainField, Field, Text } from './AutomateView'
 import { positive } from './AutomationControls'
-import { clampSym } from './safety'
-import { WalletField, usePayer } from './ticket'
+import { clampSym, clampText } from './safety'
+import { TermRow, Warning, WalletField, useDebounced, usePayer } from './ticket'
 import { TokenField } from './TokenField'
-import { isSignCancelled, useTradingWrite, type TradingWriteMethod } from './writes'
+import { ask, isSignCancelled, useTradingWrite, type TradingWriteMethod } from './writes'
 
 // Liquidity writes on a paired browser: collect a position's fees, take a
 // position out, add to one, open one. Each is signed with the passkey and
@@ -219,7 +224,7 @@ const RANGES: readonly { value: RangeKind; key: MessageKey }[] = [
   { value: 'full', key: 'webTrading.lpRangeFull' },
 ]
 
-/** The fee tiers a pool is asked for by; none leaves the pool to the engine. */
+/** The fee tiers a pool is asked for by; none asks for the token's deepest one. */
 const FEES = ['0.01%', '0.05%', '0.3%', '1%'] as const
 
 /**
@@ -232,6 +237,83 @@ export function rangeSpec(kind: RangeKind, widthText: string): string | null {
   if (width === null) return null
   if (kind !== 'above' && width >= 100) return null
   return `${kind}:${width}`
+}
+
+interface PoolRequest {
+  chainId: number
+  target: string
+  quote?: string
+  feePct?: string
+}
+
+const POOL_ID = /^0x[0-9a-fA-F]{64}$/
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/
+
+/**
+ * Whether what the engine read is a pool this form can show and pin: a whole
+ * pool id, for the token asked about, paired with the one chosen if one was.
+ */
+function isPoolOf(read: LpPoolPayload, asked: PoolRequest): boolean {
+  const quote = read.quote?.address ?? ''
+  return (
+    POOL_ID.test(read.pool?.poolId ?? '') &&
+    read.chain?.id === asked.chainId &&
+    sameAddress(read.token?.address, asked.target) &&
+    ADDRESS.test(quote) &&
+    (!asked.quote || sameAddress(quote, asked.quote))
+  )
+}
+
+/** The pool a new position would go into: the deepest one that fits the form. */
+function useDepositPool(request: PoolRequest | null) {
+  const rpc = useRpc()
+  const connected = useConnection((s) => s.state === 'connected')
+  return useQuery<LpPoolPayload>({
+    // Outside the page's prefix, and never refetched by itself: the pool on
+    // screen is the one the deposit names, so it changes only with the form.
+    queryKey: ['web-trading-lp-pool', request],
+    enabled: connected && request !== null,
+    queryFn: async () => {
+      if (!request) throw new Error('no pool asked for')
+      const read = await ask<LpPoolPayload>(rpc, 'trading.lp.pool', { ...request })
+      if (!isPoolOf(read, request)) throw new Error(t('webTrading.lpPoolMismatch'))
+      return read
+    },
+    retry: false,
+    staleTime: Infinity,
+    gcTime: 0,
+  })
+}
+
+function PoolTerms({ read }: { read: LpPoolPayload }) {
+  const { pool, token, quote } = read
+  return (
+    <div className="flex flex-col gap-1.5" data-testid="trd-lp-pool">
+      <dl className="flex flex-col gap-1.5">
+        <TermRow label={t('webTrading.lpPool')}>
+          {clampSym(token.symbol)}/{clampSym(quote.symbol)} · {clampText(pool.feePct, 10)}
+        </TermRow>
+        <TermRow label={t('webTrading.lpPoolTvl')}>
+          {pool.tvlUsd === null ? t('webTrading.swapUnknown') : formatUsd(pool.tvlUsd)}
+        </TermRow>
+      </dl>
+      {/* Whole, as the signing sheet shows them. */}
+      <p className="trd-note">
+        {t('webTrading.lpPoolPaired')}
+        <span className="trd-mono block break-all">{quote.address}</span>
+      </p>
+      <p className="trd-note">
+        {t('webTrading.lpPoolId')}
+        <span className="trd-mono block break-all">{pool.poolId}</span>
+      </p>
+      {pool.hook ? (
+        <Warning>
+          {t('webTrading.lpPoolHook')}{' '}
+          <span className="trd-mono break-all">{clampText(pool.hook, 42)}</span>
+        </Warning>
+      ) : null}
+    </div>
+  )
 }
 
 /** A new position: a token, optionally what it is paired with, a deposit and a range. */
@@ -260,16 +342,32 @@ export function LpNewForm({
   const paired = quote && quote.chainId === chainId ? quote : null
   const usd = positive(usdText)
   const range = rangeSpec(kind, width)
-  const ready = !!picked && usd !== null && range !== null && payer.from !== ''
+
+  const request: PoolRequest | null = picked
+    ? {
+        chainId,
+        target: picked.address,
+        ...(paired ? { quote: paired.address } : {}),
+        ...(fee ? { feePct: fee } : {}),
+      }
+    : null
+  const settled = useDebounced(JSON.stringify(request))
+  const asked = request && settled === JSON.stringify(request) ? request : null
+  const pool = useDepositPool(asked)
+  const shown = asked ? pool.data : undefined
+  const ready = !!shown && usd !== null && range !== null && payer.from !== ''
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (!ready || !picked) return
+    if (!ready || !asked || !shown) return
     deposit({
       chainId,
-      token: picked.address,
-      ...(paired ? { quote: paired.address } : {}),
-      ...(fee ? { feePct: fee } : {}),
+      token: asked.target,
+      // The pool on screen: the gateway deposits into that one, with that
+      // paired token (and on that tier, when one was chosen), or refuses.
+      poolId: shown.pool.poolId,
+      quote: shown.quote.address,
+      ...(asked.feePct ? { feePct: asked.feePct } : {}),
       usd,
       range,
       wallet: payer.from,
@@ -316,6 +414,26 @@ export function LpNewForm({
             ))}
           </select>
         </Field>
+        {!picked ? null : shown ? (
+          <PoolTerms read={shown} />
+        ) : asked && pool.isError ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p role="alert" className="text-small text-danger" data-testid="trd-lp-nopool">
+              {errorText(pool.error)}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={pool.isFetching}
+              onClick={() => void pool.refetch()}
+            >
+              {t('webCommon.retry')}
+            </Button>
+          </div>
+        ) : (
+          <p className="trd-note">{t('webTrading.lpPoolReading')}</p>
+        )}
         <Field id={`${id}-usd`} label={t('webTrading.lpUsd')} hint={t('webTrading.lpUsdHint')}>
           <Text
             id={`${id}-usd`}

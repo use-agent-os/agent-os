@@ -19,6 +19,7 @@ export const ATTENTION_SOURCES = [
   'trades',
   'setup',
   'mcp',
+  'github',
 ] as const
 
 export type AttentionSource = (typeof ATTENTION_SOURCES)[number]

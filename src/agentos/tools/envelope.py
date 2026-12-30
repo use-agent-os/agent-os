@@ -232,7 +232,9 @@ def build_tool_failure_envelope(
 
     user_message = user_message_override or _sanitise_user_message(tool_name, exc)
     # Defense in depth: belt-and-braces guard against a future caller
-    # pre-rendering a traceback into the sanitiser output.
+    # pre-rendering a traceback into the sanitiser output. Cut first: a long
+    # run of line breaks makes the pattern take the square of its length.
+    user_message = user_message[: 4 * _USER_MESSAGE_MAX_CHARS]
     user_message = _TRACEBACK_FRAME_RE.sub("", user_message).strip()
     user_message = user_message.replace("\n", " ").strip() or (f"The tool {tool_name!r} failed.")
     if len(user_message) > _USER_MESSAGE_MAX_CHARS:

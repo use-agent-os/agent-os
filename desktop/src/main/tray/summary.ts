@@ -21,6 +21,8 @@ export function sanitizeTraySummary(raw: unknown): TraySummary {
     approvalsPending,
     // A part of the whole, never more than it.
     tradeApprovals: Math.min(clampCount(obj.tradeApprovals), approvalsPending),
+    tickets: clampCount(obj.tickets),
+    moreTickets: obj.moreTickets === true,
     nextMandate: sanitizeMandate(obj.nextMandate),
   }
 }
