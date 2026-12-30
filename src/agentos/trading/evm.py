@@ -14,7 +14,7 @@ import asyncio
 import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 import structlog
@@ -81,6 +81,17 @@ class Erc20Balances(dict[str, int | None]):
         # The unknown ones whose own contract reverted (:func:`is_contract_revert`);
         # for the rest the node gave no answer, which says nothing about the token.
         self.reverted: set[str] = set()
+
+
+class Erc20Metadata(NamedTuple):
+    """What a token's contract says of itself; see ``EvmClient.erc20_metadata_many``."""
+
+    symbol: str
+    name: str
+    decimals: int
+    #: The node read ``decimals()``, or the contract has none. When it is
+    #: false the node gave no answer and ``decimals`` is only a guess.
+    answered: bool
 
 
 class EvmTransportError(RuntimeError):
@@ -299,6 +310,9 @@ def parse_approval_log(log: dict[str, Any]) -> ApprovalLog | None:
 
 # Tokens per Multicall3 ``eth_call``; a bigger read is split.
 MULTICALL_CHUNK = 100
+#: Tokens whose symbol, name and decimals are read in one ``eth_call``.
+METADATA_CHUNK = 30
+_METADATA_SELECTORS = (SEL_SYMBOL, SEL_NAME, SEL_DECIMALS)
 # The public node answers a read the sync can do without for a moment, so it gets
 # less patience than the RPC itself, and a rest after failing: a pass reads once per
 # wallet/chain, and an outage must not cost each of them a timeout and a retry.
@@ -386,6 +400,20 @@ class RpcUsage:
                 "methods": {m: n for m, n in methods.items() if n},
             }
         return out
+
+
+def _decode_metadata(symbol_raw: Any, name_raw: Any, decimals_raw: Any) -> tuple[str, str, int]:
+    """``(symbol, name, decimals)`` of three raw answers; ``("", "", 18)`` for no answer."""
+    symbol = decode_string(symbol_raw) if isinstance(symbol_raw, str) else ""
+    name = decode_string(name_raw) if isinstance(name_raw, str) else ""
+    decimals = (
+        decode_uint(decimals_raw)
+        if isinstance(decimals_raw, str) and decimals_raw not in ("", "0x")
+        else 18
+    )
+    if decimals > 77:
+        decimals = 18
+    return symbol.strip("\x00 "), name.strip("\x00 "), decimals
 
 
 class EvmClient:
@@ -708,17 +736,66 @@ class EvmClient:
             ("eth_call", [{"to": token, "data": SEL_NAME}, "latest"]),
             ("eth_call", [{"to": token, "data": SEL_DECIMALS}, "latest"]),
         ]
-        symbol_raw, name_raw, decimals_raw = await self._batch_lenient(calls)
-        symbol = decode_string(symbol_raw) if isinstance(symbol_raw, str) else ""
-        name = decode_string(name_raw) if isinstance(name_raw, str) else ""
-        decimals = (
-            decode_uint(decimals_raw)
-            if isinstance(decimals_raw, str) and decimals_raw not in ("", "0x")
-            else 18
+        return _decode_metadata(*await self._batch_lenient(calls))
+
+    async def erc20_metadata_many(self, tokens: Iterable[str]) -> dict[str, Erc20Metadata]:
+        """:meth:`erc20_metadata` of every token (lowercased), in one or two requests.
+
+        Through Multicall3 when the chain has it; a token that gets no clean
+        answer that way is read again in one plain batch, where the node says
+        whether the contract refused the call or it could not run it
+        (:attr:`Erc20Metadata.answered`). Always from the RPC itself, not
+        ``read_url``: decimals size every trade.
+        """
+        token_list = list(dict.fromkeys(token.lower() for token in tokens))
+        out: dict[str, Erc20Metadata] = {}
+        if self.multicall3:
+            for start in range(0, len(token_list), METADATA_CHUNK):
+                out.update(
+                    await self._multicall_metadata(token_list[start : start + METADATA_CHUNK])
+                )
+        pending = [token for token in token_list if token not in out]
+        if not pending:
+            return out
+        results = await self._batch_outcomes(
+            [
+                ("eth_call", [{"to": token, "data": selector}, "latest"])
+                for token in pending
+                for selector in _METADATA_SELECTORS
+            ]
         )
-        if decimals > 77:
-            decimals = 18
-        return symbol.strip("\x00 "), name.strip("\x00 "), decimals
+        for index, token in enumerate(pending):
+            fields = results[index * 3 : index * 3 + 3]
+            decimals = fields[2]
+            answered = isinstance(decimals, str) or (
+                isinstance(decimals, EvmRpcError) and is_contract_revert(decimals)
+            )
+            try:
+                out[token] = Erc20Metadata(*_decode_metadata(*fields), answered)
+            except ValueError:  # not hex: one bad answer must not cost the others theirs
+                out[token] = Erc20Metadata("", "", 18, False)
+        return out
+
+    async def _multicall_metadata(self, tokens: Sequence[str]) -> dict[str, Erc20Metadata]:
+        """The tokens Multicall3 answered in full; anything else is left out."""
+        calls = [(token, selector) for token in tokens for selector in _METADATA_SELECTORS]
+        try:
+            raw = await self.eth_call(str(self.multicall3), encode_aggregate3(calls))
+            results = decode_aggregate3(raw)
+        except (EvmRpcError, EvmTransportError, ValueError, TypeError) as exc:
+            log.debug("trading.multicall_failed", error=str(exc)[:200])
+            return {}
+        if len(results) != len(calls):
+            return {}
+        out: dict[str, Erc20Metadata] = {}
+        for index, token in enumerate(tokens):
+            fields = results[index * 3 : index * 3 + 3]
+            # A call to no contract "succeeds" with no data: not an answer.
+            if all(success and answer for success, answer in fields):
+                symbol, name, decimals = _decode_metadata(*("0x" + a.hex() for _, a in fields))
+                if symbol:
+                    out[token] = Erc20Metadata(symbol, name, decimals, True)
+        return out
 
     async def erc20_allowance(self, token: str, owner: str, spender: str) -> int:
         data = encode_call(SEL_ALLOWANCE, pad_address(owner), pad_address(spender))

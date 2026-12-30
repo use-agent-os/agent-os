@@ -613,11 +613,11 @@ export const settings = {
   'settings.security.mode.high': 'High-risk approvals',
   'settings.security.mode.all': 'Every approval',
   'settings.security.mode.help.off':
-    'Approve, Fire now, Buy now, Sell now, swaps, sends, Export private key and Remove wallet act on the click.',
+    'Approve, Fire now, Buy now, Sell now, swaps, sends, Export private key, Remove wallet and approving a change for GitHub act on the click. On a paired Mac, what has to be signed asks all the same.',
   'settings.security.mode.help.high':
-    'High-risk approvals (the card’s “High risk” stamp), and anything over the same line that trades at once or may spend: Fire now, Buy now, Sell now, a resume, a swap or send, your own DCA. Plus Export private key and Remove wallet.',
+    'High-risk approvals (the card’s “High risk” stamp), and anything over the same line that trades at once or may spend: Fire now, Buy now, Sell now, a resume, a swap or send, your own DCA. Plus Export private key, Remove wallet and approving a change for GitHub, which makes it public.',
   'settings.security.mode.help.all':
-    'Every approval and every click that trades at once or may spend (Fire now, Buy now, Sell now, a resume, a swap or send, your own DCA), plus Export private key and Remove wallet.',
+    'Every approval and every click that trades at once or may spend (Fire now, Buy now, Sell now, a resume, a swap or send, your own DCA), approving a change for GitHub, plus Export private key and Remove wallet.',
   'settings.security.unavailable': 'This Mac has no Touch ID sensor (or the lid is closed).',
   'settings.security.unavailable.on':
     'Touch ID is unavailable right now (closed lid?), so these actions will be refused until it is back. Turn this off to act without it.',

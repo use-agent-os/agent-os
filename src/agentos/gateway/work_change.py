@@ -135,6 +135,8 @@ class ChangeRuns:
         self._which = which
         #: What :meth:`look` found last.
         self.held: str | None = None
+        #: The same as the log has it, with what stood in the way.
+        self._told: tuple[str | None, str] = (None, "")
         self._unconfined_at_ms: int | None = None
         self._running: tuple[str, asyncio.Task[RunResult]] | None = None
         #: A run or a decision may have left something for :meth:`tidy`.
@@ -163,6 +165,10 @@ class ChangeRuns:
             raise
         finally:
             self.looked = True
+        said = self._checks.said if self._checks and self.held == CANNOT_CONFINE else ""
+        if self.held and (self.held, said) != self._told:
+            log.warning("work.changes_held", reason=self.held, said=said)
+        self._told = (self.held, said)
         return self.held
 
     async def _lacks(self) -> str | None:

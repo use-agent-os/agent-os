@@ -558,7 +558,7 @@ async def test_the_gateway_starts_and_stops_the_service(
     service = work_wiring.get_work_service()
     try:
         assert service is not None and handle._work is service
-        assert service.hold_reason() is None and len(service._tasks) == 3
+        assert service.hold_reason() is None and len(service._tasks) == 4
         await _until(lambda: hub.calls)
     finally:
         await handle.close()

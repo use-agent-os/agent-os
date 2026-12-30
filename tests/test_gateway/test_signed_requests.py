@@ -628,6 +628,29 @@ def test_wallets_does_not_name_the_wallet_where_it_is_not_read(method: str) -> N
             check_unambiguous(method, {"token": USDC, "wallet": WALLET, "wallets": wallets})
 
 
+def test_a_signed_top_up_may_leave_the_wallet_to_the_position() -> None:
+    top_up = {"chainId": 8453, "toPosition": "7", "usd": 50}
+    # The position's owner pays: there is no other wallet to pick.
+    check_unambiguous("trading.lp.add", top_up)
+    check_unambiguous("trading.lp.add", {**top_up, "wallet": None})
+    # One that is named is still an address, and in the param that is read.
+    for wallet in ({"wallet": "main"}, {"wallet": ""}, {"wallets": [WALLET]}, {"wallets": "all"}):
+        with pytest.raises(SignedRequestError) as err:
+            check_unambiguous("trading.lp.add", {**top_up, **wallet})
+        assert err.value.code == "trading.signed_params_ambiguous"
+    # A new position has no owner yet, and no other method takes a position.
+    for method, position in (
+        ("trading.lp.add", {}),
+        ("trading.lp.add", {"toPosition": None}),
+        ("trading.lp.add", {"toPosition": ""}),
+        ("trading.unwrap", {"toPosition": "7"}),
+        ("trading.send", {"toPosition": "7"}),
+    ):
+        with pytest.raises(SignedRequestError) as err:
+            check_unambiguous(method, {"chainId": 8453, "token": WETH, "usd": 50, **position})
+        assert err.value.code == "trading.signed_params_ambiguous"
+
+
 def test_a_signed_unwrap_names_its_wallet() -> None:
     with pytest.raises(SignedRequestError) as err:
         check_unambiguous("trading.unwrap", {"chainId": 8453, "amount": "0.1"})

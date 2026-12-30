@@ -1010,8 +1010,9 @@ row, never the one in the tool result, and asks only about a prompt raised in
 its own session or one under it; when it cannot read that row, or the row is
 another session's, it asks nothing and says to answer the prompt in the web
 console. A row that names no session is asked only when the call to its own
-tool in this turn is the one waiting on it; otherwise the terminal says it
-cannot be answered there. An `env_set` approval names the session that asked
+tool in this turn is the one waiting on it and that tool's own gate raised the
+row (`warningSource: "gate"`); otherwise the terminal says it cannot be
+answered there. An `env_set` approval names the session that asked
 for it, and only that session can use it.
 
 The approval queue's database is not a way around this: a decision counts only

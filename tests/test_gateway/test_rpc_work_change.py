@@ -1,4 +1,4 @@
-"""``work.change.*`` through the real dispatcher, and the lock that keeps changes away.
+"""``work.change.*`` through the real dispatcher, and a gateway that makes no changes.
 
 The service, the stores, the bindings of a connection and the signatures of a
 paired browser are the real ones. GitHub and the model are stand-ins, and so is
@@ -573,12 +573,12 @@ async def test_a_request_read_from_github_tells_that_a_change_moved(
     assert await read(FORM) == {"changes", "events", "tickets"}
 
 
-# ── the lock ─────────────────────────────────────────────────────────────────
+# ── a gateway that makes no changes ──────────────────────────────────────────
 
 
 @pytest.mark.parametrize("desk", [False], indirect=True)
-async def test_with_the_lock_on_nothing_can_be_approved(desk: Desk) -> None:
-    """A change that is there all the same, as if a later release had made it."""
+async def test_a_release_without_changes_lets_nothing_be_approved(desk: Desk) -> None:
+    """A change that is there all the same, as another release made it."""
     await desk.service.poll_once()
     desk.hub.say(7, ALICE, FORM)
     await desk.service.poll_once()
@@ -675,9 +675,10 @@ async def _conversation(path: Path, change: dict[str, Any] | None) -> dict[str, 
         await gateway.close()
 
 
-async def test_a_configured_table_changes_nothing_while_the_lock_is_on(tmp_path: Path) -> None:
+async def test_a_table_that_is_switched_off_changes_nothing(tmp_path: Path) -> None:
     without = await _conversation(tmp_path / "without", None)
-    configured = await _conversation(tmp_path / "with", {**CHANGE, "max_runs_per_day": 1})
+    off = {**CHANGE, "enabled": False, "max_runs_per_day": 1}
+    configured = await _conversation(tmp_path / "with", off)
     assert len(without["work_events"]) == 7 and len(without["messages"]) == 4
     assert without["work_changes"] == []
     assert configured == without

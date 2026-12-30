@@ -377,6 +377,10 @@ class _Publications:
         self._clock = clock
 
     async def owe(self, delivery: str, ticket: Row, payload: Row, *, since_ms: int) -> bool:
+        if self._clock() - since_ms >= REPLY_MAX_AGE_S * 1000:
+            # The outbox counts from its own first look: a gateway may have been off till then.
+            await self.outbox.drop(delivery, reason=DELIVERY_TIMEOUT_REASON)
+            return False
         if (row := await self.outbox.get(delivery)) is not None:
             # Else it was left by the approval before this one, whose seven days are not these.
             its_own = int(row["staged_at"] or 0) >= since_ms
@@ -513,7 +517,8 @@ class WorkService:
         if runner is None:
             folder = str(Path(work.github.gh_config_dir or "").expanduser())
             runner = gh.GhProcess(folder, command=(which("gh") or "gh",))
-        #: Writes changes. ``None`` as long as the lock of ``CHANGES_AVAILABLE`` is on.
+        #: Writes changes, and clears up after them once they are switched off.
+        #: ``None``: no repository is configured.
         self.change_runs: ChangeRuns | None = None
         if changes_available and self.settings.repo:
             self._change_timeout_s = change_timeout_s or work.change.run_timeout_minutes * 60.0
@@ -540,7 +545,7 @@ class WorkService:
         )
         self.outbox = outbox
         self.worker = OutboxWorker(outbox, self._deliver)
-        #: Publishes what the owner approved. ``None`` as long as the lock is on.
+        #: Publishes what the owner approved. There is one wherever something writes changes.
         self.publisher: Publisher | None = None
         if self.change_runs is not None:
             self.publications = _outbox(PUBLISH_KIND, self._publication_expired)
@@ -873,14 +878,24 @@ class WorkService:
                 await asyncio.sleep(POST_CHECK_S)
 
     async def publish_waiting(self) -> None:
-        """Publish what is approved, while changes are not held and GitHub asks for no pause."""
-        if self.publisher is None:
+        """Publish what is approved, while changes are not held and GitHub asks for no pause.
+
+        Until the first look at this machine nobody knows whether it holds them, so nothing
+        goes out before that. A look ends within a minute, unless a folder of
+        ``check_read_paths`` is on a drive that does not answer.
+
+        An approval ends after its seven days all the same (``stage``). Changes may be
+        switched off for good, and then nothing else gives the change back to the owner.
+        """
+        if self.publisher is None or self.change_runs is None:
             return
         try:
-            ready = await self._ready() and self.change_hold() is None
-            if ready and self._pause_left_s() <= 0:
-                await self.publisher.stage()
-                await self.publish_worker.run_once()
+            if await self._ready():
+                if self.change_hold() is not None or not self.change_runs.looked:
+                    await self.publisher.stage()
+                elif self._pause_left_s() <= 0:
+                    await self.publisher.stage()
+                    await self.publish_worker.run_once()
             self._logged.discard("work.publish_failed")
         except Exception:  # noqa: BLE001 - the changes stay approved; look again later
             self._log_once("work.publish_failed")
