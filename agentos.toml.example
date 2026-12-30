@@ -697,6 +697,9 @@ enabled = true
 # window resets once a fresh reading says the window is this full (% used).
 # 0 = never wait. Only the owner can change it. See `agentos usage quota`.
 # quota_defer_pct = 90
+# Days of per-call usage history (usage.db) to keep; older rows are deleted for
+# good. 0 = keep everything. Only the owner can change it. Needs a restart.
+# retention_days = 0
 
 [sandbox]
 # Per-command ephemeral sandbox + security grading.

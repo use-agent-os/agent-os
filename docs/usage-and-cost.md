@@ -100,8 +100,23 @@ written on a background thread, so recording never slows a turn; a write that
 fails is logged and dropped. At most 10,000 rows wait for that thread; past
 that the oldest is dropped, with a warning. A graceful stop writes what is
 waiting, for up to 5 seconds, and logs any rows it could not write. The
-history is kept indefinitely and is not removed when a session is deleted;
-a day with no records, including one where writes failed, shows as zero.
+history is not removed when a session is deleted; a day with no records,
+including one where writes failed, shows as zero.
+
+By default the history is kept for good. To keep only the last days of it:
+
+```toml
+[usage]
+retention_days = 365   # 0 (default) = keep everything
+```
+
+The gateway then deletes older rows in the background, after it records a call
+and at most every 6 hours. A deleted row cannot be brought back. The space is
+used again for new rows; the file itself does not shrink. Reports treat days
+before the oldest remaining row as not recorded, not as zero. Spend ceilings
+(`[budgets]`) and per-session totals are kept elsewhere and do not change.
+Restart the gateway after changing the value. Only you can change it: agents
+are refused, and so is an unbound connection.
 
 If SQLite reports `usage.db` as corrupt ("file is not a database" or
 "database disk image is malformed"), the gateway renames it to
