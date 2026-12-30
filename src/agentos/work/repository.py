@@ -1062,8 +1062,8 @@ async def _run(
     watch: Callable[[], Awaitable[None]] | None,
 ) -> _Done:
     """Run *argv* in a process group of its own, which is killed if this ends early."""
-    try:
-        proc = await asyncio.create_subprocess_exec(
+    starting = asyncio.ensure_future(
+        asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -1072,7 +1072,21 @@ async def _run(
             env=dict(environment),
             start_new_session=True,
         )
+    )
+    # The process can run before asyncio hands it over. Cancelled in between, asyncio
+    # kills at most the process and not its group, or waits until it ends by itself.
+    # So the start is waited for, and the group is killed below like any other.
+    cancelled = False
+    while not starting.done():
+        try:
+            await asyncio.wait({starting})
+        except asyncio.CancelledError:
+            cancelled = True
+    try:
+        proc = starting.result()
     except OSError:
+        if cancelled:
+            raise asyncio.CancelledError from None
         raise RepositoryError(GIT_FAILED) from None
 
     def kill() -> None:
@@ -1088,6 +1102,8 @@ async def _run(
     clock = asyncio.get_running_loop().time
     end = clock() + timeout_s
     try:
+        if cancelled:
+            raise asyncio.CancelledError
         while not talk.done() and (left := end - clock()) > 0:
             await asyncio.wait({talk}, timeout=min(left, WATCH_INTERVAL_S) if watch else left)
             if watch is not None and not talk.done():

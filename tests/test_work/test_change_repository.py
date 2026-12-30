@@ -1211,6 +1211,36 @@ async def test_a_git_that_does_not_end_is_killed_with_what_it_started(
     assert await _gone(child)
 
 
+async def test_a_git_stopped_while_it_starts_is_killed_with_what_it_started(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The git already runs before asyncio has handed its process over."""
+    child = place.base / "child"
+    path = _slow_git(place, f"trap '' TERM\nsleep 60 &\necho $! > '{child}'\nsleep 60")
+    monkeypatch.setenv("PATH", path)
+    start = asyncio.create_subprocess_exec
+    stopped = asyncio.Event()
+
+    async def start_slowly(*args: Any, **how: Any) -> asyncio.subprocess.Process:
+        proc = await start(*args, **how)
+        await stopped.wait()
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start_slowly)
+    repository = place.repository(local_timeout_s=30.0)
+    started = time.monotonic()
+    call = asyncio.ensure_future(repository.drop(work_ref("t1", 1)))
+    while not (child.exists() and child.read_text(encoding="ascii").strip()):
+        await asyncio.sleep(0.01)
+    call.cancel()
+    await asyncio.sleep(0)
+    stopped.set()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert time.monotonic() - started < 10
+    assert await _gone(child)
+
+
 async def test_no_git_is_said_so(place: Place, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", str(place.base))
     with pytest.raises(RepositoryError) as caught:
