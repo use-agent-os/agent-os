@@ -1037,7 +1037,10 @@ to them started one of these or a one-shot terminal command (`ssh host uptime`,
 `tmux ls`). A
 heredoc whose delimiter is not
 a plain word (`<<$(…)`, `<< <(…)`) asks, and so does one a command never closes,
-or input still holding one at end of input. A complete line that cannot be
+or input still holding one at end of input. In a shell that may expand history,
+a command that runs a line of it or stores one without a designator asks too:
+zsh's and ksh's `r`, `print -s` or `-S`, `fc` and ksh's `hist` unless they list
+(`-l`). A program of your own named `r` asks there as well (`./r` does not). A complete line that cannot be
 classed asks once, and the lines after it are decided on their own. Input not yet run is limited to 64 KiB;
 killing and restarting the process resets it. A foreground
 `exec_command` starts with its input closed. The prompt names the process (its id

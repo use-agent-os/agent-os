@@ -192,7 +192,9 @@ the command line:
     braces, quoted special characters, `$`), even beside `-l`, and a
     `compgen`/`complete -W` word
     list holding `$`, a backtick, `<(` or `>(`; options to
-    these that cannot be read in full (`mapfile $OPTS a`) ask too;
+    these that cannot be read in full (`mapfile $OPTS a`) ask too. In a zsh
+    program, and in input to a shell that may expand history, so do `r`, which
+    runs a history line again, and `print -s` or `-S`, which stores one;
   - a shell, `source` or interpreter reads its program from stdin that is not
     its own heredoc: a pipe (`… | sh`, also behind a wrapper the reading does
     not know), a `<`, `<&` or `<>` redirect (`bash < x.sh`), another

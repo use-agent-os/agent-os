@@ -1029,7 +1029,10 @@ async def _input_refusal(
             unfinished=unfinished,
             comments=_comment_rule(session, data),
         )
-        if _expands_history(session, data) and _HISTORY_DESIGNATOR.search(data):
+        # A designator, or ``r`` and ``print -s``, which run and store history without one.
+        if _expands_history(session, data) and (
+            _HISTORY_DESIGNATOR.search(data) or shells_started(data).replays_history
+        ):
             action = ActionClass.IRREVERSIBLE
     started_higher = elevation_rank(_context_elevated_mode()) < elevation_rank(session.elevated)
     if decide(action, mode) is Verdict.ALLOW and not started_higher:

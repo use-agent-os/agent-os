@@ -2753,6 +2753,50 @@ _RUNS_GIVEN_TEXT: dict[str, Callable[[list[_Word], int, _Reading], None]] = {
 }
 
 
+#: Words zsh takes before a command, and how many of their own follow each.
+_ZSH_BEFORE_COMMAND: dict[str, int] = {"-": 0, "noglob": 0, "nocorrect": 0, "repeat": 1}
+
+
+def _replays_history(core: list[_Word]) -> bool:
+    """Whether *core*, in a shell that keeps history, runs a line of it or stores one to run.
+
+    Claim: zsh's builtin ``r`` (ksh's alias) is ``fc -e -``: it runs the last
+    line, or one its operands name and edit. ``print -s`` and ``-S`` put text
+    the reader does not read on the history. ``fc`` itself is read by
+    :func:`_read_fc`, but not behind a word of :data:`_ZSH_BEFORE_COMMAND`;
+    ksh calls it ``hist``. Listing (``-l``) runs nothing.
+    """
+    i = 0
+    while i < len(core) and core[i].text in _ZSH_BEFORE_COMMAND:
+        i += 1 + _ZSH_BEFORE_COMMAND[core[i].text]
+    if i >= len(core):
+        return False
+    name, args = core[i].text, core[i + 1 :]
+    if name == "r":
+        return True
+    if name in ("fc", "hist"):
+        listing = _Reading()
+        _read_fc(args, 0, listing)
+        return listing.cannot_read
+    if name != "print":
+        return False
+    value_next = False
+    for word in args:
+        if value_next:
+            value_next = False
+            continue
+        text = word.text
+        if len(text) < 2 or text[0] != "-" or text == "--":
+            return False
+        for at, letter in enumerate(text[1:], start=2):
+            if letter in "sS":
+                return True
+            if letter in "CfuvxX":  # takes a value: the rest of the word, or the next
+                value_next = at == len(text)
+                break
+    return False
+
+
 def _check_shell(words: list[_Word], cmd: _Command, depth: int, reading: _Reading) -> None:
     """Read the program text the shell *words* start with runs (:func:`_shell_program`).
 
@@ -3081,6 +3125,9 @@ def _read_command(
         if reading.unread_program is None:
             reading.unread_program = program.text
         reading.ask(_CANNOT_READ)
+    in_zsh = reading.line_comments != "always" and reading.zsh_lines
+    if in_zsh and not run_by and _replays_history(core):
+        reading.ask(_CANNOT_READ)
     if not run_by and not program.quoted and program.text in reading.aliases:
         # The alias's text stands where its name was, the arguments after it.
         # As in bash, an alias is not expanded again inside its own text. An
@@ -3385,6 +3432,9 @@ class ShellsStarted:
     #: A shell that expands history (``!!``): one with ``i`` or ``H`` among
     #: its options, ``set -H``/``-o history``, any zsh or a terminal.
     history: bool = False
+    #: Not a shell started: a command that runs, or adds to, the history of the
+    #: shell reading the text, if that keeps one (:func:`_replays_history`).
+    replays_history: bool = False
 
     def __or__(self, other: ShellsStarted) -> ShellsStarted:
         return ShellsStarted(
@@ -3434,6 +3484,8 @@ def _shells_started(text: str) -> ShellsStarted:
     found = ShellsStarted()
     for core, env_filled_in in reading.started:
         found = found | _core_starts(core, env_filled_in=env_filled_in)
+    if any(_replays_history(core) for core, _ in reading.started):
+        found = replace(found, replays_history=True)
     return found
 
 
