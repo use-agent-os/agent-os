@@ -32,6 +32,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   [`docs/http-api.md`](docs/http-api.md).
 
 ### Fixed
+- **`senior-unilp-manager`: an RPC provider's key stays out of error messages.**
+  When a provider's refusal repeated the RPC URL or its key, `lp_read.py`,
+  `lp_write.py` and `ratchet.py` printed it as it came, into the transcript and
+  a cron job's log. The URL is now named by its host and the key shown as `…`.
 - **GitHub work: small gaps after a change of the repository.** A saved answer
   is posted as soon as its repository is configured again, not up to 30 minutes
   later. A newly configured repository is no longer shown as read already, and
