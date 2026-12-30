@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from agentos.trading import evm as evm_mod
-from agentos.trading.chains import BASE, NATIVE_ADDRESS, ROBINHOOD
+from agentos.trading.chains import BASE, MULTICALL3, NATIVE_ADDRESS, ROBINHOOD
 from agentos.trading.evm import EvmClient, EvmRpcError, EvmTransportError
 from agentos.trading.prices import PriceService
 from agentos.trading.providers import ProviderError, validate_transaction
@@ -100,6 +100,22 @@ class TestEvmClient:
         assert await client.erc20_metadata(USDC) == ("USDC", "USD Coin", 6)
         assert await client.erc20_metadata(OTHER) == ("", "", 18)
         assert await client.block_timestamp(10) == 1_700_000_000 + 20
+
+    @pytest.mark.parametrize("multicall", [True, False])
+    @pytest.mark.parametrize("batch", [True, False])
+    async def test_metadata_of_many_says_which_the_node_did_not_read(
+        self, client: EvmClient, chain: FakeChain, multicall: bool, batch: bool
+    ) -> None:
+        client.multicall3 = MULTICALL3 if multicall else None
+        chain.batch_supported = batch
+        chain.fail_metadata.add(WETH)
+        # OTHER has no contract: the node answered, and there is nothing there.
+        found = await client.erc20_metadata_many([USDC, WETH, OTHER, USDC])
+        assert found == {
+            USDC: ("USDC", "USD Coin", 6, True),
+            WETH: ("", "", 18, False),
+            OTHER: ("", "", 18, True),
+        }
 
     async def test_missing_user_agent_is_403(self, chain: FakeChain) -> None:
         async def handler(request: httpx.Request) -> httpx.Response:

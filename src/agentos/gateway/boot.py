@@ -3367,6 +3367,7 @@ async def build_services(
             default_provider_id=config.llm.provider,
             db_path=records_db_path,
             ledger_db_path=ledger_db_path,
+            retention_days=config.usage.retention_days,
         )
 
     # ── Subscription quota windows (``usage.quota``) ──────────────────

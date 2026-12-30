@@ -781,7 +781,7 @@ async def read_bounded_body(request: Request, *, limit: int, timeout_s: float) -
 
     too_large = OpenAIError(
         413,
-        f"request body exceeds {limit} bytes",
+        f"request body exceeds {limit} bytes ([gateway.http] max_body_bytes)",
         openai_code="request_too_large",
     )
     declared = declared_content_length(request)

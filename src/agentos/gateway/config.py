@@ -3082,7 +3082,11 @@ class SchedulerConfig(BaseModel):
 
 
 class UsageConfig(BaseModel):
-    """Subscription quota windows (``[usage]``).
+    """Usage history and subscription quota windows (``[usage]``).
+
+    ``retention_days``: how long the per-call usage history (``usage.db``) is
+    kept. ``0``, the default, keeps it for good. Budgets have their own ledger
+    and are not affected. Read once, at start.
 
     ``quota_defer_pct``: a scheduled run that would use a Claude Code or Codex
     subscription (an agent on ``claude_cli`` / ``codex_cli``, or a job whose
@@ -3094,6 +3098,7 @@ class UsageConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     quota_defer_pct: int = Field(default=90, ge=0, le=100)
+    retention_days: int = Field(default=0, ge=0, le=36_500)
 
 
 GatewayBindMode = Literal["loopback", "lan", "tailnet", "custom"]
@@ -3118,7 +3123,7 @@ class GatewayHttpConfig(BaseModel):
     chat_completions: bool = False
     # Unset allows any provider-listed id. An explicit [] disables header overrides.
     model_override_allowlist: list[str] | None = None
-    max_body_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+    max_body_bytes: int = Field(default=4 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
     read_timeout_s: float = Field(default=60.0, gt=0, le=600)
     max_concurrent_completions: int = Field(default=8, ge=1, le=256)
 

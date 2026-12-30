@@ -208,6 +208,38 @@ def _url_host(parsed: urllib.parse.SplitResult) -> str:
     return f"{parsed.scheme}://{host}" if parsed.scheme else host or "the URL"
 
 
+#: A part of a URL this short carries no provider key worth hiding, and replacing
+#: it would mangle ordinary text (``/v2``, ``/rpc``).
+_MIN_SECRET_FRAGMENT = 8
+
+
+def scrub_rpc_url(text: str, url: str) -> str:
+    """*text* with the key of the RPC *url* taken out, for an error message.
+
+    A provider's refusal may repeat the URL, its path or query, or the key alone,
+    as configured or percent-decoded. The URL becomes its host; every long path
+    segment, query value and user info becomes ``…``. Every long query value
+    counts, whatever its name: providers do not agree on what to call a key.
+    AgentOS does the same for its own clients (``agentos.trading.chains``), which
+    a script that also runs without AgentOS cannot import.
+    """
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        text = text.replace(url, _url_host(parsed))
+    except ValueError:  # not a URL, or a port that is not a number
+        return text.replace(url, "the URL")
+    parts = parsed.path.split("/")
+    parts += [pair.partition("=")[2] for pair in parsed.query.split("&")]
+    parts += [parsed.username or "", parsed.password or ""]
+    query = f"?{parsed.query}" if parsed.query else ""
+    fragments = {parsed.path + query, parsed.query, *parts, *map(urllib.parse.unquote, parts)}
+    # Longest first: a part that starts with another one must go whole.
+    for fragment in sorted(fragments, key=len, reverse=True):
+        if len(fragment.strip("/")) >= _MIN_SECRET_FRAGMENT:
+            text = text.replace(fragment, "…")
+    return text
+
+
 def require_http_url(url: str, label: str) -> str:
     """Return *url* if it is an ``http(s)`` URL with a host, else raise ValueError.
 
