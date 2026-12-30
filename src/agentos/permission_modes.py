@@ -1133,6 +1133,8 @@ class _Command:
     inputs: list[_Word] = field(default_factory=list)
     #: How many ``$(…)``, backticks or ``<(…)`` it is inside; 0 on the line itself.
     nesting: int = 0
+    #: It stands inside ``((…))`` or ``$((…))``: its words are an expression.
+    arithmetic: bool = False
 
     @property
     def stdin_unknown(self) -> bool:
@@ -1185,6 +1187,8 @@ class _Lexer:
         self.heredoc_spans: list[tuple[int, int]] = []
         self._backticks = 0
         self._nesting = 0
+        #: How many parentheses of a ``((`` or ``$((`` are open here.
+        self._arithmetic = 0
         #: A quote left open or a ``\\`` at the very end: text the shell refuses.
         self.unterminated = False
         #: The text ends in a backslash-newline the shell joins to the next line.
@@ -1227,10 +1231,11 @@ class _Lexer:
         if not self.structure_only:
             self._unmodelled()
 
-    def read(self, nesting: int = 0, closer: str = "") -> None:
+    def read(self, nesting: int = 0, closer: str = "", *, arithmetic: bool = False) -> None:
         if nesting > _MAX_SUBSTITUTION_NESTING:
             self._unmodelled()
         outer_nesting, self._nesting = self._nesting, nesting
+        outer_arithmetic, self._arithmetic = self._arithmetic, int(arithmetic)
         # A substitution is a command line of its own: a redirection waiting
         # for its target outside it does not take a word from inside it.
         target, target_fd = self._target, self._target_fd
@@ -1242,10 +1247,11 @@ class _Lexer:
             self._unmodelled()
         self._target, self._target_fd = target, target_fd
         self._nesting = outer_nesting
+        self._arithmetic = outer_arithmetic
 
     def _read(self, nesting: int, closer: str) -> None:
         text, n = self.text, len(self.text)
-        cmd = _Command(nesting=nesting)
+        cmd = _Command(nesting=nesting, arithmetic=self._arithmetic > 0)
         word: _Word | None = None
         parens = 0
         closed = not closer
@@ -1300,6 +1306,10 @@ class _Lexer:
             self._read_heredoc_bodies(nesting)
             return cmd
         if ch in "()":
+            if ch == "(" and (self._arithmetic or text.startswith("((", self.i)):
+                self._arithmetic += 1
+            elif ch == ")" and self._arithmetic:
+                self._arithmetic -= 1
             self.i += 1
             return self._next(cmd, ch)
         match = _CONTROL_OPERATOR.match(text, self.i)
@@ -1310,7 +1320,7 @@ class _Lexer:
         return following
 
     def _next(self, cmd: _Command, sep: str) -> _Command:
-        following = _Command(nesting=self._nesting)
+        following = _Command(nesting=self._nesting, arithmetic=self._arithmetic > 0)
         if cmd.words or cmd.inputs:
             cmd.sep = sep
             self.commands.append(cmd)
@@ -1480,7 +1490,7 @@ class _Lexer:
             word.unknown = word.runs = True
             word.parts.append("$(…)")
             self.i = i + 2
-            self.read(nesting + 1, ")")
+            self.read(nesting + 1, ")", arithmetic=text.startswith("(", i + 2))
         elif after == "{":
             match = _PARAMETER_EXPANSION.match(text, i)
             if match is None:
@@ -2857,11 +2867,11 @@ def _check_assignment(word: _Word, cmd: _Command, depth: int, reading: _Reading)
     arithmetic expansion runs (``$((x))`` evaluates ``a[$(…)]`` in x's value),
     so it cannot be read. This covers literal assignment values only: a value
     built when the command runs, or set by ``read``, ``printf -v``, ``for`` or
-    ``select``, and a subscript in a quoted operand are not read.
+    ``select``, is not read. A subscript in an operand is
+    :func:`_evaluates_a_subscript`'s.
     """
     name, _, value = word.text.partition("=")
     name = name.removesuffix("+")
-    literal = value.replace("$(…)", "").replace("`…`", "")
     if name.startswith("BASH_FUNC_") or not _ASSIGNMENT.match(word.text):
         reading.ask(_CANNOT_READ)
     elif name in _COMMAND_VARIABLES:
@@ -2875,8 +2885,81 @@ def _check_assignment(word: _Word, cmd: _Command, depth: int, reading: _Reading)
             reading.ask(_CANNOT_READ)
         for payload in programs:
             _read_payload(payload, depth, reading)
-    elif "$(" in literal or "`" in literal:
+    elif _holds_substitution(value):
         reading.ask(_CANNOT_READ)
+
+
+def _holds_substitution(text: str) -> bool:
+    """Whether *text*, a word's, has a ``$(`` or backtick in it that is not run where it stands."""
+    literal = text.replace("$(…)", "").replace("`…`", "")
+    return "$(" in literal or "`" in literal
+
+
+#: ``a[SUBSCRIPT]=…``, or ``[SUBSCRIPT]=…`` in ``a=(…)``.
+_SUBSCRIPT_ASSIGNMENT = re.compile(r"[A-Za-z0-9_]*\[(.*)\]\+?=", re.DOTALL)
+#: The operators whose operands ``[[`` (and ksh's ``[``) evaluates as arithmetic.
+_ARITHMETIC_TESTS: frozenset[str] = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+
+
+def _read_names(args: list[_Word]) -> list[_Word]:
+    """The names ``read`` sets: its *args* but options and the values of those that take one."""
+    names: list[_Word] = []
+    value_next = False
+    for word in args:
+        text = word.text
+        if not value_next and (not text.startswith("-") or word.unknown):
+            names.append(word)
+        value_next = (
+            not value_next and text.startswith("-") and len(text) > 1 and text[-1] in "dinNptu"
+        )
+    return names
+
+
+def _evaluates_a_subscript(core: list[_Word], cmd: _Command) -> bool:
+    """Whether the shell may run a substitution written as text in a word of *core*.
+
+    Claim: a subscript is expanded when the name or expression it is in is
+    evaluated, so ``read 'a[$(cmd)]'`` runs ``cmd``. That holds for the names
+    ``read``, ``printf -v`` (zsh's ``print -v``) and ``test -v`` take, which
+    count when filled in at run time too, since the value may hold a
+    subscript; and for a literal ``$(`` or backtick (:func:`_holds_substitution`)
+    in the name ``unset`` takes, ``let``'s words, an operand of ``-eq`` and its
+    kind, a subscript assigned to, and any word inside ``((…))`` or ``$((…))``.
+    An operand or expression only filled in at run time (``[[ $x -eq 1 ]]``)
+    is not one: nearly every script has them.
+    """
+    if any(
+        _holds_substitution(word.text)
+        and (
+            cmd.arithmetic
+            or (
+                (match := _SUBSCRIPT_ASSIGNMENT.match(word.text)) is not None
+                and _holds_substitution(match.group(1))
+            )
+        )
+        for word in cmd.words
+    ):
+        return True
+    if not core:
+        return False
+    name, args = core[0].text, core[1:]
+    names: list[_Word] = []
+    if name == "read":
+        # zsh: ``read "name?prompt"``.
+        names = [word for word in _read_names(args) if not re.match(r"\w*\?", word.text)]
+    elif name in ("printf", "print") and args and args[0].text.startswith("-v"):
+        names = [replace(args[0], text=args[0].text[2:])] if args[0].text != "-v" else args[1:2]
+    elif name in ("test", "[", "[[", "-v"):  # ``[[ x && -v a ]]``: ``-v`` starts a command here
+        names = [after for word, after in zip(core, args, strict=False) if word.text == "-v"]
+    if any(word.unknown or _holds_substitution(word.text) for word in names):
+        return True
+    if name in ("let", "unset"):
+        return any(_holds_substitution(word.text) for word in args)
+    return name not in _TEXT_FILTERS and any(
+        word.text in _ARITHMETIC_TESTS
+        and any(_holds_substitution(near.text) for near in core[max(at - 1, 0) : at + 2])
+        for at, word in enumerate(core)
+    )
 
 
 def _check_inline_programs(words: list[_Word], cmd: _Command, reading: _Reading) -> None:
@@ -3055,6 +3138,8 @@ def _read_command(
         _check_assignment(assignment, cmd, depth, reading)
     if split:
         reading.runs_inline_shell = True
+    if _evaluates_a_subscript(core, cmd):
+        reading.ask(_CANNOT_READ)
     starter = next((word for word in args if not _ASSIGNMENT.match(word.text)), None)
     if (
         starter is not None
@@ -3117,6 +3202,8 @@ def _read_command(
                 _read_payload(payload, depth, reading)
     else:
         _check_shell_in_arguments(core, cmd, depth, reading)
+    for helper in _helper_programs(name, core[1:]):
+        _read_callback(helper, depth, reading)
     _check_inline_programs(core, cmd, reading)
     runs = [
         _read_command(
@@ -3437,10 +3524,46 @@ def _shells_started(text: str) -> ShellsStarted:
     return found
 
 
-#: Programs that only show text but run a program an option of theirs names
-#: (``sort --compress-program``, ``man -P``/``--pager``/``-H``/``--html``,
-#: ``rg --pre``, ``ag``/``ack --pager``): see :func:`_names_a_program`.
-_TEXT_FILTERS_RUNNING_A_PROGRAM: frozenset[str] = frozenset({"sort", "man", "rg", "ag", "ack"})
+#: The options that name a program the program runs, up to their joined value:
+#: ``sort --compress-program``, ``man -P``/``--pager``/``-H``/``--html``, ``rg
+#: --pre``/``--hostname-bin``, ``ag``/``ack --pager``, and how each may be cut short.
+_HELPER_OPTIONS: dict[str, re.Pattern[str]] = {
+    "sort": re.compile(r"--co[^=]*(?:=(.*))?", re.DOTALL),
+    "man": re.compile(r"--(?:pa|ht)[^=]*(?:=(.*))?|-(?!-)[^PH]*[PH](.*)", re.DOTALL),
+    "rg": re.compile(r"--(?:pre|hostname-bin)(?:=(.*))?", re.DOTALL),
+    "ag": re.compile(r"--pa[^=]*(?:=(.*))?", re.DOTALL),
+    "ack": re.compile(r"--pa[^=]*(?:=(.*))?", re.DOTALL),
+}
+
+
+def _helper_programs(name: str, args: list[_Word]) -> list[_Word]:
+    """The programs options in *args* name for *name* to run (:data:`_HELPER_OPTIONS`).
+
+    Claim: each is joined to its option or is the next word, and *name* runs
+    it as a command line with words of its own added. ``man``'s ``-H`` and
+    ``--html`` take only a joined value; without one the browser comes from
+    the environment, so it is a word filled in at run time.
+    """
+    pattern = _HELPER_OPTIONS.get(name)
+    if pattern is None:
+        return []
+    found: list[_Word] = []
+    for at, word in enumerate(args):
+        match = pattern.fullmatch(word.text)
+        if match is None:
+            continue
+        value = next((group for group in match.groups() if group), "")
+        if value:
+            found.append(_Word(text=value, unknown=word.unknown or word.tilde))
+        elif name == "man" and re.fullmatch(r"--ht.*|-[^P]*H", word.text):
+            found.append(_Word(text="$BROWSER", unknown=True))
+        else:
+            found += args[at + 1 : at + 2] or [_Word(unknown=True)]
+    return found
+
+
+#: Programs that only show text but run a program an option of theirs names.
+_TEXT_FILTERS_RUNNING_A_PROGRAM: frozenset[str] = frozenset(_HELPER_OPTIONS)
 #: Programs that run none of their arguments as a program, whatever they are:
 #: those that only show text (:data:`_TEXT_FILTERS`, but for
 #: :data:`_TEXT_FILTERS_RUNNING_A_PROGRAM`), builtins that set or test
@@ -3533,27 +3656,13 @@ def _names_a_program(core: list[_Word]) -> bool:
     ``--compress-program`` starts ``--co``; ``man`` runs a pager or browser
     given by ``-P``/``-H`` (in a cluster too) or ``--pager``/``--html``
     (counted from ``--pa``/``--ht``, which ``--path`` shares: it counts too);
-    ``rg`` runs ``--pre``'s program; ``ag`` and ``ack`` take a unique start
+    ``rg`` runs ``--pre``'s and ``--hostname-bin``'s program; ``ag`` and ``ack`` take a unique start
     of a long option too, and run ``--pager``'s program (counted from
     ``--pa``). Such a command may start any shell. A
     word filled in at run time may be any of these options: it counts by
     itself (:func:`_core_starts`).
     """
-    name = core[0].text
-    for word in core[1:]:
-        text = word.text
-        if name == "sort" and text.startswith("--co"):
-            return True
-        if name == "rg" and (text == "--pre" or text.startswith("--pre=")):
-            return True
-        if name in ("ag", "ack") and text.startswith("--pa"):
-            return True
-        if name == "man" and (
-            text.startswith(("--pa", "--ht"))
-            or (text.startswith("-") and not text.startswith("--") and ("P" in text or "H" in text))
-        ):
-            return True
-    return False
+    return bool(_helper_programs(core[0].text, core[1:]))
 
 
 def _core_starts(core: list[_Word], *, env_filled_in: bool = False) -> ShellsStarted:
@@ -3648,17 +3757,7 @@ def _binds_a_program(core: list[_Word]) -> bool:
             or (len(args) > 1 and _runtime_word(args[1]))
         )
     if name == "read":
-        value_next = False
-        for word in args:
-            text = word.text
-            if not value_next and (not text.startswith("-") or word.unknown):
-                if _sets_a_table(word):
-                    return True
-            value_next = (
-                not value_next and text.startswith("-") and len(text) > 1
-                and text[-1] in "dinNptu"
-            )  # fmt: skip
-        return False
+        return any(_sets_a_table(word) for word in _read_names(args))
     if name in _DECLARATIONS and any(_cluster_has(word, "n") for word in args):
         return any(
             _runtime_word(word) or word.text.partition("=")[2].partition("[")[0] in _PROGRAM_TABLES
