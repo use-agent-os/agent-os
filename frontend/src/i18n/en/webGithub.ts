@@ -396,7 +396,7 @@ export const webGithub = defineNamespace('webGithub', {
     'Nobody has to ask again, unless the ticket was stopped: it starts again by itself. While changes are held, it waits until they are not.',
   whyCommitGone: 'A commit of this change is not in the gateway’s repository any more',
   nextCommitGone:
-    'That happens when the folder state/work/repos was deleted. No run can go on from there, and nothing of it can be published. Stop the ticket, then ask again in the thread: that opens a new ticket and starts from what the repository has now. If a commit was pushed already, it stays public in the agent’s fork.',
+    'That happens when the folder work/repos in the gateway’s state_dir was deleted. No run can go on from there, and nothing of it can be published. Stop the ticket, then ask again in the thread: that opens a new ticket and starts from what the repository has now. If a commit was pushed already, it stays public in the agent’s fork.',
   whyNotAsApproved: 'Publishing stopped: it would not have been what you approved',
   nextNotAsApproved:
     'What is stored for this version was changed, the config names another account than you approved it for, or the ticket has an open pull request that this version did not name. Approving it again does not help. Ask for changes to get another version, or discard it. If the ticket has a pull request of the former account, or one whose fork is gone, stop the ticket and ask again in the thread. If its commit was pushed already, it stays public in the agent’s fork.',

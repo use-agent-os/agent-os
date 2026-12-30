@@ -245,6 +245,20 @@ describe('tickets', () => {
     expect(detail).toHaveTextContent('If a change was asked for in this thread too')
   })
 
+  it.each(['run_failed', 'timed_out', 'interrupted'])(
+    'do not say so when the run of the change itself ended with %s',
+    async (stageReason) => {
+      const change = { attempt: 2, state: 'failed' as const }
+      await open((work) => {
+        work.tickets = [ticket(7, { stage: 'needs_you', stageReason, attempt: 2, change })]
+        work.status = status({ change: { state: 'blocked', reason: 'cannot_confine' } })
+      }, '/github?ticket=t7')
+      const detail = await screen.findByRole('region', { name: 'Details of #7' })
+      expect(detail).toHaveTextContent('A new mention by an allowed person')
+      expect(detail).not.toHaveTextContent('If a change was asked for in this thread too')
+    },
+  )
+
   it('open by address, with every comment, its decision and the reason', async () => {
     await open((work) => {
       work.tickets = [ticket(7, { stage: 'needs_you', stageReason: 'reply_thread_locked' })]
@@ -311,6 +325,7 @@ describe('tickets', () => {
   })
 
   it('are said the same with a table for changes that this release cannot make', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }) // the page says how long ago things were
     const said: string[] = []
     for (const change of [
       { state: 'off', reason: 'disabled' },
@@ -329,8 +344,7 @@ describe('tickets', () => {
       const detail = await screen.findByRole('region', { name: 'Details of #7' })
       await waitFor(() => expect(listed()).toHaveLength(4))
       await waitFor(() => expect(detail).toHaveTextContent('An allowed person mentioned'))
-      const page = document.querySelector('.ghv')!.textContent!
-      said.push(page.replace(/\d+s\b|just now|now/g, ''))
+      said.push(document.querySelector('.ghv')!.textContent!)
       view.unmount()
     }
     expect(said[0]).toContain('The run failed')

@@ -1,7 +1,7 @@
 import '@/test/web'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '@/i18n'
 import { useOperatorStanding } from '@/lib/operator-standing'
 import { useSetupProposals } from '@/lib/setup-proposals-store'
@@ -64,6 +64,11 @@ async function open(work: FakeWork, path = '/github') {
   return view
 }
 
+// Else the first test waits for them, and a busy machine takes longer than a test may.
+beforeAll(async () => {
+  await import('@/web/features/github/route')
+  await import('@/web/features/github/GitHubPage')
+})
 beforeEach(() => {
   resetShellState()
   standing(true)
@@ -72,6 +77,10 @@ beforeEach(() => {
 afterEach(() => setVisibility('visible'))
 
 describe('a table for changes that this release cannot make', () => {
+  // The page says how long ago things were.
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }))
+  afterEach(() => void vi.useRealTimers())
+
   it('changes no word of the page', async () => {
     const said: string[] = []
     for (const change of [
@@ -91,7 +100,7 @@ describe('a table for changes that this release cannot make', () => {
       await screen.findByRole('region', { name: 'Details of #7' })
       await waitFor(() => expect(listed()).toHaveLength(4))
       await screen.findAllByText('An allowed person mentioned the agent.')
-      said.push(document.querySelector('main')!.textContent!.replace(/\d+s\b|just now|now/g, ''))
+      said.push(document.querySelector('main')!.textContent!)
       unmount()
     }
     expect(said[0]).toContain('The run failed')
@@ -518,6 +527,20 @@ describe('a ticket', () => {
     const detail = await screen.findByRole('region', { name: 'Details of #7' })
     expect(detail).toHaveTextContent('If a change was asked for in this thread too')
   })
+
+  it.each(['run_failed', 'timed_out', 'interrupted'])(
+    'does not say so when the run of the change itself ended with %s',
+    async (stageReason) => {
+      const work = new FakeWork()
+      const change = { attempt: 2, state: 'failed' as const }
+      work.tickets = [ticket(7, { stage: 'needs_you', stageReason, attempt: 2, change })]
+      work.status = status({ change: { state: 'blocked', reason: 'cannot_confine' } })
+      await open(work, '/github?ticket=t7')
+      const detail = await screen.findByRole('region', { name: 'Details of #7' })
+      expect(detail).toHaveTextContent('A new mention by an allowed person')
+      expect(detail).not.toHaveTextContent('If a change was asked for in this thread too')
+    },
+  )
 
   it('opens in place from the keyboard and shows its comments with decision and reason', async () => {
     const user = userEvent.setup()

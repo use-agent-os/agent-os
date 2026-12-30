@@ -64,8 +64,10 @@ export function rowNote(ticket: WorkTicket, repo: string | null): RowNote | null
 export const changesWait = (status: WorkStatusResult | undefined): boolean =>
   status?.change.state === 'blocked' && status.change.reason !== 'not_available'
 
-/** What the run of an answer, or its reply, can fail with. */
-const ANSWER_FAILED = /^(timed_out|run_failed|no_answer|interrupted|delivery_timeout|reply_.*)$/
+/** What a run can fail with, one for an answer and one for a change alike. */
+const RUN_FAILED = /^(timed_out|run_failed|no_answer|interrupted)$/
+/** What a reply can fail with. */
+const REPLY_FAILED = /^(delivery_timeout|reply_.*)$/
 
 /**
  * The next step in full, for a ticket that is opened; null where there is none to say.
@@ -75,7 +77,10 @@ export function nextStep(ticket: WorkTicket, repo: string | null, waits = false)
   const found = rowNote(ticket, repo)?.next
   if (found == null) return publishes(ticket) ? t('webGithub.nextPublishing') : null
   const here = ticket.repo.toLowerCase() === repo?.toLowerCase() && !ticket.isPull
-  const beside = ticket.stage === 'needs_you' && ANSWER_FAILED.test(ticket.stageReason ?? '')
+  const why = ticket.stage === 'needs_you' ? (ticket.stageReason ?? '') : ''
+  // The latest run was the change's own: that request is used up, and nothing goes on.
+  const own = ticket.change?.attempt === ticket.attempt
+  const beside = REPLY_FAILED.test(why) || (RUN_FAILED.test(why) && !own)
   return waits && here && beside ? `${found} ${t('webGithub.nextBesideChange')}` : found
 }
 

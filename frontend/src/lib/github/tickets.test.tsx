@@ -81,6 +81,17 @@ describe('a failed answer while changes are held', () => {
     expect(nextStep(ticket(7), HERE, true)).toBeNull()
   })
 
+  it.each(['run_failed', 'timed_out', 'interrupted'])(
+    'does not let the owner wait for a change whose own run ended with %s',
+    (stageReason) => {
+      const ran = (attempt: number) =>
+        one({ stageReason, attempt, change: { attempt: 2, state: 'failed' } })
+      expect(nextStep(ran(2), HERE, true)).toBe(nextStep(ran(2), HERE))
+      // A run after it was for a question again.
+      expect(nextStep(ran(3), HERE, true)).toContain(beside)
+    },
+  )
+
   it('knows held changes from a gateway that takes none', () => {
     const change = (state: 'off' | 'blocked' | 'ready', reason: string | null) =>
       changesWait(status({ change: { state, reason } }))
