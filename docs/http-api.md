@@ -625,7 +625,7 @@ with credentials and local paths removed from `message`:
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
-| `400` | `unsupported_parameter` | `n > 1`, JSON `response_format`, invalid function parameters, `logprobs` (above). |
+| `400` | `unsupported_parameter` | A parameter this API cannot honour (`n > 1`, JSON `response_format`, `logprobs`, …) or one of the wrong type (*Parameters* below). |
 | `400` | `invalid_session_key`, `unsupported_content`, … | A bad body, header or message. |
 | `401` | — | Missing or wrong token (the gateway's own `{"error", "code"}` body). |
 | `403` | `agent_caller` | The caller is an agent (above). |
@@ -639,17 +639,37 @@ with credentials and local paths removed from `message`:
 
 **Parameters.** Parameters that change what the answer *is* are refused
 with `400` (`code: "unsupported_parameter"`, `param` naming it), so a client
-never takes one free-text answer for what it asked: `n` other than the
-number 1 (`true` included), a
-`response_format` other than `{"type": "text"}` (JSON mode and JSON
-schema), unsupported function options, and `logprobs` / `top_logprobs`. Parameters that only tune
-sampling or length — `temperature`, `top_p`, `max_tokens`,
-`max_completion_tokens`, `stop`, the penalties, `seed`, `metadata` and the
-like — are accepted and ignored: OpenAI clients send many of them by
-default, refusing them would break those clients, and the agent's own model
-settings decide. The answer is whatever the agent's turn ended with; a
-provider error the turn recovered from (a fallback model answered) does not
-make it fail.
+never takes one free-text answer for what it asked. A parameter in the table
+below with a value of the wrong type is a `400` naming it too, even one that
+is otherwise ignored: `"stream": "false"` is a string, not a boolean, and is not guessed at.
+`null` is the same as leaving the parameter out.
+
+| Parameter | What happens |
+| --- | --- |
+| `model`, `messages`, `user`, `stream`, `stream_options`, `tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `function_call` | Used, as described above. `stream_options` needs `stream: true`. Unsupported function options are refused. |
+| `n` | Only the number `1` (`true` is refused). |
+| `response_format` | Only `{"type": "text"}`; JSON mode and JSON schema are refused. |
+| `logprobs`, `top_logprobs` | Only `false` and `0`. |
+| `modalities`, `audio` | Only `modalities: ["text"]`; audio output is refused. |
+| `web_search_options` | Refused: the agent searches with its own tools when it decides to. |
+| `temperature`, `top_p`, `presence_penalty`, `frequency_penalty` | Ignored; must be a number. |
+| `max_tokens`, `max_completion_tokens`, `seed` | Ignored; must be an integer. |
+| `stop` | Ignored; must be a string or a list of strings. |
+| `logit_bias`, `metadata`, `prediction` | Ignored; must be an object. |
+| `store` | Ignored; must be a boolean. |
+| `reasoning_effort`, `verbosity`, `service_tier`, `prompt_cache_key`, `prompt_cache_retention`, `safety_identifier` | Ignored; must be a string. |
+| Anything else | Ignored, whatever its value. |
+
+The ignored ones tune sampling, length, cost or bookkeeping: OpenAI clients
+send many of them by default, refusing them would break those clients, and the
+agent's own model settings decide. So an answer can be longer than
+`max_tokens` and can contain a `stop` sequence. Only the type is checked, not
+the range. A name not in the table is ignored rather than refused because
+clients and proxies add fields of their own (`top_k`, `chat_id`, …); check the
+spelling when a parameter seems to have no effect.
+
+The answer is whatever the agent's turn ended with; a provider error the turn
+recovered from (a fallback model answered) does not make it fail.
 
 **Browsers.** CORS follows the gateway's origin policy and is not widened for
 these routes: a browser-based client on another origin is refused until you
