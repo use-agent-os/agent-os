@@ -31,6 +31,26 @@ vi.mock('@/lib/ws-rpc', async (original) => ({
   },
 }))
 
+/** The sync modules that do not load, by a name each exports. */
+const chunks = vi.hoisted(() => ({ gone: new Set<string>() }))
+vi.mock('@/lib/load-on-hello', async (original) => {
+  const { loadOnHello } = await original<typeof import('@/lib/load-on-hello')>()
+  const load: typeof loadOnHello = (rpc, module, ready, failed) =>
+    loadOnHello(
+      rpc,
+      async () => {
+        const loaded = await module()
+        if (Object.keys(loaded as object).some((name) => chunks.gone.has(name))) {
+          throw new TypeError('Failed to fetch dynamically imported module')
+        }
+        return loaded
+      },
+      ready,
+      failed,
+    )
+  return { loadOnHello: load }
+})
+
 const CLEAR = /all clear|all systems ready|nothing waits on you/i
 const initialSignals = useRuntimeSignals.getState()
 
@@ -235,6 +255,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   resetShellState()
+  chunks.gone.clear()
   // Nothing has been read yet here: the providers do the reading.
   useAttentionReads.setState({}, true)
   useRuntimeSignals.setState(initialSignals, true)
@@ -395,6 +416,41 @@ describe('Home waits for each source', () => {
     expect(await says(/git push/)).toBeInTheDocument()
   }, 15_000)
 
+  it('does not take an approvals answer asked for before the reconnect', async () => {
+    const old = later()
+    approvals = old.answer
+    open()
+    await up()
+    await othersRead('approvals')
+    await drop()
+    const read = later()
+    approvals = read.answer
+    await up()
+    await othersRead('approvals')
+    // The old list was empty; what arrived since is only in the new one.
+    await old.land(SOURCES.approvals.empty)
+    await waitFor(() => expect(useAttentionReads.getState().approvals).toBeDefined())
+    expect(await says('Checking what needs you…')).toBeInTheDocument()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+    await read.land(SOURCES.approvals.one())
+    expect(await says(/git push/)).toBeInTheDocument()
+  }, 15_000)
+
+  it('approvals that cannot be read after a reconnect take "all clear" back', async () => {
+    open()
+    await up()
+    expect(await says('All clear')).toBeInTheDocument()
+    await drop()
+    approvals = () => 500
+    await up()
+    expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
+    expect(screen.queryByText(CLEAR)).toBeNull()
+    await drop()
+    answerWith('approvals', SOURCES.approvals.one())
+    await up()
+    expect(await says(/git push/)).toBeInTheDocument()
+  }, 15_000)
+
   it('does not take an old doctor report for one of this connection', async () => {
     open()
     await up()
@@ -413,6 +469,57 @@ describe('Home waits for each source', () => {
     expect(await says('Checking what needs you…')).toBeInTheDocument()
     expect(screen.queryByText(CLEAR)).toBeNull()
   }, 15_000)
+})
+
+describe('Home when a sync module does not load', () => {
+  const MODULES = [
+    ['pairing', 'bindPairingRequests'],
+    ['mcp', 'bindMcpSignIn'],
+    ['activity', 'bindActivityInbox'],
+    ['setup', 'startSetupSync'],
+    ['github', 'bindWaitingTickets'],
+  ] as const
+
+  it.each(MODULES)(
+    '%s: says it cannot confirm, and Refresh loads it',
+    async (source, name) => {
+      chunks.gone.add(name)
+      answerWith(source, SOURCES[source].one())
+      open()
+      await up()
+      await othersRead()
+      expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
+      expect(screen.queryByText(CLEAR)).toBeNull()
+
+      chunks.gone.clear()
+      await refresh()
+      expect(await says(SOURCES[source].row)).toBeInTheDocument()
+      expect(within(await region()).queryByText(/could not be read/)).toBeNull()
+    },
+    15_000,
+  )
+
+  it.each(MODULES)(
+    '%s: a reconnect tries again, and says so again while it fails',
+    async (source, name) => {
+      chunks.gone.add(name)
+      open()
+      await up()
+      expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
+      await drop()
+      await up()
+      await othersRead()
+      expect(await says('Can’t confirm what needs you')).toBeInTheDocument()
+      expect(screen.queryByText(CLEAR)).toBeNull()
+      await drop()
+      chunks.gone.clear()
+      await up()
+      await othersRead()
+      expect(await says('All clear')).toBeInTheDocument()
+      expect(useAttentionReads.getState()[source]).toMatchObject({ failed: false })
+    },
+    15_000,
+  )
 })
 
 describe('Home and the GitHub tickets that need the owner', () => {

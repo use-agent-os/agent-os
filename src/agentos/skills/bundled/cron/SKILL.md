@@ -73,7 +73,8 @@ cron(action="add", schedule={"kind": "cron", "expr": "*/10 * * * *"},
 
 Either way, scheduling a script needs an interactive CLI or Web caller — it is
 refused from a chat channel. The bundled `cron-watchers` skill ships scripts for
-RSS feeds, JSON endpoints, and GitHub repos that already follow this contract.
+RSS feeds, JSON endpoints, GitHub repos, and a number crossing a threshold that
+already follow this contract.
 
 ## Where the job announces
 

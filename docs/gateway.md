@@ -198,8 +198,12 @@ Use a different port:
 
 ```sh
 agentos gateway run --port 18792
-agentos gateway status --port 18792
+agentos gateway status
 ```
+
+`status`, `stop` and `restart` find the port of the running gateway on their
+own (`gateway.pid` in the state directory records it). Name one with `--port`
+to look elsewhere.
 
 Pick where the gateway listens with a bind mode:
 

@@ -78,6 +78,32 @@ async def _row(outbox: DurableOutbox, delivery_id: str = "d1") -> dict[str, Any]
     return row
 
 
+# -- hasten ----------------------------------------------------------------------
+
+
+async def test_a_row_that_waits_for_its_next_try_can_be_made_due(outbox: DurableOutbox) -> None:
+    await outbox.stage(_delivery())
+    await outbox.failed("d1", "not now")
+    assert await outbox.due() == []
+
+    assert await outbox.hasten("d1") is True
+
+    (row,) = await outbox.due()
+    assert row["attempts"] == 1  # the failure still counts
+    assert await outbox.hasten("d1") is False
+
+
+async def test_a_row_that_is_being_sent_is_not_made_due(outbox: DurableOutbox) -> None:
+    await outbox.stage(_delivery())
+    await outbox.release("d1")
+    (row,) = await outbox.due()
+    assert await outbox.take(row)
+
+    assert await outbox.hasten("d1") is False
+    assert await outbox.due() == []
+    assert await outbox.hasten("unknown") is False
+
+
 # -- reopen ----------------------------------------------------------------------
 
 

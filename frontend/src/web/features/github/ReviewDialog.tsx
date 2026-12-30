@@ -253,7 +253,6 @@ export function DecideDialog({
 
   return (
     <AlertDialog open onOpenChange={(open) => (open || (busy && !slow) ? undefined : leave())}>
-      {/* Scrolls on a low window: what is decided must be readable before it is confirmed. */}
       <AlertDialogContent
         onOpenAutoFocus={(event) => {
           if (!field.current) return
@@ -262,7 +261,6 @@ export function DecideDialog({
         }}
         onCloseAutoFocus={onCloseAutoFocus}
         data-decision={decision}
-        className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
       >
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>

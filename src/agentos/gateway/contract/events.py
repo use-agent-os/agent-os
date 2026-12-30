@@ -73,6 +73,8 @@ FIXED_EVENTS: frozenset[str] = frozenset(
         "setup.proposal.auto_applied",
         "config.changed",
         "chat.unlock.changed",
+        # A messaging channel's state changed (read ``channels.status``).
+        "channel.status",
         # Scheduled runs, flows.
         "cron.run.start",
         "cron.run.finished",

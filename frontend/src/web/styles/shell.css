@@ -518,6 +518,8 @@
 :root {
   --float-inset: 1rem;
   --float-gap: 0.5rem;
+  /* The expanded tray (ApprovalTray.tsx). */
+  --tray-width: 400px;
   --float-bottom: max(var(--float-inset), env(safe-area-inset-bottom));
   /* Top bars (~3.5rem, plus the setup banner) and one two-line toast. */
   --toast-slot: 12rem;
@@ -545,6 +547,13 @@
     70dvh,
     calc(100dvh - var(--float-bottom) - var(--tray-clearance, 0px) - var(--toast-slot))
   );
+}
+/* On a wide window the expanded tray stands beside the page instead of on it:
+   the page gives up the tray's width and the inset on both sides of it. Collapsed, or with less room, it floats. */
+@media (min-width: 90rem) {
+  .app-shell:has(> .approval-tray:not([data-collapsed])) #main-content {
+    margin-right: calc(var(--tray-width) + 2 * var(--float-inset));
+  }
 }
 /* The tray body scrolls inside the capped height; an edge that hides cards
    fades out (ApprovalTray.tsx sets data-scroll-fade), so a card cut by the

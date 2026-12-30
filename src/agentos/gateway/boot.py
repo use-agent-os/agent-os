@@ -3779,7 +3779,7 @@ async def start_gateway_server(
     # Must run before build_services so the lock is held before any DB work.
     from agentos.gateway.pidlock import GatewayPidLock
 
-    _pid_lock = GatewayPidLock(_state_path(config, ""))
+    _pid_lock = GatewayPidLock(_state_path(config, ""), port=config.port)
     _pid_lock.acquire()
 
     # Now that this process owns the state dir, write our own operator secret
@@ -4374,6 +4374,7 @@ async def start_gateway_server(
     if channel_manager is None and (config.channels.channels or adapters):
         from agentos.channels.manager import ChannelManager
         from agentos.gateway.event_bridge import EventBridge
+        from agentos.gateway.rpc_channels import broadcast_channel_status
 
         event_bridge = EventBridge(
             subscription_manager=subscription_manager,
@@ -4398,6 +4399,7 @@ async def start_gateway_server(
             task_runtime=task_runtime,
             rpc_dispatcher=get_dispatcher(),
             channel_rpc_context_factory=channel_rpc_context_factory,
+            on_state_change=broadcast_channel_status,
         )
         webhook_routes = channel_manager.collect_webhook_routes()
         # Populate lazy ref so cron handler can deliver to channels

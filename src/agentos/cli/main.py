@@ -961,7 +961,7 @@ def gateway_status(
         None,
         "--port",
         "-p",
-        help="Port to inspect (default: config port, usually 18791)",
+        help="Port to inspect (default: the running gateway's port, else the config port)",
     ),
     bind: str | None = typer.Option(
         None,
@@ -1047,7 +1047,7 @@ def gateway_stop(
         None,
         "--port",
         "-p",
-        help="Port to stop (default: config port, usually 18791)",
+        help="Port to stop (default: the running gateway's port, else the config port)",
     ),
     bind: str | None = typer.Option(
         None,
@@ -1085,7 +1085,7 @@ def gateway_restart(
         None,
         "--port",
         "-p",
-        help="Port to restart (default: config port, usually 18791)",
+        help="Port to restart (default: the running gateway's port, else the config port)",
     ),
     bind: str | None = typer.Option(
         None,
