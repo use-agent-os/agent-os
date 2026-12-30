@@ -1723,6 +1723,13 @@ def test_a_user_key_readable_by_others_is_logged(tmp_path: Path) -> None:
         ("tool_choice", "required"),
         ("parallel_tool_calls", "false"),
         ("logprobs", True),
+        ("logprobs", 0),  # not a boolean, though ``0 == False``
+        ("top_logprobs", 2),
+        ("top_logprobs", False),
+        ("modalities", ["text", "audio"]),
+        ("modalities", "text"),
+        ("audio", {"voice": "alloy", "format": "wav"}),
+        ("web_search_options", {}),
         ("n", True),  # not a count, though ``True == 1``
         ("function_call", {"name": "f"}),
     ],
@@ -1753,6 +1760,80 @@ async def test_parameters_that_change_the_answer_are_refused(
     }
     resp = await gw.client.post("/v1/chat/completions", json=_body(**ignored))
     assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize(
+    ("param", "value"),
+    [
+        ("stream", "false"),
+        ("stream", 0),
+        ("temperature", "0.7"),
+        ("top_p", True),
+        ("presence_penalty", []),
+        ("frequency_penalty", "0"),
+        ("max_tokens", "64"),
+        ("max_completion_tokens", 64.5),
+        ("seed", True),
+        ("stop", 3),
+        ("stop", ["a", 1]),
+        ("logit_bias", [1]),
+        ("metadata", "x"),
+        ("prediction", "x"),
+        ("store", "false"),
+        ("reasoning_effort", 1),
+        ("verbosity", False),
+        ("service_tier", 1),
+        ("prompt_cache_key", 1),
+        ("prompt_cache_retention", 24),
+        ("safety_identifier", 1),
+        ("user", 5),
+    ],
+)
+async def test_a_parameter_of_the_wrong_type_is_refused_by_name(
+    gw: SimpleNamespace, param: str, value: Any
+) -> None:
+    resp = await gw.client.post(
+        "/v1/chat/completions",
+        json=_body(**{param: value}),
+        headers={"x-agentos-session-key": "agent:main:openai-typed"},  # it hides no value
+    )
+    assert resp.status_code == 400, resp.text
+    error = resp.json()["error"]
+    assert error["type"] == "invalid_request_error"
+    assert error["code"] == "unsupported_parameter"
+    assert error["param"] == param and param in error["message"]
+    assert gw.model.calls == []
+
+
+async def test_ordinary_null_and_unknown_parameters_are_accepted(gw: SimpleNamespace) -> None:
+    ordinary = {
+        "stream": False,
+        "logprobs": False,
+        "top_logprobs": 0,
+        "modalities": ["text"],
+        "temperature": 1,
+        "frequency_penalty": 0.5,
+        "stop": "END",
+        "logit_bias": {"50256": -100},
+        "metadata": {"trace": "t-1"},
+        "prediction": {"type": "content", "content": "x"},
+        "store": False,
+        "reasoning_effort": "low",
+        "verbosity": "low",
+        "service_tier": "auto",
+        "prompt_cache_key": "k",
+        "prompt_cache_retention": "24h",
+        "safety_identifier": "s",
+        # Fields clients and proxies add of their own.
+        "top_k": "40",
+        "chat_id": 7,
+    }
+    # Some clients serialize every unset option as ``null``.
+    nulls = dict.fromkeys([*ordinary, "n", "stream_options", "audio", "web_search_options", "seed"])
+    for params in (ordinary, nulls):
+        resp = await gw.client.post("/v1/chat/completions", json=_body(**params))
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["choices"][0]["message"]["content"] == REPLY
 
 
 async def test_an_error_the_turn_recovers_from_is_not_a_failure(gw: SimpleNamespace) -> None:
