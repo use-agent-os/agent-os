@@ -1,6 +1,7 @@
 // Which holds of changes are the owner's to end, and what waits for one.
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { WorkTicket } from '@/lib/protocol/work.generated'
+import type { HeldChanges } from '@/lib/waiting-tickets'
 import { FakeRpc } from '@/test/fake-rpc'
 import { FakeWork, status, ticket } from '@/test/github-work'
 import { ownerHold, readHeld } from './hold'
@@ -60,6 +61,7 @@ describe('what waits for it', () => {
   let work: FakeWork
   const read = (reason = 'check_command_missing', extra = {}) =>
     readHeld(work.rpc, holds(reason, extra))
+  const ids = (held: HeldChanges | null) => held?.tickets.map((it) => it.ticketId)
   const queued = (number: number, extra: Partial<WorkTicket> = {}) =>
     ticket(number, { stage: 'queued', stageReason: 'change_held', ...extra })
   const approved = (number: number, extra: Partial<WorkTicket> = {}) =>
@@ -77,7 +79,13 @@ describe('what waits for it', () => {
       approved(5, { change: { attempt: 1, state: 'published' } }),
       ticket(6, { stage: 'needs_you', stageReason: 'run_failed' }),
     ]
-    expect(await read()).toEqual({ reason: 'check_command_missing', tickets: ['t1', 't2'] })
+    expect(await read()).toEqual({
+      reason: 'check_command_missing',
+      tickets: [
+        { ticketId: 't1', attempt: 1 },
+        { ticketId: 't2', attempt: 1 },
+      ],
+    })
   })
 
   it('is nothing without one, or with those of another repository', async () => {
@@ -86,13 +94,48 @@ describe('what waits for it', () => {
     work.tickets = [queued(1, { repo: 'acme/old' }), approved(2, { repo: 'acme/old' })]
     expect(await read()).toBeNull()
     // GitHub's names ignore letter case.
-    expect((await read('git_not_found', { repo: 'ACME/Old' }))?.tickets).toEqual(['t1', 't2'])
+    expect(ids(await read('git_not_found', { repo: 'ACME/Old' }))).toEqual(['t1', 't2'])
   })
 
   it('is found behind more questions than one answer lists', async () => {
     const questions = Array.from({ length: 150 }, (_, i) => ticket(i + 2, { stage: 'queued' }))
     work.tickets = [queued(1), ...questions]
-    expect((await read())?.tickets).toEqual(['t1'])
+    expect(ids(await read())).toEqual(['t1'])
+  })
+
+  it('is found once when it moves on between two answers', async () => {
+    const one = queued(1)
+    work.tickets = [one]
+    const list = work.rpc.handlers.get('work.tickets')!
+    work.rpc.handle('work.tickets', async (params: Record<string, unknown>) => {
+      const answer = await list(params)
+      Object.assign(one, approved(1))
+      return answer
+    })
+    expect(ids(await read())).toEqual(['t1'])
+    expect(work.reads('work.tickets')).toBe(2)
+  })
+
+  it('is not asked for without an end when the gateway names the same place again', async () => {
+    work.rpc.handle('work.tickets', () => {
+      // Else a loop would hold the test itself.
+      if (work.reads('work.tickets') > 20) throw new Error('without an end')
+      return { tickets: [queued(1)], nextCursor: '5:5' }
+    })
+    expect(ids(await read())).toEqual(['t1'])
+    // Twice for each stage: the second answer leads nowhere.
+    expect(work.reads('work.tickets')).toBe(4)
+  })
+
+  it('is not asked for any more once nobody wants to know', async () => {
+    const page = new AbortController()
+    work.rpc.handle('work.tickets', () => {
+      page.abort()
+      return { tickets: [queued(1)], nextCursor: '5:5' }
+    })
+    const reading = readHeld(work.rpc, holds('git_not_found'), page.signal)
+    await expect(reading).rejects.toThrow(/abort/i)
+    expect(work.reads('work.tickets')).toBe(1)
   })
 
   it('is not asked for while no hold calls the owner', async () => {

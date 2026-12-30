@@ -14,8 +14,8 @@ import type { WorkTicket } from '@/lib/protocol/work.generated'
 export interface HeldChanges {
   /** `work.status` `change.reason`. */
   reason: string
-  /** The ids of all that wait. */
-  tickets: readonly string[]
+  /** All that wait. A ticket keeps its attempt while it does, and has another after a run. */
+  tickets: readonly Pick<WorkTicket, 'ticketId' | 'attempt'>[]
 }
 
 export interface WaitingTickets {

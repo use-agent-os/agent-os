@@ -504,6 +504,56 @@ describe('a hold of changes that waits for the owner', () => {
     expect(shown).toHaveLength(1)
   })
 
+  it('is told again for the same ticket and reason after a run, and not over a restart', async () => {
+    const one = queued(8)
+    work.tickets = [one]
+    work.status = withChanges()
+    await start()
+    work.status = holds('cannot_confine')
+    await changed('source')
+    expect(said()).toEqual([[WAITS, expect.stringContaining('This machine'), undefined]])
+
+    // Fixed, and the change is written. That is told as any other.
+    work.status = withChanges()
+    const change = { attempt: 2, state: 'ready' as const }
+    move(one, 'needs_you', { stageReason: 'change_ready', attempt: 2, change })
+    await changed('source', 'tickets')
+    expect(shown).toHaveLength(2)
+
+    // Another version is asked for in the same thread, and the machine lacks it again.
+    move(one, 'queued', {
+      stageReason: 'change_held',
+      change: { attempt: 2, state: 'superseded' },
+    })
+    work.status = holds('cannot_confine')
+    await changed('source', 'tickets')
+    expect(shown).toHaveLength(3)
+    expect(said()[2]).toEqual(said()[0])
+
+    // The gateway starts again and looks at its machine once more.
+    await drop()
+    work.status = withChanges()
+    await hello()
+    await settled()
+    work.status = holds('cannot_confine')
+    await changed('source')
+    expect(names()).toEqual([WAITS])
+    expect(shown).toHaveLength(3)
+  })
+
+  it('that waited already is not told after a first read that failed', async () => {
+    work.tickets = [queued(8)]
+    rpc.handle('work.status', () => {
+      throw coded('UNAVAILABLE', 'busy')
+    })
+    await start()
+    work.status = holds('git_not_found')
+    rpc.handle('work.status', () => structuredClone(work.status))
+    await changed('source')
+    expect(names()).toEqual([WAITS])
+    expect(shown).toEqual([])
+  })
+
   it('is not told of another gateway either while the tickets cannot be read', async () => {
     const busy = () => {
       const list = rpc.handlers.get('work.tickets')!

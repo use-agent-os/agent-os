@@ -91,7 +91,10 @@ describe('GitHub tickets that need the owner', () => {
   })
 
   it('come after a hold of changes that waits for the owner: one item, whatever waits', () => {
-    const held = { reason: 'git_not_found', tickets: ['t8', 't9'] }
+    const held = {
+      reason: 'git_not_found',
+      tickets: ['t8', 't9'].map((ticketId) => ({ ticketId, attempt: 0 })),
+    }
     const items = buildAttentionItems({
       approvals: [],
       questions: [question('s')],

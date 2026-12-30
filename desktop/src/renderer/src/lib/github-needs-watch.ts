@@ -53,7 +53,7 @@ interface Known extends Origin {
   listedFrom: number | null
 }
 
-/** Each ticket that waited for a hold of changes, with the hold: {@link waitsOf}. */
+/** Each ticket, with its attempt, that waited for a hold of changes, with the hold: {@link waitsOf}. */
 interface KnownHeld extends Origin {
   waits: ReadonlySet<string>
 }
@@ -104,10 +104,10 @@ function noted(
 /**
  * What waits for a hold. The hold is new when nothing in it waited for the same one before:
  * after a restart the gateway holds nothing until it has looked at its machine, and then the
- * same tickets again.
+ * same tickets again. Each run raises the attempt, so a ticket that waits again after one is new.
  */
 const waitsOf = (held: HeldChanges | null): string[] =>
-  held ? held.tickets.map((ticket) => JSON.stringify([held.reason, ticket])) : []
+  held ? held.tickets.map((it) => JSON.stringify([held.reason, it.ticketId, it.attempt])) : []
 
 /** The most of a ticket's title that a notification shows. */
 const TITLE_MAX = 100

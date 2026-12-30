@@ -120,7 +120,12 @@ describe('GitHub tickets in the Inbox', () => {
   it('have one row before them for changes that wait for the owner’s setup', async () => {
     list([READY])
     act(() =>
-      useWaitingTickets.setState({ held: { reason: 'cannot_confine', tickets: ['t1', 't2'] } }),
+      useWaitingTickets.setState({
+        held: {
+          reason: 'cannot_confine',
+          tickets: ['t1', 't2'].map((ticketId) => ({ ticketId, attempt: 0 })),
+        },
+      }),
     )
     renderShell('/inbox')
     const [held, ...rest] = within(await group()).getAllByRole('article')

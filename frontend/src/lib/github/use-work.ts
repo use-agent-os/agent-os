@@ -143,8 +143,7 @@ export function useHeldChanges(status: WorkStatusResult | undefined) {
     queryKey: [...WORK_KEYS.tickets, 'held', status?.repo ?? '', reason],
     queryFn: async ({ signal }) => {
       await rpc.waitForConnection()
-      signal.throwIfAborted()
-      return readHeld(rpc, status!)
+      return readHeld(rpc, status!, signal)
     },
     enabled: !!reason,
     staleTime: 0,

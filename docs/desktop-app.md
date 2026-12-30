@@ -350,7 +350,8 @@ The app notifies you once for each ticket and reason:
 - Requested changes that wait for your setup are one notification for each reason, however
   many there are and whatever joins them, also when the gateway restarts and finds the
   same. A ticket that waits for the same reason after none of the others does is told
-  again.
+  again, and so is the same ticket after a run. If the app connects before a gateway that
+  just started has looked at its machine, it can tell you of one that waited before.
 - **The agent needs approval** in Settings › Notifications switches it on and off, and Do
   not disturb and the choice for a window in front apply as for the others.
 - It says what it is first, then the repository, the number and why. The title comes

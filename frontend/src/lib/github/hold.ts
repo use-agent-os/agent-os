@@ -54,25 +54,40 @@ interface CallRpc {
   call<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>
 }
 
-/** The hold that {@link ownerHold} finds, with every ticket that waits for it; null if none does. */
+/**
+ * The hold that {@link ownerHold} finds, with every ticket that waits for it; null if none does.
+ * *signal*: nobody wants the answer any more, so nothing more is asked for.
+ */
 export async function readHeld(
   rpc: CallRpc,
   status: WorkStatusResult,
+  signal?: AbortSignal,
 ): Promise<HeldChanges | null> {
   const reason = ownerHold(status)
   if (!reason) return null
-  const tickets = new Set<string>()
+  const tickets: HeldChanges['tickets'][number][] = []
+  const known = new Set<string>()
   for (const stage of STAGES) {
     let cursor: string | null = null
+    let before: string | null
     do {
+      signal?.throwIfAborted()
+      before = cursor
       const answer: WorkTicketsResult = await rpc.call<WorkTicketsResult>('work.tickets', {
         stage,
         limit: LIMIT,
         ...(cursor ? { cursor } : {}),
       })
-      for (const ticket of answer.tickets) if (isHeld(ticket, status)) tickets.add(ticket.ticketId)
+      for (const ticket of answer.tickets) {
+        const { ticketId, attempt } = ticket
+        // It may move from one stage to the other between two answers.
+        if (known.has(ticketId) || !isHeld(ticket, status)) continue
+        known.add(ticketId)
+        tickets.push({ ticketId, attempt })
+      }
       cursor = answer.nextCursor ?? null
-    } while (cursor)
+      // The same place again would never end.
+    } while (cursor && cursor !== before)
   }
-  return tickets.size ? { reason, tickets: [...tickets] } : null
+  return tickets.length ? { reason, tickets } : null
 }

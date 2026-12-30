@@ -889,6 +889,15 @@ describe('a hold of changes that only the owner can end', () => {
     await waitFor(() => expect(notice()).toBeTruthy())
   })
 
+  it('names the reason of now when only that changes', async () => {
+    const work = await show(holds('git_not_found'), [queued(7)])
+    await waitFor(() => expect(notice()).toHaveAttribute('data-hold', 'git_not_found'))
+    work.status = holds('cannot_confine')
+    act(() => work.change('source'))
+    await waitFor(() => expect(notice()).toHaveAttribute('data-hold', 'cannot_confine'))
+    expect(notice()).toHaveTextContent('This machine cannot close the check off')
+  })
+
   it('goes once the gateway says that changes are not held any more', async () => {
     const work = await show(holds('git_not_found'), [queued(7)])
     await waitFor(() => expect(notice()).toBeTruthy())

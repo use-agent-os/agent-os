@@ -146,7 +146,7 @@ describe('a hold of changes that waits for the owner', () => {
 
   it('is in the store with what waits for it, beside the tickets', async () => {
     await loadWaitingTickets(rpc)
-    expect(held()).toEqual({ reason: 'git_not_found', tickets: ['t3'] })
+    expect(held()).toEqual({ reason: 'git_not_found', tickets: [{ ticketId: 't3', attempt: 1 }] })
     expect(ids()).toEqual(['t1'])
     expect(useAttentionReads.getState().held?.failed).toBe(false)
   })
