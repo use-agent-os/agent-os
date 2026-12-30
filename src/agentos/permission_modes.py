@@ -2919,14 +2919,13 @@ def _evaluates_a_subscript(core: list[_Word], cmd: _Command) -> bool:
     """Whether the shell may run a substitution written as text in a word of *core*.
 
     Claim: a subscript is expanded when the name or expression it is in is
-    evaluated, so ``read 'a[$(cmd)]'`` runs ``cmd``. That holds for the names
-    ``read``, ``printf -v`` (zsh's ``print -v``) and ``test -v`` take, which
-    count when filled in at run time too, since the value may hold a
-    subscript; and for a literal ``$(`` or backtick (:func:`_holds_substitution`)
-    in the name ``unset`` takes, ``let``'s words, an operand of ``-eq`` and its
-    kind, a subscript assigned to, and any word inside ``((…))`` or ``$((…))``.
-    An operand or expression only filled in at run time (``[[ $x -eq 1 ]]``)
-    is not one: nearly every script has them.
+    evaluated, so ``read 'a[$(cmd)]'`` runs ``cmd``. That holds for a literal
+    ``$(`` or backtick (:func:`_holds_substitution`) in the names ``read``,
+    ``printf -v`` (zsh's ``print -v``), ``test -v`` and ``unset`` take, ``let``'s
+    words, an operand of ``-eq`` and its kind, a subscript assigned to, and any
+    word inside ``((…))`` or ``$((…))``. A name, operand or expression only
+    filled in at run time (``read "$V"``, ``[[ $x -eq 1 ]]``) is not one, though
+    its value may hold such a subscript: ordinary scripts are full of them.
     """
     if any(
         _holds_substitution(word.text)
@@ -2951,7 +2950,7 @@ def _evaluates_a_subscript(core: list[_Word], cmd: _Command) -> bool:
         names = [replace(args[0], text=args[0].text[2:])] if args[0].text != "-v" else args[1:2]
     elif name in ("test", "[", "[[", "-v"):  # ``[[ x && -v a ]]``: ``-v`` starts a command here
         names = [after for word, after in zip(core, args, strict=False) if word.text == "-v"]
-    if any(word.unknown or _holds_substitution(word.text) for word in names):
+    if any(_holds_substitution(word.text) for word in names):
         return True
     if name in ("let", "unset"):
         return any(_holds_substitution(word.text) for word in args)

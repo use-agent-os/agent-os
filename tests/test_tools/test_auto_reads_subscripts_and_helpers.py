@@ -32,7 +32,6 @@ RAN = "a[$(touch ran)]"
 EVALUATED: tuple[str, ...] = (
     f"read '{RAN}' <<< x",
     f"read -r -p '? ' '{RAN}' <<< x",
-    'n=\'a[$\'; n="$n(touch ran)]"; read "$n" <<< x',
     f"[[ '{RAN}' -eq 1 ]]",
     f"[[ 1 -eq 1 && 0 -lt '{RAN}' ]]",
     f"(( '{RAN}' ))",
@@ -51,12 +50,11 @@ EVALUATED_ELSEWHERE: tuple[str, ...] = (
     "echo $(( a[\\$(touch ran)] ))",  # not by the bash of Ubuntu's CI image
     f"printf -v '{RAN}' x",
     f"printf '-v{RAN}' x",
-    'printf -v "$name" %s x',
+    'read "a[\\$(touch ran)$X]" <<< x',
     f"test -v '{RAN}'",
     f"[ -v '{RAN}' ]",
     f"[[ -v '{RAN}' ]]",
     f"[[ -n x && -v '{RAN}' ]]",
-    "[[ -v map[$key] ]]",
     "test -v 'a[`touch ran`]'",
     "a['$(touch ran)']=1",
     f"[ '{RAN}' -eq 1 ]",
@@ -77,12 +75,23 @@ def test_bash_does_run_such_a_subscript(tmp_path: Path, command: str) -> None:
     assert (tmp_path / "ran").exists()
 
 
+def test_a_subscript_already_in_a_variable_is_not_noticed() -> None:
+    """The documented limit: ``read "$n"`` runs unasked, whatever ``n`` holds."""
+    assert irreversible_rule('n=\'a[$\'; n="$n(touch ran)]"; read "$n" <<< x') is None
+
+
 ORDINARY_SHELL: tuple[str, ...] = (
     "read -r line",
     "read -rp 'Name? ' name",
     'read -r -p "$prompt" answer',
     "while IFS= read -r line; do echo $line; done < f",
     "read 'a[1]' <<< x",
+    'read "$V"',
+    'read -r "$V" <<< x',
+    'read "a[$i]" <<< x',
+    'printf -v "$name" %s x',
+    'test -v "$name"',
+    "[[ -v map[$key] ]]",
     'read "answer?Continue with $x? "',
     "printf -v out '%s' \"$x\"",
     "printf -v 'a[1]' x",

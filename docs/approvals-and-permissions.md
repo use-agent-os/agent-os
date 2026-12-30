@@ -245,8 +245,8 @@ the command line:
     which an array subscript there runs (`read 'a[$(…)]'`): the name `read`,
     `printf -v` or `test -v` (`[ -v`, `[[ -v`) takes, `unset`, `let`, an operand
     of `-eq` and its kind, `a['$(…)']=x`, and any word inside `((…))` or
-    `$((…))`. The names `read`, `printf -v` and `test -v` take ask when they are
-    filled in at run time too (`printf -v "$name" …`, `[[ -v map[$key] ]]`);
+    `$((…))`. One only filled in at run time (`read "$V"`, `printf -v "$name" …`,
+    `[[ -v map[$key] ]]`) runs;
   - a command named by an alias the same line defines is given an argument
     filled in at run time (a variable, `$(…)`, a glob, a `~`): the alias
     text with it may run a program the line does not spell;
@@ -332,7 +332,9 @@ no pattern for or does not read into:
   a `a[$(…)]` in it runs. Only a value set with a literal `$(` or backtick on
   the same line asks, or one written in the expression itself (above); one
   built when the command runs (`y='$'`, `read`, `printf -v`, `for`/`select`)
-  is not read;
+  is not read. The same goes for a dangerous value already in a variable that
+  names what to set or test: `read "$V"`, `printf -v "$V"` and `test -v "$V"`
+  run the command if `V` holds `a[$(…)]`;
 - deletions with no pattern: `rmdir`, `truncate`, `tar --remove-files`,
   `sed -i`, `mv` or `cp` over an existing file, `git checkout -f`,
   abbreviated long options (`git reset --ha`), and a redirect that
