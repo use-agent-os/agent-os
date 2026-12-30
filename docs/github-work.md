@@ -326,7 +326,14 @@ alone lets nobody ask for a change. `check_command` is required. It is a list of
 arguments and no shell line, it runs in the changed files, and it has no network. What
 it needs besides them, such as a virtual environment, goes into `check_read_paths`, and
 can be read there and not written. Everything in such a folder can be read, a `.env`
-file too. The other keys are limits: how long a run and a check may take, how many
+file too.
+
+A check starts with little. `HOME` is an empty `/tmp`, and `PATH` has the folders of the
+system only, so name a tool in a virtual environment by its whole path, such as
+`/home/you/site/.venv/bin/pytest`. It gets half of the memory that is free when it
+starts, 4 GiB at most, and 512 processes and threads. A file may have 1 GiB.
+
+The other keys are limits: how long a run and a check may take, how many
 requests are accepted in a day, how large a change may be. All of them are in
 [Configuration](configuration.md#github-work).
 
@@ -348,14 +355,18 @@ agent wrote: a check that passed says that your command ended well, and no more.
 
 | When | What |
 | --- | --- |
-| Before you approve | Nothing, not even the fork. An answer to a question in the thread is posted as before |
-| After you approve | The fork, one branch `agentos/issue-…` with the commit on top of your repository's own history, a draft pull request with the title of the issue, how the check ended and the agent's summary, and a comment in the issue with the link |
+| Before you approve | Nothing, not even the fork |
+| After you approve | The fork, one branch `agentos/issue-…` with the commit on top of your repository's own history, a draft pull request with the title of the issue, how the check ended and the agent's summary, and a comment in the issue with the link and the same summary |
 | After a later request, approved again | Another commit on the same branch, and another comment. The pull request keeps its title and text |
+
+Questions in other threads are answered as before. One in the thread of a change waits as
+long as that change is ready for you, or approved and not published yet.
 
 Your own words in **Ask for changes** are not posted. But the agent reads them and may
 repeat them in a text or a file, so write nothing private there. The output of the check
-is not posted either, only whether it passed. The commit names the agent's account as
-its author, and that an AI agent wrote it.
+is not posted either, only how it ended: that it passed, that it failed and with which
+exit code, that it was stopped, or that it could not be started. The commit names the
+agent's account as its author, and that an AI agent wrote it.
 
 ### What cannot be taken back
 
@@ -416,6 +427,7 @@ names the reason in `change`:
 | --- | --- |
 | `change_ready`, `change_discarded` | It waits for you, or you discarded it |
 | `change_not_allowed` | Whoever asked may ask questions, but not for a change |
+| `timed_out` | The run was not done after `run_timeout_minutes`, 20 by default. The 10 minutes above are for an answer |
 | `no_change`, `change_too_large` | The run changed nothing, or more than your limit or 100 files |
 | `change_has_link`, `change_has_submodule`, `change_has_repository`, `change_has_special_file`, `change_has_binary`, `change_has_lfs_pointer`, `change_has_forbidden_name`, `change_path_too_long`, `change_not_reviewable` | A part of it cannot be shown to you as text, so none of it is offered |
 | `fetch_failed`, `repository_too_large` | The repository could not be fetched, or has more than 50,000 files, 1 GiB in one version or 2 GiB of history |

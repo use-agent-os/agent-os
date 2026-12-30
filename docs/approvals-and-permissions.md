@@ -341,10 +341,10 @@ limits to the agent's tools whatever the mode: the wallet vault
 (`~/.agentos/wallets`) and its `unlock.key`, the owner secret
 (`operator.secret`), the trading ledger, the approval queue's database, the
 skill-signing keys, pre-upgrade snapshots, the folder for the gateway's own git
-repositories (`state/work/repos`), and the AgentOS config file itself (and its
-`config-approval.toml`). A command that would delete `/` is refused too. What
-you approve is only as safe as these files, so no mode opens them. The command
-denylist is separate and also applies in every mode.
+repositories (`work/repos` under its `state_dir`), and the AgentOS config file
+itself (and its `config-approval.toml`). A command that would delete `/` is
+refused too. What you approve is only as safe as these files, so no mode opens
+them. The command denylist is separate and also applies in every mode.
 
 The check reads the text of a call: the command, the path argument, the source
 of an `execute_code` script. A command is read behind the programs that only
