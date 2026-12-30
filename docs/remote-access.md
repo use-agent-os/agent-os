@@ -989,7 +989,14 @@ command left open across lines by a quote, heredoc, `$(` or backslash
 continuation), at an elevation no lower than the one the process started at;
 otherwise it asks. In a shell that may expand history (bash, csh or another
 shell started with `-i`, or after `set -H` / `set -o history`), input with a
-history designator (`!…`, a leading `^`) asks. Interactive zsh reads a `#` at
+history designator (`!…`, a leading `^`) asks. Input with a control character
+other than tab and newline (backspace, Ctrl-U, escape, a carriage return in a
+line) asks in every session: a terminal, or the shell's line editor, acts on
+those before the shell reads the line, so the line that runs may not be the line
+sent. A Ctrl-C written alone and a `\r\n` line end do not ask by themselves. The
+input is then read in each way a pipe or a terminal may take it, and asks if one
+of them would. To stop a process, `process` kill works too and does not ask.
+Interactive zsh reads a `#` at
 the start of a word as text, not a comment, unless `interactive_comments` is
 set: in a zsh that may read its input interactively (`zsh -i`, zsh given `-o`
 or a long option, `$SHELL -i` or another program filled in at run time, or a
