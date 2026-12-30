@@ -664,6 +664,9 @@ class TestServiceReporting:
             if e["tx_hash"]
         )
         assert amounts == [11, 22]
+        # The stopped sweep leaves no stale progress behind: the ``finally``
+        # in ``_sweep`` clears it on the failure path too.
+        assert (await service.status())["catchUp"] is None
         # Not a "changed" ledger to announce: the pass failed, and says so.
         assert not [e for e in service.events if e[0] == "trading.changed"]  # type: ignore[attr-defined]
 
