@@ -434,13 +434,16 @@ def _protected_path(
 
     ``(None, None, ALLOW)`` for an ordinary path. AgentOS's own vault, operator
     proof and config are ``protected`` (refused in every mode); any other
-    protected path is a ``secret`` (``agentos.permission_modes``).
+    protected path is a ``secret`` (``agentos.permission_modes``). A hard link
+    to a protected file counts as that file.
     """
-    from agentos.sandbox.sensitive_paths import sensitive_path_marker
+    from agentos.sandbox.sensitive_paths import hard_link_marker, sensitive_path_marker
     from agentos.tools.builtin.shell import _permission_mode, secret_action
 
     root = workspace if workspace is not None else _workspace_root()
-    marker, action = secret_action(lambda: sensitive_path_marker(str(resolved), workspace=root))
+    marker, action = secret_action(
+        lambda: sensitive_path_marker(str(resolved), workspace=root) or hard_link_marker(resolved)
+    )
     if marker is None or action is None:
         return None, None, Verdict.ALLOW
     return marker, action, decide(action, _permission_mode())
