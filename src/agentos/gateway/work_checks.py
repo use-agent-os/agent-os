@@ -89,11 +89,14 @@ _PROBE = ("sh", "-c", f"(exit {_PROBE_CODE}); exit $?")
 #: Where the exported files are inside.
 _WORKSPACE = Path("/workspace")
 _PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-#: On the error output before anything of the change runs, so nothing in it can hide or
-#: fake that the setup worked. After it both outputs become one, in the order they were
-#: written. A missing program ends the shell with 127, where bubblewrap would say 1.
+#: On the error output before anything of the change runs. After it both outputs become one,
+#: in the order they were written. This shell is process 1 inside, so by then nobody there
+#: holds the error output any more, and nothing in the change can hide or fake that the setup
+#: worked. The last ``exit`` keeps it process 1: a shell may run its last command in its own
+#: place, and process 1 is not ended by a signal it has no handler for. A missing program
+#: ends it with 127, where bubblewrap would say 1.
 _STARTED = "started"
-_WRAPPER = ("sh", "-c", f'echo {_STARTED} >&2; exec "$@" 2>&1', "check")
+_WRAPPER = ("sh", "-c", f'echo {_STARTED} >&2; exec 2>&1; "$@"; exit $?', "check")
 
 _MIB = 1024 * 1024
 #: For all of a check together, its files in memory included: enough for the test
@@ -206,7 +209,10 @@ class BoundedBubblewrap(BubblewrapBackend):
         ]
         # On standard input, as systemd-run replaces ``${NAME}`` and ``$$`` in arguments.
         binary = shutil.which(self._binary) or self._binary
-        command = shlex.join(build_bwrap_argv(request, binary=binary))
+        program, *rest = build_bwrap_argv(request, binary=binary)
+        # Else bubblewrap has a process 1 of its own, which keeps the error output open for
+        # whatever runs beside it to read and write.
+        command = shlex.join([program, "--as-pid-1", *rest])
         script = os.fsencode(f"{_PROVE}exec {command} </dev/null\n")
         if b"\0" in script:
             raise ValueError("no argument can hold a NUL")
@@ -481,7 +487,7 @@ class CheckRunner:
             mounts.append(MountSpec(host_path=target, sandbox_path=Path(path), mode="ro"))
         memory, tasks = _bounds()
         return SandboxRequest(
-            argv=(*_file_limit(), *argv),
+            argv=(*_dies_with_bubblewrap(), *_file_limit(), *argv),
             cwd=folder,
             action_kind="work.check",
             policy=SandboxPolicy(
@@ -497,6 +503,17 @@ class CheckRunner:
             ),
             env=environment,
         )
+
+
+def _dies_with_bubblewrap() -> tuple[str, ...]:
+    """``setpriv``, where it is installed: the kernel ends the check with its bubblewrap.
+
+    ``--die-with-parent`` asks for that too, but only a process 1 of bubblewrap's own keeps
+    it everywhere. Where AppArmor has a profile for bubblewrap, as on Ubuntu, it is forgotten
+    when a program starts, and the check of a killed gateway would go on until its scope ends.
+    """
+    program = shutil.which("setpriv", path=_PATH)
+    return (program, "--pdeathsig", "KILL") if program else ()
 
 
 def _file_limit() -> tuple[str, ...]:

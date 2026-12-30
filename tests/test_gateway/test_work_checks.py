@@ -22,6 +22,7 @@ import time
 import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from structlog.testing import capture_logs
@@ -194,7 +195,7 @@ async def test_a_probe_comes_right_before_every_check_and_is_set_up_the_same(
     probe, check, *again = stand.requests
     assert [request.argv for request in again] == [probe.argv, check.argv]
     assert probe.argv[-3:] == ("sh", "-c", "(exit 37); exit $?")
-    script = 'echo started >&2; exec "$@" 2>&1'
+    script = 'echo started >&2; exec 2>&1; "$@"; exit $?'
     assert check.argv[-6:] == ("sh", "-c", script, "check", "make", "test")
     limits = check.argv[:-6]
     assert probe.argv[:-3] == limits
@@ -649,7 +650,9 @@ async def test_a_check_whose_own_setup_failed_says_so_and_the_log_says_why(
     """The probe worked a moment ago. The length of the command has nothing to do with it."""
     program = "bwrap" if fails == "bwrap" else "systemd-run"
     seen, real = tmp_path / "seen", shutil.which(program)
-    says = "" if fails == "without a word" else f"echo '{program}: no {tmp_path}' >&2;"
+    # Its own word for it is not the one that the command says on a line alone.
+    says = f"echo '{program}: {tmp_path} was not started' >&2;"
+    says = "" if fails == "without a word" else says
     code = 0 if fails == "with 0" else 1
     (tmp_path / "bin").mkdir()
     stand_in = tmp_path / "bin" / program
@@ -670,11 +673,31 @@ async def test_a_check_whose_own_setup_failed_says_so_and_the_log_says_why(
 
 @LINUX
 async def test_a_check_cannot_hide_that_it_started(confined: None, folder: Path) -> None:
-    """What it writes where the setup writes changes nothing, and a silent end stays silent."""
-    loud = await _bash("echo no setup > /proc/1/fd/2; exit 3").run(folder)
-    silent = await _bash("exit 3").run(folder)
-    for result in (loud, silent):
-        assert (result.state, result.exit_code, result.output) == ("failed", 3, "")
+    """Nobody inside holds the output of the setup, to write there or to take what is in it."""
+    look = "ls -l /proc/[0-9]*/fd > /tmp/all; grep -o 'pipe:.*' /tmp/all | sort -u"
+    held = await _bash(look).run(folder)
+    assert held.state == "passed" and held.output.count("pipe:") == 1  # its own output
+    with capture_logs() as logs:
+        loud = await _bash("echo no setup > /proc/1/fd/2; exit 3").run(folder)
+        silent = await _bash("exit 3").run(folder)
+    assert (loud.state, loud.exit_code, loud.output) == ("failed", 3, "no setup\n")
+    assert (silent.state, silent.exit_code, silent.output) == ("failed", 3, "")
+    assert logs == []
+
+
+@LINUX
+@pytest.mark.parametrize("shell", ["sh", "bash"])
+async def test_a_command_is_not_process_1(
+    confined: None, folder: Path, monkeypatch: pytest.MonkeyPatch, shell: str
+) -> None:
+    """That one is not ended by a signal it has no handler for, so a check would go on and
+    pass. Which shell ``sh`` is depends on the machine."""
+    monkeypatch.setattr(work_checks, "_WRAPPER", (shell, *work_checks._WRAPPER[1:]))
+    ended = await _bash("kill -TERM $$; echo it went on").run(folder)
+    assert (ended.state, ended.exit_code) == ("failed", 143) and "went on" not in ended.output
+    # Children nobody waits for are cleared away, or they would count against the bound.
+    left = "(sleep 0.1 & sleep 0.1 &); sleep 0.6; grep -l 'State:.Z' /proc/[0-9]*/status; echo ok"
+    assert (await _bash(left).run(folder)).output == "ok\n"
 
 
 @LINUX
@@ -886,8 +909,19 @@ async def test_all_of_a_check_together_gets_no_more_than_its_memory(
 
 
 @LINUX
-async def test_a_check_ended_from_outside_says_so(confined: None, folder: Path) -> None:
-    runner = _bash("echo started; touch ready; sleep 30")
+async def test_a_check_ended_from_outside_says_so(
+    confined: None, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It ends with its bubblewrap, and not with the scope alone: a killed gateway ends none."""
+    seconds, left, end_scope = f"6{os.getpid():07d}", [], work_checks._end_scope
+
+    async def _end_scope(*args: Any) -> None:
+        await asyncio.sleep(0.5)
+        left.extend(_running(f"sleep {seconds}"))
+        await end_scope(*args)
+
+    monkeypatch.setattr(work_checks, "_end_scope", _end_scope)
+    runner = _bash(f"echo started; touch ready; sleep {seconds}")
     running = asyncio.ensure_future(runner.run(folder))
     while not (folder / "ready").exists():
         await asyncio.sleep(0.02)
@@ -900,6 +934,7 @@ async def test_a_check_ended_from_outside_says_so(confined: None, folder: Path) 
     assert (result.state, result.exit_code) == ("failed", None)
     assert result.output.startswith("started\n")
     assert result.output.endswith("too much memory]")
+    assert left == []
 
 
 @LINUX
