@@ -2955,6 +2955,198 @@ async def test_a_helper_the_wake_turn_left_running_is_its_only_answer(
     assert rig.announce_errors == []
 
 
+class _Waiting(_SlowParent):
+    """Main waits for its helper inside its own turn (*waits*), then does *ends*.
+
+    ``yield`` waits with ``sessions_yield(session_key=...)``; ``late yield``
+    does once the helper has reported; ``times out`` waits with no hope and
+    ``looks`` asks with ``timeout_seconds=0``, while the helper works;
+    ``history`` lists a finished helper's transcript, ``long history`` one too
+    long to surely reach the model whole, ``early history`` one still working;
+    ``last page`` and ``first page`` read its answer by ``answer_offset``.
+    """
+
+    def __init__(
+        self, manager: SessionManager, waits: str, *, ends: str = "answers", helper_says: str
+    ) -> None:
+        super().__init__(manager, yields=False)
+        self.waits = waits
+        self.ends = ends
+        self.helper_says = helper_says
+        self.waited: dict[str, Any] = {}
+        self.runs: list[tuple[str, str]] = []
+
+    async def _wait(self, helper: str) -> dict[str, Any]:
+        if self.waits in ("times out", "looks"):
+            seconds = 0
+            if self.waits == "times out":
+                # The wait runs out at once: no real second is spent.
+                runtime = sessions_tool._task_runtime
+
+                async def _too_late(*_args: Any, **_kwargs: Any) -> Any:
+                    raise TimeoutError
+
+                seconds, runtime.wait_inline = 1, _too_late
+            return json.loads(
+                await sessions_tool.sessions_yield(session_key=helper, timeout_seconds=seconds)
+            )
+        if self.waits == "early history":
+            return json.loads(await sessions_tool.sessions_history(helper))
+        if self.waits == "yield":
+            self.gate.set()
+            return json.loads(await sessions_tool.sessions_yield(session_key=helper))
+        self.gate.set()
+        await self.go_on.wait()
+        if self.waits == "late yield":
+            return json.loads(await sessions_tool.sessions_yield(session_key=helper))
+        offset = {"last page": 0, "first page": 0}.get(self.waits)
+        return json.loads(await sessions_tool.sessions_history(helper, answer_offset=offset))
+
+    async def __call__(self, run: Any) -> None:
+        ctx = tool_context_from_envelope(run.envelope)
+        ctx.task_id = run.task_id
+        token = current_tool_context.set(ctx)
+        self.runs.append((run.session_key, run.task_id))
+        try:
+            if run.session_key != MAIN:
+                await self.gate.wait()
+                reply = self.helper_says
+            else:
+                helper = json.loads(await sessions_tool.sessions_spawn(task="dig"))["session_key"]
+                self.roles[helper] = "helper"
+                self.waited = await self._wait(helper)
+                self.gate.set()
+                if self.ends == "fails":
+                    raise RuntimeError("main broke after its wait")
+                reply = "The helper says 42."
+            await self.manager.append_message(run.session_key, role="assistant", content=reply)
+        finally:
+            current_tool_context.reset(token)
+
+
+@pytest.mark.parametrize(
+    "waits,told",
+    [
+        ("yield", False),
+        ("late yield", False),
+        ("history", False),
+        ("last page", False),
+        ("times out", True),
+        ("looks", True),
+        ("early history", True),
+        ("long history", True),
+        ("first page", True),
+    ],
+)
+async def test_a_helper_main_waited_for_in_its_own_turn_sends_no_notice(
+    rigs: Callable[[Any, _Chat], _Rig],
+    storage: SessionStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    waits: str,
+    told: bool,
+) -> None:
+    """#4162 item 3: main's answer already carries the result; unless it never got it."""
+    says = "HELPER-DONE: 42" + ("." * 5000 if waits in ("long history", "first page") else "")
+    team = _Waiting(SessionManager(storage, inject_time_prefix=False), waits, helper_says=says)
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    if waits in ("late yield", "history", "long history", "last page", "first page"):
+        await _helpers_reported(rig)
+        team.go_on.set()
+    record = await rig.runtime.wait(main_task, timeout=_PATIENCE)
+    assert str(record.status) == "succeeded"
+    if told:
+        await _until(lambda: bool(chat.sent), "the notice")
+    await _helpers_reported(rig)
+    await _settled(rig)
+
+    assert len(_helper_notices(chat)) == (1 if told else 0), chat.texts()
+    if waits in ("yield", "late yield"):
+        assert (team.waited["status"], team.waited["waited"]) == ("succeeded", True)
+    # Only the chat line goes: the completion is recorded on main either way.
+    assert len(await rig.completions_on(MAIN)) == 1
+    assert await rig.wake_rows() == {}
+
+
+async def test_a_helper_main_waited_for_still_tells_your_chat_when_main_then_fails(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
+) -> None:
+    """Main heard the result and broke before it answered: the notice is all there is."""
+    team = _Waiting(
+        SessionManager(storage, inject_time_prefix=False),
+        "yield",
+        ends="fails",
+        helper_says="HELPER-DONE: 42",
+    )
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_task = await rig.ask("look into the numbers")
+    record = await rig.runtime.wait(main_task, timeout=_PATIENCE)
+    assert str(record.status) == "failed"
+    await _until(lambda: bool(chat.sent), "the notice")
+    await _settled(rig)
+    assert _helper_notices(chat) == [
+        "Subagent main completed with status succeeded.\nHELPER-DONE: 42"
+    ]
+
+
+async def test_a_report_that_comes_after_the_turn_that_waited_for_it_sends_no_notice(
+    rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run's end reaches main's wait before its report is made: main may be done first."""
+    team = _Waiting(
+        SessionManager(storage, inject_time_prefix=False), "yield", helper_says="HELPER-DONE: 42"
+    )
+    chat = _Chat()
+    rig = rigs(team, chat)
+    main_over = asyncio.Event()
+    notify = subagent_announce._notify_parent_chat
+
+    async def _late(*args: Any, **kwargs: Any) -> None:
+        await main_over.wait()
+        await notify(*args, **kwargs)
+
+    monkeypatch.setattr(subagent_announce, "_notify_parent_chat", _late)
+    main_task = await rig.ask("look into the numbers")
+    await rig.runtime.wait(main_task, timeout=_PATIENCE)
+    assert not rig.runtime.is_task_active(main_task)
+    main_over.set()
+    await _settled(rig)
+    assert _helper_notices(chat) == []
+
+
+async def test_a_heard_run_covers_neither_a_later_run_nor_another_turn() -> None:
+    """A later run of the same helper is news again, and so is one another turn waited for."""
+    note = subagent_announce.note_child_heard
+    child = "agent:main:subagent:abcd"
+    note(MAIN, "turn-1", child_session_key=child, child_task_id="run-1", status="succeeded")
+    note(MAIN, "turn-1", child_session_key=child, child_task_id="run-3", status="running")
+
+    def heard(turn: str, run: str, *, ended: str = "succeeded") -> bool:
+        payload = {"parent_session_key": MAIN, "parent_task_id": turn, "task_id": run}
+        return subagent_announce._heard_by_its_turn(payload, {"status": ended})
+
+    assert heard("turn-1", "run-1")
+    assert not heard("turn-1", "run-2")
+    assert not heard("turn-1", "run-3")  # it had not ended when it was looked at
+    assert not heard("turn-2", "run-1")
+    for ended in ("failed", "timeout", "cancelled"):
+        assert not heard("turn-1", "run-1", ended=ended)
+
+    # A turn with no text and only such a helper left nothing for the chat to wait for.
+    row = {"session_key": child, "spawned_by": MAIN, "origin": {"parent_task_id": "turn-1"}}
+
+    class _Rows:
+        async def list_sessions(self, *, offset: int = 0, **_kwargs: Any) -> list[Any]:
+            return [] if offset else [row]
+
+    more = subagent_announce.spawned_more_work
+    assert not await more(MAIN, "turn-1", task_runtime=None, session_manager=_Rows())
+    row["origin"] = {"parent_task_id": "turn-2"}
+    assert await more(MAIN, "turn-2", task_runtime=None, session_manager=_Rows())
+
+
 async def test_a_held_line_still_goes_when_your_next_message_replaces_the_turn(
     rigs: Callable[[Any, _Chat], _Rig], storage: SessionStorage
 ) -> None:
