@@ -694,7 +694,9 @@ size reads "SELL ALL of the balance", and an order that does not name what
 it is paid in says the gateway uses the chain's USDC. Tokens are named by
 address; a request that acts on an order without naming its id is not
 signed. Buy now and Fire now
-name the order by its id. For a swap:
+name the order by its id, and Fire now on a bracket also names the leg: a
+signed request without one is refused, since the gateway would pick the leg
+nearest the price at that moment. For a swap:
 the network, the address of the token sold and of the token bought, the
 wallet, the least amount that may come back (in the bought token's smallest
 unit) and the slippage limit, or, when the request names none, that the

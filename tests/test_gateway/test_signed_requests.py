@@ -575,6 +575,8 @@ _WEB_SHAPES: tuple[tuple[str, dict[str, Any]], ...] = (
          "initiator": "manual"},
     ),
     ("trading.lp.collect", {"chainId": 8453, "tokenId": "7", "initiator": "manual"}),
+    ("trading.bracket.fire", {"bracketId": "brk_1", "leg": "tp"}),
+    ("trading.bracket.fire", {"bracketId": "brk_1", "leg": "sl"}),
     ("trading.lp.remove", {"chainId": 8453, "tokenId": "7", "pct": 50, "initiator": "manual"}),
 )  # fmt: skip
 
@@ -1312,3 +1314,12 @@ def test_the_desktop_app_signs_up_front_exactly_what_a_device_must_sign() -> Non
     secrets = re.search(r"SECRET_PARAMS = \[(.*?)\]", source, re.S)
     assert secrets is not None
     assert set(re.findall(r"'([^']+)'", secrets.group(1))) == set(signing.SECRET_PARAMS)
+
+
+def test_a_signed_bracket_fire_names_its_leg() -> None:
+    # Without one the engine fires the leg nearest the price at that moment.
+    for leg in ({}, {"leg": None}):
+        with pytest.raises(SignedRequestError) as err:
+            check_unambiguous("trading.bracket.fire", {"bracketId": "brk_1", **leg})
+        assert err.value.code == "trading.signed_params_ambiguous"
+        assert "params.leg" in str(err.value)
