@@ -148,6 +148,7 @@ class Store(Protocol):
         now_ms: int,
         url: str | None = None,
         changes_held: bool = False,
+        repo: str | None = None,
     ) -> bool: ...
     async def resume_changes(self, repo: str, *, now_ms: int) -> bool: ...
     async def note_reply_error(self, ticket_id: str, attempt: int, error: str) -> bool: ...
@@ -594,6 +595,7 @@ class Engine:
             now_ms=self._clock(),
             url=url,
             changes_held=self._changes_may_wait(),
+            repo=self.settings.repo,
         )
         if given_up or url:
             self._changed("tickets")
