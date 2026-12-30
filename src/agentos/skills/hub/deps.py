@@ -24,6 +24,7 @@ from agentos.skills.install_kinds import (
     MANUAL_INSTALL_KINDS,
     InstallSpecError,
     build_install_argv,
+    installer_env,
     is_supported_install_kind,
     normalize_install_kind,
     render_install_command,
@@ -49,6 +50,7 @@ async def _run(cmd: list[str], timeout: float = 120.0) -> tuple[int, str, str]:
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env=installer_env(),
     )
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)

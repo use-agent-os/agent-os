@@ -48,6 +48,12 @@ repository root down to the directory searched.
   (paths only) or `count` (`path: matches`). Results stop at `max_results`
   (100; 200 paths for `glob_search`) with a line saying more exist. Lines
   longer than 400 characters are cut.
+- Both run in a short-lived process beside the gateway. One that spends more
+  than ten seconds on a single line or file name, because of a pattern with
+  repeats inside repeats such as `(a+)+` or a `.gitignore` rule like it, is
+  stopped, and the answer says so. When the search ended in a file of 64 KB or
+  more the answer names it, because a very long line can be too much for an
+  ordinary pattern as well.
 - The `.gitignore` reading is best-effort: `core.excludesFile` and
   `.git/info/exclude` are not consulted. It decides what a search skips and is
   not an access control; protected paths are still refused or masked.
@@ -55,7 +61,8 @@ repository root down to the directory searched.
 **Reading.** `read_file` returns at most 2000 lines per call unless `limit`
 says otherwise. When the window is not the whole file, a last line reads
 `(Showing lines A-B of N. Use offset=B+1 to continue.)`. A line longer than
-2000 characters is cut and marked.
+2000 characters is cut and marked. `list_dir` looks at the first 5000 entries of a
+folder, folders before files and each by name, and says when there are more.
 
 **Editing.** `edit_file` and `write_file` refuse to change an existing file the
 session has not read with `read_file`, or one that changed on disk since the
@@ -319,6 +326,73 @@ config confines every turn.
 `read_file`, `read_spreadsheet`, `list_dir`, `glob_search`, `grep_search`,
 and the media tools (`pdf`, `image`, and the audio tools that take a file).
 
+A link in the workspace that leads out of it is not followed. Listings and
+searches name it as blocked, a glob pattern that goes through one or through
+`..` is refused like a path, and a refusal repeats the path as it was written,
+never where it leads. Paths under `/proc`, `/sys` and `/dev` are refused as
+written, wherever they lead.
+
+The git tools stay in the workspace as well: the folder and the paths they are
+given, and the repository itself. A repository in a folder above the workspace
+is not used, and neither is one that keeps any part of itself outside or leads
+there, be it by a link in its git directory, a hook linked to a shared folder
+included, by borrowed objects or by an included settings file. So a linked
+worktree works only when the repository it belongs to is in the workspace too.
+Where it is not, take the folder that holds both as the workspace, give the job
+a mode, or work there in your own turn. When a folder of the repository has such
+a repository in it, `git_status`, `git_diff` and `git_commit` refuse for all of
+it, unless git ignores that folder and tracks nothing in it. The repository is
+looked over before every call, and one with more than 500,000 files, not
+counting what git ignores, is not used either. What git takes for a repository
+is checked once more in its answer, before you see it or a commit is made. With
+`sandbox = true` and `backend = "noop"` git is refused in such a turn altogether.
+
+Files that `read_file` refuses in such a turn stay closed to git as well: your
+credentials, what AgentOS keeps for itself, and files with a name such as `.env`
+or `id_rsa` (`.env.example` is not one). `git_status`, `git_diff` and `git_commit`
+leave them out and say so, also in another working tree of the same repository.
+What you staged yourself is committed. A repository that is kept in a protected
+place or leads there is refused. Two things stay open. All this goes by where a
+file is and what it is called, so a secret with an ordinary name, or the
+`.ssh/config` in a clone of your dotfiles, is an ordinary file, to `read_file`
+too. And where a `.git` folder was moved away from its files, or lies apart from
+them and its own `config` does not say so (`core.worktree`), or where they are in a
+linked working tree, git's answer goes by the folder it was asked in: a diff there
+can show what was committed of them.
+
+In such a turn `git_commit` works on a copy of the index, and the copy is git's own
+`index.lock`. So a git of yours that stages or commits at the same moment stops
+and says that the file exists, and nothing you staged is lost. A commit that is
+refused, fails or is stopped leaves the index as it was. While another git uses
+the index, `git_commit` waits for two seconds and then refuses. If AgentOS itself
+is killed during a commit, `index.lock` stays behind, as it does when git is
+killed: delete it, and if the log shows the commit already, run `git reset` after
+that. Files that take longer to add than a tool call may last (60 seconds unless
+you set it otherwise), such as very large ones in Git LFS, are not committed by a
+second try either: commit them yourself.
+
+In such a turn git fetches nothing and runs no program that only the repository
+names. Hooks, diff programs, text converters and file system monitors do not
+run at all, whoever set them. Filters and the signing program from your own git
+settings, such as Git LFS, still run. Two things can look different because of
+this, and the answer says so under the output:
+
+- A file goes through a filter that only the repository names, for example
+  after `git lfs install --local`: it may show as changed when it is not.
+- Something changed inside a submodule: it does not show. A submodule at
+  another commit does.
+
+`git_commit` refuses instead of leaving something out: where a `pre-commit`,
+`prepare-commit-msg` or `commit-msg` hook would run, whoever set it, and where
+a filter, a signature or the key to sign with is set by that repository only.
+It also refuses where a submodule is not in the place git gives it or has its
+settings in several files, where the settings of the repository or a submodule
+name another folder for its files, and where the index of the repository is a
+link. Commit there from your own turn or a terminal. Solved merge conflicts are
+not recorded (`rerere`).
+
+All of this takes git 2.26 or newer.
+
 Write containment:
 
 ```sh
@@ -438,9 +512,9 @@ if commands legitimately need to run there.
 
 ### Environment of a command
 
-Under bubblewrap the command starts with only the sandbox allowlist (`PATH`,
-`HOME`, `LANG`, `LC_ALL`, `TERM`, `SHELL`, `USER`, `LOGNAME`, `HOSTNAME`,
-`PWD`), the proxy and certificate settings (`HTTP_PROXY`, `HTTPS_PROXY`,
+Under bubblewrap a command, in the background as much as in the foreground, starts
+with only the sandbox allowlist (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`,
+`SHELL`, `USER`, `LOGNAME`, `HOSTNAME`, `PWD`), the proxy and certificate settings (`HTTP_PROXY`, `HTTPS_PROXY`,
 `NO_PROXY`, `ALL_PROXY` and their lower-case spellings, `SSL_CERT_FILE`,
 `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`) and the variables
 a skill loaded in the session declares (`metadata.agentos.requires.env`, the
@@ -462,7 +536,8 @@ the gateway's environment, provider keys included unless
 A command or `execute_code` script that times out, or whose tool call is
 cancelled, is stopped together with everything it started: it runs in a
 process group of its own, which gets `SIGTERM` and then `SIGKILL` (on Windows,
-`taskkill /T /F`). The call returns within about half a second of the timeout,
+`taskkill /T /F`). In the bubblewrap sandbox all of it is killed at once, however
+early that is. The call returns within about half a second of the timeout,
 even when a process outside the group still holds its output open; output
 printed before the timeout is kept. A script or sandboxed command that
 finishes while something it started still holds its output open returns with
