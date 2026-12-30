@@ -261,7 +261,10 @@ a JSON-RPC error inside an HTTP 200 is an answer and is not counted. An
 endpoint that refuses the credentials (HTTP 401/403) twice in a row is left
 alone by the background sync for 1, 2, 5, then every 15 minutes: its
 wallets read `failed` with the refusal as the reason, a resync still tries at
-once, and the first answer or a new URL ends the pause. Timeouts, rate limits
+once, and the first answer or a new URL ends the pause. While a pause runs,
+`trading.status` says so per chain (`authPausedUntil`, when the background
+sync asks again, in ms, and `authPauseReason`, the refusal; both `null` when
+no pause is running). Timeouts, rate limits
 (HTTP 429) and server errors never pause the sync.
 
 Every `[trading]` key is also an environment variable with

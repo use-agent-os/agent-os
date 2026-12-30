@@ -360,6 +360,8 @@ class Gate:
     """Records every request's host; answers a status or times out for a host instead."""
 
     refuse: dict[str, int | str] = field(default_factory=dict)
+    # The error message a refused host answers with, when not plain "refused".
+    messages: dict[str, str] = field(default_factory=dict)
     seen: list[str] = field(default_factory=list)
 
     def hits(self, host: str) -> int:
@@ -396,7 +398,8 @@ def transport(
         if rule == "timeout":
             raise httpx.ReadTimeout("timed out", request=request)
         if isinstance(rule, int):
-            return httpx.Response(rule, json={"error": {"message": "refused"}})
+            message = gate.messages.get(host, "refused")
+            return httpx.Response(rule, json={"error": {"message": message}})
         return inner.handle_request(request)
 
     return httpx.MockTransport(handler)
@@ -615,6 +618,60 @@ class TestRefusedKey:
         assert refused["status"] == "failed"
         assert "key refused" in refused["reason"] and "HTTP 403" in refused["reason"]
         assert _read(service, 4663)["status"] == "ok"
+
+    async def test_status_shows_the_pause_only_while_it_runs(
+        self, funded_service: TradingService, gate: Gate, clock: list[float]
+    ) -> None:
+        service = funded_service
+        service.config.rpc_urls = {"8453": CUSTOM_BASE}
+        await service.sync_all()
+        row = _chain_row(await service.status(), 8453)
+        assert (row["authPausedUntil"], row["authPauseReason"]) == (None, None)
+        gate.refuse[CUSTOM_HOST] = 403
+        await service.sync_all()  # one refusal: counted, not paused yet
+        row = _chain_row(await service.status(), 8453)
+        assert (row["authPausedUntil"], row["authPauseReason"]) == (None, None)
+        await service.sync_all()  # the second refusal pauses for a minute
+        status = await service.status()
+        row = _chain_row(status, 8453)
+        assert row["authPausedUntil"] == int((clock[0] + 60) * 1000)
+        assert "HTTP 403" in row["authPauseReason"]
+        # The reason names the endpoint the way the chain read does: no key.
+        assert "dummy-key" not in json.dumps(row)
+        robinhood = _chain_row(status, 4663)
+        assert (robinhood["authPausedUntil"], robinhood["authPauseReason"]) == (None, None)
+        # A new URL is not the refused one, so no pause is reported for it;
+        # switching back to the refused URL reports the pause still running.
+        service.config.rpc_urls = {"8453": PUBLIC}
+        row = _chain_row(await service.status(), 8453)
+        assert (row["authPausedUntil"], row["authPauseReason"]) == (None, None)
+        service.config.rpc_urls = {"8453": CUSTOM_BASE}
+        row = _chain_row(await service.status(), 8453)
+        assert row["authPausedUntil"] == int((clock[0] + 60) * 1000)
+        clock[0] += 61  # the pause has run out; the next pass asks again
+        row = _chain_row(await service.status(), 8453)
+        assert (row["authPausedUntil"], row["authPauseReason"]) == (None, None)
+
+    async def test_status_reason_never_echoes_the_key_a_403_repeats(
+        self, funded_service: TradingService, gate: Gate
+    ) -> None:
+        service = funded_service
+        service.config.rpc_urls = {"8453": CUSTOM_BASE}
+        await service.sync_all()
+        gate.refuse[CUSTOM_HOST] = 403
+        # A provider that repeats the keyed URL back in its refusal detail.
+        gate.messages[CUSTOM_HOST] = f"invalid key dummy-key-0123456789 for {CUSTOM_BASE}"
+        await service.sync_all()
+        await service.sync_all()  # the second refusal pauses
+        row = _chain_row(await service.status(), 8453)
+        assert row["authPausedUntil"] is not None
+        assert "HTTP 403" in row["authPauseReason"]
+        assert "dummy-key" not in json.dumps(row)
+        assert CUSTOM_BASE not in row["authPauseReason"]
+        # The paused chain read says the same scrubbed reason.
+        await service.sync_all()
+        assert _read(service, 8453)["reason"].startswith("paused, key refused")
+        assert "dummy-key" not in _read(service, 8453)["reason"]
 
     async def test_a_requested_sync_still_tries_and_a_success_ends_the_pause(
         self, funded_service: TradingService, gate: Gate

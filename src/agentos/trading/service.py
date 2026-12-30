@@ -69,10 +69,12 @@ from agentos.trading.chains import (
     RpcSource,
     UnsupportedChainError,
     checksum_address,
+    configured_rpc_urls,
     is_native,
     normalize_address,
     redact_rpc_url,
     resolve_rpc,
+    scrub_rpc_urls,
 )
 from agentos.trading.decode import (
     decode_calldata,
@@ -1166,6 +1168,7 @@ class TradingService:
             row["rpcSource"] = source
             row["healthy"] = healthy
             row["rpcUsage"] = self._rpc_usage(chain)
+            row["authPausedUntil"], row["authPauseReason"] = self._auth_pause_status(chain)
             chains.append(row)
         vault = self.vault.status()
         providers = []
@@ -1221,6 +1224,27 @@ class TradingService:
             return None
         usage = client.usage()
         return {"since": int(usage["since"] * 1000), "rpc": usage["rpc"], "read": usage["read"]}
+
+    def _auth_pause_status(self, chain: ChainSpec) -> tuple[int | None, str | None]:
+        """The refused-key pause ``trading.status`` shows for a chain, if one is running.
+
+        ``(until, reason)``: when the background sync asks again (ms) and the
+        refusal that paused it, scrubbed of the keyed URL (a provider's 403
+        detail may repeat the key; the gateway scrubs errors, not this
+        result). ``(None, None)`` when no pause is running: none counted,
+        one refusal not yet a pause, the pause over, or the configured URL
+        no longer the refused one. Reading the status ends nothing; the
+        next pass still drops a stale record and says so.
+        """
+        pause = self._auth_pauses.get(chain.chain_id)
+        if pause is None or pause.url != self._rpc_url(chain) or self._now() >= pause.until:
+            return None, None
+        return int(pause.until * 1000), self._scrub_rpc_text(pause.reason, pause.url)
+
+    def _scrub_rpc_text(self, text: str, url: str) -> str:
+        """*text* with every configured RPC URL (and *url*) cut to its host."""
+        configured = configured_rpc_urls(dict(getattr(self.config, "rpc_urls", {}) or {}))
+        return scrub_rpc_urls(text, [url, *configured])
 
     def _log_rpc_usage(self) -> None:
         """About once an hour, one line per chain: what it was sent since the last line."""
@@ -2718,7 +2742,9 @@ class TradingService:
         if pause is None:
             pause = self._auth_pauses[chain.chain_id] = _AuthPause(url=self._rpc_url(chain))
         pause.refusals += 1
-        pause.reason = str(exc)
+        # Scrubbed as recorded: the pause reason is shown in trading.status,
+        # the paused chain read and the log, and a 403 detail may echo the key.
+        pause.reason = self._scrub_rpc_text(str(exc), pause.url)
         if pause.refusals < AUTH_REFUSALS_BEFORE_PAUSE or self._now() < pause.until:
             # Not yet two in a row, or the pause is running and this refusal only
             # confirms it: a requested pass and later wallets of a pass still ask.
