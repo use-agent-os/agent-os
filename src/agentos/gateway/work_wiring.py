@@ -47,6 +47,7 @@ from agentos.work.engine import (
     RunResult,
     RunSpoiledError,
     Settings,
+    last_read_ms,
 )
 from agentos.work.model import CHANGE_TOOLS, SOURCE, TICKET_TOOLS, Row, delivery_id
 from agentos.work.prompt import ticket_message
@@ -1103,7 +1104,7 @@ class WorkService:
             "agentId": self.settings.agent_id or None,
             "acceptMode": self.settings.accept_mode,
             "accountLogin": row.get("account_login"),
-            "lastOkAt": row.get("last_ok_ms"),
+            "lastOkAt": last_read_ms(row or None, self.settings.repo),
             "lastError": row.get("last_error"),
             "failures": int(row.get("failures") or 0),
             "nextPollAt": self._next_poll_ms if hold is None and self._tasks else None,

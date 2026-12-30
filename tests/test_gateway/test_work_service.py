@@ -733,6 +733,49 @@ async def test_github_being_down_is_recorded_and_backed_off(gateway: Gateway) ->
     assert (status["state"], status["failures"], status["lastError"]) == ("ready", 0, None)
 
 
+async def test_each_repository_has_its_own_time_of_the_last_read(tmp_path: Path) -> None:
+    path, hub, other = tmp_path / "sessions.db", FakeGitHub(), FakeGitHub(repo="acme/other")
+
+    async def _last(gateway: Gateway) -> int | None:
+        return (await gateway.service.status())["lastOkAt"]
+
+    first = await Gateway(_config(tmp_path), hub, path).open()
+    assert await _last(first) is None
+    await first.service.poll_once()
+    read = await _last(first)
+    assert read is not None
+    await first.close()
+
+    other.tick(3600)
+    there = _config(tmp_path, github={"repo": "acme/other"})
+    second = await Gateway(there, other, path).open()
+    assert await _last(second) is None  # that was the other one
+    other.before = lambda _args: (1, b"", b"gh: Bad Gateway (HTTP 502)")
+    await second.service.poll_once()
+    assert await _last(second) is None
+    other.before = lambda _args: None
+    await second.service.poll_once()
+    assert (await _last(second) or 0) > read
+    await second.close()
+
+    third = await Gateway(_config(tmp_path, github={"repo": "ACME/Site"}), hub, path).open()
+    assert await _last(third) == read
+    await third.close()
+
+
+@pytest.mark.parametrize(("repo", "last"), [("ACME/Site", 7), ("acme/other", None)])
+async def test_a_time_written_before_each_repository_had_its_own_counts_for_that_one(
+    tmp_path: Path, repo: str, last: int | None
+) -> None:
+    gateway = await Gateway(_config(tmp_path), FakeGitHub(), tmp_path / "sessions.db").open()
+    old = '{"acme/site": {"started": "2026-01-01T00:00:00Z", "comments": "2026-01-01T00:00:00Z"}}'
+    await gateway.service.store.set_source(
+        "github", now_ms=7, repo=repo, last_ok_ms=7, cursors_json=old
+    )
+    assert (await gateway.service.status())["lastOkAt"] == last
+    await gateway.close()
+
+
 async def test_an_unexpected_error_does_not_leave_the_loop(
     gateway: Gateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:

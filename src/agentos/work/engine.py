@@ -180,6 +180,25 @@ def for_change(events: Sequence[Row]) -> bool:
     )
 
 
+def _cursors_of(row: Row | None) -> dict[str, Any]:
+    try:
+        cursors = json.loads(row["cursors_json"]) if row else {}
+    except ValueError:
+        return {}
+    return cursors if isinstance(cursors, dict) else {}
+
+
+def last_read_ms(row: Row | None, repo: str) -> int | None:
+    """When *repo* was last read, by the source's *row*; ``None`` if it never was."""
+    if row is None:
+        return None
+    mine = _cursors_of(row).get(repo.lower())
+    if isinstance(mine, dict) and mine.get("read_ms") is not None:
+        return int(mine["read_ms"])
+    # Written before each repository had its own time: the row's is the last one's.
+    return row["last_ok_ms"] if str(row["repo"] or "").lower() == repo.lower() else None
+
+
 class Engine:
     """See the module's text. *changed* is told, right after a write that ``work.*``
     shows, which of them to read again: ``source``, ``events``, ``tickets`` or
@@ -279,13 +298,15 @@ class Engine:
             # A full page of one second's updates has no newer time to go on from.
             since, page = (newest, 1) if newest > since else (since, page + 1)
         before = await self._store.source(SOURCE) or {}
+        mine["read_ms"] = self._clock()
         await self._store.set_source(
             SOURCE,
             now_ms=self._clock(),
             account_id=account.id,
             account_login=account.login,
             repo=self.settings.repo,
-            last_ok_ms=self._clock(),
+            last_ok_ms=mine["read_ms"],
+            cursors_json=json.dumps(cursors, sort_keys=True),
             last_error=None,
             failures=0,
         )
@@ -300,13 +321,7 @@ class Engine:
         before GitHub is asked anything: what people write while the first
         reads fail is answered once one succeeds.
         """
-        row = await self._store.source(SOURCE)
-        try:
-            cursors = json.loads(row["cursors_json"]) if row else {}
-        except ValueError:
-            cursors = {}
-        if not isinstance(cursors, dict):
-            cursors = {}
+        cursors = _cursors_of(await self._store.source(SOURCE))
         if self.settings.repo.lower() not in cursors:
             now = gh.to_stamp(self._clock())
             cursors[self.settings.repo.lower()] = {"started": now, "comments": now}
