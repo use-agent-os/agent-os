@@ -115,8 +115,12 @@ async def test_services_are_closed_when_the_port_is_taken(
         )
 
     assert closed
-    # Database threads that are left would keep the process alive.
-    assert not {t for t in _service_threads() - before if "asyncio" not in t.name}
+    # Database threads that are left would keep the process alive. One that was
+    # told to stop reports that just before it ends, so each gets time to end.
+    left = {t for t in _service_threads() - before if "asyncio" not in t.name}
+    for thread in left:
+        thread.join(timeout=5)
+    assert not {t for t in left if t.is_alive()}
     assert get_boot_tracker() is None
     # Like any other failed start it does not count toward safe mode.
     assert ledger.unclean_since(0) == []
