@@ -68,7 +68,7 @@ from agentos.gateway.websocket import (
 )
 from agentos.gateway.ws_transport import GatewayWebSocketProtocol
 from agentos.goals import get_goal_service, set_goal_service
-from agentos.paths import default_agentos_home
+from agentos.paths import default_agentos_home, gateway_state_dir
 from agentos.permissions import (
     configured_cron_default_elevated,
     configured_default_elevated,
@@ -726,8 +726,7 @@ async def mirror_cron_result_to_session(
 
 
 def _state_path(config: GatewayConfig, filename: str) -> Path:
-    state_root = Path(config.state_dir or default_agentos_home() / "state")
-    return state_root / filename
+    return gateway_state_dir(config) / filename
 
 
 def _gateway_home(config: GatewayConfig) -> Path:

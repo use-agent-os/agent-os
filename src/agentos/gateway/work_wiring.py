@@ -575,19 +575,17 @@ class WorkService:
         new_checks: Callable[[], CheckRunner] | None,
     ) -> ChangeRuns:
         """What writes changes. Nothing is made on the disk before a run needs it."""
-        from agentos.paths import default_agentos_home, state_dir
+        from agentos.paths import default_agentos_home, gateway_state_dir
         from agentos.sandbox.sensitive_paths import protect_secret_path
 
         login = Path(work.github.gh_config_dir or "").expanduser()
         # Beside the database that says which commits stay, and under the folder that one
         # gateway holds at a time: another one would delete what it knows nothing of.
-        own = self._config.state_dir
-        state = Path(own).expanduser() if own else state_dir()
+        state = gateway_state_dir(self._config).absolute()
+        protect_secret_path(state / "work" / "repos")  # wherever that is
         # Its folders are refused behind a link, so follow one now.
         folder = (state / "work").resolve()
-        protect_secret_path(folder / "repos")  # wherever that is
-        private = [default_agentos_home(), login]
-        private += [Path(self._config.state_dir).expanduser()] if self._config.state_dir else []
+        private = [default_agentos_home(), login, state]
 
         def checks() -> CheckRunner:
             return CheckRunner(

@@ -417,7 +417,8 @@ class ChangeRuns:
         except RepositoryError as exc:
             log.warning("work.change_not_swept", error=str(exc))
         else:
-            if not _within_a_day(littered, now):  # git leaves what is younger
+            # git leaves what is younger. The clock may have been ahead when it was dropped.
+            if now - littered >= SWEEP_MS:
                 self._littered_at_ms = None
 
 

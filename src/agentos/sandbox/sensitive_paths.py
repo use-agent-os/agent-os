@@ -175,7 +175,9 @@ def protect_secret_path(path: str | Path | None) -> None:
     if not path:
         return
     try:
-        _protected_secret_paths.add(str(_expanduser(path).resolve(strict=False)))
+        named = _expanduser(path)
+        # By the name with a link in it as well: a command is read as it is written.
+        _protected_secret_paths.update({os.path.abspath(named), str(named.resolve(strict=False))})
     except (OSError, RuntimeError):
         _protected_secret_paths.add(str(path))
 

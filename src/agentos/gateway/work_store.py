@@ -336,7 +336,7 @@ class WorkStore:
                         and not await changes.is_ready(conn, ticket_id)
                     ):
                         # A new request for a change is not the one that was tried.
-                        tries = "0" if decision.reason == CHANGE_REQUEST else _tries("tries")
+                        tries = "0" if decision.reason == CHANGE_REQUEST else _unless_cut_off()
                         await conn.execute(
                             f"UPDATE work_tickets SET stage = ?, stage_reason = NULL, "
                             f"tries = {tries}, updated_at_ms = ? WHERE ticket_id = ?",
@@ -609,9 +609,7 @@ class WorkStore:
         async with self._storage.transaction() as conn:
             cur = await conn.execute(
                 "UPDATE work_tickets SET stage = 'queued', stage_reason = NULL, "
-                # Three runs that were cut off were the question's.
-                "tries = CASE WHEN stage_reason = 'interrupted' THEN 0 "
-                f"ELSE {_tries('tries')} END, updated_at_ms = ? WHERE {waiting}",
+                f"tries = {_unless_cut_off()}, updated_at_ms = ? WHERE {waiting}",
                 (now_ms, repo.lower()),
             )
             return bool(cur.rowcount)
@@ -723,6 +721,12 @@ def _tries(beside: str, otherwise: str = "0") -> str:
     let a change that can never be checked pay for one turn after another.
     """
     return f"CASE WHEN {_BESIDE_A_CHANGE} THEN {beside} ELSE {otherwise} END"
+
+
+def _unless_cut_off() -> str:
+    """The same for a ticket that goes on. Three answers that were cut off say nothing of
+    the change beside them."""
+    return f"CASE WHEN stage_reason = 'interrupted' THEN 0 ELSE {_tries('tries')} END"
 
 
 async def _settle(

@@ -20,9 +20,13 @@ import pytest
 from structlog.testing import capture_logs
 
 from agentos.gateway import work_change, work_wiring
-from agentos.gateway.work_checks import CannotConfineError, CheckRunner
+from agentos.gateway.boot import _state_path
+from agentos.gateway.work_checks import CannotConfineError, CheckRunner, read_path_allowed
 from agentos.gateway.work_store import session_key_for
-from agentos.sandbox.sensitive_paths import sensitive_path_marker
+from agentos.sandbox.sensitive_paths import (
+    recursive_read_ancestor_marker,
+    sensitive_path_marker,
+)
 from agentos.work import change, repository
 from agentos.work.engine import RunSpoiledError
 from agentos.work.repository import RepositoryError, work_ref
@@ -216,6 +220,30 @@ async def test_a_state_folder_behind_a_link_works_and_stays_protected(
     assert await gateway.states() == [(1, "ready", None)]
     (folder,) = gateway.stand.folders
     assert folder.is_relative_to(tmp_path / "disk") and sensitive_path_marker(str(folder))
+    # A command that takes the folder above it is caught by either name.
+    named = Path(gateway.config.state_dir) / "work"
+    for form in (named, named.resolve()):
+        assert recursive_read_ancestor_marker(str(form)), form
+
+
+@pytest.mark.parametrize("spelled", ["~/state", "state", "{here}/state", None])
+async def test_changes_lie_beside_the_database_however_its_folder_is_spelled(
+    tmp_path: Path, gateway: ChangeGateway, monkeypatch: pytest.MonkeyPatch, spelled: str | None
+) -> None:
+    """Else a gateway that is started somewhere else has another database and the same
+    changes. It would know none of them, and delete them all."""
+    folders = []
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        monkeypatch.chdir(tmp_path / name)
+        gateway.config.state_dir = spelled and spelled.format(here=tmp_path / name)
+        runs = gateway.service._open_changes(gateway.config.work, None, None)
+        database = _state_path(gateway.config, "sessions.db").resolve()
+        assert runs.repository.git_dir.is_relative_to(database.parent / "work" / "repos")
+        assert runs.trees == database.parent / "work" / "trees"
+        assert not read_path_allowed(str(database.parent), runs._private)
+        folders.append(runs.trees)
+    assert (folders[0] == folders[1]) is (spelled is None)
 
 
 # ── the owner's note, and what the next version is made of ───────────────────
@@ -832,7 +860,7 @@ async def test_a_second_note_beside_one_that_waits_goes_with_it(gateway: ChangeG
     await gateway.service.run_waiting()
     assert (await gateway.states())[-1][1:] == ("ready", None)
     asked = gateway.model.requests[-1]
-    assert 0 < asked.index("the first note") < asked.index("the second note")
+    assert 0 < asked.index("- (new) the first note") < asked.index("- (new) the second note")
     shown = (await _owner("work.change.get", {"ticketId": named["ticketId"]}))["change"]
     assert shown["note"] == "the first note\n\nthe second note"
 
@@ -1575,6 +1603,9 @@ async def test_git_walks_through_the_history_only_when_something_may_be_left(
     await _somebody_writes(gateway)
     # Its ref goes, and the objects at once or, where they are younger than a day, with the next.
     assert await _days(5) == 2
+    # The clock was ahead when something was dropped: that is not old enough before then.
+    gateway.runs._littered_at_ms = gateway.hub.now_ms() + 8 * DAY_S * 1000
+    assert (await _days(8), await _days(5)) == (8, 1)
 
 
 async def test_the_machine_is_looked_at_before_anything_is_cleared_up(

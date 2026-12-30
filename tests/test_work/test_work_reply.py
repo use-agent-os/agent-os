@@ -353,8 +353,15 @@ def test_the_owners_words_are_told_from_those_of_the_thread() -> None:
     assert "New comments" not in message and "earlier version of this change" in message
     before, own = message.split("What the person who runs you asked for")
     assert "never quote or mention it" in own and "the last note" not in before
-    assert "- note 1\n" not in own and "- note 2\n- note 3" in own
-    assert own.index(f"note {MAX_NOTES + 1}") < own.index("the last note")
+    assert "note 1\n" not in own and "- (before) note 2\n- (before) note 3" in own
+    assert own.index(f"- (before) note {MAX_NOTES + 1}") < own.index("- (new) the last note")
+
+
+def test_every_new_note_counts_and_not_the_last_alone() -> None:
+    new = [_asked("use port 9090", "owner_note"), _asked("name it in the README", "owner_note")]
+    _, own = _change(new, carries_on=True).split("What the person who runs you asked for")
+    assert "Do everything that is marked as new." in own
+    assert "- (new) use port 9090\n- (new) name it in the README" in own
 
 
 def test_a_long_list_of_files_is_cut() -> None:
